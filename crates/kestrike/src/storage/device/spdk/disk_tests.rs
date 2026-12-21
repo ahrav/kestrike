@@ -1292,6 +1292,26 @@ pub(super) fn script_accepted() {
     });
 }
 
+/// The two Identify pages of `raw` as the bindings the script's cache holds them in: the controller's and
+/// the namespace's, each read from the page's bytes.
+pub(super) fn identify_pages(
+    raw: &crate::storage::IdentifyRaw,
+) -> (Box<sys::spdk_nvme_ctrlr_data>, Box<sys::spdk_nvme_ns_data>) {
+    let (controller, namespace) = (raw.controller().as_ptr(), raw.namespace().as_ptr());
+    // SAFETY: both bindings are plain integer, array, bitfield and union fields of exactly a page's bytes, so
+    // every byte pattern is a valid value, and the reads are unaligned.
+    unsafe {
+        (
+            Box::new(
+                controller
+                    .cast::<sys::spdk_nvme_ctrlr_data>()
+                    .read_unaligned(),
+            ),
+            Box::new(namespace.cast::<sys::spdk_nvme_ns_data>().read_unaligned()),
+        )
+    }
+}
+
 /// The namespace check behind a statistics admin poll holds the accepted facts of SPDK's cached Identify pages to
 /// the attach's capture in place: a service call that polls an outstanding statistics command allocates nothing. The
 /// fixture's call log can grow under a measured call, so the case holds the least of eight calls to zero.

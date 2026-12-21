@@ -5,7 +5,7 @@
 use std::cell::{Cell, RefCell};
 
 use super::super::super::disk_tests::{
-    ABORTED_BY_REQUEST, Call, SCRIPT, Scripted, calls, facts, script_accepted,
+    ABORTED_BY_REQUEST, Call, SCRIPT, Scripted, calls, facts, identify_pages, script_accepted,
 };
 use super::super::super::limits::NamespaceFacts;
 use super::{
@@ -2397,24 +2397,10 @@ fn identified(disk: &ScriptedDisk, cached: bool) -> AttachFacts {
 /// the pages its facts hold.
 fn identify_durable(disk: &mut ScriptedDisk) {
     let facts = identified(disk, false);
-    let raw = facts.identify.raw();
-    // SAFETY: both bindings are plain integer, array, bitfield and union fields of exactly a page's bytes, so
-    // every byte pattern is a valid value, and the reads are unaligned.
-    let (controller, namespace) = unsafe {
-        let controller = raw.controller().as_ptr();
-        let namespace = raw.namespace().as_ptr();
-        (
-            controller
-                .cast::<spdk_sys::spdk_nvme_ctrlr_data>()
-                .read_unaligned(),
-            namespace
-                .cast::<spdk_sys::spdk_nvme_ns_data>()
-                .read_unaligned(),
-        )
-    };
+    let (controller, namespace) = identify_pages(facts.identify.raw());
     SCRIPT.with_borrow_mut(|script| {
-        script.controller = Some(Box::new(controller));
-        script.namespace_data = Some(Box::new(namespace));
+        script.controller = Some(controller);
+        script.namespace_data = Some(namespace);
     });
     disk.set_facts(facts);
 }
