@@ -1299,6 +1299,8 @@ fn a_reread_of_a_page_past_the_interval_bound_below_the_fence_withdraws_as_a_reg
 /// A re-read of a fenced page one fence below the tenure's session is a store regression where the page reads
 /// saturated and holds an entry: the fence is tested ahead of the form check. Under the tenure's own fence the same
 /// page refuses as malformed, which `a_reread_of_a_saturated_page_that_holds_entries_withdraws_as_malformed` holds.
+/// A second row plants the same page under the fence of an activated session of the generation before, a fence that
+/// an earlier tenure could have written, and holds the same regression.
 #[test]
 fn a_reread_of_a_saturated_page_that_holds_entries_below_the_fence_withdraws_as_a_regression() {
     let planted = CoveragePage {
@@ -1306,7 +1308,11 @@ fn a_reread_of_a_saturated_page_that_holds_entries_below_the_fence_withdraws_as_
         saturated: true,
         entries: super::encode_entries(&[entry(0, 1, 2)]),
     };
+    let mut second = planted.clone();
+    second.fence = session_at(2, 0).get();
+    assert!(Session::is_activated(second.fence));
     reread_of_a_planted_page_withdraws("saturated", &record(), None, planted, regressed());
+    reread_of_a_planted_page_withdraws("an earlier tenure", &record(), None, second, regressed());
 }
 
 /// The re-read behind a size rejection, the one ahead of the saturated write, takes the same two tests in the same
