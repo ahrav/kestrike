@@ -23,16 +23,29 @@ kestrike-reconciler verdict --config /etc/kestrike-reconciler/config.json
   empty store watermark. It runs once per state directory: a directory that
   already holds a watermark is refused, so a watermark the service raised is
   never reset. A directory that holds no watermark but another entry is
-  refused too (a `watermark.tmp` left by an interrupted `init` aside). The
+  refused too. The other
   entry can be a status file of an earlier run whose watermark was lost, and
   `init` cannot tell that from an entry that was there before the service,
-  such as a file system root's `lost+found`.
+  such as a file system root's `lost+found`. Every open of the state directory, by `init` and by `run`,
+  first removes a `watermark.tmp` of the service's user that holds no bytes,
+  the empty watermark, or a whole watermark beside a `watermark` that loads,
+  the file a crash between the record writer's link and its rename leaves,
+  and refuses with exit 4 and a line that names the entry where another
+  `watermark.tmp` stands, a whole one that holds marks beside a missing or
+  unreadable `watermark` among them. With the service stopped, the operator
+  moves that entry aside by hand and puts no staging entry in the place of
+  `watermark`; a missing or damaged `watermark` is restored as
+  [RB-store-degraded](../runbooks/failover/RB-store-degraded.md) states.
 - `run` validates the same files, takes the state directory's lock, loads
   the recorded watermark before it sends any request, opens the store
-  client over it, and starts a tick at most once per `tick_us`. Each tick
+  client over it and starts a
+  tick at most once per `tick_us`. Each tick
   rereads the directory file, surveys the zone with `ZoneLoop::tick`,
   replaces the status files in the state directory and then prints one
-  status line on standard output ([Status output](#status-output)).
+  status line on standard output ([Status output](#status-output)). Ahead
+  of the status line of the first tick whose sealed status it published,
+  the run prints one line `status_schema=<n>`, the schema of that status
+  ([The sealed status's schema](#the-sealed-statuss-schema)).
   SIGTERM or SIGINT ends the run after the tick in progress with exit 0; a
   stop that arrives before a tick starts ends the run before that tick. A
   tick after which the store client reads withdrawn ends it with exit 3. A
@@ -358,7 +371,7 @@ neither the state directory nor the reconciler key.
 
 The files:
 
-- `status.json`, `"format": 3`: the tick's `ZoneStatus`. Per zone: `zone`
+- `status.json`, `"format": 4`: the tick's `ZoneStatus`. Per zone: `zone`
   (the zone's number), `tick`,
   `started_us` (the run's first tick), `observed_us` (the tick's start)
   and `ended_us` (the tick's end, read after its survey and seal) on the
@@ -381,7 +394,13 @@ The files:
   for `Unobserved`), `blocker`, `closed` (for a shard that reads `Closed`
   on its active volume's attach bound, the bound: `LiveCap`, `EntryCap`,
   `PairCap`, `OwnEntry` or `KeyTaken`; `null` otherwise), `target`
-  (`generation`, `owner`, `attempts`), `exposure_us` and `overdue`. An `Unobserved` shard's
+  (`generation`, `owner`, `attempts`), `exposure_us`, `overdue` and `class`
+  (the serving class the tick's status builder counted for the shard:
+  `Served`, `Recovering`, `Withdrawn`, `Blocked`, `Silent`, `Cold` or
+  `Fresh`). The rows of one class number what the same tick's
+  `status.sealed` holds for that class under `zones.classes`, whose labels
+  are the same names in lower case; the service computes no class of its
+  own. A document carries `class` from format 4 on. An `Unobserved` shard's
   `error` is the store error for source `Store`, the succession refusal
   for source `Succession` (`Zone`, `Version`, or `Departed`, `Unretired`,
   `Reassigned` or `Rezoned` with the host, as `Departed(Host(13))`), and
@@ -390,7 +409,11 @@ The files:
   states and blockers are the names of `ShardState` and `Blocker` in
   `crates/kestrike/src/failover/zone_loop/status.rs`, whose module
   documentation gives their precedence, and the closed causes are the
-  names of `Closed` in `crates/kestrike/src/failover/standbys.rs`.
+  names of `Closed` in `crates/kestrike/src/failover/standbys.rs`. The
+  classes are the names of `Class` in
+  `crates/kestrike/src/failover/report/status/part.rs`, and the module
+  documentation of `crates/kestrike/src/failover/report/status/build.rs`
+  states the rule that gives a shard its class (ONE-CLASSIFICATION).
 - `status.sealed`: the tick's reconciler status, sealed under the key the
   status key file derives and named for the configured `writer`, in the
   layout `crates/kestrike/src/failover/report/status_contract.json`
@@ -407,7 +430,13 @@ The files:
 
 The report source answers `Unreachable` for every host, so each active or
 draining host reads `Unknown` and a retired host reads `Lost` from its
-retirement. While the admitted directory lists a host in the zone,
+retirement. No owner entry then gives a shard its class: a row reads
+`Blocked` from the state `VolumeImpaired` or `LossUnconfirmed` alone (the
+third state of that class, `RetirementRequested`, is read from an owner's
+entry and so needs a report source), and a shard whose state fixes no class
+reads `Silent`, or `Fresh` where its owner reads `Lost`. An owner that
+holds or parks therefore does not make its shard's row read `Blocked`.
+While the admitted directory lists a host in the zone,
 `complete` never lists `reports`. The warm-up hold ends once the settle
 time has passed and each source has read complete on some tick of the run
 (the store: answered, as below), so it stays on for a run whose every
@@ -462,6 +491,76 @@ evaluator's receive clock. Keep `tick_us`, plus the tick's own duration and
 the collection delay, below that window, or deploy the evaluator with that
 row's window raised to match.
 
+### The sealed status's schema
+
+`status.sealed` starts with the four bytes `RSTS` and, in the two bytes
+behind them, its schema as a big-endian number:
+`od -An -tu1 -j4 -N2 <state>/status.sealed` prints `0 3` for schema 3. A
+build seals one schema, the `schema` of the
+`crates/kestrike/src/failover/report/status_contract.json` it ships, and a
+reader built for one schema accepts that schema alone: it refuses a status
+of another by name, `Schema { found: <n> }`, ahead of the key lookup and
+the tag. The status line and `status.json` carry the same fields under
+every schema, and the `format` of `status.json` numbers that document
+alone.
+
+Each run prints the schema it seals once, as the line `status_schema=<n>`
+on standard output, ahead of the status line of the first tick whose
+sealed status it published. A run that ends before it publishes a sealed
+status prints no such line. Under the unit the line stands in the journal, so a
+reader of the journal learns the schema without the state directory, which
+is private to the service's user:
+`journalctl _SYSTEMD_INVOCATION_ID="$(systemctl show -p InvocationID --value kestrike-reconciler)" | grep status_schema=`.
+Each start of the unit is one invocation, so the match prints the running
+service's line alone and leaves out the line of an earlier run, a run of
+another build among them. That line is the one read of the schema the
+running service seals. Where the match prints no line, record the running
+schema as unread: the run has published no sealed status yet, its build
+prints no such line, or the journal has dropped the line of a long run.
+The `od` command above reads the schema of the file it is given, and
+`status.sealed` is a leftover file: it stays in the state directory from
+the run that last published one, an ended run and a run of another build
+among them, until a later tick replaces or removes it.
+
+A start on a build that seals another schema than the evaluator's reader
+accepts runs as every other start: the unit starts, prints its line at
+every tick and writes a fresh and complete `status.json`. The evaluator
+accepts no status of the zone from that start on, so `status-absent` fires
+after its window and every other row that reads the status stays quiet,
+the pages among them, as each row's `missing` member states. Before the
+first start of a reconciler executable in a zone, read the schema that
+executable seals from that executable and see that the evaluator holds a
+reader for it, built from the status contract of that executable's build,
+beside its reader for the schema the running service seals
+([RB-activation step 11](../runbooks/failover/RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares)
+makes this a check ahead of the start and holds the start until the
+reader is shown). The check is the default of every such start: it covers
+a zone whose running schema is unread, a zone with no running service, a
+stopped unit among them, and a zone's first reconciler start. It is
+waived only where both schemas are read and equal: the schema read from
+that executable and the schema the running service seals, read from the
+running invocation's line as the paragraph above states. The `schema` of
+a checkout's `status_contract.json` is no read of the schema an
+executable seals. The
+evaluator keeps the earlier reader until no reconciler executable that a
+zone's deployment can start seals its schema, the installed executable of
+a unit that is stopped, held after an exit or between two restarts and a
+retained rollback executable among them, and the evaluator has read each
+status sealed in it or that status is discarded on record, the
+`status.sealed` that an ended or failed run left in its state directory
+and a copy the collector holds among them, on a step up of the schema and
+on a return to the earlier one alike.
+
+The deploy gate compares no status schema. Its format table lists the
+formats that one build of the fleet reads from another, and the status is
+none of them: the reconciler seals each status whole at its tick and the
+evaluator of its build reads it (FLEET-READ in
+`crates/kestrike/src/failover/rollout/formats.rs`). So a wave and a
+rollback between host builds are admitted across a step of the status
+schema, and the step's migration is the evaluator's reader, as the
+paragraph above and the paragraph on the status schema in
+`docs/runbooks/failover/RB-rollback.md` state.
+
 ## Verdict output
 
 `verdict` prints its lines on standard output, each value under its variant
@@ -474,8 +573,11 @@ kestrike-reconciler: verdict zone=<zone> volumes=<complete|incomplete> observati
 A complete read adds ` listed=<n>` to that line. `<zone>` is the zone's
 number. `volumes` is the loop's completeness of a volume read, in one word
 for both describe actions: `complete` when the listing's result is whole and
-names each volume in one form, the test behind `complete.volumes` of a tick
-(`one_form` in `crates/kestrike/src/failover/zone_loop/observe.rs`). A
+names each volume in one form, the read behind `complete.volumes` of a tick:
+the command and the loop's tick make it through one function, the one that
+feeds a listing to a volume memory (`volume_read` in
+`crates/kestrike/src/failover/zone_loop/observe.rs`, with the form test
+`one_form` inside it). A
 listing names a volume in one form when every row it holds for the volume
 states the same state and status, the same attachment entries in any order,
 the same capacity and the same layout. An attachment entry is the
@@ -546,9 +648,15 @@ loads the configuration file as it stands at the run, where the service
 keeps the region, the zone name, the `pages` and the `loss_ticks` it loaded
 at its start. It holds no credentials at its start, so its one read begins
 with a read of the instance role's credentials through IMDSv2, for which it
-waits at most 500 ms, where the service signs with the credentials it holds
-until they near their end. A run and a tick of the service can therefore
-differ with no change at the provider between them.
+waits at most 500 ms. The service signs with the credentials it holds for as
+long as the host's wall clock reads them unexpired: once less than 10
+minutes of their lifetime remain (`REFRESH_MARGIN` in
+`crates/kestrike-aws/src/credentials.rs`), a read first attempts one refresh
+under its deadline. Where that refresh fails, it signs with the held
+credentials still if a reading taken behind the refresh finds them
+unexpired, and sends no request if it finds them expired. A run and a tick
+of the service can therefore differ with no change at the provider between
+them.
 
 ## Deployment
 
@@ -613,8 +721,22 @@ configuration its module takes the zone's bounds alone, beside the volume
 listing, the boot clock and a writer: it builds no store table, and a crate
 test holds its text free of the names that reach the state directory, the
 store client and the table. A second test holds that the module's run
-creates no entry at the configured `state` path, and a third that the binary
-hands that run the bounds, the volume listing, the boot clock and standard
-output and returns its exit code. The third reads the binary's text: no
-test runs the binary's `verdict` over a configuration that loads, since
-that run would call EC2.
+creates no entry at the configured `state` path and, by the modification
+time of the directory that holds its files, makes no entry there that it
+removes again; a run that set that time back itself would pass it. The
+binary hands the zone's bounds and the volume listing it built to one
+function of the crate,
+`process::verdict`, which runs the command over the process's boot clock and
+standard output and returns its exit code. The crate's tests run that
+function over a volume listing of their own, each in a process of its own,
+and hold its lines on standard output, its empty standard error, its exit
+code and what the directory that holds its files held ahead of the run. No
+test runs the binary's own `verdict` over a configuration that loads, since
+the listing the binary builds would call EC2: the dispatch of such a
+command line to `verdict`, the construction of that listing and its
+hand-over are the statements of the binary that no test runs, and a crate
+test over the binary's source holds the body of its `verdict` function and
+the statements of `main` ahead of its dispatch free of the names by which
+the binary opens the state directory and the store table. The branch of
+`process::verdict` for a boot clock that fails to read is run by no test
+either, since the clock is the process's own.

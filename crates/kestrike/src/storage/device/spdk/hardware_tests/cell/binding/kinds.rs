@@ -2,6 +2,15 @@
 //!
 //! A release that moves the function back to the kernel driver itself writes the saved override once the stated serial resolves to the recorded address, namespace and geometry. It reads that identity again at each poll for the time its caller has left, and a release whose time passes refuses with the record in place.
 
+#[cfg(test)]
+#[path = "kinds_tests.rs"]
+mod tests;
+
+#[cfg(test)]
+macro_rules! unit_test {
+    ($($test:tt)*) => { $crate::command_unit_test! { $($test)* } };
+}
+
 use std::cell::Cell;
 use std::fs::{self, File};
 use std::io;
@@ -1005,8 +1014,9 @@ fn stop_command(var: Var<'_>) -> i32 {
 const NOTE: &str = "\
 The shared usage text names the cases of kind ebs. This entry binds a local NVMe disk (kind nvme), an st1
 volume (kind hdd) or a directly attached rotating disk (kind hdd with a stated serial): run its own ignored
-case in place of the case that text names:
+case, or the measure binary's subcommand kinds-<case>, in place of the case that text names:
   <test executable> --ignored --exact storage::device::spdk::hardware_tests::cell::binding::kinds::<case> --nocapture
+  <binary> kinds-<case>
 with that text's variables and three of its own:
   KESTRIKE_CELL_VOLUME       the cache's name under nvme, the volume ID under hdd of an st1 volume; the
                              cache's name under hdd of a directly attached disk
@@ -1118,7 +1128,3 @@ fn start() {
 fn stop() {
     run("stop", stop_command);
 }
-
-#[cfg(test)]
-#[path = "kinds_tests.rs"]
-mod tests;

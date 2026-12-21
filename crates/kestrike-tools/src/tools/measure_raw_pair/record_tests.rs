@@ -11,14 +11,15 @@ use crate::tools::measure_raw_pair::derive::tests::{
     lossy, lost, nearest, tenthed, waited,
 };
 use crate::tools::measure_raw_pair::raw::tests::{
-    armed, counted, drained, read, read_for, samples, samples_at, taped, with_part, workload,
-    workload_at,
+    COMMIT, PATCHES, UNASKED, armed, counted, drained, paged, read, read_for, samples, samples_at,
+    silent, taped, with_part, workload, workload_at,
 };
 use crate::tools::measure_raw_pair::raw::{Counts, Part, Raw, Snapshot, Which};
 
-/// The record under the four values the cases pass.
+/// The record of the two files under the four values the cases pass and the fixture's reference: the
+/// fixture headers' commit and patch set.
 fn text(workload: &Workload, volume: &Raw, wire: &Raw) -> String {
-    super::text(workload, volume, wire, &given())
+    super::text(workload, volume, wire, &given(), (COMMIT, PATCHES))
 }
 
 fn member<'v>(value: &'v Value, key: &str) -> &'v Value {
@@ -124,6 +125,16 @@ fn the_record_holds_both_headers_and_each_part_s_figures() {
         record.ends_with("}\n") && record.lines().count() == 1,
         "one line"
     );
+    // The reference is the record's last member.
+    let reference =
+        format!(",\"reference\":{{\"commit\":\"{COMMIT}\",\"patches\":\"{PATCHES}\"}}}}\n");
+    assert!(record.starts_with("{\"kind\":\"io2\",\"volume\":{") && record.ends_with(&reference));
+    let other = super::text(&workload(), &volume, &wire, &given(), (PATCHES, COMMIT));
+    let (body, swapped) = (
+        record.strip_suffix(&reference),
+        other.len() - reference.len(),
+    );
+    assert_eq!(body, Some(&other[..swapped]), "no other member moves");
     let value = parse(record.as_bytes()).expect("the record is one JSON value");
     assert_eq!(member(&value, "kind"), &Value::Text("io2".to_owned()));
     let (device, transport) = (member(&value, "volume"), member(&value, "wire"));
@@ -523,7 +534,7 @@ fn the_record_names_the_arm_of_the_volume_s_run() {
     assert_eq!(text(&workload(), &holding, &wire), named);
     let reads = read(Which::Volume, &armed(None, true)).unwrap();
     let record = text(&workload(), &reads, &wire);
-    assert!(record.contains(&format!("{large}\"reads_only\":true,\"plan_sha256\"")));
+    assert!(record.contains(&format!("{large}\"reads_only\":true,\"install_patches\"")));
     let ((volume, _), (whole, _)) = (recorded(&reads, &wire), recorded(&default, &wire));
     assert_eq!(
         parts(&volume)[1..],
@@ -564,8 +575,10 @@ fn readings(
 /// tenths' bytes sum to the bytes the part's rate counts, and the least and the greatest tenth of the part
 /// `hit`, the slower of the two hit parts, are the low and the high of the line `hit-throughput`. The caps are
 /// the hits' and the fills', and no part names a regime: the controls for their depth, and `hit` and `fill`
-/// for a count that did not rise and tenths that differ by more than a twentieth of their rate. The record
-/// ends with the four values as given and each direction's cap, peak's term and threshold, rounded down.
+/// for a count that did not rise and tenths that differ by more than a twentieth of their rate. The member
+/// `allowance` ends with the four values as given and each direction's cap, peak's term and threshold,
+/// rounded down. The member `reference`, with the fixture's commit and patch set, follows `allowance` and
+/// closes the record.
 #[test]
 fn each_rate_part_of_the_wire_holds_the_readings_of_the_regime_s_rule() {
     let (volume, wire) = fixture();
@@ -636,8 +649,10 @@ fn each_rate_part_of_the_wire_holds_the_readings_of_the_regime_s_rule() {
                   \"hit\":{\"cap_bytes_per_s\":454865233,\"peak_bytes_per_s\":1819460932,\
                   \"threshold_bytes_per_s\":909730466},\
                   \"fill\":{\"cap_bytes_per_s\":453357029,\"peak_bytes_per_s\":1813428116,\
-                  \"threshold_bytes_per_s\":906714058}}}\n";
-    assert!(record.ends_with(stated), "{record}");
+                  \"threshold_bytes_per_s\":906714058}}";
+    let reference =
+        format!(",\"reference\":{{\"commit\":\"{COMMIT}\",\"patches\":\"{PATCHES}\"}}}}\n");
+    assert!(record.ends_with(&[stated, &reference].concat()), "{record}");
     // The four values are the ones given: another name, other rates and another share stand as given,
     // with the terms of those rates.
     let other = Given {
@@ -646,14 +661,14 @@ fn each_rate_part_of_the_wire_holds_the_readings_of_the_regime_s_rule() {
         share: (3, 7),
         rule: "another rule".to_owned(),
     };
-    let record = super::text(&workload(), &volume, &wire, &other);
+    let record = super::text(&workload(), &volume, &wire, &other, (COMMIT, PATCHES));
     let stated = "\"allowance\":{\"rule\":\"another rule\",\
                   \"sustained_bits_per_s\":1000000000,\"peak_bits_per_s\":1500000000,\"share\":[3,7],\
                   \"hit\":{\"cap_bytes_per_s\":121297395,\"peak_bytes_per_s\":181946093,\
                   \"threshold_bytes_per_s\":90973046},\
                   \"fill\":{\"cap_bytes_per_s\":120895207,\"peak_bytes_per_s\":181342811,\
-                  \"threshold_bytes_per_s\":90671405}}}\n";
-    assert!(record.ends_with(stated), "{record}");
+                  \"threshold_bytes_per_s\":90671405}}";
+    assert!(record.ends_with(&[stated, &reference].concat()), "{record}");
     let caps = |cap: u64| {
         record
             .matches(&format!("\"cap_bytes_per_s\":{cap},\"regime\""))
@@ -693,7 +708,13 @@ fn a_part_s_rate_and_tenths_stand_over_the_workload_s_span() {
     };
     let risen = [bound(port(7)), bound(port(12))];
     let made = counted(tenthed("hit", false, [250; 10]), risen);
-    let record = super::text(&longer, &volume, &with_part(wire, 2, made), &given());
+    let record = super::text(
+        &longer,
+        &volume,
+        &with_part(wire, 2, made),
+        &given(),
+        (COMMIT, PATCHES),
+    );
     let texts = [
         r#"{"client":[7,0,0,0,0],"owner":null}"#,
         r#"{"client":[12,0,0,0,0],"owner":null}"#,
@@ -818,4 +839,71 @@ fn the_record_names_a_made_part_s_regime_or_says_why_it_names_none() {
         ("\"baseline\"", &[]),
     );
     assert!(record.contains(&read), "{read}");
+}
+
+/// Each part of the volume holds its two readings of the statistics page, `page_open` and `page_close`,
+/// behind its other members and ahead of its operations, and no part of the wire holds either. For a file
+/// that holds no page line each of the ten members states that, in the failed form. For a file with both
+/// readings at every part the record is that record with each pair of members replaced by the part's own: the
+/// stamps of the fixture's page lines, 6 and 5 microseconds ahead of the part's begin and 1 and 2 behind its
+/// end, the sequence numbers 1 to 10 in the file's order, the counters with reads and writes apart, the four
+/// exceeded times and each histogram's bins, with no member for a queue length and none that is a difference
+/// of two readings. For a file whose first reading did not return each member holds its reason, and each part
+/// behind the first holds its look as `page_look` behind them.
+#[test]
+fn each_part_of_the_volume_holds_its_readings_of_the_statistics_page() {
+    let (bare, wire) = fixture();
+    let plain = text(&workload(), &bare, &wire);
+    let unheld = r#""page_open":{"failed":"the file holds no page line"},"page_close":{"failed":"the file holds no page line"},"ops":"#;
+    assert_eq!(plain.matches(unheld).count(), 5);
+    let (volume, transport) = plain.split_once(",\"wire\":").unwrap();
+    assert_eq!(volume.matches("\"page_").count(), 10);
+    assert!(!transport.contains("page"));
+    let spans = [
+        (1000, 6_021_000),
+        (6_021_010, 7_021_010),
+        (7_021_020, 8_021_020),
+        (8_021_030, 9_021_030),
+        (9_021_040, 10_021_040),
+    ];
+    let page = |asked_us: u64, sequence: usize| {
+        format!(
+            r#"{{"asked_us":{asked_us},"returned_us":{},"sequence":{sequence},"read":{{"ops":11,"bytes":13,"time_us":15}},"write":{{"ops":12,"bytes":14,"time_us":16}},"exceeded":{{"volume_iops_us":17,"volume_throughput_us":18,"instance_iops_us":19,"instance_throughput_us":20}},"read_latency":[[0,128,5],[128,256,7]],"write_latency":[[256,512,9]]}}"#,
+            asked_us + 1
+        )
+    };
+    let mut expected = plain.clone();
+    for (place, (begin_us, end_us)) in spans.into_iter().enumerate() {
+        let members = format!(
+            "\"page_open\":{},\"page_close\":{},\"ops\":",
+            page(begin_us - 6, 2 * place + 1),
+            page(end_us + 1, 2 * place + 2)
+        );
+        expected = expected.replacen(unheld, &members, 1);
+    }
+    let held = read(Which::Volume, &paged(&samples(Which::Volume, 3))).unwrap();
+    assert_eq!(text(&workload(), &held, &wire), expected);
+    let unanswered = "the reading asked at 994 did not return inside 1000000 microseconds";
+    let words = ["not ended", "ended", "ended", "ended"];
+    let quiet = silent(&samples(Which::Volume, 3), unanswered, words);
+    let quiet = read(Which::Volume, &quiet).unwrap();
+    let mut expected = plain.clone();
+    for (place, (begin_us, _)) in spans.into_iter().enumerate() {
+        let (open, look) = match place {
+            0 => (unanswered, String::new()),
+            _ => (
+                UNASKED,
+                format!(
+                    "\"page_look\":{{\"at_us\":{},\"command\":\"{}\"}},",
+                    begin_us - 3,
+                    words[place - 1]
+                ),
+            ),
+        };
+        let members = format!(
+            "\"page_open\":{{\"failed\":\"{open}\"}},\"page_close\":{{\"failed\":\"{UNASKED}\"}},{look}\"ops\":"
+        );
+        expected = expected.replacen(unheld, &members, 1);
+    }
+    assert_eq!(text(&workload(), &quiet, &wire), expected);
 }

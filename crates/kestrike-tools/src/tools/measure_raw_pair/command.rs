@@ -1,8 +1,8 @@
 //! `measure-raw-pair plan --workload FILE` prints the plan the raw cases run by, and
-//! `measure-raw-pair lines --workload FILE --volume FILE --wire FILE --sustained-bits-per-s N
-//! --peak-bits-per-s N --share N/D --rule NAME [--record FILE]` checks the two raw
-//! samples files against the tape and prints a `MEASURE` line for each of the kind's seven rows that has a
-//! value.
+//! `measure-raw-pair lines --workload FILE --volume FILE --wire FILE --reference FILE [--record FILE]
+//! --sustained-bits-per-s N --peak-bits-per-s N --share N/D --rule NAME` checks
+//! the two raw samples files against the tape and against the run's reference, and prints a `MEASURE` line
+//! for each of the kind's seven rows that has a value.
 //!
 //! `run` returns the exit status: 0 once the plan or the lines are written whole, 1 for an input refused or
 //! unread and for a record that is not created, 2 for a usage fault or a target other than 64-bit Linux on
@@ -11,6 +11,18 @@
 //! or 2 leaves standard output empty and creates no record.
 //! A workload whose open part holds more rows than a part of a raw samples file may is a refused input, for
 //! every word: no raw case's file of it would be read.
+//! For `lines`, a samples file whose header lacks `install_patches` or `commit_patches`, states `null` for
+//! the first or states two digests that differ is a refused input as well, named with both members as it
+//! states them: no line is printed from a writer that linked another patch set than the one its build read.
+//! So is a pair whose two files state two patch sets: both name one commit, and one commit holds one patch
+//! set.
+//! A header's `commit_patches` is what the writer's build read: the digest of the patch directory of the
+//! checkout the writer was built in, which is the commit's only where that checkout held the commit's
+//! patches. So `lines` takes a reference, a file of one line that names a commit and the digest of that
+//! commit's patch set, taken from the commit's objects ahead of the samples, and refuses a pair that names
+//! another commit or states another patch set, also where the two files agree with each other: agreement of
+//! the two headers is no reference. A run that derives lines states the reference's commit and digest in one
+//! sentence on standard error and, with `--record`, in the record's last member.
 
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
@@ -22,18 +34,21 @@ use std::path::{Path, PathBuf};
 use super::allowance::Given;
 use super::raw::{Opened, Which};
 use super::schedule::{self, Schedule};
-use super::{NAME, derive, plan, record};
-use crate::measure::input;
+use super::{NAME, arrival, derive, plan, record};
 use crate::measure::workload::Workload;
+use crate::measure::{input, sha256};
 
 const FILE_MAX_BYTES: u64 = 1 << 20;
+/// The bytes of a reference file, which is read up to that many: a commit of 40 digits, one space, a patch
+/// set's digest of 64 digits and one line feed.
+const REFERENCE_BYTES: u64 = 106;
 /// What a raw case adds to the samples path it is given for the file's second name, which the file holds until
 /// the case's verdict has passed. [`samples`] refuses a path under it.
 pub(super) const PENDING: &str = ".pending";
 
 pub const USAGE: &str = "usage: measure-raw-pair plan --workload FILE
-       measure-raw-pair lines --workload FILE --volume FILE --wire FILE --sustained-bits-per-s N
-                              --peak-bits-per-s N --share N/D --rule NAME [--record FILE]
+       measure-raw-pair lines --workload FILE --volume FILE --wire FILE --reference FILE [--record FILE]
+                              --sustained-bits-per-s N --peak-bits-per-s N --share N/D --rule NAME
 plan prints the figures of the workload file that the raw cases of the cache crate's test build run by, one
 line each: object_bytes, metadata_bytes, population_objects, volume_gib, concurrency, steady_s, saturation_s
 and raw_flush, each name and its values separated by single spaces.
@@ -41,10 +56,14 @@ lines reads the raw samples file of the volume and of the wire, builds the tape 
 workload file, in memory and whole, about 30 bytes for each row of the tape, since the tape's digest is
 taken of all of it, and refuses a file unless: each of its lines is one value of the form, with its
 members in the form's order and no white space around it; its header names the workload's kind, its digest,
-one of its seeds and a commit of 40 lowercase hexadecimal digits; both headers name one seed and one commit;
-its facts follow the derivation and end with the SHA-256 of the plan that plan prints for the workload and
-the SHA-256 of the tape of the workload and the header's seed, so a file that a raw case ran by another
-plan or by another tape is refused; the workload asks for no flush and for no span of the volume above 95
+one of its seeds and a commit of 40 lowercase hexadecimal digits; both headers name one seed and one commit
+and state one patch set; its facts follow the derivation and end with the SHA-256 of the plan that plan
+prints for the workload and the SHA-256 of the tape of the workload and the header's seed, so a file that
+a raw case ran by another plan or by another tape is refused; ahead of those two its facts state
+install_patches, the SHA-256 on the Patches line of the build record of the native install that the
+file's writer linked, or null where that install gave none, and commit_patches, the SHA-256 of the patch
+directory of the checkout that writer was built in, each 64 lowercase hexadecimal digits, and the two are one
+digest; the workload asks for no flush and for no span of the volume above 95
 GiB, which the raw volume case refuses, and holds no object of more than 64 DATA datagrams or of more than
 255 commands at the volume's stated block and transfer, which the raw cases refuse as well, also where the
 header's facts are those the sizes give; the workload's concurrency objects of the longest class take, at
@@ -96,8 +115,11 @@ Each of the three prints as the smaller of that figure and the row's cap, whiche
 slower: the cap is the wire's limit at the client class's sustained rate, which the paragraph on the four
 values below derives, and a sentence on standard error names a row with a figure above it, with the three
 figures and the cap. A
-rate and its ten parts are taken over a rate part's first saturation_s, the span in which the raw cases
-hold the part at its depth: a row that ends at or behind that span's end counts for no rate. The bound on a
+rate and its ten parts are taken over a rate part's first saturation_s, the span in which the turns begin
+on which the raw cases
+start the part's rows: the volume's case and the wire's in a part of fills hold the part at its depth there,
+and a part of hits of the wire has at most its depth in flight, and the depth again on the first turn on
+which no receipt waits. A row that ends at or behind that span's end counts for no rate. The bound on a
 throughput line holds by record size for each raw rate part a throughput row reads, the volume's and the
 wire's at depth concurrency: where a record size of positive weight has no row that started inside that
 span, or more than one in a thousand of the rows of one record size that started inside it ended otherwise,
@@ -121,6 +143,24 @@ slot time than the bound allows, or where a part at depth concurrency holds no
 counting row that ends inside its saturation_s: no line is printed for it, and one sentence on standard
 error names the cause. Exit 0 says that each line with a value is written whole, and not that seven lines
 are.
+Behind those sentences lines states on standard error the arrival's form of the volume's open part, one
+sentence that says what the figures are and one for each body size of the workload, the classes of one
+body size taken together. The part's rows are walked in the order they started, each against the greatest
+end of the rows before it: a read arrived beside a request in flight where it starts below that end, behind
+a gap shorter than 250 microseconds with none in flight where it starts fewer than 250 microseconds at or
+behind it, idle behind 250 microseconds or more with none in flight from there on, and first or with an
+unknown predecessor where no row stands before it. Every row is a request in the walk, a write and a row
+that did not end ok among them, and beside is read from requests and not from commands, so a large read
+counts as holding between two of its commands. The held read of a run that held one is no row and stands in
+no form: for such a file the first sentence says that each form is of the rows alone and that none says the
+volume was idle. For each form the sentence gives the count of the reads that
+ended ok and the nearest-rank median of their end less their start in microseconds, then the idle share of
+the arrivals whose form is known as a decimal rounded down to a thousandth, the count of the reads that
+ended otherwise, and the lag of a start behind its intended time at its median, its 99th percentile and its
+greatest value over the reads of either outcome; the record's lag_us also takes the writes and can stand
+above that greatest value. A figure that no row gives reads none. The figures are an observation: they
+enter no line and no record, and nothing compares them with another file's. They are ranked in lists of 16
+bytes for each read of the part, which can hold up to twice their rows while they grow.
 lines reads no verdict of a raw case: it judges the two files it is given, and a samples file holds no mark
 of whether its case passed. A raw case writes its samples file under the path it is given with the suffix
 .pending and gives the file that path as its last act, behind every check of its verdict, by a link that
@@ -134,7 +174,38 @@ that fails or is stopped while it settles the name can leave the file at the pat
 files of cases that exited 0, and no other.
 On the wire that case is the pinger; that the responder passed as well is read from the responder's own
 status, which no samples file shows.
-A volume's file names the arm of its run in its facts, between large_commands and the two digests, and
+lines prints no line of record from a file whose writer linked a native install of another patch set than
+the one its build read: it refuses a file whose facts lack install_patches or commit_patches, state null for
+install_patches, the mark of an install that gave no patch set, or state two digests that differ, with
+exit 1, standard output empty and no record created, whichever of the two files it is, so no line is
+printed from the other file either. A member of another form than 64 lowercase hexadecimal digits is
+refused the same way, also where both members hold one text. The sentence on standard error names the file
+and both members as the file states them. It refuses a pair whose two files state two patch sets, with
+both paths and both digests: both files name one commit, and one commit holds one patch set. A raw case
+takes the two from constants of its executable's build, which read the install's build record and the
+patch directory of the checkout it ran in, and reads no file for them at its run. The tool links no install:
+it holds a file to what its header states.
+--reference FILE is required. FILE holds one line of 106 bytes and no other byte: a commit of 40 lowercase
+hexadecimal digits, one space, the SHA-256 of that commit's patch set, 64 lowercase hexadecimal digits, and a
+line feed. lines refuses, with exit 1, standard output empty and no record created, a reference that is
+absent, unread, longer or of another form, and a pair of samples files that names another commit than the
+reference's or states another patch set than its digest, also where the two files agree with each other:
+the sentence on standard error names both paths, the commit and the patch set they state, and the
+reference's commit and digest. A writer's commit_patches is the digest of the patches its checkout held, so
+two files of one checkout with an uncommitted patch agree with each other and not with the commit they
+name. The digest of a reference is taken from the commit's objects, ahead of the samples and never from the
+files of a build tree, by the rule the build and native-install patches share. On a host with a clone:
+git --no-replace-objects ls-tree COMMIT crates/spdk-sys/native/patches/ lists the commit's patches, each
+line as 100644 blob, an object's id and the path; git --no-replace-objects cat-file blob ID writes each
+object's bytes into a file of its name under NEW/crates/spdk-sys/native/patches, for a new directory NEW;
+bash scripts/tool.sh native-install patches NEW/crates/spdk-sys/native then prints the digest. An entry
+that is listed otherwise, a link or a directory among them, has no reference by this recipe, which reads
+no attribute, no replacement object and no file of a work tree. The tool
+checks no signature: a reference is as good as the party that wrote it, and the order that issues a run
+names the commit, the digest and the SHA-256 of the reference file ahead of the run. A run that derives
+lines states the reference in one sentence on standard error, behind the sentences of its files, and with
+--record in the record's last member, reference, an object of commit and patches.
+A volume's file names the arm of its run in its facts, between large_commands and the two patch sets, and
 lines reads the file by the arm it names. held_read_offset_bytes, the byte at the end of the workload's
 span, is a run of the raw volume case under KESTRIKE_RAW_HELD_READ=1, which held one read of one block
 there in flight through its open part: behind the open part its file holds one line of the held reads by
@@ -145,6 +216,18 @@ population alone, so fill-latency-p99 and fill-throughput print no line for it. 
 it holds the header as written and, in the open part of a run that held a read, the held reads by outcome
 under held_read. No line carries a mark of the arm, so for such a file the first sentence on standard error
 names it. A file that states neither is the default run's.
+A volume's file holds the raw volume case's two readings of the volume's statistics page at every part, the
+open reading's lines ahead of the part's opening line and the close reading's behind its closing line, or a
+page line at none, as a file written ahead of those readings does: lines refuses a file that holds a page
+line at some parts alone. A reading that returned a page is three lines: its counters, reads and writes
+apart, with the case's clock at the request and at the return and the driver's sequence number of the
+reading, and the bins of each of the page's two histograms, 64 at the most. A reading that gave no page is
+one line with its reason in words. Behind a reading that did not return or came out of sequence the case
+asks no further page, and
+one line ahead of each later part's open reading states its look at whether the unanswered page command had
+ended. lines holds these lines to their form, their stamps to the case's order, by which a reading that
+returned a page stands outside every part's span, and a look to its place, and compares no two readings.
+The wire's file holds no page line.
 Each line of a rate part of the wire's file, its opening line and its closing line, holds one member more
 behind its stamp: counters, an object of client and owner, the allowance counters of the pinger's port and of
 the responder's as the raw wire case read them ahead of the part's begin and behind its end, outside the
@@ -179,7 +262,13 @@ counts, the median, p90 and p99 of each class, of the device and of the transpor
 are the ones the latency lines add; and for either file's open part, under lag_us, the largest start of a
 row behind its intended send in microseconds, the device's and the transport's apart; and for each rate
 part of the wire, under lost_share, the share of its slot time that its lost exchanges held, a number of
-three decimals rounded up; and for each rate part of the wire the readings the regime's rule reads, the
+three decimals rounded up; and for each part of the volume, under page_open and page_close, its two
+readings of the statistics page as the file's page lines state them, the stamps, the sequence number, the
+counters and the bins of one that returned a page and failed with the reason in words of one that gave
+none, which a file that holds no page line states of every reading, and under page_look the case's look
+where the part holds one. The record holds the readings as the case took them: no difference of two, no
+queue length and no age of a page. For each rate part of the wire the record holds the readings the
+regime's rule reads, the
 parts hit-1 and fill-1 as hit and fill: under counters the two snapshots as the file holds them, begin and
 end, and under differences each count's rise between them, null for a count where either snapshot holds
 none of the port or the count stands lower at the end than at the begin, so a count that is missing or was
@@ -229,9 +318,43 @@ pub enum Word {
     Lines {
         volume: PathBuf,
         wire: PathBuf,
+        reference: PathBuf,
         given: Given,
         record: Option<PathBuf>,
     },
+}
+
+/// What the order of a run states of the build its two writers were to come from: a commit and the digest
+/// of that commit's patch set, taken from the commit's objects by the rule the binding crate's build and
+/// the word `native-install patches` share. The tool checks no signature of it.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Reference {
+    commit: String,
+    patches: String,
+}
+
+impl Reference {
+    /// Reads the bytes of a reference file: one line of a commit of 40 lowercase hexadecimal digits, one
+    /// space, a patch set's digest of 64 lowercase hexadecimal digits and a line feed, and no other byte.
+    ///
+    /// # Errors
+    ///
+    /// The sentence of the form for any other content.
+    pub fn read(bytes: &[u8]) -> Result<Self, String> {
+        let form = "holds no reference: one line of a commit of 40 lowercase hexadecimal digits, one space \
+                    and a patch set's digest of 64 lowercase hexadecimal digits";
+        let line = std::str::from_utf8(bytes).ok();
+        let line = line.and_then(|text| text.strip_suffix('\n')).ok_or(form)?;
+        let (commit, patches) = line.split_once(' ').ok_or(form)?;
+        let digit = |byte: u8| matches!(byte, b'0'..=b'9' | b'a'..=b'f');
+        if commit.len() != 40 || !commit.bytes().all(digit) || !sha256::is_hex(patches) {
+            return Err(form.to_owned());
+        }
+        Ok(Self {
+            commit: commit.to_owned(),
+            patches: patches.to_owned(),
+        })
+    }
 }
 
 /// The workload `bytes` hold, where a raw case's file of it would be read: the workload reader takes the bytes,
@@ -310,19 +433,31 @@ pub fn arguments(args: &[OsString]) -> Result<(Word, PathBuf), String> {
                 "--workload",
                 "--volume",
                 "--wire",
+                "--reference",
                 "--record",
                 "--sustained-bits-per-s",
                 "--peak-bits-per-s",
                 "--share",
                 "--rule",
             ];
-            let [workload, volume, wire, record, sustained, peak, share, rule] =
-                input::flags(rest, names)?;
+            let [
+                workload,
+                volume,
+                wire,
+                reference,
+                record,
+                sustained,
+                peak,
+                share,
+                rule,
+            ] = input::flags(rest, names)?;
             let (volume, wire) = (path(volume, "--volume")?, path(wire, "--wire")?);
+            let reference = path(reference, "--reference")?;
             let workload = path(workload, "--workload")?;
             let word = Word::Lines {
                 volume,
                 wire,
+                reference,
                 given: given([sustained, peak, share, rule])?,
                 record: record.map(PathBuf::from),
             };
@@ -364,16 +499,20 @@ fn samples(path: &Path) -> io::Result<File> {
     }
 }
 
-/// Reads the volume's and the wire's samples files against `workload` and derives the output under the four
-/// values `given`, with the record where `record` asks for it.
+/// Reads the volume's and the wire's samples files against `workload` and against `reference`, and derives
+/// the output under the four values `given`, with the record where `record` asks for it. The sentences of
+/// the two files end with the arrival's form of the volume's open part, which stands in no line and no
+/// record. The output's last note states the reference, and so does the record's last member.
 ///
 /// # Errors
 ///
-/// A file that is unread or refused, with its path, and two headers of two seeds or of two commits.
+/// A file that is unread or refused, with its path, two headers of two seeds, of two commits or of two
+/// patch sets, and a pair that names another commit than the reference's or states another patch set.
 pub fn judged(
     workload: &Workload,
     volume: &Path,
     wire: &Path,
+    reference: &Reference,
     given: &Given,
     record: bool,
 ) -> Result<Output, String> {
@@ -396,6 +535,24 @@ pub fn judged(
             "{volume:?} names the commit {built} and {wire:?} the commit {other}"
         ));
     }
+    // Both files name one commit, and a checkout of one commit holds one patch directory: two patch sets
+    // under one commit show two checkouts, of which one at the least held other patches than the commit's.
+    if device.patches() != transport.patches() {
+        let (built, other) = (device.patches(), transport.patches());
+        return Err(format!(
+            "{volume:?} states the patch set {built} and {wire:?} the patch set {other}"
+        ));
+    }
+    // The two files agree with each other, which shows one checkout and no commit: a file states the
+    // patches its writer's checkout held. The reference states the commit's own.
+    let Reference { commit, patches } = reference;
+    if device.commit() != commit || device.patches() != patches {
+        let (built, stated) = (device.commit(), device.patches());
+        return Err(format!(
+            "{volume:?} and {wire:?} name the commit {built} and state the patch set {stated}, and the \
+             reference names the commit {commit} with the patch set {patches}"
+        ));
+    }
     let schedule = Schedule::of(workload, seed);
     let schedule = schedule.map_err(|unbuilt| format!("the tape of the seed {seed}: {unbuilt}"))?;
     let device = device.read(&schedule);
@@ -406,10 +563,20 @@ pub fn judged(
     // build.
     drop(schedule);
     let verdict = derive::derive(workload, &device, &transport, given);
+    let mut notes = verdict.notes().to_vec();
+    notes.extend(arrival::notes(
+        workload.object_bytes(),
+        device.open(),
+        device.held_read().is_some(),
+    ));
+    notes.push(format!(
+        "reference: the commit {commit} with the patch set {patches}"
+    ));
     Ok(Output {
         lines: verdict.text(),
-        notes: verdict.notes().to_vec(),
-        record: record.then(|| record::text(workload, &device, &transport, given)),
+        notes,
+        record: record
+            .then(|| record::text(workload, &device, &transport, given, (commit, patches))),
     })
 }
 
@@ -422,7 +589,7 @@ pub type Written = (String, Vec<String>, Option<(PathBuf, String)>);
 /// # Errors
 ///
 /// The exit status with its sentence: 2 for a usage fault or another target, 1 for an input unread or refused,
-/// a workload whose open part holds more rows than a part may among them.
+/// a workload whose open part holds more rows than a part may and a reference of another form among them.
 pub fn decided(os: &str, arch: &str, args: &[OsString]) -> Result<Written, (u8, String)> {
     let (word, path) = input::admit(os, arch, args, arguments).map_err(|reason| (2, reason))?;
     let workload = input::file(&path, FILE_MAX_BYTES).and_then(|bytes| admitted(&bytes));
@@ -432,11 +599,15 @@ pub fn decided(os: &str, arch: &str, args: &[OsString]) -> Result<Written, (u8, 
         Word::Lines {
             volume,
             wire,
+            reference,
             given,
             record,
         } => {
+            let stated = input::file(&reference, REFERENCE_BYTES);
+            let stated = stated.and_then(|bytes| Reference::read(&bytes));
+            let stated = stated.map_err(|reason| (1, format!("{reference:?}: {reason}")))?;
             let asked = record.is_some();
-            let output = judged(&workload, &volume, &wire, &given, asked);
+            let output = judged(&workload, &volume, &wire, &stated, &given, asked);
             let output = output.map_err(|reason| (1, reason))?;
             Ok((output.lines, output.notes, record.zip(output.record)))
         }

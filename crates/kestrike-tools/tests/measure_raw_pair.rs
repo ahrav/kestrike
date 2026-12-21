@@ -16,6 +16,11 @@ use crate::pre_push_checks::push::top;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 
+/// A reference in the file's form: a commit of 40 digits, one space, a patch set's digest of 64 and a
+/// line feed. No case here reads a samples file as far as its comparison with the reference.
+const REFERENCE: &str = "0123456789abcdef0123456789abcdef01234567 \
+                         0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n";
+
 /// The made workload of the measure cases.
 fn workload() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/measure/workload.json")
@@ -68,11 +73,22 @@ const GIVEN: [&str; 8] = [
 ];
 
 /// A command line of another form exits 2 with the usage on standard error and standard output empty: among
-/// them a call of `lines` that names its three files and lacks the four values.
+/// them a call of `lines` that names its three files and the four values and lacks the reference, and one
+/// that names the three files and the reference and lacks the four values.
 #[test]
 fn a_command_line_of_another_form_exits_2_with_the_usage() {
     let path = workload();
     let path = path.to_str().unwrap();
+    let files = [
+        "lines",
+        "--workload",
+        path,
+        "--volume",
+        path,
+        "--wire",
+        path,
+    ];
+    let unreferenced = [&files[..], &GIVEN].concat();
     for words in [
         &[][..],
         &["plan"],
@@ -80,6 +96,7 @@ fn a_command_line_of_another_form_exits_2_with_the_usage() {
         &["lines", "--workload", path],
         &["lines", "--workload", path, "--volume", path],
         &["lines", "--volume", path, "--wire", path],
+        &unreferenced,
         &[
             "lines",
             "--workload",
@@ -87,6 +104,8 @@ fn a_command_line_of_another_form_exits_2_with_the_usage() {
             "--volume",
             path,
             "--wire",
+            path,
+            "--reference",
             path,
         ],
         &["plan", "--workload", path, "--seed", "6"],
@@ -116,8 +135,9 @@ fn a_workload_file_unread_or_refused_exits_1_with_no_output() {
 }
 
 /// `lines` with a samples file that is absent, or that is no raw samples file of the workload, exits 1 with one
-/// sentence that names the file, standard output empty and no record created: the scratch directory holds no
-/// entry behind the two runs, and is removed as an empty directory.
+/// sentence that names the file, standard output empty and no record created, under a reference in the file's
+/// form: the scratch directory holds the case's reference alone behind the two runs, and is removed as an
+/// empty directory once the case has removed that file.
 #[test]
 fn a_samples_file_unread_or_refused_exits_1_with_no_output_and_no_record() {
     let path = workload();
@@ -128,6 +148,8 @@ fn a_samples_file_unread_or_refused_exits_1_with_no_output_and_no_record() {
     );
     let record = scratch.join("record.json");
     let absent = scratch.join("absent.samples");
+    let reference = scratch.join("reference");
+    fs::write(&reference, REFERENCE).expect("the reference is written");
     for samples in [absent.to_str().unwrap(), path] {
         let files = [
             "lines",
@@ -137,6 +159,8 @@ fn a_samples_file_unread_or_refused_exits_1_with_no_output_and_no_record() {
             samples,
             "--wire",
             samples,
+            "--reference",
+            reference.to_str().unwrap(),
             "--record",
             record.to_str().unwrap(),
         ];
@@ -147,6 +171,50 @@ fn a_samples_file_unread_or_refused_exits_1_with_no_output_and_no_record() {
         assert!(err.starts_with(&named) && err.lines().count() == 1, "{err}");
         assert!(!record.exists(), "no record for a refused input");
     }
+    fs::remove_file(&reference).expect("the reference is removed");
+    fs::remove_dir(&scratch).expect("the scratch directory holds no entry and is removed");
+}
+
+/// `lines` with a reference that is absent, or that is of another form than the file's, exits 1 with one
+/// sentence that names the reference's path, standard output empty and no record created. The reference is
+/// read ahead of the samples files, which here are no samples files: the sentence names neither. The scratch
+/// directory holds the reference of another form alone behind the two runs.
+#[test]
+fn a_reference_unread_or_of_another_form_exits_1_with_no_output_and_no_record() {
+    let path = workload();
+    let path = path.to_str().unwrap();
+    let scratch = crate::pre_push_checks::push::fresh(
+        crate::scratch_support::scratch_root(),
+        "measure-raw-pair-",
+    );
+    let record = scratch.join("record.json");
+    let absent = scratch.join("absent.reference");
+    // The form's line without its line feed.
+    let other = scratch.join("reference");
+    fs::write(&other, REFERENCE.trim_end()).expect("the reference is written");
+    for reference in [&absent, &other] {
+        let reference = reference.to_str().unwrap();
+        let files = [
+            "lines",
+            "--workload",
+            path,
+            "--volume",
+            path,
+            "--wire",
+            path,
+            "--reference",
+            reference,
+            "--record",
+            record.to_str().unwrap(),
+        ];
+        let words = [&files[..], &GIVEN].concat();
+        let (status, out, err) = ran(&words);
+        assert_eq!((status, out.as_str()), (Some(1), ""), "{reference}");
+        let named = format!("measure-raw-pair: {reference:?}: ");
+        assert!(err.starts_with(&named) && err.lines().count() == 1, "{err}");
+        assert!(!record.exists(), "no record for a refused reference");
+    }
+    fs::remove_file(&other).expect("the reference is removed");
     fs::remove_dir(&scratch).expect("the scratch directory holds no entry and is removed");
 }
 
