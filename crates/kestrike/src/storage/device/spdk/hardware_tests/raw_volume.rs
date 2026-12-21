@@ -87,10 +87,18 @@
 //!   page command is submitted, polled and answered between the parts, so the prefill stands outside every pair
 //!   of readings and no row's span holds a page command. The driver's own read of the Changed Namespace List,
 //!   which it submits behind each page command that ended on a controller that advertises namespace notices,
-//!   stands outstanding across the part that follows
-//!   and is polled at the next reading's first service call: the case makes no service call inside a part,
+//!   stands outstanding across no part. Behind a part's open reading the case services the driver until
+//!   [`StatisticsHandle::list_read_outstanding`] reads `false`, and only then begins the part: a driver that
+//!   holds its submissions until that read's verdict would take no command of the part. The wait is bounded
+//!   by [`PAGE_BOUND_US`], from a read of the clock of its own, and judged as a reading's bound is, at the
+//!   clock's read behind each service call. A list read that did not end inside it ends the run at that
+//!   reading, between two parts, with a refusal that names the list read and, apart from it, the reading.
+//!   The list read behind a close reading stands outstanding to the next reading's first service call,
+//!   which polls it, and behind the last part's to the run's end. The case makes no service call inside a
+//!   part,
 //!   so nothing is submitted to the admin queue and nothing is polled there. Behind a page of a controller
-//!   that advertises no such notices the driver reads no list. A pair's two readings stand
+//!   that advertises no such notices the driver reads no list, and the case makes no service call for one.
+//!   A pair's two readings stand
 //!   around the part with its
 //!   drain, from ahead of its begin to behind the last completion it picked, and name no narrower span. A
 //!   reading that fails is written with its reason and ends nothing, but for one that finds the driver's
@@ -101,7 +109,12 @@
 //!   reading as one it did not ask, and looks once at each later part's open, by one service call of the driver
 //!   ahead of the part's begin, whether the unanswered command has ended, by its late return or by the driver's
 //!   abandoning it. A part that began while the page command stood unanswered may hold that one command beside
-//!   its rows, which no row shows.
+//!   its rows, which no row shows. The wait for the list read does not cover that path, the one it leaves:
+//!   on a controller that advertises namespace notices, under a driver that holds its submissions from a
+//!   statistics request to the list read's verdict, the hold stands while the page command stands unanswered
+//!   and no list read is outstanding to wait for, so a part that begins then is refused at its first command
+//!   and the run ends there under the caller's abort. The case does not end such a run with a refusal at
+//!   that part's open.
 //! - GONE: a data command that the driver refuses for a lost device ends the run with that refusal where no
 //!   other command is outstanding, as a reading that finds the device lost does: the driver queued nothing
 //!   for the refused command, its queue entry goes back to the free ones, and with every entry free no
@@ -1434,10 +1447,11 @@ impl<D: Disk> Rig<'_, '_, D> {
     /// PAGE: takes one reading of the statistics page between two parts, `at` a part's `open` or its `close`,
     /// and returns the reading's lines for the samples file. Behind each page command that ended on a
     /// controller that advertises namespace notices the driver
-    /// submits a read of the Changed Namespace List by a request of its own, which stands outstanding from
-    /// that reading's return to the next reading's first service call. So on such a controller the driver
-    /// submits the first
-    /// reading's page command at the first service call behind the request and a later reading's at the
+    /// submits a read of the Changed Namespace List by a request of its own. Behind an open reading the
+    /// run waits for that read's end ahead of the part ([`listed`](Self::listed)); behind a close reading
+    /// it stands outstanding to the next reading's first service call. So on such a controller the driver
+    /// submits the page command of the run's first reading and of each close reading at the first service
+    /// call behind the request, and a later open reading's at the
     /// second, behind the call that polls the list read, and publishes the reading at the service call that
     /// finds the page command answered. Behind a page of a controller that advertises no such notices the
     /// driver reads no list, and it submits each reading's page command at the first service call. In both,
@@ -1517,14 +1531,20 @@ impl<D: Disk> Rig<'_, '_, D> {
     }
 
     /// PAGE: [`page`](Self::page) for the part `name`, `at` its `open` or its `close`, held to a driver
-    /// that still runs. A reading's page command or a look's poll can find the device lost; the run then
+    /// that still runs and, at a part's open, to one whose own read of the Changed Namespace List has
+    /// ended ([`listed`](Self::listed)). A reading's page command, a look's poll or a poll of the list read
+    /// can find the device lost; the run then
     /// ends here, between two parts and with no command of a row outstanding, ahead of the first submit
-    /// of the part behind it.
+    /// of the part behind it. So does a run whose driver's list read did not end inside its bound.
     ///
     /// # Errors
     ///
     /// A driver that latched the loss of its device, by the reading it stands behind and that reading's
-    /// last line, which holds the driver's reason where the reading was asked.
+    /// last line, which holds the driver's reason where the reading was asked. Behind an open reading on a
+    /// driver that still runs, each by the list read and, apart from it, by the reading it stands behind
+    /// with that reading's first line, which states the page's return where the page returned: a driver
+    /// that latched the loss while the case waited for the list read, and a list read that did not end
+    /// inside [`PAGE_BOUND_US`], with the two reads of the clock its wait stood between.
     fn reading(
         &mut self,
         pages: &mut Pages,
@@ -1532,12 +1552,59 @@ impl<D: Disk> Rig<'_, '_, D> {
         clock: &impl Fn() -> u64,
     ) -> Result<String, String> {
         let lines = self.page(pages, at, clock);
-        match self.disk.lost() {
-            true => Err(format!(
+        if self.disk.lost() {
+            return Err(format!(
                 "the driver's device is lost behind the {at} reading of the part {name}, which reads {}",
                 lines.lines().last().unwrap_or_default()
+            ));
+        }
+        if at != "open" {
+            return Ok(lines);
+        }
+        let listed = self.listed(pages, clock);
+        let reading = lines.lines().next().unwrap_or_default();
+        if self.disk.lost() {
+            return Err(format!(
+                "the driver's device is lost at its read of the Changed Namespace List, behind the {at} reading of the part {name}, which reads {reading}"
+            ));
+        }
+        match listed {
+            Ok(()) => Ok(lines),
+            Err((from_us, now_us)) => Err(format!(
+                "the driver's read of the Changed Namespace List did not end inside {PAGE_BOUND_US} microseconds, from {from_us} to {now_us}, behind the {at} reading of the part {name}, which reads {reading}"
             )),
-            false => Ok(lines),
+        }
+    }
+
+    /// PAGE: services the driver until its own read of the Changed Namespace List has ended, so that no
+    /// part begins while that read stands outstanding. The driver submits the read at the service call that
+    /// published a page of a controller that advertises namespace notices, and a driver that holds its
+    /// submissions from a page command's first poll to that read's verdict takes no command of a part until
+    /// then. Where no list read stands outstanding, as behind a page of a controller that advertises no such
+    /// notices, the call makes no service call and reads no clock.
+    ///
+    /// The wait is bounded by [`PAGE_BOUND_US`], from a read of the clock ahead of its first service call,
+    /// and judged as a reading's bound is: at the clock's read behind each service call, ahead of the look
+    /// at the list read, so a read that the call across the bound ended did not end inside it.
+    ///
+    /// # Errors
+    ///
+    /// A list read that did not end inside the bound: the clock's read the wait began at, and its read at or
+    /// above the bound behind that one.
+    fn listed(&mut self, pages: &Pages, clock: &impl Fn() -> u64) -> Result<(), (u64, u64)> {
+        if !pages.handle.list_read_outstanding() {
+            return Ok(());
+        }
+        let from_us = clock();
+        loop {
+            self.disk.service();
+            let now_us = clock();
+            if now_us.saturating_sub(from_us) >= PAGE_BOUND_US {
+                return Err((from_us, now_us));
+            }
+            if !pages.handle.list_read_outstanding() {
+                return Ok(());
+            }
         }
     }
 }
@@ -1606,7 +1673,9 @@ fn gone(place: &str, refusal: SubmitRefusal) -> String {
 /// writes nothing makes no prefill and runs the open part and the two read parts alone. PAGE: `pages` is the
 /// handle of `disk`'s statistics page, which the caller takes from that driver; the run takes a reading ahead
 /// of each part's begin and behind its last
-/// completion, with no row's command and no held read outstanding, and writes both with the part's lines. The
+/// completion, with no row's command and no held read outstanding, and writes both with the part's lines.
+/// Behind each open reading it waits for the end of the driver's read of the Changed Namespace List, so no
+/// part begins while that read stands outstanding. The
 /// page command of a reading that did not return or came out of sequence can still be outstanding at the
 /// return: it holds no buffer
 /// of the arena, the driver keeps its request until the command ends or the controller is detached, and the
@@ -1619,7 +1688,9 @@ fn gone(place: &str, refusal: SubmitRefusal) -> String {
 /// [`Arm::fits`] refuses of the shape and the queue, and an open section with a row of a key at or above the
 /// population, a write, in a run that writes nothing, each ahead of the first command; what the prefill
 /// refuses, a rate part that filled the storage of its rows, a driver whose device a reading of the
-/// statistics page or a look found lost, GONE: a data command that the driver refused for a lost device with
+/// statistics page, a look or the wait for the driver's list read found lost, a list read of the driver
+/// that did not end inside its bound behind a part's open reading, GONE: a data command that the driver
+/// refused for a lost device with
 /// no command outstanding, by the prefill or the part it stood in, and a failed write to `out`.
 ///
 /// # Safety
