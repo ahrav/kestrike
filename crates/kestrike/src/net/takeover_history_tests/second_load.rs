@@ -147,7 +147,8 @@
 //! names, the writes that C's device accepted, the units that C's suffix reserves on the media with the reads of
 //! them that D's device delivered, and the client's outcome and bytes with, between the client's admission of the
 //! GET and the end of the round in which the client has its outcome, the rise of the owner's count of lookup false
-//! positives and the read of the asked unit's header that D's device accepted and delivered; the history oracle's
+//! positives and of its registration's count of protected intervals, one for each lookup, and the read of the asked
+//! unit's header that D's device accepted and delivered; the history oracle's
 //! verdict on the history lies outside them. In `Kept` the slot on the lost entry's payload unit is the filled
 //! object's, the case requires that no such read of the header is delivered, and the assertions are also what the
 //! insert and the removal each leave at D, with the arm's failure at each under the plant that drops it; across the
@@ -574,6 +575,8 @@ fn first_successor(world: &mut World, arm: Arm) -> Ended {
 /// - when the rise of the owner's count of lookup false positives is other than the arm's, one in `Unwritten` and
 ///   in `Removed` and none in `Kept` and in the control, between two samples: behind the client's admission of the
 ///   GET, and behind the round in which the client has its outcome;
+/// - when, between the same two samples, the owner's registration enters other than one protected interval, of
+///   which it enters one for each lookup that reaches its pin and none for a GET refused ahead of its lookup;
 /// - when D's device capture holds, among the reads it accepted between the same two samples, in the arms other
 ///   than `Kept` none delivered with success whose byte range covers the first-extent header on the asked object's
 ///   payload unit, and in `Kept` one that covers it.
@@ -912,14 +915,24 @@ fn second_load(arm: Arm, ends: impl FnOnce(u8, Fetched, &[u8])) -> u8 {
             "{arm:?}: D's allocator holds unit {held}, object {asked}'s payload unit, ahead of the GET"
         );
         let id = serving.send(object_key(asked));
-        // The owner's count and the device's capture are sampled behind the client's admission of the GET, so what
+        // The owner's counts and the device's capture are sampled behind the client's admission of the GET, so what
         // they hold from here through `finish` falls between that admission and the end of the round in which the
         // client has its outcome.
         let foreign = serving.owner.report().false_positives;
+        let looked = serving.owner.lookups();
         let admitted = serving.control.capture().events.len();
         let (outcome, bytes, _) = serving.finish(id);
         ends(asked, outcome, &bytes);
         let foreign = serving.owner.report().false_positives - foreign;
+        let looked = serving.owner.lookups() - looked;
+        // The owner's registration enters one protected interval for each lookup that reaches its pin, and none for
+        // a GET that it refuses ahead of the lookup. `Missing` is also the status of a GET refused while the serving
+        // authority withholds reads, so the one interval is what shows that the GET of `Kept` ended at a lookup.
+        assert_eq!(
+            looked, 1,
+            "{arm:?}: between the client's admission of the GET and the end of the round in which the client has \
+             its outcome the owner's registration enters one protected interval, that of the GET's lookup"
+        );
         // What the GET of the asked key meets at D: the rise of the owner's count of lookup false positives and
         // whether the device delivers a read of the asked unit's header. In `Unwritten` and in `Removed` the lookup
         // finds the asked entry and the read of its unit finds the fill's header, which the owner counts. In `Kept`
