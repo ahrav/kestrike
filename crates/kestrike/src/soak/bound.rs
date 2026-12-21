@@ -8,7 +8,8 @@ use super::output::said;
 use super::store::{Hold, Locked, Opened};
 use super::{Closed, Ended, SMOKE, Soak, SoakConfig, SoakFailure};
 use crate::bind::{
-    Host, Mappings, NvmeBinding, OwnerLock, authority_directory, private_canonical_outside_proc,
+    Host, MAPPINGS_NAME, Mappings, MappingsError, NvmeBinding, OwnerLock, authority_directory,
+    private_canonical_outside_proc,
 };
 use crate::failover::bounds::{Bounds, BoundsError, Parameter};
 use crate::failover::records::Reach;
@@ -644,9 +645,7 @@ pub(super) fn receipted<W>(
     receipt: impl FnOnce(&Locked<'_>) -> Result<W, String>,
 ) -> Result<(W, StoreOpened), String> {
     let locked = Locked::under(lock);
-    let read = locked
-        .mappings()
-        .map_err(|error| format!("mappings: {error:?}"));
+    let read = locked.mappings().map_err(|error| unread(&locked, &error));
     if let Ok(Mappings {
         nvme: Some(nvme), ..
     }) = &read
@@ -656,7 +655,7 @@ pub(super) fn receipted<W>(
     }
     let receipt = receipt(&locked)?;
     let held = locked.into_store();
-    let Recorded { nvme, .. } = current(host, read?)?;
+    let Recorded { nvme, .. } = current(host, lock, read?)?;
     Ok((receipt, held_store(host, lock, held, nvme)?))
 }
 
@@ -802,10 +801,15 @@ pub(super) struct Recorded {
 ///
 /// `lock.mappings()` fails, or [`current`] refuses the file it read.
 pub(super) fn recorded(host: &Host, lock: &OwnerLock) -> Result<Recorded, String> {
-    let recorded = lock
-        .mappings()
-        .map_err(|error| format!("mappings: {error:?}"))?;
-    current(host, recorded)
+    let recorded = lock.mappings().map_err(|error| unread(lock, &error))?;
+    current(host, lock, recorded)
+}
+
+pub(super) fn unread(lock: &OwnerLock, error: &MappingsError) -> String {
+    format!(
+        "mappings: {error}; the path read is {}",
+        lock.state_dir().join(MAPPINGS_NAME).display()
+    )
 }
 
 /// `current` returns a `Recorded` containing the NVMe binding only when the recorded instance and boot match the
@@ -817,11 +821,11 @@ pub(super) fn recorded(host: &Host, lock: &OwnerLock) -> Result<Recorded, String
 /// (`Host::shown_instance_and_boot`): an ID's file cannot be read, a mount covers its lookup, or the thread's mount
 /// table cannot be read or checked. Otherwise the instance or boot differs from the recorded value, or the
 /// mappings lack an NVMe binding.
-fn current(host: &Host, recorded: Mappings) -> Result<Recorded, String> {
+fn current(host: &Host, lock: &OwnerLock, recorded: Mappings) -> Result<Recorded, String> {
     let (instance, boot) = host.shown_instance_and_boot().ok_or("instance and boot")?;
     recorded
         .check_current(&instance, &boot)
-        .map_err(|error| format!("mappings: {error:?}"))?;
+        .map_err(|error| unread(lock, &error))?;
     let nvme = recorded.nvme.ok_or("the mappings record no volume")?;
     Ok(Recorded {
         instance: recorded.instance,

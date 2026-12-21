@@ -402,6 +402,57 @@ pub enum MappingsError {
     Boot,
 }
 
+/// `Display` preserves the `Debug` prefix so a quoted refusal still matches.
+impl std::fmt::Display for MappingsError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{self:?}: ")?;
+        match self {
+            Self::Io(error) if error.kind() == io::ErrorKind::NotFound => f.write_str(
+                "no mappings file stands at the path read; kestrike-bind writes the file at the end of a bind",
+            ),
+            Self::Io(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+                f.write_str("this user cannot open the mappings file")
+            }
+            Self::Io(error) if error.raw_os_error() == Some(libc::ELOOP) => f.write_str(
+                "the entry is a symbolic link, and a reader opens the mappings file itself",
+            ),
+            Self::Io(error) if error.kind() == io::ErrorKind::InvalidData => write!(
+                f,
+                "the entry is no regular file, holds more than {MAPPINGS_BYTES} bytes, changed its length \
+                 under the read, holds bytes that are no UTF-8, or fails the reader's rule of owner and mode"
+            ),
+            Self::Io(_) => f.write_str("the read of the mappings file failed"),
+            Self::Format("line") => f.write_str("a line of the file holds no `=`"),
+            Self::Format("key") => write!(
+                f,
+                "a line of the file names a key that format {FORMAT} does not hold"
+            ),
+            Self::Format("device") => f.write_str("the file records neither a volume nor an ENI"),
+            Self::Format("state directory") => f.write_str(
+                "a state directory of another owner named another directory once its record was read",
+            ),
+            Self::Format("original_driver") => f.write_str(
+                "the file records an original driver other than `nvme` for the volume or `ena` for the ENI, \
+                 the two a release restores",
+            ),
+            Self::Format(field) => {
+                write!(f, "the field `{field}` is missing, repeated or malformed")
+            }
+            Self::Version => write!(
+                f,
+                "the file holds no line `format={FORMAT}`, the one format this build reads and writes; a \
+                 binding recorded in another build's format is released by the build that wrote it"
+            ),
+            Self::Instance => {
+                f.write_str("the file records another instance than the one this host shows")
+            }
+            Self::Boot => f.write_str(
+                "the file records another boot of this instance than the running one",
+            ),
+        }
+    }
+}
+
 /// The cause a record write carries when the entry it checked is another file than the one it wrote, or than the
 /// one its caller read. The write
 /// reports it as the payload of its `io::Error`, so a caller tells these refusals from every other error of the

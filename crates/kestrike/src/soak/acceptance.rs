@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use super::SMOKE;
 use super::bound::{
-    Recorded, SPDK, current_cpu, inspection_arena, owner_lock, recorded, release, torn_down,
+    Recorded, SPDK, current_cpu, inspection_arena, owner_lock, recorded, release, torn_down, unread,
 };
 use super::output::{Sink, Threaded, sink};
 use crate::bind::{DeviceLock, Host, NvmeBinding, OwnerLock, format_pci};
@@ -168,7 +168,7 @@ pub(super) fn ordered<L: std::borrow::Borrow<OwnerLock>>(
         boot,
         nvme,
     } = recorded(host, lock)?;
-    let device = Named::of(&nvme).map_err(|error| format!("mappings: {error:?}"))?;
+    let device = Named::of(&nvme).map_err(|error| unread(lock, &error))?;
     let provenance = Provenance {
         instance: &instance,
         boot: &boot,

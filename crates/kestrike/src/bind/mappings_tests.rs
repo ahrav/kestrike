@@ -274,6 +274,78 @@ fn a_file_from_another_instance_or_boot_is_stale() {
     ));
 }
 
+/// Each of the ten refusal messages starts with `{refusal:?}: ` and contains a cause phrase unique to that
+/// message.
+#[test]
+fn each_refusal_s_line_opens_with_its_value_and_states_a_cause_of_its_own() {
+    let dir = scratch("lines");
+    let path = dir.join("mappings");
+    sample(None).write(&path).unwrap();
+    let good = fs::read_to_string(&path).unwrap();
+    let read = |text: &str| {
+        fs::write(&path, text).unwrap();
+        Mappings::read(&path).unwrap_err()
+    };
+    let no_device: String = good
+        .lines()
+        .filter(|line| !line.starts_with("nvme."))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    let mappings = sample(None);
+    let mut refusals = vec![
+        (
+            read(&good.replace("format=4\n", "format=3\n")),
+            "holds no line `format=4`",
+        ),
+        (read(&format!("{good}no separator\n")), "holds no `=`"),
+        (
+            read(&format!("{good}unknown=1\n")),
+            "names a key that format 4 does not hold",
+        ),
+        (
+            read(&good.replace("nvme.nsid=1\n", "")),
+            "the field `nvme.nsid` is missing, repeated or malformed",
+        ),
+        (read(&no_device), "records neither a volume nor an ENI"),
+        (
+            mappings
+                .check_current("i-0fffffffffffffff0", &mappings.boot)
+                .unwrap_err(),
+            "records another instance",
+        ),
+        (
+            mappings
+                .check_current(&mappings.instance, "another-boot")
+                .unwrap_err(),
+            "records another boot",
+        ),
+    ];
+    fs::remove_file(&path).unwrap();
+    refusals.push((
+        Mappings::read(&path).unwrap_err(),
+        "no mappings file stands at the path read",
+    ));
+    std::os::unix::fs::symlink("elsewhere", &path).unwrap();
+    refusals.push((Mappings::read(&path).unwrap_err(), "is a symbolic link"));
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    refusals.push((Mappings::read(&path).unwrap_err(), "is no regular file"));
+    let lines: Vec<String> = refusals
+        .iter()
+        .map(|(refusal, _)| refusal.to_string())
+        .collect();
+    for ((refusal, cause), line) in refusals.iter().zip(&lines) {
+        let stated = line.strip_prefix(&format!("{refusal:?}: "));
+        assert!(
+            stated.is_some_and(|stated| stated.contains(cause)),
+            "{line}"
+        );
+        let holders = lines.iter().filter(|line| line.contains(cause)).count();
+        assert_eq!(holders, 1, "{cause}");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn volume_ids_map_to_their_controller_serial() {
     assert_eq!(serial_of("vol-0abc").as_deref(), Some("vol0abc"));

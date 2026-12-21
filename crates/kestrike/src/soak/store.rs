@@ -1554,7 +1554,7 @@ pub fn lab_client<'l>(
     attachable(nvme)?;
     let recorded = lock
         .mappings()
-        .map_err(|error| format!("mappings: {error:?}"))?;
+        .map_err(|error| super::bound::unread(lock, &error))?;
     if recorded.nvme.as_ref() != Some(nvme) {
         return Err(
             "soak store: the mappings of the locked state directory record another binding"
@@ -2035,7 +2035,7 @@ impl Draw {
                 }
                 let mapped = lock
                     .mappings()
-                    .map_err(|error| format!("mappings: {error:?}"))?;
+                    .map_err(|error| super::bound::unread(lock, &error))?;
                 if mapped.nvme.as_ref() != Some(&*nvme) {
                     return Err("soak store: the mappings changed since the draw".to_owned());
                 }

@@ -2068,6 +2068,8 @@ impl Client {
         assert_eq!(*status, 1, "{what}: {heard:?}");
         assert_eq!(heard.len(), 1, "{what}: {heard:?}");
         assert!(heard[0].starts_with("the mappings: "), "{what}: {heard:?}");
+        let read = format!("; the path read is {}", self.start.mappings.display());
+        assert!(heard[0].ends_with(&read), "{what}: {heard:?}");
         assert!(out.is_empty(), "{what}");
         assert_eq!(names(&self.state), ["bind.lock"], "{what}: the records");
     }
@@ -2379,7 +2381,10 @@ fn a_start_refuses_an_inventory_that_is_not_a_client_s_and_admits_the_client_s_b
     let kept = text.lines().filter(|line| !line.starts_with("eni."));
     let neither: String = kept.map(|line| format!("{line}\n")).collect();
     std::fs::write(&entry, neither).unwrap();
-    let read = "the mappings: Format(\"device\")".to_owned();
+    let read = format!(
+        "the mappings: Format(\"device\"): the file records neither a volume nor an ENI; the path read is {}",
+        entry.display()
+    );
     assert_eq!(admit().map(drop), Err(read), "neither device");
     mappings(false).write(&entry).unwrap();
     let (_locks, given, _) = admit().expect("the client's inventory, behind the refused starts");

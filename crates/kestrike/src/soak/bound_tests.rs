@@ -2106,8 +2106,19 @@ fn a_single_reach_mapping_of_another_boot_or_instance_ends_by_its_reach_code_wit
             called.set(true);
             Ok(())
         });
-        let refusal = if boot { "Boot" } else { "Instance" };
-        assert_eq!(ended.map(drop), Err(format!("mappings: {refusal}")));
+        let refusal = if boot {
+            "Boot: the file records another boot of this instance than the running one"
+        } else {
+            "Instance: the file records another instance than the one this host shows"
+        };
+        let read = setup.state.join("mappings");
+        assert_eq!(
+            ended.map(drop),
+            Err(format!(
+                "mappings: {refusal}; the path read is {}",
+                read.display()
+            ))
+        );
         assert!(
             called.get(),
             "control: an ebs mapping reaches the receipt first"

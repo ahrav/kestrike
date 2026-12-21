@@ -1235,7 +1235,7 @@ fn an_entry_outside_the_device_line_s_rule_or_of_another_instance_or_boot_ends_t
             fn nvme(mappings: &mut crate::bind::Mappings) -> &mut NvmeBinding {
                 mappings.nvme.as_mut().unwrap()
             }
-            let volume = r#"mappings: Format("nvme.volume")"#;
+            let volume = r#"mappings: Format("nvme.volume"): the field `nvme.volume` is missing, repeated or malformed"#;
             let rows: [(Change, &str); 7] = [
                 (
                     |file| nvme(file).volume = "vol-1 verdict accepted".to_owned(),
@@ -1255,10 +1255,16 @@ fn an_entry_outside_the_device_line_s_rule_or_of_another_instance_or_boot_ends_t
                 ),
                 (
                     |file| nvme(file).serial = "vol0123456789abcdef01".to_owned(),
-                    r#"mappings: Format("nvme.serial")"#,
+                    r#"mappings: Format("nvme.serial"): the field `nvme.serial` is missing, repeated or malformed"#,
                 ),
-                (|file| file.instance.push('1'), "mappings: Instance"),
-                (|file| file.boot.push('1'), "mappings: Boot"),
+                (
+                    |file| file.instance.push('1'),
+                    "mappings: Instance: the file records another instance than the one this host shows",
+                ),
+                (
+                    |file| file.boot.push('1'),
+                    "mappings: Boot: the file records another boot of this instance than the running one",
+                ),
             ];
             let unprinted =
                 crate::scratch::own_dir(&std::env::temp_dir(), "acceptance-entry", 0o700);
@@ -1283,9 +1289,16 @@ fn an_entry_outside_the_device_line_s_rule_or_of_another_instance_or_boot_ends_t
                     !opened,
                     "row {function}: the mode went on to the part that holds its native steps"
                 );
+                let read = setup.state.join("mappings");
                 assert_eq!(
                     exit_status(outcome),
-                    (2, Some(format!("kestrike-soak: {line}"))),
+                    (
+                        2,
+                        Some(format!(
+                            "kestrike-soak: {line}; the path read is {}",
+                            read.display()
+                        ))
+                    ),
                     "row {function}"
                 );
                 assert_eq!(
@@ -1703,13 +1716,18 @@ fn the_checked_read_refuses_a_record_of_another_instance_or_boot_and_returns_the
                 changed.write(&path).unwrap();
                 recorded(setup.host(), &setup.lock).map(|_| ())
             };
+            let read = format!("; the path read is {}", path.display());
             assert_eq!(
                 other(|mappings| mappings.instance.push('1')),
-                Err("mappings: Instance".to_owned())
+                Err(format!(
+                    "mappings: Instance: the file records another instance than the one this host shows{read}"
+                ))
             );
             assert_eq!(
                 other(|mappings| mappings.boot.push('1')),
-                Err("mappings: Boot".to_owned())
+                Err(format!(
+                    "mappings: Boot: the file records another boot of this instance than the running one{read}"
+                ))
             );
             assert_eq!(other(|_| {}), Ok(()));
             std::fs::remove_file(&path).unwrap();

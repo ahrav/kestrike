@@ -1853,7 +1853,12 @@ pub(crate) fn admitted_on(
                 .to_owned(),
         );
     }
-    let mappings = mappings.map_err(|error| format!("the mappings: {error:?}"))?;
+    let mappings = mappings.map_err(|error| {
+        format!(
+            "the mappings: {error}; the path read is {}",
+            words.mappings.display()
+        )
+    })?;
     // A CLIENT'S INVENTORY: the role is held here, on the mappings this start decoded, ahead of the guard, the first count and every stage.
     client_inventory(&mappings).map_err(|refused| format!("the mappings: {refused}"))?;
     let run = std::fs::read_to_string(RUN);
