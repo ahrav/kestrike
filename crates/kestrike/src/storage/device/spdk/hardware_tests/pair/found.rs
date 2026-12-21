@@ -11,7 +11,6 @@
 //!   command register's memory space bit is set as well. A function in another power state, or one that decodes
 //!   no memory, answers no register read: the line then says why the bits are unread.
 
-use std::fs::File;
 use std::io::Read;
 use std::os::fd::AsRawFd;
 use std::path::Path;
@@ -50,8 +49,14 @@ impl Found {
         let command = awake.then(|| command(&function.join("config"))).flatten();
         let bits = match (power_state.as_deref(), command) {
             (None, _) => Err("the function shows no power state".to_owned()),
-            (Some(state), _) if !awake => Err(format!("the function stands in {state}, not in D0")),
+            (Some(state), _) if !awake => Err(format!(
+                "the function stands in {}, not in D0",
+                joined(state)
+            )),
             (_, None) => Err("the configuration space does not read".to_owned()),
+            // A function that does not answer reads as all ones, which is no command register: its set bits
+            // say nothing of what the function decodes.
+            (_, Some(u16::MAX)) => Err("the configuration space reads all ones".to_owned()),
             (_, Some(command)) if command & MEMORY_SPACE == 0 => {
                 Err("the function decodes no memory".to_owned())
             }
@@ -77,7 +82,7 @@ impl Found {
         let text = |value: &Option<String>| match value.as_deref() {
             None => "-".to_owned(),
             Some("") => "none".to_owned(),
-            Some(value) => value.split_whitespace().collect::<Vec<_>>().join(","),
+            Some(value) => joined(value),
         };
         let command = self
             .command
@@ -98,6 +103,11 @@ impl Found {
     }
 }
 
+/// An attribute's words joined by commas, so a value of several words or lines stays one field of one line.
+fn joined(value: &str) -> String {
+    value.split_whitespace().collect::<Vec<_>>().join(",")
+}
+
 /// The command register of the configuration space file at `config`.
 fn command(config: &Path) -> Option<u16> {
     let mut head = [0; COMMAND + 2];
@@ -109,10 +119,22 @@ fn command(config: &Path) -> Option<u16> {
 ///
 /// # Errors
 ///
-/// The reason in words: a file that does not open or map, or words that read all ones, which a function that
-/// does not answer gives.
+/// The reason in words: a file that does not open as a regular file, one shorter than the register map through
+/// CSTS, one that does not map, or words that read all ones, which a function that does not answer gives.
 fn registers(resource: &Path) -> Result<(u32, u32), String> {
-    let file = File::open(resource).map_err(|error| format!("resource0 does not open: {error}"))?;
+    let file =
+        Host::regular(resource).map_err(|error| format!("resource0 does not open: {error}"))?;
+    // A region that ends ahead of CSTS holds no such word: the bytes of a mapping behind a file's end read as
+    // zeros within its last page, and a page wholly behind it faults the process.
+    let length = file
+        .metadata()
+        .map_err(|error| format!("resource0 shows no length: {error}"))?
+        .len();
+    if length < MAPPED as u64 {
+        return Err(format!(
+            "resource0 holds {length} bytes, fewer than the {MAPPED} of the registers through CSTS"
+        ));
+    }
     // SAFETY: maps `MAPPED` bytes of the open file, read-only and shared, at an address the kernel picks, so the
     // call replaces no mapping of this process.
     let base = unsafe {
@@ -129,9 +151,9 @@ fn registers(resource: &Path) -> Result<(u32, u32), String> {
         let error = std::io::Error::last_os_error();
         return Err(format!("resource0 does not map: {error}"));
     }
-    // SAFETY: the mapping holds `MAPPED` readable bytes from a page-aligned base, and both offsets are four-byte
-    // aligned and end inside it. Each volatile read takes its register once, and reading either changes nothing in
-    // the controller.
+    // SAFETY: the mapping holds `MAPPED` readable bytes of the file, whose length was read as no shorter, from a
+    // page-aligned base, and both offsets are four-byte aligned and end inside it. Each volatile read takes its
+    // register once, and reading either changes nothing in the controller.
     let (cc, csts) = unsafe {
         let word = |offset: usize| base.cast::<u8>().add(offset).cast::<u32>().read_volatile();
         (u32::from_le(word(CC)), u32::from_le(word(CSTS)))

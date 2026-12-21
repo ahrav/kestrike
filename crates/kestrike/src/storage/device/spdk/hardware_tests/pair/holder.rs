@@ -6,15 +6,18 @@
 //!   I/O queue pair. Nothing in the run reconnects, resets or frees the pair before the stop.
 //! - CHECKED-IO: each lane owns one block. It writes the block with a pattern of its lane and round, reads the
 //!   block back, and compares every byte with that pattern before its next round, so each read is checked against
-//!   the write ahead of it and a lane always has one command at the device.
+//!   the write ahead of it and a lane always has one command submitted through the table. Behind the run's bound
+//!   a lane submits no further write and still reads back a write that ended, so every write that ended in
+//!   success has its read: checked, or counted as an error where the read did not end in success.
 //! - GATE-BEFORE-MEDIUM: the run submits no read or write until its own Register and Acquire ended with a success
-//!   status and a Report it took behind them shows its pair as the one holder of a type-2 reservation, with one
-//!   row of its host identifier. Other registrants that hold nothing are printed and admitted: the non-holder's
-//!   registration run leaves the other host's pair registered, and a later holder run finds it there.
+//!   status and a Report it took behind them passed the driver's identity check and shows its pair as the one
+//!   holder of a type-2 reservation, with one row of its host identifier. Other registrants that hold nothing are
+//!   printed and admitted: the non-holder's registration run leaves the other host's pair registered, and a later
+//!   holder run finds it there. A Report the driver's check refused prints its rows and admits nothing.
 //! - EVERY-END-PRINTS: each command's end prints its own line with its raw status, as it is delivered. Once a
-//!   second the run prints the ends since the last such line with the longest interval between two of them, the
-//!   driver's controller event and timeout reports, and submits a Report, whose line prints the generation, the
-//!   type and every registrant row from the Report's bytes.
+//!   second the run prints the ends since the last such line, or since the serving began, with the longest time
+//!   that passed in them without an end, the driver's controller event and timeout reports, and submits a Report,
+//!   whose line prints the generation, the type and every registrant row from the Report's bytes.
 //! - The run releases nothing: the pair stays registered and holding behind it, and the lanes' blocks keep the
 //!   last pattern written.
 
@@ -22,18 +25,19 @@ use std::time::Duration;
 
 use super::super::super::disk::SpdkDisk;
 use super::super::super::native::Native;
+use super::super::cell::tools::hex;
 use super::super::{PATIENCE, stop, teardown};
-use super::command::awaited;
-use super::lines::{Recorded, ending, event_field, hex, register_fields, status_field};
+use super::command::{Untabled, awaited, tabled};
+use super::lines::{Recorded, ending, event_field, register_fields, status_field};
 use super::station::{Console, Station};
-use crate::bind::{Metadata, OwnerLock};
+use crate::bind::{Mappings, Metadata};
 use crate::failover::evidence::Pair;
+use crate::native::ArenaRegistration;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::writable_tests::bytes;
 use crate::storage::{
-    BufferArena, CommandTable, CommandToken, ControllerEvent, DeviceRange, DeviceStatus,
-    EngineBudget, Fenced, Operation, PoolKind, QuiesceProgress, Refusal, ReportError,
-    ReservationCommand, Terminal,
+    BufferArena, CommandTable, CommandToken, ControllerEvent, DeviceRange, DeviceStatus, Fenced,
+    Operation, PoolKind, QuiesceProgress, Refusal, ReportError, ReservationCommand, Terminal,
 };
 
 /// The lanes of checked reads and writes, each over its own block.
@@ -54,7 +58,8 @@ pub(super) struct Summary {
     pub(super) mismatches: u64,
     /// Reports taken, the gate's and the last one among them.
     pub(super) reports: u64,
-    /// Reports that did not show the own pair as the one holder.
+    /// Reports that did not show the own pair as the one holder, seconds that took no Report because the one
+    /// before was still in flight, and a last Report that a stalled run did not take.
     pub(super) unheld: u64,
     pub(super) event: Option<ControllerEvent>,
     pub(super) timeouts: u64,
@@ -176,6 +181,18 @@ struct Lane {
     round: u64,
 }
 
+/// What a lane submits behind a command's end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Rearm {
+    /// Its next command, so the lane keeps one command at the device.
+    Next,
+    /// The read owed for a write that ended, and no further write: the run's bound has passed, and a lane ends
+    /// its round with the check of its last write (CHECKED-IO).
+    Owed,
+    /// Nothing: the table is stopping.
+    Nothing,
+}
+
 /// The run's table with what the run counts and prints.
 struct Serving<'c, 'k, 'a, 'l, N: Native> {
     table: CommandTable<'a, SpdkDisk<'l, N>>,
@@ -190,11 +207,15 @@ struct Serving<'c, 'k, 'a, 'l, N: Native> {
     ordinal: u64,
     /// The number of the next second whose lines print.
     second: u64,
-    /// When the last command ended.
+    /// When the last command ended, or the serving began.
     last: Duration,
-    /// The ends since the last `second` line, and the longest interval between two of them.
+    /// The ends since the last `second` line, or since the serving began, and the longest time that passed in
+    /// them without an end.
     ended: u64,
     gap: Duration,
+    /// The reservation commands whose wait ended ahead of their terminal, each with the word its end prints
+    /// under.
+    late: Vec<(CommandToken, &'static str)>,
     summary: Summary,
 }
 
@@ -265,9 +286,9 @@ impl<'a, N: Native> Serving<'_, '_, 'a, '_, N> {
         }
     }
 
-    /// Takes one terminal: prints its end, checks a read's bytes, and, while `rearm` holds, submits the lane's
-    /// next command, so the lane keeps one command at the device.
-    fn taken(&mut self, terminal: Terminal<'a>, now: Duration, rearm: bool) {
+    /// Takes one terminal: prints its end, checks a read's bytes, and submits what `rearm` names of the lane's
+    /// next command.
+    fn taken(&mut self, terminal: Terminal<'a>, now: Duration, rearm: Rearm) {
         let lane = self.lane_of(terminal.token());
         let next = match &terminal {
             Terminal::Written { status, .. } => {
@@ -297,7 +318,10 @@ impl<'a, N: Native> Serving<'_, '_, 'a, '_, N> {
                 status,
                 report_error,
             } => {
-                self.end(now, "report", None, *status, false);
+                // A reservation command whose wait ended ahead of its terminal ends under its own word.
+                let late = self.late.iter().position(|(late, _)| late == token);
+                let word = late.map_or("report", |at| self.late.swap_remove(at).1);
+                self.end(now, word, None, *status, false);
                 if let Some((_, n)) = self.report.take_if(|(report, _)| report == token) {
                     let end = status.map(|status| (status, *report_error));
                     self.reported("report", n, now, *token, end);
@@ -311,9 +335,9 @@ impl<'a, N: Native> Serving<'_, '_, 'a, '_, N> {
         // A read follows its lane's write; every other end of a lane starts the next round with a write.
         self.lanes[lane].round += u64::from(next != Some(Operation::Read));
         self.lanes[lane].flight = Flight::Idle;
-        match next {
-            Some(Operation::Read) if rearm => self.read(lane, now),
-            Some(Operation::Write) if rearm => self.write(lane, now),
+        match (next, rearm) {
+            (Some(Operation::Read), Rearm::Next | Rearm::Owed) => self.read(lane, now),
+            (Some(Operation::Write), Rearm::Next) => self.write(lane, now),
             _ => {}
         }
     }
@@ -343,9 +367,12 @@ impl<'l, N: Native> Serving<'_, '_, '_, 'l, N> {
             .map_err(|refusal| format!("the table refused the {word}: {refusal:?}"))?;
         let now = (self.console.clock)();
         for other in awaited.others {
-            self.taken(other, now, false);
+            self.taken(other, now, Rearm::Owed);
         }
         let Some((status, report_error)) = awaited.end else {
+            if awaited.pending {
+                self.late.push((token, word));
+            }
             return Err(format!("the {word} did not end"));
         };
         self.end(now, word, None, Some(status), false);
@@ -378,7 +405,9 @@ impl<'l, N: Native> Serving<'_, '_, '_, 'l, N> {
         Ok(())
     }
 
-    /// Prints the line of Report `n` under `word` and says whether it shows the own pair as the one holder. `end`
+    /// Prints the line of Report `n` under `word` and says whether it shows the own pair as the one holder: the
+    /// driver's identity check passed the Report and its bytes show the pair so. A Report the driver refused
+    /// prints its rows as the controller wrote them and shows nothing held, so it never opens the gate. `end`
     /// is the Report command's status with the driver's identity refusal, or `None` for a Report that did not end
     /// in a status.
     fn reported(
@@ -389,23 +418,22 @@ impl<'l, N: Native> Serving<'_, '_, '_, 'l, N> {
         token: CommandToken,
         end: Option<(DeviceStatus, Option<ReportError>)>,
     ) -> bool {
-        let bytes = match end {
-            Some((status, None)) if ending(status) == "success" => {
-                self.table.reservation_report(token)
-            }
-            Some((status, Some(_))) if ending(status) == "success" => {
-                self.table.refused_report(token)
-            }
-            _ => None,
+        let succeeded = end.filter(|(status, _)| ending(*status) == "success");
+        let bytes = match succeeded {
+            Some((_, None)) => self.table.reservation_report(token),
+            Some((_, Some(_))) => self.table.refused_report(token),
+            None => None,
         };
-        let check = match end {
+        // The driver checks only a Report that ended in success.
+        let check = match succeeded {
             Some((_, None)) => "passed".to_owned(),
             Some((_, Some(refusal))) => format!("{refusal:?}"),
             None => "none".to_owned(),
         };
-        let (fields, held) = bytes.map_or(("unread".to_owned(), false), |bytes| {
+        let (fields, shown) = bytes.map_or(("unread".to_owned(), false), |bytes| {
             report_fields(bytes, self.own)
         });
+        let held = shown && matches!(succeeded, Some((_, None)));
         self.summary.reports += 1;
         self.summary.unheld += u64::from(!held);
         self.console.say(format!(
@@ -421,7 +449,8 @@ impl<'l, N: Native> Serving<'_, '_, '_, 'l, N> {
         Recorded::of(self.table.driver(), gone)
     }
 
-    /// The lines of second `n` (EVERY-END-PRINTS), and the submit of its Report where none is in flight.
+    /// The lines of second `n` (EVERY-END-PRINTS), and the submit of its Report where none is in flight. The
+    /// `in-flight` field counts the commands the table holds without an end, dispatched to the device or not.
     fn tick(&mut self, n: u64, now: Duration) {
         let gap = self.gap.max(now.saturating_sub(self.last));
         let pending = self.table.report().pending;
@@ -438,6 +467,8 @@ impl<'l, N: Native> Serving<'_, '_, '_, 'l, N> {
             now.as_millis()
         ));
         if let Some((_, earlier)) = self.report {
+            // The second took no Report, so it shows no holder: it counts with the Reports that showed none.
+            self.summary.unheld += 1;
             self.console.say(format!(
                 "holder report: n {n} at-ms {} unsent: report {earlier} is in flight",
                 now.as_millis()
@@ -464,7 +495,7 @@ impl<'l, N: Native> Serving<'_, '_, '_, 'l, N> {
 impl<'l, N: Native> Serving<'_, '_, '_, 'l, N> {
     /// Polls once and takes every terminal the poll delivered, each stamped with the clock's reading behind the
     /// poll.
-    fn polled(&mut self, rearm: bool) {
+    fn polled(&mut self, rearm: Rearm) {
         self.table.poll(&mut self.out);
         let now = (self.console.clock)();
         let mut delivered = std::mem::take(&mut self.out);
@@ -474,12 +505,15 @@ impl<'l, N: Native> Serving<'_, '_, '_, 'l, N> {
         self.out = delivered;
     }
 
-    /// Keeps each lane's command in flight for `bound` with the lines of each second, then lets the commands in
-    /// flight end. It returns early where the table lost its device, and [`PATIENCE`] past the bound where a
-    /// command stays in flight: the stop then ends what is outstanding.
-    fn serve(&mut self, bound: Duration) {
+    /// Keeps each lane's command in flight for `bound` with the lines of each second, then lets each lane end
+    /// its round: the read owed for a write that ended is still submitted, and no further write. The first
+    /// second's sample starts here, so it counts no end and no wait of the attach or the gate. It returns early
+    /// where the table lost its device, and [`PATIENCE`] past the bound where a command stays in flight: the stop
+    /// then ends what is outstanding. Returns whether the run may take its last Report: `false` only for that
+    /// stall, where a Report would run ahead of the ends of the commands still in flight.
+    fn serve(&mut self, bound: Duration) -> bool {
         let start = (self.console.clock)();
-        self.last = start;
+        (self.last, self.ended, self.gap) = (start, 0, Duration::ZERO);
         for lane in 0..LANES {
             self.write(lane, start);
         }
@@ -491,14 +525,28 @@ impl<'l, N: Native> Serving<'_, '_, '_, 'l, N> {
                 self.second += 1;
             }
             let ending = elapsed >= bound;
-            self.polled(!ending);
+            self.polled(if ending { Rearm::Owed } else { Rearm::Next });
             let idle = self.report.is_none()
                 && (self.lanes.iter())
                     .all(|lane| matches!(lane.flight, Flight::Idle | Flight::Refused));
-            if (ending && idle) || self.table.lost() || elapsed > bound + PATIENCE {
-                return;
+            if (ending && idle) || self.table.lost() {
+                return true;
+            }
+            if elapsed > bound + PATIENCE {
+                return false;
             }
         }
+    }
+
+    /// Says that the run takes no last Report: commands stayed in flight past the bound and their patience, and
+    /// the stop prints their ends. The Report that was not taken shows no holder, so it counts as one that showed
+    /// none.
+    fn untaken(&mut self) {
+        self.summary.unheld += 1;
+        let (n, at) = (self.second, self.console.ms());
+        self.console.say(format!(
+            "holder last-report: n {n} at-ms {at} untaken: commands stayed in flight past the bound"
+        ));
     }
 
     /// Takes the run's last Report behind the lanes' last ends and prints it.
@@ -532,7 +580,7 @@ impl<'l, N: Native> Serving<'_, '_, '_, 'l, N> {
             let now = (self.console.clock)();
             let mut delivered = std::mem::take(&mut self.out);
             for terminal in delivered.drain(..) {
-                self.taken(terminal, now, false);
+                self.taken(terminal, now, Rearm::Nothing);
             }
             self.out = delivered;
             if matches!(progress, QuiesceProgress::Quiesced(_)) {
@@ -554,16 +602,15 @@ impl<'l, N: Native> Serving<'_, '_, '_, 'l, N> {
     }
 }
 
-/// The fields of the `identity` line: the instance, the boot, the volume, the bound address, the controller's
-/// serial and ID, and the pair the driver holds.
+/// The fields of the `identity` line: the instance, the boot, the volume and the bound address of `mappings`,
+/// which the run read ahead of its attach and the attach admitted no other entry than, then the controller's
+/// serial and ID from the attach's facts, and the pair the driver holds. Nothing here reads a file: the
+/// controller is attached.
 fn identity<N: Native>(
-    lock: &OwnerLock,
+    mappings: &Mappings,
     table: &CommandTable<'_, SpdkDisk<'_, N>>,
     own: Pair,
 ) -> String {
-    let mappings = lock
-        .mappings()
-        .expect("the owner lock's mappings file reads");
     let entry = (mappings.nvme.as_ref()).expect("the mappings record a volume");
     let facts = (table.attach_facts()).expect("the attached driver keeps its attach facts");
     let page = facts.identify.raw().controller();
@@ -608,8 +655,16 @@ pub(super) fn hold<N: Native>(
         "holder start: unix-ms {unix_ms} seconds {} lanes {LANES} span {SPAN}",
         bound.as_secs()
     ));
-    let mut disk = SpdkDisk::<N>::attach(host, lock, metadata, &mut registration, config, limits)
-        .unwrap_or_else(|error| panic!("the holder's attach refused: {error}"));
+    // The lock's mappings are read once, ahead of the attach: the attach admits their entry and no other, and
+    // the identity line is of them, so no file is read while the controller is attached.
+    let mappings = lock
+        .mappings()
+        .expect("the owner lock's mappings file reads");
+    let entry = (mappings.nvme.as_ref()).expect("the mappings record a volume");
+    let admitted = (Some(limits), entry, None);
+    let mut disk =
+        SpdkDisk::<N>::attach_mapped(host, lock, metadata, &mut registration, config, admitted)
+            .unwrap_or_else(|error| panic!("the holder's attach refused: {error}"));
     registration.map().expect("the registration maps its arena");
     registration
         .verify()
@@ -617,14 +672,26 @@ pub(super) fn hold<N: Native>(
     disk.enable_reservations(&registration)
         .expect("the verified registration enables the reservation commands");
     let own = disk.own();
-    let depth = u16::try_from(config.queue_depth).expect("the queue depth fits a table's");
-    let table = CommandTable::new(disk, arena, depth, &mut EngineBudget::new(usize::MAX))
-        .map_err(|(error, _)| error)
-        .expect("a table over the attached driver");
+    let table = match tabled(disk, arena) {
+        Ok(table) => table,
+        Err(refused) => {
+            let Untabled { error, disk } = *refused;
+            // The driver came back with the refusal, attached: it stops and detaches as a run's driver does.
+            let refused = format!("the command table refused the attached driver: {error:?}");
+            let at = console.ms();
+            console.say(format!("holder gate: at-ms {at} refused: {refused}"));
+            let summary = Summary {
+                refused: Some(refused),
+                ..Summary::default()
+            };
+            return ended(registration, disk, summary, console);
+        }
+    };
+    let depth = table.report().depth;
     let at = console.ms();
     console.say(format!(
         "holder identity: at-ms {at} {}",
-        identity(lock, &table, own)
+        identity(&mappings, &table, own)
     ));
     let mut serving = Serving {
         table,
@@ -642,12 +709,16 @@ pub(super) fn hold<N: Native>(
         last: Duration::ZERO,
         ended: 0,
         gap: Duration::ZERO,
+        late: Vec::new(),
         summary: Summary::default(),
     };
     match serving.gate() {
         Ok(()) => {
-            serving.serve(bound);
-            serving.last_report();
+            if serving.serve(bound) {
+                serving.last_report();
+            } else {
+                serving.untaken();
+            }
         }
         Err(refused) => {
             let at = serving.console.ms();
@@ -657,7 +728,18 @@ pub(super) fn hold<N: Native>(
             serving.summary.refused = Some(refused);
         }
     }
-    let (mut disk, summary) = serving.stopped();
+    let (disk, summary) = serving.stopped();
+    ended(registration, disk, summary, console)
+}
+
+/// The end of a holder's run behind its table: the driver's proven stop, the registration's undo and the detach,
+/// each with its line, and then what the run left behind it. Returns `summary`.
+fn ended<N: Native>(
+    registration: ArenaRegistration<'_>,
+    mut disk: SpdkDisk<'_, N>,
+    summary: Summary,
+    console: &mut Console<'_>,
+) -> Summary {
     stop(&mut disk);
     let read = disk.witness().stop.map_or("unread".to_owned(), |report| {
         format!(
@@ -671,16 +753,18 @@ pub(super) fn hold<N: Native>(
     teardown(registration, disk);
     let at = console.ms();
     console.say(format!("holder detached: at-ms {at}"));
+    let reservation = match summary.reports {
+        0 => "the run took no Report of the pair's registration and reservation",
+        _ => "the pair's registration and reservation stand as the last Report shows them",
+    };
     let medium = match summary.refused {
         None => format!(
-            "the first {} bytes of the volume hold the lanes' patterns",
+            "the run submitted writes of the lanes' patterns to the first {} bytes of the volume",
             LANES as u32 * SPAN
         ),
         Some(_) => "the run wrote nothing to the medium".to_owned(),
     };
-    console.say(format!(
-        "holder left: the pair's registration and reservation stand as the last Report shows them, and {medium}"
-    ));
+    console.say(format!("holder left: {reservation}, and {medium}"));
     summary
 }
 
@@ -688,24 +772,27 @@ pub(super) fn hold<N: Native>(
 /// state directory's records, which the case writes where they are absent as the production attach case does,
 /// then [`hold`] for the seconds `KESTRIKE_PAIR_HOLDER_SECONDS` gives. Every line goes to standard error as it is
 /// formed. The case judges behind the detach: it fails where its gate refused, a command ended otherwise than in
-/// success, a read mismatched, a Report did not show its pair as the one holder, or its driver recorded a
-/// controller event or a timeout or turned gone.
+/// success, a read mismatched, a Report did not show its pair as the one holder or a second took none, its driver
+/// recorded a controller event or a timeout or turned gone, or a line's write to standard error failed.
 ///
 /// The volume must be Multi-Attach io2, bound as a disposable test binding under a state directory outside
-/// `/run`. The run overwrites the volume's first 32 KiB and leaves its pair registered and holding the type-2
+/// `/run`, whose records are this attach entry's or absent: the case refuses a directory that holds another
+/// entry's. The run overwrites the volume's first 32 KiB and leaves its pair registered and holding the type-2
 /// reservation: the driver binds no command that releases either.
 #[test]
-#[ignore = "needs a disposable Multi-Attach io2 volume that scripts/bind-holders.sh showed no process holds and kestrike-bind then bound under /var/lib, named by KESTRIKE_MAPPINGS, with KESTRIKE_PAIR_HOLDER_SECONDS giving the run's bound"]
+#[ignore = "needs a cell: root, a bound Multi-Attach io2 volume shared with the non-holder's host, whose first 32 KiB the run overwrites, and KESTRIKE_MAPPINGS and KESTRIKE_PAIR_HOLDER_SECONDS of the module documentation"]
 fn the_holder_keeps_checked_reads_and_writes_in_flight_and_prints_its_reservation_each_second() {
     use super::super::super::native::Spdk;
     use super::super::{AbortOnUnwind, CONFIG, Unreachable, arena_on, bound, recorded};
     use super::inputs;
-    use super::station::{limits, on_stderr};
+    use super::station::{Started, limits, on_stderr};
     use crate::bind::{Host, Imds};
-    use crate::native::{ArenaRegistration, DmaPolicy, Watchdog};
+    use crate::native::{DmaPolicy, Watchdog};
     use std::sync::Arc;
     let seconds = inputs::seconds(std::env::var(inputs::SECONDS).ok().as_deref())
         .unwrap_or_else(|refusal| panic!("{refusal}"));
+    // Read ahead of the environment's initialization, so the lines' times count from ahead of it.
+    let started = Started::now();
     let (mut lock, env) = bound();
     let host = Host::system();
     recorded(&mut lock, &host, 0);
@@ -726,7 +813,9 @@ fn the_holder_keeps_checked_reads_and_writes_in_flight_and_prints_its_reservatio
         config: CONFIG,
         limits: limits(),
     };
-    let summary = on_stderr(|console| hold::<Spdk>(station, &metadata, seconds, console));
+    let (summary, dropped) = on_stderr(&started, |console| {
+        hold::<Spdk>(station, &metadata, seconds, console)
+    });
     drop(guard);
     let watchdog = Watchdog::arm(Duration::from_secs(30), Arc::new(Unreachable)).unwrap();
     env.finish(&watchdog).unwrap();
@@ -734,6 +823,10 @@ fn the_holder_keeps_checked_reads_and_writes_in_flight_and_prints_its_reservatio
         arena.release(),
         Ok(crate::storage::Released::Complete)
     ));
+    assert_eq!(
+        dropped, 0,
+        "lines of the run were not written to standard error"
+    );
     if let Err(why) = summary.judged() {
         panic!("{why}");
     }
