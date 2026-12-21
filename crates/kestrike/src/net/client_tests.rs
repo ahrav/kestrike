@@ -1952,14 +1952,14 @@ fn an_undersized_receive_pool_is_refused() {
         let mut budget = EngineBudget::new(1 << 24);
         let refused = Client::initialize(CONFIG, memory, Failing, &keys(), 1, &mut budget);
         assert!(
-            matches!(refused, Err(super::client::ClientError::Pool)),
+            matches!(refused, Err(super::client::ClientError::Pool { .. })),
             "{count} buffers, {control_reserve} reserved"
         );
         assert_eq!(budget.used(), 0);
     }
 }
 
-/// A receive pool whose control reserve cannot hold the device ring's posted buffers plus one batch is refused at initialization; one buffer more is accepted.
+/// A receive pool whose control reserve cannot hold the device ring's posted buffers plus one batch is refused at initialization; one buffer more is accepted. The refusal carries the reserve, the ring and the batch the check read: a refusal that names no ring, or another's, fails here.
 #[test]
 fn a_pool_below_the_ring_plus_a_batch_is_refused() {
     const PRIOR_USE: usize = 4096;
@@ -1987,7 +1987,17 @@ fn a_pool_below_the_ring_plus_a_batch_is_refused() {
         if accepted {
             assert!(budget.used() > PRIOR_USE);
         } else {
-            assert!(matches!(started, Err(super::client::ClientError::Pool)));
+            // The refusal carries the reserve and the ring the check read, the ring as the transport reported it, so its reader sees the bound that failed.
+            let read = match started {
+                Err(super::client::ClientError::Pool {
+                    reserve,
+                    ring,
+                    batch,
+                    ..
+                }) => (u64::from(reserve), u64::from(ring), batch),
+                other => panic!("refused as the pool's: {:?}", other.err()),
+            };
+            assert_eq!(read, (reserve as u64, ring as u64, CONFIG.batch));
             assert_eq!(budget.used(), PRIOR_USE);
         }
     }
@@ -2031,7 +2041,10 @@ fn a_retired_receive_buffer_leaves_the_control_reserve_unchanged() {
             "a reserve of {reserve} beside one retired buffer"
         );
         if !accepted {
-            assert!(matches!(started, Err(super::client::ClientError::Pool)));
+            assert!(matches!(
+                started,
+                Err(super::client::ClientError::Pool { .. })
+            ));
             assert_eq!(budget.used(), 0);
         }
     }
@@ -2349,7 +2362,10 @@ fn a_pool_of_short_buffers_is_refused() {
     };
     let mut budget = EngineBudget::new(1 << 24);
     let refused = Client::initialize(CONFIG, memory, Failing, &keys(), 1, &mut budget);
-    assert!(matches!(refused, Err(super::client::ClientError::Pool)));
+    assert!(matches!(
+        refused,
+        Err(super::client::ClientError::Pool { .. })
+    ));
     assert_eq!(budget.used(), 0);
 }
 

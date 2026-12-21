@@ -113,8 +113,15 @@ pub enum ClientError {
     Batch,
     /// A session cap lies outside the wire's range: slots in `1..=MAX_SLOT_CAP`, window in `1..=MAX_WINDOW`.
     Caps,
-    /// The receive pool holds fewer data buffers than the fetch core promises, a control reserve smaller than the device ring plus one batch, or a data room shorter than a complete protocol datagram.
-    Pool,
+    /// The receive pool holds fewer data buffers than the fetch core promises (`data_cap` below `boxes`), a control reserve smaller than the device ring plus one batch (`reserve` below `ring + batch`), or a data room shorter than a complete protocol datagram (`data_room` below [`MAX_DATAGRAM`]). The fields are what the check read, so a reader tells which of the three bounds failed and by how much. `ring` is the transport's [`rx_ring`](Datagrams::rx_ring), which no configuration states: a started port reports it.
+    Pool {
+        data_cap: u32,
+        boxes: u32,
+        reserve: u32,
+        ring: u32,
+        batch: u32,
+        data_room: u32,
+    },
 }
 
 /// Where the client's session stands.
@@ -316,13 +323,22 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
         {
             return Err(ClientError::Caps);
         }
-        let pool = memory.receive.report();
-        if memory.receive.data_cap() < config.fetch.boxes
-            || u64::from(memory.receive.control_reserve())
-                < u64::from(transport.rx_ring()) + u64::from(config.batch)
-            || (pool.data_room as usize) < MAX_DATAGRAM
+        // What the three bounds of the receive pool read, kept for the refusal: a caller prints them, and the ring is the transport's own.
+        let (data_cap, reserve) = (memory.receive.data_cap(), memory.receive.control_reserve());
+        let (ring, data_room) = (transport.rx_ring(), memory.receive.report().data_room);
+        let (boxes, batch) = (config.fetch.boxes, config.batch);
+        if data_cap < boxes
+            || u64::from(reserve) < u64::from(ring) + u64::from(batch)
+            || (data_room as usize) < MAX_DATAGRAM
         {
-            return Err(ClientError::Pool);
+            return Err(ClientError::Pool {
+                data_cap,
+                boxes,
+                reserve,
+                ring,
+                batch,
+                data_room,
+            });
         }
         let nonce = nonce_from(nonce).map_err(ClientError::Entropy)?;
         let mut staged = *budget;
