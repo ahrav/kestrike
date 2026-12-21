@@ -263,8 +263,8 @@ fn closed(mut lines: Vec<String>, changes: &[(&str, i64)]) -> Vec<String> {
 /// miss and in a steady fill; a row of each closed loop started ahead of the row before it, in a
 /// file that holds no more requests in flight for it; the requests in flight in each closed
 /// loop, also where the request that crowds it counts for no measure; the saturation phase's span
-/// and a saturation row started at the phase's begin plus `saturation_s`, and one intended ahead
-/// of that instant and started behind it in a phase that closes later; a hit's
+/// and a saturation row started at the phase's begin plus `saturation_s`, and one intended and
+/// started behind that instant in a phase that closes later; a hit's
 /// compared bytes in `steady` and in `saturation`; each count of the closing line, and a hit's
 /// compared bytes whose sum with the others passes a `u64`, under the closing count that a
 /// wrapped sum would give; and the
@@ -342,13 +342,12 @@ fn each_point_of_the_driver_s_schedule_refuses_the_file_that_differs_in_it() {
     let sent = number(&base[pair + 1], 0);
     let left_out = retried(&base, pair, [sent + 1, sent + 2, sent + 3], sent + 4);
     let spanned = number(&base[saturation.start + 5], 1);
-    // The last saturation row intended a microsecond ahead of the phase's begin plus
-    // `saturation_s` and started a microsecond behind it, in a phase that closes 10,000
-    // microseconds later: neither the row's intended send nor the phase's end stands at the
-    // instant the refusal reads.
+    // The last saturation row intended and started a microsecond behind the phase's begin plus
+    // `saturation_s`, in a phase that closes 10,000 microseconds later: the phase's end does
+    // not stand at the instant the refusal reads.
     let closes = spanned - 12_500 + 1_000_000;
     let stamps = [
-        (0, closes - 1),
+        (0, closes + 1),
         (1, closes + 1),
         (8, closes + 1),
         (2, closes + 5_000),
@@ -374,7 +373,7 @@ fn each_point_of_the_driver_s_schedule_refuses_the_file_that_differs_in_it() {
     );
     let mut cases = vec![
         (
-            headed("\"kind\":\"io2\"", "\"kind\":\"io9\""),
+            headed("\"kind\":\"io2-served\"", "\"kind\":\"io9\""),
             whole("the header names another kind than the workload file"),
         ),
         (
@@ -827,14 +826,18 @@ fn a_point_that_reads_no_tape_row_is_refused_ahead_of_the_tape() {
 /// one request of its record size's. The files: the file
 /// made for the workload's second seed, held through every phase; a steady GET that was
 /// refused where the fixture's missed, with no fill behind it; a miss whose fill ended in an
-/// error; a saturation GET that missed, which gets no fill; and a load row intended ahead of
-/// its start, whose time from its intended send would hold a fifth request in flight and
-/// whose time from its start holds four; a saturation row intended ahead of its start the same
-/// way; a saturation GET started a microsecond ahead of
+/// error; a saturation GET that missed, which gets no fill; a saturation GET started a
+/// microsecond ahead of
 /// the phase's begin plus `saturation_s` and ended behind it, in a phase that closes later;
 /// and, in each closed loop, a request of no length on
 /// the row ahead of a request that starts at its stamp while three others span it, which holds
 /// four in flight and would hold five if the later row's start were counted beside it.
+///
+/// The count in flight reads each row from its start. The reader takes no row of a closed
+/// phase intended ahead of its start, so the schedule is given the fixture's rows as read with
+/// two intended sends moved behind the reader: a load row intended 30 microseconds ahead of
+/// its start and a saturation row 5,000 ahead of its own, each of which would hold a fifth
+/// request in flight from its intended send and holds four from its start.
 #[test]
 fn the_schedule_takes_each_file_the_form_allows() {
     let base = driver();
@@ -853,14 +856,6 @@ fn the_schedule_takes_each_file_the_form_allows() {
     let compared: i64 = member(&base[lost], 7).parse().expect("a hit's compared");
     let missed = with(&with(&base[lost], 6, "\"miss\""), 7, "null");
     let missed = edited(&base, |lines| lines[lost] = missed);
-    let early = load.start + 7;
-    assert_eq!(member(&base[early], 1), "70", "the row starts at 70");
-    let early = edited(&base, |lines| lines[early] = with(&base[early], 0, 40));
-    // A saturation row intended 5,000 microseconds ahead of its start: from its intended send
-    // it would stand beside four others, and from its start beside three.
-    let waited = saturation.start + 7;
-    let sent = number(&base[waited], 1) - 5_000;
-    let waited = edited(&base, |lines| lines[waited] = with(&base[waited], 0, sent));
     let (last, closing) = (saturation.end - 1, saturation.end);
     let closes = number(&base[saturation.start], 1) + 1_000_000;
     let stamps = [
@@ -905,8 +900,6 @@ fn the_schedule_takes_each_file_the_form_allows() {
             Some(hit_rate),
             "a saturation miss with no fill",
         ),
-        (early, None, "a load row intended ahead of its start"),
-        (waited, None, "a saturation row intended ahead of its start"),
         (
             lasting,
             None,
@@ -925,7 +918,7 @@ fn the_schedule_takes_each_file_the_form_allows() {
     ] {
         let ended = desk.lines(&lines, &[]);
         assert_eq!(ended.code, 0, "{what}: {:?}", ended.err);
-        let printed = |row: &&str| ended.out.contains(&format!("\"io2.{row}\""));
+        let printed = |row: &&str| ended.out.contains(&format!("\"io2-served.{row}\""));
         let printed: Vec<&str> = ROWS.iter().copied().filter(printed).collect();
         let expected: Vec<&str> = ROWS
             .iter()
@@ -944,6 +937,14 @@ fn the_schedule_takes_each_file_the_form_allows() {
             ended.err
         );
     }
+    let mut moved = driven::read(text(&base).as_bytes()).expect("the fixture reads");
+    let [loaded, _, saturated] = &mut moved.spans[..] else {
+        panic!("the fixture opens three phases");
+    };
+    assert_eq!(loaded.entries[7].start_us, 70, "the row starts at 70");
+    loaded.entries[7].intended_us = 40;
+    saturated.entries[7].intended_us -= 5_000;
+    assert_eq!(held(&workload(), &moved), Ok(()));
 }
 
 /// The refusals stand in the order the judgment states: a file that differs in a point and in
