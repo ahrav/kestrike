@@ -7,7 +7,7 @@
 //! site states. A case of any other site states nothing, so a reader that counts a search of
 //! every state finds none in it.
 
-use super::{Case, CaseFields, Depth, detect_route, join, loss, tenure};
+use super::{Case, CaseFields, Command, Depth, detect_route, join, loss, tenure};
 use crate::json::{Integer, Object, Text, Value};
 
 #[cfg(test)]
@@ -25,16 +25,21 @@ pub(super) struct Stepped {
     pub(super) action: String,
     /// Whether the search starts at the model's own `init`, and at no start the case defines.
     pub(super) model_init: bool,
-    /// Whether the runner narrows a text of the model's inputs that the case's `mutations` do
-    /// not name.
+    /// Whether the runner rewrites a definition of a source that the case's `mutations` do not
+    /// name, as a reduction of a join row does. A family that writes its model pruned to the
+    /// definitions the case reaches rewrites none.
     pub(super) reduced: bool,
 }
 
 impl Stepped {
     /// `of` is what the site of the family of `case` states of it, and `None` for a case that
-    /// runs under no step and for a case of a site that states nothing.
+    /// is no search, for a search under no step and for a case of a site that states nothing.
     pub(super) fn of(case: &Case) -> Option<Self> {
-        match case.fields().family.as_str() {
+        let f = case.fields();
+        if !matches!(f.command, Command::Tlc | Command::Simulate) {
+            return None;
+        }
+        match f.family.as_str() {
             "detect" | "route" => detect_route::stepped(case),
             "join" => join::stepped(case),
             "loss" => loss::stepped(case),

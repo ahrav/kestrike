@@ -94,8 +94,12 @@ pub(super) fn wide(first: &str, rest: &str) -> String {
 }
 
 /// `no_room` is the reader's own sentence for the reservation it is refused under [`ROOM`]
-/// while it reads `document`, a text that holds a [`wide`] array.
+/// while it reads `document`, a text that holds a [`wide`] array: room for one more value of
+/// that array.
 pub(super) fn no_room(document: &str) -> String {
     let read = limited(ROOM, || try_strict_json(document).map(drop));
-    read.expect_err("the reader finds no room").to_string()
+    let room = read.expect_err("the reader finds no room").to_string();
+    let one = size_of::<Value>();
+    assert_eq!(room, format!("{one} more bytes do not fit in memory"));
+    room
 }

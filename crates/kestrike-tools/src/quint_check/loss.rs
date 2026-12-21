@@ -1207,27 +1207,25 @@ fn rooted(prefix: &[String], stand: Option<&str>) -> String {
     action
 }
 
-/// `stepped` states what the `rooted` wrapper of `case` scripts: the prefix of the root whose
-/// wrapper the case's `extra` opens with, as [`rooted`] writes it, and one turn more for a
-/// wrapper that holds the root's stand, whose action is the stand ahead of `step`. Behind those
-/// turns runs the model's `step`, from the model's own `init` and over the model as the case's
-/// `mutations` leave it. A case the command runs under another step or under none states
+/// `stepped` states what the `rooted` wrapper of the search `case` scripts: the prefix of the
+/// root whose wrapper the case's `extra` opens with, as [`rooted`] writes it, and one turn more
+/// for a wrapper that holds the root's stand, whose action is the stand ahead of `step`. Behind
+/// those turns runs the model's `step`, from the model's own `init` and over the model as the
+/// case's `mutations` leave it. A case the command runs under another step or under none states
 /// nothing, and neither does a case whose wrapper no root of the table gives.
 #[cfg(target_os = "linux")]
 pub(super) fn stepped(case: &Case) -> Option<Stepped> {
     let f = case.fields();
-    let searches = matches!(f.command, Command::Tlc | Command::Simulate);
-    if !searches || f.step.as_deref() != Some("rooted") {
+    if f.step.as_deref() != Some("rooted") {
         return None;
     }
     roots().into_iter().find_map(|root| {
-        let stand = stand_of(root.name).filter(|stand| !stand.is_empty());
-        let carried = |stand: &Option<&str>| f.extra.starts_with(&rooted(&root.prefix, *stand));
-        let stand = [None, stand].into_iter().find(carried)?;
-        let held = stand.map(|stand| format!("{stand}, step"));
+        let carried = |held: &Option<&str>| f.extra.starts_with(&rooted(&root.prefix, *held));
+        let held = [None, stand_of(root.name)].into_iter().find(carried)?;
+        let guarded = held.map(|stand| format!("{stand}, step"));
         Some(Stepped {
             step: "rooted".into(),
-            turns: root.prefix.into_iter().chain(held).collect(),
+            turns: root.prefix.into_iter().chain(guarded).collect(),
             action: "step".into(),
             model_init: true,
             reduced: false,

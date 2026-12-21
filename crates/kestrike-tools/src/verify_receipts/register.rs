@@ -439,7 +439,8 @@ fn open_directory(
 /// `object_of` opens the entry `name` of `directory` with `O_NONBLOCK`, reads it through
 /// [`bounded_read`] with the [`REGISTER_BYTES`] limit, decodes the bytes as UTF-8 and reads the
 /// text with [`try_strict_json`]. The inner result is `Ok(None)` for a parsed JSON value of any
-/// type other than object, and the reason for an entry that is no strict JSON.
+/// type other than object, and the reason for an entry that does not open, that the bounded
+/// read refuses or fails on, that is no UTF-8 or that is no strict JSON.
 ///
 /// # Errors
 ///

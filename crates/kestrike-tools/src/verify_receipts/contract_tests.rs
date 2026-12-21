@@ -1073,8 +1073,8 @@ fn a_failed_read_of_the_base_s_inventory_is_a_crash_where_an_absent_inventory_re
 /// base's commit and the reservation: under the thread's limit the reader is refused the one
 /// reservation of the catalog's wide array, and with the limit lifted the same base is read.
 /// The control is a base catalog that is no JSON ahead of its wide array, which is the crash
-/// of its own fault under the limit, on no refused request, and without it. The base's
-/// sentence is the one the folding reader gave this call, so that part rejects a split form
+/// of its own fault under the limit, on no refused request, and without it. The base's crash
+/// names the file, the commit and the parser's reservation, so that part rejects a split form
 /// that words a refused reservation as a file that is no document, or that leaves the
 /// reservation out of its sentence. The command passes
 /// the register's fault on as well: a valid row of the working tree whose parse finds no room

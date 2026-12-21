@@ -224,18 +224,19 @@ pub(crate) fn projection_module(case: &Case) -> Result<&'static str, Refusal> {
     row_of(case, PROJECTIONS).map(|row| row.module)
 }
 
-/// `stepped` states what the projection of `case` scripts, from the row whose sources and
-/// reductions [`texts`] gives the case: the step the command passes is the case's own, the
-/// turns are the row's prefix, behind which the row's step runs from the projection's own
-/// `init`, and the inputs are reduced where the row replaces a text of a source, which the
-/// case's `mutations` do not name. A type check and a case of no row state nothing.
+/// `stepped` states what the projection of the search `case` scripts, from the row whose
+/// sources and reductions [`texts`] gives the case: the step the command passes is the case's
+/// own, the turns are the row's prefix, behind which the row's step runs from the projection's
+/// own `init`, and the inputs are reduced where the row rewrites a definition of a source, which
+/// the case's `mutations` do not name. A case that the row's projection does not generate
+/// states nothing, whatever its name.
 #[cfg(target_os = "linux")]
 pub(super) fn stepped(case: &Case) -> Option<Stepped> {
-    let f = case.fields();
-    let searches = matches!(f.command, Command::Tlc | Command::Simulate);
-    let row = row_of(case, PROJECTIONS).ok().filter(|_| searches)?;
+    let row = row_of(case, PROJECTIONS).ok()?;
+    let generated = projection_cases("join", row.name, &projection(row)).ok()?;
+    let step = case.fields().step.clone();
     Some(Stepped {
-        step: f.step.clone()?,
+        step: step.filter(|_| generated.contains(case))?,
         turns: steps(row.prefix),
         action: row.step.into(),
         model_init: true,

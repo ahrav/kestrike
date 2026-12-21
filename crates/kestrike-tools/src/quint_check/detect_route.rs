@@ -554,13 +554,13 @@ fn passed(f: &CaseFields) -> Option<String> {
 /// own. With an empty `extra` and no recipe the case's instance module holds the model's import
 /// alone, so the step is an action the model defines: it scripts no turn and runs at every turn
 /// from the model's own `init`. A case that brings a definition, as a case under the `prefixed`
-/// wrapper does, states nothing here, and neither does a search the command passes no step.
+/// wrapper or along a recipe does, states nothing here, and neither does a search the command
+/// passes no step.
 #[cfg(target_os = "linux")]
 pub(super) fn stepped(case: &Case) -> Option<Stepped> {
     let f = case.fields();
-    let searches = matches!(f.command, Command::Tlc | Command::Simulate);
     let own = !f.extra.is_empty() || !f.recipe.is_empty();
-    let step = passed(f).filter(|_| searches && !own)?;
+    let step = passed(f).filter(|_| !own)?;
     Some(Stepped {
         action: step.clone(),
         step,

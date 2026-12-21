@@ -346,8 +346,8 @@ fn answering(scratch: &Scratch, fields: &str, named: &str) -> Runner {
 }
 
 /// A listing of named cases that holds a case no pair names, that lacks a named case, or whose
-/// case differs in a field from the case of that name in the list of every case, ends the read
-/// as a crash.
+/// case differs in a field from the case of that name in the list of every case, its step and
+/// its recipe among them, ends the read as a crash.
 #[test]
 fn a_listing_of_other_cases_than_the_ones_named_is_a_crash() {
     let head = "Crash: quint-check cases printed no list of cases: ";
@@ -393,6 +393,22 @@ fn a_listing_of_other_cases_than_the_ones_named_is_a_crash() {
                     "a",
                     &format!(r#""mutations": [["a", "b"]], {TEXTS}"#)
                 )
+            ),
+            other,
+        ),
+        (
+            format!(
+                "[{}, {}]",
+                case("kept", "a", TEXTS),
+                case("next", "a", &format!(r#""step": "prefixed", {TEXTS}"#))
+            ),
+            other,
+        ),
+        (
+            format!(
+                "[{}, {}]",
+                case("kept", "a", TEXTS),
+                case("next", "a", &format!(r#""recipe": ["seal"], {TEXTS}"#))
             ),
             other,
         ),
@@ -532,10 +548,12 @@ const WHOLE: &str = r#"{"step": "rooted", "turns": [], "count": 0, "action": "st
 /// depth pinned at the bound plus one, and nowhere else. Each refused case differs from the
 /// counted one in one statement: a script of one turn, a narrower action, a start of the
 /// case's own, reduced inputs, a depth nothing pins, a passed step other than the case's, a
-/// count that is not its turns', a member that lacks a statement, a null member, a member of
-/// another form, and no member. A case that applies a mutation, follows a recipe, samples or
-/// expects a violation is none whatever the listing states of its step. A reader that counts
-/// a step by its name, or by one statement of the member, counts one of the refused cases.
+/// count that is not its turns', a turn the count leaves out, a member that lacks a statement,
+/// a null member, a member of another form, and no member. A case that applies a mutation,
+/// follows a recipe, samples or expects a violation is none whatever the listing states of its
+/// step. A reader that counts a step by its name, or by one statement of the member, counts
+/// one of the refused cases. A case that names no step counts as it did, whatever the listing
+/// states of the step the runner passes for it: a narrower action and no pinned depth here.
 #[test]
 fn a_case_under_a_step_is_an_exhaustive_check_only_where_the_listing_states_its_search_whole() {
     let other = |old: &str, new: &str| {
@@ -543,7 +561,7 @@ fn a_case_under_a_step_is_an_exhaustive_check_only_where_the_listing_states_its_
         assert_ne!(stated, WHOLE, "{old}");
         stated
     };
-    let rows: [(&str, String, &str, bool); 15] = [
+    let rows: [(&str, String, &str, bool); 16] = [
         ("whole", WHOLE.to_owned(), "", true),
         (
             "scripted",
@@ -590,6 +608,12 @@ fn a_case_under_a_step_is_an_exhaustive_check_only_where_the_listing_states_its_
             "",
             false,
         ),
+        (
+            "miscounted",
+            other(r#""turns": []"#, r#""turns": ["seal"]"#),
+            "",
+            false,
+        ),
         ("partial", other(r#", "pinned": true"#, ""), "", false),
         ("unstated", "null".to_owned(), "", false),
         ("misstated", r#""whole""#.to_owned(), "", false),
@@ -625,20 +649,52 @@ fn a_case_under_a_step_is_an_exhaustive_check_only_where_the_listing_states_its_
             case(name, "a", &members)
         })
         .collect();
+    let mark = |case: &Listed| (case.name.clone(), case.exhaustive);
     let scratch = Scratch::new("quint-cases-stepped");
     let runner = listing(&scratch, &format!("[{}]", cases.join(", ")));
-    let listed = runner.cases().unwrap();
-    let read: Vec<_> = listed
-        .iter()
-        .map(|case| (case.name.as_str(), case.exhaustive))
-        .collect();
-    let expected: Vec<_> = rows.iter().map(|row| (row.0, row.3)).collect();
+    let read: Vec<_> = runner.cases().unwrap().iter().map(mark).collect();
+    let expected: Vec<_> = rows.iter().map(|row| (row.0.to_owned(), row.3)).collect();
     assert_eq!(read, expected);
 
     let absent = case("absent", "a", &format!(r#""step": "rooted", {TEXTS}"#));
+    let fixed = WHOLE
+        .replace("rooted", "fixedStep")
+        .replace(r#""action": "step""#, r#""action": "fixedStep""#)
+        .replace(r#""pinned": true"#, r#""pinned": false"#);
+    let unnamed = format!(r#""step": null, "temporal": "progress", "stepped": {fixed}, {TEXTS}"#);
+    let unnamed = case("unnamed", "a", &unnamed);
     let scratch = Scratch::new("quint-cases-stepped-absent");
-    let runner = listing(&scratch, &format!("[{absent}]"));
-    assert!(!runner.cases().unwrap()[0].exhaustive);
+    let runner = listing(&scratch, &format!("[{absent}, {unnamed}]"));
+    let read: Vec<_> = runner.cases().unwrap().iter().map(mark).collect();
+    let expected =
+        [("absent", false), ("unnamed", true)].map(|(name, mark)| (name.to_owned(), mark));
+    assert_eq!(read, expected);
+}
+
+/// Of the cases the checkout's runner lists under a step, the reader counts two as exhaustive
+/// checks: the loss family's safety case over the root with no prefix and the join projection
+/// whose row holds no prefix and no reduction. The runner's member and the reader's expectation
+/// of it are written apart, and this case holds them to one another on the tree's own cases: a
+/// site that comes to state a whole search for another case, or a member the reader no longer
+/// takes, changes this list.
+#[test]
+fn the_tree_s_cases_under_a_step_that_count_are_the_two_whose_search_the_runner_states_whole() {
+    use crate::quint_check::listing::listed_fields;
+    let real = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."));
+    let listed = listed_fields(real).expect("the tree's cases list");
+    let scratch = Scratch::new("quint-cases-stepped-tree");
+    let runner = listing(&scratch, &json::dump(&Value::Array(listed)));
+    let counted: Vec<&str> = runner
+        .cases()
+        .unwrap()
+        .iter()
+        .filter(|case| case.exhaustive && case.step.is_some())
+        .map(|case| case.name.as_str())
+        .collect();
+    assert_eq!(
+        counted,
+        ["loss-safety-init", "join-prefix-saturation-safety"]
+    );
 }
 
 /// The texts of a case that counts under its step are read by name: the runner's named form

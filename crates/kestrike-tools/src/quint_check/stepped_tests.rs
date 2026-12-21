@@ -6,8 +6,10 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::LazyLock;
 
-use crate::json::{self, Value};
+use super::{Stepped, pinned};
+use crate::json::{self, Integer, Value};
 use crate::quint_check::listing::listed_fields;
+use crate::quint_check::{Case, CaseFields, Depth};
 
 /// The member `stepped` of each case of the fields listing, as one line of JSON, under the
 /// case's name. Each name here stands once in the listing.
@@ -172,9 +174,10 @@ fn the_join_projections_state_the_row_s_prefix_and_its_reduced_inputs() {
 }
 
 /// A case of any other site states nothing: a step that is a relation of the tenure model, a
-/// tenure wrapper over another root than a reclaim root's, the detect family's own wrapper, the
-/// wrappers of the standbys, suffix and preserve families, a step of the preserve model, a run
-/// along a recipe, a search under no step, a replay and a type check.
+/// tenure wrapper over another root than a reclaim root's, the detect family's own wrapper, a
+/// detect run along a recipe, the wrappers of the standbys, suffix and preserve families, a
+/// step of the preserve model, a run along a recipe, a search under no step, a replay and a
+/// type check.
 #[test]
 fn a_case_of_a_site_that_states_nothing_holds_a_null_member() {
     for name in [
@@ -184,6 +187,7 @@ fn a_case_of_a_site_that_states_nothing_holds_a_null_member() {
         "tenure-takeover-afterArmReport1",
         "tenure-takeover-afterSupersededPreempt",
         "detect-safety-after-gray",
+        "detect-mutant-healthy-flat-window-declares",
         "standbys-reserved-safety",
         "suffix-handoff-safety",
         "preserve-fallback-safety",
@@ -196,4 +200,59 @@ fn a_case_of_a_site_that_states_nothing_holds_a_null_member() {
     ] {
         assert_eq!(stated(name), "null", "{name}");
     }
+}
+
+/// A case pins its depth where it declares it as its own `BOUND` and one more, and nowhere
+/// else: a depth at the bound or two past it, no depth, a depth beside no `BOUND` of the case's
+/// own, and a `BOUND` that is no decimal number are not pinned. A reading that takes any
+/// declared depth as pinned fails the second and the third row.
+#[test]
+fn a_depth_is_pinned_only_as_the_case_s_own_bound_and_one_more() {
+    let declared = |bound: Option<&str>, depth: Option<u64>| {
+        let mut fields = CaseFields::new("stray");
+        if let Some(bound) = bound {
+            fields.settings.insert("BOUND".into(), bound.into());
+        }
+        fields.depth = depth.map(|depth| Depth::from(Integer::from(depth)));
+        pinned(&fields)
+    };
+    assert!(declared(Some("13"), Some(14)));
+    for (bound, depth) in [
+        (Some("13"), Some(13)),
+        (Some("13"), Some(15)),
+        (Some("13"), None),
+        (None, Some(14)),
+        (Some("thirteen"), Some(14)),
+    ] {
+        assert!(!declared(bound, depth), "{bound:?} {depth:?}");
+    }
+}
+
+/// The join site states a member for the cases its rows' projections generate and for no other
+/// case under a row's name: a case named under the row with no prefix that brings a wrapper of
+/// its own, with a scripted turn, states nothing, where a site that reads the name alone would
+/// state no turn and the row's step for it. The row's own safety case, built by hand with the
+/// fields the projection gives it, states its member.
+#[test]
+fn a_join_case_that_its_row_s_projection_does_not_generate_states_nothing() {
+    let mut fields = CaseFields::new("join-prefix-saturation-scripted");
+    fields.family = "join".into();
+    fields.invariant = Some("safety".into());
+    fields.settings.insert("BOUND".into(), "11".into());
+    fields.depth = Some(Depth::from(Integer::from(12u64)));
+    fields.step = Some("component".into());
+    fields.extra =
+        "  action component = any { all { turn == 0, seal }, all { turn >= 1, step } }\n".into();
+    let scripted = Case::try_from(fields.clone()).expect("the declaration is valid");
+    assert_eq!(Stepped::of(&scripted), None);
+
+    fields.name = "join-prefix-saturation-safety".into();
+    fields.step = Some("step".into());
+    fields.extra = String::new();
+    let generated = Case::try_from(fields).expect("the declaration is valid");
+    let stated = Stepped::of(&generated).expect("the row's own safety case");
+    assert_eq!(
+        json::line(&stated.member(&generated)),
+        member("step", &[], "step", [true, false, true])
+    );
 }

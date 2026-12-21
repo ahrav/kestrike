@@ -64,7 +64,7 @@ pub(crate) enum Unlisted {
 enum Listing<'a> {
     /// Every case, each with its input texts and its module.
     Whole,
-    /// Every case, each with empty inputs and a null module.
+    /// Every case, each with empty inputs, a null module and the member [`STEPPED`].
     Fields,
     /// The cases these names hold, each with its input texts and its module.
     Named(Vec<&'a OsStr>),
@@ -122,7 +122,7 @@ pub(crate) fn listed(top: &Path, run_table: &[&str]) -> Result<Vec<Value>, Unlis
     gathered(top, run_table, &Listing::Whole)
 }
 
-/// Lists case fields with empty inputs and a null projection module.
+/// Lists case fields with empty inputs, a null projection module and the member [`STEPPED`].
 pub(crate) fn listed_fields(top: &Path) -> Result<Vec<Value>, Unlisted> {
     gathered(top, RUN_TABLE, &Listing::Fields)
 }

@@ -36,18 +36,18 @@ pub fn prefixed(prefix: &[String], step: Option<&str>) -> String {
     )
 }
 
-/// `stepped` states what the reclaim wrapper of `case` scripts: the prefix of the reclaim root
-/// whose wrapper the case's `extra` opens with behind [`RECLAIM_INIT`], as [`prefixed`] writes
-/// it. Behind those turns runs [`RECLAIM_STEP`], an action narrower than the model's `step`,
-/// from the start that [`RECLAIM_INIT`] defines for the case in the place of the model's own
-/// `init`. A case the command runs under another step or under none states nothing, and neither
-/// does a case that carries no reclaim root's wrapper: a root of an arm, a takeover or a handoff.
+/// `stepped` states what the reclaim wrapper of the search `case` scripts: the prefix of the
+/// reclaim root whose wrapper the case's `extra` opens with behind [`RECLAIM_INIT`], as
+/// [`prefixed`] writes it. Behind those turns runs [`RECLAIM_STEP`], an action narrower than the
+/// model's `step`, from the start that [`RECLAIM_INIT`] defines for the case in the place of the
+/// model's own `init`. The family writes its model pruned to the definitions the case reaches
+/// and rewrites none of them, so the inputs are not reduced. A case the command runs under
+/// another step or under none states nothing, and neither does a case that carries no reclaim
+/// root's wrapper: a root of an arm, a takeover or a handoff.
 #[cfg(target_os = "linux")]
 pub(in crate::quint_check) fn stepped(case: &Case) -> Option<Stepped> {
-    use crate::quint_check::Command;
     let f = case.fields();
-    let searches = matches!(f.command, Command::Tlc | Command::Simulate);
-    if !searches || f.step.as_deref() != Some("prefixed") {
+    if f.step.as_deref() != Some("prefixed") {
         return None;
     }
     let carried = |prefix: &Vec<String>| {

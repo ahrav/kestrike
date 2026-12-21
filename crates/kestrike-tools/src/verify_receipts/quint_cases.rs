@@ -42,6 +42,10 @@ pub(super) struct Listed {
     /// Each replacement the case declares for its model's text, the old text with the new one,
     /// in the case's order: the listing's `mutations`.
     pub replacements: Vec<(String, String)>,
+    /// The step the case names, and `None` for a case that names none or the empty text.
+    pub step: Option<String>,
+    /// The count of the actions of the recipe the case follows.
+    pub recipe: usize,
     /// Whether the case is a `tlc` case among those that follows no recipe and searches every
     /// state within its bounds: it names no step, or the fields listing states of its step
     /// what [`unscripted`] holds. A `simulate` case samples the states, a case with a recipe
@@ -182,6 +186,8 @@ fn case(listed: &Value) -> Result<(Listed, Option<Passing>), Fault> {
         counted: tlc && expected == "ok",
         expected,
         replacements,
+        step,
+        recipe: recipe.len(),
     };
     let texts = fields.passes.then(|| passing(case)).transpose()?;
     Ok((fields, texts))

@@ -384,7 +384,8 @@ fn litmus_tests(litmus: &Path, tests: &Value) -> Result<Vec<PathBuf>, Fault> {
 /// # Errors
 ///
 /// `checker_inputs` returns a `Crash` fault for a judge's list that [`Starts::output`] refuses,
-/// for a list of `verus`, `kani` or `genmc` that is no JSON array of nonempty strings, for a
+/// for a list of `verus`, `kani` or `genmc` whose read finds no room or that is no JSON array
+/// of nonempty strings, for a
 /// list of `quint` that is no lines of distinct repository paths, and for a declaration
 /// [`read_json`] refuses;
 /// an `OSError` fault if listing `tla` fails; a system fault if listing `patches` fails with an

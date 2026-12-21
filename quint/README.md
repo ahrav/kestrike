@@ -228,8 +228,9 @@ a case of the loss family's `rooted` wrapper, the tenure family's reclaim
 wrapper, the detect family's command or a join projection it states the step
 the runner passes to the checker (`step`), the turns that step scripts
 (`turns`, `count`), the action behind them (`action`), whether the search
-starts at the model's own `init` (`model_init`), whether the runner replaces
-a text of a source beyond the case's mutations (`reduced`) and whether the
+starts at the model's own `init` (`model_init`), whether the runner rewrites
+a definition of a source that the case's mutations do not name, as a join
+row's reduction does (`reduced`), and whether the
 case declares its depth as its bound plus one (`pinned`); for every other
 case it is `null`. A run records each completed case in
 `results.json` and retains the inputs and log under that case's directory.

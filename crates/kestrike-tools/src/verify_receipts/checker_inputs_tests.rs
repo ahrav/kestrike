@@ -459,35 +459,51 @@ fn a_printed_list_whose_parse_finds_no_room_is_a_crash_of_the_read_and_no_other_
     let list = |first: &str| wide(first, r#""a""#);
     let object = |first: &str| format!(r#"{{"pr": {}}}"#, wide(first, r#""a""#));
     let no_json = "holds NaN, which is no JSON value";
-    let held = |answer: Answer, document: &dyn Fn(&str) -> String, started: &str, blamed: &str| {
-        let valid = document(r#""a""#);
-        let checkout = Checkout::new("inputs-no-room", &valid);
-        let fault = format!(
-            "Crash: {started} printed an output whose read found no room: {}",
-            no_room(&valid)
-        );
+    type Read = (Result<usize, String>, usize);
+    let held = |answer: Answer, document: &dyn Fn(&str) -> String| -> [Read; 4] {
+        let checkout = Checkout::new("inputs-no-room", &document(r#""a""#));
         let under = refusals(|| limited(ROOM, || answer(&checkout.starts)));
-        assert_eq!(under, (Err(fault), 1), "{started}");
-        let listed = answer(&checkout.starts);
-
+        let lifted = refusals(|| answer(&checkout.starts));
         let checkout = Checkout::new("inputs-no-room-blamed", &document("NaN"));
-        let blamed = Err(format!("Crash: {blamed}"));
-        let under = refusals(|| limited(ROOM, || answer(&checkout.starts)));
-        assert_eq!(under, (blamed.clone(), 0), "{started}");
-        assert_eq!(answer(&checkout.starts), blamed, "{started}");
-        listed
+        let blamed = refusals(|| limited(ROOM, || answer(&checkout.starts)));
+        [under, lifted, blamed, refusals(|| answer(&checkout.starts))]
     };
-    let blamed = format!("judge-verus committed printed no list of paths: {no_json}");
-    assert_eq!(
-        held(paths, &list, "judge-verus committed", &blamed),
-        Ok(WIDE)
-    );
-    let blamed = format!("judge-kani profiles printed no profiles: {no_json}");
-    assert_eq!(
-        held(profiles, &object, "judge-kani profiles", &blamed),
-        Ok(1)
-    );
-    let started = "judge-tlc profile-cases --profile=scheduled";
-    let blamed = "judge-tlc profile-cases printed no array of strings";
-    assert_eq!(held(cases, &list, started, blamed), Ok(WIDE));
+    let wanted = |started: &str, valid: String, count: usize, blamed: &str| -> [Read; 4] {
+        let room = no_room(&valid);
+        let fault = format!("Crash: {started} printed an output whose read found no room: {room}");
+        let blamed = Err(format!("Crash: {blamed}"));
+        [
+            (Err(fault), 1),
+            (Ok(count), 0),
+            (blamed.clone(), 0),
+            (blamed, 0),
+        ]
+    };
+    let found = [
+        held(paths, &list),
+        held(profiles, &object),
+        held(cases, &list),
+    ];
+    let valid = r#""a""#;
+    let expected = [
+        wanted(
+            "judge-verus committed",
+            list(valid),
+            WIDE,
+            &format!("judge-verus committed printed no list of paths: {no_json}"),
+        ),
+        wanted(
+            "judge-kani profiles",
+            object(valid),
+            1,
+            &format!("judge-kani profiles printed no profiles: {no_json}"),
+        ),
+        wanted(
+            "judge-tlc profile-cases --profile=scheduled",
+            list(valid),
+            WIDE,
+            "judge-tlc profile-cases printed no array of strings",
+        ),
+    ];
+    assert_eq!(found, expected);
 }
