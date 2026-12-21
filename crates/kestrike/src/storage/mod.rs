@@ -741,6 +741,8 @@ pub(crate) mod outside_small;
 pub(crate) mod outside_tape;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod outside_tape_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod outside_writer_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub mod store;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
