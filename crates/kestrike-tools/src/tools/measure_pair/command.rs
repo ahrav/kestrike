@@ -72,7 +72,8 @@ load and the steady phase and passes over one order for each read-back of the cl
 of the saturation, where within a phase a row that
 started behind another holds a smaller order, and where a row's in_flight stands under one more
 than the count of the rows of its phase admitted ahead of it that end behind its start, or above
-one more than the count of those that end at or behind its start.
+one more than the count of those that end at or behind its start, the miss that a steady fill
+answers not among them.
 A driver's file is refused where its header or its rows differ from the tape of the workload
 file and the header's seed, where it holds another count of load rows or of steady GETs than
 that tape gives or other counts in its closing line than its rows give, where a row of a
@@ -84,8 +85,9 @@ row of it starts at or behind its begin plus saturation_s in microseconds, where
 it holds no closing line, and where it ends in a failed line, which the refusal names. How many
 requests the saturation phase made is the file's word: its rows follow the tape's saturation
 section in order, from its start again where it ends. A steady
-fill is refused unless it stands directly behind a miss of its key and intended send and is
-first tried at or behind that miss's end, and a steady miss unless a fill row stands directly
+fill is refused unless it stands directly behind a miss of its key and intended send, is
+first tried at or behind that miss's end and holds a greater order than that miss, and a steady
+miss unless a fill row stands directly
 behind it. A steady GET first tried ahead of the steady GET before it is refused, since the
 driver's open loop offers its calls in the tape's order; a fill's first attempt and a steady
 row's start are held to no such order. A steady GET behind a fill is refused where it is first

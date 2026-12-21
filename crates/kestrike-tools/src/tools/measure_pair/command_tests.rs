@@ -1273,6 +1273,69 @@ fn a_saturation_row_that_states_one_more_than_its_stamps_admit_is_refused() {
     refused(&desk, &above, &off_its_bounds(at, 5, [4, 4]));
 }
 
+/// The place of the first steady miss of `lines`, whose fill stands on the row behind it.
+fn first_miss(lines: &[String]) -> usize {
+    let miss = rows(lines, "steady").find(|at| lines[*at].contains("\"miss\""));
+    miss.expect("a steady miss")
+}
+
+/// The steady loop queues a fill behind the turn that read its miss, so the client admits the
+/// miss ahead of its fill and the miss holds the smaller `order`, whatever the stamps read. A
+/// miss that ends at its start, with its fill first tried, started and ended at that stamp,
+/// is taken. With each other's `order` the two rows hold no `order` twice, start in the order
+/// of their admission and state counts in flight that their stamps admit, and the file is
+/// refused at the fill, which answers no miss admitted ahead of it.
+#[test]
+fn a_fill_that_holds_a_smaller_order_than_its_miss_is_refused_at_equal_stamps() {
+    let desk = Desk::new();
+    let base = admitted(&brief(&driver()));
+    let miss = first_miss(&base);
+    let stamp = number(&base[miss], 1);
+    let mut lines = base.clone();
+    lines[miss] = with(&base[miss], 2, stamp);
+    let at_once = [8, 1, 2].into_iter();
+    lines[miss + 1] = at_once.fold(base[miss + 1].clone(), |row, place| {
+        with(&row, place, stamp)
+    });
+    let lines = admitted(&lines);
+    let taken = desk.lines(&lines, &[]);
+    assert_eq!(taken.code, 0, "the miss admitted first: {:?}", taken.err);
+    let orders = [miss, miss + 1].map(|at| number(&lines[at], 10));
+    assert!(orders[0] < orders[1], "the fixture admits the miss first");
+    let mut reversed = lines.clone();
+    reversed[miss] = with(&lines[miss], 10, orders[1]);
+    reversed[miss + 1] = with(&lines[miss + 1], 10, orders[0]);
+    let unanswered = format!(
+        "line {}: is a fill that answers no miss directly ahead of it",
+        miss + 2
+    );
+    refused(&desk, &reversed, &unanswered);
+}
+
+/// A fill and the miss it answers never fly together: the turn that reads the miss takes it
+/// from the requests in flight ahead of the fill's first offer. Beside the two hits that meet
+/// at one stamp, of which the later admitted may state two requests in flight, a fill first
+/// tried and started at the stamp at which its miss ends, with no other request of the phase
+/// outstanding, states one. Where it states two on the strength of that miss alone, the file
+/// is refused at the fill.
+#[test]
+fn a_fill_counts_no_request_in_flight_for_the_miss_it_answers() {
+    let desk = Desk::new();
+    let base = admitted(&brief(&driver()));
+    let miss = first_miss(&base);
+    let read = number(&base[miss], 2);
+    let mut lines = base.clone();
+    let fill = with(&with(&base[miss + 1], 8, read), 1, read);
+    lines[miss + 1] = with(&fill, 2, read + 100);
+    let lines = admitted(&lines);
+    assert_eq!(number(&lines[miss + 1], 11), 1, "the fill states one");
+    let taken = desk.lines(&lines, &[]);
+    assert_eq!(taken.code, 0, "the fill that states one: {:?}", taken.err);
+    let mut beside = lines.clone();
+    beside[miss + 1] = with(&lines[miss + 1], 11, 2);
+    refused(&desk, &beside, &off_its_bounds(miss + 1, 2, [1, 1]));
+}
+
 /// A closed-loop phase's rate in the record is its rows a second rounded down: 64 load rows
 /// over 6,000 microseconds read 10666, where the quotient is 10,666 and two thirds, which
 /// rounds to 10,667 both to the nearest and up.
