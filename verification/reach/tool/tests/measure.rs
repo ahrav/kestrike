@@ -3064,6 +3064,213 @@ fn a_missing_status_line_that_standard_error_refuses_still_ends_the_script_with_
     assert!(!host.root.join("state").exists());
 }
 
+/// Writes to standard error fail in both cases: a FIFO after its last reader closes, and a
+/// regular file under a file size limit of 0.
+const REFUSING: [(&str, &str); 2] = [
+    (
+        "pipe",
+        "mkfifo \"$REACH_FIXTURE/sink\" && exec {reach_end}<> \"$REACH_FIXTURE/sink\" && \
+         exec 2> \"$REACH_FIXTURE/sink\" && exec {reach_end}>&-",
+    ),
+    (
+        "limit",
+        "ulimit -c 0 -f 0 && exec 2> \"$REACH_FIXTURE/sink\"",
+    ),
+];
+
+/// A write to the FIFO raises SIGPIPE and a write to the file raises SIGXFSZ. The `DEBUG`
+/// trap creates `refused` if the probe ignores both signals and its write fails. If any of the
+/// four diagnostic writes fails, the script still exits with status 125 and leaves its
+/// temporary directory empty. A signal that the script inherits as ignored or as blocked ends
+/// no process, so the launcher's `env` unblocks both signals and sets them to their default
+/// action, and the case requires both at the script's entry. Each stand-in for `reach-measure hold` leaves what the script's next phase
+/// reads, so a script that goes on behind the missing answer makes the next phase's path.
+#[test]
+fn a_line_that_raises_sigpipe_or_sigxfsz_leaves_the_script_s_125() {
+    let mut wrong = Vec::new();
+    for (sink, lines) in REFUSING {
+        for (word, start, line, next) in diagnostics() {
+            let mut host = Host::new(&format!("refused-{sink}-{word}"));
+            unanswered(&host, start);
+            let entry = format!(
+                "grep -E \"^Sig(Ign|Blk):\" /proc/$$/status > \"$REACH_FIXTURE/entry\"\n\
+                 trap 'if [[ $BASH_COMMAND == *\"{line}\"* && ! -e $REACH_FIXTURE/sink ]]; then\n  {lines}\n  \
+                 (trap \"\" PIPE XFSZ; builtin echo probe >&2 2> /dev/null) || \
+                 : > \"$REACH_FIXTURE/refused\"\nfi' DEBUG"
+            );
+            let mut command = host.measure_behind(&entry);
+            command.env("REACH_SIGNALS", "--default-signal=PIPE,XFSZ");
+            let (code, _, stderr) = within(&mut host, &mut command, 120);
+            let mut fail = |what: String| wrong.push(format!("{sink} {word}: {what}: {stderr}"));
+            let entry = std::fs::read_to_string(host.root.join("entry")).unwrap_or_default();
+            let both = (1 << (libc::SIGPIPE - 1)) | (1 << (libc::SIGXFSZ - 1));
+            for (field, held) in [("SigIgn:", "ignored"), ("SigBlk:", "blocked")] {
+                let mask = entry.lines().find_map(|line| line.strip_prefix(field));
+                let mask = mask.and_then(|digits| u64::from_str_radix(digits.trim(), 16).ok());
+                if mask.is_none_or(|mask| mask & both != 0) {
+                    fail(format!(
+                        "premise: the script starts with PIPE or XFSZ {held}: {entry:?}"
+                    ));
+                }
+            }
+            if !host.root.join("refused").exists() {
+                fail("premise: the script's standard error took a write".to_owned());
+            }
+            if code != Some(125) {
+                fail(format!("exit {code:?}, not 125"));
+            }
+            if host.root.join(next).exists() {
+                fail(format!("{next} stands"));
+            }
+            let left = host.temporary();
+            if !left.is_empty() {
+                fail(format!("the script's files stand: {left:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Child processes inherit the script's ignored signal dispositions. After each start that
+/// answers 0, one child records its `SigIgn` line.
+#[test]
+fn a_start_that_answers_0_leaves_sigpipe_and_sigxfsz_at_their_default_action() {
+    let record = |name: &str| {
+        format!("grep '^SigIgn:' /proc/self/status > \"$REACH_FIXTURE/{name}\" || exit 3")
+    };
+    let mut host = Host::new("unignored");
+    host.ahead_where(HOLDS[1].1, &format!("  {}", record("behind-1")));
+    host.ahead_where(HOLDS[2].1, &format!("  {}", record("behind-2")));
+    let last = format!(
+        "{CARGO}case \"$*\" in\n*' -- measure '*) {} ;;\nesac\n",
+        record("behind-3")
+    );
+    host.stand_in("cargo", &last);
+    let entry = "grep -E \"^Sig(Ign|Blk):\" /proc/$$/status > \"$REACH_FIXTURE/entry\"";
+    let mut command = host.measure_behind(entry);
+    command.env("REACH_SIGNALS", "--default-signal=PIPE,XFSZ");
+    let (code, stdout, stderr) = within(&mut host, &mut command, 120);
+    let both = (1 << (libc::SIGPIPE - 1)) | (1 << (libc::SIGXFSZ - 1));
+    let read = |name: &str| std::fs::read_to_string(host.root.join(name)).unwrap_or_default();
+    let free = |text: &str, field: &str| {
+        let mask = text.lines().find_map(|line| line.strip_prefix(field));
+        let mask = mask.and_then(|digits| u64::from_str_radix(digits.trim(), 16).ok());
+        mask.is_some_and(|mask| mask & both == 0)
+    };
+    let mut wrong = Vec::new();
+    let entry = read("entry");
+    if !free(&entry, "SigIgn:") || !free(&entry, "SigBlk:") {
+        wrong.push(format!(
+            "premise: the script starts with PIPE or XFSZ ignored or blocked: {entry:?}"
+        ));
+    }
+    if code != Some(0) || !stdout.contains("upload: 50 of 50 roots pass") {
+        wrong.push(format!("premise: the run ended with {code:?}: {stderr}"));
+    }
+    let children = [
+        ("behind-1", "campaign-executable"),
+        ("behind-2", "pool"),
+        ("behind-3", "batches"),
+    ];
+    for (name, start) in children {
+        let line = read(name);
+        if !free(&line, "SigIgn:") {
+            wrong.push(format!(
+                "behind the 0 of {start}, a child starts with PIPE or XFSZ ignored: {line:?}"
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The script holds a FIFO reader open so the diagnostic write blocks when the FIFO is full.
+const STALLED: &str = "mkfifo \"$REACH_FIXTURE/sink\" && exec {reach_end}<> \"$REACH_FIXTURE/sink\" && \
+    { dd if=/dev/zero of=\"$REACH_FIXTURE/sink\" oflag=nonblock bs=4096 2> /dev/null || :; } && \
+    { dd if=/dev/zero of=\"$REACH_FIXTURE/sink\" oflag=nonblock bs=1 2> /dev/null || :; } && \
+    exec 2> \"$REACH_FIXTURE/sink\" && : > \"$REACH_FIXTURE/full\"";
+
+/// A script whose builtin write blocks sits in `write` on descriptor 1, where the line's
+/// redirection puts the full FIFO. A script that waits for a child sits in `wait4`, which
+/// `stalled` reads as no stall: the line is then no write of the script's own shell.
+fn stalled(pid: u32) -> bool {
+    let record = Process::open(pid).and_then(|process| process.file("syscall"));
+    let text = String::from_utf8_lossy(&record.unwrap_or_default()).into_owned();
+    let mut fields = text.split_whitespace();
+    let call = fields
+        .next()
+        .and_then(|number| number.parse::<libc::c_long>().ok());
+    call == Some(libc::SYS_write) && fields.next() == Some("0x1")
+}
+
+/// `stopped_once` sends one SIGTERM to the script after its diagnostic write stalls and
+/// returns the exit code if the script ends within 30 seconds.
+fn stopped_once(host: &mut Host, command: &mut Command) -> Result<Option<i32>, String> {
+    let file =
+        |name: &str| std::fs::File::create_new(host.root.join(name)).expect("a new output file");
+    command
+        .stdin(Stdio::null())
+        .stdout(file("stdout"))
+        .stderr(file("stderr"));
+    host.script = Some(command.spawn().expect("the script starts"));
+    let pid = host.script.as_ref().expect("the script").id();
+    let full = host.root.join("full");
+    if !until(120, || full.exists() && stalled(pid)) {
+        return Err("premise: the write of the line did not stall".to_owned());
+    }
+    if !send_to_child(libc::SIGTERM, std::process::id(), pid) {
+        return Err("premise: no signal went to the script".to_owned());
+    }
+    Ok(ended(host, 30))
+}
+
+type Start = (&'static str, &'static str);
+
+/// Each entry gives a diagnostic's label, its start (`None` for the answer file), a fragment
+/// of its text and the path that the next phase creates. A start pairs the shell test that
+/// selects its stand-in with the command from [`NEXT`] that prepares the next phase's input.
+fn diagnostics() -> [(&'static str, Option<Start>, &'static str, &'static str); 4] {
+    let start = |at: usize| {
+        let ((word, test, _), (leaves, next)) = (HOLDS[at], NEXT[at]);
+        (word, Some((test, leaves)), "gave no status", next)
+    };
+    let answer = ("answer", None, "cannot be read or is empty", "state");
+    [start(0), start(1), start(2), answer]
+}
+
+/// `unanswered` plants the stand-in of one diagnostic: a start that prepares the next phase's
+/// input and closes its status end with no answer, or a `campaign-executable` that leaves its
+/// answer file empty. The third start creates `went-on`.
+fn unanswered(host: &Host, start: Option<Start>) {
+    match start {
+        Some((test, leaves)) => {
+            host.ahead_where(HOLDS[2].1, "  : > \"$REACH_FIXTURE/went-on\"");
+            host.ahead_where(test, &stand_in(leaves, Report::Silent));
+        }
+        None => {
+            host.ahead_of_supervisor("campaign-executable", &format!("{ANSWER}\n  exit 0"));
+        }
+    }
+}
+
+/// The stand-in makes the script write the diagnostic: `reach-measure hold` closes its status
+/// end with no answer, or `campaign-executable` leaves its answer file empty.
+fn silenced(host: &Host, test: Option<&str>) {
+    match test {
+        Some(test) => host.ahead_where(test, "  exec 4>&-\n  cat <&3 > /dev/null\n  exit 0"),
+        None => {
+            host.ahead_of_supervisor("campaign-executable", &format!("{ANSWER}\n  exit 0"));
+        }
+    }
+}
+
+/// One SIGTERM to the script ends a diagnostic write that waits on a full FIFO. The script
+/// exits with 143 and leaves its temporary directory empty.
+#[test]
+fn one_signal_ends_a_diagnostic_s_write_that_a_full_pipe_holds() {
+    let wrong = stopped_under("stalled", ":");
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 #[test]
 fn a_start_whose_tool_gives_no_status_line_ends_the_script_with_125() {
     let mut host = Host::new("no-line");
@@ -3088,6 +3295,569 @@ fn the_script_ends_with_the_tool_s_status_line_as_the_tool_wrote_it() {
     let (code, _, stderr) = within(&mut host, &mut command, 120);
     assert_eq!(code, Some(7), "{stderr}");
     assert!(!host.root.join("state").exists());
+}
+
+/// Each `HOLDS` entry identifies a `reach-measure hold` invocation by label
+/// and shell argument predicate, with the path the next phase creates.
+const HOLDS: [(&str, &str, &str); 3] = [
+    (
+        "campaign-executable",
+        "\"$1 $2 $3 ${13-}\" = 'reach-measure hold 3 campaign-executable'",
+        "state",
+    ),
+    (
+        "pool",
+        "\"$1 $2 $3\" = 'reach-measure hold --group'",
+        "scratch/run.json",
+    ),
+    (
+        "batches",
+        "\"$1 $2 $3 ${13-}\" = 'reach-measure hold 3 batches'",
+        "scratch/export.json",
+    ),
+];
+
+/// The stand-in creates `answering` before it reports. The `DEBUG` trap arms at the command
+/// whose text begins with `REACH_AHEAD`. At the next command it writes the dispositions of HUP,
+/// INT and TERM to `traps` and sends `REACH_SIGNAL` once. Bash defers the script's stop trap
+/// while the subshell runs, so the subshell records `0` in `sent` if `kill` succeeds.
+const BEHIND_A_COMMAND: &str = "reach_armed=\n\
+    trap 'if [[ -e $REACH_FIXTURE/answering && ! -e $REACH_FIXTURE/traps ]]; then\n  \
+    if [[ -n $reach_armed ]]; then\n    \
+    trap -p HUP INT TERM > \"$REACH_FIXTURE/traps\"\n    \
+    (builtin kill -s \"$REACH_SIGNAL\" $$ && builtin echo $? > \"$REACH_FIXTURE/sent\")\n  \
+    elif [[ $BASH_COMMAND == \"$REACH_AHEAD\"* ]]; then\n    \
+    reach_armed=1\n  \
+    fi\n\
+    fi' DEBUG";
+
+/// What the stand-in for `reach-measure hold` writes to descriptor 4.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Report {
+    /// The stand-in writes the value in decimal followed by a newline.
+    Line(u8),
+    /// The reader sees immediate EOF when the stand-in closes descriptor 4.
+    Silent,
+    /// The stand-in writes `7`, reads the stop byte and writes `REACH_CODE`.
+    Twice,
+}
+
+/// `NEXT` pairs each stand-in command with a fixture path, one pair for each start of
+/// [`HOLDS`].
+const NEXT: [(&str, &str); 3] = [
+    ("printf '%s\\n' \"$REACH_FIXTURE/bin/campaign\"", "state"),
+    (":", "went-on"),
+    (
+        ": > \"$REACH_FIXTURE/scratch/violations.txt\" && : > \"$REACH_FIXTURE/scratch/merge.list\"",
+        "scratch/export.json",
+    ),
+];
+
+/// The stand-in copies each byte it reads from descriptor 3 to `named` and creates `drained`
+/// when its read from descriptor 3 reaches EOF.
+fn stand_in(leaves: &str, report: Report) -> String {
+    let report = match report {
+        Report::Line(digits) => {
+            format!("printf '{digits}\\n' >&4\n  exec 4>&-\n  cat <&3 > \"$REACH_FIXTURE/named\"")
+        }
+        Report::Silent => "exec 4>&-\n  cat <&3 > \"$REACH_FIXTURE/named\"".to_owned(),
+        Report::Twice => "printf '7\\n' >&4\n  IFS= read -r -n 1 named <&3 || exit 3\n  \
+            printf '%s' \"$named\" > \"$REACH_FIXTURE/named\"\n  \
+            printf '%s\\n' \"$REACH_CODE\" >&4\n  exec 4>&-\n  \
+            cat <&3 >> \"$REACH_FIXTURE/named\""
+            .to_owned(),
+    };
+    format!(
+        "  : > \"$REACH_FIXTURE/answering\" || exit 3\n  {leaves} || exit 3\n  {report}\n  \
+         : > \"$REACH_FIXTURE/drained\"\n  exit 0"
+    )
+}
+
+/// With `closed`, the signal follows the close of the stop and status descriptors. Otherwise
+/// it follows the read of a status, or the first test of a missing one. `signalled` returns
+/// one diagnostic per failed check.
+fn signalled(closed: bool) -> Vec<String> {
+    let mut legs = Vec::new();
+    for (hold, next) in HOLDS.into_iter().zip(NEXT) {
+        for signal in SIGNALS {
+            legs.push((hold, next, signal, Report::Line(125)));
+            legs.push((hold, next, signal, Report::Line(0)));
+            if !closed {
+                legs.push((hold, next, signal, Report::Twice));
+            }
+        }
+        legs.push((hold, next, SIGNALS[0], Report::Line(7)));
+        legs.push((hold, next, SIGNALS[0], Report::Silent));
+    }
+    let mut wrong = Vec::new();
+    for ((word, test, _), (leaves, next), (name, _, signal), report) in legs {
+        let mut host = Host::new(&format!("answered-{word}-{name}"));
+        host.ahead_where(HOLDS[2].1, "  : > \"$REACH_FIXTURE/went-on\"");
+        host.ahead_where(test, &stand_in(leaves, report));
+        let ahead = match (closed, report) {
+            (true, Report::Line(_) | Report::Silent | Report::Twice) => "exec {stop}>&- ",
+            (false, Report::Silent) => "[[ -n $status ]]",
+            (false, Report::Line(_) | Report::Twice) => "[[ -z $status ]]",
+        };
+        let mut command = host.measure_behind(BEHIND_A_COMMAND);
+        command
+            .env("REACH_AHEAD", ahead)
+            .env("REACH_SIGNAL", name)
+            .env("REACH_CODE", "77");
+        let (ended, _, stderr) = within(&mut host, &mut command, 120);
+        let code = match (report, closed) {
+            (Report::Line(0), true | false) | (Report::Silent, false) => signal,
+            (Report::Twice, false) => 77,
+            (Report::Line(digits), true | false) => i32::from(digits),
+            (Report::Silent, true) => 125,
+            (Report::Twice, true) => unreachable!("no leg behind the close answers twice"),
+        };
+        let mut fail =
+            |what: String| wrong.push(format!("{word} {name} {report:?}: {what}: {stderr}"));
+        let sent = std::fs::read_to_string(host.root.join("sent")).unwrap_or_default();
+        if sent != "0\n" {
+            fail(format!(
+                "premise: no `kill` of the script returned 0: {sent:?}"
+            ));
+        }
+        let traps = std::fs::read_to_string(host.root.join("traps")).unwrap_or_default();
+        let ignoring = closed && report != Report::Line(0);
+        for (each, _, fallback) in SIGNALS {
+            let held = if ignoring {
+                let ignored = format!("trap -- '' SIG{each}");
+                traps.lines().any(|line| line == ignored)
+            } else {
+                traps.contains(&format!("exit \"${{status:-{fallback}}}\"' SIG{each}"))
+            };
+            if !held {
+                fail(format!("SIG{each} with ignoring {ignoring}: {traps:?}"));
+            }
+        }
+        let drained = host.root.join("drained");
+        let named = until(30, || drained.exists())
+            .then(|| std::fs::read(host.root.join("named")).ok())
+            .flatten();
+        let byte = if closed { "" } else { &name[..1] };
+        if named.as_deref() != Some(byte.as_bytes()) {
+            fail(format!(
+                "the stop end gave the stand-in {named:?}, not {byte:?}"
+            ));
+        }
+        if ended != Some(code) {
+            fail(format!("exit {ended:?}, not {code}"));
+        }
+        let said = stderr.contains("measure.sh: reach-measure hold gave no status");
+        if closed && said != (report == Report::Silent) {
+            fail(format!("the line of a missing status is written: {said}"));
+        }
+        if host.root.join(next).exists() {
+            fail(format!("{next} stands"));
+        }
+        let left = host.temporary();
+        if !left.is_empty() {
+            fail(format!("the script's files stand: {left:?}"));
+        }
+    }
+    wrong
+}
+
+/// With the stop and status descriptors closed, the script ignores HUP, INT and TERM if the
+/// answer is nonzero or missing, and keeps its stop traps if the answer is 0.
+#[test]
+fn a_signal_behind_the_close_of_a_start_s_two_ends_leaves_the_tool_s_answer() {
+    let wrong = signalled(true);
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// If a signal arrives between the script's read of a status and its change of the signal
+/// dispositions to ignored, the stop trap writes the signal's byte to the stop end.
+#[test]
+fn a_signal_between_a_start_s_answer_and_its_ignore_leaves_the_tool_s_answer() {
+    let wrong = signalled(false);
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Bash numbers a descriptor it opens through `{name}` 10 or above. A `read` on such a
+/// descriptor identifies a possible status read.
+fn awaits_a_status(pid: u32) -> bool {
+    let record = Process::open(pid).and_then(|process| process.file("syscall"));
+    let text = String::from_utf8_lossy(&record.unwrap_or_default()).into_owned();
+    let mut fields = text.split_whitespace();
+    let call = fields
+        .next()
+        .and_then(|number| number.parse::<libc::c_long>().ok());
+    let descriptor = fields
+        .next()
+        .and_then(|field| field.strip_prefix("0x"))
+        .and_then(|digits| u32::from_str_radix(digits, 16).ok());
+    call == Some(libc::SYS_read) && descriptor.is_some_and(|number| number >= 10)
+}
+
+/// `signalled_at_the_read` sends `signal` to the script when `answering` exists and two
+/// readings 20 milliseconds apart satisfy [`awaits_a_status`]. It returns the exit code if the
+/// script ends within 60 seconds.
+fn signalled_at_the_read(
+    host: &mut Host,
+    command: &mut Command,
+    signal: i32,
+) -> Result<Option<i32>, String> {
+    let file =
+        |name: &str| std::fs::File::create_new(host.root.join(name)).expect("a new output file");
+    command
+        .stdin(Stdio::null())
+        .stdout(file("stdout"))
+        .stderr(file("stderr"));
+    host.script = Some(command.spawn().expect("the script starts"));
+    let pid = host.script.as_ref().expect("the script").id();
+    let answering = host.root.join("answering");
+    let waits = || {
+        answering.exists() && awaits_a_status(pid) && {
+            std::thread::sleep(Duration::from_millis(20));
+            awaits_a_status(pid)
+        }
+    };
+    if !until(120, waits) {
+        return Err("premise: the script did not wait in its status read".to_owned());
+    }
+    if !send_to_child(signal, std::process::id(), pid) {
+        return Err("premise: no signal went to the script".to_owned());
+    }
+    Ok(ended(host, 60))
+}
+
+/// The stand-in writes `0` only once it has read the stop byte, so the stop trap itself reads
+/// the `0`.
+#[test]
+fn a_stop_trap_that_reads_a_0_itself_exits_with_the_signal_s_code() {
+    let mut wrong = Vec::new();
+    for ((word, test, _), (leaves, next)) in HOLDS.into_iter().zip(NEXT) {
+        let stand_in = format!(
+            "  : > \"$REACH_FIXTURE/answering\" || exit 3\n  {leaves} || exit 3\n  \
+             IFS= read -r -n 1 named <&3 || exit 3\n  \
+             printf '%s' \"$named\" > \"$REACH_FIXTURE/named\"\n  \
+             printf '0\\n' >&4\n  exec 4>&-\n  cat <&3 > /dev/null\n  exit 0"
+        );
+        for (name, signal, code) in SIGNALS {
+            let mut host = Host::new(&format!("zero-in-the-trap-{word}-{name}"));
+            host.ahead_where(HOLDS[2].1, "  : > \"$REACH_FIXTURE/went-on\"");
+            host.ahead_where(test, &stand_in);
+            let mut command = host.measure("count", None);
+            let mut fail = |what: String| wrong.push(format!("{word} {name}: {what}"));
+            match signalled_at_the_read(&mut host, &mut command, signal) {
+                Err(premise) => fail(premise),
+                Ok(ended) if ended == Some(code) => {}
+                Ok(ended) => fail(format!("exit {ended:?}, not {code}")),
+            }
+            let named = std::fs::read(host.root.join("named")).unwrap_or_default();
+            if named != name.as_bytes()[..1] {
+                fail(format!(
+                    "premise: the stand-in read the stop byte {named:?}"
+                ));
+            }
+            if host.root.join(next).exists() {
+                fail(format!("{next} stands"));
+            }
+            let left = host.temporary();
+            if host.script.is_none() && !left.is_empty() {
+                fail(format!("the script's files stand: {left:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Under `declare -i`, Bash stores an empty value as 0, and the script reads an empty `status`
+/// as a missing answer.
+#[test]
+fn a_startup_file_s_attributes_on_status_and_line_leave_the_script_s_answers() {
+    let (_, first, next) = HOLDS[0];
+    let mut wrong = Vec::new();
+
+    let mut host = Host::new("integer-status-no-answer");
+    silenced(&host, Some(first));
+    let mut command = host.measure_behind("declare -i status");
+    let (code, _, stderr) = within(&mut host, &mut command, 120);
+    if code != Some(125) || !stderr.contains("measure.sh: reach-measure hold gave no status") {
+        wrong.push(format!("a missing answer: exit {code:?}: {stderr}"));
+    }
+
+    let waits = "  : > \"$REACH_FIXTURE/answering\" || exit 3\n  \
+        IFS= read -r -n 1 named <&3 || exit 3\n  exec 4>&-\n  cat <&3 > /dev/null\n  exit 0";
+    let mut host = Host::new("integer-status-signal");
+    host.ahead_where(first, waits);
+    let mut command = host.measure_behind("declare -i status");
+    match signalled_at_the_read(&mut host, &mut command, libc::SIGTERM) {
+        Err(premise) => wrong.push(format!("a signal ahead of an answer: {premise}")),
+        Ok(Some(143)) => {}
+        Ok(code) => wrong.push(format!(
+            "a signal ahead of an answer: exit {code:?}, not 143"
+        )),
+    }
+
+    let ticks = "  : > \"$REACH_FIXTURE/answering\" || exit 3\n  printf '7\\n' >&4\n  \
+        IFS= read -r -n 1 named <&3 || exit 3\n  printf '\\n' >&4\n  exec 4>&-\n  \
+        cat <&3 > /dev/null\n  exit 0";
+    let mut host = Host::new("integer-line");
+    host.ahead_where(first, ticks);
+    let mut command = host.measure_behind(&format!("declare -i line\n{BEHIND_A_COMMAND}"));
+    command
+        .env("REACH_AHEAD", "[[ -z $status ]]")
+        .env("REACH_SIGNAL", "TERM");
+    let (code, _, stderr) = within(&mut host, &mut command, 120);
+    if std::fs::read(host.root.join("sent")).ok().as_deref() != Some(b"0\n") {
+        wrong.push(format!(
+            "an empty line behind a 7: premise: no signal went: {stderr}"
+        ));
+    }
+    if code != Some(7) {
+        wrong.push(format!(
+            "an empty line behind a 7: exit {code:?}, not 7: {stderr}"
+        ));
+    }
+
+    for lines in [
+        "declare -n status=reach_other",
+        "declare -n line=reach_other",
+        "readonly status",
+        "readonly line",
+    ] {
+        let mut host = Host::new("refused-name");
+        let mut command = host.measure_behind(lines);
+        let (code, _, stderr) = within(&mut host, &mut command, 120);
+        let said = stderr.contains("is a name reference or a read-only variable");
+        if code != Some(2) || !said || host.root.join(next).exists() {
+            wrong.push(format!("{lines}: exit {code:?}: {stderr}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Under `declare -i`, an empty `report` or `stop` names descriptor 0 and an empty `answer`
+/// names the path `0`.
+#[test]
+fn a_startup_file_s_attributes_on_stop_report_and_answer_leave_the_script_s_traps() {
+    let mut wrong = Vec::new();
+    let spawned = |host: &mut Host, command: &mut Command, input: Stdio| {
+        let file = |name: &str| {
+            std::fs::File::create_new(host.root.join(name)).expect("a new output file")
+        };
+        command
+            .stdin(input)
+            .stdout(file("stdout"))
+            .stderr(file("stderr"));
+        host.script = Some(command.spawn().expect("the script starts"));
+    };
+
+    let mut host = Host::new("integer-report");
+    let mut command = host.measure_behind(&format!("declare -i report\n{AHEAD}"));
+    command.env("REACH_START", "1").env("REACH_SIGNAL", "TERM");
+    spawned(&mut host, &mut command, Stdio::piped());
+    let code = ended(&mut host, 30);
+    if code != Some(143) {
+        wrong.push(format!(
+            "report, with an open pipe as standard input: exit {code:?}, not 143"
+        ));
+    }
+
+    let mut host = Host::new("integer-stop");
+    let input = host.root.join("input");
+    let opened = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(&input)
+        .expect("a new input file");
+    let mut command = host.measure_behind(&format!("declare -i stop\n{AHEAD}"));
+    command.env("REACH_START", "1").env("REACH_SIGNAL", "TERM");
+    spawned(&mut host, &mut command, opened.into());
+    let code = ended(&mut host, 30);
+    let written = std::fs::read(&input).expect("the input file");
+    if code != Some(143) || !written.is_empty() {
+        wrong.push(format!(
+            "stop: exit {code:?}, and standard input holds {written:?}"
+        ));
+    }
+
+    let mut host = Host::new("integer-answer");
+    let kept = host.root.join("repo/0");
+    std::fs::write(&kept, "kept\n").expect("a file named 0");
+    host.git(&["add", "0"]);
+    host.git(&["commit", "--quiet", "--message", "a file named 0"]);
+    let mut command = host.measure_behind("declare -i answer");
+    let (code, stdout, stderr) = within(&mut host, &mut command, 120);
+    let left = host.temporary();
+    if code != Some(0)
+        || !stdout.contains("upload: 50 of 50 roots pass")
+        || !kept.exists()
+        || !left.is_empty()
+    {
+        wrong.push(format!(
+            "answer: exit {code:?}, the file `0` stands {}, the script's files {left:?}: {stderr}",
+            kept.exists()
+        ));
+    }
+
+    for name in ["stop", "report", "answer"] {
+        for lines in [
+            format!("declare -n {name}=reach_other"),
+            format!("readonly {name}"),
+        ] {
+            let mut host = Host::new("refused-name");
+            let mut command = host.measure_behind(&lines);
+            let (code, _, stderr) = within(&mut host, &mut command, 120);
+            let said = stderr.contains("is a name reference or a read-only variable");
+            if code != Some(2) || !said || host.root.join("state").exists() {
+                wrong.push(format!("{lines}: exit {code:?}: {stderr}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The `DEBUG` trap closes the status descriptor ahead of the first status read of the
+/// `REACH_START`th start, so that read fails, and runs `lines` behind the close.
+fn shut(lines: &str) -> String {
+    format!(
+        "reach_moves=0\n\
+         trap 'if [[ $BASH_COMMAND == \"exec {{stop}}>&\\\"\"* ]]; then \
+         reach_moves=$((reach_moves + 1)); fi\n\
+         if [[ $reach_moves == \"$REACH_START\" && ! -e $REACH_FIXTURE/shut && \
+         $BASH_COMMAND == \"IFS= builtin read -r -u\"*\" status 2> /dev/null\" ]]; then\n  \
+         : > \"$REACH_FIXTURE/shut\"\n  exec {{report}}<&-\n  {lines}\nfi' DEBUG"
+    )
+}
+
+#[test]
+fn a_status_read_that_fails_leaves_no_answer_of_an_earlier_start() {
+    let mut wrong = Vec::new();
+    for (at, (word, _, next)) in HOLDS.into_iter().enumerate() {
+        let mut host = Host::new(&format!("shut-{word}"));
+        let mut command = host.measure_behind(&shut(":"));
+        command.env("REACH_START", (at + 1).to_string());
+        let (code, _, stderr) = within(&mut host, &mut command, 120);
+        let mut fail = |what: String| wrong.push(format!("{word}: {what}: {stderr}"));
+        if !host.root.join("shut").exists() {
+            fail("premise: the status descriptor stayed open".to_owned());
+        }
+        if code != Some(125) {
+            fail(format!("exit {code:?}, not 125"));
+        }
+        if !stderr.contains("measure.sh: reach-measure hold gave no status") {
+            fail("the line of a missing status is absent".to_owned());
+        }
+        if host.root.join(next).exists() {
+            fail(format!("{next} stands"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Bash writes its own error line for a `read` from a closed descriptor. SIGPIPE and SIGXFSZ
+/// keep their inherited actions until the status read has ended, so each status read sends that
+/// line to the null device and the script exits with 125 where standard error refuses writes.
+#[test]
+fn a_status_read_that_fails_over_a_refusing_standard_error_leaves_the_script_s_125() {
+    let probe = "(trap \"\" PIPE XFSZ; builtin echo probe >&2 2> /dev/null) || \
+                 : > \"$REACH_FIXTURE/refused\"";
+    let mut wrong = Vec::new();
+    for (sink, lines) in REFUSING {
+        for (at, (word, _, next)) in HOLDS.into_iter().enumerate() {
+            let mut host = Host::new(&format!("shut-{sink}-{word}"));
+            let mut command = host.measure_behind(&shut(&format!("{lines}\n  {probe}")));
+            command.env("REACH_START", (at + 1).to_string());
+            command.env("REACH_SIGNALS", "--default-signal=PIPE,XFSZ");
+            let (code, _, stderr) = within(&mut host, &mut command, 120);
+            let mut fail = |what: String| wrong.push(format!("{sink} {word}: {what}: {stderr}"));
+            if !host.root.join("shut").exists() {
+                fail("premise: the status descriptor stayed open".to_owned());
+            }
+            if !host.root.join("refused").exists() {
+                fail("premise: the script's standard error took a write".to_owned());
+            }
+            if code != Some(125) {
+                fail(format!("exit {code:?}, not 125"));
+            }
+            if host.root.join(next).exists() {
+                fail(format!("{next} stands"));
+            }
+            let left = host.temporary();
+            if !left.is_empty() {
+                fail(format!("the script's files stand: {left:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Bash writes its own error line for a failed input redirection and for a failed `unset`. The
+/// script redirects both diagnostics to `/dev/null` so `measure.sh` exits with 125 for a
+/// missing campaign file and 2 for a read-only `status`, even when stderr refuses writes.
+#[test]
+fn bash_s_own_error_line_to_a_refusing_standard_error_leaves_the_script_s_exit() {
+    let probe = "(trap \"\" PIPE XFSZ; builtin echo probe >&2 2> /dev/null) || \
+                 : > \"$REACH_FIXTURE/refused\"";
+    let mut wrong = Vec::new();
+    for (sink, lines) in REFUSING {
+        let mut host = Host::new(&format!("own-error-removed-{sink}"));
+        let removed = format!("{ANSWER}\n  rm \"$1\" || exit 3\n  exit 0");
+        host.ahead_of_supervisor("campaign-executable", &removed);
+        let entry = format!(
+            "trap 'if [[ $BASH_COMMAND == *\"mapfile -t lines\"* && ! -e $REACH_FIXTURE/sink ]]; \
+             then\n  {lines}\n  {probe}\nfi' DEBUG"
+        );
+        let mut command = host.measure_behind(&entry);
+        let (code, _, stderr) = within(&mut host, &mut command, 120);
+        let premise = host.root.join("refused").exists();
+        let left = host.temporary();
+        if !premise || code != Some(125) || host.root.join("state").exists() || !left.is_empty() {
+            wrong.push(format!(
+                "a removed answer file, {sink}: premise {premise}, exit {code:?}, {left:?}: {stderr}"
+            ));
+        }
+
+        let mut host = Host::new(&format!("own-error-readonly-{sink}"));
+        let mut command = host.measure_behind(&format!("readonly status\n{lines}\n{probe}"));
+        let (code, _, stderr) = within(&mut host, &mut command, 120);
+        let premise = host.root.join("refused").exists();
+        if !premise || code != Some(2) || host.root.join("state").exists() {
+            wrong.push(format!(
+                "a read-only `status`, {sink}: premise {premise}, exit {code:?}: {stderr}"
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// `declare -n lines=answer` redirects assignments to `lines` into `answer`. Bash assigns
+/// `holder_PID` at each `coproc holder`, and under `declare -n TMOUT=width` the 5 of `width`
+/// bounds each `read`.
+#[test]
+fn a_name_reference_under_another_name_of_the_script_ends_it_with_2() {
+    let mut wrong = Vec::new();
+    for lines in [
+        "declare -n lines=answer",
+        "declare -n campaign=answer",
+        "declare -n out=answer",
+        "declare -n holder_PID=answer",
+        "declare -n TMOUT=width",
+        "readonly lines",
+        "readonly out",
+        "readonly holder_PID",
+    ] {
+        let mut host = Host::new("refused-other-name");
+        let mut command = host.measure_behind(lines);
+        let (code, _, stderr) = within(&mut host, &mut command, 120);
+        let said = stderr.contains("is a name reference or a read-only variable");
+        let campaign = host.root.join("bin/campaign").exists();
+        let left = host.temporary();
+        if code != Some(2) || !said || !campaign || !left.is_empty() {
+            wrong.push(format!(
+                "{lines}: exit {code:?}, the campaign's executable stands {campaign}, \
+                 the script's files {left:?}: {stderr}"
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 #[test]
@@ -3150,6 +3920,139 @@ fn a_function_named_exec_leaves_the_stop_of_a_start_whole() {
 #[test]
 fn a_function_named_printf_leaves_the_stop_of_a_start_whole() {
     stopped_behind("printf() { :; }", "printf-function");
+}
+
+/// `stopped_under` runs `lines` in a startup file and sends one SIGTERM while each diagnostic
+/// write waits on a full FIFO. `stopped_under` returns one message per failed check; a leg can
+/// produce several messages.
+fn stopped_under(label: &str, lines: &str) -> Vec<String> {
+    let mut wrong = Vec::new();
+    for (word, start, line, next) in diagnostics() {
+        let mut host = Host::new(&format!("{label}-{word}"));
+        unanswered(&host, start);
+        let entry = format!(
+            "{lines}\ntrap 'if [[ $BASH_COMMAND == *\"{line}\"* && ! -e $REACH_FIXTURE/sink ]]; \
+             then\n  {STALLED}\nfi' DEBUG"
+        );
+        let mut command = host.measure_behind(&entry);
+        let mut fail = |what: String| wrong.push(format!("{label} {word}: {what}"));
+        match stopped_once(&mut host, &mut command) {
+            Err(premise) => fail(premise),
+            Ok(Some(143)) => {}
+            Ok(code) => fail(format!("exit {code:?}, not 143")),
+        }
+        if host.root.join(next).exists() {
+            fail(format!("{next} stands"));
+        }
+        let left = host.temporary();
+        if host.script.is_none() && !left.is_empty() {
+            fail(format!("the script's files stand: {left:?}"));
+        }
+    }
+    wrong
+}
+
+/// A stop trap reads `status` through Bash's dynamic scope, so a signal inside a function
+/// named `echo` would exit with that function's local `status`. With the `echo` builtin
+/// disabled, an external `echo` would run as a foreground child and defer the stop trap.
+#[test]
+fn a_signal_at_a_diagnostic_ends_the_script_with_143_under_a_startup_file_s_echo() {
+    let mut wrong = stopped_under(
+        "echo-local-status",
+        "echo() { local status=1; builtin echo \"$@\"; :; }",
+    );
+    wrong.extend(stopped_under("echo-disabled", "enable -n echo"));
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A signal inside a function named `printf` would exit with that function's local `status`.
+/// The script writes each diagnostic with the builtin, so no such function runs.
+#[test]
+fn a_signal_at_a_diagnostic_ends_the_script_with_143_under_a_startup_file_s_printf() {
+    let wrong = stopped_under(
+        "printf-local-status",
+        "printf() { local status=1; builtin printf \"$@\"; :; }",
+    );
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The entry guard calls the builtin `unset`, which bypasses a startup file's function named
+/// `unset`.
+#[test]
+fn a_function_named_unset_leaves_the_entry_guard_s_unset_of_the_script_s_names() {
+    let function = "unset() { :; }";
+    let mut wrong = Vec::new();
+
+    let (leaves, next) = NEXT[0];
+    let mut host = Host::new("unset-function-integer");
+    unanswered(&host, Some((HOLDS[0].1, leaves)));
+    let mut command = host.measure_behind(&format!("{function}\ndeclare -i status"));
+    let (code, _, stderr) = within(&mut host, &mut command, 120);
+    let said = stderr.contains("measure.sh: reach-measure hold gave no status");
+    let went_on = host.root.join(next).exists();
+    if code != Some(125) || !said || went_on {
+        wrong.push(format!(
+            "an integer `status` and a missing answer: exit {code:?}, {next} stands {went_on}: {stderr}"
+        ));
+    }
+
+    let mut host = Host::new("unset-function-readonly");
+    let mut command = host.measure_behind(&format!("{function}\nreadonly status"));
+    let (code, _, stderr) = within(&mut host, &mut command, 120);
+    let said = stderr.contains("is a name reference or a read-only variable");
+    if code != Some(2) || !said || host.root.join("state").exists() {
+        wrong.push(format!("a read-only `status`: exit {code:?}: {stderr}"));
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn a_function_named_mapfile_or_rm_leaves_the_answer_s_read_and_its_directory_s_removal() {
+    let mut wrong = Vec::new();
+    let unread = "measure.sh: the answer file of campaign-executable cannot be read or is empty";
+    let legs = [
+        (
+            "mapfile",
+            "mapfile() { lines=(/reach/none); }",
+            Some(None::<&str>),
+            125,
+            unread,
+        ),
+        (
+            "rm-at-the-exit",
+            "rm() { :; }",
+            Some(Some(HOLDS[0].1)),
+            125,
+            "gave no status",
+        ),
+        ("rm-behind-the-answer", "rm() { :; }", None, 0, ""),
+    ];
+    for (leg, function, stand_in, code, line) in legs {
+        let mut host = Host::new(&format!("function-{leg}"));
+        if let Some(test) = stand_in {
+            silenced(&host, test);
+        }
+        let mut command = host.measure_behind(function);
+        let (ended, stdout, stderr) = within(&mut host, &mut command, 120);
+        let mut fail = |what: String| wrong.push(format!("{leg}: {what}: {stderr}"));
+        if ended != Some(code) {
+            fail(format!("exit {ended:?}, not {code}"));
+        }
+        if !stderr.contains(line) {
+            fail(format!("the line {line:?} is absent"));
+        }
+        if host.root.join("state").exists() != (code == 0) {
+            fail("the state directory".to_owned());
+        }
+        if code == 0 && !stdout.contains("upload: 50 of 50 roots pass") {
+            fail("the run's tally is absent".to_owned());
+        }
+        let left = host.temporary();
+        if !left.is_empty() {
+            fail(format!("the script's files stand: {left:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 #[test]

@@ -71,10 +71,12 @@
 //!    the lab clock's private provider and the value the provision returns) and no other, each under its own
 //!    name, so an item that reaches the binary through it is
 //!    one the clause reads. In the tree as it stands the door is the one path to an item of a crate-private
-//!    module: the client, the stop guard, the lab clock and the provision. The clause reads spelled names and
+//!    module: the client, the stop guard, the lab clock, the provision and the withheld attach with its three
+//!    types. The clause reads spelled names and
 //!    the door's contents, and it does not hold that: a public glob re-export of `soak::store`, of
 //!    `net::serving`, of the fixture's module or of the door itself, which spells no item's name, and a wider
-//!    visibility of `soak::store` or of `net::serving`, each give an item a second public path and pass. The
+//!    visibility of `soak::store`, of `net::serving` or of the withheld attach's module, each give an item a
+//!    second public path and pass. The
 //!    listing stands in the public module `host::config`, where a lab build
 //!    can name it beside the door, and its constructor is a method of the configuration, which no door
 //!    re-exports; the clause holds the listing's cfg wherever it is named from. Each declaration
@@ -336,7 +338,7 @@ const METHODS: [(&str, &str, &[&str]); 2] = [
 
 /// The Rust sources that may hold the lab cfg's name: library files of `crates/kestrike` and sources of the owner
 /// binary. This file and the reach guard's cases hold the name as text.
-const LAB_SOURCES: [&str; 14] = [
+const LAB_SOURCES: [&str; 18] = [
     "crates/kestrike-aws/src/bin/kestrike-owner/main.rs",
     BIND_MOD,
     ASSIGNMENT,
@@ -349,8 +351,12 @@ const LAB_SOURCES: [&str; 14] = [
     SERVING,
     "crates/kestrike/src/oracle/reach_guard_tests.rs",
     STORE,
+    DEVICE_MOD,
     PORTABLE,
     SCRIPTED,
+    DISK,
+    SPDK_MOD,
+    WITHHELD,
 ];
 
 /// This file.
@@ -363,16 +369,26 @@ const SERVING: &str = "crates/kestrike/src/net/serving.rs";
 const STORE: &str = "crates/kestrike/src/soak/store.rs";
 const PORTABLE: &str = "crates/kestrike/src/storage/portable/mod.rs";
 const SCRIPTED: &str = "crates/kestrike/src/storage/portable/scripted.rs";
+/// The storage driver's files that name the lab cfg: the module that declares the withheld attach's lab items,
+/// the two module files that declare it and give the door its path, and the driver's file, which holds the
+/// attach and the install of an authority on it for tests and under the lab cfg alone.
+const WITHHELD: &str = "crates/kestrike/src/storage/device/spdk/withheld.rs";
+const SPDK_MOD: &str = "crates/kestrike/src/storage/device/spdk/mod.rs";
+const DEVICE_MOD: &str = "crates/kestrike/src/storage/device/mod.rs";
+const DISK: &str = "crates/kestrike/src/storage/device/spdk/disk.rs";
 
 /// The lab items the owner binary reaches beside the gates' lab constructors, each by its name and the library
 /// file that declares it under the lab cfg: the file store's client, the
 /// configured listing, the provision with the value it admits, whose methods are the provision's writes and
-/// the reset of a cycle's start, the guard of the process's SIGTERM, and the lab
-/// clock with its provider. A file's items stand in the order the clause reports them: the first one a build
+/// the reset of a cycle's start, the guard of the process's SIGTERM, the lab
+/// clock with its provider, and the withheld attach of the storage controller with the handle it returns, what
+/// an end hands back for its stop and the stopped controller. A file's items stand in the order the clause
+/// reports them: the first one a build
 /// without the cfg compiles. The lab clock stands ahead of its provider because its body names the provider,
 /// and the provision ahead of the value it returns for the same reason, so an opened `lab_clock` or
-/// `lab_provision` is reported as itself and the planted rows keep one finding each.
-const LAB_ITEMS: [(&str, &str); 7] = [
+/// `lab_provision` is reported as itself and the planted rows keep one finding each; the withheld attach stands
+/// ahead of its handle for the same reason.
+const LAB_ITEMS: [(&str, &str); 11] = [
     ("lab_client", STORE),
     ("LabListing", CONFIG),
     ("lab_provision", PROVISION),
@@ -380,6 +396,10 @@ const LAB_ITEMS: [(&str, &str); 7] = [
     ("LabStop", SERVING),
     ("lab_clock", SCRIPTED),
     (PROVIDER, SCRIPTED),
+    ("lab_withheld_attach", WITHHELD),
+    ("LabPending", WITHHELD),
+    ("LabHanded", WITHHELD),
+    ("LabStopped", WITHHELD),
 ];
 
 /// The lab clock's provider, which is private to its file.
@@ -396,7 +416,10 @@ const UNEXPORTED: [&str; 2] = [PROVIDER, "LabProvision"];
 /// for. Each stands under the lab cfg as its one `cfg` attribute, so no second `cfg` of its own, as
 /// `cfg(debug_assertions)` would be, ahead of it or as an inner attribute of its body, takes one out of a lab
 /// build.
-const LAB_DECLARED: [(&str, &str, &str); 12] = [
+/// The withheld attach's three types are
+/// aliases of types its module compiles for tests as well, so they take a row each as a `type` and no `impl`
+/// is theirs alone.
+const LAB_DECLARED: [(&str, &str, &str); 16] = [
     (STORE, "fn", "lab_client"),
     (CONFIG, "struct", "LabListing"),
     (CONFIG, "fn", "listing"),
@@ -409,6 +432,10 @@ const LAB_DECLARED: [(&str, &str, &str); 12] = [
     (SCRIPTED, "fn", "lab_clock"),
     (SCRIPTED, "struct", PROVIDER),
     (SCRIPTED, "impl", PROVIDER),
+    (WITHHELD, "fn", "lab_withheld_attach"),
+    (WITHHELD, "type", "LabPending"),
+    (WITHHELD, "type", "LabHanded"),
+    (WITHHELD, "type", "LabStopped"),
 ];
 
 /// The lab door, the one library file beside the declaring files that names a lab item, and its declaration in
@@ -2672,7 +2699,43 @@ fn each_planted_opening_fails_its_own_clause() {
     let build_key = format!(
         "form M4: {AWS}:{added}: a `build` key in another form than a bare key with a one-line string under `[package]`"
     );
-    let plants: [(&str, &str, &str, &str); 157] = [
+    let plants: [(&str, &str, &str, &str); 163] = [
+        (
+            WITHHELD,
+            "#[cfg(kestrike_lab)]\npub fn lab_withheld_attach<'l>(",
+            "pub fn lab_withheld_attach<'l>(",
+            "clause 7: crates/kestrike/src/storage/device/spdk/withheld.rs: a build without kestrike_lab compiles lab_withheld_attach",
+        ),
+        (
+            WITHHELD,
+            "#[cfg(kestrike_lab)]\npub type LabPending<'l> = Pending<'l, Spdk>;",
+            "#[cfg(any(test, kestrike_lab))]\npub type LabPending<'l> = Pending<'l, Spdk>;",
+            "clause 7: crates/kestrike/src/storage/device/spdk/withheld.rs: a build without kestrike_lab compiles LabPending",
+        ),
+        (
+            WITHHELD,
+            "#[cfg(kestrike_lab)]\npub type LabHanded<'a, 'l> = Handed<'a, 'l, Spdk>;",
+            "pub type LabHanded<'a, 'l> = Handed<'a, 'l, Spdk>;",
+            "clause 7: crates/kestrike/src/storage/device/spdk/withheld.rs: a build without kestrike_lab compiles LabHanded",
+        ),
+        (
+            WITHHELD,
+            "#[cfg(kestrike_lab)]\npub type LabStopped<'l> = Stopped<'l, Spdk>;",
+            "pub type LabStopped<'l> = Stopped<'l, Spdk>;",
+            "clause 7: crates/kestrike/src/storage/device/spdk/withheld.rs: a build without kestrike_lab compiles LabStopped",
+        ),
+        (
+            WITHHELD,
+            "#[cfg(kestrike_lab)]\npub fn lab_withheld_attach<'l>(",
+            "#[cfg(debug_assertions)]\n#[cfg(kestrike_lab)]\npub fn lab_withheld_attach<'l>(",
+            "clause 7: crates/kestrike/src/storage/device/spdk/withheld.rs: fn lab_withheld_attach stands under cfg(debug_assertions) and cfg(kestrike_lab), where the rule lists cfg(kestrike_lab) alone",
+        ),
+        (
+            WITHHELD,
+            "#[cfg(kestrike_lab)]\npub type LabStopped<'l> = Stopped<'l, Spdk>;",
+            "#[cfg(all(kestrike_lab, debug_assertions))]\npub type LabStopped<'l> = Stopped<'l, Spdk>;",
+            "clause 7: crates/kestrike/src/storage/device/spdk/withheld.rs: type LabStopped stands under cfg(all(kestrike_lab,debug_assertions)), where the rule lists cfg(kestrike_lab) alone",
+        ),
         (
             PROVISION,
             "#[cfg(kestrike_lab)]\npub fn lab_provision(",
@@ -5091,4 +5154,110 @@ fn the_scanner_reads_each_construction_with_its_function_and_passes_headers_and_
     for (path, source) in inside.into_iter().chain(unread) {
         assert_eq!(source_form(path, source), None, "{source}");
     }
+}
+
+/// The withheld attach reads no canary and takes no pair without an admission. Neither the lab door nor the
+/// module that declares the withheld attach's lab items names the canary or the test attach in a token of its
+/// code, and what a build with neither `test` nor the feature `measure` compiles of the driver's file and of
+/// the two module files above it
+/// holds neither the canary's function, its error nor the attach that takes a pair with no admission: those
+/// three stand in the test build and in a build under the feature `measure` alone. The canary flag of the
+/// driver's one data-submit boundary stays, as a
+/// parameter that no build with neither `test` nor the feature `measure` passes as set.
+#[test]
+fn the_lab_door_and_the_withheld_attach_name_no_canary_and_the_test_attach_stays_in_the_test_build()
+{
+    let files = tree();
+    for path in [DOOR, WITHHELD] {
+        let named: Vec<&str> = tokens(&files[path])
+            .into_iter()
+            .filter(|token| {
+                let token = token.to_ascii_lowercase();
+                token.contains("canary") || token == "attach_without_authority"
+            })
+            .collect();
+        assert_eq!(named, [""; 0], "{path}");
+    }
+    for path in [DISK, SPDK_MOD, DEVICE_MOD] {
+        let untested = without(&files[path], excludes_non_test);
+        let declares = |name: &str| untested.windows(2).any(|window| window == ["fn", name]);
+        assert!(
+            !declares("canary") && !declares("attach_without_authority"),
+            "{path}: a build with neither test nor the feature measure compiles the canary or the test attach"
+        );
+        for name in ["CanaryError", "CANARY", "attach_without_authority"] {
+            assert!(
+                !untested.contains(&name),
+                "{path}: a build with neither test nor the feature measure names {name}"
+            );
+        }
+    }
+    let untested = without(&files[DISK], excludes_non_test);
+    let submits: Vec<&[&str]> = (untested.windows(14))
+        .filter(|window| window[..4] == ["self", ".", "submit", "("])
+        .collect();
+    assert_eq!(submits.len(), 2, "the read's and the write's submit");
+    for submit in submits {
+        assert_eq!(
+            submit[5..],
+            [
+                ",", "token", ",", "device", ",", "memory", ",", "false", ")"
+            ],
+            "a submit of a build with neither test nor the feature measure passes no canary"
+        );
+    }
+}
+
+/// The withheld attach and its install compile for tests and under the lab cfg alone. The driver's module file
+/// declares the withheld module once, out of line, under `cfg(any(test, kestrike_lab))` as its one attribute,
+/// and what a build with neither `test` nor the lab cfg compiles of the driver's file declares neither the
+/// attach with the medium withheld nor the install: both stand in one `impl` block under that attribute. The
+/// reading is held to a control of its own: over a copy of the driver's file with the attribute off that
+/// block, it finds both functions.
+#[test]
+fn the_withheld_module_and_the_driver_s_withheld_functions_compile_for_tests_and_the_lab_alone() {
+    const DECLARED: &str = "#[cfg(any(test, kestrike_lab))]\npub(crate) mod withheld;";
+    const BLOCK: &str = "#[cfg(any(test, kestrike_lab))]\nimpl<'l, N: Native> SpdkDisk<'l, N> {\n";
+    const OPENED: &str = "impl<'l, N: Native> SpdkDisk<'l, N> {\n";
+    let files = tree();
+    let (text, declared) = (tokens(&files[SPDK_MOD]), tokens(DECLARED));
+    let named: Vec<usize> = (0..text.len())
+        .filter(|at| text[*at] == "mod" && text.get(at + 1) == Some(&"withheld"))
+        .collect();
+    let stands = (text.windows(declared.len()))
+        .filter(|at| *at == declared)
+        .count();
+    assert!(
+        matches!(named[..], [at] if stands == 1 && attributes(&text, at).len() == 1),
+        "{SPDK_MOD} declares the withheld module otherwise than once, out of line, under cfg(any(test, {LAB})) as its one attribute"
+    );
+    let neither = |_: &str, predicate: &[&str]| {
+        predicate == ["test"]
+            || lab_only(predicate)
+            || predicate == ["any", "(", "test", ",", LAB, ")"]
+    };
+    let compiled = |source: &str| -> Vec<&'static str> {
+        let kept = without(source, neither);
+        let declares = |name: &str| kept.windows(2).any(|window| window == ["fn", name]);
+        (["attach_withheld", "install"].into_iter())
+            .filter(|name| declares(name))
+            .collect()
+    };
+    let disk = &files[DISK];
+    assert_eq!(
+        compiled(disk),
+        [""; 0],
+        "{DISK}: a build with neither test nor {LAB} compiles the driver's withheld attach or its install"
+    );
+    assert_eq!(
+        disk.matches(BLOCK).count(),
+        1,
+        "{DISK}: one impl block under cfg(any(test, {LAB}))"
+    );
+    let opened = disk.replacen(BLOCK, OPENED, 1);
+    assert_eq!(
+        compiled(&opened),
+        ["attach_withheld", "install"],
+        "control: with the attribute off the impl block, the same reading finds both functions"
+    );
 }
