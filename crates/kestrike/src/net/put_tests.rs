@@ -7226,6 +7226,8 @@ struct Bound {
     copy: Option<u64>,
     maintain: Option<u64>,
     wake: Option<u64>,
+    /// The first turn that submitted a payload command's member while its fills were charged no write command. Each member is charged in the turn its fill issues it, so that member joined its run in an earlier turn and this turn's flush submitted the carried run.
+    carried: Option<u64>,
 }
 
 /// One owner turn, then its per-turn spending against `limits`, recording in `bound` the first turn each allowance bound; a failure names the turn.
@@ -7233,6 +7235,7 @@ struct Bound {
 fn checked_turn(scene: &mut Scene<'_, '_>, limits: Allowances, bound: &mut Bound) {
     let writes = scene.owner.put_report().write_commands;
     let submitted = scene.owner.volume_report().writes_submitted;
+    let members = scene.owner.volume_report().write_members;
     let verified = scene.owner.volume_report().validated_bytes;
     let maintain_calls = scene.owner.report().maintained + scene.owner.report().maintenance_refused;
     let parked = scene.owner.parked_count() as usize;
@@ -7240,6 +7243,7 @@ fn checked_turn(scene: &mut Scene<'_, '_>, limits: Allowances, bound: &mut Bound
     scene.turns(1);
     let commands = (scene.owner.put_report().write_commands - writes) as usize;
     let submits = (scene.owner.volume_report().writes_submitted - submitted) as usize;
+    let members = scene.owner.volume_report().write_members - members;
     let copied = scene.owner.put_turn_copy_bytes();
     let (maintained, stopped) = scene.owner.maintain_spent();
     let calls =
@@ -7267,6 +7271,7 @@ fn checked_turn(scene: &mut Scene<'_, '_>, limits: Allowances, bound: &mut Bound
     first(&mut bound.maintain, stopped);
     // The wake allowance binds in a turn that began with more GETs parked than it visits.
     first(&mut bound.wake, woke == limits.wake && parked > limits.wake);
+    first(&mut bound.carried, commands == 0 && members > 0);
 }
 
 /// Owner turns over a publication burst: eight objects of six fragments, one per slot, uploaded one after another by injected PUT frames, each window of granted DATA frames arriving in one turn, under one write command and two datagrams of copy per turn and maintenance at its minimum.
@@ -7275,9 +7280,11 @@ fn checked_turn(scene: &mut Scene<'_, '_>, limits: Allowances, bound: &mut Bound
 /// The verification allowance stays at or below its limit and is slack here, since the burst only writes; the volume tick tests show it and the tick bursts binding.
 /// The loop caps guard against a hang; the bounds are the per-turn assertions.
 /// `lower` maps the configured allowances to the thresholds each turn is checked against; the identity keeps them.
+/// `carried` states whether some turn of the burst flushes a run carried from an earlier turn: the turns at a nonzero `write_join` do, and at `write_join` 0 every member goes out in the turn that charges it.
 fn allowances_over_a_burst(
     storage: Storage<TestPlatform>,
     lower: impl FnOnce(Allowances) -> Allowances,
+    carried: bool,
 ) {
     let minimum = storage.maintain_minimum();
     let config = OwnerConfig {
@@ -7425,12 +7432,17 @@ fn allowances_over_a_burst(
                 && bound.wake.is_some(),
             "each of the command, copy, maintenance and wake allowances binds in some turn: {bound:?}"
         );
+        assert_eq!(
+            bound.carried.is_some(),
+            carried,
+            "whether a turn submitted a member that an earlier turn's fill joined to a run: {bound:?}"
+        );
     });
 }
 
 #[test]
 fn owner_turns_stay_within_their_command_copy_verification_maintenance_and_wake_allowances() {
-    allowances_over_a_burst(storage(8), |configured| configured);
+    allowances_over_a_burst(storage(8), |configured| configured, false);
 }
 
 /// Each object's last segment joins a run at a two-unit `write_join`. The turn whose flush submits that run spends its one write command on it.
@@ -7443,37 +7455,49 @@ fn owner_turns_stay_within_their_allowances_when_a_later_turn_submits_a_run() {
         "premise: a segment of four units"
     );
     let storage = crate::storage::owner_fixture::storage_joining(2 * unit);
-    allowances_over_a_burst(storage, |configured| configured);
+    allowances_over_a_burst(storage, |configured| configured, true);
 }
 
 /// The planted lower threshold: one write command below the configured allowance fails the same check in the first turn whose fill spends the whole budget.
 #[test]
 #[should_panic(expected = "turn 9: 1 write commands above 0")]
 fn negative_control_a_lower_command_threshold_fails_in_the_binding_turn() {
-    allowances_over_a_burst(storage(8), |configured| Allowances {
-        commands: configured.commands - 1,
-        ..configured
-    });
+    allowances_over_a_burst(
+        storage(8),
+        |configured| Allowances {
+            commands: configured.commands - 1,
+            ..configured
+        },
+        false,
+    );
 }
 
 /// The planted lower threshold for wake visits: one visit below the configured allowance fails the same check in the first turn whose pass makes every visit it may.
 #[test]
 #[should_panic(expected = "turn 8: 1 wake visits above 0")]
 fn negative_control_a_lower_wake_threshold_fails_in_the_binding_turn() {
-    allowances_over_a_burst(storage(8), |configured| Allowances {
-        wake: configured.wake - 1,
-        ..configured
-    });
+    allowances_over_a_burst(
+        storage(8),
+        |configured| Allowances {
+            wake: configured.wake - 1,
+            ..configured
+        },
+        false,
+    );
 }
 
 /// The planted lower threshold for copy bytes: one byte below the configured allowance fails the same check in the first turn whose copies spend the whole budget.
 #[test]
 #[should_panic(expected = "turn 8: 16768 copy bytes above 16767")]
 fn negative_control_a_lower_copy_threshold_fails_in_the_binding_turn() {
-    allowances_over_a_burst(storage(8), |configured| Allowances {
-        copy_bytes: configured.copy_bytes - 1,
-        ..configured
-    });
+    allowances_over_a_burst(
+        storage(8),
+        |configured| Allowances {
+            copy_bytes: configured.copy_bytes - 1,
+            ..configured
+        },
+        false,
+    );
 }
 
 const RUN_WAIT_SHAPE: crate::storage::owner_fixture::Shape = crate::storage::owner_fixture::Shape {
