@@ -610,10 +610,15 @@ bash scripts/tool.sh reproduce-test --package kestrike --target lib --test PROOF
 `kestrike` than the library's takes that target's name in the place of
 `lib`, and the plant's record holds it as `target`: the unit tests of
 `failover` build in `failover_unit`, but for those of the modules that define
-their own `unit_test!`, those of `storage` in `storage_unit`, but for those of
+their own `unit_test!`, those of `host` in `failover_unit` too, with no such
+module, those of `storage` in `storage_unit`, but for those of
 the 35 modules a lane names in the library's target, which define their own,
+less the test files that the measurement cell's `mod.rs` hands back to
+`storage_unit`,
 and those of `net` in `net_unit`, but for the modules
-`net/mod.rs` keeps in the library's target. The library's executable does
+`net/mod.rs` declares above its `unit_test!` and those of `client` and
+`owner`, which define their own and keep their tests in the library's
+target. The library's executable does
 not list such a test, and the tool rejects an ID its target does not list
 (exit 2), which leaves the plant with no verdict;
 `bash scripts/tool.sh select-tests check` holds each stored plant to the
@@ -1128,13 +1133,18 @@ The unit tests of `storage` build in a fourth unit-test target,
 `unit_test!`: the SPDK hardware tests with the measurement cell and
 `warm_cycle`, and the modules whose tests a lane, a record or the
 inventory's `loom` entries name in the library's target, which
-`STORAGE_LIBRARY` of `crates/kestrike-tools/src/selector/check.rs` lists. After a change
+`STORAGE_LIBRARY` of `crates/kestrike-tools/src/selector/check.rs` lists.
+Fourteen test files of the measurement cell build in `storage_unit` as
+well: the cell's `mod.rs` declares them below a `unit_test!` of its own,
+which hands their tests back to that target, and `STORAGE_RETURNERS` of
+the same file lists them. After a change
 under `crates/kestrike/src/storage/`, run
 `cargo test -p kestrike --test storage_unit -- storage::` and then
 `cargo test -p kestrike --lib -- storage::` as two commands. A frame of a
 test of `storage_unit` reads `storage_unit::storage::`. The workspace lane
 builds the target in its step `build-storage`, with a deadline of 11
-minutes, twice the 325 s the step took behind the steps ahead of it; the
+minutes, 1.65 times the 399 s the step took in the lane's frame on
+2026-12-18, with the cell's thirteen test files in the target; the
 lane's deadlines sum to 298 minutes in the workflow's 303-minute step. In
 the cycle that made the move, on an aarch64 host in a cgroup of 12 GiB with
 no swap and four CPUs, on two Cargo jobs, the library's test compiler read

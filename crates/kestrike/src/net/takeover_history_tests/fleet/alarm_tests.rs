@@ -7,7 +7,7 @@ use super::super::cycles::Verdict;
 use super::alarms::{self, AlarmLog, Expected, Source};
 use super::hosts::{self, Scenario};
 use super::*;
-use crate::failover::report::alarm_tests::{catalog, window_of};
+use crate::failover::report::alarm_tests::{Input, at, catalog, window_of};
 use std::collections::BTreeSet;
 
 /// The shipped catalog with row `id` removed.
@@ -847,6 +847,434 @@ fn the_correlated_loss_fires_replacement_held_and_its_control_fails_it() {
         listed,
         "missing [\"replacement-held\", \"volume-lost\"] extra []"
     );
+}
+
+#[test]
+fn the_late_correlated_loss_fires_shard_silent_and_its_control_fails_it() {
+    let rule = "the fired alarm rows differ from the scenario's expected set";
+    assert_eq!(alarms::ALARM_SET, rule);
+    let config = Config::correlated_late(1);
+    let report = run_shared(&config).expect("a run that ends");
+    let (inputs, refused) = alarms::inputs(&report.alarm_log);
+    assert_eq!(refused, 0, "a reader refused a sealed record");
+    let statuses = statuses_outside_warm_up(&inputs, &report.shards[hosts::FAULTED].placement)
+        .unwrap_or_else(|defect| panic!("correlated-late: {defect:?}"));
+    let run = silent_run(&statuses).unwrap_or_else(|defect| panic!("correlated-late: {defect:?}"));
+    let window = window_of("shard-silent");
+    assert_eq!(
+        report.alarms(),
+        Verdict::Pass,
+        "{} statuses read s3 silent, of a window of {window}: {}",
+        run.len(),
+        report.summary()
+    );
+    fires_its_set_with(config, "shard-silent");
+    let shipped = catalog();
+    let Expected::Rows(stated) = alarms::expected(&config) else {
+        panic!("the late correlated loss states its set");
+    };
+    let narrower = toggled(stated, "shard-silent");
+    let judged = alarms::judged(&report.alarm_log, &shipped, narrower, true);
+    let at = "missing [] extra [\"shard-silent\"]".to_owned();
+    assert_eq!(judged, Verdict::Fail(rule, at));
+    assert!(
+        run.start > 0 && statuses[run.start - 1].row_class == Some("cold"),
+        "the run follows a cold status of s3: {statuses:?}"
+    );
+    assert_eq!(
+        statuses.get(run.end).map(|status| status.row_class),
+        Some(None),
+        "the status behind the run holds no row of s3"
+    );
+    assert!(
+        (statuses[run.clone()].iter()).all(|status| status.silent_shards == 1),
+        "s3 is the one silent shard on each status of the run: {statuses:?}"
+    );
+    assert!(
+        run.len() >= window,
+        "the run of {} statuses fills the row's window of {window}",
+        run.len()
+    );
+    assert_eq!(
+        firings(&shipped, &inputs, "shard-silent"),
+        [statuses[run.start + window - 1].at_us],
+        "the row fires once, on the status that fills its window"
+    );
+}
+
+#[test]
+fn each_replace_cell_fires_shard_silent_exactly_where_s0_reads_silent_for_the_rows_window() {
+    let rule = "the fired alarm rows differ from the scenario's expected set";
+    assert_eq!(alarms::ALARM_SET, rule);
+    let window = window_of("shard-silent");
+    let (mut short, mut filled, mut wrong) = (0, 0, Vec::new());
+    for cell in super::volumes::ReplaceCell::all() {
+        let name = cell.name();
+        let config = Config::replace(1, cell);
+        let report = run_shared(&config).unwrap_or_else(|stopped| panic!("{name}: {stopped:?}"));
+        let (inputs, refused) = alarms::inputs(&report.alarm_log);
+        let read = cell_reading(&report, &inputs, refused);
+        match read.silent {
+            Some(silent) if silent >= window => filled += 1,
+            Some(silent) if silent > 0 => short += 1,
+            _ => {}
+        }
+        if !read.defects.is_empty() {
+            wrong.push((name, read));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} cells differ, each with the count of statuses that read s0 silent, of a window of {window}: {wrong:#?}",
+        wrong.len()
+    );
+    assert!(
+        short > 0 && filled > 0,
+        "{short} cells read s0 silent short of the window and {filled} for it"
+    );
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Defect {
+    Set,
+    Credit,
+    Unread,
+    Writers,
+    Zones,
+    Split,
+    Run,
+    Unobserved,
+    Count,
+    Stated,
+    Firing,
+    Control,
+}
+
+#[derive(Debug)]
+struct Reading {
+    silent: Option<usize>,
+    defects: Vec<(Defect, String)>,
+}
+
+impl Reading {
+    fn kinds(&self) -> Vec<Defect> {
+        self.defects.iter().map(|(kind, _)| *kind).collect()
+    }
+}
+
+fn cell_reading(report: &Report, inputs: &[Input], refused: u32) -> Reading {
+    let Scenario::Replace(cell) = report.config.scenario else {
+        panic!("{:?} is a replace cell", report.config.scenario);
+    };
+    let Expected::Rows(stated) = alarms::expected(&report.config) else {
+        panic!("{} states its set", cell.name());
+    };
+    let shipped = catalog();
+    let window = window_of("shard-silent");
+    let mut defects = Vec::new();
+    let set = report.alarms();
+    if set != Verdict::Pass {
+        defects.push((Defect::Set, format!("{set:?}")));
+    }
+    let credit = report.credit();
+    if credit != Verdict::Pass {
+        defects.push((Defect::Credit, format!("{credit:?}")));
+    }
+    if refused > 0 {
+        let detail = format!("a reader refused {refused} sealed records");
+        defects.push((Defect::Unread, detail));
+    }
+    let placed = &report.shards[0].placement;
+    let read = statuses_outside_warm_up(inputs, placed).and_then(|statuses| {
+        let run = silent_run(&statuses)?;
+        Ok((statuses, run))
+    });
+    let (statuses, run) = match read {
+        Ok(read) => read,
+        Err(defect) => {
+            defects.push(defect);
+            let silent = None;
+            return Reading { silent, defects };
+        }
+    };
+    if run.is_empty() != cell.strands() {
+        let detail = format!("{} statuses read s0 silent", run.len());
+        defects.push((Defect::Run, detail));
+    }
+    if run.is_empty() {
+        let cold = |status: &Status<'_>| status.row_class == Some("cold");
+        let last = statuses.iter().rposition(cold);
+        let behind = last.map(|last| &statuses[last + 1..]);
+        let settled = |status: &Status<'_>| status.row_class.is_none();
+        if !behind.is_some_and(|behind| behind.iter().any(settled)) {
+            let detail = "no status outside warm-up reads s0 cold ahead of one with no row of s0";
+            defects.push((Defect::Unobserved, detail.to_owned()));
+        }
+    }
+    let counts = statuses[run.clone()].iter();
+    let counts: Vec<u64> = counts.map(|status| status.silent_shards).collect();
+    if counts.iter().any(|&count| count != 1) {
+        let detail = format!("the zone counts {counts:?} silent shards on the run");
+        defects.push((Defect::Count, detail));
+    }
+    let fills = run.len() >= window;
+    if stated.contains(&"shard-silent") != fills {
+        defects.push((Defect::Stated, format!("the set states {stated:?}")));
+    }
+    let due = Vec::from_iter(fills.then(|| statuses[run.start + window - 1].at_us));
+    let fired = firings(&shipped, inputs, "shard-silent");
+    if fired != due {
+        defects.push((Defect::Firing, firing_detail(&fired, &due)));
+    }
+    if !fills && !run.is_empty() && !stated.contains(&"shard-silent") {
+        let wider = toggled(stated, "shard-silent");
+        let judged = alarms::judged(&report.alarm_log, &shipped, wider, true);
+        let at = "missing [\"shard-silent\"] extra []".to_owned();
+        if judged != Verdict::Fail(alarms::ALARM_SET, at) {
+            defects.push((Defect::Control, format!("{judged:?}")));
+        }
+    }
+    let silent = Some(run.len());
+    Reading { silent, defects }
+}
+
+fn firing_detail(fired: &[u64], due: &[u64]) -> String {
+    format!("the row fired at {fired:?}, and the run fills its window at {due:?}")
+}
+
+fn legal_replace_cell(name: &str) -> (Report, Vec<Input>) {
+    let cells = super::volumes::ReplaceCell::all();
+    let cell = cells.into_iter().find(|cell| cell.name() == name);
+    let config = Config::replace(1, cell.expect("a replace cell of that name"));
+    let report = run_shared(&config).unwrap_or_else(|stopped| panic!("{name}: {stopped:?}"));
+    let (inputs, refused) = alarms::inputs(&report.alarm_log);
+    let legal = cell_reading(&report, &inputs, refused);
+    assert_eq!(legal.kinds(), [], "{name}: {legal:?}");
+    (report, inputs)
+}
+
+fn silent_inputs(report: &Report, inputs: &[Input]) -> (Vec<usize>, Option<usize>) {
+    let placed = &report.shards[0].placement;
+    let statuses = statuses_outside_warm_up(inputs, placed).expect("one writer's statuses");
+    let run = silent_run(&statuses).expect("one silent run");
+    let behind = statuses.get(run.end).map(|status| status.input);
+    let silent = statuses[run].iter().map(|status| status.input);
+    (silent.collect(), behind)
+}
+
+fn status_view(inputs: &mut [Input], input: usize) -> &mut serde_json::Value {
+    match &mut inputs[input] {
+        Input::Record { view, .. } => view,
+        Input::Tick { .. } => panic!("input {input} is a status"),
+    }
+}
+
+fn inputs_without(inputs: &[Input], removed: &[usize]) -> Vec<Input> {
+    let kept = inputs.iter().enumerate();
+    let kept = kept.filter(|(input, _)| !removed.contains(input));
+    kept.map(|(_, input)| input.clone()).collect()
+}
+
+#[test]
+fn a_replace_cell_whose_report_holds_no_crash_fails_its_reading_by_the_crash_witness() {
+    let (mut report, inputs) = legal_replace_cell("replace-replacement-acknowledged");
+    assert!(!report.volumes.crashed.is_empty());
+    report.volumes.crashed.clear();
+    let read = cell_reading(&report, &inputs, 0);
+    let missing = format!("{:?}", Verdict::Unrun(hosts::CRASH_CELL));
+    assert_eq!(read.defects, [(Defect::Credit, missing)]);
+}
+
+#[test]
+fn a_replace_cell_whose_statuses_two_writers_seal_fails_its_reading_ahead_of_its_run() {
+    let (report, mut inputs) = legal_replace_cell("replace-replacement-acknowledged");
+    let (silent, _) = silent_inputs(&report, &inputs);
+    let writer = &mut status_view(&mut inputs, silent[silent.len() / 2])["writer"]["host"];
+    let host = writer.as_u64().expect("a status's writer");
+    *writer = (host + 1).into();
+    let read = cell_reading(&report, &inputs, 0);
+    let detail = format!("reconcilers {host} and {} seal the statuses", host + 1);
+    assert_eq!(read.defects, [(Defect::Writers, detail)]);
+    assert_eq!(read.silent, None);
+}
+
+#[test]
+fn a_short_replace_cell_fails_its_reading_with_its_silent_statuses_removed_or_uncounted() {
+    let (report, inputs) = legal_replace_cell("replace-replacement-acknowledged");
+    let (silent, _) = silent_inputs(&report, &inputs);
+    assert!(!silent.is_empty() && silent.len() < window_of("shard-silent"));
+    let removed = inputs_without(&inputs, &silent);
+    assert_eq!(removed.len(), inputs.len() - silent.len());
+    let read = cell_reading(&report, &removed, 0);
+    assert_eq!((read.silent, read.kinds()), (Some(0), vec![Defect::Run]));
+    let mut uncounted = inputs.clone();
+    for &input in &silent {
+        status_view(&mut uncounted, input)["zones"][0]["classes"]["silent"] = 0.into();
+    }
+    let read = cell_reading(&report, &uncounted, 0);
+    let wanted = (Some(silent.len()), vec![Defect::Count]);
+    assert_eq!((read.silent, read.kinds()), wanted);
+}
+
+#[test]
+fn a_filled_replace_cell_fails_its_reading_by_the_firing_with_the_zone_count_one_status_late() {
+    let (report, mut inputs) = legal_replace_cell("replace-flip-lost");
+    let window = window_of("shard-silent");
+    let (silent, behind) = silent_inputs(&report, &inputs);
+    assert!(silent.len() >= window);
+    let behind = behind.expect("a status behind the run");
+    status_view(&mut inputs, silent[0])["zones"][0]["classes"]["silent"] = 0.into();
+    status_view(&mut inputs, behind)["zones"][0]["classes"]["silent"] = 1.into();
+    let (kept, _) = silent_inputs(&report, &inputs);
+    assert_eq!(kept, silent, "the rows of s0 stand as the run sealed them");
+    let read = cell_reading(&report, &inputs, 0);
+    let due = at(&inputs[silent[window - 1]]);
+    let late = at(&inputs[*silent.get(window).unwrap_or(&behind)]);
+    let firing = (Defect::Firing, firing_detail(&[late], &[due]));
+    assert!(read.defects.contains(&firing), "{read:?}");
+    assert_eq!(read.kinds(), [Defect::Count, Defect::Firing]);
+}
+
+#[test]
+fn a_filled_replace_cell_whose_statuses_name_another_zone_fails_its_reading_ahead_of_its_run() {
+    let (report, mut inputs) = legal_replace_cell("replace-flip-lost");
+    let shipped = catalog();
+    let fired = firings(&shipped, &inputs, "shard-silent");
+    assert_eq!(fired.len(), 1);
+    let zone = report.shards[0].placement.zone.0;
+    for record in &mut inputs {
+        if let Input::Record {
+            source: "status",
+            view,
+            ..
+        } = record
+        {
+            view["zones"][0]["zone"] = (zone + 1).into();
+        }
+    }
+    assert_eq!(
+        firings(&shipped, &inputs, "shard-silent"),
+        fired,
+        "the row fires at the same time in the series of the other zone"
+    );
+    let read = cell_reading(&report, &inputs, 0);
+    let other = zone + 1;
+    let detail =
+        format!("a status holds the part of zone {other}, and the shard stands in zone {zone}");
+    assert_eq!(read.defects, [(Defect::Zones, detail)]);
+    assert_eq!(read.silent, None);
+}
+
+#[test]
+fn a_landed_flip_cell_fails_its_reading_with_its_cold_or_its_settled_statuses_removed() {
+    let (report, inputs) = legal_replace_cell("replace-flip-acknowledged");
+    let placed = &report.shards[0].placement;
+    let statuses = statuses_outside_warm_up(&inputs, placed).expect("one writer's statuses");
+    let cold = |status: &Status<'_>| status.row_class == Some("cold");
+    let last = statuses.iter().rposition(cold).expect("a cold status");
+    let behind = statuses[last + 1..].iter();
+    let settled = behind.filter(|status| status.row_class.is_none());
+    let settled: Vec<usize> = settled.map(|status| status.input).collect();
+    let cold = statuses.iter().filter(|status| cold(status));
+    let cold: Vec<usize> = cold.map(|status| status.input).collect();
+    assert!(!settled.is_empty() && settled.len() < statuses.len() - cold.len());
+    for removed in [cold, settled] {
+        let read = cell_reading(&report, &inputs_without(&inputs, &removed), 0);
+        let wanted = (Some(0), vec![Defect::Unobserved]);
+        assert_eq!((read.silent, read.kinds()), wanted, "{read:?}");
+    }
+}
+
+fn toggled(stated: &[&'static str], row: &'static str) -> Expected {
+    let mut rows: Vec<&'static str> = stated.to_vec();
+    rows.retain(|held| *held != row);
+    if rows.len() == stated.len() {
+        rows.push(row);
+    }
+    Expected::Rows(Vec::leak(rows))
+}
+
+fn firings(catalog: &serde_json::Value, inputs: &[Input], row: &str) -> Vec<u64> {
+    let fired = alarms::fired(catalog, inputs);
+    let fired = fired.iter().filter(|fired| fired.row == row);
+    fired.map(|fired| fired.at_us).collect()
+}
+
+#[derive(Debug)]
+struct Status<'a> {
+    input: usize,
+    at_us: u64,
+    row_class: Option<&'a str>,
+    silent_shards: u64,
+}
+
+fn statuses_outside_warm_up<'a>(
+    inputs: &'a [Input],
+    placed: &topology::Placement,
+) -> Result<Vec<Status<'a>>, (Defect, String)> {
+    let shard = placed.shard.get();
+    let mut statuses = Vec::new();
+    let mut writer = None;
+    for (input, record) in inputs.iter().enumerate() {
+        let Input::Record {
+            at_us,
+            source,
+            view,
+        } = record
+        else {
+            continue;
+        };
+        if *source != "status" {
+            continue;
+        }
+        let host = view["writer"]["host"].as_u64().expect("a status's writer");
+        let first = *writer.get_or_insert(host);
+        if first != host {
+            let detail = format!("reconcilers {first} and {host} seal the statuses");
+            return Err((Defect::Writers, detail));
+        }
+        let zones = view["zones"].as_array().expect("a status's zone parts");
+        let [zone] = zones.as_slice() else {
+            let detail = format!("a status holds {} zone parts", zones.len());
+            return Err((Defect::Zones, detail));
+        };
+        if zone["zone"] != placed.zone.0 {
+            let (other, own) = (&zone["zone"], placed.zone.0);
+            let detail = format!(
+                "a status holds the part of zone {other}, and the shard stands in zone {own}"
+            );
+            return Err((Defect::Zones, detail));
+        }
+        let warm_up = zone["flags"]["warm-up"].as_bool();
+        if warm_up.expect("the warm-up flag") {
+            continue;
+        }
+        let rows = zone["rows"].as_array().expect("a part's rows");
+        let row = rows.iter().find(|row| row["shard"] == shard);
+        let silent_shards = zone["classes"]["silent"].as_u64();
+        statuses.push(Status {
+            input,
+            at_us: *at_us,
+            row_class: row.map(|row| row["class"].as_str().expect("a row's class")),
+            silent_shards: silent_shards.expect("the silent count"),
+        });
+    }
+    Ok(statuses)
+}
+
+fn silent_run(statuses: &[Status<'_>]) -> Result<std::ops::Range<usize>, (Defect, String)> {
+    let silent = |status: &Status<'_>| status.row_class == Some("silent");
+    let Some(first) = statuses.iter().position(silent) else {
+        return Ok(0..0);
+    };
+    let count = statuses.iter().filter(|status| silent(status)).count();
+    let span = first..first + count;
+    if !statuses[span.clone()].iter().all(silent) {
+        let classes: Vec<_> = statuses.iter().map(|status| status.row_class).collect();
+        let detail = format!("the silent statuses of the shard form several runs: {classes:?}");
+        return Err((Defect::Split, detail));
+    }
+    Ok(span)
 }
 
 /// The two figures of a loss run's silent span, from `log`'s sealed statuses in receive order. The first is the
