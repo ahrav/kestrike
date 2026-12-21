@@ -251,6 +251,79 @@ while an absent `population_cap` keeps the shard count of the directory read
 at the start until the next start; the census admits no more members than
 that cap, and the status's `cap_below` reports a shard count above it.
 
+### The zone's timers and limits
+
+Every field of this table is optional. A time is a whole number of microseconds on the loop's clock and a
+count is a whole number; a fraction, a negative number, a number in quotation marks and a number written with
+`_` or an exponent are refused as a parse error with the value's line and column. Every field must be nonzero:
+a zero is refused with `zone configuration refused: Zero(<Field>)`, where `<Field>` is the field's name in
+capitals without `_` (`Zero(TickUs)` for `tick_us`). The table gives the value an absent field takes, the rule
+`ZoneConfig::validate` holds the field to with the word its refusal prints, and what the loop uses the field
+for.
+
+| Field | Absent | Rule, and the refusal's word | Use |
+| --- | --- | --- | --- |
+| `tick_us` | 10,000,000 (10 s) | At most `report_period_us` (`Tick`). | The loop's tick period. |
+| `fresh_periods` | 3 | At least 2 (`FreshPeriods`). | The report periods within which a host's report sequence must have advanced for the host to read as reporting. |
+| `silent_periods` | 6 | Above `fresh_periods` (`SilentPeriods`). `silent_periods` times `report_period_us` is below `standby_target_us` (`Silence`) and fits 64 bits (`Overflow`). | The report periods of silence that, with instance evidence, let a host read as lost. |
+| `stopped_dwell_us` | 300,000,000 (300 s) | Below `standby_target_us` (`Dwell(StoppedDwellUs)`). | How long an instance reads stopped before its silence counts as loss. |
+| `impaired_dwell_us` | 180,000,000 (180 s) | Below `standby_target_us` (`Dwell(ImpairedDwellUs)`). | How long an instance's status checks read impaired before its silence counts as loss. |
+| `absent_ticks` | 2 | `absent_ticks - 1` times `tick_us` is below `standby_target_us` (`Dwell(AbsentTicks)`). | The consecutive complete listings an instance is absent from before its silence counts as loss. |
+| `loss_ticks` | 2 | At least 2 (`LossTicks`). `loss_ticks - 1` times `tick_us` is below `standby_target_us` (`Dwell(LossTicks)`). | The consecutive complete observations of state `error` that make a volume lost. |
+| `attach_settle_us` | 30,000,000 (30 s) | Below `attach_stuck_us` (`AttachStuck`). | How long a recorded attach waits for its listing to show it before the loop acts on it again. |
+| `attach_stuck_us` | 900,000,000 (900 s) | Above `attach_settle_us` (`AttachStuck`). | How long an attach may stay unsettled before the loop treats it as stuck. |
+| `detach_settle_us` | 300,000,000 (300 s) | Above 120,000,000 (`DetachSettle`). Three times the value fits 64 bits (`FenceBound`). | The settle time of a detach: the least time between two detach requests for one entry and between the two listings of a release. |
+| `debt_max_us` | The larger of 900,000,000 and three times `detach_settle_us` | Above `detach_settle_us` (`DebtMax`). | The longest time one attachment debt charges its host. |
+| `enroll_stuck_us` | 300,000,000 (300 s) | Nonzero. | How long an attached host may stay unenrolled before the loop treats its enrollment as stuck. |
+| `create_settle_us` | 300,000,000 (300 s) | Nonzero. | How long an issued create waits for its volume to list. |
+| `standby_target_us` | 600,000,000 (600 s) | Above both dwells, above the spans of `absent_ticks` and `loss_ticks`, and above the silent window (the rows above name each refusal). | The time within which a shard without a live named standby should have one designated. A shard row reads `overdue` once its `exposure_us` reaches it. |
+| `replacements_inflight_max` | 1 | Nonzero. | Volume replacements in flight in the zone. |
+| `create_attempts_max` | 3 | Below 4,294,967,295 (`CreateAttempts`). | Create attempts of one replacement. |
+| `create_backoff_us` | 60,000,000 (60 s) | At most `create_backoff_max_us` (`Backoff`). | The first wait after a failed create, doubling per attempt. |
+| `create_backoff_max_us` | 600,000,000 (600 s) | At least `create_backoff_us` (`Backoff`). | The longest wait after a failed create. |
+| `enroll_inflight_max` | 4 | Below `calls_per_tick` (`Calls`). | Standby enrollments in flight in the zone. |
+| `attach_starts_per_window` | 16 | Nonzero. | New attach starts admitted per `attach_window_us`. |
+| `attach_window_us` | 600,000,000 (600 s) | Nonzero. | The window of the attach start rate. |
+| `host_hold` | `{"numerator": 1, "denominator": 4}` | Both terms nonzero (`Zero(HostHold)`) and the numerator below the denominator (`HostHold`). | The zone host hold starts above this fraction of the zone's active hosts read lost or unknown. |
+| `standbys_per_host_max` | 6 | Nonzero. | Census entries that may name one host. |
+| `population_cap` | The directory's shard count at the start | At most 4,096 (`PopulationCap`). | The census admission limit. A cap below the directory's shard count shows as `cap_below` in the status. |
+| `writes_per_tick` | 32 | Nonzero. | The store-writing steps one tick makes. |
+| `calls_per_tick` | 8 | Above `enroll_inflight_max` (`Calls`). | The attach requests, detach requests and replacement creates one tick sends. |
+
+The check answers one refusal a start, the first in the order of `ZoneConfig::validate`, and a relation's word
+can name another field than the one the file changed: a `standby_target_us` at or below a dwell reads
+`Dwell(StoppedDwellUs)`, and a `report_period_us` below `tick_us` reads `Tick`.
+
+`report_period_us` has no default. It is the period, in microseconds, at which the hosts' report producers seal
+a report. It is nonzero (`Zero(ReportPeriodUs)`) and at least `tick_us` (`Tick`), and the loop's fresh and
+silent windows are `fresh_periods` and `silent_periods` times it.
+
+`owner` holds the serving bounds the zone's owner hosts run with, in the owners' unit, which is microseconds
+where the times come from `kestrike-soak`'s inputs: `registrant_max` is `KESTRIKE_N_REG`, `retry_max` is
+`KESTRIKE_N_RETRY`, `window` is `KESTRIKE_SERVING_WINDOW_US`, `report_deadline` is `KESTRIKE_T_REPORT`,
+`report_period` is `KESTRIKE_REPORT_PERIOD_US` (the device Report period, apart from `report_period_us`) and
+`clock_error` is `KESTRIKE_CLOCK_ERROR_US`. The first five are nonzero (`Bounds(Zero(<Parameter>))`), `window`
+is above the sum of `report_period`, `report_deadline` and `clock_error`
+(`Bounds(WindowTooShort { window, needed_above })`, and `Bounds(Overflow)` where the sum does not fit 64 bits),
+and `registrant_max` is at least 3 (`PairCap`). The check holds the six to each other. It compares none with an
+owner host's own settings: write the values the owner hosts run with.
+
+`replacement` is the prefix layout of a volume the zone creates as a replacement: `units` metadata units,
+`slots` checkpoint slots of `slot_units` units each, and `entries`, the most checkpoint entries of a slot.
+`slots` is at least 3 (`Layout(TooFewSlots { .. })`), `slot_units` is 1 plus `entries` divided by 41, rounded
+up (`Layout(SlotUnits { recorded, required })`), and `units` is above 9 plus `slots` times `slot_units`
+(`Layout(BelowFloor { .. })`, or `Layout(NoDeltaBlock { .. })` at that number) and at most the widest prefix a
+volume holds (`Layout(TooWide { .. })`). A shard's present volumes keep the layout its directory entry states.
+
+A service of this build takes no host report, sends no mutating provider call and writes no store record. While
+its directory lists a host in the zone its warm-up hold stands. Each active host reads `Unknown`: `fresh_periods`,
+`silent_periods`, the two dwells and `absent_ticks` decide no verdict, the zone host hold stands whatever
+`host_hold` reads, and the attach, detach, enrollment, create and per-tick limits pace no request. The fields
+that show in a run are `tick_us` (the pace of the ticks and of the status), `loss_ticks` (the tick at which a
+volume in state `error` reads lost), `population_cap` (`cap` and `cap_below`) and `standby_target_us` (a
+shard row's `overdue`). A running service prints none of the file's values but `zone` and `cap`: the file is
+the one place that states them, and the service reads it only at a start.
+
 ## Directory file
 
 One JSON object, `"format": 2`, private to the service's user (owner-only
