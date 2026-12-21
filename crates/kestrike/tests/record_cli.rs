@@ -3,7 +3,7 @@
 #![cfg(all(target_os = "linux", target_pointer_width = "64"))]
 
 use std::fs::{self, File, OpenOptions};
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::num::{NonZeroU16, NonZeroU32};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
@@ -1031,7 +1031,8 @@ fn example_dir(name: &str) -> Scratch {
 
 /// Runs the help's example under bash with `entered` as the bytes of its standard input, behind `prefix` and
 /// shell definitions that shadow `aws`. The stand-in `aws` of `dir` writes each argument it is given to standard
-/// error and prints what `reply` evaluates to.
+/// error and prints what `reply` evaluates to. A write of `entered` that fails with `BrokenPipe` is a block that
+/// exited ahead of its read and closed its standard input, and the output returned tells that outcome.
 fn run_entered(dir: &Path, prefix: &str, entered: &[u8], reply: &str) -> Output {
     let shadows = "aws() { echo shadowed >&2; exit 98; }\nalias aws='echo aliased >&2; false'";
     let decoder = "kestrike-record() { echo decode >> \"$TRACE\"; \"$DECODER\" \"$@\"; }";
@@ -1061,7 +1062,10 @@ fn run_entered(dir: &Path, prefix: &str, entered: &[u8], reply: &str) -> Output 
         .spawn()
         .unwrap();
     let mut input = child.stdin.take().unwrap();
-    input.write_all(entered).unwrap();
+    match input.write_all(entered) {
+        Err(error) if error.kind() == ErrorKind::BrokenPipe => {}
+        written => written.unwrap(),
+    }
     drop(input);
     child.wait_with_output().unwrap()
 }
