@@ -2268,7 +2268,8 @@ fn a_loss_record_whose_publication_is_refused_is_handed_over_once_and_no_second_
     // Behind a publication of the watch that failed, the watch tries no further publication of that record in
     // its tenure, and still tries the loss record's first publication, which has a name and a staging name of
     // its own: the answer to an ask is refused on a turn that reads no loss, and the loss of a later turn is
-    // handed over once, to a publisher that takes it, with no answer tried again.
+    // handed over once, to a publisher that takes it, with no answer tried again. The turn of the loss stands one
+    // ask period behind the refused answer, so the watch looks for the standing ask again on it.
     handed.borrow_mut().clear();
     assert_eq!(ask(&dir, &base, 1), Ok(1));
     let unlost = || false;
@@ -2291,7 +2292,11 @@ fn a_loss_record_whose_publication_is_refused_is_handed_over_once_and_no_second_
         handed.borrow_mut().push(record);
         Ok(())
     };
-    turned(|| turn(&storage, &dir, &refusing, &lost));
+    turned(|| {
+        let mut shown = turn(&storage, &dir, &refusing, &lost);
+        shown.now_us = 2 * ASK_PERIOD_US;
+        shown
+    });
     exited(|| "Exit::Rerun(ControllerEvent)".to_owned());
     stopped(&Stopped::Clean, &taking);
     stopped(&Stopped::Clean, &taking);
@@ -2310,12 +2315,18 @@ fn a_loss_record_whose_publication_is_refused_is_handed_over_once_and_no_second_
         "the handover carries the loss's record: {record:?}"
     );
     // The same latch set on the turn of the loss itself: the watch samples the loss and then answers the
-    // standing ask on that turn, and the answer's publication is refused.
+    // standing ask on that turn, and the answer's publication is refused. A further turn one ask period later
+    // looks for the standing ask again, and the watch tries no second answer on it.
     handed.borrow_mut().clear();
     let guard = watching(watch());
     turned(|| {
         let mut shown = turn(&storage, &dir, &refusing, &lost);
         shown.now_us = ASK_PERIOD_US;
+        shown
+    });
+    turned(|| {
+        let mut shown = turn(&storage, &dir, &refusing, &lost);
+        shown.now_us = 2 * ASK_PERIOD_US;
         shown
     });
     exited(|| "Exit::Rerun(ControllerEvent)".to_owned());
