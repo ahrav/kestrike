@@ -1,6 +1,7 @@
 //! The `campaign` binary. Every command lives in the library; an
-//! invocation that names no command the library provides exits with the
-//! supervisor's rejected code before it reads or writes any state.
+//! invocation that names no command the library provides names the
+//! commands on standard error and exits with the supervisor's rejected
+//! code before it reads or writes any state.
 //!
 //! `campaign sim archive --output DIR [--cargo PATH]` builds the
 //! simulation worker and publishes it as the new archive DIR, then prints
@@ -45,15 +46,36 @@ use std::process::ExitCode;
 
 use campaign_supervisor::exit::{Exit, Sim, Supervisor};
 
+/// The supervisor's commands: the words `main` hands to the library's
+/// `campaign::run`, and the ones it lists for a word it does not know.
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+const SUPERVISOR: [&str; 17] = [
+    "sweep",
+    "sweep-status",
+    "confirm",
+    "fuzz",
+    "fuzz-status",
+    "configure",
+    "admit",
+    "calibrate",
+    "dispatch",
+    "status",
+    "show",
+    "findings",
+    "dispose",
+    "triage",
+    "report",
+    "corpus",
+    "collect",
+];
+
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     let exit = match args.first().and_then(|command| command.to_str()) {
         #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-        Some(
-            command @ ("admit" | "configure" | "show" | "status" | "dispatch" | "findings"
-            | "dispose" | "triage" | "calibrate" | "report" | "corpus" | "collect"
-            | "sweep" | "sweep-status" | "confirm" | "fuzz" | "fuzz-status"),
-        ) => Exit::Supervisor(campaign_supervisor::campaign::run(command, &args[1..])),
+        Some(command) if SUPERVISOR.contains(&command) => {
+            Exit::Supervisor(campaign_supervisor::campaign::run(command, &args[1..]))
+        }
         #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
         Some("admission-probe") => Exit::Sim(admission_probe(&args[1..])),
         #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
@@ -64,7 +86,13 @@ fn main() -> ExitCode {
         #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
         Some("gate") => campaign_supervisor::exit::Gate::run(&args[1..]),
         _ => {
-            warn("campaign: no such command");
+            #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+            warn(&format!(
+                "campaign: no such command; the commands are {}, hardware and sim, and `campaign sim` prints the usage of its own",
+                SUPERVISOR.join(", ")
+            ));
+            #[cfg(not(all(target_os = "linux", target_pointer_width = "64")))]
+            warn("campaign: no such command; the commands run on 64-bit Linux only");
             Exit::Supervisor(Supervisor::Rejected)
         }
     };
