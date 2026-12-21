@@ -1049,6 +1049,80 @@ fn a_kept_listing_that_shows_the_only_shed_s_instance_is_taken_again_once_a_list
     cell.clean();
 }
 
+/// RELEASE-SETTLED at the cap: surveys take turns omitting one of two removable gone instances. Each survey
+/// therefore restarts the owner's release settlement. The release alarms `Fence` within `fence_us` and one tick of
+/// the owner's first detach request, and the record stays unmarked.
+#[test]
+fn listings_that_alternate_between_two_sheds_at_the_cap_alarm_fence_at_the_bound_with_no_mark() {
+    use crate::failover::records::ERA;
+    let (mut cell, owner) = fenced_cell();
+    let standby = cell.shard(1).standby.unwrap();
+    let first = bystander(&cell);
+    let second = free_host(&cell, &[first]);
+    let gone = [first, second].map(|host| (host, instance(host.get())));
+    cell.drops = false;
+    cell.lose(owner.get());
+    let seen = run(&mut cell, Some(standby), TICKS, |cell| {
+        detach_calls(cell, owner) > 0
+    });
+    let request = first_at(&seen, requested(owner)).unwrap();
+    plant_volume(&cell, 1, |held| {
+        for (host, bound) in gone {
+            plant_gone(held, host, bound);
+            let seq = held.push(EventKind::Attach, host, ERA);
+            let entry = held.events.iter_mut().find(|entry| Some(entry.seq) == seq);
+            entry.unwrap().instance = Some(bound);
+        }
+    });
+    attachments(&mut cell).extend(gone.map(|(_, bound)| bound.as_str().to_owned()));
+    cell.enroll_listed();
+    plant_volume(&cell, 1, |held| {
+        for (host, _) in gone {
+            let entry = held.events.iter_mut().rfind(|entry| entry.host == host);
+            entry.unwrap().kind = EventKind::Ended;
+        }
+    });
+    assert!(
+        gone.iter()
+            .all(|&(host, _)| cell.volume(1).records_pair_of(host))
+    );
+    fill(&cell, free_host(&cell, &[first, second]));
+    let fence_us = super::config::bounds().fence_us();
+    let tick = cell.bounds.config().tick_us;
+    let bound = request + fence_us + tick;
+    let mut alarmed = None;
+    let mut round = 0;
+    while alarmed.is_none() && cell.now_us <= bound {
+        let (hidden, shown) = (gone[round % 2].1, gone[(round + 1) % 2].1);
+        let rows = attachments(&mut cell);
+        rows.retain(|id| id != hidden.as_str());
+        if !rows.iter().any(|id| id == shown.as_str()) {
+            rows.push(shown.as_str().to_owned());
+        }
+        round += 1;
+        let at = cell.now_us;
+        let (_, outcomes) = nominated_tick(&mut cell, standby, FRESH_US);
+        assert!(
+            !marked(&cell.volume(1), owner),
+            "a mark at {at} from listings a tick apart"
+        );
+        if outcomes.iter().any(alarmed_release(owner)) {
+            alarmed = Some(at);
+        }
+    }
+    let at =
+        alarmed.unwrap_or_else(|| panic!("no Fence alarm by {bound}, the request at {request}"));
+    assert!(at <= bound, "the alarm at {at}, the bound {bound}");
+    cell.clean();
+}
+
+fn alarmed_release(owner: Host) -> impl Fn(&Outcome) -> bool {
+    move |outcome: &Outcome| {
+        let release = matches!(outcome.step, Step::ReleaseAttach { host, .. } if host == owner);
+        release && outcome.verdict == Verdict::Alarm(Reason::Fence)
+    }
+}
+
 #[test]
 fn the_mark_at_the_cap_sheds_a_gone_entry_ahead_of_one_behind_another_host_s_mark() {
     use crate::failover::records::ERA;

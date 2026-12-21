@@ -515,20 +515,20 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let requested = match self.requests.get(&(volume, seq)) {
             Some(sent) => match sent.returned_us {
                 Some(returned) => returned,
-                None => return (Verdict::Wait(Reason::Settling), None),
+                None => return (self.fencing(tick, owner, entry, Reason::Settling), None),
             },
             None => tick.started_us.saturating_add(tick_us),
         };
         let requested = match self.detached.get(&(volume, instance)) {
             Some(sent) => match sent.returned_us {
                 Some(returned) => requested.max(returned),
-                None => return (Verdict::Wait(Reason::Settling), None),
+                None => return (self.fencing(tick, owner, entry, Reason::Settling), None),
             },
             None => requested,
         };
         let at = tick.surveyed_us;
         if at.saturating_sub(requested) < settle_us {
-            return (Verdict::Wait(Reason::Settling), None);
+            return (self.fencing(tick, owner, entry, Reason::Settling), None);
         }
         if !tick.fresh.contains_key(&volume) {
             match effects.attachments(&volume) {
@@ -567,10 +567,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 ids: survey.to_vec(),
             };
             self.clean.insert((volume, seq), kept);
-            return (Verdict::Wait(Reason::Settling), None);
+            return (self.fencing(tick, owner, entry, Reason::Settling), None);
         };
         if at.saturating_sub(kept.at) < settle_us {
-            return (Verdict::Wait(Reason::Settling), None);
+            return (self.fencing(tick, owner, entry, Reason::Settling), None);
         }
         if owner {
             return self.mark(
