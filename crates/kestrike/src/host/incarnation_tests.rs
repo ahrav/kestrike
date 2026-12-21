@@ -5851,7 +5851,11 @@ fn a_stop_request_set_inside_the_bring_up_s_last_reading_ends_it_short_of_live()
 /// The agent of the host that owns `world`'s volume, sealing a report a status period at most, with the
 /// placement its turns sync over.
 fn agent_of(world: &World) -> (Agent, [(Host, Partition); 4]) {
-    let own = shard_now(&world.store).owner;
+    agent_at(shard_now(&world.store).owner)
+}
+
+/// The agent of host `own`, as [`agent_of`] builds it for the host that a world's shard record names owner.
+fn agent_at(own: Host) -> (Agent, [(Host, Partition); 4]) {
     let peers = [c_host(), host(21), host(22)];
     let agent = Agent::new(
         &HostGate::qualified(),
@@ -5920,6 +5924,260 @@ fn a_park_with_no_served_tenure_reads_silent_to_the_agent_past_the_restart_grace
         (Some(&true), Some(&false)),
         "healthy inside the grace, unhealthy past it: {healthy:?}"
     );
+}
+
+/// What the host's agent took of the link's cell in each call of a case's `park`, and the host's health bit behind
+/// that turn.
+type ParkTurns = Rc<RefCell<Vec<(Vec<Status>, bool)>>>;
+
+/// The `park` of a case that watches a park through this host's agent, with what its turns read. Each call is one
+/// turn of the agent of `own`, half a restart grace behind the last, over the status the link's cell holds and the
+/// status that the process of `second` sends in that turn, `sends` in order and none behind its last. The agent
+/// syncs `record` and a record of `second` that names `own` owner with a standby on another host, and each turn
+/// holds that the agent refused nothing of it: a sync the agent refuses, as one that names a host outside its
+/// placement, leaves it watching no role, and the health bit behind it says nothing.
+fn watching(
+    link: &'static Link,
+    own: Host,
+    record: ShardRecord,
+    second: crate::net::ownership::Shard,
+    sends: [Option<Phase>; 4],
+) -> (impl FnMut(), ParkTurns) {
+    use crate::host::agent::tests::{record as record_of, status as status_of};
+    let (mut agent, placement) = agent_at(own);
+    let named = record_of(second.get(), own.get(), Some(c_host().get()));
+    let read = ParkTurns::default();
+    let (reading, mut now, mut sends) = (Rc::clone(&read), 0, sends.into_iter());
+    let turn = move || {
+        now += RESTART_GRACE_US / 2;
+        let took: Vec<Status> = link.status.take().into_iter().collect();
+        let sent = (sends.next().flatten()).map(|phase| status_of(second.get(), phase));
+        let statuses: Vec<Status> = took.iter().copied().chain(sent).collect();
+        let synced = Synced {
+            records: &[record, named],
+            placement: &placement,
+        };
+        let inputs = Turn {
+            statuses: &statuses,
+            sync: Some(synced),
+            clock: clock(now),
+            ..Turn::NONE
+        };
+        let taken = agent.turn(now, inputs);
+        assert!(
+            taken.refused.is_empty(),
+            "the agent refused {:?} of its turn",
+            taken.refused
+        );
+        reading.borrow_mut().push((took, agent.healthy(now)));
+    };
+    (turn, read)
+}
+
+/// A known local refusal is no silence on the host's detector. A retired role read behind a volume record that
+/// names another shard, while the shard record still names this host owner and that volume active, parks on a
+/// parked status with the label `retired` and no tenure, target or entry, so the agent reads the process neither
+/// silent nor held, seals no entry of it and reads no flip request. The agent syncs two records here, the
+/// offending shard's and a second shard's that names this host owner with a standby on another host, and turns in
+/// each call of `park`, half a restart grace apart, over the status the link's cell holds and the status the
+/// second shard's process sends in that turn. While the second process serves, the host reads healthy past the
+/// grace, under a shard record at `E = 0` and under one past it, where a standby can stand designated. The park
+/// hides no silence and no hold of that process: the host reads unhealthy once its last status
+/// is older than the grace, and in the turn it reports `Held`. Every other retired role still publishes nothing
+/// behind its `Starting` status. A retired volume that the shard record names active, and another shard's name
+/// on a volume the shard record does not name active, read silent past the grace. Under a shard record that names
+/// another owner the park publishes nothing either, and this host reads healthy: the agent is this host's in
+/// every row, and the process of a shard whose record names another host owner is no owner's process here
+/// (HOST-HEALTH), so its silence is none of this host's.
+#[test]
+fn a_park_behind_another_shard_s_name_on_the_owned_active_volume_keeps_the_host_healthy_while_holds_and_silence_count()
+ {
+    let (shard, holder) = (inputs().shard(), *inputs().holder());
+    let another = crate::net::ownership::Shard::new(shard.get() + 1).unwrap();
+    let owned = ShardRecord {
+        standby: Some(c_host()),
+        ..fresh_tests::shard_record(0)
+    };
+    assert_eq!((owned.owner, owned.active), (holder.host, holder.volume));
+    let stamped = VolumeRecord {
+        shard: Some(another),
+        ..fresh_tests::volume_record()
+    };
+    let retired = VolumeRecord {
+        state: VolumeState::Retired,
+        ..fresh_tests::volume_record()
+    };
+    // A peer of the agent's placement, so the agent takes the sync of the row that names another owner.
+    let elsewhere = ShardRecord {
+        owner: host(21),
+        ..owned
+    };
+    let unnamed = ShardRecord {
+        active: VolumeId::new("vol-0c").unwrap(),
+        ..owned
+    };
+    // The same owner past `E = 0`, where a standby can stand designated.
+    let later = ShardRecord {
+        attempts: 4,
+        ..owned
+    };
+    let (serves, holds) = (Some(Phase::Serving), Some(Phase::Held));
+    // What the second process sends in each of the four turns, and the health bit behind each turn. The first
+    // status of a process reaches the agent in the first turn, and the fourth turn is the first whose time is
+    // more than a grace past it.
+    let (serving, falls_silent) = ([serves; 4], [serves, None, None, None]);
+    let then_holds = [serves, serves, holds, None];
+    let (healthy, silent_at_last) = ([true; 4], [true, true, true, false]);
+    let held_at_third = [true, true, false, false];
+    // The shard record, the volume record, the second process, whether the park publishes, and the bit.
+    let rows = [
+        (owned, &stamped, serving, true, healthy),
+        (later, &stamped, serving, true, healthy),
+        (owned, &stamped, falls_silent, true, silent_at_last),
+        (owned, &stamped, then_holds, true, held_at_third),
+        (owned, &retired, serving, false, silent_at_last),
+        (elsewhere, &stamped, serving, false, healthy),
+        (unnamed, &stamped, serving, false, silent_at_last),
+    ];
+    for (at, (record, volume, sends, publishes, healthy)) in rows.into_iter().enumerate() {
+        let world = World {
+            store: fresh_tests::store(record, volume.clone()),
+            ..World::fresh()
+        };
+        let link: &'static Link = Box::leak(Box::default());
+        // The agent is this host's, which runs the incarnation, whatever owner the row's record names, and the
+        // second shard's record names this host owner, so the bit read is this host's.
+        let (mut turn, read) = watching(link, holder.host, record, another, sends);
+        let drive = Drive {
+            park: &mut turn,
+            park_calls: 2,
+            ..Drive::plain()
+        };
+        let ran = incarnation(&world, link, drive);
+        let ending = ran.ending.expect("a retired role ends its incarnation");
+        assert_eq!(
+            (&ending.exit, ending.left),
+            (&Exit::Retired, Some(Exit::Stopped)),
+            "row {at}"
+        );
+        let read = read.take();
+        let took: Vec<_> = read.iter().map(|(took, _)| took.clone()).collect();
+        let starting = Status::idle(shard, holder.volume, run(2), Phase::Starting);
+        let parked = Status {
+            ended: Some(Label::Retired),
+            ..Status::idle(shard, holder.volume, run(2), Phase::Parked)
+        };
+        let expected = match publishes {
+            true => vec![vec![parked]; 4],
+            false => vec![vec![starting], vec![], vec![], vec![]],
+        };
+        assert_eq!(took, expected, "row {at}: what the agent took of the park");
+        let bits: Vec<_> = read.iter().map(|(_, healthy)| *healthy).collect();
+        assert_eq!(bits, healthy, "row {at}: the health bit behind each turn");
+    }
+}
+
+/// A restart that meets another shard's name behind its role read parks on a parked status. The name lands
+/// in the caller's vetting step, which stands behind the role read and ahead of the sequence: the role read
+/// returns the restart role over the warm volume's record, and the restart's step 1 refuses the volume at its own
+/// read of the record, with a request to retire and no device command. The shard record still names this host
+/// owner and the volume active, so the read of the two records at that end shows the name, and the park publishes
+/// a parked status with the label `retire` and no tenure, target or entry in each turn. The host's agent, synced
+/// on two shards this host owns, reads the host healthy past the restart grace while the second one's process
+/// serves, and the park hides no silence and no hold of that process. The control lands a retired state the same
+/// way: the restart refuses with the same check, the records at its end show no name, and its park publishes
+/// nothing behind its `Starting` status, so the host reads unhealthy past the grace.
+#[test]
+fn a_restart_that_meets_another_shard_s_name_behind_its_role_read_parks_on_a_parked_status() {
+    let (shard, holder) = (inputs().shard(), *inputs().holder());
+    let another = crate::net::ownership::Shard::new(shard.get() + 1).unwrap();
+    let (serves, holds) = (Some(Phase::Serving), Some(Phase::Held));
+    let (serving, falls_silent) = ([serves; 4], [serves, None, None, None]);
+    let then_holds = [serves, serves, holds, None];
+    let (healthy, silent_at_last) = ([true; 4], [true, true, true, false]);
+    let held_at_third = [true, true, false, false];
+    // Whether what lands is another shard's name, in place of a retired state; the second process; whether the
+    // park publishes; and the bit.
+    let rows = [
+        (true, serving, true, healthy),
+        (true, falls_silent, true, silent_at_last),
+        (true, then_holds, true, held_at_third),
+        (false, serving, false, silent_at_last),
+    ];
+    for (at, (names, sends, publishes, healthy)) in rows.into_iter().enumerate() {
+        let world = World::warm(false);
+        let record = shard_now(&world.store);
+        assert_eq!(
+            (record.owner, record.active, record.attempts),
+            (holder.host, holder.volume, 4),
+            "row {at}: the record names this host owner of the volume past `E = 0`"
+        );
+        let link: &'static Link = Box::leak(Box::default());
+        let (mut turn, read) = watching(link, holder.host, record, another, sends);
+        // What the role read returned, as the vetting step was given it, and the landing behind it.
+        let surveyed = Rc::new(RefCell::new(Vec::new()));
+        let (seen, store) = (Rc::clone(&surveyed), world.store.clone());
+        let vet: Vet = Box::new(move |_, role, volume, _| {
+            seen.borrow_mut()
+                .push((role, volume.state, volume.shard == Some(another)));
+            let key = Key::Volume(holder.volume);
+            crate::host::duties::tests::rewrite::<VolumeRecord>(&store, key, |held| match names {
+                true => VolumeRecord {
+                    shard: Some(another),
+                    ..held
+                },
+                false => VolumeRecord {
+                    state: VolumeState::Retired,
+                    ..held
+                },
+            });
+            Ok(())
+        });
+        let drive = Drive {
+            park: &mut turn,
+            park_calls: 2,
+            vet,
+            ..Drive::plain()
+        };
+        let ran = incarnation(&world, link, drive);
+        assert_eq!(
+            surveyed.take(),
+            [(Role::Restart, VolumeState::Active, false)],
+            "row {at}: the role read saw an active volume with no name of another shard"
+        );
+        let ending = ran.ending.expect("a restart role runs its sequence");
+        assert!(
+            matches!(ending.exit, Exit::Retire(target) if target.attempts == 4),
+            "row {at}: {:?}",
+            ending.exit
+        );
+        assert_eq!(
+            first_word(&ending.open),
+            "restart::Check::Volume",
+            "row {at}: step 1 refuses the volume at its own read of the record"
+        );
+        assert_eq!(
+            ending.left,
+            Some(Exit::Stopped),
+            "row {at}: the park ends on its stop"
+        );
+        assert_eq!(shard_now(&world.store).attempts, 4, "row {at}: no bump");
+        assert!(commands(&world.registry).is_empty(), "row {at}");
+        let read = read.take();
+        let took: Vec<_> = read.iter().map(|(took, _)| took.clone()).collect();
+        let starting = Status::idle(shard, holder.volume, run(2), Phase::Starting);
+        let parked = Status {
+            ended: Some(Label::Retire),
+            ..Status::idle(shard, holder.volume, run(2), Phase::Parked)
+        };
+        let expected = match publishes {
+            true => vec![vec![parked]; 4],
+            false => vec![vec![starting], vec![], vec![], vec![]],
+        };
+        assert_eq!(took, expected, "row {at}: what the agent took of the park");
+        let bits: Vec<_> = read.iter().map(|(_, healthy)| *healthy).collect();
+        assert_eq!(bits, healthy, "row {at}: the health bit behind each turn");
+    }
 }
 
 /// A park keeps its parked status in the host's reports under a view period longer than the agent's staleness

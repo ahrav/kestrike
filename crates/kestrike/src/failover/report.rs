@@ -331,8 +331,8 @@ labels! {
         /// pair of the host. A deposed owner's pair on the same volume reads as standby until a fence drops it. The
         /// role reports enrollment: the shard record's named standby, which alone holds takeover authority, and any
         /// other enrolled host both read as standby. A waiting process's entry reads standby only on a volume whose
-        /// record reads neither retired nor deleted, for an enrolled pair whose live attach binds the waiting host's
-        /// instance or none.
+        /// record reads neither retired nor deleted and names no other shard than the shard record's, for an enrolled
+        /// pair whose live attach binds the waiting host's instance or none.
         Standby,
         /// The shard record names the volume and host as its spare.
         Replacement,
