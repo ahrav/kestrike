@@ -677,8 +677,10 @@ mod on_files {
         let opening = "{\"part\":\"hit\",\"depth\":4,\"begin_us\":";
         let at = text.lines().position(|line| line.starts_with(opening));
         let at = at.expect("the part's opening line");
-        let begin = text.lines().nth(at).and_then(|line| line.rsplit_once(':'));
-        let begin = begin.expect("the part's begin").1.trim_end_matches('}');
+        let line = text.lines().nth(at).expect("the part's opening line");
+        let (begin, _) = line[opening.len()..]
+            .split_once(',')
+            .expect("the part's counters");
         let rewritten = |(index, line): (usize, &str)| match index.checked_sub(at + 1) {
             Some(row) if row < rows => {
                 let rest = line.splitn(3, ',').nth(2).expect("a row's end");
