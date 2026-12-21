@@ -1722,6 +1722,49 @@ fn a_link_made_under_another_name_leaves_the_outcome_unknown() {
     assert_eq!(stands, "{}\n");
 }
 
+/// Behind a link that is made the record's file is synced once more, under its name: the
+/// steps run in the order of the write, the sync, the link and the sync. Where that second
+/// sync fails, the entry stands whole and is not removed, and the publication says that the
+/// record is linked and its sync behind the link failed, with the sync's cause.
+///
+/// The case rejects a publication that syncs the file only while it has no name.
+#[test]
+fn a_record_is_synced_once_more_behind_its_link() {
+    let desk = Desk::new();
+    let steps = RefCell::new(Vec::new());
+    let whole = |file: &mut File| {
+        steps.borrow_mut().push("write");
+        file.write_all(b"{}\n")
+    };
+    let synced = |file: &File| {
+        steps.borrow_mut().push("sync");
+        file.sync_all()
+    };
+    let link = |file: &File, held: &File, name: &CStr| {
+        steps.borrow_mut().push("link");
+        linked(file, held, name)
+    };
+    let published = created(&desk.path("record.json"), whole, synced, link);
+    assert_eq!(published, Ok(()));
+    assert_eq!(*steps.borrow(), ["write", "sync", "link", "sync"]);
+
+    let path = desk.path("unsynced.json");
+    let mut syncs = 0;
+    let second = |file: &File| {
+        syncs += 1;
+        match syncs {
+            1 => file.sync_all(),
+            _ => Err(io::Error::other("no sync")),
+        }
+    };
+    let unsynced = created(&path, whole, second, linked);
+    let expected =
+        format!("{path:?}: the record is linked, and its sync behind the link failed: no sync");
+    assert_eq!(unsynced, Err(expected));
+    let stands = fs::read_to_string(&path).expect("the entry stands");
+    assert_eq!(stands, "{}\n");
+}
+
 /// The record's directory is held by an open that asks no permission of the directory itself:
 /// a record is published in a directory whose mode gives its owner write and search permission
 /// and no read permission.

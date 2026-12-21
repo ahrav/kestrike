@@ -185,6 +185,8 @@ was given no plan, and states that none was held. The command opens FILE's direc
 holds it, writes the record whole into a file that has no name in that directory, syncs it and
 then links it there at FILE's last name by a call that replaces nothing, so the record stands
 in the directory that was opened, also where its name is given to another directory meanwhile.
+Behind the link it syncs the record once more, under its name; where that sync fails the entry
+stands, and the command says that the record is linked and its sync behind the link failed: exit 1.
 Where the
 write or its sync fails no entry is made, and where an entry stands at FILE when the link is
 made, that entry stays as it is and the command exits 1: the command removes no entry by its
@@ -576,6 +578,8 @@ fn planned(path: &Path, workload: &Workload, run: &str) -> Result<String, String
 /// bit of the group or of others. A record that is not written and synced whole so leaves no
 /// entry, no entry is ever removed by its path, and an entry that stands at `path` when the
 /// link is made stays as it is.
+/// Behind a link that is made `synced` runs once more, on the file under its name, since a file
+/// system may log no sync of a file with no name; where that sync fails the entry stands.
 ///
 /// A link can make its entry and still report an error. Where `link` returns one, the last
 /// name of `path` is read once in the held directory, with no link followed, and its device
@@ -610,7 +614,7 @@ fn planned(path: &Path, workload: &Workload, run: &str) -> Result<String, String
 fn created(
     path: &Path,
     write: impl FnOnce(&mut File) -> io::Result<()>,
-    synced: impl FnOnce(&File) -> io::Result<()>,
+    mut synced: impl FnMut(&File) -> io::Result<()>,
     link: impl FnOnce(&File, &File, &CStr) -> io::Result<()>,
 ) -> Result<(), String> {
     let unwritten = |error: io::Error| format!("{path:?}: the record is not written: {error}");
@@ -661,8 +665,12 @@ fn created(
     write(&mut file).map_err(unwritten)?;
     synced(&file).map_err(unwritten)?;
     let to = CString::new(name).map_err(|nul| unwritten(nul.into()))?;
+    let unsynced = |error: io::Error| {
+        format!("{path:?}: the record is linked, and its sync behind the link failed: {error}")
+    };
+    let mut resynced = || synced(&file).map_err(unsynced);
     let Err(error) = link(&file, &held, &to) else {
-        return Ok(());
+        return resynced();
     };
     // SAFETY: zeroed bytes are a `stat`; `fstatat` reads `to`, NUL-terminated, and writes `found`.
     let (mut found, flag) = (unsafe { std::mem::zeroed() }, libc::AT_SYMLINK_NOFOLLOW);
@@ -681,7 +689,7 @@ fn created(
     let wrote = file.metadata().map_err(unknown)?;
     let links = io::Error::other(format!("its link count is {}", wrote.nlink()));
     match look {
-        None if (found.st_dev, found.st_ino) == (wrote.dev(), wrote.ino()) => Ok(()),
+        None if (found.st_dev, found.st_ino) == (wrote.dev(), wrote.ino()) => resynced(),
         Some(look) if !none(&look) => Err(unknown(look)),
         _ if wrote.nlink() == 0 => Err(unwritten(error)),
         _ => Err(unknown(links)),
