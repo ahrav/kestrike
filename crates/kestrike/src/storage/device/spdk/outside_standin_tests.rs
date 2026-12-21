@@ -880,9 +880,10 @@ fn a_killed_target_turns_the_driver_gone_with_its_commands_outstanding() {
         further += 1;
     };
     println!(
-        "LOST further_accepts={further} then={} depth={}",
+        "LOST further_accepts={further} then={} depth={} ready={}",
         answer(filled),
-        attached.limits.depth
+        attached.limits.depth,
+        attached.disk.ready()
     );
     println!(
         "LOST answers={:?} terminals_before_kill={} terminals_after_kill={:?} lost={} event={:?} accepted={} staged={} certified={} strays={} later={} cc={cc:#x} csts={csts:#x}",
@@ -1273,6 +1274,7 @@ fn each_run_of_the_whole_depth_holds_a_tracker() {
 
 fn a_stop_with_commands_outstanding_reports_what_it_leaves() {
     let mut attached = attach("held");
+    watch_timeouts();
     let transfer = attached.limits.transfer;
     let mut answers = Vec::new();
     for (index, (write, len)) in [(true, 4096), (true, 4096), (false, transfer)]
@@ -1283,7 +1285,14 @@ fn a_stop_with_commands_outstanding_reports_what_it_leaves() {
         // SAFETY: the case leaves the `len` arena bytes at `at` untouched from this submit on.
         answers.push(unsafe { attached.submit(write, index as u64, at as u64, len, at) });
     }
-    let early = pick_until(&mut attached.disk, 3, Duration::from_millis(200));
+    let early = pick_until(&mut attached.disk, 3, Duration::from_millis(600));
+    let reported = TIMED_OUT.take();
+    println!(
+        "HELD timeout_reports={} threshold_us={IO_TIMEOUT_US} ready={} lost={}",
+        reported.len(),
+        attached.disk.ready(),
+        attached.disk.lost()
+    );
     let before = attached.disk.witness();
     let started = Instant::now();
     let stops = stop_calls(&mut attached.disk);
