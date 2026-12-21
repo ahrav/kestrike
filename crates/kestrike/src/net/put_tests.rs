@@ -11289,7 +11289,7 @@ fn a_kept_invalidated_waits_on_its_own_peer_s_ring_and_leaves_with_its_own_peer_
     });
 }
 
-/// A pair still held when its asker's session ends leaves no kept answer, at reply rings of one. Two INVALIDATEs of each peer stand held, peer 0's first, while peer 1's session is replaced, or while every session ends with no successor; one page write then acknowledges the four and no pair stays held. A ring takes each peer's first INVALIDATED, and the send round discards those of an ended session by their epoch. Of the two refused answers the owner keeps peer 0's alone where peer 0's session is active, and none where every session ended: no answer of an ended session holds a place, and no INVALIDATED reaches peer 1's new session.
+/// A pair still held when its asker's session ends leaves no kept answer, at reply rings of one. Two INVALIDATEs of each peer stand held, peer 0's first, while peer 1's session is replaced, or while every session ends with no successor; peer 1's new session then sends a fifth INVALIDATE. One page write acknowledges them all and no pair stays held. A ring takes each peer's first INVALIDATED, and the send round discards those of an ended session by their epoch. Of the refused answers the owner keeps those of an active session alone, each read by its own asker: peer 0's and the new session's where peer 1 was replaced, and none where every session ended. No answer of an ended session holds a place, and peer 1 receives the INVALIDATED of its new session's request alone.
 #[test]
 fn an_invalidated_of_a_session_that_ended_while_its_pair_was_held_is_not_kept() {
     use super::owner_drain_tests::invalidated;
@@ -11301,9 +11301,9 @@ fn an_invalidated_of_a_session_that_ended_while_its_pair_was_held_is_not_kept() 
             let (fencing, mut client) = fenced_coverage(&store, scene.owner.tenure());
             scene.owner.install_coverage(fencing).unwrap();
             let pages = record().pages;
-            let names = (1..=u8::MAX).filter(|&n| page_of(&key(n), pages) == 0);
-            for (slot, name) in (1..=4).zip(names) {
-                let peer = usize::from(slot > 2);
+            let mut names = (1..=u8::MAX).filter(|&n| page_of(&key(n), pages) == 0);
+            let mut ask = |scene: &mut Scene<'_, '_>, peer: usize, slot: u16| {
+                let name = names.next().unwrap();
                 let at = request(slot, 1);
                 let frame = scene.frame(peer, Kind::Invalidate, at, name, |header| {
                     header.allocation = 3;
@@ -11311,30 +11311,35 @@ fn an_invalidated_of_a_session_that_ended_while_its_pair_was_held_is_not_kept() 
                 });
                 scene.inject(peer, &frame);
                 scene.turns(4);
+            };
+            for (peer, slot) in [(0, 1), (0, 2), (1, 3), (1, 4)] {
+                ask(&mut scene, peer, slot);
             }
-            if replaced {
+            let (live, reached) = if replaced {
                 scene.reopen(1);
+                ask(&mut scene, 1, 5);
+                let kept = vec![(PeerId(0), request(2, 1)), (PeerId(1), request(5, 1))];
+                (kept, vec![request(5, 1)])
             } else {
                 scene.owner.end_sessions();
-            }
+                (Vec::new(), Vec::new())
+            };
             let mut acknowledged = Vec::new();
             scene
                 .owner
                 .cover_pending(&mut client, &mut acknowledged, 0)
                 .unwrap();
-            assert_eq!(acknowledged.len(), 4, "one page write covers the four");
+            assert_eq!(
+                acknowledged.len(),
+                4 + reached.len(),
+                "one write covers each"
+            );
             assert_eq!(scene.owner.held_invalidations(), 0, "replaced: {replaced}");
             let kept = scene.owner.kept_invalidated().iter();
             let kept: Vec<_> = kept.map(|(asker, _)| (asker.peer, asker.request)).collect();
-            let live: &[_] = if replaced {
-                &[(PeerId(0), request(2, 1))]
-            } else {
-                &[]
-            };
             assert_eq!(kept, live, "replaced: {replaced}");
             scene.turns(4);
-            let sent = invalidated(&mut scene);
-            assert_eq!(sent, Vec::<u64>::new(), "none reaches peer 1");
+            assert_eq!(invalidated(&mut scene), reached, "replaced: {replaced}");
         });
     }
 }
