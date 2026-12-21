@@ -1877,3 +1877,71 @@ fn an_entry_at_the_key_file_s_staging_name_ends_the_provision_and_stands() {
     }
     assert_eq!(provision.written(&lock, HOST, draws()), Ok([true; 3]));
 }
+
+#[test]
+fn a_staging_entry_of_a_file_that_stands_is_left_as_it_is_and_ends_no_provision() {
+    let rig = Rig::new();
+    let (provision, _) = rig.provision();
+    let lock = rig.lock();
+    assert_eq!(provision.written(&lock, HOST, draws()), Ok([true; 3]));
+    let rows: [(&str, Vec<u8>); 4] = [
+        ("host.key.tmp", vec![7; 31]),
+        ("host.key.tmp", Vec::new()),
+        ("assignment.tmp", vec![7; 5]),
+        ("assignment.tmp", Vec::new()),
+    ];
+    for (name, bytes) in rows {
+        drop(rig.state.file(name, &bytes, 0o600));
+        let before = rig.entries();
+        let row = format!("{name}, {} bytes", bytes.len());
+        assert_eq!(
+            provision.written(&lock, HOST, no_draw),
+            Ok([false; 3]),
+            "{row}"
+        );
+        assert_eq!(rig.entries(), before, "{row}: the staging entry stands");
+        fs::remove_file(rig.state.path(name)).unwrap();
+    }
+}
+
+#[test]
+fn a_staging_file_whose_open_fails_ends_the_provision_unremoved_with_the_file_standing() {
+    if crate::bind::fixture::euid() == 0 {
+        return crate::bind::fixture::not_run("root opens a file whatever its mode");
+    }
+    let rig = Rig::new();
+    let (provision, _) = rig.provision();
+    let lock = rig.lock();
+    drop(rig.state.file("host.key.tmp", &[7; 32], 0o600));
+    let before = rig.entries();
+    rig.mode("host.key.tmp", 0o000);
+    let ended = provision.written(&lock, HOST, draws());
+    rig.mode("host.key.tmp", 0o600);
+    let Err(Unprovisioned::Unremoved(File::HostKey, why)) = &ended else {
+        panic!("{ended:?}");
+    };
+    assert!(why.contains("its open failed"), "{why}");
+    assert_eq!(
+        rig.entries(),
+        before,
+        "the staging file stands and nothing is written"
+    );
+}
+
+/// The test sets `provision.keys` after admission so `written` exercises the staging-name lookup. The key file's
+/// name holds 252 bytes and its staging name 256, so that lookup fails with `ENAMETOOLONG`.
+#[test]
+fn a_failed_look_at_the_key_file_s_staging_name_ends_the_provision_with_nothing_written() {
+    let rig = Rig::new();
+    let (mut provision, _) = rig.provision();
+    provision.keys = rig.files.path(&"k".repeat(252));
+    let lock = rig.lock();
+    let before = rig.entries();
+    let ended = provision.written(&lock, HOST, draws());
+    assert_eq!(
+        ended,
+        Err(Unprovisioned::Look(File::Keys)),
+        "the staging name holds 256 bytes, one more than a directory entry's, so its look fails"
+    );
+    assert_eq!(rig.entries(), before, "nothing is written");
+}
