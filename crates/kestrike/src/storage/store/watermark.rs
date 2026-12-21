@@ -740,6 +740,28 @@ impl FileLog {
     /// flushes the log's dirty pages.
     #[must_use]
     pub fn swept(&self, directory: std::os::fd::BorrowedFd<'_>) -> Vec<crate::bind::KeptStaging> {
+        self.staged(directory, crate::bind::sweep_at)
+    }
+
+    /// `kept` judges the log's staging entry in `directory` by the rule of [`swept`](Self::swept) and leaves it
+    /// linked.
+    #[cfg(any(test, kestrike_lab))]
+    #[must_use]
+    pub(crate) fn kept(
+        &self,
+        directory: std::os::fd::BorrowedFd<'_>,
+    ) -> Vec<crate::bind::KeptStaging> {
+        self.staged(directory, crate::bind::kept_at)
+    }
+
+    fn staged(
+        &self,
+        directory: std::os::fd::BorrowedFd<'_>,
+        read: fn(
+            std::os::fd::BorrowedFd<'_>,
+            &[crate::bind::Family<'_>],
+        ) -> Vec<crate::bind::KeptStaging>,
+    ) -> Vec<crate::bind::KeptStaging> {
         use std::os::unix::ffi::OsStrExt;
         let names = |stem: &[u8]| stem == self.name.as_bytes();
         let whole = |_: &[u8], file: &File| -> io::Result<bool> {
@@ -755,7 +777,7 @@ impl FileLog {
             bound: LOAD_LIMIT,
             whole: &whole,
         };
-        crate::bind::sweep_at(directory, &[family])
+        read(directory, &[family])
     }
 
     fn loads_in(&self, directory: std::os::fd::BorrowedFd<'_>) -> io::Result<()> {

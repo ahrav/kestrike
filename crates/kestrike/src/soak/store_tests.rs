@@ -4518,6 +4518,152 @@ fn a_reset_keeps_what_was_retained_where_the_authority_record_s_name_links_or_ca
     remove(&state);
 }
 
+/// A reset stops before its first unlink when the store's sweep keeps a staging entry. Its refusal names the
+/// entry and the reason the sweep kept it, then directs the caller to remove the entry and retry the reset.
+#[test]
+fn a_reset_refuses_beside_a_staging_entry_the_store_s_sweep_keeps_and_removes_one_the_sweep_removes()
+ {
+    let store_of = |name: &str, shard: bool| {
+        let (state, lock) = match shard {
+            true => {
+                let state = state(name);
+                let mut lock = lock(&state);
+                volume_session(&mut lock, "vol-0a").unwrap();
+                (state, lock)
+            }
+            false => shardless(name),
+        };
+        fs::write(state.join("authority"), b"a local record").unwrap();
+        (state, lock)
+    };
+    let open_sweeps = |lock: &Held| {
+        let (dir, owner) = store_dir(lock).unwrap();
+        let mut kept = LocalStore::over(dir.clone(), owner).unwrap().swept();
+        let log = FileLog::new(dir.at("watermark")).unwrap();
+        kept.extend(log.swept(dir.0.as_fd()));
+        kept.iter().map(ToString::to_string).collect::<Vec<_>>()
+    };
+    let unproved = "bytes its record's proof refuses";
+    let kept: [(bool, &str, &[u8], &str); 4] = [
+        (true, "shard-1.tmp", b"a cut record", unproved),
+        (true, "watermark.tmp", b"a cut watermark", unproved),
+        (
+            true,
+            "SHARD-1.TMP",
+            b"",
+            "another spelling of a record's staging name",
+        ),
+        (false, "watermark.tmp", b"a cut watermark", unproved),
+    ];
+    for (row, (shard, entry, bytes, cause)) in kept.into_iter().enumerate() {
+        let (state, mut lock) = store_of(&format!("reset-staged-kept-{row}"), shard);
+        let store = state.join(STORE_DIR);
+        staged(&store.join(entry), bytes);
+        let stood = (entries(&store), names(&state));
+        let (ended, reached) = scripted_run(&[], |_| {}, || emptied(&mut lock, &[]));
+        let stands = (entries(&store), names(&state));
+        let ended = match ended {
+            Err(ended) => ended,
+            Ok(removed) => panic!(
+                "row {row}: the reset removed {removed} entries beside the kept staging entry {entry:?} and left {:?}",
+                stands.0.keys()
+            ),
+        };
+        let line = format!("kept the staging entry {entry:?}: {cause}");
+        assert!(
+            ended.contains(&line)
+                && ended.contains("nothing is removed: remove each entry this line names")
+                && ended.ends_with("and run the reset again"),
+            "row {row}: {ended}"
+        );
+        let removal = (reached.iter()).any(|(step, _)| *step == RecordStep::Unlink);
+        assert!(!removal, "row {row}: the refused reset reached a removal");
+        assert_eq!(stands, stood, "row {row}: every entry stands");
+        let local = fs::read(state.join("authority")).unwrap();
+        assert_eq!(local, b"a local record", "row {row}");
+        assert_eq!(open_sweeps(&lock), [line.as_str()], "row {row}: the sweep");
+        if entry == "watermark.tmp" {
+            let refused = volume_session(&mut lock, "vol-0a").unwrap_err();
+            assert!(refused.contains(&line), "row {row}: the open: {refused}");
+        }
+        let behind = (entries(&store), names(&state));
+        assert_eq!(behind, stood, "row {row}: the sweep and the open");
+        fs::remove_file(store.join(entry)).unwrap();
+        let left = names(&store).len() + 1;
+        let completed = emptied(&mut lock, &[]);
+        assert_eq!(completed, Ok(left), "row {row}: the reset completes");
+        assert_eq!(names(&store), [""; 0], "row {row}");
+        drop(lock);
+        remove(&state);
+    }
+    let created = Item {
+        version: Version::FIRST,
+        value: crate::failover::standbys::tests::shard_record(SHARD, 11, None).encode(),
+    };
+    let (whole, unmarked) = (slot(0, &created), Watermark::default().encode().unwrap());
+    let removed: [(bool, &str, &[u8]); 4] = [
+        (true, "shard-1.tmp", &whole),
+        (true, "volume-vol-0a.tmp", b""),
+        (true, "watermark.tmp", &unmarked),
+        (false, "watermark.tmp", &unmarked),
+    ];
+    for (row, (shard, entry, bytes)) in removed.into_iter().enumerate() {
+        let (state, mut lock) = store_of(&format!("reset-staged-removed-{row}"), shard);
+        let store = state.join(STORE_DIR);
+        let records = names(&store);
+        staged(&store.join(entry), bytes);
+        assert_eq!(open_sweeps(&lock), [""; 0], "control {row}: the sweep");
+        assert_eq!(
+            names(&store),
+            records,
+            "control {row}: the sweep removes it"
+        );
+        staged(&store.join(entry), bytes);
+        let left = records.len() + 2;
+        let ended = emptied(&mut lock, &[]);
+        assert_eq!(ended, Ok(left), "control {row}: {entry:?} goes too");
+        assert_eq!(names(&store), [""; 0], "control {row}");
+        assert_eq!(names(&state), ["bind.lock", STORE_DIR], "control {row}");
+        drop(lock);
+        remove(&state);
+    }
+}
+
+/// A failed read of the overflow user ID leaves a staging entry's owner unjudged, so the reset stops before its
+/// first unlink and reports the read failure.
+#[test]
+fn a_reset_that_reads_no_overflow_user_id_beside_a_staging_entry_removes_nothing() {
+    use crate::bind::fixture::StandInOverflow;
+    let state = state("reset-staged-unread");
+    let mut lock = lock(&state);
+    volume_session(&mut lock, "vol-0a").unwrap();
+    let store = state.join(STORE_DIR);
+    staged(&store.join("volume-vol-0a.tmp"), b"");
+    let stood = entries(&store);
+    let standing = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let (set, absent) = (std::rc::Rc::clone(&standing), state.join("absent"));
+    // The first `DirectorySync` installs the failing overflow user ID source for the staging sweep.
+    let observe = move |step| {
+        if step == RecordStep::DirectorySync && set.borrow().is_none() {
+            set.replace(Some(StandInOverflow::reading(&absent)));
+        }
+    };
+    let (ended, reached) = scripted_run(&[], observe, || emptied(&mut lock, &[]));
+    assert!(standing.take().is_some(), "the stand-in stood");
+    let ended = ended.unwrap_err();
+    assert!(
+        ended.contains("that read failed, and nothing is removed: the staging sweep read no owner"),
+        "{ended}"
+    );
+    let removal = (reached.iter()).any(|(step, _)| *step == RecordStep::Unlink);
+    assert!(!removal, "the refused reset reached a removal");
+    assert_eq!(entries(&store), stood, "every entry stands");
+    assert_eq!(emptied(&mut lock, &[]), Ok(4), "the reset completes");
+    assert_eq!(names(&store), [""; 0]);
+    drop(lock);
+    remove(&state);
+}
+
 #[test]
 fn each_record_name_the_store_writes_reads_as_its_key_and_another_spelling_reads_as_none() {
     let shard = Shard::new(7).unwrap();

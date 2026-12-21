@@ -82,7 +82,7 @@ use std::sync::Arc;
 use sha2::{Digest, Sha256};
 
 #[cfg(any(test, kestrike_lab))]
-use crate::bind::{AUTHORITY_NAME, REFUSAL_PREFIX, UNCONFIRMED_PREFIX, staged_record};
+use crate::bind::{AUTHORITY_NAME, REFUSAL_PREFIX, UNCONFIRMED_PREFIX, kept_at, staged_record};
 use crate::bind::{
     Family, KeptStaging, Mappings, NvmeBinding, OwnerLock, Place, Unconfirmed, Unsynced,
     canonical_number, sweep_at,
@@ -1728,7 +1728,7 @@ fn unguarded(
     // plan removes, a file that does not load, or the absent shard's mark.
     let kept = watermark.is_some_and(|_| {
         let linked = std::fs::symlink_metadata(store.dir.at("watermark"));
-        let loaded = HeldLog::in_dir(&store.dir).and_then(|log| log.load());
+        let loaded = FileLog::new(store.dir.at("watermark")).and_then(|log| log.load());
         linked.is_ok_and(|watermark| watermark.nlink() > 1)
             || match loaded {
                 Ok(mark) => mark.shard_mark(shard).is_some(),
@@ -1755,6 +1755,40 @@ fn unguarded(
     Err(format!(
         "soak store: with no shard record the next open refuses this store for its first coverage page {name:?}, which the create of the shard does not take ({refused}); {stopped}: remove that page, with no owner started over the store meanwhile, and run the reset again"
     ))
+}
+
+/// `unswept` blocks a reset before its first removal when either staging sweep of the store's open would keep
+/// an entry. `unswept` judges the staging entries of `dir` by both sweeps' rules ([`kept_at`],
+/// [`FileLog::kept`]) and leaves each entry linked.
+///
+/// # Errors
+///
+/// When every result names a kept entry, the error gives each entry with the sweep's cause and tells the
+/// operator to remove the named entries and rerun the reset while the store has no active owner. Otherwise the
+/// error reports the read failure.
+#[cfg(any(test, kestrike_lab))]
+fn unswept(dir: &HeldDir) -> Result<(), String> {
+    let mut kept = kept_at(dir.0.as_fd(), &STORE_RECORDS);
+    match FileLog::new(dir.at("watermark")) {
+        Ok(log) => kept.extend(log.kept(dir.0.as_fd())),
+        Err(error) => {
+            return Err(format!(
+                "soak store: the watermark's staging entry cannot be read, and nothing is removed: {error}"
+            ));
+        }
+    }
+    if kept.is_empty() {
+        return Ok(());
+    }
+    let lines = KeptStaging::joined(&kept);
+    Err(match kept.iter().all(|kept| kept.entry().is_some()) {
+        true => format!(
+            "soak store: {lines}; the store's sweep keeps such an entry and a reset leaves what the sweep keeps, so nothing is removed: remove each entry this line names, with no owner started over the store meanwhile, and run the reset again"
+        ),
+        false => format!(
+            "soak store: a reset judges the store directory's staging entries by the staging sweep's rule ahead of its first removal, that read failed, and nothing is removed: {lines}"
+        ),
+    })
 }
 
 /// Empties the volume's records under the locked state directory, for the start of a lab cycle. In order,
@@ -1804,6 +1838,9 @@ fn unguarded(
 /// It removes records alone: ahead of the first removal each entry of the store directory and each local
 /// record is read in its own directory with no link followed, and one that is no regular file, a link an
 /// operator placed under a record's name among them, ends the reset with every entry as it stood.
+/// A staging entry that the store's open would keep stops the reset before its first removal. [`unswept`]
+/// applies both store-opening sweep rules to the store directory's staging entries and leaves each entry
+/// linked.
 /// It removes no file of `kept` under another name: each of those entries is compared, by its device and
 /// inode numbers, with each file of `kept`, which a caller names by what it is, and one that is such a file
 /// ends the reset with every entry as it stood and a line that names the entry and the file. A second name
@@ -1859,6 +1896,7 @@ pub(crate) fn emptied(lock: &mut OwnerLock, kept: &[((u64, u64), &str)]) -> Resu
         }
         listed.push((entry.dev(), entry.ino()));
     }
+    unswept(&dir)?;
     // The local records are read ahead of the first removal, each through the held directory with no link
     // followed.
     let state = lock.directory();

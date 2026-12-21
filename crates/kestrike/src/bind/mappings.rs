@@ -133,29 +133,60 @@ pub(crate) fn sweep_at(
     directory: std::os::fd::BorrowedFd<'_>,
     families: &[Family<'_>],
 ) -> Vec<KeptStaging> {
+    judged_at(directory, families, true)
+}
+
+/// `kept_at` judges the staging entries of `directory` by the rule of [`sweep_at`] and leaves each entry linked.
+/// It reports each entry that fails the sweep's staging checks and each failure to list the directory or read an
+/// owner UID.
+#[cfg(any(test, kestrike_lab))]
+#[must_use]
+pub(crate) fn kept_at(
+    directory: std::os::fd::BorrowedFd<'_>,
+    families: &[Family<'_>],
+) -> Vec<KeptStaging> {
+    judged_at(directory, families, false)
+}
+
+fn judged_at(
+    directory: std::os::fd::BorrowedFd<'_>,
+    families: &[Family<'_>],
+    unlink: bool,
+) -> Vec<KeptStaging> {
     let held = match HeldDirectory::duplicate(directory) {
         Ok(held) => held,
         Err(error) => return vec![KeptStaging(Kept::Sweep(Failure::Listing(error)))],
     };
     match procfs_user("/proc/self") {
-        Ok(user) => swept(&held, user, families),
+        Ok(user) => judged(&held, user, families, unlink),
         Err(error) => vec![KeptStaging(Kept::Sweep(Failure::Owner(error)))],
     }
 }
 
-/// `swept` lists `directory` once and acts on each name that [`staged_record`] maps to a record `families`
-/// recognize as they stand or in ASCII lowercase. It reports `Keeping::Spelling` unless the first matching family
-/// recognizes the record bytes as they stand and stripping [`STAGING_SUFFIX`] from the name yields them; for an
-/// exact match it delegates removal to [`removed_staging`]. It reports each retained
-/// recognized entry and each failed listing, unlink or sync. One directory sync follows the last unlink.
-///
-/// Where the listing holds a candidate, `swept` reads the kernel's overflow UID and retains each entry whose UID
-/// equals it, because every user that the caller's user namespace leaves unmapped reads as that UID. A failed
-/// read of the overflow UID reports `Failure::Owner` and removes nothing.
+/// `swept` unlinks each staging entry of `directory` that [`judged`] proves for `owner`.
 pub(crate) fn swept(
     directory: &HeldDirectory,
     owner: u32,
     families: &[Family<'_>],
+) -> Vec<KeptStaging> {
+    judged(directory, owner, families, true)
+}
+
+/// `judged` lists `directory` once and judges each name that [`staged_record`] maps to a record `families`
+/// recognize as they stand or in ASCII lowercase. It reports `Keeping::Spelling` unless the first matching family
+/// recognizes the record bytes as they stand and stripping [`STAGING_SUFFIX`] from the name yields them; an exact
+/// match goes to [`proved_staging`]. When `unlink` is true and [`proved_staging`] returns a pinned file, `judged`
+/// unlinks the name. `judged` syncs the directory once after the last unlink. It reports each retained recognized
+/// entry and each failed listing, unlink or sync.
+///
+/// Where the listing holds a candidate, `judged` reads the kernel's overflow UID and retains each entry whose UID
+/// equals it, because every user that the caller's user namespace leaves unmapped reads as that UID. A failed
+/// read of the overflow UID reports `Failure::Owner` and removes nothing.
+fn judged(
+    directory: &HeldDirectory,
+    owner: u32,
+    families: &[Family<'_>],
+    unlink: bool,
 ) -> Vec<KeptStaging> {
     let listed = directory.names_where(|name| matched(name, families).is_some());
     let names = match listed {
@@ -178,11 +209,16 @@ pub(crate) fn swept(
         let exact =
             spelled && name.as_bytes().strip_suffix(STAGING_SUFFIX.as_bytes()) == Some(record);
         let judged = match exact {
-            true => removed_staging(directory, (&name, record), (owner, overflow), family),
+            true => proved_staging(directory, (&name, record), (owner, overflow), family),
             false => Err(Keeping::Spelling),
         };
-        match judged {
-            Ok(()) => removed = true,
+        // The pinned file stays open across the unlink of its name.
+        let unlinked = judged.and_then(|_pinned| match unlink {
+            true => step(RecordStep::Unlink, || directory.unlink(&name)).map_err(Keeping::Unlinked),
+            false => Ok(()),
+        });
+        match unlinked {
+            Ok(()) => removed = unlink,
             Err(cause) => kept.push(KeptStaging(Kept::Entry(name, cause))),
         }
     }
@@ -209,17 +245,17 @@ fn matched<'n, 'f>(
     )
 }
 
-/// `removed_staging` pins `name` once with `O_PATH | O_NOFOLLOW` and attempts to unlink `name` when the pinned
-/// entry is a regular file of `owner` with one link and at most `family.bound` bytes, is empty or, read through a
-/// read-only open of the pinned file's `/proc/thread-self/fd` path, passes `family.whole`, and `name` still links
-/// it. `removed_staging` opens the pinned file for reading only after confirming its regular-file type, owner,
-/// single link, and size in `1..=family.bound`. It retains a file whose UID equals `overflow`.
-fn removed_staging(
+/// `proved_staging` pins `name` once with `O_PATH | O_NOFOLLOW` and returns the pinned file when it is a regular
+/// file of `owner` with one link and at most `family.bound` bytes, is empty or, read through a read-only open of
+/// its `/proc/thread-self/fd` path, passes `family.whole`, and `name` still links it. `proved_staging` opens the
+/// pinned file for reading only after confirming its regular-file type, owner, single link, and size in
+/// `1..=family.bound`. It retains a file whose UID equals `overflow`.
+fn proved_staging(
     directory: &HeldDirectory,
     (name, record): (&OsStr, &[u8]),
     (owner, overflow): (u32, u32),
     family: &Family<'_>,
-) -> Result<(), Keeping> {
+) -> Result<File, Keeping> {
     use std::os::unix::fs::{FileTypeExt, MetadataExt};
     let pinned = directory
         .entry(name, libc::O_PATH | libc::O_NOFOLLOW, 0)
@@ -257,7 +293,7 @@ fn removed_staging(
         }
     }
     match directory.links(name, &pinned) {
-        Ok(true) => step(RecordStep::Unlink, || directory.unlink(name)).map_err(Keeping::Unlinked),
+        Ok(true) => Ok(pinned),
         Ok(false) => Err(Keeping::Replaced),
         Err(error) => Err(Keeping::Unexamined(error)),
     }
