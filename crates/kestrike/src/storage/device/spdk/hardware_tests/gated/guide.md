@@ -976,10 +976,13 @@ the case reads no report and prints the cell's verdict, whatever `cell-reading` 
 
 ## The crash exercise's cases
 
-A crash exercise has four cases of its own, in `storage::device::spdk::hardware_tests::gated::crash`, each
+A crash exercise has five cases of its own, in `storage::device::spdk::hardware_tests::gated::crash`, each
 started as the gated cases above are. `fill` is started behind the first `start` to send the cycle's pattern
 to the instant that start was armed with, and prints `HELD` and `INSTANT` once the owner's record stands.
 `kill` is started to end the owner's unit by SIGKILL and to release the device as the cell's stop does.
+`loss` is started behind the forced detach of a start that was given `loss`: it watches for the owner's record
+`cell-loss.<ordinal>` for the seconds of `KESTRIKE_CELL_LOSS_LIMIT_S` (60 where unset), waits for the unit's
+end without stopping it, and prints `LOSS`, `MARK` and `RELEASE`.
 `reuse` is started behind the next `start` to read each filled key and refill the ones that kept their
 bytes, until the ranges that the interrupted start's hold recorded are covered. `check` is started behind
 `reuse`. Two cases are named `check`.
