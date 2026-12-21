@@ -1204,6 +1204,18 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         (self.fences.get(&shard))
             .is_some_and(|fencing| fencing.overdue(floor, self.bounds.fence_us(), tick.surveyed_us))
     }
+
+    /// ONE-FENCE: `lapsed` returns shards whose loss fence is overdue at `now_us` and still awaits its first detach.
+    pub(super) fn lapsed(&self, started_us: u64, now_us: u64) -> BTreeSet<Shard> {
+        let floor = started_us.saturating_add(self.bounds.config().tick_us);
+        let fence_us = self.bounds.fence_us();
+        (self.fences.iter())
+            .filter(|(_, fencing)| {
+                fencing.last.is_none() && fencing.overdue(floor, fence_us, now_us)
+            })
+            .map(|(&shard, _)| shard)
+            .collect()
+    }
 }
 
 #[cfg(test)]
