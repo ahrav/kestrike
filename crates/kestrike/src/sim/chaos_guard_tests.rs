@@ -427,7 +427,7 @@ fn home_violations(tokens: &[&str], functions: &[Function<'_>]) -> Vec<String> {
 /// `predicate` must contain the tokens inside `cfg(..)` as slices of
 /// `source`. A `true` result means the predicate is false when the build
 /// disables both `test` and the `measure` feature.
-fn excludes_non_test(source: &str, predicate: &[&str]) -> bool {
+pub(crate) fn excludes_non_test(source: &str, predicate: &[&str]) -> bool {
     let each = |piece: &[&str]| excludes_non_test(source, piece);
     match predicate {
         ["test"] => true,
@@ -488,11 +488,12 @@ pub(crate) fn closing(tokens: &[&str], open: usize) -> usize {
 /// match arm's `=>` ends the lists its guard opened, and its
 /// value opens none. The flag is set for a range that reaches its block's
 /// end past an open `<`, which can hide the fields or arms after it. A
-/// `where` clause with two bounds, or a turbofish of two arguments in an
-/// arm's value, ends the range early, which reads test code as compiled;
-/// a test-only last parameter of a closure ends it after the closure's
-/// body.
-fn item_end(source: &str, tokens: &[&str], from: usize) -> (usize, bool) {
+/// `where` clause ends the range at its first comma outside brackets and
+/// generic arguments, the one rustfmt writes behind a single bound
+/// included, and a turbofish of two arguments in an arm's value ends it
+/// at their comma: either reads test code as compiled. A test-only last
+/// parameter of a closure ends it after the closure's body.
+pub(crate) fn item_end(source: &str, tokens: &[&str], from: usize) -> (usize, bool) {
     // Only `<` and `>` tokens are asked, and each is a slice of `source`.
     let before = |token: &str| {
         let at = token.as_ptr() as usize - source.as_ptr() as usize;
@@ -1527,6 +1528,43 @@ fn the_measure_table_of_the_scan_is_the_manifest_s_table_and_a_change_of_it_is_r
     );
     assert_ne!(weakened, scan);
     assert_ne!(measure_table(&weakened), table);
+}
+
+#[test]
+fn the_feature_measure_is_the_manifest_s_one_feature_and_no_default_or_dependent_enables_it() {
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let manifest = std::fs::read_to_string(crates.join("kestrike/Cargo.toml")).unwrap();
+    let head = "\n[features]\n";
+    assert_eq!(manifest.matches(head).count(), 1);
+    let table = manifest.split_once(head).expect("the features table").1;
+    let table = table.split_once("\n\n").map_or(table, |(table, _)| table);
+    assert_eq!(
+        table, "measure = [\"dep:serde\", \"dep:serde_json\"]",
+        "a default feature or a second feature that names measure builds the product binaries with it"
+    );
+    let mut dependents = Vec::new();
+    for entry in std::fs::read_dir(&crates).unwrap() {
+        let path = entry.unwrap().path().join("Cargo.toml");
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        for line in text.lines() {
+            let named = line.trim_start();
+            if named.starts_with("kestrike =") || named.contains("dependencies.kestrike]") {
+                dependents.push(line.to_owned());
+            }
+        }
+    }
+    assert!(
+        !dependents.is_empty(),
+        "no manifest under crates/ takes the crate"
+    );
+    for line in &dependents {
+        assert_eq!(
+            line, "kestrike = { path = \"../kestrike\" }",
+            "each dependent takes the crate with no feature"
+        );
+    }
 }
 
 /// Reversing the scan needle in `tests/soak_cli.rs` yields the catalog's

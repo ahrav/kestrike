@@ -51,7 +51,7 @@ mod reach_tests;
 mod receipt;
 #[cfg(test)]
 mod scripted;
-mod store;
+pub(crate) mod store;
 #[cfg(all(test, target_os = "linux"))]
 mod writer_tests;
 
@@ -62,15 +62,14 @@ pub(crate) use bound::current_cpu;
 pub use bound::{BoundConfig, SMOKE_BOUND, allows_no_iommu, complain, names_mappings, soak_bound};
 #[cfg(any(test, feature = "measure"))]
 pub(crate) use open::{Step, begin_replay, format, read_step, window_open};
-pub use receipt::open_receipt;
 #[cfg(test)]
 pub(crate) use scripted::{FAULT, Fault};
-pub use store::STORE_DIR;
 #[cfg(test)]
 pub(crate) use store::{gated_client, recorded_tenure_authority, tenancy, tenure_authority};
 
 #[cfg(any(test, feature = "measure"))]
 pub(crate) use store::{Draw, Records, RecordsRefused, Tenancy, draw};
+pub use store::{Locked, STORE_DIR};
 
 use std::io::Write;
 use std::num::NonZeroU8;

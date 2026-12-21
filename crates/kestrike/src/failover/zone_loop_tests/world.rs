@@ -625,6 +625,7 @@ impl Provider for World {
     }
 
     fn read_volume(&mut self, volume: VolumeId) -> Result<ListedLayout, Unlisted> {
+        self.provider.volume_reads += 1;
         if self.provider.unread_volumes > 0 {
             self.provider.unread_volumes -= 1;
             return Err(Unlisted);
@@ -710,6 +711,7 @@ pub(crate) struct Provisioner {
     pub(crate) settles: Vec<(String, Layout)>,
     pub(crate) unread_volumes: usize,
     pub(crate) listed: Vec<(VolumeId, ListedLayout)>,
+    pub(crate) volume_reads: usize,
 }
 
 impl Provider for Provisioner {
@@ -736,6 +738,9 @@ impl Provider for Provisioner {
                 None => {
                     let volume = VolumeId::new(&format!("vol-0c{}", self.created.len())).unwrap();
                     self.created.push((token.to_owned(), volume));
+                    let units = self.volume_units.unwrap_or(UNITS);
+                    let layout = Some(layout);
+                    self.listed.push((volume, ListedLayout { units, layout }));
                     volume
                 }
             })
@@ -777,6 +782,7 @@ impl Provider for Provisioner {
     }
 
     fn read_volume(&mut self, volume: VolumeId) -> Result<ListedLayout, Unlisted> {
+        self.volume_reads += 1;
         if self.unread_volumes > 0 {
             self.unread_volumes -= 1;
             return Err(Unlisted);

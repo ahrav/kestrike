@@ -33,9 +33,9 @@ fn a_build_line_that_finds_no_room_is_a_fault_and_a_line_that_is_no_json_is_skip
     assert!(long.len() < limit, "the line itself fits");
     let small = Text::from(format!("no JSON\n{artifact}\n"));
     let padded = Text::from(format!("no JSON\n{artifact}\n{long}\n"));
-    let fitting = limited(limit, || named(&small, &lib()));
-    let refused = limited(limit, || named(&padded, &lib()));
-    let whole = named(&padded, &lib());
+    let fitting = limited(limit, || named(&small, &lib(), None));
+    let refused = limited(limit, || named(&padded, &lib(), None));
+    let whole = named(&padded, &lib(), None);
     let executables = Ok(vec![Value::String(Text::from("/t/lib"))]);
     assert_eq!(fitting, executables);
     assert_eq!(refused, Err(Stop::Fault(Text::from(UNFIT))));
@@ -235,7 +235,7 @@ fn line(name: &str, kind: &str) -> String {
 #[test]
 fn an_integration_target_counts_by_its_name_and_the_kind_test() {
     let target = Text::from("store_history");
-    let counted = |kind: &str| named(&Text::from(line("store_history", kind)), &target);
+    let counted = |kind: &str| named(&Text::from(line("store_history", kind)), &target, None);
     let one = Ok(vec![Value::String(Text::from("/t/store_history"))]);
     assert_eq!(counted(r#"["test"]"#), one);
     assert_eq!(counted(r#""integration-test""#), one);
@@ -256,21 +256,21 @@ fn an_integration_target_counts_by_its_name_and_the_kind_test() {
         "store-history",
         "Store_History",
     ] {
-        let missed = named(&Text::from(line(near, r#"["test"]"#)), &target);
+        let missed = named(&Text::from(line(near, r#"["test"]"#)), &target, None);
         assert_eq!(missed, Ok(vec![]), "{near}");
     }
-    let other = |kind: &str| named(&Text::from(line("other_suite", kind)), &target);
+    let other = |kind: &str| named(&Text::from(line("other_suite", kind)), &target, None);
     assert_eq!(other(r#"["test"]"#), Ok(vec![]));
     assert_eq!(other("5"), Ok(vec![]));
     let numbered = Text::from(
         line("store_history", r#"["test"]"#).replace(r#""name": "store_history""#, r#""name": 1"#),
     );
-    assert_eq!(named(&numbered, &target), Ok(vec![]));
+    assert_eq!(named(&numbered, &target, None), Ok(vec![]));
 }
 
 #[test]
 fn the_library_target_counts_by_the_kind_alone() {
-    let counted = |name: &str, kind: &str| named(&Text::from(line(name, kind)), &lib());
+    let counted = |name: &str, kind: &str| named(&Text::from(line(name, kind)), &lib(), None);
     assert_eq!(
         counted("kestrike", r#"["lib"]"#),
         Ok(vec![Value::String(Text::from("/t/kestrike"))])
@@ -283,7 +283,7 @@ fn the_library_target_counts_by_the_kind_alone() {
 fn an_integration_target_line_with_no_kind_does_not_count() {
     let unkinded = r#"{"reason": "compiler-artifact", "executable": "/t/store_history", "profile": {"test": true}, "target": {"name": "store_history"}}"#;
     assert_eq!(
-        named(&Text::from(unkinded), &Text::from("store_history")),
+        named(&Text::from(unkinded), &Text::from("store_history"), None),
         Ok(vec![])
     );
 }
@@ -366,4 +366,100 @@ fn the_recorded_command_holds_the_names_texts_where_their_bytes_spell_a_utf_8_se
     assert_eq!(words[3], Value::String(name.clone()));
     assert_eq!(words[5], Value::String(name));
     assert_eq!(words.len(), 8);
+}
+
+/// A line of a build over the workspace's packages: the test executable of the target `name` of
+/// the kind `kind`, of the package that Cargo names `package`, or of no stated package, at a
+/// path that names the package's directory, or `none`, ahead of the target.
+fn member(package: Option<&str>, name: &str, kind: &str) -> String {
+    let stated = package.map_or_else(String::new, |id| format!(r#""package_id": {id:?}, "#));
+    let directory = package.and_then(|id| id.split('#').next()?.rsplit('/').next());
+    let directory = directory.unwrap_or("none");
+    let rest = line(name, kind);
+    let rest = rest.strip_prefix('{').expect("a line is an object");
+    format!("{{{stated}{rest}").replace("/t/", &format!("/t/{directory}-"))
+}
+
+/// In a build over the workspace's packages, the target's executable is the one whose line names
+/// the run's package by its identity: a sibling's library that the build names first is passed
+/// over, and so is a line that states no package. Two lines of the package's own target name two
+/// executables, which `build` refuses, and a build that names the sibling's alone names none.
+#[test]
+fn a_workspace_build_names_the_executable_of_the_run_s_package_alone() {
+    let (own, sibling) = (
+        "path+file:///w/crates/p#0.0.0",
+        "path+file:///w/crates/q#0.0.0",
+    );
+    let id = Text::from(own);
+    let library = r#"["lib"]"#;
+    let lines = |members: &[Option<&str>], name: &str, kind: &str| {
+        let lines = members.iter().map(|package| member(*package, name, kind));
+        Text::from(lines.collect::<Vec<_>>().join("\n"))
+    };
+    let taken = |output: &Text, target: &str| named(output, &Text::from(target), Some(&id));
+    let both = lines(&[Some(sibling), None, Some(own)], "p", library);
+    let executable = |name: &str| Value::String(Text::from(name));
+    assert_eq!(taken(&both, "lib"), Ok(vec![executable("/t/p-p")]));
+    assert_eq!(
+        named(&both, &lib(), None).map(|executables| executables.len()),
+        Ok(3),
+        "a build of the one package counts each line of the kind"
+    );
+    let twice = lines(&[Some(own), Some(sibling), Some(own)], "p", library);
+    assert_eq!(
+        taken(&twice, "lib"),
+        Ok(vec![executable("/t/p-p"), executable("/t/p-p")])
+    );
+    let elsewhere = lines(&[Some(sibling), None], "p", library);
+    assert_eq!(taken(&elsewhere, "lib"), Ok(vec![]));
+    let tests = lines(&[Some(sibling), Some(own)], "store_history", r#"["test"]"#);
+    assert_eq!(
+        taken(&tests, "store_history"),
+        Ok(vec![executable("/t/p-store_history")])
+    );
+    let numbered = Text::from(member(Some(own), "p", library).replace(&format!("{own:?}"), "7"));
+    assert_eq!(taken(&numbered, "lib"), Ok(vec![]));
+}
+
+/// A run of the workspace's selection names `--workspace` in the place of the package, ahead of
+/// the target and the profile, and the same run without it names the package as before.
+#[test]
+fn the_command_of_a_workspace_run_names_the_workspace_and_no_package() {
+    let (interrupt, environ) = (Interrupt::new(), Environ::new());
+    let tail = ["--no-run", "--message-format=json"];
+    for (target, release, middle) in [
+        (lib(), false, &["--lib"][..]),
+        (lib(), true, &["--lib", "--release"]),
+        (
+            Text::from("store_history"),
+            false,
+            &["--test", "store_history"],
+        ),
+    ] {
+        let run = reproducing(target.clone(), release, &interrupt, &environ).workspace();
+        let argv = command(&run).expect("the names encode");
+        let head = ["/c/cargo", "test", "--workspace"];
+        assert_eq!(words(&argv), [&head[..], middle, &tail].concat());
+        let run = reproducing(target, release, &interrupt, &environ);
+        let argv = command(&run).expect("the names encode");
+        let head = ["/c/cargo", "test", "-p", "p"];
+        assert_eq!(words(&argv), [&head[..], middle, &tail].concat());
+    }
+}
+
+/// A run of the workspace's selection whose package holds no identity, as one that `resolve` has
+/// not read, is refused ahead of the build: no executable of a workspace's build is then shown
+/// to be the package's own.
+#[test]
+fn a_workspace_run_with_no_identity_of_its_package_is_refused_ahead_of_the_build() {
+    let (interrupt, environ) = (Interrupt::new(), Environ::new());
+    let mut run = reproducing(lib(), false, &interrupt, &environ).workspace();
+    let refused = Stop::Refused {
+        code: crate::test_run::REJECTED,
+        reason: Text::from(
+            "cargo metadata states no id of the package 'p', by which a build of the workspace's packages names its test executable",
+        ),
+    };
+    assert_eq!(build(&mut run), Err(refused));
+    assert!(run.record().get("build").is_none(), "no build is recorded");
 }

@@ -77,7 +77,7 @@ struct Tree {
 
 fn tree() -> Tree {
     let roles = files();
-    let scratch = Scratch::new("peak-held");
+    let scratch = scratch("peak-held");
     let base = fs::canonicalize(&scratch.0).unwrap();
     let made = |name: &str| {
         let path = base.join(name);

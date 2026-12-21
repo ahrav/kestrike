@@ -1264,7 +1264,7 @@ impl Replay {
             reconciler.mark_deposed(&gate, &witness, &[], &listings, timing)
         } else {
             let lookup = Some(takeover_tests::instance_of(record.owner));
-            reconciler.end_deposed(&gate, &witness, lookup)
+            reconciler.end_deposed(&gate, &witness, lookup, &[], &[])
         };
         written.map_err(|error| format!("the fence's write: {error:?}"))
     }
@@ -1838,7 +1838,7 @@ fn negative_control_a_fencer_that_connects_before_its_records_fails_the_tenure_r
     );
 }
 
-/// A restart that starts its device before its record reads, the reorder planted inside `Restart::run`, fails at
+/// A restart that starts its device before its record reads, the early start planted inside `Restart::run`, fails at
 /// the step of those reads: the sequence stands at its connect and the replay answered neither read.
 #[test]
 fn negative_control_a_restart_that_starts_before_its_records_fails_the_tenure_replay() {

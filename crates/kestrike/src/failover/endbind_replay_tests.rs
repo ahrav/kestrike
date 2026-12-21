@@ -400,7 +400,7 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<Step>, String> {
                             let witness = if driver == Driver::ForgedWitness {
                                 Detachable::forged(volume, target, latest, instance_of_host(target))
                             } else {
-                                match reconciler.detachable(&tenure, volume, target) {
+                                match reconciler.detachable(&tenure, volume, target, &[]) {
                                     Ok(witness) => witness,
                                     Err(error) => return failure(error, "nowitness"),
                                 }
@@ -412,7 +412,7 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<Step>, String> {
                             };
                             let gate = StandbyGate::qualified();
                             let listings = [clean(1), clean(2)];
-                            match reconciler.release_attach(&gate, &tenure, &witness, &listings, timing) {
+                            match reconciler.release_attach(&gate, &tenure, &witness, &listings, timing, &[]) {
                                 Ok(()) => match modeled_instance(Some(witness.instance())) {
                                     Some(instance) => format!("ok {instance}"),
                                     None => format!("{witness:?}"),

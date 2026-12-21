@@ -2051,6 +2051,7 @@ fn control_the_release_rule_reads_only_an_acquired_takeover_of_the_shard_by_its_
         commands: Vec::new(),
         round: done.round + 1,
         firings: 0,
+        consumed: None,
     });
     assert_eq!(super::waves::checked(&later), None);
     later.hosts.takeovers[0].round = done.round;

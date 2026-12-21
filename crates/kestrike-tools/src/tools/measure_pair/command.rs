@@ -9,13 +9,14 @@ use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::os::fd::AsFd;
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
-use super::run::object;
+use super::run::numbered;
 use super::{NAME, driven, gate, record, rows, schedule};
 use crate::measure::input;
 use crate::measure::reader::{self, Value};
+use crate::measure::sha256;
 use crate::measure::targets::Targets;
 use crate::measure::workload::Workload;
 use crate::stream::{block_file_size_signal, catch_file_size_signal};
@@ -23,8 +24,9 @@ use crate::stream::{block_file_size_signal, catch_file_size_signal};
 const FILE_MAX_BYTES: u64 = 1 << 20;
 const SAMPLES_MAX_BYTES: u64 = 1 << 33;
 
-const USAGE: &str = "usage: measure-pair lines --workload FILE --samples FILE [--targets FILE]
-                           [--record FILE] [--member NAME=NUMBER]...
+const USAGE: &str =
+    "usage: measure-pair lines --workload FILE --samples FILE [--samples-sha256 DIGEST]
+                           [--targets FILE] [--record FILE] [--member NAME=NUMBER]...
 Prints the MEASURE lines of one samples file of the host pair on standard output and its notes on
 standard error. The first line of the samples file names its form: an object whose form is 2 is a
 measuring driver's file, which gives a line for each of seven rows, and an object with workload,
@@ -39,7 +41,15 @@ stands on the requests its phase started, counted by record size, the body size 
 the workload file: it gives a note with those counts and no line where a record size of positive
 weight has no request that the phase started, or where more than one in a thousand of the
 requests of one record size ended otherwise than as an acknowledged fill in the load phase or a
-hit in the saturation phase.
+hit in the saturation phase. It gives a note with the phase's mean count of requests in flight
+and no line where that mean, the sum of each row's end less its start over the phase's span, is
+under 0.95 of the workload file's concurrency; a mean at the bound gives the line. A phase that
+breaks the bound by record size gives that bound's note alone, and the record states its mean.
+A driver's file whose header states debug_assertions as true gives no latency line and no
+throughput line, and one note: the driver ran with debug assertions, and its lines are no lines
+of the kind; beside --targets it gives that note alone as well. The exit status is 0 and
+--record still states the file's counts. A driver's file
+whose header holds no member debug_assertions is refused, and the refusal names the member.
 A driver's file is refused where its header or its rows differ from the tape of the workload
 file and the header's seed, where it holds another count of load rows or of steady GETs than
 that tape gives or other counts in its closing line than its rows give, where a row of a
@@ -89,12 +99,24 @@ A file of either form in which a latency row counts more than 33,554,432 samples
 whichever rows a targets file selects. The workload file and a targets file hold at most 1 MiB
 and the samples file at most 8 GiB, its first line at most 65,536 bytes and every other line at
 most 4,096, a line's bytes counted without its line feed.
+--samples-sha256 gives the SHA-256 that the run stated of its samples file, 64 lowercase
+hexadecimal digits; a value of another form is a usage fault. A samples file whose bytes have
+another SHA-256 is refused by its path, with both digests in the refusal, directly behind the
+read of the file and ahead of every refusal of its content; a file that the read itself
+refuses, one above 8 GiB among them, is refused for that, with no digest. A file refused for
+its digest prints no line and creates no record, as every refused input does. The flag is
+optional, and a samples file reads without it as well.
 --targets prints a line only for a row the targets file holds, with a note for each row left
 out. --member adds one member to every line printed for the hit gate's file and is refused beside a
-driver's file, whose header names the run's members. --record creates FILE new, ahead of the
+driver's file, whose header names the run's members. --record creates FILE new, with the mode
+0644 at most so that no group and no other account can write it, ahead of the
 lines, with one JSON object of the run's counts, its table by object size, the two counts of
-each latency row and its closed-loop
-rates; an entry at FILE is refused. Where the write or its sync fails, the command removes the
+each latency row, its closed-loop rates and, for a driver's file, each closed-loop phase's mean
+count of requests in flight and the header's debug_assertions; an entry at FILE is refused. The
+record names the SHA-256 of the samples file's bytes as
+samples_sha256, alike with --samples-sha256 and without it, and, for a driver's file, its
+header's run and members. Where the write or its
+sync fails, the command removes the
 entry at FILE only where it is still the file it created; another file found there stays, and a
 removal that fails or an entry that cannot be read is named in the refusal. The comparison and
 the removal are two steps, so a file put at FILE between the two is removed in the created
@@ -118,6 +140,8 @@ and lines are the allocations whose refusal the tool detects, as exit 1.";
 struct Asked {
     workload: PathBuf,
     samples: PathBuf,
+    /// The SHA-256 that the run stated of its samples file, where the words give one.
+    samples_sha256: Option<String>,
     targets: Option<PathBuf>,
     record: Option<PathBuf>,
     members: Vec<(String, u64)>,
@@ -192,6 +216,12 @@ fn member(word: &OsString) -> Option<(String, u64)> {
     Some((name.to_owned(), number.parse().ok()?))
 }
 
+/// The digest of a `--samples-sha256` word: 64 lowercase hexadecimal digits.
+fn stated(word: &OsString) -> Option<String> {
+    let digest = word.to_str().filter(|digest| sha256::is_hex(digest));
+    digest.map(str::to_owned)
+}
+
 fn arguments(args: &[OsString]) -> Result<Asked, String> {
     let rest = match args.split_first() {
         Some((word, rest)) if word == "lines" => rest,
@@ -213,11 +243,20 @@ fn arguments(args: &[OsString]) -> Result<Asked, String> {
         }
         members.push(named);
     }
-    let names = ["--workload", "--samples", "--targets", "--record"];
-    let [workload, samples, targets, record] = input::flags(&others, names)?;
+    let names = [
+        "--workload",
+        "--samples",
+        "--samples-sha256",
+        "--targets",
+        "--record",
+    ];
+    let [workload, samples, digest, targets, record] = input::flags(&others, names)?;
+    let digest = digest
+        .map(|word| stated(word).ok_or("--samples-sha256 takes 64 lowercase hexadecimal digits"));
     Ok(Asked {
         workload: PathBuf::from(workload.ok_or("--workload is missing")?),
         samples: PathBuf::from(samples.ok_or("--samples is missing")?),
+        samples_sha256: digest.transpose()?,
         targets: targets.map(PathBuf::from),
         record: record.map(PathBuf::from),
         members,
@@ -246,6 +285,17 @@ fn judged(asked: &Asked) -> Result<(String, Vec<String>), String> {
     };
     let refused = |reason: String| named(&asked.samples, reason);
     let bytes = read(&asked.samples, SAMPLES_MAX_BYTES)?;
+    // The digest is of the bytes as read, and the comparison stands directly behind the read,
+    // ahead of every refusal of their content, so a file that is read and holds other bytes
+    // than the run stated is refused whatever it holds.
+    let taken = sha256::hex(&bytes);
+    if let Some(stated) = &asked.samples_sha256
+        && *stated != taken
+    {
+        return Err(refused(format!(
+            "the SHA-256 of its bytes is {taken}, and --samples-sha256 gives {stated}"
+        )));
+    }
     let first = bytes.split(|&byte| byte == b'\n').next();
     let first = first.unwrap_or_default();
     if first.len() > driven::HEADER_MAX_BYTES {
@@ -281,7 +331,7 @@ fn judged(asked: &Asked) -> Result<(String, Vec<String>), String> {
         None => verdict,
     };
     if let Some(path) = &asked.record {
-        let text = record::text(&workload, &run);
+        let text = record::text(&workload, &run, &taken);
         created(path, |file| {
             file.write_all(text.as_bytes())?;
             file.sync_all()
@@ -292,7 +342,9 @@ fn judged(asked: &Asked) -> Result<(String, Vec<String>), String> {
     Ok((membered(&verdict.text(), &run.members), notes))
 }
 
-/// Creates the record at `path`, which holds no entry, and hands the new file to `write`.
+/// Creates the record at `path`, which holds no entry, and hands the new file to `write`. The
+/// open asks for the mode 0644, less what the umask takes: no write bit of the group or of
+/// others.
 /// Where `write` fails, the entry at `path` is removed only where it is still the file this
 /// call created, as [`cleared`] reads it. A record that is not written whole then leaves no
 /// entry and the same words can run again.
@@ -303,7 +355,9 @@ fn judged(asked: &Asked) -> Result<(String, Vec<String>), String> {
 /// `write`, with what [`cleared`] learned of the entry behind it where one stays or may stay.
 fn created(path: &Path, write: impl FnOnce(&mut File) -> io::Result<()>) -> Result<(), String> {
     let unwritten = |error: io::Error| format!("{path:?}: the record is not written: {error}");
-    let created = OpenOptions::new().write(true).create_new(true).open(path);
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true).mode(0o644);
+    let created = options.open(path);
     let mut file = created.map_err(unwritten)?;
     write(&mut file).map_err(
         |error| match cleared(path, &file, |path| fs::remove_file(path)) {
@@ -349,8 +403,7 @@ fn membered(text: &str, members: &[(String, u64)]) -> String {
     if members.is_empty() {
         return text.to_owned();
     }
-    let members = members.iter();
-    let members = object(members.map(|(name, number)| (name.clone(), number.to_string())));
+    let members = numbered(members);
     let lines = text.lines().map(|line| {
         let body = line.strip_suffix('}').unwrap_or(line);
         format!("{body}, \"members\": {members}}}\n")
