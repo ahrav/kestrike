@@ -998,7 +998,7 @@
     {
       "model": "tla/LossFence.tla", "kind": "action", "name": "End",
       "anchors": [
-        {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "fn end(", "digest": "e23ac0a4610ac70884f15b924a06872d7dbe878779514463d3ed2fca2dec7e6b"}
+        {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "fn end(", "digest": "25c55c160928e486a75519b99ae77da35b630c11cd20e90c91776cc8b77a5e94"}
       ],
       "note": "`Reconciler::end` moves a host's live entry to ended by one exact-version write of the volume record, which keeps the entry's instance bound, and rereads the shard record. The model's end makes the binder's read of the displaced record stale and changes no bound entry. The takeover fence's end of the owner (`Reconciler::end_deposed`, planned by `Zone::fences`) and its release, whose mark is a second write of the displaced record, wait behind the loss fence from the survey that reads the named spare under the pending, unheld receipt or the receipt's fence mark (ONE-FENCE, `plan::flip_awaits`), so the peer writes this step stands for are the ends of `Zone::ends` and `Zone::crowded` and a step planned from a survey ahead of the naming."
     },
