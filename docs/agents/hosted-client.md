@@ -312,7 +312,7 @@ impl Lent {
 }
 ```
 
-A `Handle` is `Send`, `Sync` and `Clone`; a `Lent` and a `Completion` move between threads. A call waits for the table's lock alone, whose sections are bounded; `counters` also takes the lock of the engine's last report, for one copy. `wait` alone blocks, and no longer than its request's deadline. `get`, `invalidate` and `put` return `Submitted { ticket, attempted_us }` or `Refused { cause, attempted_us }`.
+A `Handle` is `Send`, `Sync` and `Clone`; a `Lent` and a `Completion` move between threads. A call waits for the table's lock alone, whose sections are bounded; `counters` also takes the lock of the engine's last report, for one copy. A `take` of a request that has no terminal, ahead of its deadline, answers `Pending` and waits for no lock: it reads a mark the lock keeps beside the table for each entry. `wait` alone blocks, and no longer than its request's deadline. `get`, `invalidate` and `put` return `Submitted { ticket, attempted_us }` or `Refused { cause, attempted_us }`.
 
 ### The clock and a deadline
 

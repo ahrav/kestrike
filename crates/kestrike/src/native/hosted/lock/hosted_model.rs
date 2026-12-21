@@ -12,6 +12,7 @@
 //! - Readers: one request and two waiters of its ticket. Its terminal is published by a polling actor beside the waiters, or by one polling turn ahead of them with the clock then moved to the deadline or past it, or written by a take of the model's thread at the deadline beside them. Exactly one reader takes the terminal and every other reads `Gone`.
 //! - Stop: a table of two entries, two callers of one request each and a polling actor that starts requests and publishes nothing, under `Signalled`. The model's thread closes admission and stops. Every caller whose submit was taken reads `Stopped`, every other submit is refused `Stopped`, and so is one behind the stop. Two entries are the least that hold two waiters apart: the waiters of one ticket wake each other, since the one that takes the terminal signals its entry.
 //! - Reuse: the first request is submitted ahead of the threads, a polling actor publishes each turn's retirements in a section behind its terminals, the model's thread waits for the first request and returns it, and a second caller submits up to twice, under `Signalled`. A submit is taken only behind both the return and the retirement, with the first ticket's entry at the next generation, and is refused `Busy` only ahead of one of them. The second request stays unread, and at the end the entry is in use exactly where that request was taken.
+//! - Polled: a polling actor beside the model's thread, which submits two requests one behind the other and polls `take` for each, yielding at each `Pending`, under `Signalled`. Each `Pending` names its own request's deadline, each request is read `Complete` once, and the first ticket reads `Gone` beside the entry's second request. The marks a take reads with no lock are Loom's atomic words, so a schedule switches at each read and each write of one.
 //!
 //! Negative controls, each one faulty step written over the wrapper's fields in place of the production call and each ending in Loom's deadlock report: a publish that signals no waiter (callers), a stop that wakes the waiters of one entry (stop), a wait that gives its timer no deadline (callers with no polling actor), a wait that parks without counting itself a sleeper of its entry, which a publish then signals no more (callers), and an idle that parks without marking the polling thread parked, which a submit and the close then signal no more (callers).
 //!
@@ -303,9 +304,14 @@ fn publish_without_wake(shared: &Shared<Clock>, reports: &mut Vec<Report>) -> us
                 started,
                 admitted_us,
             } => table.admitted(started, admitted_us),
-            Report::Ended { started, terminal } => {
-                refused += usize::from(table.publish(started, terminal, end_us).is_err());
-            }
+            Report::Ended { started, terminal } => match table.publish(started, terminal, end_us) {
+                Ok(wrote) => {
+                    if wrote {
+                        shared.mark(&table, started.entry);
+                    }
+                }
+                Err(_) => refused += 1,
+            },
             Report::Retired { started } => refused += usize::from(!table.retired(started)),
         }
     }
@@ -322,6 +328,9 @@ fn wait_without_deadline(shared: &Shared<Clock>, ticket: Ticket) -> Taken {
             }
             taken => {
                 let done = matches!(taken, Taken::Done(_));
+                if done {
+                    shared.mark(&table, ticket.entry);
+                }
                 let parked = done && shared.entry_parked(&table, ticket.entry);
                 drop(table);
                 return shared.taken(ticket, taken, parked);
@@ -341,6 +350,9 @@ fn wait_uncounted(shared: &Shared<Clock>, ticket: Ticket) -> Taken {
             }
             taken => {
                 let done = matches!(taken, Taken::Done(_));
+                if done {
+                    shared.mark(&table, ticket.entry);
+                }
                 let parked = done && shared.entry_parked(&table, ticket.entry);
                 drop(table);
                 return shared.taken(ticket, taken, parked);
@@ -361,6 +373,9 @@ fn idle_unmarked(shared: &Shared<Clock>) {
 fn stop_waking_one_entry(shared: &Shared<Clock>) {
     let mut table = shared.lock();
     table.stop(shared.timer.now_us());
+    for at in 0..table.entries() {
+        shared.mark(&table, at);
+    }
     drop(table);
     shared.waiters[0].notify_all();
     shared.polling.notify_one();
@@ -646,6 +661,57 @@ fn reuse(witnesses: &Witnesses) {
     witnesses.note("a refusal between the retirement and the return", seen[2]);
 }
 
+fn polled(witnesses: &Witnesses) {
+    let shared = shared(1, Mode::Signalled);
+    let actor = {
+        let shared = Arc::clone(&shared);
+        thread::spawn(move || Actor::new(&shared, Polling::Production).run(&shared))
+    };
+    let mut earlier = None;
+    let mut pending = [0u32; 2];
+    for (request, polls) in pending.iter_mut().enumerate() {
+        let asked = ask(&shared, request as u64 + 1).expect("a free entry takes a get");
+        let ticket = asked.submitted.ticket;
+        if let Some(earlier) = earlier {
+            assert!(
+                matches!(shared.take(earlier), Taken::Gone),
+                "a ticket of an earlier generation read the entry's next request"
+            );
+        }
+        let outcome = loop {
+            match shared.take(ticket) {
+                Taken::Pending { deadline_us } => {
+                    assert_eq!(
+                        deadline_us, asked.deadline_us,
+                        "a pending take read another request's deadline"
+                    );
+                    *polls += 1;
+                    thread::yield_now();
+                }
+                taken => break settle(&shared, &asked, taken),
+            }
+        };
+        assert_eq!(
+            outcome,
+            Outcome::Complete,
+            "a polled request ended otherwise"
+        );
+        earlier = Some(ticket);
+    }
+    shared.close();
+    actor.join().unwrap();
+    let in_use = shared.counters().entries_in_use;
+    assert_eq!(in_use, 0, "the entry stayed in use");
+    witnesses.note(
+        "a take that read pending",
+        pending.iter().any(|polls| *polls > 0),
+    );
+    witnesses.note(
+        "a first take that read the completion",
+        pending.contains(&0),
+    );
+}
+
 #[test]
 fn a_completion_leaves_the_table_at_most_once_for_its_own_caller() {
     let polling = Some(Polling::Production);
@@ -741,4 +807,12 @@ fn negative_control_an_idle_that_parks_unmarked_is_signalled_by_no_submit() {
     explore_bounded(move |witnesses| {
         callers(Mode::Signalled, polling, Wait::Production, witnesses)
     });
+}
+
+#[test]
+fn a_polled_take_reads_pending_with_its_own_deadline_until_it_reads_its_one_terminal() {
+    explore(polled).require(&[
+        "a take that read pending",
+        "a first take that read the completion",
+    ]);
 }

@@ -1,19 +1,27 @@
-//! The lock of a hosted handle: one mutex over the completion table with its inbox, one condition for the polling thread and one for each entry, and one timer for the clock and every timed wait.
+//! The lock of a hosted handle: one mutex over the completion table with its inbox, one condition for the polling thread and one for each entry, one mark for each entry that a take reads without the mutex, and one timer for the clock and every timed wait.
 //!
 //! Invariants owned by this module:
 //!
 //! - ONE LOCK: every read and write of the table runs under the one mutex. A section is bounded by the table's entries, copies no object byte, since a buffer moves with its request, and makes no blocking call but a wait on a condition of this module, which releases the lock. No method takes a callback, so no driver turn and no stop runs under it.
+//! - PENDING NEEDS NO LOCK: beside the table stands one mark for each entry, the generation and the deadline of the request the entry holds queued or driven, as [`Table::pending`] reads them. Every section that queues a request, writes or removes a request's terminal or cancels a request writes that entry's mark from the table ahead of its release of the lock, so behind each section the marks are the table's own reading. [`Shared::take`] answers `Pending` from the mark alone where it names the ticket's generation ahead of the deadline read beside it, and takes the lock for every other answer; it reads nothing of the table without the lock and writes no terminal without it. That answer is the one the table gave when the mark was read: a section that ends the request clears the mark first, and a ticket's generation names no later request of its entry.
 //! - NO LOST WAKE: a call that queues a request, hands a start back, cancels a request or closes admission signals the polling condition where the polling thread is parked, and a call that writes, takes or discards a request's terminal signals the waiters parked on its entry. Each waiter checks its condition under the lock ahead of each wait.
 //! - A SIGNAL GOES WHERE A THREAD IS PARKED: the lock counts its sleepers under the mutex: whether the polling thread is parked in its idle, and for each entry the callers parked in a wait. A sleeper marks itself with the table locked, ahead of its wait, which releases the lock, and unmarks itself with the table relocked behind it. A call that would signal a condition reads the mark inside the section that changed the table, and signals only where it read a sleeper, so a call that finds none makes no system call for a wake. NO LOST WAKE holds as before: a sleeper that marked itself ahead of a section is signalled behind it, and a thread that comes behind the section reads the changed table ahead of its wait and does not park. The marks are atomic words for the shared fields' sake alone: the mutex orders every read and write of them, and no read of one stands outside it.
 //! - THE DEADLINE IS THE CALLER'S: [`Shared::wait`] returns at its request's deadline on the timer's clock whether or not the polling thread runs, and writes `Expired` there unless a terminal stands.
-//! - INSTANTS: a call reads its `attempted_us` at its entry, ahead of the lock. The polling thread's turn time is read inside the section that takes the turn's work, so it is at or after the `attempted_us` of every request that turn starts. A terminal's `end_us`, and both instants of a terminal that a wait, a take or the stop writes, are read under the lock, so each is at or after every instant published before it.
+//! - INSTANTS: a call reads its `attempted_us` at its entry, ahead of the lock. The polling thread's turn time is read inside the section that takes the turn's work, so it is at or after the `attempted_us` of every request that turn starts. A terminal's `end_us`, and both instants of a terminal that a wait, a take or the stop writes, are read under the lock, so each is at or after every instant published before it. A take that answers `Pending` from its entry's mark reads its clock with no lock and writes no instant.
 
 use std::sync::PoisonError;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
+#[cfg(not(all(test, loom)))]
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{
+    AtomicBool, AtomicU32,
+    Ordering::{Acquire, Relaxed, Release},
+};
 #[cfg(not(all(test, loom)))]
 use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+#[cfg(all(test, loom))]
+use loom::sync::atomic::AtomicU64;
 #[cfg(all(test, loom))]
 use loom::sync::{Condvar, Mutex, MutexGuard};
 
@@ -130,11 +138,23 @@ pub(crate) struct Shared<T> {
     polling_parked: AtomicBool,
     /// For each entry, the callers parked on its condition in [`wait`](Self::wait). Written and read with the table locked.
     parked: Box<[AtomicU32]>,
+    /// For each entry, the mark of the request it holds with no terminal written. Written with the table locked, by the section that changed the entry; read by [`take`](Self::take) with no lock.
+    marks: Box<[Mark]>,
     timer: T,
 }
 
-/// The bytes the allocator is asked for one entry's waiter: the condition its waits block on, at the size this build gives the condition type this module uses, and the count of the callers parked on it. A caller that charges the lock's memory counts it once for each entry of the table it wraps.
-pub(crate) const WAITER_BYTES: usize = size_of::<Condvar>() + size_of::<AtomicU32>();
+/// One entry's mark, on a cache line of its own, so a caller that reads its ticket's mark shares no line with the entry another caller's request is written to.
+#[repr(align(64))]
+struct Mark {
+    /// The generation of the entry's request while it stands queued or driven, as [`Table::pending`] reads it; zero, the generation of no ticket, for an entry with no such request.
+    generation: AtomicU64,
+    /// That request's deadline. A section writes it ahead of the generation it belongs to, and only for a request that takes the entry anew.
+    deadline_us: AtomicU64,
+}
+
+/// The bytes the allocator is asked for one entry's waiter: the condition its waits block on, at the size this build gives the condition type this module uses, the count of the callers parked on it, and the entry's mark. A caller that charges the lock's memory counts it once for each entry of the table it wraps.
+pub(crate) const WAITER_BYTES: usize =
+    size_of::<Condvar>() + size_of::<AtomicU32>() + size_of::<Mark>();
 
 impl<T: Timer> Shared<T> {
     pub(crate) fn new(table: Table, timer: T) -> Self {
@@ -142,10 +162,43 @@ impl<T: Timer> Shared<T> {
             waiters: (0..table.entries()).map(|_| Condvar::new()).collect(),
             polling_parked: AtomicBool::new(false),
             parked: (0..table.entries()).map(|_| AtomicU32::new(0)).collect(),
+            marks: (0..table.entries())
+                .map(|_| Mark {
+                    generation: AtomicU64::new(0),
+                    deadline_us: AtomicU64::new(0),
+                })
+                .collect(),
             table: Mutex::new(table),
             polling: Condvar::new(),
             timer,
         }
+    }
+
+    /// Writes entry `at`'s mark from the table, inside the section that changed the entry's request: `locked` is the proof. A request that stands queued or driven is marked by its deadline and then its generation, so a reader that finds the generation finds that request's deadline behind it; any other state is marked zero.
+    fn mark(&self, locked: &MutexGuard<'_, Table>, at: u32) {
+        let Some(mark) = self.marks.get(at as usize) else {
+            return;
+        };
+        match locked.pending(at) {
+            Some((generation, deadline_us)) => {
+                mark.deadline_us.store(deadline_us, Release);
+                mark.generation.store(generation, Release);
+            }
+            None => mark.generation.store(0, Release),
+        }
+    }
+
+    /// The deadline of `ticket`'s request where its entry's mark reads that request as having no terminal, read with no lock; `None` where the mark names no request or another one, and the caller then asks the table.
+    ///
+    /// PENDING NEEDS NO LOCK: the mark held `ticket`'s generation at both reads, and an entry's generations only rise, so no other request took the entry between them and the deadline read between them is that request's. The answer was the table's own at the first read: every section that writes a terminal of the request, or cancels it, clears the mark ahead of its release of the lock.
+    fn pending(&self, ticket: Ticket) -> Option<u64> {
+        let mark = self.marks.get(ticket.entry as usize)?;
+        let named = |generation: u64| generation != 0 && generation == ticket.generation;
+        if !named(mark.generation.load(Acquire)) {
+            return None;
+        }
+        let deadline_us = mark.deadline_us.load(Acquire);
+        named(mark.generation.load(Acquire)).then_some(deadline_us)
     }
 
     /// The time on the runtime's clock.
@@ -233,6 +286,9 @@ impl<T: Timer> Shared<T> {
         let (attempted_us, now_us) = (lent.attempted_us(), self.timer.now_us());
         let mut table = self.lock();
         let queued = table.put(lent, key, request, intended_us, deadline_us, now_us);
+        if let Ok(ticket) = &queued {
+            self.mark(&table, ticket.entry);
+        }
         let parked = self.polling_parked(&table);
         drop(table);
         self.queued(queued, attempted_us, parked)
@@ -253,6 +309,9 @@ impl<T: Timer> Shared<T> {
         let attempted_us = self.timer.now_us();
         let mut table = self.lock();
         let queued = table.submit(key, request, intended_us, deadline_us, attempted_us);
+        if let Ok(ticket) = &queued {
+            self.mark(&table, ticket.entry);
+        }
         let parked = self.polling_parked(&table);
         drop(table);
         self.queued(queued, attempted_us, parked)
@@ -278,11 +337,20 @@ impl<T: Timer> Shared<T> {
         })
     }
 
-    /// Reads and removes the terminal of `ticket`'s request without waiting, as [`Table::take`] does at this call's clock read.
+    /// Reads and removes the terminal of `ticket`'s request without waiting, as [`Table::take`] does at this call's clock read. A ticket whose mark reads its request as having no terminal is answered `Pending` ahead of its deadline with no lock taken.
     pub(crate) fn take(&self, ticket: Ticket) -> Taken {
+        if let Some(deadline_us) = self.pending(ticket)
+            && self.timer.now_us() < deadline_us
+        {
+            return Taken::Pending { deadline_us };
+        }
         let mut table = self.lock();
         let taken = table.take(ticket, self.timer.now_us());
-        let parked = matches!(taken, Taken::Done(_)) && self.entry_parked(&table, ticket.entry);
+        let done = matches!(taken, Taken::Done(_));
+        if done {
+            self.mark(&table, ticket.entry);
+        }
+        let parked = done && self.entry_parked(&table, ticket.entry);
         drop(table);
         self.taken(ticket, taken, parked)
     }
@@ -297,6 +365,9 @@ impl<T: Timer> Shared<T> {
                 }
                 taken => {
                     let done = matches!(taken, Taken::Done(_));
+                    if done {
+                        self.mark(&table, ticket.entry);
+                    }
                     let parked = done && self.entry_parked(&table, ticket.entry);
                     drop(table);
                     return self.taken(ticket, taken, parked);
@@ -322,6 +393,9 @@ impl<T: Timer> Shared<T> {
     pub(crate) fn cancel(&self, ticket: Ticket) -> bool {
         let mut table = self.lock();
         let cancelled = table.cancel(ticket);
+        if cancelled {
+            self.mark(&table, ticket.entry);
+        }
         let waiters = cancelled && self.entry_parked(&table, ticket.entry);
         let polling = cancelled && self.polling_parked(&table);
         drop(table);
@@ -354,6 +428,7 @@ impl<T: Timer> Shared<T> {
         while let Some(next) = table.next(now_us) {
             match next {
                 Work::Expired { entry } => {
+                    self.mark(&table, entry);
                     if self.entry_parked(&table, entry) {
                         self.waiters[entry as usize].notify_all();
                     }
@@ -384,6 +459,9 @@ impl<T: Timer> Shared<T> {
                 Report::Ended { started, terminal } => {
                     match table.publish(started, terminal, end_us) {
                         Ok(wrote) => {
+                            if wrote {
+                                self.mark(&table, started.entry);
+                            }
                             if wrote && self.entry_parked(&table, started.entry) {
                                 reports[refused + noted] = Report::Retired { started };
                                 noted += 1;
@@ -459,6 +537,9 @@ impl<T: Timer> Shared<T> {
     pub(crate) fn stop(&self) {
         let mut table = self.lock();
         table.stop(self.timer.now_us());
+        for at in 0..table.entries() {
+            self.mark(&table, at);
+        }
         for (waiter, parked) in self.waiters.iter().zip(&self.parked) {
             if parked.load(Relaxed) > 0 {
                 waiter.notify_all();

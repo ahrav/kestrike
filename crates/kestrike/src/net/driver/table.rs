@@ -334,6 +334,13 @@ impl Table {
         self.entries.len() as u32
     }
 
+    /// The generation and the deadline of the request entry `at` holds with no terminal written, queued or driven: the request whose ticket a [`take`](Self::take) ahead of that deadline answers `Pending`. `None` for an entry that holds no such request and for an index past the table.
+    pub(crate) fn pending(&self, at: u32) -> Option<(u64, u64)> {
+        let entry = self.entries.get(at as usize)?;
+        matches!(entry.phase, Phase::Queued | Phase::Driven)
+            .then_some((entry.generation, entry.deadline_us))
+    }
+
     /// Reserves a free entry and lends its buffer at `now_us`, the time of the caller's call.
     ///
     /// # Errors

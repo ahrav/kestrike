@@ -100,6 +100,7 @@
       "tests": [
         "native::hosted::lock::hosted_model::a_completion_leaves_the_table_at_most_once_for_its_own_caller",
         "native::hosted::lock::hosted_model::a_late_result_is_dropped_and_counted",
+        "native::hosted::lock::hosted_model::a_polled_take_reads_pending_with_its_own_deadline_until_it_reads_its_one_terminal",
         "native::hosted::lock::hosted_model::a_stop_answers_every_waiter_and_refuses_every_later_submit",
         "native::hosted::lock::hosted_model::a_terminal_published_before_the_deadline_is_what_a_later_wait_reads",
         "native::hosted::lock::hosted_model::an_entry_is_used_again_only_once_returned_and_retired",
