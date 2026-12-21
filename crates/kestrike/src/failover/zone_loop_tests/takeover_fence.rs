@@ -559,7 +559,7 @@ fn an_attempt_past_the_silent_window_or_of_unknown_age_starts_no_fence() {
 }
 
 #[test]
-fn a_refused_attempt_at_the_owners_earlier_attempt_count_starts_no_fence_of_its_bumped_record() {
+fn a_nomination_at_the_owners_earlier_attempt_count_starts_no_fence_of_its_bumped_record() {
     let (mut cell, owner) = fenced_cell();
     let standby = cell.shard(1).standby.unwrap();
     let earlier = Target::of(&cell.shard(1));
@@ -1224,38 +1224,196 @@ fn a_refused_takeover_attempt_starts_no_fence_and_a_running_one_does() {
     }
 }
 
+/// After an unanswered read, the standby's first advance has no measured gap and its second advance plans the End.
+/// With every read answered, the advance at `report_period_us + tick_us` plans the End. For a gap one tick past that
+/// bound, the following advance plans the End.
 #[test]
-fn a_nomination_read_behind_an_unanswered_read_or_a_long_gap_plans_no_end_until_the_next_advance() {
-    for unanswered in [true, false] {
+fn a_nomination_behind_an_unanswered_read_or_past_the_gap_bound_waits_an_advance_and_one_at_the_bound_ends()
+ {
+    for (unanswered, held, ends) in [(true, 1, false), (false, 1, true), (false, 2, false)] {
         let (mut cell, owner) = fenced_cell();
         let standby = cell.shard(1).standby.unwrap();
         let config = cell.bounds.config();
-        let until = cell.now_us + config.report_period_us + 2 * config.tick_us;
+        let (period_us, tick_us) = (config.report_period_us, config.tick_us);
+        assert_eq!(period_us, tick_us, "one tick spans one report period");
+        let row = format!("unanswered {unanswered}, {held} held ticks");
         match unanswered {
             true => {
                 cell.fixture.world.faults.reports.insert(standby);
             }
             false => cell.silent.push(standby.get()),
         }
-        while cell.now_us < until {
+        for _ in 0..held {
             let (survey, _) = nominated_tick(&mut cell, standby, FRESH_US);
-            assert!(!plans_end(&survey, owner), "unanswered {unanswered}");
+            assert!(!plans_end(&survey, owner), "{row}: the held report");
         }
         cell.fixture.world.faults.reports.remove(&standby);
         cell.silent.retain(|&number| number != standby.get());
         let (first, _) = nominated_tick(&mut cell, standby, FRESH_US);
-        assert_eq!(verdict_of(&first, standby), HostEvidence::Live);
-        assert!(
-            !plans_end(&first, owner),
-            "unanswered {unanswered}: the advance behind the gap"
-        );
-        let (next, _) = nominated_tick(&mut cell, standby, FRESH_US);
-        assert!(
-            plans_end(&next, owner),
-            "unanswered {unanswered}: the next advance"
-        );
+        assert_eq!(verdict_of(&first, standby), HostEvidence::Live, "{row}");
+        let measured = (!unanswered).then_some(period_us + held * tick_us);
+        assert_eq!(gap_of(&first, standby), measured, "{row}");
+        assert_eq!(plans_end(&first, owner), ends, "{row}: the first advance");
+        if !ends {
+            let (next, _) = nominated_tick(&mut cell, standby, FRESH_US);
+            assert_eq!(gap_of(&next, standby), Some(tick_us), "{row}");
+            assert!(plans_end(&next, owner), "{row}: the next advance");
+        }
         cell.clean();
     }
+}
+
+fn gap_of(survey: &Survey, host: Host) -> Option<u64> {
+    let zone = survey.observation().zone.as_ref().ok().unwrap();
+    let view = zone.hosts.iter().find(|view| view.entry.host == host);
+    view.unwrap().gap_us
+}
+
+/// A failed standby read clears the measured gap after the loop has planned an End for the held nomination. After a
+/// repeat of the held report, the loop next plans an End on the second advance of the standby's report, when the
+/// measured gap returns to `tick_us`.
+#[test]
+fn a_failed_read_behind_a_nomination_not_acted_on_plans_no_end_until_a_measured_advance() {
+    let (mut cell, owner) = fenced_cell();
+    let standby = cell.shard(1).standby.unwrap();
+    let tick_us = cell.bounds.config().tick_us;
+    cell.ends = false;
+    let (held, _) = nominated_tick(&mut cell, standby, FRESH_US);
+    assert_eq!(gap_of(&held, standby), Some(tick_us));
+    assert!(plans_end(&held, owner), "the nomination at its advance");
+    cell.fixture.world.faults.reports.insert(standby);
+    cell.silent.push(standby.get());
+    let (failed, _) = nominated_tick(&mut cell, standby, FRESH_US);
+    assert_eq!(verdict_of(&failed, standby), HostEvidence::Live);
+    assert_eq!(gap_of(&failed, standby), None);
+    assert!(
+        !plans_end(&failed, owner),
+        "the held nomination behind a failed read"
+    );
+    cell.fixture.world.faults.reports.remove(&standby);
+    let (repeat, _) = nominated_tick(&mut cell, standby, FRESH_US);
+    assert_eq!(verdict_of(&repeat, standby), HostEvidence::Live);
+    assert_eq!(gap_of(&repeat, standby), None);
+    assert!(!plans_end(&repeat, owner), "a repeat of the held report");
+    cell.silent.retain(|&number| number != standby.get());
+    let (first, _) = nominated_tick(&mut cell, standby, FRESH_US);
+    assert_eq!(gap_of(&first, standby), None);
+    assert!(
+        !plans_end(&first, owner),
+        "the advance behind the failed read"
+    );
+    let (next, _) = nominated_tick(&mut cell, standby, FRESH_US);
+    assert_eq!(gap_of(&next, standby), Some(tick_us));
+    assert!(plans_end(&next, owner), "the next advance");
+    cell.clean();
+}
+
+/// A fresh writer seals `host`'s report under a boot nonce of its own, at sequence 1.
+fn sealed_by_another_boot(host: Host, entries: &[VolumeEntry]) -> Vec<u8> {
+    let period = core::num::NonZeroU64::new(super::config::REPORT_PERIOD_US).unwrap();
+    let key = super::directory::host_key(host.get());
+    let mut writer = crate::failover::report::Writer::new(host, &key, period).unwrap();
+    let state = super::observe::host_state();
+    writer.seal(&state, entries, 1, 0).unwrap()
+}
+
+/// The loop stamps a delayed nomination from a boot new to the reader as an advance with gap `None`. The live boot's
+/// rise and promotion each yield gap `None`; its next advance plans the End.
+#[test]
+fn a_delayed_report_of_a_boot_the_reader_has_not_kept_plans_no_end_through_the_live_boot_s_return()
+{
+    let (mut cell, owner) = fenced_cell();
+    let standby = cell.shard(1).standby.unwrap();
+    let tick_us = cell.bounds.config().tick_us;
+    let delayed = sealed_by_another_boot(standby, &[nomination(&cell, FRESH_US)]);
+    cell.silent.push(standby.get());
+    cell.fixture.world.reports.insert(standby, delayed);
+    let (stale, _) = nominated_tick(&mut cell, standby, FRESH_US);
+    assert_eq!(verdict_of(&stale, standby), HostEvidence::Live);
+    assert_eq!(gap_of(&stale, standby), None);
+    assert!(
+        !plans_end(&stale, owner),
+        "the delayed report of another boot"
+    );
+    cell.silent.retain(|&number| number != standby.get());
+    let (rose, _) = nominated_tick(&mut cell, standby, FRESH_US);
+    assert_eq!(verdict_of(&rose, standby), HostEvidence::Live);
+    assert_eq!(gap_of(&rose, standby), None);
+    assert!(!plans_end(&rose, owner), "the live boot's rise");
+    let (promoted, _) = nominated_tick(&mut cell, standby, FRESH_US);
+    assert_eq!(gap_of(&promoted, standby), None);
+    assert!(!plans_end(&promoted, owner), "the live boot's promotion");
+    let (next, _) = nominated_tick(&mut cell, standby, FRESH_US);
+    assert_eq!(gap_of(&next, standby), Some(tick_us));
+    assert!(plans_end(&next, owner), "the live boot's next advance");
+    cell.clean();
+}
+
+/// The reader admits the restarted standby's boot on its first report and the loop records an advance with gap
+/// `None`; the new boot's next advance plans the End.
+#[test]
+fn a_restarted_standby_s_first_report_plans_no_end_and_its_next_advance_does() {
+    let (mut cell, owner) = fenced_cell();
+    let standby = cell.shard(1).standby.unwrap();
+    let tick_us = cell.bounds.config().tick_us;
+    cell.fixture.reboot(standby.get());
+    let (first, _) = nominated_tick(&mut cell, standby, FRESH_US);
+    assert_eq!(verdict_of(&first, standby), HostEvidence::Live);
+    assert_eq!(gap_of(&first, standby), None);
+    assert!(!plans_end(&first, owner), "the new boot's first report");
+    let (next, _) = nominated_tick(&mut cell, standby, FRESH_US);
+    assert_eq!(gap_of(&next, standby), Some(tick_us));
+    assert!(plans_end(&next, owner), "the new boot's next advance");
+    cell.clean();
+}
+
+#[test]
+fn the_second_advance_behind_a_survey_pause_past_the_listing_gap_plans_the_end() {
+    use crate::failover::zone_loop::evidence::LISTING_GAP_TICKS;
+    let (mut cell, owner) = fenced_cell();
+    let standby = cell.shard(1).standby.unwrap();
+    let tick_us = cell.bounds.config().tick_us;
+    cell.ends = false;
+    let (before, _) = nominated_tick(&mut cell, standby, FRESH_US);
+    assert!(
+        plans_end(&before, owner),
+        "the standing nomination ahead of the pause"
+    );
+    cell.now_us += LISTING_GAP_TICKS * tick_us;
+    let (first, _) = nominated_tick(&mut cell, standby, FRESH_US);
+    assert_eq!(verdict_of(&first, standby), HostEvidence::Live);
+    assert_eq!(gap_of(&first, standby), None);
+    assert!(
+        !plans_end(&first, owner),
+        "the advance on the call behind the pause"
+    );
+    let (second, _) = nominated_tick(&mut cell, standby, FRESH_US);
+    assert_eq!(verdict_of(&second, standby), HostEvidence::Live);
+    assert_eq!(gap_of(&second, standby), Some(tick_us));
+    assert!(
+        plans_end(&second, owner),
+        "the second advance behind the pause"
+    );
+    cell.clean();
+}
+
+#[test]
+fn a_report_accepted_at_a_loop_time_below_the_previous_stamp_reads_gap_none_and_plans_no_end() {
+    let (mut cell, owner) = fenced_cell();
+    let standby = cell.shard(1).standby.unwrap();
+    let tick_us = cell.bounds.config().tick_us;
+    cell.ends = false;
+    let (before, _) = nominated_tick(&mut cell, standby, FRESH_US);
+    assert!(plans_end(&before, owner), "the nomination at its advance");
+    cell.now_us -= 2 * tick_us;
+    let (rewound, _) = nominated_tick(&mut cell, standby, FRESH_US);
+    assert_eq!(verdict_of(&rewound, standby), HostEvidence::Live);
+    assert_eq!(gap_of(&rewound, standby), None);
+    assert!(
+        !plans_end(&rewound, owner),
+        "the advance below the previous stamp"
+    );
+    cell.clean();
 }
 
 #[test]
