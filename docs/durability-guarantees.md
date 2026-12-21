@@ -6,7 +6,7 @@ and a published checkpoint keep across a crash, a host loss and a planned handof
 recorded removal, the losses with their recorded causes, the eligible membership, five recovery events and
 the limit of a tenure's captures. A row restates what its cited places say and decides nothing: it adds no
 promise that the places do not make.
-The cited places were read at commit `a73f6c1373601927902bfb386286198f2488ef09`, for the device kind `ebs`.
+The cited places were read at commit `afbcb3b1a72c824bd7b8c727050cc343e1fc64fb`, for the device kind `ebs`.
 One change adds this record, `docs/storage-assumptions.md` and the section of decisions that names them, so a
 citation of one of the three resolves in the tree that holds the citing text, and every other place resolves
 at the commit above. `bash scripts/tool.sh record-places pinned` holds each quotation of this record and of
@@ -60,7 +60,7 @@ beside them, only a build under the lab cfg, which no manifest, Cargo configurat
   "HOST-LOSS-KEEPS-VOLUME: no exit authorizes a replacement. [`Exit::Retire`] alone carries a flip request,"
   "which no automatic step serves"). The shard's active volume changes by a flip of the reconciler, and the
   reconciler has two (`crates/kestrike/src/failover/reconcile.rs`, the module's documentation:
-  "removal; the gated generation flips: the flip to a replacement after actual volume loss ([`Reconciler::flip`])"
+  "removal; the gated generation flips: the flip to a replacement after actual volume loss (`Reconciler::flip`)"
   "and the flip that serves a host's retirement request under an operator's release ([`Reconciler::flip_for`]);").
   The first is the loss route. The reconciler names a replacement volume only on the control plane's evidence
   of the loss (`crates/kestrike/src/failover/loss.rs`, the module's documentation:
@@ -71,7 +71,7 @@ beside them, only a build under the lab cfg, which no manifest, Cargo configurat
   caller: the caller invokes the flip only under the replacement receipt started on that loss. The gate
   authorizes the call and does not establish the loss, and the flip itself checks the tenure, the spare and
   the hold (`crates/kestrike/src/failover/reconcile.rs`, the documentation of `StandbyGate`:
-  "[`Reconciler::flip`] activates a replacement after actual volume loss. Its caller invokes it only under the"
+  "`Reconciler::flip` activates a replacement after actual volume loss. Its caller invokes it only under the"
   "replacement receipt started on that loss: the gate authorizes the step, and the receipt records the loss"
   decision; `Reconciler::flip`:
   "hold the replacement receipt started on that loss; this step checks the tenure, the spare and the hold.").
@@ -848,11 +848,16 @@ at `399ab7e0`, replay skipped such a REPLACE if its new entry failed the reader'
 under the decision it excludes the old identity first. Both orders leave the damaged history unfit to install.
 In citations
 to places outside the three records, the quoted words stand at that commit except for three groups, which
-the base branch took later. The open qualification and close clause of EXCLUSION-BEFORE-REUSE in
+the base branch took later, and a fourth, which the commit this record cites holds. The open qualification and close clause of EXCLUSION-BEFORE-REUSE in
 `crates/kestrike/src/storage/recovery/mod.rs` stand at `399ab7e0`. The words of FRONTIER and NO-SKIP and the
 comment in the body of `resolve`, quoted from `crates/kestrike/src/storage/recovery/delta_replay.rs`, and the
 cold fallback row's documentation of `fall_back` stand at `d0e27e47` and not at `399ab7e0`; the quoted REPLACE
-decision stands in `docs/DECISIONS.md` at `d0e27e47`.
+decision stands in `docs/DECISIONS.md` at `d0e27e47`. The fourth group stands at the commit this record cites
+and not at `a73f6c1373601927902bfb386286198f2488ef09`: the two sentences on `Reconciler::flip` quoted from
+`crates/kestrike/src/failover/reconcile.rs`, the text of `CaptureError::NoFreeCheckpointSlot` in
+`crates/kestrike/src/storage/recovery/capture.rs`, and the places of the point on the pass at the open of a
+cold tenure, in the section on the limit of a tenure's captures. That point states the behavior of the commit
+this record cites and not that of 2026-12-15.
 The guarantees keep that date unless amended by
 decision; the later wording of the close clause does not move it. At the end of 2026-12-15
 (UTC), the date the decisions give for the guarantees and the provisional recovery behavior, the index in
@@ -860,7 +865,8 @@ decision; the later wording of the close clause does not move it. At the end of 
 admission closed under the gate, `reusable` in `crates/kestrike/src/storage/recovery/durable.rs` admitted a
 retired slot at any position exactly when it held no rights; on 2026-12-16 the base branch took the close
 clause that EXCLUSION-BEFORE-REUSE quotes from `crates/kestrike/src/storage/recovery/mod.rs` and later reached
-`399ab7e0`, `d0e27e47` and `a73f6c1373601927902bfb386286198f2488ef09`, the commit this record cites. Under the provisional
+`399ab7e0`, `d0e27e47` and `a73f6c1373601927902bfb386286198f2488ef09`, on which the commit this record cites
+builds. Under the provisional
 decision, the completed, undamaged handoff load is compared with the withdrawal membership less live-only
 bindings, versions excluded by fenced coverage, and permanently expired pairs. For expiry, the stored deadline
 must be at or below the earliest bound, reduced by one second to a floor of zero on a stepped scale.
@@ -995,9 +1001,12 @@ object's absence is accounted to it.
   stage in the same state before any unit is submitted (`crates/kestrike/src/storage/volume/placement.rs`, the
   module's documentation:
   "The pure checkpoint-slot placement check, which refuses a capture before any unit is submitted when every slot is unavailable or the entry count exceeds `N_max`.").
-  One refusal covers three causes, and the limit is the third
+  One refusal covers four causes: three that the caller reports, of which the limit is the third, and a
+  storage whose attached volume bound no layout over its metadata units
   (`crates/kestrike/src/storage/recovery/capture.rs`, `CaptureError::NoFreeCheckpointSlot`:
-  "a stage holds the reservation, the layout fails its" "floor, or every slot is possibly named or quarantined.").
+  "No checkpoint slot can be written. The caller reported none free: a stage holds the reservation, the layout"
+  "fails its floor, or every slot is possibly named or quarantined. Or the storage's attached volume bound no"
+  "layout over the storage's metadata units, so it stages no checkpoint unit and opens no suffix; a capture").
   The duties count the refused start and report it to the roll, the owner-raised same-host restart at a
   tenure bound (`crates/kestrike/src/host/duties_capture.rs`, `Duties::captures`:
   "`refused` counts refused starts"; `bound_refused`:
@@ -1143,3 +1152,64 @@ object's absence is accounted to it.
   "a suffix-bound roll publishes and a roll for no free slot or a placement refusal skips the Publish"). The
   prefix model's section states the same limit for its slots (`quint/README.md`, the prefix model: "With no"
   "in-tenure barrier, a tenure of `SLOTS` slots publishes at most `SLOTS` captures.").
+- **The pass at the open of a cold tenure.** A tenure that opens cold, over a record that names no checkpoint,
+  owes its first publication from that open: the duties' settle of the written open sets the capture's
+  publication due, and a due publication makes a pass's start due whatever the policy's time ceiling
+  (`crates/kestrike/src/host/duties.rs`, `Duties::settle`:
+  "A written open whose record names no checkpoint sets the capture's first publication due."; in its body:
+  "A cold tenure owes its first publication from its open: its record names no checkpoint, so its log"
+  "stays closed until a Publish commits, and a pass that starts now walks what little the tenure"
+  "stored. A record that names one, a warm tenure's or one behind a committed Publish, owes nothing.";
+  `crates/kestrike/src/host/duties_capture.rs`, `Duties::capturing`:
+  "Under such a policy a pass becomes due on the time ceiling or on a due publication. The duties feed the byte"
+  "trigger no bytes a FILL changed; a start that serves a due publication feeds it the most a count holds, so"
+  "that start is due whatever the ceiling."). What that buys is the size of the pass: it starts when the open
+  settles, over what the tenure stored by then, and not at the policy's time ceiling, over what the tenure
+  stored until then. Where it publishes, the pass at the open is one of the tenure's K
+  captures, in the words of `QuarantineUntilBarrier` that the point on the limit quotes. The rule holds no
+  fill at the open, and that is its limit. A fill that commits while the pass at the open runs commits with no
+  suffix record, as the point on what the limit costs says of a log that nothing requires, and makes the pass
+  unpublishable (`crates/kestrike/src/storage/recovery/capture.rs`, `Capture::joined`:
+  "insertion while a pass is in flight makes the pass unpublishable. The member's step lies above the pass's").
+  The pass ends unpublished with the publication still due, and the retry starts no earlier than one view
+  period behind that end, one more behind each refused start
+  (`crates/kestrike/src/host/duties_capture.rs`, `Duties::finish`:
+  "A pass that started while a publication was due and ended with it still due, its Publish refused or never"
+  "submitted, holds the next start one view period, as a refused start does; a publication that came due while";
+  `Duties::start`:
+  "shard record, and the set is on the owner thread. A refused start waits one view period. A halted tenure").
+  The retry holds the log required and closed while it runs, over what the tenure stored by its start
+  (`crates/kestrike/src/storage/recovery/capture.rs`, `Capture::start`, in its body:
+  "Once an unrecorded change released a pass, each later pass holds the suffix required, so the changes that"
+  "would release it refuse before their acknowledgment and the pass can publish."), so the log refuses each
+  fill published in that span, behind the fill's whole record and ahead of any change, and a PUT answers the
+  refusal with the status `ObjectPressure` (`crates/kestrike/src/storage/publication.rs`, `FillPublishError`,
+  the variants `Incomplete` and `History`:
+  "A write of the record is outstanding or failed, or the record was never wholly submitted; no record was bound and no shard gate taken."
+  and "The tenure's suffix refused the publication's record, its log full, stalled, past its certified bound, at its";
+  `crates/kestrike/src/net/put.rs`, `publish_status`:
+  "FillPublishError::IndexFull | FillPublishError::History => Status::ObjectPressure,"). The tree gives a
+  floor for the retry's start and no upper bound. With `e` the turn time at which the released pass ends and
+  `s` the turn time at which the retry starts, `s >= e + v` for the view period `v`, plus one view period for
+  each refused start between them (`crates/kestrike/src/host/duties_capture.rs`, `Duties::finish`, in its body:
+  "capture.start_at = capture.start_at.max(now.saturating_add(view_us));"; `Duties::start`, in its body:
+  "capture.start_at = now.saturating_add(view_us);"). A view period is at most half the withholding window,
+  `v <= 5,000,000 / 2 = 2,500,000` microseconds (`crates/kestrike/src/host/duties.rs`, `VIEW_US`:
+  "The longest view period, half the availability withhold's `W_US`.";
+  `crates/kestrike/src/failover/withhold.rs`: "pub const W_US: u64 = 5_000_000;"). The refused span is the
+  retry pass's length, and the tree bounds it in units and not in time. The pass writes and reads back its units
+  one command at a time (`crates/kestrike/src/host/duties_capture.rs`, the module's documentation:
+  "cut's whole encode on the recovery helpers, one checkpoint-unit command at a time to write and read back every"),
+  and a checkpoint of `N` entries of one extent each spans `U(N) = ceil(N / 41) + 1` units, so
+  `U(4,100) = 100 + 1 = 101` (`crates/kestrike/src/storage/recovery/checkpoint.rs`, `units`:
+  "The units a checkpoint of `rows` rows spans: unit 0 and one unit per [`UNIT_ENTRIES`] rows, the slot sizing of";
+  `crates/kestrike/src/failover/records.rs`, `UNIT_ENTRIES`:
+  "The checkpoint entries one 4 KiB unit holds after its header: `q = (4096 - 128) / 96 = 41`."). No code holds
+  the time of one unit's write and read-back: that premise is unchecked, and no place of the tree states the
+  span in time. A test of the duties checks the pass at the open on a cold tenure under fills from its open: it
+  asserts that the first pass starts on the turn the open settles, and it counts the fills that the retry's hold
+  refused and the span they fall in, on a scripted clock and a simulated device
+  (`crates/kestrike/src/host/duties_capture_tests.rs`,
+  `a_cold_tenure_under_fills_starts_its_first_pass_when_its_open_settles`:
+  "capture pass starts on the turn the open settles, ahead of every FILL. The tenure FILLs from that turn on. Its";
+  in its body: "(9, Some((&3_300, &4_900))),").
