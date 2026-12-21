@@ -37,8 +37,8 @@
 //!   its DMA stop by clearing bus mastering before the driver frees anything,
 //!   and recovers in place after a reset. The dataplane functions bring a
 //!   port up and down in registration order and report its startup settings
-//!   ([`StartupReport`]), and [`PATCHES`] states the patch set of the native
-//!   install the build linked.
+//!   ([`StartupReport`]), and [`PATCHES`] states the native patch set's digest
+//!   by the linked install's record and by the build's checkout.
 //! - [`bring_up`] composes those pieces for one process from one
 //!   [`DataplaneConfig`]: the arena ahead of the environment, then the
 //!   registration, the caller's own device ([`CallerStage`]), the port, the

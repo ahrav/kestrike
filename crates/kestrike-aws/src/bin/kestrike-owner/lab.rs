@@ -110,12 +110,14 @@ pub(crate) fn invoked() -> Option<ExitCode> {
     lab.invoked(std::env::args_os().skip(1)).map(ExitCode::from)
 }
 
-/// The two digests of a patch set as one text, the JSON object `{"install":H,"commit":H}` with no space and
+/// Two digests of a patch set as one text, the JSON object `{"install":H,"commit":H}` with no space and
 /// `install` first. Each `H` is the digest as a JSON string, and `null` stands in the install's place where
-/// the install gave none, so a record that holds the pair as a member takes the text with no change of a
-/// byte. The binary's lab line ends with this text of `kestrike::native::PATCHES`, the two digests of the
-/// native install the build linked. A digest is written as it is given: the binding crate's build is what
-/// holds each to 64 lowercase hexadecimal digits.
+/// the install gave none, so the text is one JSON value. The binary's lab line ends with this text of
+/// `kestrike::native::PATCHES`: the digest the linked native install's build record states and the digest of
+/// the patch set the build read in its checkout. A digest is written as it is given: the binding crate's
+/// build is what holds each to 64 lowercase hexadecimal digits. The tool `lane-probe` states the form a
+/// second time, in the pattern of its reader: a case of the built tool holds this function's two lines to
+/// that pattern, and the workspace lane's case of the lab line holds a started program's pair to it.
 pub(crate) fn pair((install, commit): (Option<&str>, &str)) -> String {
     let install = install.map_or_else(|| "null".to_owned(), |digest| format!("\"{digest}\""));
     format!("{{\"install\":{install},\"commit\":\"{commit}\"}}")

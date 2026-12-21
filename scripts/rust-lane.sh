@@ -176,7 +176,7 @@ LAB_CASES=(lab_tests::a_qualification_names_the_instance_and_the_volume_of_its_v
   lab_tests::init_under_another_instance_or_a_held_lock_fails_with_status_1_and_writes_nothing
   lab_tests::init_over_a_kept_file_no_start_accepts_fails_with_status_1_and_writes_nothing
   lab_tests::reset_empties_the_volume_s_records_keeps_the_identities_and_refuses_under_a_held_lock
-  lab_tests::the_lab_line_s_pair_states_the_native_module_s_two_digests_in_the_pair_s_form
+  lab_tests::the_pair_of_this_build_s_two_digests_states_each_in_its_place_and_form
   lab_tests::the_pair_reads_null_for_an_install_that_gave_no_digest_beside_the_commit_s_digest)
 # The kernel crate's documentation cases under the lab cfg, which the workspace lane runs in its lab step: the
 # `compile_fail` blocks of the lab client, of the stop guard and of the lab door. Each entry is the head of a
@@ -1190,7 +1190,7 @@ workspace() {
   # `lab-line` starts the binary with an empty environment and no argument, and the lane requires exit status 2
   # and the lab line as the first line of the program's standard error: the prefix is empty,
   # which takes the first line. The lab line is the words the lane gives, which name the cfg and end with one
-  # space and `patches=`, and behind them the two digests of the patch set of the native install the build linked,
+  # space and `patches=`, and behind them two digests of the native patch set, the linked install's and the build's,
   # as `{"install":H,"commit":H}`. The lane gives the tool the word `pair`: the tool holds the words by their bytes
   # and the pair to its form, with no space, each `H` 64 lowercase hexadecimal digits in double quotes and the
   # install's `null` where the install gave none, so the lane states no digest and holds none to a value.

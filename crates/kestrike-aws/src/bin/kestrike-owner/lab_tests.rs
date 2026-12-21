@@ -1673,12 +1673,17 @@ fn digest(text: &str) -> bool {
             .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-/// The pair that ends the lab line states the two digests the kernel crate's `native` module holds of the
-/// install this build linked: the install's in the first place, in quotes or as `null` where the install gave
-/// none, and the commit's in the second, each 64 lowercase hexadecimal digits, with no space. The expected
-/// text is put together here, member by member, from the module's item.
+/// The pair of the item the kernel crate's `native` module holds, the text `main` writes behind the lab
+/// line's words, states the digest of the linked install's build record in the first place, in quotes or
+/// as `null` where the build handed none on, and the digest of the patch set the build read in the second,
+/// with no space. Each digest the item holds is 64 lowercase hexadecimal digits: a lab build whose item
+/// held another text in a digest's place fails here, where the kernel crate's own case of the item runs in
+/// the default build and holds it to no form. The expected text is put together here, member by member,
+/// from the item, so a renderer that wrote this build's own two digests otherwise than every other pair,
+/// `null` for an install's digest that equals the commit's among them, fails here on a build whose two
+/// digests are one, where the next case's two digests differ.
 #[test]
-fn the_lab_line_s_pair_states_the_native_module_s_two_digests_in_the_pair_s_form() {
+fn the_pair_of_this_build_s_two_digests_states_each_in_its_place_and_form() {
     let (install, commit) = kestrike::native::PATCHES;
     assert!(digest(commit), "{commit}");
     let install = match install {

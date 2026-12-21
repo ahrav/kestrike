@@ -2,7 +2,7 @@
 //!
 //! The binary refuses every invocation with exit status 2. A default build prints one line on standard error,
 //! its refusal. A build under the lab cfg prints the lab line first, which says that the program is a lab build,
-//! names the cfg and ends with the two digests of the patch set of the native install the build linked, and the
+//! names the cfg and ends with two digests of the native patch set, the linked install's and the build's, and the
 //! refusal behind it. The digests are constants of the build, which the kernel crate's `native` module states,
 //! so the line is printed with no file read. Neither build reads an argument or a file, and neither opens a
 //! device, table or store. The serving composition of `kestrike::host` stands behind the host gate and the
@@ -36,8 +36,8 @@ const REFUSAL: &str = "kestrike-owner: refused: this build constructs no host ga
 
 /// The first line a build under the lab cfg prints, ahead of every other act of the process, up to the pair that
 /// ends it: the words that say the program is a lab build and name the cfg, one space and `patches=`. Behind
-/// them the line holds the two digests of the patch set of the native install the build linked, the install's
-/// ahead of the commit's, as `lab::pair` writes them.
+/// them the line holds two digests of the native patch set, the one the linked install's build record states
+/// ahead of the one of the checkout the build read, as `lab::pair` writes them.
 #[cfg(kestrike_lab)]
 const LAB: &str = "kestrike-owner: lab build: this binary was compiled under the cfg kestrike_lab; it stays on the lab host that built it and is no release artifact patches=";
 
