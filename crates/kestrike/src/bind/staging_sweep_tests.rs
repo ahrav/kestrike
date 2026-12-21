@@ -41,6 +41,17 @@ fn authority_bytes() -> Vec<u8> {
     record().encode().unwrap().to_vec()
 }
 
+/// A whole format 5 record, built by hand from the format 4 bytes of the same record: the first line `format=5`
+/// and the mark's line behind the controller's PCI line.
+fn marked_bytes() -> Vec<u8> {
+    let text = String::from_utf8(mappings_bytes()).unwrap();
+    let text = text.replacen("format=4\n", "format=5\n", 1);
+    let pci = "nvme.pci=1d0f:8061\n";
+    assert!(text.contains(pci), "premise: the sample's PCI line");
+    text.replacen(pci, &format!("{pci}nvme.instance=7\n"), 1)
+        .into_bytes()
+}
+
 fn mappings_bytes() -> Vec<u8> {
     let dir = scratch("encoded");
     sample(None).write(&dir.join("mappings")).unwrap();
@@ -72,7 +83,7 @@ enum Swept {
 
 type Plant = fn(&Path);
 
-const ROWS: [(&str, Plant, Swept); 27] = [
+const ROWS: [(&str, Plant, Swept); 29] = [
     ("mappings.tmp", |at| private(at, b""), Swept::Removed),
     (
         "mappings.tmp",
@@ -92,6 +103,16 @@ const ROWS: [(&str, Plant, Swept); 27] = [
     (
         "mappings.tmp",
         |at| private(at, b"format=5\n"),
+        Swept::Kept(PROOF),
+    ),
+    (
+        "mappings.tmp",
+        |at| private(at, &marked_bytes()),
+        Swept::Removed,
+    ),
+    (
+        "mappings.tmp",
+        |at| private(at, b"format=6\n"),
         Swept::Kept(PROOF),
     ),
     (

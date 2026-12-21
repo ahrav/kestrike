@@ -224,6 +224,7 @@ fn mapping(kind: DeviceKind, device: u16) -> NvmeBinding {
         kind,
         serial: serial.into(),
         pci: (0x1d0f, device),
+        instance: None,
     }
 }
 

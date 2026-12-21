@@ -1585,6 +1585,7 @@ pub(super) fn binding(kind: DeviceKind, device: u16, serial: &str) -> NvmeBindin
         kind,
         serial: serial.into(),
         pci: (0x1d0f, device),
+        instance: None,
     }
 }
 

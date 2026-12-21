@@ -568,6 +568,14 @@ pub(crate) const STATUS_BYTES: u64 = 1 << 20;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InstanceMark(u64);
 
+impl InstanceMark {
+    /// The mark a mappings record spells as `text`: a canonical decimal number of 64 bits, and `None` for any
+    /// other text.
+    pub(super) fn parsed(text: &str) -> Option<Self> {
+        super::mappings::canonical_number(text.as_bytes()).map(Self)
+    }
+}
+
 #[cfg(test)]
 impl InstanceMark {
     /// The mark a case gives its entry and its host.

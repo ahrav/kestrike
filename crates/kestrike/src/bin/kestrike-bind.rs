@@ -403,8 +403,9 @@
 //! the mappings file records, and refuses a binding those checks reject
 //! with `Wc`, leaving its devices on `vfio-pci`.
 //! [`kestrike::bind::Mappings::read`] refuses a mappings file whose
-//! `format` differs from the one [`kestrike::bind::Mappings::write`]
-//! writes.
+//! `format` this build does not read: it reads the one
+//! [`kestrike::bind::Mappings::write`] writes, format 4, and format 5, the
+//! record of a bind that records the mark of its bound instance.
 
 use std::ffi::OsString;
 use std::net::Ipv4Addr;

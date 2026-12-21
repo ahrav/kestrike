@@ -715,55 +715,68 @@ fn a_sealed_writer_is_admitted_beside_this_build_and_refused_beside_an_atomic_pe
     assert_eq!(current.versions(unread).reads, (atomic, sealed));
 }
 
-/// This build is the bridge of the watermark log's formats: it reads formats 2 and 3 and writes format 2. The
-/// comparison admits it, in both directions, beside a build that reads and writes format 2 alone and beside the
-/// writer, which reads both and writes format 3. The control holds the comparison to the row: the writer beside the
-/// build of format 2 alone is refused in both directions, by the side that cannot read format 3.
+/// This build is the bridge of two families' formats: it reads the watermark log's formats 2 and 3 and writes
+/// format 2, and it reads the mappings file's formats 4 and 5 and writes format 4. For each family the
+/// comparison admits it, in both directions, beside a build that reads and writes the lower format alone and
+/// beside the writer, which reads both and writes the higher. The control holds the comparison to the row: the
+/// writer beside the build of the lower format alone is refused in both directions, by the side that cannot read
+/// the higher format.
 #[test]
-fn the_watermark_bridge_is_admitted_beside_format_2_alone_and_beside_the_writer_of_format_3() {
+fn each_bridge_is_admitted_beside_its_lower_format_alone_and_beside_the_writer_of_its_higher_format()
+ {
     let bridge = FormatSet::current();
-    assert_eq!(
-        bridge.versions(Family::Watermark),
-        Versions {
-            reads: (2, 3),
-            writes: (2, 2),
-        },
-        "this build's row"
-    );
-    let unread = Family::Watermark;
-    let alone = with_row(bridge, unread, Versions::one(2));
-    let writer = with_row(
-        bridge,
-        unread,
-        Versions {
-            reads: (2, 3),
-            writes: (3, 3),
-        },
-    );
-    for (what, present, target, expected) in [
-        ("the bridge over format 2 alone", alone, bridge, Ok(())),
-        ("the bridge rolled back", bridge, alone, Ok(())),
-        ("the writer over the bridge", bridge, writer, Ok(())),
-        (
-            "the writer rolled back to the bridge",
-            writer,
+    for (unread, low, high) in [(Family::Watermark, 2, 3), (Family::Mappings, 4, 5)] {
+        assert_eq!(
+            bridge.versions(unread),
+            Versions {
+                reads: (low, high),
+                writes: (low, low),
+            },
+            "{unread:?}: this build's row"
+        );
+        let alone = with_row(bridge, unread, Versions::one(low));
+        let writer = with_row(
             bridge,
-            Ok(()),
-        ),
-        (
-            "the writer over format 2 alone",
-            alone,
-            writer,
-            Err(FormatRefusal::PresentReads(unread)),
-        ),
-        (
-            "the writer rolled back to format 2 alone",
-            writer,
-            alone,
-            Err(FormatRefusal::TargetReads(unread)),
-        ),
-    ] {
-        assert_eq!(compatible(&present, &target), expected, "{what}");
+            unread,
+            Versions {
+                reads: (low, high),
+                writes: (high, high),
+            },
+        );
+        for (what, present, target, expected) in [
+            (
+                "the bridge over the lower format alone",
+                alone,
+                bridge,
+                Ok(()),
+            ),
+            ("the bridge rolled back", bridge, alone, Ok(())),
+            ("the writer over the bridge", bridge, writer, Ok(())),
+            (
+                "the writer rolled back to the bridge",
+                writer,
+                bridge,
+                Ok(()),
+            ),
+            (
+                "the writer over the lower format alone",
+                alone,
+                writer,
+                Err(FormatRefusal::PresentReads(unread)),
+            ),
+            (
+                "the writer rolled back to the lower format alone",
+                writer,
+                alone,
+                Err(FormatRefusal::TargetReads(unread)),
+            ),
+        ] {
+            assert_eq!(
+                compatible(&present, &target),
+                expected,
+                "{unread:?}: {what}"
+            );
+        }
     }
 }
 
@@ -839,6 +852,7 @@ fn each_row_of_the_format_table_holds_its_codec_s_version() {
                 let (low, high) = crate::storage::store::WATERMARK_READS;
                 (low.into(), high.into())
             }
+            Family::Mappings => crate::bind::MAPPINGS_READS,
             _ => range,
         };
         assert_eq!(

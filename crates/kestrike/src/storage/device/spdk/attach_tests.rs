@@ -44,6 +44,7 @@ fn binding(bdf: &str) -> NvmeBinding {
         kind: DeviceKind::Ebs,
         serial: "vol0123456789abcdef0".to_owned(),
         pci: (0x1d0f, 0x8061),
+        instance: None,
     }
 }
 

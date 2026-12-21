@@ -818,7 +818,7 @@ fn each_new_key_missing_or_malformed_answers_format_naming_it() {
 }
 
 #[test]
-fn a_file_of_format_3_or_5_answers_version_whatever_its_keys() {
+fn a_file_of_format_3_or_6_answers_version_whatever_its_keys() {
     let dir = scratch("other-format");
     let path = dir.join("mappings");
     let record = records().remove(1);
@@ -834,7 +834,7 @@ fn a_file_of_format_3_or_5_answers_version_whatever_its_keys() {
         .map(|line| format!("{line}\n"))
         .collect();
     let mut files = Vec::new();
-    for format in ["format=3", "format=5"] {
+    for format in ["format=3", "format=6"] {
         files.push(text.replacen("format=4", format, 1));
         files.push(without_new_keys.replacen("format=4", format, 1));
         files.push(text.replacen("format=4", format, 1) + "nvme.later=1\n");

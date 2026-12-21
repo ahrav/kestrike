@@ -928,6 +928,7 @@ impl<K: Kernel> Binder<K> {
                     kind: controller.kind,
                     serial: controller.serial.clone(),
                     pci: controller.pci,
+                    instance: None,
                 })
             })
             .transpose()?;

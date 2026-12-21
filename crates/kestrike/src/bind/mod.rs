@@ -43,8 +43,12 @@
 //!   fails.
 //! - The [`Mappings`] file is written atomically and records the instance,
 //!   the boot, and each bound device's identity, geometry and original
-//!   driver and override, and names its one format; the binder and the
-//!   owner refuse a file naming any other. The owner refuses a file from another
+//!   driver and override, and names its format; the binder and the owner
+//!   refuse a file naming a format they do not read. This build writes
+//!   format 4 and reads formats 4 and 5, the format of a record whose
+//!   controller entry also carries the mark of the kernel device object its
+//!   bind bound ([`InstanceMark`]); this build's bind records no mark. The
+//!   owner refuses a file from another
 //!   instance or boot and re-identifies the device before any payload I/O. Its
 //!   admission, its restart authority, its fresh records and its storage
 //!   connect hold the file to the host's instance and boot as the binder
@@ -306,6 +310,8 @@ mod lock_state_path_tests;
 mod mappings;
 #[cfg(test)]
 pub(crate) mod mappings_tests;
+#[cfg(test)]
+mod marked_format_tests;
 mod metadata;
 #[cfg(test)]
 mod metadata_tests;
@@ -423,6 +429,7 @@ pub(crate) use lock::LOCK_NAME;
 pub(crate) use lock::{DEVICE_LOCKS, open_directory, overflow_uid};
 pub use lock::{DeviceLock, LockOwnerRefusal, OverflowUserRefusal, OwnerLock};
 pub(crate) use mappings::FORMAT_VERSION as MAPPINGS_VERSION;
+pub(crate) use mappings::READS as MAPPINGS_READS;
 #[cfg(test)]
 pub(crate) use mappings::{
     CLEANUP_LOOK_ERRNO, CLEANUP_UNLINK_ERRNO, LINKED, MODE_KEPT, PROCFS_USER,

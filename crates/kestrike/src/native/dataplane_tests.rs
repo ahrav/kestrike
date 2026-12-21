@@ -41,6 +41,7 @@ pub(super) fn mappings(volume: bool) -> Mappings {
             kind: DeviceKind::Ebs,
             serial: "vol0123".into(),
             pci: (0x1d0f, 0x8061),
+            instance: None,
         }),
         eni: Some(EniBinding {
             eni: Eni {

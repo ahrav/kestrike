@@ -1,8 +1,9 @@
 //! A mappings file of another format.
 //!
 //! A mappings file names its format in its `format` line, and a reader that
-//! finds no `format` line naming its own format answers `Version` before it
-//! reads any other key. A file of another format can hold keys this format
+//! finds no `format` line naming a format it reads answers `Version` before it
+//! reads any other key. This build reads formats 4 and 5, so the other formats
+//! of these cases are 3 and 6. A file of another format can hold keys this format
 //! lacks and can lack keys this format requires, so `Version` holds whatever
 //! the other lines say, from `Mappings::read` (the binder's read) and from
 //! `Mappings::read_regular` (the owner's locked read).
@@ -19,7 +20,7 @@ use super::mappings_tests::{eni, sample};
 
 /// How one read of a file ended.
 #[derive(Debug, PartialEq, Eq)]
-enum Answer {
+pub(super) enum Answer {
     /// The reader returned a record, held here.
     Record(Box<Mappings>),
     Version,
@@ -42,13 +43,13 @@ impl From<Result<Mappings, MappingsError>> for Answer {
 
 /// The answers of the two readers to one file.
 #[derive(Debug, PartialEq, Eq)]
-struct Answers {
-    read: Answer,
-    read_regular: Answer,
+pub(super) struct Answers {
+    pub(super) read: Answer,
+    pub(super) read_regular: Answer,
 }
 
 impl Answers {
-    fn both(answer: impl Fn() -> Answer) -> Self {
+    pub(super) fn both(answer: impl Fn() -> Answer) -> Self {
         Self {
             read: answer(),
             read_regular: answer(),
@@ -58,7 +59,7 @@ impl Answers {
 
 /// The three shapes a record takes: an owner's controller alone, an owner's
 /// controller with the ENI, and a client's ENI alone.
-fn records() -> [(&'static str, Mappings); 3] {
+pub(super) fn records() -> [(&'static str, Mappings); 3] {
     let owner = sample(Some("nvme"));
     let mut both = sample(None);
     both.eni = Some(eni(2));
@@ -83,12 +84,12 @@ fn scratch(name: &str) -> PathBuf {
 /// Whether `format`, the writer's `format` line, is neither of the two lines the edits put in its place, so
 /// each edit names another format than the writer's.
 fn names_neither_edit(format: &str) -> bool {
-    format != "format=3" && format != "format=5"
+    format != "format=3" && format != "format=6"
 }
 
 /// One file a test read: the record's shape, the edit made to the
 /// writer's text, and what the two readers answered.
-type Seen = (&'static str, String, Answers);
+pub(super) type Seen = (&'static str, String, Answers);
 
 /// Writes each record with the current writer and returns, for every edit
 /// `edits` makes of the written text, what both readers answer to the edited
@@ -98,7 +99,10 @@ type Seen = (&'static str, String, Answers);
 ///
 /// `answers_to` requires a `format=` line that [`names_neither_edit`]
 /// accepts, and panics otherwise.
-fn answers_to(name: &str, edits: impl Fn(&str, &str) -> Vec<(String, String)>) -> Vec<Seen> {
+pub(super) fn answers_to(
+    name: &str,
+    edits: impl Fn(&str, &str) -> Vec<(String, String)>,
+) -> Vec<Seen> {
     let dir = scratch(name);
     let path = dir.join("mappings");
     let mut seen = Vec::new();
@@ -113,7 +117,7 @@ fn answers_to(name: &str, edits: impl Fn(&str, &str) -> Vec<(String, String)>) -
         let format = formats[0];
         assert!(
             names_neither_edit(format),
-            "premise: the writer's format line {format:?} is neither format=3 nor format=5"
+            "premise: the writer's format line {format:?} is neither format=3 nor format=6"
         );
         for (edit, edited) in edits(&text, format) {
             fs::write(&path, edited).unwrap();
@@ -129,7 +133,7 @@ fn answers_to(name: &str, edits: impl Fn(&str, &str) -> Vec<(String, String)>) -
 }
 
 /// `text` with its `format` line replaced by `line`, every other line as written.
-fn with_format_line(text: &str, format: &str, line: &str) -> String {
+pub(super) fn with_format_line(text: &str, format: &str, line: &str) -> String {
     text.replacen(&format!("{format}\n"), &format!("{line}\n"), 1)
 }
 
@@ -167,7 +171,7 @@ fn a_record_the_current_writer_wrote_reads_back_equal_from_both_readers() {
 #[test]
 fn an_older_or_newer_format_line_returns_version_with_the_other_lines_unchanged() {
     let seen = answers_to("unchanged", |text, format| {
-        ["format=3", "format=5"]
+        ["format=3", "format=6"]
             .into_iter()
             .map(|line| (line.to_owned(), with_format_line(text, format, line)))
             .collect()
@@ -184,7 +188,7 @@ fn an_older_or_newer_format_line_returns_version_with_the_other_lines_unchanged(
 fn an_older_or_newer_format_line_returns_version_with_a_key_this_format_lacks() {
     let seen = answers_to("added-key", |text, format| {
         let mut edits = Vec::new();
-        for line in ["format=3", "format=5"] {
+        for line in ["format=3", "format=6"] {
             for key in ["later=1", "nvme.later=1", "eni.later=1"] {
                 let edited = with_format_line(text, format, line) + key + "\n";
                 edits.push((format!("{line} with {key}"), edited));
@@ -245,10 +249,10 @@ fn a_writer_s_line_of_format_3_fails_the_premise() {
     assert!(!names_neither_edit("format=3"));
 }
 
-/// `names_neither_edit` rejects `format=5` because the matching edit would preserve the writer's format.
+/// `names_neither_edit` rejects `format=6` because the matching edit would preserve the writer's format.
 #[test]
-fn a_writer_s_line_of_format_5_fails_the_premise() {
-    assert!(!names_neither_edit("format=5"));
+fn a_writer_s_line_of_format_6_fails_the_premise() {
+    assert!(!names_neither_edit("format=6"));
 }
 
 /// Both readers return `Version` for a `format` line whose value differs

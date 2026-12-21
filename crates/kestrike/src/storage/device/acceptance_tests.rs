@@ -1774,6 +1774,7 @@ fn mapped(record: &DeviceAcceptance) -> NvmeBinding {
         kind: record.kind(),
         serial: identity.serial.clone(),
         pci: identity.pci,
+        instance: None,
     }
 }
 

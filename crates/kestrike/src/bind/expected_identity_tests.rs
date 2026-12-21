@@ -51,6 +51,7 @@ pub(super) fn recorded_on_vfio(
             kind: resolved.kind,
             serial: resolved.serial.clone(),
             pci: resolved.pci,
+            instance: None,
         }),
         eni: None,
     };

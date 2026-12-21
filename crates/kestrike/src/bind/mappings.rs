@@ -13,7 +13,9 @@
 //! forms share every step but the rename (`Mappings::published_in`).
 //!
 //! The file's `format` field names its format, and a reader refuses a file
-//! with no `format` line naming [`FORMAT`] before it reads any other key.
+//! with no `format` line naming a format it reads before it reads any other
+//! key. This build writes [`FORMAT`] and reads it and [`MARKED`], the format
+//! of a record whose device entry carries the mark of its bound instance.
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
@@ -26,7 +28,7 @@ use std::path::Path;
 
 use super::eni::{Eni, NetState, format_mac, parse_cidr, parse_mac};
 use super::held_directory::HeldDirectory;
-use super::host::serial_of;
+use super::host::{InstanceMark, serial_of};
 use super::identity::{format_pci, parse_pci};
 use super::kind::{DeviceKind, is_serial};
 use super::record_step::{RecordStep, StepWriter, step};
@@ -361,6 +363,11 @@ pub struct NvmeBinding {
     pub serial: String,
     /// The PCI vendor and device.
     pub pci: (u16, u16),
+    /// The mark of the kernel's device object the bind bound ([`Host::instance_mark`](super::Host::instance_mark)),
+    /// which a device claim holds the function at [`bdf`](Self::bdf) to. `None` for an entry with no mark, as
+    /// every entry of a format 4 record is. An entry read from a format 5 record carries its mark; this build's
+    /// bind records none, and its writer refuses an entry that carries one.
+    pub instance: Option<InstanceMark>,
 }
 
 /// The dataplane ENI bound to `vfio-pci`, as identified while it was on
@@ -394,7 +401,7 @@ pub enum MappingsError {
     Io(io::Error),
     /// A field is missing, repeated, unknown or malformed, or no device is recorded.
     Format(&'static str),
-    /// The file's format version is not this reader's.
+    /// The file's format version is none this reader reads.
     Version,
     /// The file was written on another instance.
     Instance,
@@ -547,11 +554,21 @@ impl std::error::Error for Precondition {
     }
 }
 
-/// The format version of the file this reader and writer understand.
+/// The format version of the file this build writes: every record it writes carries no mark of a bound instance.
 const FORMAT: &str = "4";
 
-pub(crate) const FORMAT_VERSION: u32 = {
-    let digits = FORMAT.as_bytes();
+/// The format version of a record whose device entry carries the mark of the instance its bind bound
+/// ([`NvmeBinding::instance`]): format 4's lines and one more, [`INSTANCE`]. This build reads such a record and
+/// writes no byte of one: [`Mappings::write`] refuses an entry that carries a mark.
+const MARKED: &str = "5";
+
+/// The key of the line a format 5 record holds beyond format 4's: the mark of the bound instance, a canonical
+/// decimal number of 64 bits. A format 5 record holds a device entry with this line, once; a format 4 record
+/// holds no such key, and its reader refuses it as it refuses every key outside the format.
+const INSTANCE: &str = "nvme.instance";
+
+const fn version(format: &str) -> u32 {
+    let digits = format.as_bytes();
     let mut version = 0;
     let mut at = 0;
     while at < digits.len() {
@@ -560,7 +577,15 @@ pub(crate) const FORMAT_VERSION: u32 = {
         at += 1;
     }
     version
-};
+}
+
+pub(crate) const FORMAT_VERSION: u32 = version(FORMAT);
+
+/// The format versions this build reads, low to high: the one it writes and the marked record's. The row this
+/// build declares to the rollout gate is built from these and [`FORMAT_VERSION`].
+pub(crate) const READS: (u32, u32) = (FORMAT_VERSION, version(MARKED));
+
+const _: () = assert!(READS.0 + 1 == READS.1);
 
 /// One `eni.next_hops` entry at its longest, `255.255.255.255@ff:ff:ff:ff:ff:ff`, with its `;` separator.
 const NEXT_HOP_BYTES: u64 = 34;
@@ -701,8 +726,8 @@ fn optional(field: Field<'_>) -> Result<Option<String>, MappingsError> {
 }
 
 impl Mappings {
-    /// The proof accepts a first line `format=<n>` with `n` from 1 to [`FORMAT_VERSION`]. At `FORMAT_VERSION` it
-    /// requires the entire file to be UTF-8 text that [`Self::parse`] accepts.
+    /// The proof accepts a first line `format=<n>` with `n` from 1 to the highest version of [`READS`]. At a
+    /// version of `READS` it requires the entire file to be UTF-8 text that [`Self::parse`] accepts.
     pub(crate) const FAMILY: Family<'static> = Family {
         names: &|name| name == MAPPINGS_NAME.as_bytes(),
         bound: MAPPINGS_BYTES,
@@ -718,10 +743,10 @@ impl Mappings {
             .strip_prefix(b"format=")
             .and_then(canonical_number::<u32>);
         Ok(match version {
-            Some(FORMAT_VERSION) => {
+            Some(version) if (READS.0..=READS.1).contains(&version) => {
                 std::str::from_utf8(&bytes).is_ok_and(|text| Self::parse(text).is_ok())
             }
-            Some(version) => (1..FORMAT_VERSION).contains(&version),
+            Some(version) => (1..READS.0).contains(&version),
             None => false,
         })
     }
@@ -1243,11 +1268,13 @@ impl Mappings {
     /// # Errors
     ///
     /// `Io` for an unreadable file or one larger than `MAPPINGS_BYTES`;
-    /// `Version` for a file without this
-    /// format's `format` line, whatever its other lines; `Format` naming a
+    /// `Version` for a file with no `format` line of a format this build
+    /// reads, 4 or 5, whatever its other lines; `Format` naming a
     /// missing, repeated or malformed field, `line` or `key` for a line
-    /// without `=` or with an unknown key, or `device` when no device is
-    /// recorded.
+    /// without `=` or with an unknown key, the mark's key in a format 4
+    /// file among them, or `device` when no device is recorded. A format 5
+    /// file whose device entry lacks the mark's line, or that records no
+    /// controller, is refused with `Format` naming that line.
     pub fn read(path: &Path) -> Result<Self, MappingsError> {
         Self::read_regular(path)
     }
@@ -1307,17 +1334,29 @@ impl Mappings {
     fn parse(text: &str) -> Result<Self, MappingsError> {
         // A file of another format can name keys outside this format, so its
         // version is checked before its keys.
-        if !text
-            .lines()
-            .any(|line| line.strip_prefix("format=") == Some(FORMAT))
-        {
-            return Err(MappingsError::Version);
-        }
+        let names = |format| {
+            text.lines()
+                .any(|line| line.strip_prefix("format=") == Some(format))
+        };
+        let marked = match (names(FORMAT), names(MARKED)) {
+            (true, _) => false,
+            (false, true) => true,
+            (false, false) => return Err(MappingsError::Version),
+        };
         let mut head = [None; HEAD.len()];
         let mut nvme = [None; NVME.len()];
         let mut eni = [None; ENI.len()];
+        let mut instance = None;
         for line in text.lines() {
             let (key, value) = line.split_once('=').ok_or(MappingsError::Format("line"))?;
+            // The marked format alone holds the mark's key: a format 4 file that names it is refused below, as
+            // one that names any other key outside its format.
+            if marked && key == INSTANCE {
+                if instance.replace(value).is_some() {
+                    return Err(MappingsError::Format(INSTANCE));
+                }
+                continue;
+            }
             // Every `NVME` key starts with `nvme.` and every `ENI` key with
             // `eni.`, and no `HEAD` key does, so a key's prefix names the one
             // section that can hold it.
@@ -1338,7 +1377,7 @@ impl Mappings {
             }
         }
         let present = |values: &[Option<&str>]| values.iter().any(Option::is_some);
-        let nvme = if present(&nvme) {
+        let nvme = if present(&nvme) || instance.is_some() {
             let [
                 volume,
                 bdf,
@@ -1362,7 +1401,17 @@ impl Mappings {
                 kind: DeviceKind::parse(given(kind)?).ok_or(MappingsError::Format(kind.0))?,
                 serial: checked(serial, recorded_serial)?,
                 pci: parse_pci(given(pci)?).ok_or(MappingsError::Format(pci.0))?,
+                instance: match marked {
+                    true => Some(
+                        (instance.and_then(InstanceMark::parsed))
+                            .ok_or(MappingsError::Format(INSTANCE))?,
+                    ),
+                    false => None,
+                },
             })
+        } else if marked {
+            // The marked format names a record whose device entry carries a mark.
+            return Err(MappingsError::Format(INSTANCE));
         } else {
             None
         };

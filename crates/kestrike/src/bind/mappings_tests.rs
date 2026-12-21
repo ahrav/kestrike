@@ -37,6 +37,7 @@ pub(crate) fn sample(original_override: Option<&str>) -> Mappings {
             kind: DeviceKind::Ebs,
             serial: "vol0123456789abcdef0".into(),
             pci: (0x1d0f, 0x8061),
+            instance: None,
         }),
         eni: None,
     }
@@ -672,7 +673,7 @@ fn a_file_over_the_byte_bound_refuses_as_invalid_data_before_its_parse() {
 
 /// The recorded MTU round-trips at 1500 and at 9001. `Mappings::read`
 /// returns `Version` for a file that declares `format=3` and omits the MTU,
-/// and for one that declares `format=5` and holds a key outside the
+/// and for one that declares `format=6` and holds a key outside the
 /// reader's schema.
 #[test]
 fn the_eni_s_mtu_round_trips_in_the_current_format_alone() {
@@ -693,7 +694,7 @@ fn the_eni_s_mtu_round_trips_in_the_current_format_alone() {
             .replace(&format!("eni.mtu={mtu}\n"), "");
         fs::write(&path, previous).unwrap();
         assert!(matches!(Mappings::read(&path), Err(MappingsError::Version)));
-        let later = text.replace("format=4\n", "format=5\neni.later=1\n");
+        let later = text.replace("format=4\n", "format=6\neni.later=1\n");
         fs::write(&path, later).unwrap();
         assert!(matches!(Mappings::read(&path), Err(MappingsError::Version)));
     }
