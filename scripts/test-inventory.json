@@ -2317,7 +2317,8 @@
             "failover::takeover::tests::a_takeover_refuses_unfenced_over_an_ended_entry_with_no_mark",
             "failover::takeover::tests::a_takeover_refuses_unfenced_while_the_predecessor_holds_a_live_attach",
             "failover::zone_loop::tests::takeover_detach::a_released_reservation_leaves_the_predecessor_no_command_once_its_fence_detached_it",
-            "failover::zone_loop::tests::takeover_fence::the_deposed_host_takes_no_standby_designation_while_its_entry_stays_ended"
+            "failover::zone_loop::tests::takeover_fence::the_deposed_host_takes_no_standby_designation_while_its_entry_stays_ended",
+            "failover::zone_loop::tests::takeover_fence::the_status_a_standby_s_wait_publishes_nominates_at_the_fence_refusal"
           ]
         },
         "kestrike": {
