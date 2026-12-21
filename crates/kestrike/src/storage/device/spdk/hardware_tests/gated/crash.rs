@@ -42,6 +42,10 @@
 //!   cannot be placed against its record's acknowledged acts; where the ledger cannot be reopened; and where
 //!   the two counts of missed fills differ.
 
+macro_rules! unit_test {
+    ($($test:tt)*) => { $crate::command_unit_test! { $($test)* } };
+}
+
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
