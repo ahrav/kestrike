@@ -460,6 +460,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
         if self.write_join > 0 {
             let remaining = (record.extent_units - offset_units) as usize * IO_UNIT;
+            // Between ticks, an unwound tick or `close` counts as a volume loss.
+            self.observe_unwound();
             if remaining.min(self.write_max as usize) <= self.write_join as usize {
                 return self.join_at(set, buffer, offset_units);
             }
