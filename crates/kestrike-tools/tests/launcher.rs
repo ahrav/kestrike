@@ -862,12 +862,14 @@ fn kills_through_the_handle() {
         Err(payload) => payload,
         Ok(output) => panic!("the call ended with no panic: {output:?}; the sleeper: {sleeper:?}"),
     };
-    let sleeper = sleeper.unwrap_or_else(|error| panic!("the sleeper is not pinned: {error}"));
     let (leader, gone, at) = planted.expect("premise: the other thread reads and pins the leader");
     assert!(
         gone && at < SHORT,
         "premise: the wait reads the group of the ended leader {leader} as gone ({gone}), {at:?} behind the call's start and ahead of the limit of {SHORT:?}"
     );
+    // The premises stand ahead of this pin's check: a host too slow for the stand-in to write the
+    // sleeper's id inside the limit fails by a premise's name.
+    let sleeper = sleeper.unwrap_or_else(|error| panic!("the sleeper is not pinned: {error}"));
     assert_eq!(
         signalled, None,
         "the limit calls no signal function for the leader {leader}, which another wait took"
