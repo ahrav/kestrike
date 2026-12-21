@@ -52,8 +52,7 @@ pub(super) fn listing(scratch: &Scratch, cases: &str) -> Runner {
         if let Some(names) = listed.iter().map(name).collect::<Option<Vec<_>>>() {
             let lines: String = names.iter().map(|name| format!("{name}\n")).collect();
             fs::write(file("names"), lines).expect("the names are written");
-            for (at, case) in listed.iter().enumerate() {
-                let mut named = case.clone();
+            for (at, mut named) in listed.into_iter().enumerate() {
                 if let Value::Object(members) = &mut named {
                     members.remove("stepped");
                 }
