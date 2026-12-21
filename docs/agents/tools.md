@@ -3436,6 +3436,81 @@ that a scratch checkout does not hold, so the kind's real build is a run on a ch
 as the recipe gives it. No case holds the refusal of a copy that is not the staged file behind its link,
 which needs a second writer of INTO, or the refusal of an INTO that takes no hard link.
 
+## The raw measure of a volume
+
+A raw measure runs fio 3.32 on a device with the job file a workload file derives, and prints the kind's
+raw `MEASURE` lines. It writes the device's whole span, the prefill first, so the device's data is lost.
+Two roads make it. A cell's run takes the first; the second is for a run by steps. The usage text of each
+tool is its full statement; this section gives the order of a day and the values a person chooses.
+
+### One command: `measure-raw`
+
+```sh
+KESTRIKE_CELL_RUN=<name> KESTRIKE_CELL_CLASS=<class> KESTRIKE_CELL_COMMIT=<40 hex digits> \
+KESTRIKE_CELL_DEVICE=<absolute path> KESTRIKE_CELL_BYTES=<span> KESTRIKE_CELL_STATE=<absolute path> \
+KESTRIKE_CELL_LIMIT_S=<seconds> KESTRIKE_CELL_WORKLOAD=<absolute path> KESTRIKE_CELL_FIO=<absolute path> \
+KESTRIKE_CELL_TOOLS=<absolute path> [KESTRIKE_CELL_TARGETS=<absolute path>] \
+bash scripts/tool.sh measure-raw
+```
+
+- **The class.** `candidate` takes `KESTRIKE_CELL_TARGETS` and prints the lines the targets file names.
+  `baseline`, `noise` and `characterization` take no targets file and print all seven lines.
+- **The span.** `KESTRIKE_CELL_BYTES` is `sizes.volume_gib` times 1,073,741,824, in decimal digits.
+- **The state directory.** A new directory for each run: yours, mode 0700, empty, named with no slash at
+  its end. A second run in a directory that holds a file is refused.
+- **The limit.** `KESTRIKE_CELL_LIMIT_S` is the sum of four terms: 365 for the command's own steps; the
+  prefill, the span divided by the device's write rate; the timed sections, three times
+  `durations.steady_s` and two times `durations.saturation_s`; and a margin of your own. The admission
+  holds the limit to the first and the third term alone. A run whose prefill does not fit is stopped at
+  the limit less 365 seconds, prints `fio-run passed its N s and was stopped` and records exit 1.
+- **A pass.** Exit 0, the `MEASURE` lines on standard output, and `cell-record` in the state directory with
+  `"exit": 0`. The state directory then holds `cell-workload`, `cell-job`, `cell-samples` (fio's JSON
+  output), `cell-receipt` and `cell-record`, and `cell-targets` for a candidate. `cell-record` is the run's
+  record.
+- **A stop by hand.** SIGINT (Ctrl-C), SIGTERM or SIGHUP to the command. The command stops fio, waits for
+  every process of the run, writes a `cell-record` with `"exit": 1` and exits 1. A command started with
+  SIGINT ignored, as a background job of a non-interactive shell is, takes SIGTERM. SIGKILL to the command
+  stops nothing: fio runs on to the end of its job or to the step's limit.
+
+### By steps: `measure-judge fio-run`, then `measure-judge fio`
+
+```sh
+bash scripts/tool.sh measure-judge fio-run --workload <workload> --device <device> --fio <absolute path> \
+  --job ./<job> --output ./<output> --receipt <receipt>
+bash scripts/tool.sh measure-judge fio --workload <workload> --output ./<output> --receipt <receipt> \
+  [--targets <targets>]
+```
+
+- **The names.** `--fio` is an absolute path. `--job` and `--output` stand with `./` ahead of them or as
+  absolute paths. `--job`, `--output` and `--receipt` each name a file that does not exist yet: `fio-run`
+  makes them. A run that failed behind its creates leaves the job file and the output, so the next run
+  takes three new names.
+- **A pass.** `fio-run` exits 0 and prints nothing; the receipt then stands at `--receipt`. `fio` exits 0
+  and prints the lines.
+- **A stop by hand.** `fio-run` sends fio no signal: a signal to `fio-run` alone leaves fio writing the
+  device to the end of its job. Start `fio-run` in a process group of its own (`setsid`), send the signal
+  to the group, and use the device again once no fio process runs.
+- **An output with no receipt.** An output that fio wrote under the command line of the usage text, run
+  by hand, has no receipt. `fio` prints its lines, calls them diagnostic on standard error, and refuses
+  the output with `--targets`.
+
+### The lines
+
+```text
+MEASURE {"target": "<kind>.<name>", "value": V, "low": L, "high": H}
+```
+
+- **The units.** `raw-read-p50`, `raw-read-p90`, `raw-read-p99`, `raw-read-large-p99` and `raw-write-p99`
+  are milliseconds with three decimals, fio's percentile of its `lat_ns`. `raw-read-rate` and
+  `raw-write-rate` are bytes a second.
+- **The targets file.** `{"kind": "<kind>", "targets": [{"id": "<kind>.<name>"}, ...]}`. The judge reads
+  each row's `id` alone and prints the lines the file names. It prints figures and compares none with a
+  target's value: no line and no status of these commands states that a target is met.
+- **The workload file.** The job file, the receipt and the output each hold the SHA-256 of the workload
+  file's bytes. A workload file changed by one byte behind the run, its white space included, is another
+  file: the judge refuses the receipt as `of another workload file`. Judge an output with the bytes its
+  run read.
+
 ## The tool record-places
 
 ```sh
