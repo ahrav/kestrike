@@ -6,7 +6,9 @@
 //! host's `cc` and as C++17 with its `c++`, pedantic and with warnings as
 //! errors. The probe case compiles `header/probe.c` both ways against the
 //! library [`shipped::library`] builds and holds each line the two programs
-//! print to the number the header states beside it. The source case reads
+//! print to the number the header states beside it, and does the same with
+//! `header/first.c`, a caller's first program, whose one line is the answer
+//! of a start from a whole record. The source case reads
 //! this crate's root: every exported item is one call of the boundary's
 //! guard around the boundary function of its own name with its own
 //! parameters, and the exported names are the ones the header declares. The
@@ -64,6 +66,10 @@ const LINES: [&str; 27] = [
     "ended",
 ];
 
+/// The name of the one line the first program prints where its start is
+/// refused.
+const FIRST: [&str; 1] = ["start"];
+
 /// The directory of the header, which a program names to its compiler.
 fn include() -> PathBuf {
     shipped::crate_dir().join("include")
@@ -90,20 +96,20 @@ fn compiled(compiler: &str, language: &[&str], source: &Path) -> Result<(), Stri
     }
 }
 
-/// What the header's probe prints, compiled with `compiler` under
+/// What `header/<name>.c` prints, compiled with `compiler` under
 /// `language`'s words and [`STRICT`] and linked against `library`.
-fn probe(library: &Path, compiler: &str, language: &[&str]) -> String {
+fn probe(library: &Path, compiler: &str, language: &[&str], name: &str) -> String {
     let mut compile = Command::new(compiler);
     compile.args(language).args(STRICT).arg("-I").arg(include());
-    compile.arg(shipped::crate_dir().join("tests/header/probe.c"));
-    shipped::program(library, "header", "probe", &mut compile, &["-lkestrike_c"])
+    compile.arg(shipped::crate_dir().join(format!("tests/header/{name}.c")));
+    shipped::program(library, "header", name, &mut compile, &["-lkestrike_c"])
 }
 
-/// Checks what a probe printed: each line is a name of [`LINES`], in that
+/// Checks what a program printed: each line is a name of `lines`, in that
 /// order, and two equal numbers, what the library gave and what the header
 /// states. Names the first line that is not.
-fn agreed(printed: &str) -> Result<(), String> {
-    let mut names = LINES.iter();
+fn agreed(printed: &str, lines: &[&str]) -> Result<(), String> {
+    let mut names = lines.iter();
     for line in printed.lines() {
         let fields: Vec<&str> = line.split(' ').collect();
         let numbers = |got: &str, want: &str| got.parse::<u64>().is_ok() && got == want;
@@ -190,7 +196,9 @@ fn exported(root: &str) -> Result<Vec<String>, String> {
 mod interface {
     use std::fs;
 
-    use super::{LANGUAGES, LINES, agreed, compiled, declared, exported, include, probe, shipped};
+    use super::{
+        FIRST, LANGUAGES, LINES, agreed, compiled, declared, exported, include, probe, shipped,
+    };
 
     /// The crate's root, as the build compiles it.
     const ROOT: &str = include_str!("../src/lib.rs");
@@ -210,13 +218,27 @@ mod interface {
     /// the initializer writes the record's size and that version, a start
     /// at another size or version returns the record's start error, a start
     /// with no record or no credential and each call of a token that names
-    /// nothing are refused, and no refusal wrote its result.
+    /// nothing are refused, and no refusal wrote its result. A caller's
+    /// first program, built the same two ways, starts from a whole record
+    /// that names a mappings' file that does not stand, and its start
+    /// answers the header's number of a refused `mappings`: every check of
+    /// the record ahead of that read took the record.
     #[test]
     fn a_c_and_a_cpp_program_link_the_shipped_library_and_read_the_header_s_numbers_back() {
         let library = shipped::library();
         for (compiler, language) in LANGUAGES {
-            let printed = probe(library, compiler, &language);
-            assert_eq!(agreed(&printed), Ok(()), "{compiler} printed {printed:?}");
+            let printed = probe(library, compiler, &language, "probe");
+            assert_eq!(
+                agreed(&printed, &LINES),
+                Ok(()),
+                "{compiler} printed {printed:?}"
+            );
+            let first = probe(library, compiler, &language, "first");
+            assert_eq!(
+                agreed(&first, &FIRST),
+                Ok(()),
+                "{compiler}: the first program printed {first:?}"
+            );
         }
     }
 
@@ -267,18 +289,18 @@ mod interface {
         fs::remove_dir_all(&own).expect("the planted header's directory is removed");
 
         let printed: String = LINES.iter().map(|name| format!("{name} 1 1\n")).collect();
-        assert_eq!(agreed(&printed), Ok(()));
+        assert_eq!(agreed(&printed, &LINES), Ok(()));
         let off = printed.replacen("version 1 1", "version 2 1", 1);
         assert_eq!(
-            agreed(&off),
+            agreed(&off, &LINES),
             Err("the probe printed `version 2 1`".to_owned())
         );
         let short = printed.replacen("ended 1 1\n", "", 1);
         let lacking = Err("the probe printed no line `ended`".to_owned());
-        assert_eq!(agreed(&short), lacking);
+        assert_eq!(agreed(&short, &LINES), lacking);
         let renamed = printed.replacen("now-nothing", "now", 1);
         assert_eq!(
-            agreed(&renamed),
+            agreed(&renamed, &LINES),
             Err("the probe printed `now 1 1`".to_owned())
         );
 

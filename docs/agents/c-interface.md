@@ -13,6 +13,21 @@ The code stands in two places:
 
 The header is written by hand, with no generator. It states a constant for every enumerator and one for the version.
 
+## A first program
+
+`crates/kestrike-c/tests/header/first.c` is a caller's whole use of the interface, valid as C11 and as C++17: one configuration record written out whole, the start, one get and the stop. The crate's `header` target compiles it both ways, links it against the library that ships and holds its start's answer to the header's number.
+
+The release command writes the library to `target/release/libkestrike_c.so`. A program names the header's directory and the library's to its compiler, here from the checkout's top:
+
+```sh
+cc -std=c11 -I crates/kestrike-c/include crates/kestrike-c/tests/header/first.c -o first \
+    -L target/release -lkestrike_c -Wl,-rpath,"$PWD/target/release"
+./first
+```
+
+- **The first answer with no device.** The program's record passes every check a start makes ahead of a native step and names a mappings' file that does not stand. So it prints `start` and two equal numbers, what the start returned and the header's `KESTRIKE_START_CONFIG_MAPPINGS`: the answer of a host whose network device `kestrike-bind` has not bound. [The hosted client's guide](hosted-client.md#fields) states that file. For a path that is absolute and ends in `mappings`, the answer also says that every other check of the record passed: the start reads the mappings' directory, its lock and the file behind its last check of the record. The refusal spends no start, and the corrected record starts in the same process.
+- **The initializer's record.** `KESTRIKE_CONFIG_INIT` writes the two head words and zero into every other member. A start from that record returns `KESTRIKE_REFUSED`, which names no member, until `key`, `page` and `no_iommu` are written: a null credential and the zero of an enumeration form no configuration. From there a refused start names one member, the one its first failing check reads, in [the order the hosted client's guide states](hosted-client.md#fields). A record written member by member from those answers costs one start for each, so a caller starts from the program's record.
+
 ## Built against the header of the library it loads
 
 A program is built against the header of the library it loads; one built against a header of another revision is rebuilt. The rule is the ruling of 19 December 2026 on the C record's two head words, in its words:

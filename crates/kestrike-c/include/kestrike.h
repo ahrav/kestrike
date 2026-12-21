@@ -280,9 +280,9 @@ typedef struct kestrike_pool {
 
 /*
  * One peer: its IPv4 address, four octets in network order, and its base UDP
- * port, a number in the host's byte order. A program that copies from a
- * sockaddr_in passes ntohs(sin_port). The `port` of kestrike_config, the
- * client's own base port, is in the host's byte order too.
+ * port, a number in the host's byte order as the record's `port`, the
+ * client's own base port, is: 9000 is written 9000, with no htons, and a
+ * program that copies from a sockaddr_in passes ntohs(sin_port).
  */
 typedef struct kestrike_peer {
 	uint8_t address[4];
@@ -360,7 +360,10 @@ typedef struct kestrike_config {
 
 /*
  * The one initializer of a configuration record: it writes the two head
- * words and zero into every other member.
+ * words and zero into every other member. A start from the record as the
+ * initializer leaves it returns KESTRIKE_REFUSED until `key`, `page` and
+ * `no_iommu` are written: a null credential and the zero of an enumeration
+ * form no configuration.
  */
 #define KESTRIKE_CONFIG_INIT                                                   \
 	{                                                                      \
