@@ -8515,7 +8515,8 @@ fn hung(setup: &Setup, rig: &mut Sim<'_>, instant: Instant, armed: bool) -> Hung
     if let Some(Err(why)) = filled {
         assert!(
             at_park.is_some(),
-            "a fill that ended short, and no hold: {why}"
+            "a fill that ended short, and no hold at {}: {why}; the tenure {tenured:?}",
+            instant.name()
         );
     }
     Hung {
