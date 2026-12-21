@@ -252,8 +252,9 @@ pub(super) fn sights(tick: &Tick<'_>, witness: &Displacement) -> bool {
 
 impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// SIGHTING-RESETS over a survey's whole listing, `rows`: [`Self::forget_seen`] of each row's attachment
-    /// entries, where a row that lists its volume `InUse` with no attachment record shows an attachment whose
-    /// instance cannot be read, one empty entry.
+    /// entries. For an `InUse` row with no attachment record, one empty entry represents an attachment with an
+    /// unknown instance. If the listing omits a volume watched by a fence or a kept listing, [`Self::unread`] marks
+    /// that volume unread (LISTED-VOLUME).
     pub(super) fn forget_sighted(&mut self, rows: &[ListedVolume]) {
         let unread = [String::new()];
         let seen = rows.iter().map(|row| {
@@ -270,11 +271,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         });
         self.forget_seen(seen);
         let listed: BTreeSet<VolumeId> = rows.iter().map(|row| row.volume).collect();
-        self.clean.retain(|(volume, _), _| listed.contains(volume));
-        for fencing in self.fences.values_mut() {
-            if !listed.contains(&fencing.witness.volume()) {
-                fencing.kept = None;
-            }
+        let kept = self.clean.keys().map(|&(volume, _)| volume);
+        let fenced = self.fences.values().map(|fencing| fencing.witness.volume());
+        let watched: BTreeSet<VolumeId> = kept.chain(fenced).collect();
+        for volume in watched.difference(&listed) {
+            self.unread(*volume);
         }
     }
 
@@ -903,7 +904,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// the fresh listing whose detach is due. A failed fresh read judges the survey's rows and this
     /// call's earlier sightings: an unbound instance alarms `Foreign`, a bound one returns `Listed` with nothing
     /// due, and with neither it takes the `Unlisted` path. After the `Foreign` and `Listed` checks, a missing survey listing or an unreadable identifier also takes that path.
-    /// An `Unlisted` result for `volume` discards that volume's kept entry listings.
+    /// On `Unlisted`, [`Self::unread`] marks `volume` unread. After the `Foreign` and `Listed` checks, a step whose
+    /// `volume` remains in `unread_now` stops with `Reason::Unlisted`, even when the survey lists the volume and all
+    /// identifiers are readable (LISTED-VOLUME).
     /// When `from_us` is set, the fence is overdue once `ZoneBounds::fence_us`, `FENCE_PERIODS × detach_settle_us`,
     /// has elapsed since `from_us.max(floor)`. From then on, the `Unlisted` path
     /// alarms `Fence` and `Listed` sets `overdue` to `true`.
@@ -946,8 +949,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let fresh = match effects.attachments(&volume) {
             Ok(fresh) => fresh,
             Err(Unlisted) => {
-                fencing.kept = None;
-                self.clean.retain(|(held, _), _| *held != volume);
+                self.unread(volume);
+                let Some(fencing) = self.fences.get_mut(&shard) else {
+                    return Fenced::Stop(Verdict::Wait(Reason::Moved));
+                };
                 let rows = tick.view.volumes.as_ref().ok().into_iter().flatten();
                 let mut rows = rows.filter(|row| row.volume == volume);
                 let sighted = tick.fresh.get(&volume).into_iter().flatten();
@@ -1008,7 +1013,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 idle: Reason::Settling,
             };
         }
-        if surveyed.is_none() || !ids().all(readable) {
+        if surveyed.is_none() || !ids().all(readable) || self.unread_now.contains(&volume) {
             fencing.kept = None;
             return stopped(fencing, Reason::Unlisted);
         }

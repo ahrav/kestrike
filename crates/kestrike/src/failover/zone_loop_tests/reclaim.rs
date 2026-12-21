@@ -2575,9 +2575,17 @@ fn released_behind(unread: impl FnOnce(&mut Cell)) -> (Cell, u64, u64) {
     let answered = cell.now_us;
     seen.extend(ticks(&mut cell, 1));
     let world = &mut cell.fixture.world;
+    let read = world
+        .faults
+        .answers
+        .values()
+        .all(|queued| queued.is_empty());
+    assert!(read, "the call reads every scripted answer");
     (world.faults.volumes, world.faults.sightings) = (false, Vec::new());
     world.faults.unlisted.clear();
     world.faults.listings.clear();
+    world.faults.surveys.clear();
+    world.faults.answers.clear();
     world.volumes = snapshot;
     assert!(!gone(&cell, 1, lost));
     seen.extend(run(&mut cell, 200, |cell| gone(cell, 1, lost)));
@@ -2605,6 +2613,71 @@ fn an_unlisted_answer_between_the_two_clean_listings_restarts_the_release_pair()
         );
         cell.clean();
     }
+}
+
+/// A whole survey listing that omits the volume's row or supplies another zone's rows counts as an unread answer
+/// for the volume: it drops the kept listing, and the release follows two new clean listings at least
+/// `detach_settle_us` apart.
+#[test]
+fn a_whole_listing_that_omits_the_volume_between_the_two_clean_listings_restarts_the_release_pair()
+{
+    let settle = config_of(6).detach_settle_us;
+    let omitted = |cell: &mut Cell| {
+        let rows = cell.fixture.world.omitting(volume(1));
+        cell.fixture.world.faults.surveys.push_back(rows);
+    };
+    let elsewhere = |cell: &mut Cell| {
+        let rows = cell.fixture.world.elsewhere();
+        cell.fixture.world.faults.surveys.push_back(rows);
+    };
+    let runs = [
+        ("omitted", released_behind(omitted)),
+        ("elsewhere", released_behind(elsewhere)),
+    ];
+    for (name, (cell, answered, released)) in runs {
+        assert!(
+            released >= answered + 10 * S + settle,
+            "{name}: released {released}, the unread answer at {answered}"
+        );
+        cell.clean();
+    }
+}
+
+/// An `Unlisted` answer for the volume restarts the release's clean-listing pair within the same call. Two hosts
+/// with no role hold ended entries whose instances the volume lists, so two `Detach` steps read the volume ahead of
+/// the release: the first reads it clean and the second reads `Unlisted`. Although the release reuses the first
+/// `Detach` read, it begins the new pair with a clean listing of a later call.
+#[test]
+fn a_release_behind_an_unread_answer_earlier_in_the_call_keeps_no_first_listing() {
+    let settle = config_of(6).detach_settle_us;
+    let behind = |cell: &mut Cell| {
+        let record = cell.volume(1);
+        let hosts = (1..=cell.fixture.hosts).map(host);
+        let free: Vec<Host> = hosts.filter(|&at| record.latest(at).is_none()).collect();
+        let ended = [free[0], free[1]];
+        plant_volume(cell, 1, |held| {
+            for at in ended {
+                let seq = held.push(EventKind::Attach, at, ERA).unwrap();
+                let entry = held.events.iter_mut().find(|entry| entry.seq == seq);
+                let entry = entry.unwrap();
+                entry.instance = Some(instance(at.get()));
+                entry.kind = EventKind::Ended;
+            }
+        });
+        for at in ended {
+            cell.fixture.world.attach(volume(1), instance(at.get()));
+        }
+        let clean = Ok(cell.listed(1));
+        let unlisted = Err(crate::failover::attachments::Unlisted);
+        let answers = std::collections::VecDeque::from([clean, unlisted]);
+        cell.fixture.world.faults.answers.insert(volume(1), answers);
+    };
+    let (cell, answered, released) = released_behind(behind);
+    assert!(
+        released >= answered + 10 * S + settle,
+        "released {released}, the unread answer at {answered}"
+    );
+    cell.clean();
 }
 
 #[test]

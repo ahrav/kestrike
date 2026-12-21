@@ -204,6 +204,47 @@ fn a_lost_owners_fence_ends_then_detaches_then_marks_behind_two_settled_listings
     cell.clean();
 }
 
+/// A whole survey listing that omits the volume's row or supplies another zone's rows counts as an unread answer
+/// for the volume: it drops the owner's kept listing, and the mark follows two new clean listings at least
+/// `detach_settle_us` apart.
+#[test]
+fn a_whole_listing_that_omits_the_volume_between_the_two_clean_listings_restarts_the_mark_s_pair() {
+    for elsewhere in [false, true] {
+        let (mut cell, owner) = fenced_cell();
+        let standby = cell.shard(1).standby;
+        let config = cell.bounds.config();
+        let (settle, tick) = (config.detach_settle_us, config.tick_us);
+        cell.lose(owner.get());
+        run(&mut cell, standby, TICKS, |cell| {
+            !cell.zone.clean.is_empty()
+        });
+        assert!(
+            !cell.zone.clean.is_empty(),
+            "no kept listing within {TICKS} ticks"
+        );
+        let active = cell.shard(1).active;
+        let world = &mut cell.fixture.world;
+        let rows = match elsewhere {
+            true => world.elsewhere(),
+            false => world.omitting(active),
+        };
+        world.faults.surveys.push_back(rows);
+        let answered = cell.now_us;
+        run(&mut cell, standby, 1, |_| false);
+        assert!(!marked(&cell.volume(1), owner), "{elsewhere}");
+        let seen = run(&mut cell, standby, TICKS, |cell| {
+            marked(&cell.volume(1), owner)
+        });
+        assert!(marked(&cell.volume(1), owner), "{elsewhere}: no mark");
+        let mark = seen.last().unwrap().0;
+        assert!(
+            mark >= answered + tick + settle,
+            "{elsewhere}: the mark at {mark}, the unread answer at {answered}"
+        );
+        cell.clean();
+    }
+}
+
 #[test]
 fn a_detach_that_sticks_alarms_fence_at_the_bound_and_a_force_detach_marks_behind_two_listings() {
     let (mut cell, owner) = fenced_cell();
