@@ -128,7 +128,7 @@ pub(crate) fn layout() -> Layout {
 }
 
 /// A storage of the shard's shape: 64 slots over two index shards, `commands` metadata commands, four read
-/// operations and read commands, which an owner's four request slots need, and recovery limits that hold a job for
+/// operations and read commands, one for each of an owner's four request slots, and recovery limits that hold a job for
 /// every read window and destination.
 pub(crate) fn storage(commands: u32) -> Storage<TestPlatform> {
     storage_with(commands, None)

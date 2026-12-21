@@ -351,7 +351,7 @@ fn scene_incarnations(
     body: impl for<'s, 'm> FnOnce(Scene<'s, 'm>, Vec<super::restart::Fresh<'s, 'm>>),
 ) {
     let later = successors.len();
-    // A successor's owner starts under the first scene's configuration, or under `OWNER` where the restart fixture launches it by itself. Its arena holds the read-response buffers the first scene's configuration needs over a volume that reads no command ahead, whose floor of sixteen serves `OWNER` too, and the four receive-write buffers of `arena` or the count its attach requires where that is more.
+    // A successor's owner starts under the first scene's configuration, or under `OWNER` where the restart fixture launches it by itself. Its arena holds the read-response buffers `read_buffers` gives the first scene's configuration, two a request slot, which cover the slots past its PUT cap over a volume that reads no command ahead and whose floor of sixteen serves `OWNER` too, and the four receive-write buffers of `arena` or the count its attach requires where that is more.
     let later_buffers: Vec<_> = successors
         .iter()
         .map(|successor| {
@@ -730,7 +730,7 @@ impl Arenas {
         let staged = u32::try_from(2 * storage.fill_capacity())
             .expect("a fixture storage's fill capacity fits a buffer count");
         Self {
-            // The read-response buffers the owner needs over a volume that reads no command ahead. The receive-write buffers that stage the fills; at least the count attach requires, one more than the fill records, which is the greater where the fill records reach twice the fills admitted at once; and at least the four of `arena`.
+            // The read-response buffers `read_buffers` gives the owner's configuration: two a request slot, which cover the slots past its PUT cap over a volume that reads no command ahead. The receive-write buffers that stage the fills; at least the count attach requires, one more than the fill records, which is the greater where the fill records reach twice the fills admitted at once; and at least the four of `arena`.
             buffers: crate::storage::volume_fixture::arena_with(
                 read_buffers(config),
                 staged.max(attach_floor(storage)).max(4),
@@ -13007,9 +13007,12 @@ fn successor_beside(
     );
 }
 
-/// A successor's owner starts under the first scene's configuration where
-/// that asks for more read-response buffers than sixteen: nine request
-/// slots need eighteen, and an owner refuses to start over fewer.
+/// A successor's read-response buffers are provisioned for the first
+/// scene's request slots where those ask for more than the floor of
+/// sixteen: nine request slots are given eighteen, two a slot, which the
+/// count below holds. The owner's start needs fourteen of them, two for
+/// each of the seven slots past its PUT cap of two, so it starts over the
+/// eighteen and would start over the floor as well.
 #[test]
 fn a_successor_starts_under_the_first_scenes_request_slots() {
     use crate::storage::owner_fixture::storage_filling;
