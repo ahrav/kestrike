@@ -24,7 +24,8 @@
 //! counter forms deltas within the reset identity its contract names, as `rise` states. A `flat` row reads a
 //! counter of the report contract the other way: its run counts the consecutive records of one reset identity that
 //! show no rise over the identity's highest reading, and the first reading of a run is its baseline, which counts
-//! nothing. The evaluator
+//! nothing. A `flat` firing carries a `Span` only when its run opened on a baseline reading. The `Span` identifies
+//! the baseline and firing records by writer host, writer boot and sequence. The evaluator
 //! measures `us` windows and absence using input timestamps from its receive clock. Absence checks cover previously
 //! seen series, so an external evaluator needs the list of expected writers and zones.
 
@@ -812,7 +813,8 @@ pub(crate) enum Input {
 /// and the severity the evaluator gives the row (`severity`), `page` for a paging row none of whose numbers is
 /// assumed and `ticket` for every other row. `matched` is `Some` where one accepted record raised the firing on a
 /// row whose condition is `in` over one report and the record's series reads one of the row's values, and `None` on
-/// every other firing.
+/// every other firing. `span` is `Some` on a firing of a `flat` row whose run opened on a baseline reading, and
+/// `None` on every other firing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Fired {
     pub(crate) row: String,
@@ -820,6 +822,14 @@ pub(crate) struct Fired {
     pub(crate) at_us: u64,
     pub(crate) severity: &'static str,
     pub(crate) matched: Option<Matched>,
+    pub(crate) span: Option<Span>,
+}
+
+/// `Span` identifies the baseline record and the record where the `flat` run first reaches its firing window.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Span {
+    pub(crate) baseline: Reference,
+    pub(crate) firing: Reference,
 }
 
 /// What a firing names of the one accepted record that raised it.
@@ -912,6 +922,8 @@ struct Series {
     /// Whether the `flat` run holds a baseline, a reading of its identity behind which its records count. A run of
     /// unavailable records under `breach` holds none.
     based: bool,
+    /// The record that gave a `flat` run its baseline reading.
+    baseline: Option<Reference>,
     /// `known` preserves each tenure's last known `entries.retention` account across later null readings.
     known: BTreeMap<String, Value>,
     damaged: BTreeSet<String>,
@@ -934,6 +946,7 @@ impl Series {
         self.fired = false;
         self.flat = None;
         self.based = false;
+        self.baseline = None;
     }
 }
 
@@ -1252,6 +1265,7 @@ impl<'r> Rule<'r> {
         }
         state.end_run();
         (state.flat, state.based) = (Some(identity), true);
+        state.baseline = Some(Reference::of(record));
         false
     }
 
@@ -1343,13 +1357,14 @@ pub(crate) fn evaluate(row: &Value, inputs: &[Input], deltas: Deltas) -> Vec<Fir
     let mut highest: BTreeMap<(String, String), u64> = BTreeMap::new();
     let mut last_seen: BTreeMap<String, u64> = BTreeMap::new();
     let id = row["id"].as_str().unwrap();
-    let mut fire = |key: &str, at_us: u64, matched: Option<Matched>| {
+    let mut fire = |key: &str, at_us: u64, matched: Option<Matched>, span: Option<Span>| {
         fired.push(Fired {
             row: id.to_owned(),
             series: key.to_owned(),
             at_us,
             severity: severity(rule.row),
             matched,
+            span,
         })
     };
     for input in inputs {
@@ -1375,7 +1390,7 @@ pub(crate) fn evaluate(row: &Value, inputs: &[Input], deltas: Deltas) -> Vec<Fir
             for (key, last) in &last_seen {
                 let absent = at_us.saturating_sub(*last) > window;
                 if series.entry(key.clone()).or_default().latch(absent) {
-                    fire(key, at_us, None);
+                    fire(key, at_us, None, None);
                 }
             }
             let carried = record.map(|record| series_of(rule.signal, record));
@@ -1432,7 +1447,11 @@ pub(crate) fn evaluate(row: &Value, inputs: &[Input], deltas: Deltas) -> Vec<Fir
                 }
             };
             if starts {
-                fire(&key, at_us, rule.matched(read, record));
+                let span = state.baseline.clone().map(|baseline| Span {
+                    baseline,
+                    firing: Reference::of(record),
+                });
+                fire(&key, at_us, rule.matched(read, record), span);
             }
         }
         let carries = (rule.is_run() && !rule.retention()) || rule.reports.is_some();
@@ -1457,7 +1476,7 @@ pub(crate) fn evaluate(row: &Value, inputs: &[Input], deltas: Deltas) -> Vec<Fir
                     _ => rule.run(state, rule.breach),
                 };
                 if starts {
-                    fire(key, at_us, None);
+                    fire(key, at_us, None, None);
                 }
             }
         }

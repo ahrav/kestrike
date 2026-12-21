@@ -438,3 +438,37 @@ fn an_unavailable_count_follows_the_missing_policy() {
     let (on, times) = firing_times(&breach, &again);
     assert_eq!(on, [times[WINDOW - 1], times[2 * WINDOW]]);
 }
+
+/// When a `flat` run opens on a baseline reading, its firing carries a `Span` identifying the baseline and firing
+/// records by host, boot and sequence. Both records share a host and boot. A rising record supplies the baseline
+/// for the next `flat` run. When a run consists entirely of unavailable records under `breach`, the firing's
+/// `span` is `None`.
+#[test]
+fn a_flat_firing_names_its_baseline_record_and_the_record_it_fired_on() {
+    let row = stalled();
+    let spans = |row: &Value, steps: &[Step]| -> Vec<Option<(u64, u64)>> {
+        let inputs = accepted("owner-stalled", steps);
+        (evaluate(row, &inputs, Deltas::ResetAware).iter())
+            .map(|fired| {
+                let span = fired.span.as_ref()?;
+                let writer = |record: &super::Reference| (record.host.clone(), record.boot.clone());
+                assert_eq!(writer(&span.baseline), writer(&span.firing));
+                Some((span.baseline.sequence, span.firing.sequence))
+            })
+            .collect()
+    };
+    let window = WINDOW as u64;
+    let flat = reports(&[7; WINDOW + 3]);
+    assert_eq!(spans(&row, &flat), [Some((1, window + 1))]);
+    let mut served = vec![7; 3];
+    served.extend([8; WINDOW + 1]);
+    assert_eq!(spans(&row, &reports(&served)), [Some((4, window + 4))]);
+    let mut again = vec![7; WINDOW + 3];
+    again.extend([9; WINDOW + 1]);
+    let both = [Some((1, window + 1)), Some((window + 4, 2 * window + 4))];
+    assert_eq!(spans(&row, &reports(&again)), both);
+    let mut breach = row.clone();
+    breach["missing"] = "breach".into();
+    let nulls: Vec<Step> = (0..WINDOW).map(|_| report(entry(None, 2))).collect();
+    assert_eq!(spans(&breach, &nulls), [None]);
+}
