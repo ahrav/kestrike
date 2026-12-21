@@ -3838,3 +3838,27 @@ fn an_unanswered_close_reading_stands_the_case_s_bound_below_the_last_microsecon
         (4939, reason.to_owned())
     );
 }
+
+/// A stamp is held against the one before it as its line is read, so a stamp out of its order is refused at
+/// the line that holds it, also where the file ends inside its reading. The fixture with both readings at
+/// every part is cut behind the counters of its last reading, at line 4,939. Where that reading is asked at
+/// 10,021,039, ahead of its part's end at 10,021,040, the refusal names the stamp at line 4,939, the first
+/// line out of order, where a reader that held a reading's stamps behind its two lines of bins named the
+/// missing line of bins, at line 4,940. Where the reading is asked behind the part's end, the first line the
+/// cut file lacks is that line of bins.
+#[test]
+fn a_stamp_out_of_its_order_is_refused_at_its_line_where_the_file_ends_inside_its_reading() {
+    let held = paged(&samples(Which::Volume, 3));
+    let last = page_lines("close", (10_021_041, 10_021_042, 10));
+    let cut = |asked_us: u64| {
+        let reading = page_lines("close", (asked_us, 10_021_042, 10));
+        let counters = reading.lines().next().expect("a reading's counters");
+        let cut = held.replacen(&last, &format!("{counters}\n"), 1);
+        assert_eq!(cut.lines().count(), 4939);
+        refusal(Which::Volume, &cut)
+    };
+    let early = "the part write: its close reading's request stands ahead of its end";
+    assert_eq!(cut(10_021_039), (4939, early.to_owned()));
+    let bins = "is no line page_read_latency of at most 64 bins behind a reading's counters";
+    assert_eq!(cut(10_021_041), (4940, bins.to_owned()));
+}

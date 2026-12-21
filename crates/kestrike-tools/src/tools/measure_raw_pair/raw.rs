@@ -79,7 +79,9 @@
 //!   `{"page_look":{"at_us":N,"command":WORD}}`, with `ended` or `not ended`, ahead of the part's open
 //!   reading. The reader holds these lines to their form and their stamps to the case's order, by which a
 //!   reading that returned a page stands outside every part's span and returned less than
-//!   [`PAGE_BOUND_US`] behind its request. It holds the case's latch as well, by the
+//!   [`PAGE_BOUND_US`] behind its request. Each stamp is held against the one before it as its line is
+//!   read, so a stamp out of its order is refused at the line that holds it, also where the file ends
+//!   inside its reading. The reader holds the case's latch as well, by the
 //!   `state` of each failed line and by no word of its reason, and refuses an order of lines the case cannot
 //!   write: behind a reading that is `unanswered` or `out-of-sequence`, a reading that returned a page or
 //!   holds another state than `unasked`, and an open reading with no look ahead of it; a reading that is
@@ -1181,70 +1183,42 @@ impl<R: BufRead> Opened<R> {
         }
         let after_us = before.map_or(0, |part| part.end_us);
         let behind = before.and_then(|part| part.pages.as_ref());
-        let look = match paged {
-            true => self.look(name)?,
-            false => None,
-        };
-        // The line a look stands at, where the part holds one: the line read last.
-        let looked_at = self.lines.at;
-        if paged {
-            let returned = behind.is_some_and(|pages| pages.close.is_ok());
-            self.looked(name, look, returned)?;
-        }
-        let opened = match paged {
-            true => Some(self.paged(name, "open")?),
-            false => None,
-        };
-        // The latch at the part's begin: set, and by no look read as ended.
-        let unanswered = self.latch.silent && !self.latch.ended;
-        let begin_us = self.opening(name, depth, after_us)?;
-        // A reading's request and its return, each with the line of the reading's counters.
-        let stamped = |read: &Option<(usize, Page)>, stamp: fn(&Counters) -> u64| {
-            let (line, page) = read.as_ref()?;
-            Some((stamp(page.as_ref().ok()?), *line))
-        };
-        let asked = |read: &Option<(usize, Page)>| stamped(read, |page| page.asked_us);
-        let returned = |read: &Option<(usize, Page)>| stamped(read, |page| page.returned_us);
         let settled = before.map(|part| {
             let closed = behind.and_then(|pages| pages.close.as_ref().ok());
             closed.map_or(part.end_us, |page| page.returned_us)
         });
-        // Each stamp with the line that holds it. The first stamp that stands has none before it and is never
-        // the one out of order, so the earlier part's stamp is given no line.
-        let stamps = [
-            (
-                "the part before it and its close reading",
-                settled.map(|stamp| (stamp, 0)),
-            ),
-            ("its look", look.map(|look| (look.at_us, looked_at))),
-            ("its open reading's request", asked(&opened)),
-            ("its open reading's return", returned(&opened)),
-            ("its begin", Some((begin_us, self.lines.at))),
-        ];
-        let misplaced = |(line, fault): (usize, String)| Refused {
-            line,
-            reason: format!("the part {name}: {fault}"),
+        // The stamp read last, with its name: each stamp of the part's page lines and of its two lines is
+        // held to stand at or behind it as its own line is read, so a stamp out of its order is refused at
+        // the line that holds it, whatever stands behind that line.
+        let mut last =
+            settled.map(|stamp_us| ("the part before it and its close reading", stamp_us));
+        let look = match paged {
+            true => self.look(name)?,
+            false => None,
         };
-        ordered(&stamps).map_err(misplaced)?;
-        // The first stamp behind a reading that did not return, the look of a part behind a close reading
-        // and the begin of a part behind its own open reading, stands the case's bound behind the stamp
-        // ahead of that reading: the case asks a reading behind that stamp and waits out the bound.
-        if std::mem::take(&mut self.latch.overdue) {
-            let (what, (stamp_us, line)) = match look {
-                Some(look) => ("its look", (look.at_us, looked_at)),
-                None => ("its begin", (begin_us, self.lines.at)),
-            };
-            let waited_us = stamp_us - settled.unwrap_or(0);
-            if waited_us < PAGE_BOUND_US {
-                let reason = format!(
-                    "the part {name}: {what} stands {waited_us} microseconds behind the stamp ahead of a reading that did not return, and the raw volume case writes that state {PAGE_BOUND_US} or longer behind the reading's request"
-                );
-                return Err(Refused { line, reason });
-            }
+        if paged {
+            let returned = behind.is_some_and(|pages| pages.close.is_ok());
+            self.looked(name, look, returned)?;
         }
+        if let Some(look) = look {
+            self.ordered(name, last, ("its look", look.at_us))?;
+            self.waited(name, "its look", look.at_us - settled.unwrap_or(0))?;
+            last = Some(("its look", look.at_us));
+        }
+        let opened = match paged {
+            true => Some(self.paged(name, "open", last)?),
+            false => None,
+        };
+        if let Some(Ok(page)) = &opened {
+            last = Some(("its open reading's return", page.returned_us));
+        }
+        // The latch at the part's begin: set, and by no look read as ended.
+        let unanswered = self.latch.silent && !self.latch.ended;
+        let begin_us = self.opening(name, depth, after_us)?;
+        self.ordered(name, last, ("its begin", begin_us))?;
+        self.waited(name, "its begin", begin_us - settled.unwrap_or(0))?;
         let held = (follows, schedule);
         let (samples, end_us, lag_us) = self.rows(name, (begin_us, depth), held, cap)?;
-        let ended_at = self.lines.at;
         let fault = match follows {
             Follows::Open if samples.len() != self.open_rows(schedule) => {
                 Some(match self.arm.reads_only {
@@ -1262,7 +1236,7 @@ impl<R: BufRead> Opened<R> {
             return Err(self.lines.refused(format!("the part {name} {fault}")));
         }
         let closed = match paged {
-            true => Some(self.paged(name, "close")?),
+            true => Some(self.paged(name, "close", Some(("its end", end_us)))?),
             false => None,
         };
         // A close reading that did not return was written the case's bound or longer behind its request,
@@ -1274,16 +1248,11 @@ impl<R: BufRead> Opened<R> {
                 "the close reading of the part {name} is unanswered behind the part's end at {end_us}, and the raw volume case writes that state {PAGE_BOUND_US} or longer behind the reading's request, behind the last microsecond a stamp holds"
             )));
         }
-        let stamps = [
-            ("its end", Some((end_us, ended_at))),
-            ("its close reading's request", asked(&closed)),
-        ];
-        ordered(&stamps).map_err(misplaced)?;
         if stray && self.lines.leads(page_line)? {
             return Err(self.lines.refused(mix));
         }
         let pages = opened.zip(closed);
-        let pages = pages.map(|((_, open), (_, close))| Pages {
+        let pages = pages.map(|(open, close)| Pages {
             open,
             close,
             look,
@@ -1298,6 +1267,45 @@ impl<R: BufRead> Opened<R> {
             lag_us,
             pages,
         })
+    }
+
+    /// Holds a stamp of the part `name` to the case's order at the line that holds it, the line read last:
+    /// the stamp `stamp_us`, which `what` names, stands at or behind `before`, the stamp read last ahead of
+    /// it with its name, where one stands.
+    ///
+    /// # Errors
+    ///
+    /// A stamp that stands ahead of the one before it, with the names of the two.
+    fn ordered(
+        &self,
+        name: &str,
+        before: Option<(&str, u64)>,
+        (what, stamp_us): (&str, u64),
+    ) -> Result<(), Refused> {
+        match before {
+            Some((ahead, before_us)) if stamp_us < before_us => Err(self
+                .lines
+                .refused(format!("the part {name}: {what} stands ahead of {ahead}"))),
+            _ => Ok(()),
+        }
+    }
+
+    /// Holds the first stamp behind a reading that did not return to the case's bound, at the line that
+    /// holds it, the line read last: the look of a part behind a close reading, and the begin of a part
+    /// behind its own open reading, stands `waited_us` behind the stamp ahead of that reading, and the case
+    /// asks a reading behind that stamp and waits out the bound. `what` names the stamp. The stamp is the
+    /// first behind the reading, so the reader looks for no second.
+    ///
+    /// # Errors
+    ///
+    /// A wait below [`PAGE_BOUND_US`] behind a reading that did not return.
+    fn waited(&mut self, name: &str, what: &str, waited_us: u64) -> Result<(), Refused> {
+        if std::mem::take(&mut self.latch.overdue) && waited_us < PAGE_BOUND_US {
+            return Err(self.lines.refused(format!(
+                "the part {name}: {what} stands {waited_us} microseconds behind the stamp ahead of a reading that did not return, and the raw volume case writes that state {PAGE_BOUND_US} or longer behind the reading's request"
+            )));
+        }
+        Ok(())
     }
 
     /// Reads the line of a look, `{"page_look":{"at_us":N,"command":WORD}}` with `ended` or `not ended` for
@@ -1419,8 +1427,9 @@ impl<R: BufRead> Opened<R> {
     /// in either form the module's text gives: the three lines of a reading that returned a page, or the one
     /// line of a reading that gave none, whose reason holds a character or more, with its `state` or, in a
     /// file whose failed lines hold none, without. A failed line's state is taken into the case's latch, as
-    /// [`failed`](Self::failed) holds it. Returns the reading with the line its first line stands at, the
-    /// line that holds a returned page's stamps.
+    /// [`failed`](Self::failed) holds it. `before` is the stamp read last ahead of the reading, with its
+    /// name: a returned page's request is held to stand at or behind it at the reading's first line, the
+    /// line that holds the page's stamps, ahead of its two lines of bins.
     ///
     /// # Errors
     ///
@@ -1429,15 +1438,19 @@ impl<R: BufRead> Opened<R> {
     /// reading that returned a page [`PAGE_BOUND_US`] or longer behind its request, a
     /// reading that returned a page behind one that did not return or came out of sequence, a failed line
     /// with no `state` in a file whose earlier failed lines hold one, what [`failed`](Self::failed) refuses,
-    /// and a line of bins that is missing or of another form.
-    fn paged(&mut self, name: &str, at: &str) -> Result<(usize, Page), Refused> {
+    /// a request that stands ahead of `before`, and a line of bins that is missing or of another form.
+    fn paged(
+        &mut self,
+        name: &str,
+        at: &str,
+        before: Option<(&str, u64)>,
+    ) -> Result<Page, Refused> {
         let formless = format!(
             "is no {at} reading of the statistics page of the part {name}, and the file holds both readings of every part"
         );
         let Some(value) = self.lines.value()? else {
             return Err(self.lines.refused(formless));
         };
-        let line = self.lines.at;
         let three = |value: &Value| {
             let [ops, bytes, time] = members(value, ["ops", "bytes", "time_us"])?;
             Some([integer(ops)?, integer(bytes)?, integer(time)?])
@@ -1467,7 +1480,7 @@ impl<R: BufRead> Opened<R> {
                 return Err(self.lines.refused(formless));
             };
             self.failed(name, at, state)?;
-            return Ok((line, Err(reason)));
+            return Ok(Err(reason));
         }
         if let Some([page, reason]) = members(&value, ["page", "failed"]) {
             let Some(reason) = reasoned(page, reason) else {
@@ -1479,7 +1492,7 @@ impl<R: BufRead> Opened<R> {
                 ));
             }
             self.latch.stated = Some(false);
-            return Ok((line, Err(reason)));
+            return Ok(Err(reason));
         }
         let keys = [
             "page",
@@ -1519,6 +1532,11 @@ impl<R: BufRead> Opened<R> {
             );
             return Err(self.lines.refused(fault));
         }
+        self.ordered(
+            name,
+            before,
+            (&format!("its {at} reading's request"), asked_us),
+        )?;
         let read_latency = self.bins("page_read_latency")?;
         let write_latency = self.bins("page_write_latency")?;
         let page = Counters {
@@ -1531,7 +1549,7 @@ impl<R: BufRead> Opened<R> {
             read_latency,
             write_latency,
         };
-        Ok((line, Ok(page)))
+        Ok(Ok(page))
     }
 
     /// Reads one line of a histogram's bins behind a reading's counters, `{NAME:[[LOWER_US,UPPER_US,COUNT],...]}`:
@@ -1746,29 +1764,6 @@ impl<R: BufRead> Opened<R> {
         };
         begun.map_err(|reason| self.lines.refused(reason))
     }
-}
-
-/// Holds the stamps of a part's page lines to their order: of the `stamps` that stand, each with the line
-/// that holds it, each is at or behind the one before it.
-///
-/// # Errors
-///
-/// The line of the first stamp that stands ahead of the one before it, and the names of those two.
-fn ordered(stamps: &[(&str, Option<(u64, usize)>)]) -> Result<(), (usize, String)> {
-    let mut held = stamps
-        .iter()
-        .filter_map(|(name, stamp)| stamp.map(|stamp| (*name, stamp)));
-    let Some(mut before) = held.next() else {
-        return Ok(());
-    };
-    for next in held {
-        let (stamp_us, line) = next.1;
-        if stamp_us < before.1.0 {
-            return Err((line, format!("{} stands ahead of {}", next.0, before.0)));
-        }
-        before = next;
-    }
-    Ok(())
 }
 
 /// Reads `value` as the closing line of the part `name`, which began at `begin_us` and whose rows' latest end is
