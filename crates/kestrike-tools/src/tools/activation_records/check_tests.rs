@@ -320,19 +320,24 @@ fn each_step_ahead_of_the_marked_step_stands_once_closed_with_evidence_under_the
             unshown,
             "step 4 reads `precondition-false` and has no evidence entry"
         );
-        let other = refused(mode, |record| record.steps[2].evidence[1] = false);
+        let other = refused(mode, |record| {
+            record.steps[2].evidence[1] = Some("it holds no text `shows`".into())
+        });
         assert_eq!(
             other,
-            "step 3 holds evidence entry 2, neither a counted exercise run nor a ruled decision"
+            "step 3 holds evidence entry 2, neither a counted exercise run nor a ruled decision: \
+             it holds no text `shows`"
         );
-        // One line a step, however many of its entries have no form.
+        // One line a step, however many of its entries have no form: it says what the first of
+        // them lacks.
         let others = refused(mode, |record| {
-            record.steps[2].evidence = vec![true, false, false]
+            let lacks = ["it is no object", "it holds no text `record`"];
+            record.steps[2].evidence = vec![None, Some(lacks[0].into()), Some(lacks[1].into())]
         });
         assert_eq!(
             others,
             "step 3 holds 2 evidence entries that are neither a counted exercise run nor a ruled \
-             decision, the first of them entry 2"
+             decision, the first of them entry 2: it is no object"
         );
         let unknown = refused(mode, |record| record.steps[6].result.push('s'));
         assert_eq!(
@@ -354,19 +359,21 @@ fn each_step_ahead_of_the_marked_step_stands_once_closed_with_evidence_under_the
     // stands with no entry: the partial line lists it as in part or open, with nothing closed.
     let unformed = refused(Mode::Partial, |record| {
         record.steps[1].result = "part".into();
-        record.steps[1].evidence = vec![false];
+        record.steps[1].evidence = vec![Some("it is no object".into())];
     });
     assert_eq!(
         unformed,
-        "step 2 holds evidence entry 1, neither a counted exercise run nor a ruled decision"
+        "step 2 holds evidence entry 1, neither a counted exercise run nor a ruled decision: it is \
+         no object"
     );
     let unformed = refused(Mode::Partial, |record| {
         record.steps[2].result = "open".into();
-        record.steps[2].evidence = vec![false];
+        record.steps[2].evidence = vec![Some("it is no object".into())];
     });
     assert_eq!(
         unformed,
-        "step 3 holds evidence entry 1, neither a counted exercise run nor a ruled decision"
+        "step 3 holds evidence entry 1, neither a counted exercise run nor a ruled decision: it is \
+         no object"
     );
     let bare = judged(RUNBOOK, Mode::Partial, |record| {
         record.steps[1].result = "part".into();

@@ -102,20 +102,24 @@ fn taken(member: &Taken, step: &Step<'_>, refusals: &mut Vec<String>) -> Option<
     if member.signed {
         refuse("carries a signature member, and no step ahead of the marked step is signed".into());
     }
-    let unformed = |formed: &&bool| !**formed;
-    let first = member.evidence.iter().position(|formed| !formed);
-    match (first, member.evidence.iter().filter(unformed).count()) {
+    // Each entry with no form, by its number from 1 and with what keeps it from both forms.
+    let mut unformed = member
+        .evidence
+        .iter()
+        .zip(1_usize..)
+        .filter_map(|(lacks, entry)| Some((entry, lacks.as_deref()?)));
+    match (unformed.next(), unformed.count()) {
         (None, _) => {}
-        (Some(first), 1) => refuse(format!(
-            "holds evidence entry {}, neither a counted exercise run nor a ruled decision",
-            first + 1
+        (Some((entry, lacks)), 0) => refuse(format!(
+            "holds evidence entry {entry}, neither a counted exercise run nor a ruled decision: \
+             {lacks}"
         )),
         // One line for the step, however many entries it holds: the refusals stay near the
-        // record's own size.
-        (Some(first), count) => refuse(format!(
-            "holds {count} evidence entries that are neither a counted exercise run nor a ruled \
-             decision, the first of them entry {}",
-            first + 1
+        // record's own size. The line says what the first of them lacks.
+        (Some((entry, lacks)), more) => refuse(format!(
+            "holds {} evidence entries that are neither a counted exercise run nor a ruled \
+             decision, the first of them entry {entry}: {lacks}",
+            more + 1
         )),
     }
     let state = match result {
@@ -208,8 +212,8 @@ fn signed(member: &Marked, runbook: &Runbook<'_>, refusals: &mut Vec<String>) {
 /// the marked step's member, the last of them the one for a member that is signed while a step
 /// ahead is absent or reads `part` or `open`. A step that stands more than once in `steps` gets
 /// the one sentence that counts it, and none of its members is held further; a step's evidence
-/// entries with no form get one sentence between them, and the signers that are no persons one
-/// each up to [`NAMED`] and one for the rest.
+/// entries with no form get one sentence between them, which says what the first of them
+/// lacks, and the signers that are no persons one each up to [`NAMED`] and one for the rest.
 pub fn check(record: &Record, runbook: &Runbook<'_>, mode: Mode) -> Result<Pass, Vec<String>> {
     let strict = mode == Mode::Strict;
     let marked = runbook.marked;

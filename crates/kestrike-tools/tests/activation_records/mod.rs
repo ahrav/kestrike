@@ -178,7 +178,7 @@ const BOTH: &[Edit] = &[HANDED, (SIGNED, Some(r#"["grace", "ada"]"#))];
 const ALL_CLOSED: &str = "partial: closed 1, 2, 3, 4, 5, 6, 7, 8; in part none; open none\n";
 
 #[rustfmt::skip]
-const TABLE: [Row; 28] = [
+const TABLE: [Row; 29] = [
     STRICT,
     Row { name: "the full record under --partial", args: &["--partial"], out: ALL_CLOSED, ..STRICT },
     refusal("an agent as the signer", &[(SIGNED, Some(r#"["relay-agent"]"#))], &[
@@ -237,7 +237,10 @@ const TABLE: [Row; 28] = [
         "step 5 reads `blocked` and has no evidence entry",
     ]),
     refusal("an entry of an unknown kind", &[(&["steps", "2", "evidence", "0", "record"], Some(r#""notes.txt""#))], &[
-        "step 3 holds evidence entry 1, neither a counted exercise run nor a ruled decision",
+        "step 3 holds evidence entry 1, neither a counted exercise run nor a ruled decision: its `record` reads `notes.txt`, neither `exercises.jsonl` nor `decisions.jsonl`",
+    ]),
+    refusal("a ruled decision whose id is a number, as a run's may be", &[(&["steps", "0", "evidence", "1", "id"], Some("4"))], &[
+        "step 1 holds evidence entry 2, neither a counted exercise run nor a ruled decision: it cites `decisions.jsonl` and holds no text `id`",
     ]),
     refusal("a step ahead that stands twice, in the place of the next", &[(&["steps", "7", "step"], Some("7"))], &[
         "step 7 stands 2 times in `steps`",

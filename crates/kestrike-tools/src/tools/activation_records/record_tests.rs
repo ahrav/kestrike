@@ -1,6 +1,6 @@
 //! Cases of the record's form over the two fixture records and texts changed from them.
 
-use super::{formed, read};
+use super::{read, unformed};
 use crate::json::{self, Value};
 
 const FULL: &str = include_str!("../../../tests/activation_records/fixtures/full.json");
@@ -25,8 +25,8 @@ fn the_fixture_records_read_in_their_form() {
         (fourth.step, fourth.result.as_str()),
         (4, "precondition-false")
     );
-    assert!(!fourth.holds && !fourth.signed && fourth.evidence == [true]);
-    assert_eq!(full.steps[0].evidence, [true, true]);
+    assert!(!fourth.holds && !fourth.signed && fourth.evidence == [None]);
+    assert_eq!(full.steps[0].evidence, [None, None]);
     let marked = full.marked.expect("the marked step's member stands");
     assert_eq!((marked.step, marked.signed_by.len()), (9, 0));
     assert_eq!(marked.handed_to, ["escalation_owner", "approver"]);
@@ -45,33 +45,51 @@ fn the_fixture_records_read_in_their_form() {
     assert!(partial.steps[2].evidence.is_empty());
 }
 
+/// Each entry that has neither form is kept with a clause that names the member at fault: the
+/// `record` that says which form the entry is, then that form's own member, then `shows`.
 #[test]
 fn an_evidence_entry_has_a_form_as_a_counted_run_or_a_ruled_decision_alone() {
     let (runs, rulings) = ("exercises.jsonl", "decisions.jsonl");
+    let no_run =
+        "it cites `exercises.jsonl` and holds no `run` that is a text or an integer from 0 up";
+    let with_id = "it cites `exercises.jsonl` and holds an `id`, which a ruled decision holds";
+    let with_run =
+        "it cites `decisions.jsonl` and holds a `run`, which a counted exercise run holds";
+    let no_id = "it cites `decisions.jsonl` and holds no text `id`";
+    let no_shows = "it holds no text `shows`";
+    let other = "its `record` reads `notes.txt`, neither `exercises.jsonl` nor `decisions.jsonl`";
+    #[rustfmt::skip]
     let entries = [
-        (runs, r#""shows": "s", "run": "r""#, true),
-        (runs, r#""shows": "s", "run": 7"#, true),
-        (runs, r#""shows": "s", "run": 18446744073709551615"#, true),
-        (runs, r#""shows": "s", "run": 18446744073709551616"#, false),
-        (runs, r#""shows": "s", "run": -1"#, false),
-        (rulings, r#""shows": "s", "id": "d""#, true),
-        ("notes.txt", r#""shows": "s", "run": "r""#, false),
-        (runs, r#""shows": "s", "id": "d""#, false),
-        (rulings, r#""shows": "s", "run": "r""#, false),
-        (runs, r#""shows": "s", "run": "r", "id": "d""#, false),
-        (rulings, r#""shows": "s", "id": "d", "run": 1"#, false),
-        (runs, r#""shows": "s", "run": """#, false),
-        (rulings, r#""shows": "s", "id": 4"#, false),
-        (rulings, r#""shows": " ", "id": "d""#, false),
-        (rulings, r#""id": "d""#, false),
+        (runs, r#""shows": "s", "run": "r""#, None),
+        (runs, r#""shows": "s", "run": 7"#, None),
+        (runs, r#""shows": "s", "run": 18446744073709551615"#, None),
+        (runs, r#""shows": "s", "run": 18446744073709551616"#, Some(no_run)),
+        (runs, r#""shows": "s", "run": -1"#, Some(no_run)),
+        (rulings, r#""shows": "s", "id": "d""#, None),
+        ("notes.txt", r#""shows": "s", "run": "r""#, Some(other)),
+        (runs, r#""shows": "s", "id": "d""#, Some(with_id)),
+        (rulings, r#""shows": "s", "run": "r""#, Some(with_run)),
+        (runs, r#""shows": "s", "run": "r", "id": "d""#, Some(with_id)),
+        (rulings, r#""shows": "s", "id": "d", "run": 1"#, Some(with_run)),
+        (runs, r#""shows": "s", "run": """#, Some(no_run)),
+        (rulings, r#""shows": "s", "id": 4"#, Some(no_id)),
+        (rulings, r#""shows": " ", "id": "d""#, Some(no_shows)),
+        (rulings, r#""id": "d""#, Some(no_shows)),
+        (runs, r#""run": "r""#, Some(no_shows)),
     ];
     for (record, members, expected) in entries {
         let entry = format!(r#"{{"record": "{record}", {members}}}"#);
         let value = json::parse(&entry).expect("the entry is JSON");
-        assert_eq!(formed(&value), expected, "{entry}");
+        assert_eq!(unformed(&value).as_deref(), expected, "{entry}");
     }
     let unnamed = json::parse(r#"{"shows": "s", "id": "d"}"#).expect("the entry is JSON");
-    assert!(!formed(&unnamed) && !formed(&Value::Null) && !formed(&Value::Bool(true)));
+    assert_eq!(
+        unformed(&unnamed).as_deref(),
+        Some("it holds no text `record`")
+    );
+    for value in [Value::Null, Value::Bool(true)] {
+        assert_eq!(unformed(&value).as_deref(), Some("it is no object"));
+    }
 }
 
 /// A step ahead holds a signature member where it holds the key, whatever the value under it.

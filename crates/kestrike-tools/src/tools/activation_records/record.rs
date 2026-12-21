@@ -7,7 +7,8 @@
 //! under another key than [`MARKED`]. The member under [`MARKED`] is the one that may be absent
 //! from a record that reads: the checks refuse that record. What a readable record says is
 //! judged by the checks, so [`read`] keeps a `result` as the word written, an evidence entry as
-//! whether it has a form and a signature member on a step ahead as [`Taken::signed`]. Every
+//! what keeps it from both forms, if anything does, and a signature member on a step ahead as
+//! [`Taken::signed`]. Every
 //! other member the form does not name is not read.
 
 use crate::json::{self, Object, StrictError, Value};
@@ -38,8 +39,9 @@ pub struct Taken {
     /// Whether the step's Precondition held for the change.
     pub holds: bool,
     pub result: String,
-    /// For each evidence entry in order, whether it has one of the two forms [`formed`] reads.
-    pub evidence: Vec<bool>,
+    /// For each evidence entry in order, `None` where it has one of the two forms, and
+    /// otherwise the clause [`unformed`] gives for what keeps it from both.
+    pub evidence: Vec<Option<String>>,
     /// Whether the member holds the key `signed_by`, whatever its value.
     pub signed: bool,
 }
@@ -99,22 +101,44 @@ fn texts(object: &Object, at: &str, key: &str) -> Result<Vec<String>, String> {
         .ok_or_else(|| format!("the list `{key}` of {at} holds an item that is no text"))
 }
 
-/// `formed` holds for an evidence entry of one of two forms. Each is an object with a text
-/// `shows`: a counted exercise run holds `record` reading `exercises.jsonl` beside `run`, a text
-/// or an integer from 0 to 2^64 - 1, and no `id`; a ruled decision holds `record` reading
-/// `decisions.jsonl` beside `id`, a text, and no `run`.
-fn formed(entry: &Value) -> bool {
+/// `unformed` is `None` for an evidence entry of one of two forms, and otherwise a clause that
+/// names the first member that keeps the entry from both, for the end of a refusal's sentence.
+/// Each form is an object with a text `shows`: a counted exercise run holds `record` reading
+/// `exercises.jsonl` beside `run`, a text or an integer from 0 to 2^64 - 1, and no `id`; a ruled
+/// decision holds `record` reading `decisions.jsonl` beside `id`, a text, and no `run`. The
+/// clause names `record` first, which says which of the two the entry is, then that form's own
+/// member, then `shows`.
+fn unformed(entry: &Value) -> Option<String> {
     let Value::Object(entry) = entry else {
-        return false;
+        return Some("it is no object".to_owned());
     };
     let (run, id) = (entry.get("run"), entry.get("id"));
     let counted = filled(run).is_some() || ranged(run).is_some();
-    let cites = match filled(entry.get("record")) {
-        Some("exercises.jsonl") => counted && id.is_none(),
-        Some("decisions.jsonl") => filled(id).is_some() && run.is_none(),
-        _ => false,
+    let lacks = match filled(entry.get("record")) {
+        None => "it holds no text `record`",
+        Some("exercises.jsonl") if id.is_some() => {
+            "it cites `exercises.jsonl` and holds an `id`, which a ruled decision holds"
+        }
+        Some("exercises.jsonl") if !counted => {
+            "it cites `exercises.jsonl` and holds no `run` that is a text or an integer from 0 up"
+        }
+        Some("decisions.jsonl") if run.is_some() => {
+            "it cites `decisions.jsonl` and holds a `run`, which a counted exercise run holds"
+        }
+        Some("decisions.jsonl") if filled(id).is_none() => {
+            "it cites `decisions.jsonl` and holds no text `id`"
+        }
+        Some("exercises.jsonl" | "decisions.jsonl") if filled(entry.get("shows")).is_none() => {
+            "it holds no text `shows`"
+        }
+        Some("exercises.jsonl" | "decisions.jsonl") => return None,
+        Some(other) => {
+            return Some(format!(
+                "its `record` reads `{other}`, neither `exercises.jsonl` nor `decisions.jsonl`"
+            ));
+        }
     };
-    cites && filled(entry.get("shows")).is_some()
+    Some(lacks.to_owned())
 }
 
 fn taken(value: &Value, at: &str) -> Result<Taken, String> {
@@ -132,7 +156,7 @@ fn taken(value: &Value, at: &str) -> Result<Taken, String> {
         title: string(step, at, "title")?.to_owned(),
         holds: *holds,
         result: string(step, at, "result")?.to_owned(),
-        evidence: list(step, at, "evidence")?.iter().map(formed).collect(),
+        evidence: list(step, at, "evidence")?.iter().map(unformed).collect(),
         signed: step.get("signed_by").is_some(),
     })
 }

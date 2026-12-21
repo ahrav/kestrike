@@ -86,8 +86,12 @@ its signer:
   `precondition-false` beside one that reads true;
 - an evidence entry of neither form, and a closed step with no evidence entry; a step that reads
   `part` or `open` may stand with none. An entry that is no object, or whose `shows` or `record`,
-  or the `run` or `id` of its form, is absent, blank or of another type, has neither form. A step
-  with several such entries gets one line that counts them;
+  or the `run` or `id` of its form, is absent, blank or of another type, has neither form, and
+  so has one that holds the other form's `id` or `run`. The line ends on what keeps the entry
+  from both forms, the first of: a `record` that is no text or reads another file's name, which
+  the line quotes; the `run` or the `id` at fault under the file the entry cites; a `shows` that
+  is no text. A step with several such entries gets one line that counts them and says this of
+  the first;
 - a `handed_to` that holds other than each role slot of the marked step's Action item once, with
   or without its braces, so a person's name among them;
 - a signer that is no person the marked step's Action item names outside braces, so every agent
