@@ -8,22 +8,28 @@
 //! word. The levels lie back to back in one `u64` table, level 0 first, as
 //! [`words`] sizes it.
 //!
-//! A claim with a placement takes the lowest free slot of its [`WINDOW`]
-//! slots, else the first free slot after the window, wrapping at the slot
-//! count; a claim without one takes the first free slot at or after the
-//! pool's claim cursor. A cursor search reads at most two words per level
-//! on the way up and one per level on the way down; a placement search
-//! reads one window word first, then the same bound. So a claim costs a
-//! bounded number of word reads whatever the pool's fill, and the slot it
-//! finds is the lowest free slot of its window or the nearest free slot
-//! after it.
+//! A claim with a placement takes the lowest free slot of its first
+//! [`WINDOW`] slots, else of its second window's, else the first free slot
+//! after the first window, wrapping at the slot count; a claim without one
+//! takes the first free slot at or after the pool's claim cursor. A cursor
+//! search reads at most two words per level on the way up and one per level
+//! on the way down; a placement search reads one word for each window
+//! first, then the same bound. So a claim costs a bounded number of word
+//! reads whatever the pool's fill, and the slot it finds is the lowest free
+//! slot of its first window, else of its second, or the nearest free slot
+//! after the first.
 //!
-//! The window of a key's slots is derived from its fingerprint by
-//! [`window_of`], so every path that knows the key can hint the window's
+//! The two windows of a key's slots are derived from its fingerprint by
+//! [`windows_of`], so every path that knows the key can hint the windows'
 //! record lines before it touches them: a lookup hints them beside its
 //! bucket hint, for the validation and retain that follow the bucket read,
-//! and the fill's grant hints them for the claim on targets whose atomic
-//! exchange proceeds past outstanding hints.
+//! and the fill's grant hints the first window's for the claim on targets
+//! whose atomic exchange proceeds past outstanding hints. A key claimed
+//! while its first window is full takes a slot of its second, which is drawn
+//! from the whole fingerprint and so differs between the keys of one first
+//! window; a lookup's hints then miss the record only where both windows
+//! were full at the claim (Azar, Broder, Karlin and Upfal, *Balanced
+//! Allocations*, 1994).
 
 use super::prefetch::LINE;
 use super::slot::Record;
@@ -40,6 +46,10 @@ const _: () = assert!(
         && WINDOW_LINES == 2
         && WINDOW.is_power_of_two()
 );
+
+/// Windows a key's fingerprint names: the claim's first choice and the one
+/// it takes a slot from when the first holds no free slot.
+pub(crate) const CHOICES: usize = 2;
 
 /// Bits per word, the tree's fanout.
 const FANOUT: usize = 64;
@@ -87,6 +97,22 @@ pub(crate) fn window_of(fingerprint: u64, slot_count: usize) -> Option<usize> {
     }
     let window = ((u128::from(fingerprint) * u128::from(windows)) >> 64) as usize;
     Some(window * WINDOW)
+}
+
+/// The first slots of the two windows `fingerprint` places a key in, the
+/// claim's first choice first: [`window_of`] the fingerprint, and
+/// [`window_of`] the product of the fingerprint's folded halves with an odd
+/// constant, whose high bits every bit of the fingerprint reaches. Keys
+/// that share a first window by their high halves so draw their second
+/// windows apart by their low halves. The two may be one window. `None`
+/// for a pool with fewer slots than one window.
+#[inline(always)]
+pub(crate) fn windows_of(fingerprint: u64, slot_count: usize) -> Option<[usize; CHOICES]> {
+    let second = (fingerprint ^ (fingerprint >> 32)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    Some([
+        window_of(fingerprint, slot_count)?,
+        window_of(second, slot_count)?,
+    ])
 }
 
 /// The set's words, borrowed from the control tables under the pool gate.
@@ -195,6 +221,19 @@ impl<'a> FreeSlots<'a> {
         debug_assert!(start.is_multiple_of(WINDOW) && start < self.slot_count);
         let bits = self.words[start / FANOUT] >> (start % FANOUT) & ((1 << WINDOW) - 1);
         (bits != 0).then(|| start + bits.trailing_zeros() as usize)
+    }
+
+    /// The slot a claim placed in the windows at `starts` takes: the lowest
+    /// free slot of the first window, else of the second, else the first
+    /// free slot after the first window's start, wrapping; `None` when the
+    /// set is empty. Each start is a window's first slot, as
+    /// [`first_in_window`](Self::first_in_window) takes it.
+    #[inline(always)]
+    pub(crate) fn first_placed(&self, starts: [usize; CHOICES]) -> Option<usize> {
+        let [first, second] = starts;
+        self.first_in_window(first)
+            .or_else(|| self.first_in_window(second))
+            .or_else(|| self.next_from(first))
     }
 
     /// The first free slot at or after `from`, wrapping past the slot count
@@ -330,6 +369,67 @@ mod tests {
             .map(|_| window_of(rng.next_u64() << 32, slot_count).unwrap())
             .collect();
         assert!(distinct.len() > 900, "{} windows", distinct.len());
+    }
+
+    /// A key's first window is [`window_of`] its fingerprint, and its second
+    /// is whole inside the pool as well. Fingerprints that share their high
+    /// half share a first window in a pool of 2^18 windows and spread their
+    /// second windows by their low halves: of 1000 such fingerprints more
+    /// than 900 second windows differ, where a second window read from the
+    /// high half alone would give one.
+    #[test]
+    fn a_key_s_second_window_is_whole_inside_the_pool_and_drawn_by_both_halves() {
+        assert_eq!(windows_of(7, WINDOW - 1), None);
+        for slot_count in [WINDOW, 150, 4096, 4099, 1 << 20] {
+            let mut rng = SplitMix64::new(slot_count as u64 ^ 2);
+            for _ in 0..1000 {
+                let fingerprint = rng.next_u64();
+                let [first, second] = windows_of(fingerprint, slot_count).unwrap();
+                assert_eq!(Some(first), window_of(fingerprint, slot_count));
+                assert_eq!(second % WINDOW, 0);
+                assert!(second + WINDOW <= slot_count, "{second} of {slot_count}");
+            }
+        }
+        let slot_count = 1 << 20;
+        let mut rng = SplitMix64::new(11);
+        let high = rng.next_u64() << 32;
+        let shared: Vec<[usize; CHOICES]> = (0..1000)
+            .map(|_| windows_of(high | (rng.next_u64() >> 32), slot_count).unwrap())
+            .collect();
+        assert!(shared.iter().all(|windows| windows[0] == shared[0][0]));
+        let distinct: std::collections::HashSet<usize> =
+            shared.iter().map(|windows| windows[1]).collect();
+        assert!(distinct.len() > 900, "{} second windows", distinct.len());
+    }
+
+    /// A placed claim's slot, against the rule worked by hand on a pool of
+    /// 70 slots with the windows at 8 and 40: the first window's lowest free
+    /// slot while it holds one, then the second window's, then the first
+    /// free slot after the first window's start, wrapping. A rule that
+    /// searched after the first window ahead of the second would take slot
+    /// 13 in the second step, and one that searched after the second window
+    /// would take slot 50 in the third.
+    #[test]
+    fn a_placed_claim_takes_its_first_window_then_its_second_then_the_slot_after_the_first() {
+        let slot_count = 70;
+        let mut table = vec![0u64; words(slot_count)];
+        let mut set = FreeSlots::attach(&mut table, slot_count);
+        for slot in [3, 10, 13, 42, 50] {
+            set.give(slot);
+        }
+        assert_eq!(set.first_placed([8, 40]), Some(10));
+        set.take(10);
+        assert_eq!(set.first_placed([8, 40]), Some(42));
+        set.take(42);
+        assert_eq!(set.first_placed([8, 40]), Some(13));
+        set.take(13);
+        assert_eq!(set.first_placed([8, 40]), Some(50));
+        set.take(50);
+        assert_eq!(set.first_placed([8, 40]), Some(3), "the search wraps");
+        set.take(3);
+        assert_eq!(set.first_placed([8, 40]), None);
+        set.give(9);
+        assert_eq!(set.first_placed([8, 8]), Some(9), "one window twice");
     }
 
     #[test]

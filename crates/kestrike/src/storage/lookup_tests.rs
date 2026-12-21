@@ -2065,8 +2065,13 @@ fn a_lookup_hint_requests_the_lookups_first_lines_and_touches_nothing() {
     let (reads, writes) = hints();
     storage.hint_lookup(&key(0x51));
     let (reads_after, writes_after) = hints();
-    assert_eq!(reads_after - reads, 7);
-    assert_eq!(writes_after - writes, super::free::WINDOW_LINES);
+    // The summary and both bucket lines, then the generation and version lines of each end of
+    // each of the key's two placement windows; each window's record lines are write hints.
+    assert_eq!(reads_after - reads, 3 + super::free::CHOICES * 4);
+    assert_eq!(
+        writes_after - writes,
+        super::free::CHOICES * super::free::WINDOW_LINES
+    );
     assert_eq!(
         storage.shard_report(ShardIndex(0)).unwrap().sequence,
         sequence_before

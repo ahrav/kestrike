@@ -500,9 +500,9 @@ impl<P: Platform> Storage<P> {
             .hasher
             .route_prefetching(key, &index.geometry, budget, index.prefetch(true))
             .map_err(Ending::from)?;
-        // The key's placement window, hinted beside the bucket: the walk
-        // compares the fingerprint of the resident's record, which lies in
-        // the window unless the window was full at its claim, and the
+        // The key's two placement windows, hinted beside the bucket: the
+        // walk compares the fingerprint of the resident's record, which lies
+        // in one of them unless both were full at its claim, and the
         // retirement then stamps that record, so its miss overlaps the
         // bucket's instead of following it.
         if let Some(pool) = self.live_pool() {

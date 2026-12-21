@@ -35,7 +35,7 @@
 
 use super::closing::CloseCursor;
 use super::finalize::{FinalizeCursor, Phase};
-use super::free::{WINDOW, WINDOW_LINES, window_of};
+use super::free::{WINDOW, WINDOW_LINES, window_of, windows_of};
 use super::gate::{Gate, GateError};
 use super::image::{
     EraControls, GraceCursor, LeaseControls, ParkedWord, PoolDescriptor, PoolImage,
@@ -639,9 +639,9 @@ impl<P: Platform> Storage<P> {
 
     /// The lookup's route derivation, shared with [`hint_lookup`](Self::hint_lookup)
     /// so an early hint requests the same lines the lookup's own derivation
-    /// does. The key's placement window is hinted with the bucket because a
-    /// hit validates and retains a record in that window unless the window
-    /// was full at claim time.
+    /// does. The key's two placement windows are hinted with the bucket
+    /// because a hit validates and retains a record in one of them unless
+    /// both were full at claim time.
     #[inline(always)]
     pub(super) fn route_hinted(&self, index: &IndexOwner, key: &Key) -> Option<KeyRoute> {
         let route = index
@@ -1052,33 +1052,38 @@ impl Pool {
         hint_read(self.records().as_ptr().wrapping_add(slot).cast());
     }
 
-    /// Write hints for the record lines of the placement window
-    /// `fingerprint` names, when the pool has one: the lines a claim for the
-    /// key writes and a lookup of it validates and retains on. Only
+    /// Write hints for the record lines of the two placement windows
+    /// `fingerprint` names, when the pool has one: the lines a lookup of the
+    /// key validates and retains on, and of the first window the lines a
+    /// claim for the key writes while that window holds a free slot. Only
     /// addresses are formed.
     #[inline(always)]
     pub(super) fn prefetch_window(&self, fingerprint: u64) {
-        if let Some(start) = window_of(fingerprint, self.descriptor().slot_count) {
-            self.prefetch_window_records(start);
+        if let Some(starts) = windows_of(fingerprint, self.descriptor().slot_count) {
+            for start in starts {
+                self.prefetch_window_records(start);
+            }
         }
     }
 
     #[inline(always)]
     pub(super) fn prefetch_read_window(&self, fingerprint: u64) {
-        if let Some(start) = window_of(fingerprint, self.descriptor().slot_count) {
-            self.prefetch_window_records(start);
-            // SAFETY: as for `try_lock`.
-            unsafe {
-                let tables = &self.image.tables;
-                tables.prefetch_generation(&self.control, start);
-                tables.prefetch_generation(&self.control, start + WINDOW - 1);
-                tables.prefetch_version(&self.control, start);
-                tables.prefetch_version(&self.control, start + WINDOW - 1);
+        if let Some(starts) = windows_of(fingerprint, self.descriptor().slot_count) {
+            for start in starts {
+                self.prefetch_window_records(start);
+                // SAFETY: as for `try_lock`.
+                unsafe {
+                    let tables = &self.image.tables;
+                    tables.prefetch_generation(&self.control, start);
+                    tables.prefetch_generation(&self.control, start + WINDOW - 1);
+                    tables.prefetch_version(&self.control, start);
+                    tables.prefetch_version(&self.control, start + WINDOW - 1);
+                }
             }
         }
     }
 
-    /// Write hints for every line a slot of the placement window
+    /// Write hints for every line a slot of the first placement window
     /// `fingerprint` names is written through by its claim and its
     /// publication's bind: the window's record lines and, from the gate-held
     /// tables, the free-slot word, the tail and the policy `next` link of
@@ -1202,7 +1207,7 @@ impl Pool {
     /// were exhausted and quarantined: the claim's search order over the
     /// current free set.
     pub(super) fn claim_order(&self, fingerprint: Option<u64>, count: usize) -> Vec<usize> {
-        use super::free::{FreeSlots, window_of, words};
+        use super::free::{FreeSlots, windows_of, words};
         let slot_count = self.descriptor().slot_count;
         let mut access = self.lock().unwrap();
         let mut tables = access.tables();
@@ -1214,11 +1219,11 @@ impl Pool {
                 set.give(slot);
             }
         }
-        let window = fingerprint.and_then(|fingerprint| window_of(fingerprint, slot_count));
+        let window = fingerprint.and_then(|fingerprint| windows_of(fingerprint, slot_count));
         let mut order = Vec::with_capacity(count);
         while order.len() < count {
             let next = match window {
-                Some(start) => set.first_in_window(start).or_else(|| set.next_from(start)),
+                Some(starts) => set.first_placed(starts),
                 None => set.next_from(cursor),
             };
             let Some(slot) = next else { break };

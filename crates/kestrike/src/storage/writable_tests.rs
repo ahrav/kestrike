@@ -145,7 +145,8 @@ fn drain_pool(storage: &Storage<TestPlatform>) {
 }
 
 /// The slot the next claim for `k` takes: the lowest free slot of the key's
-/// placement window, or the first free slot after it.
+/// first placement window, else of its second, or the first free slot after
+/// the first.
 pub(super) fn next_slot(storage: &Storage<TestPlatform>, k: &Key) -> usize {
     let fingerprint = storage.route(k).unwrap().fingerprint();
     storage

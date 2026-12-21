@@ -385,7 +385,8 @@ impl<P: Platform> Storage<P> {
         };
         let image = index.image.shard(shard).ok_or(BeginError::Contended)?;
         // A granted attempt reserves next, claiming a slot in the key's
-        // placement window and writing its record and tables; hinting those
+        // first placement window while it holds a free one and writing its
+        // record and tables; hinting those
         // lines before the gate lets the misses overlap the grant. Skipped
         // where the gate's exchange would wait for the hints.
         if !RMW_WAITS_FOR_HINTS && let Some(pool) = self.live_pool() {

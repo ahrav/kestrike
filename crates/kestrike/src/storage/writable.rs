@@ -1440,7 +1440,7 @@ type Checked<'s> = (
     (usize, usize),
 );
 
-/// Verifies the decision against the live storage and claims the one extent of an object the decision admits as one, with its slot from the key's placement window, sharing the caller's budget; the cutoff is read before the gate attempt and again under the pool gate.
+/// Verifies the decision against the live storage and claims the one extent of an object the decision admits as one, with its slot from the key's placement windows, sharing the caller's budget; the cutoff is read before the gate attempt and again under the pool gate.
 #[inline(always)]
 fn claim<'s, P: Platform>(
     storage: &'s Storage<P>,

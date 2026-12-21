@@ -9,7 +9,7 @@ use std::sync::{Arc, Barrier};
 
 use super::batch::{BatchError, BatchSlot};
 use super::budget::WorkBudget;
-use super::free::WINDOW_LINES;
+use super::free::{CHOICES, WINDOW_LINES};
 use super::lookup::{ACQUISITION, GUARD_STEPS, INTERPOSE, LookupError, Pause};
 use super::lookup_tests::{hit_key, place_record, replace};
 use super::lookup_tests::{paused, paused_with};
@@ -112,7 +112,8 @@ fn derivations() -> usize {
 }
 
 /// Write hints on this thread since the last call: the batch's are the
-/// placement-window hints, [`WINDOW_LINES`] per route staged with a
+/// placement-window hints, [`WINDOW_LINES`] for each of the [`CHOICES`]
+/// windows of a route staged with a
 /// summary that admits its tag, and one record hint per candidate an
 /// element validates.
 fn write_hints() -> usize {
@@ -672,11 +673,11 @@ fn a_spent_budget_stops_the_lookahead() {
     assert_eq!(hits(&funded), WIDE);
     // Every key is present, so every route derived ahead is staged once,
     // by the prologue, the second iteration's catch-up or a later
-    // iteration's one step, and hints its bucket and placement window; each
+    // iteration's one step, and hints its bucket and both placement windows; each
     // hit's validation hints its record.
     assert_eq!(
         (derivations(), write_hints()),
-        (WIDE, WINDOW_LINES * WIDE + WIDE)
+        (WIDE, CHOICES * WINDOW_LINES * WIDE + WIDE)
     );
     drop(funded);
 
@@ -706,7 +707,7 @@ fn a_spent_budget_stops_the_lookahead() {
         (derivations(), write_hints()),
         (
             derived_through(&storage, prologue_and_first_iteration),
-            WINDOW_LINES * STAGE + 1
+            CHOICES * WINDOW_LINES * STAGE + 1
         )
     );
     // The hit pinned; the elements refused after it could not pay their
@@ -789,7 +790,7 @@ fn a_close_stops_the_lookahead() {
         (derivations(), write_hints()),
         (
             derived_through(&storage, prologue_and_two_iterations),
-            WINDOW_LINES * (STAGE + 2) + 1
+            CHOICES * WINDOW_LINES * (STAGE + 2) + 1
         )
     );
     assert_eq!(intervals(&storage, &reader), 1);

@@ -27,10 +27,10 @@
 //! `DEPTH - STAGE` lookups earlier, is read. When it excludes the key's tag,
 //! the key's search ends at the summary and so does its lookahead; when it
 //! admits the tag, both lines of its base bucket and the two record lines
-//! of its placement window are hinted, so those misses overlap the `STAGE`
-//! lookups before it. The two bucket lines hold the control word, link and
-//! all fourteen pairs, and the window lines hold the record of every key the
-//! window placed. Last, position `i + PEEK`'s base bucket, hinted
+//! of each of its two placement windows are hinted, so those misses overlap
+//! the `STAGE` lookups before it. The two bucket lines hold the control word,
+//! link and all fourteen pairs, and a window's lines hold the record of
+//! every key the window placed. Last, position `i + PEEK`'s base bucket, hinted
 //! `STAGE - PEEK` lookups earlier, is read for the pair that carries the
 //! key's tag, and the record line of the slot that pair names is hinted for
 //! reading, so that line's miss overlaps the `PEEK` lookups before it. A
@@ -460,7 +460,7 @@ fn resolve<'s>(
 
 /// Reads `next`'s chain summary, hinted when its route was derived, and,
 /// when the summary admits the route's tag, hints both lines of its base
-/// bucket for reading and the record lines of its placement window in
+/// bucket for reading and the record lines of its two placement windows in
 /// `pool` for writing. The read runs outside any pin or sequence check: a
 /// stale word skips or wastes hints alone, and the lookup reads its summary
 /// again under its own bracket.
@@ -474,10 +474,10 @@ fn stage(pool: Option<&Pool>, next: &Entry<'_>) {
 
 /// Reads `next`'s base bucket, hinted when its route was staged, and hints
 /// for reading the record line of the slot that the lowest pair carrying
-/// the route's tag names. A key claimed while its placement window was full
-/// has its record outside the window's lines, and this hint is the one that
-/// reaches it; a record inside the window is asked for again by its own
-/// line. The slot comes from an unpinned read, so the hint asks for the
+/// the route's tag names. A key claimed while both of its placement windows
+/// were full has its record outside the windows' lines, and this hint is the
+/// one that reaches it; a record inside a window is asked for again by its
+/// own line. The slot comes from an unpinned read, so the hint asks for the
 /// line without taking it from a core that is writing it; the lookup's
 /// validation asks for it for writing once its own scan names the slot. A
 /// summary that excludes the tag left the bucket unhinted, so the bucket is
@@ -496,9 +496,9 @@ fn peek(pool: &Pool, next: &Entry<'_>) {
     }
 }
 
-/// The hint requests both lines of `next`'s base bucket and its placement
-/// window's record generations for reading, and the window's record lines in
-/// `pool` for writing.
+/// The hint requests both lines of `next`'s base bucket and the record
+/// generations of its two placement windows for reading, and the windows'
+/// record lines in `pool` for writing.
 #[inline(always)]
 fn hint_search(pool: Option<&Pool>, next: &Entry<'_>) {
     let first = std::ptr::from_ref(next.start).cast::<u8>();

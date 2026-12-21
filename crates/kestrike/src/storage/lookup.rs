@@ -773,8 +773,9 @@ fn validate<'s, P: Platform>(
     }
     // A write hint for the record's line ahead of its first load requests
     // the line exclusive in one transfer, for the word load and the
-    // retain's exchange that follows. When the record lies in the key's
-    // placement window, the window's hint requested the same line earlier;
+    // retain's exchange that follows. When the record lies in one of the
+    // key's two placement windows, the window's hint requested the same
+    // line earlier;
     // a reader on another core that retains this object or its line
     // neighbour takes the line back in between.
     pool.prefetch_record(slot);

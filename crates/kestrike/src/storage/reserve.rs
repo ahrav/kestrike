@@ -36,10 +36,11 @@
 //! partitions sum to their totals at every observable point.
 //!
 //! Placement. A claim made for a key takes the lowest free slot of the
-//! key's placement window (`free::window_of` the fingerprint), so the
-//! records of a window's keys share its two cache lines and a lookup that
-//! hints the window finds the record it validates already local; a window
-//! with no free slot yields the first free slot after it, wrapping at the
+//! key's first placement window, else of its second (`free::windows_of`
+//! the fingerprint), so the records of a window's keys share its two
+//! cache lines and a lookup that hints both windows finds the record it
+//! validates already local; two windows with no free slot yield the
+//! first free slot after the first, wrapping at the
 //! slot count. A claim without a key takes the first free slot at or after
 //! the pool's claim cursor and moves the cursor past it, so such claims
 //! visit the slots in index order.
@@ -71,7 +72,7 @@ use super::allocation::{AllocationId, ExtentReservation};
 use super::blocks::{Block, BlockArena};
 use super::budget::{BudgetExhausted, WorkBudget, WorkKind};
 use super::extent::{ExtentAllocator, ExtentLocator, ExtentRefusal, HeldPhase};
-use super::free::window_of;
+use super::free::{CHOICES, windows_of};
 use super::gate::GateError;
 use super::held::Held;
 use super::layout::{AllocationLayout, IO_UNIT, LayoutError};
@@ -286,7 +287,7 @@ impl<P: Platform> Storage<P> {
         Ok(reservation)
     }
 
-    /// Claims a slot and an extent for `layout` under one nonblocking gate try, the slot from the placement window `fingerprint` names when the pool has one, else from the claim cursor.
+    /// Claims a slot and an extent for `layout` under one nonblocking gate try, the slot from the two placement windows `fingerprint` names when the pool has one, else from the claim cursor.
     ///
     /// Preconditions: `live` is this storage's volume, `layout` satisfies the root caps, and the caller read the cutoff open.
     ///
@@ -326,7 +327,8 @@ impl<P: Platform> Storage<P> {
         // Under the gate, so a gate exchange that waits for hints has
         // completed; the claim's record exchange, the revalidation's shard-gate
         // exchange and the bind's gate exchange then wait once for every line
-        // the claim, the place claim and the bind store through, the window's
+        // a claim into the key's first window, the place claim and the bind store
+        // through, that window's
         // records and tables and the bucket's summary and both bucket lines,
         // in parallel.
         if let Some(fingerprint) = fingerprint {
@@ -334,7 +336,7 @@ impl<P: Platform> Storage<P> {
             self.prefetch_bucket(fingerprint, true);
         }
         let window = fingerprint
-            .and_then(|fingerprint| window_of(fingerprint, live.descriptor().slot_count));
+            .and_then(|fingerprint| windows_of(fingerprint, live.descriptor().slot_count));
         // Both outcomes of the claim end the hold through `release`, one
         // release store, so from here the hold's drop is a panic of the
         // claim, and that drop poisons the gate also in a reservation made by
@@ -399,7 +401,7 @@ fn claim(
     access: &mut PoolAccess<'_>,
     live: &Pool,
     layout: &AllocationLayout,
-    window: Option<usize>,
+    window: Option<[usize; CHOICES]>,
     budget: &mut WorkBudget,
 ) -> Result<Claim, ReserveError> {
     let tables = &mut access.tables();
@@ -595,8 +597,8 @@ pub(crate) enum RestoreRefusal {
 
 /// Steps one slot take needs affordable before it runs: the take and the give-back that restores the slot when its extent is refused.
 pub(crate) const TAKE_BUNDLE: usize = 2;
-/// Takes free slots from the set, the lowest free slot of `window` or the
-/// first free slot after it, or the first at or after the claim cursor
+/// Takes free slots from the set, the slot `FreeSlots::first_placed` gives
+/// the two windows of `window`, or the first at or after the claim cursor
 /// without a window, until one can advance its incarnation, quarantining
 /// each exhausted one for good, and returns the slot and the incarnation
 /// the claim installs once its extent is reserved. Each inspected free
@@ -618,16 +620,14 @@ pub(crate) const TAKE_BUNDLE: usize = 2;
 pub(super) fn take_slot(
     tables: &mut Tables<'_>,
     live: &Pool,
-    window: Option<usize>,
+    window: Option<[usize; CHOICES]>,
     budget: &mut WorkBudget,
 ) -> Result<(usize, u32), ReserveError> {
     loop {
         let cursor = tables.state.cursor_claim;
         let free = tables.free_slots();
         let found = match window {
-            Some(start) => free
-                .first_in_window(start)
-                .or_else(|| free.next_from(start)),
+            Some(starts) => free.first_placed(starts),
             None => free.next_from(cursor),
         };
         let Some(slot) = found else {
@@ -667,7 +667,7 @@ pub(super) fn take_slot(
 /// set, where its claim took it; a take without a window also moves the
 /// claim cursor back to the slot, so the next such claim takes it again.
 #[inline(always)]
-pub(super) fn restore_slot(tables: &mut Tables<'_>, window: Option<usize>, slot: usize) {
+pub(super) fn restore_slot(tables: &mut Tables<'_>, window: Option<[usize; CHOICES]>, slot: usize) {
     tables.free_slots().give(slot);
     if window.is_none() {
         tables.state.cursor_claim = slot;

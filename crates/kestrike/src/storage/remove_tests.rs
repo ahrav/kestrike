@@ -1539,8 +1539,11 @@ fn an_invalidation_hints_the_keys_placement_window() {
         .invalidate(&key(0x13), TRIES, &mut budget())
         .unwrap();
     assert_eq!(absent.removed, None);
-    // The route's summary and both bucket lines, then the window's lines.
-    assert_eq!(writes() - before, 3 + super::free::WINDOW_LINES);
+    // The route's summary and both bucket lines, then the lines of both windows.
+    assert_eq!(
+        writes() - before,
+        3 + super::free::CHOICES * super::free::WINDOW_LINES
+    );
 }
 
 /// Resident invalidation calls `prefetch_slot` twice and `prefetch_retirement` once to request retirement and slot-return lines before the pool gate.
@@ -1565,7 +1568,7 @@ fn an_invalidation_of_a_resident_hints_its_retirement_and_return_lines() {
         .unwrap();
     assert!(present.removed.is_some());
     let (after_writes, after_reads) = hints();
-    let absent_key = 3 + super::free::WINDOW_LINES;
+    let absent_key = 3 + super::free::CHOICES * super::free::WINDOW_LINES;
     let (record_and_link, retirement_entries) = (2, 7);
     assert_eq!(
         after_writes - writes,

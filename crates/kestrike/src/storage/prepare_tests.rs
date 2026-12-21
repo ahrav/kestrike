@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::batch_tests::{key, publish, ready};
 use super::budget::WorkBudget;
+use super::free::CHOICES;
 use super::lookup::LookupError;
 use super::owner::Storage;
 use super::prefetch::READ_HINTS;
@@ -384,9 +385,9 @@ fn each_summary_is_hinted_depth_positions_ahead() {
 const WIDTH: usize = DEPTH + 4;
 
 /// Read hints one staged route takes when its summary admits its tag: both
-/// lines of its base bucket, then the generation line and the version line
-/// of each end of its placement window.
-const SEARCH_READS: usize = 2 + 2 + 2;
+/// lines of its base bucket, then, for each of its two placement windows,
+/// the generation line and the version line of each end of the window.
+const SEARCH_READS: usize = 2 + CHOICES * (2 + 2);
 
 /// `key`'s base bucket and chain summary in `storage`'s index.
 fn search_start<'s>(storage: &'s Storage<TestPlatform>, key: &Key) -> (&'s Bucket, &'s AtomicU64) {

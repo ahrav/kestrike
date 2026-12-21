@@ -987,8 +987,8 @@ pub(crate) fn object_key(n: u8) -> [u8; 32] {
 }
 
 /// The index shard that the key of object `n` routes to under `storage`'s hasher and geometry, and the first slot of
-/// the key's placement window in `storage`'s pool: a fill of the key takes the lowest free slot of that window, or
-/// the first free slot after it when the window holds none.
+/// the key's first placement window in `storage`'s pool: a fill of the key takes the lowest free slot of that window
+/// while it holds one.
 pub(crate) fn placed(storage: &Storage<TestPlatform>, n: u8) -> (usize, usize) {
     let route = (storage.route(&key(n))).expect("an indexed storage with an enabled shard");
     let slots = storage.pool().descriptor().slot_count;

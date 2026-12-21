@@ -5,7 +5,7 @@
 //! or grows.
 //! Links are indices into these tables, never pointers and never bytes inside
 //! payload. The free slots form the `free` module's set: a claim takes the lowest free slot of
-//! its key's placement window, or the first free slot after it, and a claim
+//! its key's first placement window, else of its second, or the first free slot after the first, and a claim
 //! without a key takes the first free slot at or after the claim cursor; a
 //! return gives the slot back to the set and a reservation refused after its
 //! claim gives its slot back unchanged.

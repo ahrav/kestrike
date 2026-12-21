@@ -738,7 +738,7 @@
       "anchors": [
         {"path": "crates/kestrike/src/sim/cut/identity.rs", "quote": "Self::Reuse => \"reuse\","},
         {"path": "crates/kestrike/src/storage/volume/warm.rs", "quote": "fn hold(&mut self)", "digest": "b27464b30a6a973b5cc2979c0c995d2f968555423f366805aa72cc882abde8c4"},
-        {"path": "crates/kestrike/src/storage/reserve.rs", "quote": "fn claim(", "digest": "f6e0613851e98251b08ca4fc97820fd0454eb1c616fb318a066eb3c5b483c7e8"}
+        {"path": "crates/kestrike/src/storage/reserve.rs", "quote": "fn claim(", "digest": "e43af6e1fd52fc4538542468237726214ea8e9e7401161eeab737a888cf14a4f"}
       ],
       "note": "`hold` rebuilds the allocator with exactly the restored extents held, so every other unit is free, and a later fill's `claim` reserves an extent. The model's `Free` reads the old process's queue; the code rests on the stop proof the restart takes before the fencing boundary."
     },
