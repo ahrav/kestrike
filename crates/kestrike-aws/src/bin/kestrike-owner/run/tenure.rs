@@ -13,7 +13,33 @@
 //!   key of that page is refused `Contended` and a GET for the absent entry misses; a page that is gone,
 //!   went back or passes its cap refuses the open at the fence. The store is the state directory's file
 //!   store under the owner lock, which this process holds from ahead of the client to its end, so no other
-//!   process writes a page in that window.
+//!   process writes a page in that window. The step is a restart's and a fresh acquisition's. The driver
+//!   calls none for a standby role, so a takeover serves in this process without it, and what stands on
+//!   its road is the library's own: ahead of its write, step 1 of `failover::takeover` (the volume's layout
+//!   passes `Layout::check_floor` and holds the checkpoint the shard record names, `restart::layout_holds`;
+//!   the record's page cap holds an empty coverage page, `Fencing::page_bytes`); behind its write, the
+//!   install's own reads (INSTALL-ONCE and INSTALL-REVALIDATES of the withheld attach), the fence of every
+//!   coverage page at its step 9 (`Fencing::fenced`), which keeps a page's saturation and refuses one that
+//!   is gone, went back or passes its cap, and the bring-up's check of the attach shape against the
+//!   device. Nothing on that road holds the volume record's layout to the plan's ahead of the write: a
+//!   layout the plan does not hold is refused behind it, at the attach, and the takeover's tenure then ends
+//!   held.
+//! - WAIT-AS-STAGED: a role read that names this host standby waits inside the incarnation function, and
+//!   the controller the stage attached stays as the bring-up left it through that wait: attached, its
+//!   medium withheld, the handle in the stage's place. This file gives the wait its clock, its window, the
+//!   step that persists the local record and the link the start's producer feeds, and none of them reaches
+//!   the handle. An authority is installed on it by a takeover's connect alone, which the driver calls
+//!   behind that takeover's acknowledged write; the takeover fences and serves at `E + 1` in this process.
+//!   A named standby's wait is told apart from two other ends: an unnamed role returns `Waits` with no wait
+//!   run, and a park follows an exit and the stop of what the incarnation left (STOP-ORDER).
+//! - INSTALL-BY-ROAD: the connect installs by the road the driver's own calls named ahead of it, and never
+//!   by a road it was not told. The vetting step names a fresh acquisition or a restart. The first reading
+//!   of the wait's clock names a standby, whose connect is a takeover's: the driver reads that clock for a
+//!   standby role alone. A fresh acquisition takes `install_fresh`. A restart and a takeover take
+//!   `install_restart`, each over the state directory's record read through the stage's owner lock: the
+//!   record the restart's second step checked, and the record the takeover's second step read. A connect
+//!   with no road named installs nothing and leaves the handle with the stage. No vetting step of a
+//!   restart or a fresh acquisition runs on a takeover's road, and none is claimed.
 //! - STOP-ORDER: the stop takes the disk side to its proven stop first, the driver or the fencer's table it
 //!   is handed or the controller no connect took, and then the port, whose stop proves its DMA off. Behind
 //!   either stop unproven, and behind a custody that holds its driver or dropped it, the process is kept
@@ -44,6 +70,7 @@ use kestrike::failover::report::{Ended as Label, RecoveryStatus};
 use kestrike::failover::restart::LocalSource;
 use kestrike::host::config::Config;
 use kestrike::host::cycle::CycleEnd;
+use kestrike::host::duties::STATUS_US;
 use kestrike::host::incarnation::{
     Announce, Composition, Device, Ending, Held, Opening, Serving, Stopped,
 };
@@ -61,6 +88,8 @@ use kestrike::storage::store::{Client, Store, WatermarkLog};
 use kestrike::storage::{BootClock, CpuSet, LinuxPlatform, ServingClock, SpdkAttachError, Storage};
 
 use super::hold::hold;
+use super::lines::say;
+use super::nominations::{JOIN, Nominations};
 use super::stage::Stage;
 
 /// The tries of the `Starting` publication and of each hand-over of a final status: no agent takes a status
@@ -75,12 +104,35 @@ const ROLL_US: u64 = 10_000_000;
 const CHECK_US: u64 = 10_000;
 /// The longest one call of a park sleeps, in microseconds, so a stop request ends a park within it.
 const SLICE_US: u64 = 50_000;
-/// The period of a park's role reads, in microseconds.
+/// The period of a park's role reads, and of the role reads of a standby's wait, in microseconds.
 const PARK_US: u64 = 1_000_000;
+/// The detector window a standby's wait is told, in microseconds: two status periods. The wait bounds each
+/// call of its view period by half its window and by one status period at the most, so under this window it
+/// reads the link's inbox once a status period, the pace of its own publications. On a host with an agent the
+/// window is the agent's detector window, the lifetime of a nomination at its mint. This process holds no
+/// agent and the configuration states no detector window, so the value is the lab composition's own: a
+/// nomination's expiry is its sender's, read against the boot clock.
+const WINDOW_US: u64 = 2 * STATUS_US;
+
+/// The sequence whose connect the driver calls, as the driver's own calls named it ahead of that connect
+/// (INSTALL-BY-ROAD).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Road {
+    /// The driver named none: no vetting step ran and no wait read its clock.
+    Unnamed,
+    /// The vetting step ran for a fresh first acquisition.
+    Fresh,
+    /// The vetting step ran for a restart.
+    Restart,
+    /// A standby's wait read its clock: a connect behind it is a takeover's, behind that takeover's
+    /// acknowledged write.
+    Takeover,
+}
 
 /// What the start hands the body beside the dataplane: the gates, the plan and the configuration it was
-/// built from, the run and the label of the volume's last end, the inputs of the sequences, the store's
-/// client, the host-local records, the storage, and the process's stop flag and two handoffs.
+/// built from, the run and the label of the volume's last end, the link and the producer of its nominations,
+/// the inputs of the sequences, the store's client, the host-local records, the storage, and the process's
+/// stop flag and two handoffs.
 pub(crate) struct Parts<'p, 'l, S: Store, L: WatermarkLog> {
     pub(crate) gate: &'p HostGate,
     pub(crate) standby: StandbyGate,
@@ -89,6 +141,10 @@ pub(crate) struct Parts<'p, 'l, S: Store, L: WatermarkLog> {
     pub(crate) keys: Keys<'p>,
     pub(crate) run: Run,
     pub(crate) ended: Option<Label>,
+    /// The link the incarnation publishes to and whose inbox a standby's wait takes its nominations from.
+    pub(crate) link: &'p Link,
+    /// The producer that feeds the link's inbox, whose line the body says once it ended.
+    pub(crate) nominations: &'p Nominations,
     pub(crate) inputs: Inputs,
     pub(crate) client: Client<S, L>,
     pub(crate) local: FreshRecords<'l>,
@@ -104,7 +160,9 @@ pub(crate) struct Parts<'p, 'l, S: Store, L: WatermarkLog> {
 /// How the body's incarnation ended.
 #[derive(Debug)]
 pub(crate) enum Outcome {
-    /// The records name this host standby or in no role.
+    /// The records name this host in no role: the incarnation function ran no sequence and no wait. A host
+    /// the records name standby never ends so: its wait runs inside the incarnation function and ends
+    /// through an exit.
     Waits(Role),
     Ended {
         /// The incarnation's one exit.
@@ -139,6 +197,8 @@ where
         keys,
         run,
         ended,
+        link,
+        nominations,
         inputs,
         client,
         mut local,
@@ -151,7 +211,6 @@ where
     } = parts;
     let (arena, registration) = (dataplane.arena, dataplane.registration);
     let volume = inputs.holder().volume;
-    let link = Link::default();
     let unbound = |_: Host| None::<InstanceId>;
     let (mut listing, mut refusals) = (config.listing(volume), Refusals::default());
     let mut recovery = RecoveryStatus::NO_ATTEMPT;
@@ -165,22 +224,47 @@ where
         last.set(turns.now_us().unwrap_or(last.get()));
         last.get()
     };
-    // The role the vetting step was called with, which the connect installs its authority for.
-    let role = Cell::new(None::<Role>);
+    // The road the driver's calls named, which the connect installs by (INSTALL-BY-ROAD).
+    let road = Cell::new(Road::Unnamed);
     let vet =
         |client: &mut Client<S, L>, named: Role, volume: &VolumeRecord, shard: &ShardRecord| {
-            role.set(Some(named));
+            match named {
+                Role::Fresh => road.set(Road::Fresh),
+                Role::Restart => road.set(Road::Restart),
+                // The driver vets a restart and a fresh acquisition alone.
+                Role::Standby { .. } | Role::Unnamed | Role::Retired => {}
+            }
             plan.vet(client, volume, shard)
         };
+    // The wait's clock reads the timeline of the turn clock, and its first reading names the standby's road:
+    // the driver reads it for a standby role alone, ahead of each takeover it starts.
+    let mut witness = || {
+        if road.get() == Road::Unnamed {
+            road.set(Road::Takeover);
+        }
+        now_us()
+    };
+    // The step a standby's enrollment persists the local record by, under the stage's owner lock, which the
+    // host-local records read through as well.
+    let mut persist = |key| stage.lock.persist_standby(stage.host, metadata, key);
     let install = Cell::new(None::<String>);
     let connect = || {
         let unconnected = |refused| Err(ConnectError::Attach(SpdkAttachError::Authority(refused)));
+        let fresh = match road.get() {
+            // No call of the driver named the sequence: nothing is installed, and the handle stays the
+            // stage's for its stop.
+            Road::Unnamed => return unconnected(AdmissionError::Binding),
+            Road::Fresh => true,
+            Road::Restart | Road::Takeover => false,
+        };
         let Some(pending) = stage.take() else {
             return unconnected(AdmissionError::Binding);
         };
-        let connected = match role.get() {
-            Some(Role::Fresh) => pending.install_fresh(metadata, registration),
-            _ => match LocalSource::local(stage.lock) {
+        let connected = match fresh {
+            true => pending.install_fresh(metadata, registration),
+            // The record the restart's second step checked, or the one the takeover's second step read:
+            // the state directory's, through the stage's owner lock, which the install holds it to again.
+            false => match LocalSource::local(stage.lock) {
                 Ok(record) => pending.install_restart(registration, record),
                 Err(_) => {
                     // The handle goes back to the stage for its stop: no install ran on it.
@@ -197,7 +281,7 @@ where
     let (mut opens, mut record, mut sink) = (out, err, err);
     let composition = Composition {
         announce: Announce {
-            link: &link,
+            link,
             run,
             ended,
             tries: TRIES,
@@ -240,6 +324,9 @@ where
             status_us: None,
         },
         stop,
+        witness_us: &mut witness,
+        window_us: WINDOW_US,
+        persist: &mut persist,
         record: &mut record,
         sink: &mut sink,
         opens: &mut opens,
@@ -290,6 +377,10 @@ where
                 Ok::<(), Infallible>(())
             },
             |bound_us: u64| {
+                // The producer's line, once, where it ended while a wait or a park ran.
+                if let Some(line) = nominations.ended() {
+                    say(err, line);
+                }
                 let slice = bound_us.min(SLICE_US);
                 std::thread::sleep(Duration::from_micros(slice));
                 parked += slice;
@@ -302,6 +393,17 @@ where
         )
     });
     let install = install.take();
+    // The tenure ended: the producer ends with it, and its line is said where no wait or park said it.
+    let (line, joined) = nominations.finish(JOIN);
+    if let Some(line) = line {
+        say(err, line);
+    }
+    if !joined {
+        say(
+            err,
+            "the nominations' producer is inside a read of standard input and is kept unjoined",
+        );
+    }
     let (returned, outcome) = match incarnated {
         Incarnated::Waits {
             role, transport, ..

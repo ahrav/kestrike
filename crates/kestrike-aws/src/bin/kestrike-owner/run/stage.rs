@@ -10,7 +10,10 @@
 //! under it: it resets
 //! and connects this host's own controller with no authority and the medium withheld, ahead of the ownership
 //! sequence's records, and sends no reservation command and no read or write. The sequence's connect takes
-//! the handle from the stage's place and installs its authority on it, once. The attach reads no canary and
+//! the handle from the stage's place and installs its authority on it, once. Where the records name this host
+//! standby, the handle stays in that place through the wait and no call of this stage reaches the controller:
+//! a takeover's connect takes it, behind that takeover's acknowledged write, and a wait that ends with no
+//! takeover leaves it for the stage's stop. The attach reads no canary and
 //! holds no canary buffer, so no buffer of the arena is forgotten behind a read that timed out: the arena is
 //! released on one path alone, behind the controller's proven stop, and on the other path, a stop that stays
 //! unproven, it is held with the process.

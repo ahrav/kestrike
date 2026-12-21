@@ -64,7 +64,7 @@ impl Lines {
     /// Offers `line` to the handoff in front of standard error as one of the run's own lines. A line the
     /// handoff refuses is counted there and offered no second time.
     pub(crate) fn say(&self, line: impl std::fmt::Display) {
-        let _ = (&self.err).write(format!("kestrike-owner: run: {line}\n").as_bytes());
+        say(&self.err, line);
     }
 
     /// Ends both handoffs, each behind a wait of at most [`DRAIN`] for its drain thread, and returns the
@@ -72,6 +72,12 @@ impl Lines {
     pub(crate) fn finish(self) -> (Tally, Tally) {
         (self.out.finish(DRAIN), self.err.finish(DRAIN))
     }
+}
+
+/// Offers `line` to `err`, the handoff in front of standard error, as one of the run's own lines. A line the
+/// handoff refuses is counted there and offered no second time.
+pub(crate) fn say(err: &Handoff, line: impl std::fmt::Display) {
+    let _ = (&*err).write(format!("kestrike-owner: run: {line}\n").as_bytes());
 }
 
 /// The end of an incarnation that ended `end` and whose handoffs counted `tallies`: [`End::Unwritten`] where

@@ -1,6 +1,7 @@
 //! The cases of the word `run`: its usage and status tables, its command line, the refusals that end it
-//! ahead of the owner lock and of the bind, the ends of a start behind its handoffs, and its two handoffs in
-//! a child process whose standard output is a pipe nobody reads or a regular file at its size limit.
+//! ahead of the owner lock and of the bind, the ends of a start behind its handoffs, its two handoffs in
+//! a child process whose standard output is a pipe nobody reads or a regular file at its size limit, and the
+//! producer of the link's nominations over an input of the case's own.
 //!
 //! No case runs the body of the dataplane: a lab gate admits the EBS attach shape alone, and this target's
 //! test build links the kernel crate without its doubles.
@@ -17,16 +18,18 @@ use std::time::{Duration, Instant};
 
 use kept_threads::child;
 use kestrike::bind::{Host, Metadata, OwnerLock};
+use kestrike::failover::detect::host::Revalidated;
 use kestrike::failover::report::Ended as Label;
 use kestrike::failover::retire::Target;
 use kestrike::host::lab::LabStop;
-use kestrike::host::link::Incarnation;
+use kestrike::host::link::{self, Inbound, Incarnation, Link, NOMINATE_LEN, Request};
 use kestrike::host::{Exit, Rerun};
 use kestrike::native::{Tally, ignore_write_signals};
-use kestrike::net::ownership::ShardGeneration;
+use kestrike::net::ownership::{Shard, ShardGeneration};
 
 use super::exits::{ENDS, End, LABELS, usage, word};
 use super::lines::{Lines, written};
+use super::nominations::{JOIN, Nominations, kept};
 use super::start::{Start, Words};
 use crate::lab_tests::{BOOT, INSTANCE, Reader, ZONE, identity_host, lab_host, locking, spawned};
 
@@ -44,7 +47,7 @@ const USAGE: &str = concat!(
     "  4  the sequence holds at the shard record's last known tenure\n",
     "  5  a later tenure of the shard exists\n",
     "  6  the incarnation ended on a fault\n",
-    "  7  the records name this host standby or in no role, and no recovery ran\n",
+    "  7  the records name this host in no role, and no recovery and no wait ran\n",
     "  8  a line of the incarnation was not written whole; the last line on standard error names the end\n",
     "  9  a store request ended unknown or failed as unavailable; the next start follows a reset\n",
     "  behind a stop of a device that stays unproven the process does not end: it keeps its custody and ",
@@ -614,4 +617,161 @@ fn a_lab_word_answered_under_a_file_size_limit_ends_with_its_status_and_not_on_a
         reports.iter().any(|said| said == "answered Some(2)"),
         "{reports:?}"
     );
+}
+
+/// The nomination that expires at `until_us`, and its frame as the link codec encodes it.
+fn nomination(until_us: u64) -> (Revalidated, Vec<u8>) {
+    let witness = Revalidated {
+        shard: Shard::new(7).expect("a shard"),
+        target: target(),
+        until_us,
+    };
+    let mut frame = [0_u8; NOMINATE_LEN];
+    let encoded = link::encode(&Inbound::Nominate(witness), &mut frame);
+    assert_eq!(encoded, Ok(NOMINATE_LEN));
+    (witness, frame.to_vec())
+}
+
+/// The line a producer over `frames` left as it ended, the nomination `link`'s inbox then holds, and the
+/// producer, whose line no second call returns.
+fn produced(frames: Vec<u8>) -> (String, Option<Revalidated>, Arc<Link>, Nominations) {
+    let link = Arc::new(Link::default());
+    let nominations =
+        Nominations::over(io::Cursor::new(frames), Arc::clone(&link)).expect("a thread");
+    let waiting = Instant::now();
+    let line = loop {
+        if let Some(line) = nominations.ended() {
+            break line;
+        }
+        assert!(
+            waiting.elapsed() < Duration::from_secs(10),
+            "the producer never ended"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    };
+    assert_eq!(nominations.ended(), None, "the producer leaves one line");
+    let held = link.inbox.nomination();
+    (line, held, link, nominations)
+}
+
+/// The producer's line for an end `why`.
+fn ended_line(why: &str) -> String {
+    format!("the nominations' producer ended: {why}; the wait takes no further nomination")
+}
+
+/// A whole nomination reaches the link's inbox as the link codec decodes it, and of two the inbox keeps the
+/// one that expires last. An end of input, a frame cut short, a frame that does not decode and a frame of
+/// another kind each end the producer with one line, and the wait's side is untouched behind each: the
+/// inbox holds no message the producer did not read whole ahead of its end, a whole nomination behind a bad
+/// frame included, and the link's status cell holds nothing. The producer is joined at the tenure's end.
+#[test]
+fn a_bad_frame_and_an_end_of_input_each_end_the_producer_with_one_line_and_the_wait_untouched() {
+    let (first, early) = nomination(40);
+    let (second, late) = nomination(90);
+    assert_ne!(first, second);
+    let wrong_version = {
+        let mut frame = late.clone();
+        frame[1] ^= 0xff;
+        frame
+    };
+    let request = {
+        // A request frame as long as a nomination's: the header, the byte count and that many bytes.
+        let mut frame = vec![0_u8; NOMINATE_LEN];
+        let bytes = Inbound::Request(Request::new(&[7; NOMINATE_LEN - 5]).expect("a request"));
+        assert_eq!(link::encode(&bytes, &mut frame), Ok(NOMINATE_LEN));
+        frame
+    };
+    let rows: [(&str, Vec<u8>, &str, Option<Revalidated>); 6] = [
+        (
+            "an end of input at once",
+            Vec::new(),
+            "the input ended",
+            None,
+        ),
+        (
+            "two nominations and the end of input",
+            [early.clone(), late.clone()].concat(),
+            "the input ended",
+            Some(second),
+        ),
+        (
+            "a frame cut short",
+            late[..NOMINATE_LEN - 1].to_vec(),
+            "the input ended inside a frame",
+            None,
+        ),
+        (
+            "a frame of another version, ahead of a whole nomination",
+            [wrong_version, late.clone()].concat(),
+            "a frame that does not decode (Version)",
+            None,
+        ),
+        (
+            "a frame of another kind, ahead of a whole nomination",
+            [request, late.clone()].concat(),
+            "a frame of another kind than a nomination",
+            None,
+        ),
+        (
+            "a nomination, then a frame of no kind",
+            [early, vec![0xff; NOMINATE_LEN]].concat(),
+            "a frame that does not decode (Version)",
+            Some(first),
+        ),
+    ];
+    for (row, frames, why, expected) in rows {
+        let (line, held, link, nominations) = produced(frames);
+        assert_eq!(line, ended_line(why), "{row}");
+        assert_eq!(held, expected, "{row}");
+        assert_eq!(
+            link.inbox.nomination(),
+            None,
+            "{row}: the inbox holds nothing more"
+        );
+        assert!(
+            link.status.take().is_none(),
+            "{row}: the status cell is untouched"
+        );
+        assert_eq!(
+            nominations.finish(JOIN),
+            (None, true),
+            "{row}: joined at the tenure's end"
+        );
+    }
+}
+
+/// A producer that is inside a read of its input at the tenure's end cannot be ended from outside: the end
+/// waits its bound, joins nothing and leaves the thread on the process's list, undetached, and no line is
+/// left since the loop did not end. Once the read returns, here at the end of the input, the loop ends and
+/// the list's next join takes the thread.
+#[test]
+fn a_producer_inside_its_read_at_the_tenure_s_end_is_kept_on_the_process_s_list_and_never_detached()
+{
+    let (reader, writer) = io::pipe().expect("a pipe");
+    let link = Arc::new(Link::default());
+    let before = kept();
+    let nominations = Nominations::over(reader, Arc::clone(&link)).expect("a thread");
+    let ending = Instant::now();
+    assert_eq!(nominations.finish(JOIN), (None, false));
+    assert!(ending.elapsed() >= JOIN, "the end waited its bound");
+    assert_eq!(
+        kept(),
+        before + 1,
+        "the thread is kept while its read stands"
+    );
+    assert_eq!(
+        nominations.finish(JOIN),
+        (None, true),
+        "a second end finds no thread"
+    );
+    drop(writer);
+    let waiting = Instant::now();
+    while kept() > before {
+        assert!(
+            waiting.elapsed() < Duration::from_secs(10),
+            "the kept thread never ended"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(link.inbox.nomination(), None);
 }

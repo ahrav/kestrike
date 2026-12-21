@@ -7,7 +7,8 @@
 //!   device or port, and a refusal of any of them ends the run with the status of a refused configuration.
 //! - ORDER: behind them the start takes the stop guard, the state directory's owner lock, the mappings,
 //!   the verified assignment with the binding its admission checks admit, the qualification and both lab
-//!   gates, the storage, the file store's client, and only then the dataplane, whose owner stage takes its
+//!   gates, the storage, the file store's client, the link with the producer of its nominations, and only
+//!   then the dataplane, whose owner stage takes its
 //!   bound claim ahead of every acquisition and, behind a claim that held, attaches
 //!   the volume's controller with the medium withheld.
 //! - HELD-NOT-ENDED: a release of the dataplane that ends held keeps the process (`hold`): its custody
@@ -29,7 +30,7 @@ use kestrike::failover::report::Ended as Label;
 use kestrike::host::config::Config;
 use kestrike::host::keys::PrincipalKeys;
 use kestrike::host::lab::{LabStop, lab_client};
-use kestrike::host::link::Incarnation;
+use kestrike::host::link::{Incarnation, Link};
 use kestrike::host::plan::{self, Plan};
 use kestrike::host::{HostGate, Inputs, LabQualification};
 use kestrike::native::bring_up;
@@ -37,7 +38,8 @@ use kestrike::storage::{CpuSet, EngineBudget, LinuxPlatform};
 
 use super::exits::{End, LABELS, usage, word};
 use super::hold::{Parked, hold};
-use super::lines::{Lines, written};
+use super::lines::{Lines, say, written};
+use super::nominations::{JOIN, Nominations};
 use super::stage::Stage;
 use super::tenure::{Outcome, Parts, incarnation};
 
@@ -178,8 +180,8 @@ struct Planned<'p> {
 
 /// The start behind the handoffs, in ORDER, to the run's end and its last line: the stop guard, the owner
 /// lock, the mappings, the verified assignment and its admitted binding, the qualification and both lab
-/// gates, the storage, the file store's client, and the dataplane with the incarnation as its body. An end
-/// ahead of the dataplane is [`End::Failed`] with what failed.
+/// gates, the storage, the file store's client, the link and its producer, and the dataplane with the
+/// incarnation as its body. An end ahead of the dataplane is [`End::Failed`] with what failed.
 fn started(
     host: &Host,
     metadata: &dyn Metadata,
@@ -261,6 +263,13 @@ fn started(
     };
     let mut stage = Stage::new(host, lock, &mappings, config.limits);
     let mut budget = EngineBudget::new(plan::BUDGET);
+    // The link stands for the run, and the producer of its nominations is the start's thread: the body
+    // ends it with the tenure, and a start whose body never ran ends it here.
+    let link = Arc::new(Link::default());
+    let nominations = match Nominations::standard(Arc::clone(&link)) {
+        Ok(nominations) => nominations,
+        Err(error) => return failed(format!("the nominations' producer: {error}")),
+    };
     let ended = keys.with_view(|keys| {
         let parts = Parts {
             gate: &gate,
@@ -270,6 +279,8 @@ fn started(
             keys,
             run: (std::process::id(), words.incarnation),
             ended: words.ended,
+            link: &link,
+            nominations: &nominations,
             inputs,
             client,
             local,
@@ -291,6 +302,10 @@ fn started(
             |dataplane, stage| incarnation(parts, dataplane, stage),
         )
     });
+    // A body that ran ended the producer with its tenure, and this call then finds no thread.
+    if let (Some(line), _) = nominations.finish(JOIN) {
+        say(&lines.err, line);
+    }
     if let Err(held) = &ended.release {
         let (stage, cause) = (held.stage, &held.cause);
         hold(&format!(
@@ -300,7 +315,7 @@ fn started(
     match ended.body {
         Err(error) => failed(format!("the dataplane did not start: {error:?}")),
         Ok(Outcome::Waits(role)) => {
-            let line = format!("the records name this host {role:?}; no recovery ran");
+            let line = format!("the records name this host {role:?}; no recovery and no wait ran");
             (End::Waits, line)
         }
         Ok(Outcome::Ended {

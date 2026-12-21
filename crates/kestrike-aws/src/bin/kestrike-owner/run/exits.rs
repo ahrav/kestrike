@@ -26,7 +26,8 @@ pub(crate) enum End {
     Deposed,
     /// The incarnation ended on a fault.
     Fault,
-    /// The records name this host standby or in no role: no recovery ran.
+    /// The records name this host in no role: no recovery and no wait ran. A host the records name standby
+    /// waits inside the incarnation and ends by the exit of its wait or of its takeover's tenure.
     Waits,
     /// A line of the incarnation was not written whole; the last line on standard error names the end.
     Unwritten,
@@ -63,7 +64,7 @@ pub(crate) const ENDS: [(End, u8, &str); 10] = [
     (
         End::Waits,
         7,
-        "the records name this host standby or in no role, and no recovery ran",
+        "the records name this host in no role, and no recovery and no wait ran",
     ),
     (
         End::Unwritten,
