@@ -165,11 +165,22 @@ fn judgment(root: &Path) -> Result<PathBuf, String> {
     unsafe extern "C" {
         fn getuid() -> u32;
     }
-    let unresolved = |error: io::Error| format!("the scratch root {}: {error}", root.display());
-    let resolved = fs::canonicalize(root).map_err(unresolved)?;
     // SAFETY: `getuid` takes no argument, returns a `uid_t`, which is `u32` on Linux, touches no
     // memory of the caller and always succeeds.
     let user = unsafe { getuid() };
+    judgment_between(root, user, &mut |_| {})
+}
+
+/// `judgment_between` is [`judgment`] with `user` in the place of the process's real user id and
+/// with `between` called behind the judgment of each directory, ahead of the read of the one
+/// below it.
+fn judgment_between(
+    root: &Path,
+    user: u32,
+    between: &mut dyn FnMut(&Path),
+) -> Result<PathBuf, String> {
+    let unresolved = |error: io::Error| format!("the scratch root {}: {error}", root.display());
+    let resolved = fs::canonicalize(root).map_err(unresolved)?;
     let members: Vec<&Path> = resolved.ancestors().collect();
     for member in members.into_iter().rev() {
         let status =
@@ -181,6 +192,7 @@ fn judgment(root: &Path) -> Result<PathBuf, String> {
                 [member]
             ));
         }
+        between(member);
     }
     let again = fs::canonicalize(&resolved).map_err(unresolved)?;
     if again != resolved {
@@ -201,8 +213,11 @@ fn judgment(root: &Path) -> Result<PathBuf, String> {
 /// A cell keeps its refusal: with the holder and the root narrowed to mode 0700 behind it, a
 /// second call on the row's cell panics with the same text and makes nothing. Below a holder of
 /// mode 0700 a root of mode 0700 is taken: the helper returns a directory in the resolved root.
+/// Each root gets a modification time in the past ahead of the first call, which a directory
+/// made in a refused root and removed again would move.
 #[test]
 fn a_scratch_root_below_a_directory_that_its_group_can_write_is_refused_ahead_of_any_directory() {
+    let past = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
     let tree = scratch("judged-root");
     for (name, holder_mode, root_mode, refused) in [
         ("group", 0o775, 0o775, Some("group")),
@@ -218,6 +233,8 @@ fn a_scratch_root_below_a_directory_that_its_group_can_write_is_refused_ahead_of
         }
         let link = tree.join(format!("{name}-link"));
         symlink(&root, &link).unwrap();
+        let opened = fs::File::open(&root).unwrap();
+        opened.set_modified(past).unwrap();
         let judged = OnceLock::new();
         let taken = std::panic::catch_unwind(|| scratch_under(&judged, &link, "judged"));
         let entries = fs::read_dir(&root).unwrap().count();
@@ -253,6 +270,11 @@ fn a_scratch_root_below_a_directory_that_its_group_can_write_is_refused_ahead_of
                 0,
                 "the root of a kept refusal holds an entry"
             );
+            assert_eq!(
+                opened.metadata().unwrap().modified().unwrap(),
+                past,
+                "a directory was made in the refused root and removed"
+            );
         } else {
             let directory = taken.expect("the private lineage is taken");
             assert_eq!(directory.parent(), Some(root.as_path()));
@@ -262,6 +284,99 @@ fn a_scratch_root_below_a_directory_that_its_group_can_write_is_refused_ahead_of
                 directory.display()
             );
         }
+    }
+    fs::remove_dir_all(&tree).unwrap();
+}
+
+/// `lineage` makes `top/mid/leaf` and `other/leaf` below a new tree of the case, each directory
+/// of mode 0700. It returns the owner of the tree, which is the user this process makes its
+/// directories as, and the tree with `top`, `mid` and the first leaf.
+fn lineage(case: &str) -> (u32, [PathBuf; 4]) {
+    let tree = scratch(case);
+    let mid = tree.join("top/mid");
+    for leaf in [mid.join("leaf"), tree.join("other/leaf")] {
+        let made = fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(leaf);
+        made.unwrap();
+    }
+    let owner = fs::metadata(&tree).unwrap().uid();
+    let top = tree.join("top");
+    (owner, [tree, top, mid.clone(), mid.join("leaf")])
+}
+
+/// The walk reads a directory only behind the judgment of every directory above it. At the
+/// judgment of `top` the case moves `mid` away and puts a directory that its group can write at
+/// that name, with a leaf in it. The root is refused by that directory, which holds only where
+/// `mid` is read behind the judgment of `top`, and the hook is handed the directories from `/`
+/// down to `top`, each once and in that order.
+#[test]
+fn the_judgment_reads_each_directory_behind_the_judgment_of_the_one_above_it() {
+    let (owner, [tree, top, mid, leaf]) = lineage("walk-order");
+    let mut read = Vec::new();
+    let walked = judgment_between(&leaf, owner, &mut |member| {
+        read.push(member.to_path_buf());
+        if member == top {
+            fs::rename(&mid, tree.join("kept")).unwrap();
+            fs::create_dir_all(&leaf).unwrap();
+            fs::set_permissions(&mid, fs::Permissions::from_mode(0o775)).unwrap();
+        }
+    });
+    let refusal = format!(
+        "another user owns or can write {:?}; build under a target directory of your own and a \
+         umask that clears 022",
+        [&mid]
+    );
+    assert_eq!(walked, Err(refusal));
+    let mut down: Vec<PathBuf> = top.ancestors().map(Path::to_path_buf).collect();
+    down.reverse();
+    assert_eq!(read, down, "the directories read ahead of the refused one");
+    fs::remove_dir_all(&tree).unwrap();
+}
+
+/// The walk judges a link by its target, so its last step holds the root to the path it judged.
+/// At the judgment of `top` the case puts a link to `other`, a private directory, at the name of
+/// `mid`: each directory the walk then reads passes, the root resolves to the leaf below `other`,
+/// and the judgment refuses a root that no longer resolves to the path it judged.
+#[test]
+fn the_judgment_refuses_a_root_that_resolves_elsewhere_behind_the_walk() {
+    let (owner, [tree, top, mid, leaf]) = lineage("moved-root");
+    let walked = judgment_between(&leaf, owner, &mut |member| {
+        if member == top {
+            fs::rename(&mid, tree.join("kept")).unwrap();
+            symlink(tree.join("other"), &mid).unwrap();
+        }
+    });
+    let moved = format!(
+        "the scratch root {} resolves to {} behind its judgment",
+        leaf.display(),
+        tree.join("other/leaf").display()
+    );
+    assert_eq!(walked, Err(moved));
+    fs::remove_dir_all(&tree).unwrap();
+}
+
+/// The walk hands each directory's owner to [`shared`]. Judged as another user id than the one
+/// that owns it, a private lineage is refused by the first directory, from `/` down, that
+/// neither that id nor root owns. Where the run's user is root, every directory of the lineage
+/// is root's, which the rule passes for every user id, so the case then judges nothing.
+#[test]
+fn the_judgment_refuses_a_private_lineage_under_another_user_id_by_its_first_directory() {
+    let (owner, [tree, _, _, leaf]) = lineage("other-user");
+    if owner != 0 {
+        let other = owner + 1;
+        let down: Vec<&Path> = leaf.ancestors().collect();
+        let first = down.into_iter().rev().find(|directory| {
+            let its = fs::metadata(directory).unwrap().uid();
+            ![other, 0].contains(&its)
+        });
+        let refusal = format!(
+            "another user owns or can write {:?}; build under a target directory of your own and \
+             a umask that clears 022",
+            [first.unwrap()]
+        );
+        assert_eq!(judgment_between(&leaf, other, &mut |_| {}), Err(refusal));
     }
     fs::remove_dir_all(&tree).unwrap();
 }
