@@ -6,7 +6,7 @@
 //! - THE SHELL HOLDS NO REQUEST LOGIC: [`Polling::turn`] moves requests from the table to the driver and terminals back, and the driver decides every outcome. It is generic over the driver's transport, so the cases turn it over the simulated link.
 //! - ONE ANSWER A START, UNDER THE START'S KEY: the table hands each start out with its key, the entry and the entry's generation, and the polling side reports the admission, the terminal and the retirement of that start under that key, each once, and each terminal over the buffer its start came with, which the driver moves and never copies. Pairing each report with its own start's key is the polling side's to keep, and the table cannot check it for every report. What the table refuses is a terminal or a retirement whose key names no request its entry holds or that its entry does not owe, a second one among them, and a terminal over another buffer than its start's, which it hands back. An admission it cannot place it ignores, uncounted, and an admission or a retirement under the live key of another request that is with the polling side it takes as that request's. The turn adds the count of what the table refused to the shell's, which reads zero while this invariant holds; a count of zero does not show that each report bore its own start's key. A start the driver does not take goes back to the table under its key, to wait in its entry again; one the table then refuses is counted with the refused reports. A cancel reaches the driver only for the start whose key it carries.
 //! - A REFUSED REPORT ENDS WITH ITS TURN: the polling side reports a start under the one key it holds for it, so it has no other key to report a refused report under and reports it no second time. The turn counts the report and drops it outside the table's lock, a terminal with the buffer it carries and a start the table would not take back whole. What that costs is bounded. At the most, the request the report answered for gets no answer of the driver's, so its ticket reads the table's own `Expired` at its deadline, or the stop's outcome, and its entry stays occupied for the table's life, since the table frees an entry only behind the terminal and the retirement it took. The runtime goes on serving every other entry. No call of a service brings a refusal about: the count reads zero while ONE ANSWER A START holds.
-//! - NO LOCK ACROSS A TURN OR A STOP: a turn takes the table's lock for its first section and its last, and calls the driver between them; the stop ends the requests behind the thread's join.
+//! - NO LOCK ACROSS A TURN OR A STOP: a turn takes the table's lock for its first section where the table has work and for its last where the turn has a report, and calls the driver between them; the stop ends the requests behind the thread's join.
 //! - A TURN'S COUNTERS STAND AHEAD OF ITS TERMINALS: a turn records the engine's counters as it left them before it publishes what the driver decided, so a caller that holds a completion the driver decided reads counters that hold its turn, and never counters of a turn before it. A terminal the table wrote itself, in a turn's first section, at a take or a wait at the deadline, or at the stop, stands behind no such record.
 //! - THE TRANSPORT IS ON LOAN: the driver gets the transport by a mutable borrow, [`OnLoan`], so the port returns to the bring-up's ordered release whatever the driver's construction answers and whatever the driver holds when the runtime stops. The driver has no closing call and needs none: it is dropped, and the body hands the port back.
 //! - A SEND REPORTS WHAT THE DEVICE MAY HOLD: the port's burst sets aside the first frame of a post its device may have taken and reports the prefix ahead of it. The loan, [`OnLoan`], reports that frame to the driver as taken, so the engine offers it no second time: an invalidate offered again goes out under a new request number, and the owner could apply one ticket's purge twice. The request behind such a frame waits for the owner's reply and ends at its deadline where the device never sent the frame.
@@ -902,7 +902,9 @@ pub(crate) fn serve<'m, D: Datagrams<'m>, P: Platform>(
         #[cfg(test)]
         shell.leased(parts.view.report().data);
         between(until_us);
-        shell.lock.idle(until_us);
+        if until_us > polling.turn_us {
+            shell.lock.idle(until_us);
+        }
     }
     // A control's planted defect: the driver's destructor does not run, so the leases it holds stay out.
     #[cfg(test)]
@@ -1025,6 +1027,7 @@ pub(crate) struct Polling {
     work: Vec<Work>,
     reports: Vec<Report>,
     idle_sleep_us: u64,
+    turn_us: u64,
 }
 
 impl Polling {
@@ -1061,6 +1064,7 @@ impl Polling {
             work: Vec::with_capacity(2 * entries),
             reports: Vec::with_capacity(3 * entries),
             idle_sleep_us,
+            turn_us: 0,
         })
     }
 
@@ -1081,6 +1085,7 @@ impl Polling {
         shell: &Shell,
     ) -> Option<u64> {
         let (now_us, closed) = shell.lock.drain(&mut self.work);
+        self.turn_us = now_us;
         if closed {
             #[cfg(test)]
             if planted(Plant::StopNotStarted) {

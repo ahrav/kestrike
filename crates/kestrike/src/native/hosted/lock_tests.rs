@@ -1499,3 +1499,142 @@ fn each_call_reads_its_clock_on_its_own_side_of_the_table_s_lock() {
         prober.join().unwrap();
     }
 }
+
+/// A take of a pending ticket and a turn with no work each read the clock with the table's lock free. A turn that takes work reads its time inside its section, and so does the take behind each ending of a request: a publication, a later request of the entry, a cancel and the stop. A take at the deadline writes `Expired`, and the close of admission reaches the next turn.
+#[test]
+fn a_pending_take_and_an_empty_turn_read_the_clock_with_the_table_s_lock_free() {
+    let probe = Arc::new(Probe::default());
+    let clock = Probing(Monotonic::start(), Arc::clone(&probe));
+    let lock = Arc::new(Shared::new(Table::new(1, LIMITS), clock));
+    assert!(probe.lock.set(Arc::downgrade(&lock)).is_ok());
+    // Whether the table's lock was free while the first clock read of `call` stood, asked for `bound`.
+    let free_at = |bound: Duration, call: &mut dyn FnMut()| {
+        let bound_us = u64::try_from(bound.as_micros()).expect("a bound of microseconds");
+        probe.armed_us.store(bound_us, Ordering::SeqCst);
+        call();
+        let read = probe.armed_us.load(Ordering::SeqCst) == 0;
+        assert!(read, "the call read the clock");
+        let free = probe.free.lock().unwrap().pop();
+        free.expect("the call's clock read was probed")
+    };
+    let ahead = |call: &mut dyn FnMut()| free_at(PROMPT, call);
+    let inside = |call: &mut dyn FnMut()| !free_at(HELD, call);
+    let get = |marker: u64, wait_us: u64| loop {
+        let deadline_us = lock.now_us() + wait_us;
+        match lock.submit(KEY, Request::Get, marker, deadline_us) {
+            Ok(submitted) => return (submitted.ticket, deadline_us),
+            Err(refused) => assert_eq!(refused.cause, Refusal::Invalid),
+        }
+    };
+    let pending_with_the_lock_free = |ticket: Ticket, deadline_us: u64| {
+        let mut read = None;
+        let free = ahead(&mut || read = Some(lock.take(ticket)));
+        assert!(
+            matches!(read, Some(Taken::Pending { deadline_us: read }) if read == deadline_us),
+            "the request is pending to its deadline: {read:?}"
+        );
+        free
+    };
+
+    let (first, first_due) = get(1, FAR_US);
+    assert!(
+        pending_with_the_lock_free(first, first_due),
+        "a take of a queued request"
+    );
+    let mut work = Vec::with_capacity(2);
+    let mut turned = None;
+    assert!(
+        inside(&mut || turned = Some(lock.drain(&mut work))),
+        "a turn that takes work reads its time inside its section"
+    );
+    assert!(matches!(turned, Some((_, false))), "admission is open");
+    let Some(Work::Start { started, submit }) = work.pop() else {
+        panic!("the turn starts the request");
+    };
+    assert!(
+        pending_with_the_lock_free(first, first_due),
+        "a take of a driven request"
+    );
+    let mut empty = None;
+    assert!(
+        ahead(&mut || empty = Some(lock.drain(&mut work))),
+        "a turn with no work reads its time with the lock free"
+    );
+    assert!(matches!(empty, Some((_, false))), "admission is open");
+    assert!(work.is_empty(), "the turn took no work");
+    assert_eq!(lock.publish(&mut Vec::new()), 0, "no report, none refused");
+
+    let terminal = Terminal::of(submit, Outcome::Complete, lock.now_us());
+    let mut reports = vec![
+        Report::Ended { started, terminal },
+        Report::Retired { started },
+    ];
+    assert_eq!(lock.publish(&mut reports), 0, "the table took both reports");
+    let mut read = None;
+    assert!(
+        inside(&mut || read = Some(lock.take(first))),
+        "a take of a published request reads its time under the lock"
+    );
+    let read = done(read.unwrap());
+    assert_eq!(read.terminal().outcome, Outcome::Complete);
+    lock.release(read);
+
+    let (second, second_due) = get(2, FAR_US);
+    assert_eq!(second.entry, first.entry, "the table's one entry");
+    let mut stale = None;
+    assert!(
+        inside(&mut || stale = Some(lock.take(first))),
+        "a take under the entry's earlier ticket reads the table"
+    );
+    assert!(matches!(stale, Some(Taken::Gone)), "{stale:?}");
+    assert!(
+        pending_with_the_lock_free(second, second_due),
+        "a take of the entry's next request"
+    );
+    assert!(lock.cancel(second), "the queued request is cancelled");
+    let mut cancelled = None;
+    assert!(
+        inside(&mut || cancelled = Some(lock.take(second))),
+        "a take behind the cancel reads the table"
+    );
+    assert!(matches!(cancelled, Some(Taken::Gone)), "{cancelled:?}");
+
+    let (due, deadline_us) = get(3, 2_000);
+    while lock.now_us() < deadline_us {
+        thread::sleep(Duration::from_millis(1));
+    }
+    let expired = done(lock.take(due));
+    assert_eq!(expired.terminal().outcome, Outcome::Expired);
+    assert!(expired.terminal().decided_us >= deadline_us);
+    lock.release(expired);
+    let mut work = Vec::with_capacity(2);
+    assert!(
+        ahead(&mut || empty = Some(lock.drain(&mut work))),
+        "the expired request left the turn no work"
+    );
+    assert!(work.is_empty(), "the turn took no work");
+
+    let (last, last_due) = get(4, FAR_US);
+    assert!(
+        pending_with_the_lock_free(last, last_due),
+        "a take ahead of the stop"
+    );
+    lock.close();
+    let mut closed = None;
+    assert!(
+        inside(&mut || closed = Some(lock.drain(&mut work))),
+        "the turn behind the close reads the table"
+    );
+    assert!(matches!(closed, Some((_, true))), "admission is closed");
+    lock.stop();
+    let mut stopped = None;
+    assert!(
+        inside(&mut || stopped = Some(lock.take(last))),
+        "a take behind the stop reads its time under the lock"
+    );
+    assert_eq!(done(stopped.unwrap()).terminal().outcome, Outcome::Stopped);
+    let probers: Vec<_> = probe.probers.lock().unwrap().drain(..).collect();
+    for prober in probers {
+        prober.join().unwrap();
+    }
+}
