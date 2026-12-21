@@ -1143,7 +1143,7 @@ fn the_entry_reads_a_publication_the_capture_owes_or_the_last_step_sampled() {
 /// that count the same.
 #[test]
 fn an_owner_with_no_capture_policy_at_a_chain_at_its_cap_fires_chain_at_cap_alone() {
-    use crate::failover::report::alarm_tests::{catalog, fired_on_entries, window_of};
+    use crate::failover::report::alarm_tests::{entry_rows, fired_on_entries, window_of};
     let limit = 2 * window_of("publication-stuck") + 4;
     let stopped = owing(Refused::Cap, None, limit);
     let entries = &stopped.entries;
@@ -1158,26 +1158,18 @@ fn an_owner_with_no_capture_policy_at_a_chain_at_its_cap_fires_chain_at_cap_alon
         let flags = (entry.publication_due, entry.roll_due);
         assert_eq!(flags, (None, None), "{entry:?}");
     }
-    let catalog = catalog();
-    let mut fired = Vec::new();
-    let mut timed = Vec::new();
-    for row in catalog["rows"].as_array().expect("the catalog's rows") {
-        let id = row["id"].as_str().expect("a row's id");
-        let signal = row["signal"].as_str().expect("a row's signal");
-        if row["source"] != "report" || !signal.starts_with("entries.") {
-            continue;
-        }
-        if !row["window"]["reports"].is_u64() {
-            timed.push((id, signal));
-            continue;
-        }
-        fired.push((id, fired_on_entries(id, entries)));
-    }
+    let (counted, timed) = entry_rows();
+    let mut fired: Vec<(&str, usize)> = (counted.iter())
+        .map(|id| (id.as_str(), fired_on_entries(id, entries)))
+        .collect();
     for row in ["publication-stuck", "chain-at-cap"] {
         assert!(fired.iter().any(|(id, _)| *id == row), "{row} is judged");
     }
     fired.retain(|(_, count)| *count != 0);
     assert_eq!(fired, [("chain-at-cap", 1)]);
+    let timed: Vec<(&str, &str)> = (timed.iter())
+        .map(|(id, signal)| (id.as_str(), signal.as_str()))
+        .collect();
     assert_eq!(timed, [("store-unknown-rate", "entries.store.unknown")]);
     let unknown = entries[0].store.unknown;
     for entry in entries {

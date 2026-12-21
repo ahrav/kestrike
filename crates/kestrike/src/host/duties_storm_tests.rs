@@ -1,7 +1,4 @@
 use super::*;
-use crate::failover::records::Namespace;
-use crate::storage::store::sim::Arm;
-use crate::storage::store::{Item, Key, Outcome, Store, Unavailable, Write};
 use crate::storage::{Decision, FillPublishError, ReceiveError, WritableFill};
 
 const WIDE: u8 = 24;
@@ -9,66 +6,6 @@ const WIDE: u8 = 24;
 thread_local! {
     static FLIGHTS: Cell<usize> = const { Cell::new(1) };
     static DEFECT: Cell<Option<Defect>> = const { Cell::new(None) };
-}
-
-#[derive(Debug, Clone, Copy, Default)]
-struct Rates {
-    read_fail: u64,
-    read_lie: u64,
-    write_fail: u64,
-    store: u64,
-}
-
-const READ_ARMS: [Arm; 2] = [Arm::Unavailable, Arm::Unsent];
-
-const WRITE_ARMS: [Arm; 9] = [
-    Arm::Timeout { commit: true },
-    Arm::Timeout { commit: false },
-    Arm::Failure { commit: true },
-    Arm::Failure { commit: false },
-    Arm::Unavailable,
-    Arm::Unsent,
-    Arm::Delay,
-    Arm::Hold,
-    Arm::Duplicate,
-];
-
-struct Faulty {
-    inner: Shared,
-    arms: Option<(Choices, u64)>,
-    laid: Rc<Cell<u64>>,
-}
-
-impl Faulty {
-    fn arm(&mut self, arms: &[Arm]) {
-        let Some((choices, rate)) = self.arms.as_mut() else {
-            return;
-        };
-        if choices.next(10_000) >= *rate {
-            return;
-        }
-        let arm = arms[choices.next(arms.len() as u64) as usize];
-        let mut store = self.inner.0.borrow_mut();
-        store.unschedule();
-        store.schedule(arm);
-        self.laid.set(self.laid.get() + 1);
-    }
-}
-
-impl Store for Faulty {
-    fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
-        self.arm(&READ_ARMS);
-        self.inner.read(key)
-    }
-
-    fn write(&mut self, key: &Key, write: &Write) -> Outcome {
-        self.arm(&WRITE_ARMS);
-        self.inner.write(key, write)
-    }
-
-    fn namespace(&self) -> Namespace {
-        self.inner.namespace()
-    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -127,12 +64,9 @@ const WORK: Tenure = Tenure {
 
 #[derive(Default)]
 struct Counts {
-    gets: u64,
     fills: u64,
     asks: u64,
     acks: u64,
-    raced: u64,
-    stale: u64,
     publications: u64,
     writes: u64,
     members: u64,
@@ -157,7 +91,6 @@ struct Flight<'w> {
     version: u64,
     body: Vec<u8>,
     taken: usize,
-    turns: u64,
     raced: bool,
 }
 
@@ -166,10 +99,9 @@ fn duties_over<'w>(
     tenure: Tenure,
     identity: Identity,
     link: &'w Link,
-    faulty: Faulty,
-) -> Duties<'w, Faulty, MemLog, TestPlatform> {
+) -> Duties<'w, Shared, MemLog, TestPlatform> {
     let period_us = tenure.period_us;
-    let client = Client::open(faulty, MemLog::default()).unwrap();
+    let client = Client::open(stage.store.clone(), MemLog::default()).unwrap();
     let bounds = SuffixBounds {
         limits: SuffixLimits {
             flush_ns: tenure.flush_ns,
@@ -249,15 +181,10 @@ fn step<'w>(
     mut flight: Flight<'w>,
     (counts, marks): (&mut Counts, &mut Vec<String>),
 ) -> Option<Flight<'w>> {
-    flight.turns += 1;
     let progress = owner.fill_progress(&flight.fill);
-    if progress.failed || flight.turns > 200 {
-        let label = match progress.failed {
-            true => "fill write failed",
-            false => "fill timed out",
-        };
+    if progress.failed {
         flight.fill.abort();
-        bump(&mut counts.refusals, label);
+        bump(&mut counts.refusals, FILL_WRITE_FAILED);
         return None;
     }
     if !progress.is_ready() {
@@ -304,9 +231,9 @@ fn serve<'w>(
     identity: Identity,
     (book, choices): (&RefCell<Book>, &mut Choices),
     (tenure, label): (Tenure, &str),
-    (faulty, tap): (Faulty, &Rc<RefCell<Tap>>),
+    tap: &Rc<RefCell<Tap>>,
 ) -> Served {
-    let mut duties = duties_over(&stage, tenure, identity, link, faulty);
+    let mut duties = duties_over(&stage, tenure, identity, link);
     let storage = stage.storage;
     let (store, media) = (stage.store.clone(), stage.media.clone());
     let keys: Vec<u8> = (1..=WIDE).collect();
@@ -314,7 +241,7 @@ fn serve<'w>(
     let (answered, ended, seen) = (Cell::new(0_usize), Cell::new(false), Cell::new(0_u64));
     let mut asking: Asked = None;
     let mut first = BTreeMap::new();
-    let (mut gets, mut odd, mut read_marks) = (0_u64, BTreeMap::new(), Vec::new());
+    let (mut odd, mut read_marks) = (BTreeMap::new(), Vec::new());
     let mut probe = 0_usize;
     let (mut counts, mut marks) = (Counts::default(), Vec::new());
     let (mut entries, mut cut) = (Vec::new(), None);
@@ -344,7 +271,6 @@ fn serve<'w>(
                         None
                     }
                 };
-                gets += u64::from(version.is_some());
                 if answered.get() < keys.len() {
                     first.extend(version.map(|version| (*n, version)));
                     answered.set(answered.get() + 1);
@@ -411,7 +337,6 @@ fn serve<'w>(
             } else if let Some(mut flying) = flight.take() {
                 if !flying.raced && choices.next(8) == 0 {
                     flying.raced = true;
-                    counts.raced += 1;
                     ask(owner, &mut book, &mut asked, flying.n, &mut counts);
                     flight = Some(flying);
                 } else {
@@ -424,16 +349,13 @@ fn serve<'w>(
                 } else {
                     let bound = (asked.get(&n).copied()).max(book.covered.get(&n).copied());
                     let version = match bound.filter(|_| choices.next(4) == 0) {
-                        Some(bound) => {
-                            counts.stale += 1;
-                            choices.next(bound + 1)
-                        }
+                        Some(bound) => choices.next(bound + 1),
                         None => {
                             book.serial += 1;
                             book.serial
                         }
                     };
-                    let body = body(n, version);
+                    let body = versioned(n, version);
                     book.versions.entry((n, body.clone())).or_insert(version);
                     match begin(storage, n, version) {
                         Ok(fill) => {
@@ -443,7 +365,6 @@ fn serve<'w>(
                                 version,
                                 body,
                                 taken: 0,
-                                turns: 0,
                                 raced: false,
                             });
                             hatched = true;
@@ -457,7 +378,7 @@ fn serve<'w>(
                                 let Some(other) = other else { break };
                                 book.serial += 1;
                                 let version = book.serial;
-                                let body = super::body(other, version);
+                                let body = versioned(other, version);
                                 book.versions
                                     .entry((other, body.clone()))
                                     .or_insert(version);
@@ -468,7 +389,6 @@ fn serve<'w>(
                                         version,
                                         body,
                                         taken: 0,
-                                        turns: 0,
                                         raced: false,
                                     }),
                                     Err(refusal) => bump(&mut counts.refusals, refusal),
@@ -493,7 +413,6 @@ fn serve<'w>(
             exit
         },
     );
-    counts.gets = gets;
     (counts.writes, counts.members) = written;
     counts.odd = odd;
     counts.publications = (duties.capture.as_ref()).map_or(0, |capture| capture.published);
@@ -510,16 +429,6 @@ fn serve<'w>(
     }
 }
 
-fn recorded(store: &Shared) -> ShardRecord {
-    use crate::failover::records::Record;
-    let store = store.0.borrow();
-    let key = (store.keys().copied())
-        .find(|key| matches!(key, Key::Shard(_)))
-        .expect("the store holds the shard record");
-    let item = store.current(&key).expect("a committed shard record");
-    ShardRecord::decode(&item.value).expect("the shard record decodes")
-}
-
 enum Ended {
     Live(Box<Served>),
     Short(Box<ShortEnd>),
@@ -528,11 +437,11 @@ enum Ended {
 
 struct Step {
     ended: Ended,
-    dropped: bool,
-    laid: [u64; 4],
     /// Write commands on the standing defect's units that the device failed in this step's tenure.
     defect_writes: u64,
-    armed: u64,
+    /// Write commands on the standing defect's units that ran normally in this step's tenure because the device
+    /// refused the fault injection.
+    defect_missed: u64,
     overflow: bool,
 }
 
@@ -564,27 +473,11 @@ impl Site {
         }
     }
 
-    fn incarnate(&mut self, tenure: Tenure, label: &str, storm: Option<(Rates, u64)>) -> Step {
-        let units = (self.volume.1.borrow().len() / IO_UNIT) as u64;
+    fn incarnate(&mut self, tenure: Tenure, label: &str) -> Step {
         let tap = Rc::new(RefCell::new(Tap {
-            storm: storm.map(|(rates, seed)| Storm {
-                choices: Choices::of(seed),
-                read_fail: rates.read_fail,
-                read_lie: rates.read_lie,
-                write_fail: rates.write_fail,
-                units,
-                laid: [0; 4],
-            }),
             defect: self.defect,
             ..Tap::default()
         }));
-        let armed = Rc::new(Cell::new(0));
-        let faulty = Faulty {
-            inner: self.volume.0.clone(),
-            arms: storm.map(|(rates, seed)| (Choices::of(seed ^ 0x5bd1_e995), rates.store)),
-            laid: Rc::clone(&armed),
-        };
-        let before = recorded(&self.volume.0).checkpoint.is_some();
         let link: &'static Link = Box::leak(Box::default());
         let volume = (self.volume.0.clone(), self.volume.1.clone());
         let (registry, store) = (self.registry.clone(), self.volume.0.clone());
@@ -597,7 +490,7 @@ impl Site {
                     staged_unsettled_as(identity, (volume, registry), link, |staged| match staged {
                         Ok(stage) => {
                             let run = (tenure, label);
-                            let served = serve(stage, link, identity, ledger, run, (faulty, &tap));
+                            let served = serve(stage, link, identity, ledger, run, &tap);
                             Ended::Live(Box::new(served))
                         }
                         Err(shorted) => Ended::Short(Box::new(short(shorted, link, &store))),
@@ -606,19 +499,11 @@ impl Site {
             })
         });
         self.book = book.into_inner();
-        let record = recorded(&self.volume.0);
-        let after = record.checkpoint.is_some();
         let tap = tap.borrow();
         Step {
             ended: ran.unwrap_or_else(Ended::Unwound),
-            dropped: before && !after,
-            laid: {
-                let mut laid = tap.storm.as_ref().map_or([0; 4], |storm| storm.laid);
-                laid[3] += tap.failed[1];
-                laid
-            },
             defect_writes: tap.failed[1],
-            armed: armed.get(),
+            defect_missed: tap.missed,
             overflow: tap.overflow,
         }
     }
@@ -640,20 +525,21 @@ impl Site {
 #[derive(Default)]
 struct Stats {
     incarnations: u64,
-    lives: u64,
-    ends: BTreeMap<String, u64>,
     unwound: Vec<String>,
-    laid: [u64; 4],
-    armed: u64,
-    ahead: u64,
-    takeovers: u64,
-    cuts: u64,
-    drops: u64,
-    counts: Counts,
     rows: BTreeMap<&'static str, u64>,
     overflow: u64,
+    /// The failed write commands on the standing defect's units, summed over the steps.
+    defect_writes: u64,
     /// The largest count of failed write commands on the standing defect's units in one step's tenure.
     defect_most: u64,
+    /// The sum of [`Step::defect_missed`] over the steps.
+    defect_missed: u64,
+    /// The largest count of FILLs that one step's tenure refused with [`FILL_WRITE_FAILED`].
+    fills_most: u64,
+    /// The write commands the steps' volumes submitted.
+    writes: u64,
+    /// The members of the commands that `writes` counts. A joined command carries more than one.
+    members: u64,
 }
 
 fn exit_label(exit: &Exit) -> String {
@@ -665,51 +551,37 @@ fn exit_label(exit: &Exit) -> String {
 impl Stats {
     fn absorb(&mut self, step: &Step, marks: &mut Vec<String>) {
         self.incarnations += 1;
-        self.drops += u64::from(step.dropped);
-        self.armed += step.armed;
         self.overflow += u64::from(step.overflow);
-        for (sum, laid) in self.laid.iter_mut().zip(step.laid) {
-            *sum += laid;
-        }
+        self.defect_writes += step.defect_writes;
         self.defect_most = self.defect_most.max(step.defect_writes);
+        self.defect_missed += step.defect_missed;
         let entries = match &step.ended {
             Ended::Live(served) => {
-                self.lives += 1;
-                bump(&mut self.ends, format!("live {}", exit_label(&served.exit)));
-                let (sum, counts) = (&mut self.counts, &served.counts);
-                sum.gets += counts.gets;
-                sum.fills += counts.fills;
-                sum.asks += counts.asks;
-                sum.acks += counts.acks;
-                sum.raced += counts.raced;
-                sum.stale += counts.stale;
-                sum.publications += counts.publications;
-                sum.writes += counts.writes;
-                sum.members += counts.members;
-                for (label, count) in &counts.refusals {
-                    *sum.refusals.entry(label.clone()).or_insert(0) += count;
-                }
-                for (label, count) in &counts.odd {
-                    *sum.odd.entry(label.clone()).or_insert(0) += count;
-                }
+                let counts = &served.counts;
+                self.fills_most = (self.fills_most).max(refused(counts, FILL_WRITE_FAILED));
+                self.writes += counts.writes;
+                self.members += counts.members;
                 marks.extend(served.marks.iter().cloned());
+                if served.entries.is_empty() {
+                    let tenure = self.incarnations;
+                    marks.push(format!(
+                        "SILENT: tenure {tenure} served and published no status entry"
+                    ));
+                }
                 &served.entries
             }
-            Ended::Short(end) => {
-                let outcome = (end.outcome).map_or("none".to_owned(), |read| format!("{read:?}"));
-                let label = format!("short {} {outcome} {}", exit_label(&end.exit), end.fell);
-                bump(&mut self.ends, label);
-                &end.entries
-            }
+            Ended::Short(end) => &end.entries,
             Ended::Unwound(text) => {
                 let line = text.lines().next().unwrap_or_default();
-                match line.split_once("the sequence ended ") {
-                    Some((_, exit)) => bump(&mut self.ends, format!("sequence {exit}")),
-                    None => self.unwound.push(line.chars().take(200).collect()),
+                if !line.contains("the sequence ended ") {
+                    self.unwound.push(line.chars().take(200).collect());
                 }
                 return;
             }
         };
+        if entries.is_empty() {
+            return;
+        }
         for (row, count) in firing(entries) {
             *self.rows.entry(row).or_insert(0) += count as u64;
         }
@@ -736,7 +608,7 @@ fn aftermath(site: &mut Site, stats: &mut Stats, marks: &mut Vec<String>) -> (u6
     site.calm();
     let (mut opened, mut last) = (None, String::new());
     for start in 1..=3_u64 {
-        let step = site.incarnate(READ, "the first honest tenure", None);
+        let step = site.incarnate(READ, "the first honest tenure");
         stats.absorb(&step, marks);
         match step.ended {
             Ended::Live(served) => {
@@ -786,7 +658,7 @@ fn aftermath(site: &mut Site, stats: &mut Stats, marks: &mut Vec<String>) -> (u6
     site.book.held = (served.first.iter())
         .filter_map(|(n, version)| version.map(|version| (*n, version)))
         .collect();
-    let step = site.incarnate(WORK, "the second honest tenure", None);
+    let step = site.incarnate(WORK, "the second honest tenure");
     stats.absorb(&step, marks);
     let work = match &step.ended {
         Ended::Live(served) => {
@@ -813,7 +685,7 @@ fn aftermath(site: &mut Site, stats: &mut Stats, marks: &mut Vec<String>) -> (u6
             return (starts, [0; 4]);
         }
     };
-    let step = site.incarnate(READ, "the third honest tenure", None);
+    let step = site.incarnate(READ, "the third honest tenure");
     stats.absorb(&step, marks);
     match &step.ended {
         Ended::Live(served) => {
@@ -839,34 +711,23 @@ fn aftermath(site: &mut Site, stats: &mut Stats, marks: &mut Vec<String>) -> (u6
     (starts, work)
 }
 
-fn chain(seed: u64, rates: Rates, steps: u64) -> Chain {
+fn chain(seed: u64, steps: u64) -> Chain {
     let mut site = Site::seeded(seed);
     let (mut stats, mut marks) = (Stats::default(), Vec::new());
-    let built = site.incarnate(WORK, "the building tenure", None);
+    let built = site.incarnate(WORK, "the building tenure");
     stats.absorb(&built, &mut marks);
     let mut draws = Choices::of(seed ^ 0x51ed_270b);
-    let stormy = rates.read_fail + rates.read_lie + rates.write_fail + rates.store > 0;
     for at in 0..steps {
         site.volume.0.0.borrow_mut().unschedule();
         if draws.next(6) == 0 {
             site.volume.0.release();
         }
-        if !site.standby && draws.next(8) == 0 {
-            match site.take_over() {
-                Ok(()) => stats.takeovers += 1,
-                Err(text) => {
-                    let line = text.lines().next().unwrap_or_default();
-                    bump(&mut stats.ends, format!("takeover unwound: {line}"));
-                }
-            }
-        }
-        if rates.store > 0 && draws.next(3) == 0 {
-            let mut store = site.volume.0.0.borrow_mut();
-            for _ in 0..draws.next(12) {
-                store.schedule(Arm::Pass);
-            }
-            store.schedule(READ_ARMS[draws.next(2) as usize]);
-            stats.ahead += 1;
+        if !site.standby
+            && draws.next(8) == 0
+            && let Err(text) = site.take_over()
+        {
+            let line = text.lines().next().unwrap_or_default();
+            stats.unwound.push(format!("takeover unwound: {line}"));
         }
         let end = draws.next(10);
         let stop_at = (end < 3).then(|| 1 + draws.next(60));
@@ -879,15 +740,13 @@ fn chain(seed: u64, rates: Rates, steps: u64) -> Chain {
             ..WORK
         };
         let label = format!("seed {seed}, step {at}");
-        let storm = stormy.then_some((rates, seed * 1_000 + at));
-        let step = site.incarnate(tenure, &label, storm);
+        let step = site.incarnate(tenure, &label);
         stats.absorb(&step, &mut marks);
         if let Ended::Live(served) = step.ended
             && let Some((store, media, book)) = served.cut
         {
             site.volume = (store, media);
             site.book = book;
-            stats.cuts += 1;
         }
     }
     let (starts, work) = aftermath(&mut site, &mut stats, &mut marks);
@@ -899,17 +758,10 @@ fn chain(seed: u64, rates: Rates, steps: u64) -> Chain {
     }
 }
 
-const CALM: Rates = Rates {
-    read_fail: 0,
-    read_lie: 0,
-    write_fail: 0,
-    store: 0,
-};
-
 const STEPS: u64 = 10;
 
-fn settled(seed: u64, rates: Rates) -> Chain {
-    let chain = chain(seed, rates, STEPS);
+fn settled(seed: u64) -> Chain {
+    let chain = chain(seed, STEPS);
     assert!(chain.marks.is_empty(), "seed {seed}: {:?}", chain.marks);
     assert!(
         chain.stats.unwound.is_empty() && chain.stats.overflow == 0,
@@ -930,8 +782,14 @@ fn settled(seed: u64, rates: Rates) -> Chain {
         STEPS + 4,
         "seed {seed}: a building tenure, the storm's steps and three honest tenures"
     );
+    assert_eq!(
+        chain.stats.defect_missed, 0,
+        "seed {seed}: the device fails every write command on the bad unit"
+    );
     chain
 }
+
+const FILL_WRITE_FAILED: &str = "fill write failed";
 
 fn refused(counts: &Counts, label: &str) -> u64 {
     counts.refusals.get(label).copied().unwrap_or(0)
@@ -955,6 +813,15 @@ fn staged(flights: usize, write_join: u32) -> Staged {
     Staged
 }
 
+#[derive(Default)]
+struct Told {
+    commands: u64,
+    most: u64,
+    fills_most: u64,
+    writes: u64,
+    members: u64,
+}
+
 #[test]
 fn a_payload_unit_that_fails_every_write_is_handed_out_again_and_fails_each_fill_of_its_command() {
     let unit = crate::storage::warm_sim::PREFIX + 20;
@@ -968,36 +835,53 @@ fn a_payload_unit_that_fails_every_write_is_handed_out_again_and_fails_each_fill
             writes: true,
             times: u64::MAX,
         }));
-        let (mut commands, mut fills, mut most) = (0, 0, 0);
+        let mut told = Told::default();
         for seed in SEEDS {
-            let chain = settled(seed, CALM);
+            let chain = settled(seed);
             let stats = &chain.stats;
-            commands += stats.laid[3];
-            fills += refused(&stats.counts, "fill write failed");
-            most = stats.defect_most.max(most);
+            told.commands += stats.defect_writes;
+            told.most = told.most.max(stats.defect_most);
+            told.fills_most = told.fills_most.max(stats.fills_most);
+            told.writes += stats.writes;
+            told.members += stats.members;
             let fired: Vec<&&str> = (stats.rows.keys())
                 .filter(|row| **row != "handoff-due")
                 .collect();
             assert!(fired.is_empty(), "seed {seed}: {fired:?}");
         }
-        (commands, fills, most)
+        told
     };
-    let (commands, fills, most) = under(0);
+    let told = under(0);
     assert!(
-        commands > 0 && most <= 1,
-        "a FILL takes the unit and the tenure holds it after its failed command: {commands} {most}"
+        told.commands > 0 && told.most <= 1,
+        "a FILL takes the unit and the tenure holds it after its failed command: {} {}",
+        told.commands,
+        told.most
+    );
+    assert_eq!(
+        told.fills_most, 1,
+        "a tenure's one failed command, of one member, fails one FILL"
+    );
+    assert_eq!(
+        told.members, told.writes,
+        "each write command carries one member at write_join 0"
+    );
+    let told = under(16_384);
+    assert!(
+        told.commands > 0 && told.most <= 1,
+        "a joined command takes the unit once a tenure: {} {}",
+        told.commands,
+        told.most
     );
     assert!(
-        fills <= commands,
-        "a command of one member fails one FILL: {fills} {commands}"
-    );
-    let (commands, fills, most) = under(16_384);
-    assert!(
-        commands > 0 && most <= 1,
-        "a joined command takes the unit once a tenure: {commands} {most}"
+        (2..=4).contains(&told.fills_most),
+        "a tenure's one failed command joins members and fails their FILLs, four at most: {}",
+        told.fills_most
     );
     assert!(
-        fills <= 4 * commands,
-        "a failed command fails at most its four members: {fills} {commands}"
+        told.members > told.writes,
+        "write commands join members at write_join 16,384: {} {}",
+        told.members,
+        told.writes
     );
 }

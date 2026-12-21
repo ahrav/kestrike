@@ -901,7 +901,7 @@ impl Reached {
 /// The bytes the `fill`th FILL of the seed writes for object `n`: the key's metadata prefix, then a body that opens
 /// with `0xa5`, a byte no warm object's body holds, and carries the fill number, so a refill differs from the warm
 /// object and from the key's earlier fills.
-fn versioned(n: u8, fill: u64) -> Vec<u8> {
+pub(super) fn versioned(n: u8, fill: u64) -> Vec<u8> {
     let mut body = [0xa5; 40];
     body[1..9].copy_from_slice(&fill.to_le_bytes());
     [&object_key(n)[..4], &body[..]].concat()

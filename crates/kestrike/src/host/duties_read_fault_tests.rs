@@ -2,14 +2,16 @@ use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::num::{NonZeroU32, NonZeroU64};
 use std::rc::Rc;
+use std::sync::LazyLock;
 use std::sync::atomic::Ordering;
 
 use super::capture_tests::policy_every;
 use super::step_tests::power_cut_tests::{copied_media, copied_store};
-use super::step_tests::{Choices, STEP_US, tick_fills, warm_objects, wide};
+use super::step_tests::{Choices, STEP_US, tick_fills, versioned, warm_objects, wide};
 use super::tests::{TEST_VIEW_US as VIEW_US, periods, records_for};
 use super::{Duties, Linked};
-use crate::failover::records::{FIRST_SLOT_UNIT, ShardRecord};
+use crate::failover::records::FIRST_SLOT_UNIT;
+use crate::failover::report::alarm_tests::{EntryRows, entry_rows, fired_on_entries};
 use crate::failover::report::{RecoveryStatus, VolumeEntry};
 use crate::host::incarnation::settle;
 use crate::host::lane::Lane;
@@ -18,8 +20,8 @@ use crate::host::recover_tests::{Identity, own_holds};
 use crate::host::serve::loop_tests::{
     ROUND_START, Shorted, Stage, TestOwner, staged_unsettled_as, take_over,
 };
-use crate::host::serve::tests::{inline, warm_volume_certified};
-use crate::host::{Custody, Exit, HostGate};
+use crate::host::serve::tests::{custody_reading, inline, warm_volume_certified};
+use crate::host::{Exit, HostGate};
 use crate::net::{Outcome as Fetched, RequestId, SessionState};
 use crate::storage::checkpoint::{SuffixBounds, SuffixLimits};
 use crate::storage::device::sim::{Captured, Fault, Media, SimControl};
@@ -70,48 +72,10 @@ struct Defect {
 #[derive(Default)]
 struct Tap {
     reads: Vec<u64>,
-    long: u64,
     overflow: bool,
     defect: Option<Defect>,
-    writes: Vec<u64>,
     failed: [u64; 2],
     missed: u64,
-    storm: Option<Storm>,
-}
-
-/// `read_fail`, `read_lie` and `write_fail` express per-command probabilities in ten-thousandths. Every call to
-/// `draw` advances `choices`, including calls that return `None`. `laid` counts the faults the device accepted:
-/// read status faults, `CorruptSuccess`, `MisdirectedRead`, and write status faults, in index order.
-struct Storm {
-    choices: Choices,
-    read_fail: u64,
-    read_lie: u64,
-    write_fail: u64,
-    units: u64,
-    laid: [u64; 4],
-}
-
-impl Storm {
-    fn draw(&mut self, write: bool) -> Option<(usize, Fault)> {
-        let failed = Fault::Status(DeviceStatus::Kernel(-5));
-        let drawn = self.choices.next(10_000);
-        if write {
-            return (drawn < self.write_fail).then_some((3, failed));
-        }
-        if drawn < self.read_fail {
-            return Some((0, failed));
-        }
-        if drawn >= self.read_fail + self.read_lie {
-            return None;
-        }
-        Some(match self.choices.next(2) {
-            0 => (1, Fault::CorruptSuccess),
-            _ => {
-                let source = self.choices.next(self.units) * UNIT;
-                (2, Fault::MisdirectedRead { source })
-            }
-        })
-    }
 }
 
 impl Tap {
@@ -131,12 +95,6 @@ impl Tap {
             let unit = device.start() / UNIT;
             let units = (device.end() - device.start()).div_ceil(UNIT);
             let write = operation == Operation::Write;
-            if let Some(storm) = self.storm.as_mut()
-                && let Some((kind, fault)) = storm.draw(write)
-                && control.try_fault(token, fault).is_ok()
-            {
-                storm.laid[kind] += 1;
-            }
             let hit = (self.defect)
                 .filter(|defect| {
                     unit < defect.unit.saturating_add(defect.span) && defect.unit < unit + units
@@ -149,12 +107,9 @@ impl Tap {
                     Err(_) => self.missed += 1,
                 }
             }
-            if write {
-                self.writes.extend(unit..unit + units);
-                continue;
+            if !write {
+                self.reads.extend(unit..unit + units);
             }
-            self.long += u64::from(units > 1);
-            self.reads.extend(unit..unit + units);
         }
         control.clear_capture();
     }
@@ -187,12 +142,6 @@ struct ShortEnd {
     entries: Vec<VolumeEntry>,
 }
 
-fn body(n: u8, fill: u64) -> Vec<u8> {
-    let mut body = [0xa5; 40];
-    body[1..9].copy_from_slice(&fill.to_le_bytes());
-    [&object_key(n)[..4], &body[..]].concat()
-}
-
 fn got(outcome: Fetched, bytes: &mut Vec<u8>) -> Result<Option<Vec<u8>>, String> {
     match outcome {
         Fetched::Complete => Ok(Some(std::mem::take(bytes))),
@@ -205,11 +154,7 @@ fn short(shorted: Shorted<'_>, link: &Link, store: &Shared) -> ShortEnd {
     use crate::host::fallback::Fallback;
     use crate::host::incarnation::Fell;
     let Shorted { unbrought, rounds } = shorted;
-    let outcome = match &unbrought.custody {
-        Custody::Driver { .. } => None,
-        Custody::Volume { volume, .. } => Some(volume.metadata_outcome()),
-        Custody::Owner(owner) => Some(owner.volume_metadata_outcome()),
-    };
+    let (_, outcome) = custody_reading(&unbrought.custody);
     let verdict = format!("{:?}", unbrought.verdict());
     let mut entries: Vec<VolumeEntry> = Vec::new();
     entries.extend(link.status.take().and_then(|status| status.entry));
@@ -239,51 +184,24 @@ fn short(shorted: Shorted<'_>, link: &Link, store: &Shared) -> ShortEnd {
     }
 }
 
-const ENTRY_ROWS: [&str; 28] = [
-    "store-regression",
-    "store-instance-change",
-    "retirement-requested",
-    "hold-recorded-holder",
-    "hold-no-holder",
-    "hold-device",
-    "hold-store",
-    "unknown-recovery-write",
-    "suffix-only",
-    "load-refused",
-    "load-refused-clock",
-    "enumeration-foreign",
-    "registrant-foreign",
-    "retention-damage",
-    "read-defect",
-    "chain-at-cap",
-    "handoff-due",
-    "exit-restarting",
-    "exit-stuck",
-    "coverage-saturated",
-    "first-hit-slow",
-    "recovery-stuck",
-    "mutation-backlog-full",
-    "suffix-backlog-full",
-    "publication-stuck",
-    "enumeration-unlisted",
-    "registrant-ended",
-    "withdrawn-unverified",
-];
+/// All tenures share one parse of the catalog's entry-scoped report rows.
+static ROWS: LazyLock<EntryRows> = LazyLock::new(entry_rows);
 
+/// `entries` must contain at least one entry and preserve publication order within one tenure. When
+/// `entries.store.unknown` stays constant throughout a tenure, every time window has zero gain, so
+/// `store-unknown-rate` stays silent.
 fn firing(entries: &[VolumeEntry]) -> Vec<(&'static str, usize)> {
-    use crate::failover::report::alarm_tests::fired_on_entries;
-    if entries.is_empty() {
-        return Vec::new();
-    }
-    (ENTRY_ROWS.iter())
-        .filter_map(|id| {
-            let fired = std::panic::catch_unwind(|| fired_on_entries(id, entries));
-            match fired {
-                Ok(0) => None,
-                Ok(count) => Some((*id, count)),
-                Err(_) => Some((*id, usize::MAX)),
-            }
-        })
+    let (counted, timed) = &*ROWS;
+    let timed: Vec<(&str, &str)> = (timed.iter())
+        .map(|(id, signal)| (id.as_str(), signal.as_str()))
+        .collect();
+    assert_eq!(timed, [("store-unknown-rate", "entries.store.unknown")]);
+    let unknown = entries[0].store.unknown;
+    let gained = entries.iter().any(|entry| entry.store.unknown != unknown);
+    (counted.iter())
+        .map(|id| (id.as_str(), fired_on_entries(id, entries)))
+        .chain([(timed[0].0, usize::from(gained))])
+        .filter(|(_, count)| *count != 0)
         .collect()
 }
 

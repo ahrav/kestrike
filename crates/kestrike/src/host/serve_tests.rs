@@ -696,7 +696,7 @@ fn unbrought_reading(
     (exit, kind, outcome)
 }
 
-pub(super) fn custody_reading<'a>(
+pub(crate) fn custody_reading<'a>(
     custody: &Custody<'_, 'a, '_, TestPlatform, Reserving, Mux<'a>>,
 ) -> (&'static str, Option<MetadataOutcome>) {
     match custody {

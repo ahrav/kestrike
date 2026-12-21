@@ -1518,6 +1518,27 @@ pub(crate) fn fired_on_entries(
     fired_in(&record_row(id, "report"), "entries", &steps)
 }
 
+pub(crate) type EntryRows = (Vec<String>, Vec<(String, String)>);
+
+/// The first list contains ids for [`fired_on_entries`], one per entry-scoped report row of the catalog with a
+/// `window.reports` count. The second list pairs each remaining entry-scoped report row's id with its signal.
+pub(crate) fn entry_rows() -> EntryRows {
+    let catalog = catalog();
+    let (mut counted, mut timed) = (Vec::new(), Vec::new());
+    for row in catalog["rows"].as_array().expect("the catalog's rows") {
+        let id = row["id"].as_str().expect("a row's id");
+        let signal = row["signal"].as_str().expect("a row's signal");
+        if row["source"] != "report" || scope_of(signal) != Some("entries") {
+            continue;
+        }
+        match row["window"]["reports"].is_u64() {
+            true => counted.push(id.to_owned()),
+            false => timed.push((id.to_owned(), signal.to_owned())),
+        }
+    }
+    (counted, timed)
+}
+
 /// How many times the shipped status row `id` fires over `parts`, each sealed in order as one status of its own by
 /// one fixture writer, one fixture step apart, and accepted. The row reads a zone signal and `parts` holds at least
 /// one part. The emitter tests beside the deciding code judge with it the zone parts that code built.
