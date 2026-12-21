@@ -1598,6 +1598,12 @@ fn reset_order(
 /// load does not take, or one that its mode or its owner closes to the read. A read of the watermark that
 /// fails for another cause tells nothing of what the next open reads, and the reset is refused on it.
 ///
+/// A staging entry of the watermark that the log's sweep keeps refuses the log's open, for this look as for
+/// the next open of the store, and the sweep keeps it because no code removes it by itself. The reset is
+/// refused on it ahead of every other reading of the watermark, with a line that names the entry and the
+/// step: a person looks at the entry and removes it, and the reset is run again. The open's error carries
+/// no type of its own, so the look tells the kept entry by making the log's sweep itself, ahead of the open.
+///
 /// The look writes nothing: it seeds no watermark, runs no open of a client and creates or bumps no
 /// record. The page is judged as the session's create takes it, through `store`: the store's open of it
 /// for writing, which writes nothing, its load, and the client's check of a page it finds.
@@ -1606,7 +1612,8 @@ fn reset_order(
 /// # Errors
 ///
 /// As a line for the operator, with nothing removed: the entry the open refuses the store for, and the
-/// step that lets a reset run; or the read of the watermark that failed.
+/// step that lets a reset run; the staging entry of the watermark that the log's sweep keeps, and the same
+/// step; or the read of the watermark that failed.
 #[cfg(any(test, kestrike_lab))]
 fn unguarded(
     store: &LocalStore,
@@ -1639,6 +1646,17 @@ fn unguarded(
         Some(_) => {
             let linked = std::fs::symlink_metadata(store.dir.at("watermark"))
                 .is_ok_and(|watermark| watermark.nlink() > 1);
+            // The sweep the log's open makes, made here first: an entry it keeps is told by the sweep's own
+            // answer, and the open below then finds nothing left to sweep.
+            let swept = FileLog::new(store.dir.at("watermark"))
+                .map(|log| log.swept(store.dir.0.as_fd()))
+                .unwrap_or_default();
+            if !swept.is_empty() {
+                return Err(format!(
+                    "soak store: with no shard record a reset opens the watermark's log ahead of its first removal, and that open refuses over a staging entry its sweep keeps, as the next open of the store does, so nothing is removed; no reset removes that entry: look at it, remove it by hand, and run the reset again: {}",
+                    KeptStaging::joined(&swept)
+                ));
+            }
             let loaded = HeldLog::in_dir(&store.dir).and_then(|log| log.load());
             #[cfg(test)]
             let loaded = LOOKED.take().map_or(loaded, Err);

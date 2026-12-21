@@ -4102,6 +4102,63 @@ fn a_reset_whose_read_of_the_watermark_fails_at_the_look_removes_nothing() {
     remove(&state);
 }
 
+/// A staging entry of the watermark that the log's sweep keeps, over a store with no shard record and an
+/// unmarked watermark, beside a local record. The log's open refuses over the entry, for the next open of
+/// the store and for the reset's look alike, and no code removes it. The reset ends refused and reaches no
+/// removal: the watermark, the staging entry with its bytes and the local record stand, and the line names
+/// the entry and the step, to look at it, remove it by hand and run the reset again. A look that took the
+/// refused open for a refusal the watermark keeps would go on and remove the store beside the entry and the
+/// entry with it. A line that told the operator to run the reset again would send them into the same
+/// refusal, which a second reset shows: it ends as the first. With the entry removed by hand, as the line
+/// says, the reset completes and the next run is a first run.
+#[test]
+fn a_reset_over_a_watermark_s_staging_entry_that_the_sweep_keeps_refuses_and_names_the_entry_and_the_step()
+ {
+    let (state, mut lock) = shardless("reset-kept-staging");
+    let store = state.join(STORE_DIR);
+    fs::write(state.join("authority"), b"a local record").unwrap();
+    let staging = store.join("watermark.tmp");
+    staged(&staging, b"a cut watermark");
+    let stood = [names(&store), names(&state)];
+    let before = volume_session(&mut lock, "vol-0a").unwrap_err();
+    assert!(
+        before.contains("\"watermark.tmp\""),
+        "before the reset: {before}"
+    );
+    for reset in ["the first reset", "a second reset"] {
+        let (ended, removal) = reset_stopped_behind_its_first_removal(&mut lock);
+        assert_eq!(
+            [names(&store), names(&state)],
+            stood,
+            "{reset}: every entry stands; it ended: {ended:?}"
+        );
+        assert_eq!(fs::read(&staging).unwrap(), b"a cut watermark", "{reset}");
+        let ended = ended.unwrap_err();
+        assert!(
+            ended.contains("\"watermark.tmp\"")
+                && ended.contains("so nothing is removed")
+                && ended.contains("remove it by hand, and run the reset again"),
+            "{reset}: {ended}"
+        );
+        assert!(
+            !ended.contains("a further reset reads it again")
+                && !ended.contains("no refusal of the watermark's file"),
+            "{reset}: {ended}"
+        );
+        assert!(!removal, "{reset} reached no removal");
+    }
+    let refused = volume_session(&mut lock, "vol-0a").unwrap_err();
+    assert_eq!(refused, before, "the open refuses the store as before");
+    fs::remove_file(&staging).unwrap();
+    let left = names(&store).len() + names(&state).len() - ["bind.lock", STORE_DIR].len();
+    assert_eq!(emptied(&mut lock, &[]), Ok(left), "the reset completes");
+    assert_eq!(names(&store), [""; 0]);
+    let first = volume_session(&mut lock, "vol-0a").unwrap();
+    assert_eq!(first.epoch().get(), 2, "a first run behind the reset");
+    drop(lock);
+    remove(&state);
+}
+
 /// A first coverage page that reads as the create's own, a complete empty page at its first version of the
 /// owner's mode 0600, and that does not open for writing, which the session's create asks of a page it
 /// finds: a read lease stands on it, under which an open for reading passes and an open for writing that
