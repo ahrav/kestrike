@@ -498,9 +498,9 @@ fn running(kind: RecoveryKind) -> RecoveryStatus {
 /// read of the sequence's step 1 and a bump the client did not send each give the status of their rerun, whose
 /// recovery part is the refusal's at the reading it is given. No status is built for a restart role's refusal
 /// that reruns the same way, for a refusal that ends deposed, for either refusal that parks (a coverage refusal
-/// that recurs, and a record of another reach, which runs no sequence), for a request to retire, or for an end
-/// with no refusal: a sequence that unwound, a role read that failed ahead of any attempt, and an attempt that
-/// still runs.
+/// that recurs, and a record of another reach, which runs no sequence), for a request to retire, for a refusal
+/// whose end unwound as its clock or its connector dropped, or for an end with no refusal: a sequence that
+/// unwound, a role read that failed ahead of any attempt, and an attempt that still runs.
 #[test]
 fn the_final_status_of_a_fresh_refusal_is_built_for_its_two_reruns_alone() {
     let fixed = inputs();

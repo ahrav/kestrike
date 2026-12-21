@@ -35,9 +35,9 @@
 //!   A named standby makes its local record durable before writing the pair enrollment for its live attach.
 //! - EARLY-END: three ends of an incarnation ahead of serving hand the host a final status with the report entry of
 //!   what the incarnation observed: a fresh first acquisition's refusal that asks no retirement and reruns
-//!   ([`fresh_rerun_status`], which `incarnation::begin` hands over), a setup fault of a bring-up
-//!   ([`setup_fault_status`], which [`bring_up`](super::serve::bring_up) hands over) and a bring-up that holds short
-//!   of `Live` over a root of an unsupported version ([`unsupported_status`], which `serve::ended_short` hands
+//!   (`fresh_rerun_status`, which `incarnation::begin` hands over), a setup fault of a bring-up
+//!   (`setup_fault_status`, which [`bring_up`](super::serve::bring_up) hands over) and a bring-up that holds short
+//!   of `Live` over a root of an unsupported version (`unsupported_status`, which `serve::ended_short` hands
 //!   over). Such a status names no tenure, and its entry names none and holds the role `Owner` beside the fields its
 //!   end observed (NO-INVENTED-VALUES). Its phase is never `Held`, which a reader of the report takes for a device
 //!   hold and classes blocked, and never `Parked`, which states a process that still runs ([`Status::parked`]). What
@@ -1225,7 +1225,8 @@ fn early_end(
 /// `None` for every other end. A refusal that ends [`Exit::Deposed`] found a later tenure, so the role no longer
 /// stands. A refusal that parks keeps the `Starting` status of its process, which still runs, and a request to
 /// retire parks on a status of its own. An end with no refused fresh attempt has no refusal to state: a restart's
-/// end, an attempt that still runs, as after a sequence that unwound, and no attempt.
+/// end, an attempt that still runs, as after a sequence that unwound, and no attempt. A refusal whose end unwound
+/// as its clock or its connector dropped ends [`Rerun::Unwound`], which states the unwind.
 pub(super) fn fresh_rerun_status(
     key: (&Holder, Shard, Run),
     exit: &Exit,

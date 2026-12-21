@@ -31,8 +31,8 @@
 //!   in [`Unbrought::unpublished`].
 //! - EARLY-END: two more ends of a bring-up hand a final status over to the incarnation's status cell, with the
 //!   report entry of what the incarnation observed, as `recover` states them: a setup fault, which [`bring_up`]
-//!   hands over where its setup returns ([`setup_fault_status`]), and a hold short of `Live`
-//!   over a root of an unsupported version, which `ended_short` hands over ([`unsupported_status`]). A hand-over
+//!   hands over where its setup returns (`setup_fault_status`), and a hold short of `Live`
+//!   over a root of an unsupported version, which `ended_short` hands over (`unsupported_status`). A hand-over
 //!   that failed on every try comes back in [`Unbrought::unpublished`]. Every other end of a bring-up publishes
 //!   nothing.
 //! - DECIDE-BEFORE-HAND-OVER: before it builds a held load's final status, [`bring_up`] takes the cold fallback's
