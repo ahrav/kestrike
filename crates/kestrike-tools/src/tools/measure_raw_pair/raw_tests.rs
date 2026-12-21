@@ -2274,12 +2274,13 @@ fn the_wire_case_s_written_lines_of_a_rate_part_are_lines_the_reader_takes() {
 
 /// Each line of a rate part of the wire's file holds both ports' counters behind its stamp, and the reader
 /// keeps them: each port's five counts, the greatest count whole, or `None` for a port the line holds
-/// `null` for. `Part::counters` gives the snapshot of the opening line ahead of the closing line's, and
+/// `null` for, also where the line holds `null` for both. `Part::counters` gives the snapshot of the opening
+/// line ahead of the closing line's, and
 /// `None` for the wire's open part and for every part of the volume's file. The fixture's wire file holds
 /// the part `hit-1` from line 3,004 to line 3,255.
 /// A rate part whose opening line or closing line lacks the member is refused at that line; so is a member
-/// of another form, a member under another name in its place, and a line of the open part or of the
-/// volume's file that holds one.
+/// of another form, under `client` or under `owner`, a member under another name in its place, and a line
+/// of the open part or of the volume's file that holds one.
 #[test]
 fn a_rate_part_of_the_wire_holds_both_ports_counters_and_is_refused_without_them() {
     let text = samples(Which::Wire, 3);
@@ -2318,6 +2319,14 @@ fn a_rate_part_of_the_wire_holds_both_ports_counters_and_is_refused_without_them
     ];
     assert_eq!(read_back.parts()[1].counters(), Some(&expected));
     assert_eq!(read_back.parts()[2].counters(), bounds);
+    // A line that holds `null` for both ports is taken: neither port gave counts at that bound.
+    let neither = r#","counters":{"client":null,"owner":null}"#;
+    let unread = read(Which::Wire, &with(&text, 3255, neither)).unwrap();
+    let none = Snapshot {
+        client: None,
+        owner: None,
+    };
+    assert_eq!(unread.parts()[1].counters(), Some(&[still, none]));
     let lacks =
         "holds no counters of the two ports, which each line of a rate part of the wire holds";
     for (at, line) in [(3004, "opening"), (3255, "closing")] {
@@ -2332,6 +2341,7 @@ fn a_rate_part_of_the_wire_holds_both_ports_counters_and_is_refused_without_them
         r#","counters":{"client":[0,0,0,0,"0"],"owner":null}"#,
         r#","counters":{"client":[0,0,0,0,-1],"owner":null}"#,
         r#","counters":{"client":0,"owner":null}"#,
+        r#","counters":{"client":null,"owner":[0,0,0,0]}"#,
         r#","counters":{"client":null}"#,
         r#","counters":{"owner":null,"client":null}"#,
         r#","counters":{"client":null,"owner":null,"missed":0}"#,
