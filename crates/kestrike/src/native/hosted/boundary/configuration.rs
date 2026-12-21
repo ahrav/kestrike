@@ -29,11 +29,11 @@ unsafe fn path(pointer: *const u8, len: u32) -> Option<PathBuf> {
     Some(PathBuf::from(OsStr::from_bytes(bytes)))
 }
 
-/// The handle's configuration that `record` states, or `None` where the record holds what no configuration can be formed from: a null pointer beside a count or a length that is not zero, a null credential, a count above [`LIST_CAP`], a length above [`PATH_CAP`], a node the mask cannot hold, a number that fits no `usize`, or an enumerator that numbers nothing.
+/// The handle's configuration that `record` states, or `None` where the record holds what no configuration can be formed from: a null pointer beside a count or a length that is not zero, a list pointer off its element's alignment beside such a count, a null credential, a count above [`LIST_CAP`], a length above [`PATH_CAP`], a node the mask cannot hold, a number that fits no `usize`, or an enumerator that numbers nothing.
 ///
 /// # Safety
 ///
-/// Each list of `record` whose count is neither zero nor above its cap is null, off its element's alignment, or valid for reads of its count of elements, each path likewise for its length of bytes, and the credential is null or valid for reads of 32 bytes, all for this call, in which nothing writes them.
+/// Each list of `record` whose count is neither zero nor above its cap is null, off its element's alignment, or points to its count of initialized elements in one allocation, each path likewise for its length of bytes, and the credential is null or points to 32 initialized bytes; all of them stay allocated, and nothing writes them, for this call.
 pub(super) unsafe fn build(record: &abi::Config) -> Option<Config> {
     // SAFETY: the caller's contract, for each of the six reads.
     let (pools, nodes, peers, clients, hugepage_dir, mappings) = unsafe {
@@ -46,7 +46,7 @@ pub(super) unsafe fn build(record: &abi::Config) -> Option<Config> {
             path(record.mappings, record.mappings_len)?,
         )
     };
-    // SAFETY: by the caller's contract the credential is null or valid for reads of 32 bytes.
+    // SAFETY: by the caller's contract the credential is null or points to 32 initialized bytes.
     let key = unsafe { key(record.key) }?;
     let pool = |pool: &abi::Pool| {
         Some(PoolSpec {

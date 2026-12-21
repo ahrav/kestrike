@@ -4,7 +4,7 @@
 //!
 //! - ONE LAYOUT: every member of a record is a fixed-width integer, an array of them, a pointer or another record of this module, in the header's order, so the C compiler and this build lay a record out alike. No member is a `bool` or an `enum`.
 //! - ZERO NAMES NOTHING: no enumeration and no presence member holds the number zero.
-//! - A NUMBER STAYS: each enumeration is numbered by a match with no catch-all arm, in both directions where a caller passes it in, so a later member of the hosted client stops the build here until it takes the next free number of its range, and moves none. An outcome's number is the one its own enumeration gives it, and the match holds its members alone.
+//! - A NUMBER STAYS: each enumeration is numbered by a match with no catch-all arm, so a later member of the hosted client stops the build here until it takes the next free number of its range, and moves none. Where a caller passes an enumeration in, a second match reads the word back, and it is the cases, over every member, that hold it to the first: the compiler holds the numbering's direction alone. An outcome's number is the one its own enumeration gives it, and the match holds its members alone.
 
 use super::super::{ConfigError, Outcome, Refusal, Stage, StartError, Taken as Found};
 use crate::native::bringup::{self, ReleaseStage};
@@ -19,15 +19,17 @@ pub const OK: i32 = 0;
 pub const REFUSED: i32 = 1;
 /// A call whose body panicked, which the one guard caught.
 pub const PANICKED: i32 = 2;
-/// A start in a process that already started a runtime. The number 4 stays free for a contained start, which the change that brings the containment numbers.
+/// A start that found the process's one start taken: another start is under way, or an earlier one took it, whether it came up, was stopped since, or failed behind the point that spends it. It names no runtime and no token, and it is held for one loaded image of the library: a process that links the client directly and also loads this library is outside what the boundary promises. The number 4 is reserved and names no start error.
 pub const START_STARTED: i32 = 3;
 /// A start whose configuration record's head words differ from the library's own size and version: the configuration's start error, under a number no field of the handle's configuration holds.
 pub const START_CONFIG_RECORD: i32 = 100;
-/// A presence member's two values.
+/// A presence member's value for a value that is absent.
 pub const ABSENT: u32 = 1;
+/// A presence member's value for a value that is present.
 pub const PRESENT: u32 = 2;
-/// The most elements a list of the configuration holds, the engine's own bound of its peers, and the most bytes a path holds.
+/// The most elements a list of the configuration holds: the engine's own bound of its peers.
 pub const LIST_CAP: u32 = u16::MAX as u32;
+/// The most bytes a path of the configuration holds.
 pub const PATH_CAP: u32 = 4096;
 /// What a take or a wait found: no terminal yet, the request's one completion, or no request under the ticket.
 pub const TAKEN_PENDING: u32 = 1;
@@ -46,7 +48,7 @@ pub struct Pool {
     pub buffer_len: u32,
 }
 
-/// One peer's address, in network order, and its base UDP port: `kestrike_peer`.
+/// One peer's address, its four octets in network order, and its base UDP port, a number in the host's byte order: `kestrike_peer`. A caller that copies from a `sockaddr_in` passes `ntohs(sin_port)`.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct Peer {
@@ -73,7 +75,7 @@ pub struct Client {
     pub batch: u32,
 }
 
-/// What a C caller starts from, a member for each leaf value of the handle's configuration behind the two head words: `kestrike_config`. A list is a pointer and a count, a path a pointer and a length in bytes, and the credential 32 bytes behind a pointer.
+/// What a C caller starts from, a member for each leaf value of the handle's configuration behind the two head words: `kestrike_config`. A list is a pointer and a count, a path a pointer and a length in bytes, and the credential 32 bytes behind a pointer. `port`, the client's own base UDP port, is a number in the host's byte order, as a peer's is.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct Config {
@@ -136,7 +138,7 @@ pub struct StartResult {
     pub runtime: RuntimeToken,
 }
 
-/// What a stop left: `kestrike_stop_report`. `outcome` is the outcome the stop gave each request that had no terminal, under `outcome_present`; `held` is the release stage the release is held at, under `held_present`, and nothing is held only where that reads absent.
+/// What a stop left: `kestrike_stop_report`. `outcome` is the stop's outcome, under `outcome_present`: the one it gave each request that had no terminal, but for a put that still waited in its entry, which ends as not started; absent where the release shows no proven stop, and those requests end at their own deadlines. `held` is the release stage the release is held at, under `held_present`, and nothing is held only where that reads absent.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StopReport {
@@ -147,6 +149,8 @@ pub struct StopReport {
 }
 
 /// One snapshot of the runtime's counters: `kestrike_counters_record`. The members `fetch_*` are the engine's fetch report, under `fetch_present`, and the members `refusals_*` its refusals of a get at admission, under `refusals_present`; an absent group's members read zero and say nothing.
+///
+/// Three members of the fetch report are not plain counts of one event. `fetch_gets_per_datagram[k - 1]` counts the datagrams the transport took that carried `k` GET frames. `fetch_first_send_us` is a sum, in microseconds and saturating, of the time from each GET's admission to the poll in which the transport took its first GET frame. `fetch_first_sends` counts those times by size: bucket `k` starts at `2^k` microseconds, bucket 0 also counts zero, and the last bucket counts every time at or above its start.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CountersRecord {
@@ -432,7 +436,7 @@ pub fn presence(present: bool) -> u32 {
     }
 }
 
-/// The number of an outcome: the one the contract gives it, which its own enumeration holds, 1 to 12 for the twelve the handle has. The match names every member and no catch-all arm, so a later one stops the build here until the header states it; 13 stays free for a containment's, which the header states.
+/// The number of an outcome: the one the contract gives it, which its own enumeration holds, 1 to 12 for the twelve the handle has. The match names every member and no catch-all arm, so a later one stops the build here until the match names it; 13 is reserved, and the header states it.
 pub fn outcome(outcome: Outcome) -> u8 {
     match outcome {
         Outcome::Complete

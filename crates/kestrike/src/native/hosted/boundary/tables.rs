@@ -3,8 +3,9 @@
 //! Invariants owned by this module:
 //!
 //! - ONE LOCK, HELD FOR A LOOKUP ALONE: every function here takes the lock, reads or changes a slot and returns what it found. No call of a handle, no stop, no drop of a loan or of a completion and no copy of a caller's bytes runs under it: the caller acts on what a function returned, with the lock released, and a value a function cannot place is handed back for its drop there.
-//! - A TOKEN NAMES ONE RUNTIME OR NOTHING: a token is a slot's index and that slot's generation, and a slot is never used again, since a handle lives until the process exits. The first generation is 1, so the all-zero token names nothing, and a token that names no slot, or a slot at another generation, is refused.
-//! - A RUNTIME IS SPENT ONCE: [`spend`] takes the runtime out of its slot, so a second stop, and a handle asked of a stopped runtime, find none. The slot's handle stays: completions, the clock and the counters are read through it behind the stop.
+//! - A TOKEN NAMES ONE RUNTIME OR NOTHING: a token is a slot's index and that slot's generation, and a slot is never used again, since a handle a caller was given lives until the process exits. The first generation is 1, so the all-zero token names nothing, and a token that names no slot, or a slot at another generation, is refused.
+//! - A RUNTIME IS SPENT ONCE: [`spend`] takes the runtime out of its slot, so a second stop, and a handle asked of a stopped runtime, find none. A handle a caller was given stays: completions, the clock and the counters are read through it behind the stop.
+//! - A HANDLE IS KEPT FROM ITS FIRST TOKEN: a slot holds no handle until [`handle`] first gives its token, so a runtime that is stopped with no handle given keeps no handle behind its stop: its shell goes with the runtime, and the slot's places stand empty. That first call makes the one handle of the slot, which lives as long as the process, and a lookup copies a reference to it out under the lock.
 //! - BOUNDED BY THE ENTRIES: a runtime's loans and its kept completions each have one place for each entry of its configuration, allocated at its start. A loan and a taken completion each hold one entry of the handle's table, so neither can outnumber its places, and no call allocates for one.
 //! - A LOAN'S TOKEN NAMES ONE LOAN OR NOTHING: [`Loans`] numbers a loan by its place and the count of the loans that place held before it, from 1, so the all-zero token names nothing and a spent token names nothing again, also once its place holds a later loan. A loan that one call works on stands out of its place for that call, and no second call takes it meanwhile.
 //! - A COMPLETION IS KEPT UNDER ITS TICKET: [`Kept`] holds a taken completion in the place of its ticket's entry, under that ticket's generation, until that ticket releases it, once.
@@ -101,8 +102,8 @@ struct Slot {
     generation: u64,
     /// The runtime, until its stop spends it.
     runtime: Option<Runtime>,
-    /// The runtime's one handle, which every handle token of the slot names.
-    handle: Handle,
+    /// The runtime's one handle, which every handle token of the slot names: none until the first call that gives its token, and kept for the process's life from then.
+    handle: Option<&'static Handle>,
     loans: Loans<Lent>,
     kept: Kept<Completion>,
 }
@@ -122,7 +123,6 @@ fn named(slots: &mut [Slot], slot: u32, generation: u64) -> Option<&mut Slot> {
 
 /// Admits a started runtime of `entries` entries into a slot of its own and returns its token.
 pub(super) fn admit(runtime: Runtime, entries: u32) -> RuntimeToken {
-    let handle = runtime.handle();
     let (loans, kept) = (Loans::new(entries), Kept::new(entries));
     let mut slots = lock();
     // The hosted start gives a process one runtime and the crate's own cases a few, so the slots' count fits a token's word.
@@ -131,7 +131,7 @@ pub(super) fn admit(runtime: Runtime, entries: u32) -> RuntimeToken {
     slots.push(Slot {
         generation,
         runtime: Some(runtime),
-        handle,
+        handle: None,
         loans,
         kept,
     });
@@ -145,16 +145,19 @@ pub(super) fn spend(token: RuntimeToken) -> Option<Runtime> {
         .take()
 }
 
-/// The token of the handle of the runtime `token` names; `None` for a token that names no runtime, a stopped one among them.
+/// The token of the handle of the runtime `token` names; `None` for a token that names no runtime, a stopped one among them. The first call for a runtime makes its one handle, which is kept from then on.
 pub(super) fn handle(token: RuntimeToken) -> Option<HandleToken> {
     let RuntimeToken { slot, generation } = token;
-    let live = named(&mut lock(), slot, generation)?.runtime.is_some();
-    live.then_some(HandleToken { slot, generation })
+    let mut slots = lock();
+    let found = named(&mut slots, slot, generation)?;
+    let runtime = found.runtime.as_ref()?;
+    (found.handle).get_or_insert_with(|| Box::leak(Box::new(runtime.handle())));
+    Some(HandleToken { slot, generation })
 }
 
-/// A clone of the handle `token` names, for one call of it behind the lock's release; `None` for a token that names none.
-pub(super) fn resolve(token: HandleToken) -> Option<Handle> {
-    named(&mut lock(), token.slot, token.generation).map(|slot| slot.handle.clone())
+/// The handle `token` names, for one call of it behind the lock's release; `None` for a token that names none: a slot whose handle no call was given among them.
+pub(super) fn resolve(token: HandleToken) -> Option<&'static Handle> {
+    named(&mut lock(), token.slot, token.generation)?.handle
 }
 
 /// Holds `lent` among the loans of the handle `token` names and returns its token, or hands it back where the token names no handle or no place is free.

@@ -265,7 +265,7 @@ fn taken(
     take: impl FnOnce(&Handle, Ticket) -> Taken,
 ) -> Result<abi::Taken, i32> {
     let ticket = named(ticket);
-    let found = take(&tables::resolve(handle).ok_or(REFUSED)?, ticket);
+    let found = take(tables::resolve(handle).ok_or(REFUSED)?, ticket);
     let state = abi::taken(&found);
     let completion = match found {
         Taken::Done(completion) => {

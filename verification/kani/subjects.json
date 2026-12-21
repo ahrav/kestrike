@@ -122,7 +122,7 @@
    "crates/kestrike/src/index/bucket.rs",
    "crates/kestrike/src/lib.rs"
   ],
-  "crates/kestrike/src/native/hosted/boundary/verification.rs": [
+  "crates/kestrike/src/native/hosted/boundary.rs": [
    "crates/kestrike/src/native/hosted/boundary/abi.rs",
    "crates/kestrike/src/native/hosted/boundary/checks.rs",
    "crates/kestrike/src/native/hosted/boundary/tables.rs",
@@ -259,6 +259,10 @@
   ],
   "crates/kestrike/src/failover/serving/record_window_kani.rs": [
    "crates/kestrike/src/storage/volume/fence.rs"
+  ],
+  "crates/kestrike/src/native/hosted/boundary.rs": [
+   "crates/kestrike/src/storage/device/config.rs",
+   "crates/kestrike/src/storage/os.rs"
   ]
  }
 }
