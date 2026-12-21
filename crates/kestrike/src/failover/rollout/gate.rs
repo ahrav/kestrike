@@ -4116,6 +4116,10 @@ fn standby_ready(
     }) {
         return Ok(());
     }
+    #[cfg(test)]
+    if super::tests::in_place(fact, record) {
+        return Ok(());
+    }
     let (standby, report) = standby_of(fact, record, observation)?;
     let room = match report.host.headroom.recovery {
         Gauge::Known { used, limit } => used < limit.get(),

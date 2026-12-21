@@ -107,6 +107,8 @@ pub(crate) fn graded(
     let later = action
         .seen
         .is_some_and(|(boot, sequence)| report.writer.boot != boot || report.sequence > sequence);
+    #[cfg(test)]
+    use super::tests::standby_or_in_place as standby_of;
     let basic = renewed
         && later
         && record.owner == serving

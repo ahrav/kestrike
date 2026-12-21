@@ -31,12 +31,14 @@ mod handed;
 mod handover;
 mod host_move;
 mod landed;
+mod outside_local_tests;
 mod refused;
 mod rules;
 mod unknown_build;
 mod wait;
 
 pub(crate) use self::gate::{admitted_pairs, solo, tick};
+pub(super) use self::outside_local_tests::{in_place, standby_or_in_place};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Plant {
