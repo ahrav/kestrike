@@ -1649,7 +1649,9 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// [`ReconcileError::Conflict`] before any write when the active volume's record shows a creation other than
     /// provisioning, a lineage, a modification, a layout below the floor or a state other than fresh or active, or
     /// names another shard than `shard` (HOLD-UNDER-NAMED-SHARD in [`flip`](crate::failover::flip)), which
-    /// no designation accepts; [`ReconcileError::Population`] when [`Population::admit`] refuses.
+    /// no designation accepts; [`ReconcileError::Population`] when [`Population::admit`] refuses. The refusal judges
+    /// the volume record this call reads: a name that lands behind a written reservation releases nothing by itself,
+    /// and the entry stays until the census's release rule drops it.
     #[expect(clippy::too_many_arguments)]
     pub fn reserve(
         &mut self,

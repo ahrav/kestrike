@@ -29,12 +29,12 @@
 //! shard than the shard record's (`reconcile::foreign`), in every state and whether or not the shard record names
 //! the volume. The rule holds at a read: a reader that judges the two records it read by `volume_state` refuses
 //! such a pair at that read, whatever write left the shard record naming the volume. These readers do: the owner's
-//! poll where it reads both records, the spare and fresh checks, step 1 and each Report's reread of the restart,
-//! of the takeover and of the single-reach sequences, the host's role read and the status a waiting host
-//! publishes (`host::recover`), the open of the owner's duties (`host::duties`), the owner's view of its records
-//! (`net::owner_view`) and, through `serving`, the attach, readiness, enrollment and designation steps of a
-//! standby in [`reconcile`](super::reconcile). The census reservation of `reconcile` and the restart's volume read
-//! ahead of its lineage preempt ask `reconcile::foreign` of the record they read.
+//! poll where it reads both records, the spare and fresh checks, step 1 of the restart, of the takeover and of the
+//! single-reach sequences, each Report's reread of the restart and of the takeover, the host's role read and the
+//! status a waiting host publishes (`host::recover`), the open of the owner's duties (`host::duties`), the owner's
+//! view of its records (`net::owner_view`) and, through `serving`, the attach, readiness, enrollment and
+//! designation steps of a standby in [`reconcile`](super::reconcile). The census reservation of `reconcile` and
+//! the restart's volume read ahead of its lineage preempt ask `reconcile::foreign` of the record they read.
 //!
 //! The rule conditions no write and no device command. A sequence's compare-and-swap and its bump are conditioned
 //! on the shard record's version, and a Register and a preempt on no record, so a name that lands behind a
