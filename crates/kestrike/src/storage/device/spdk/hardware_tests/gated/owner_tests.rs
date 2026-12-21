@@ -4460,9 +4460,11 @@ fn the_endpoint_at_a_concurrency_of_thirty_two_under_the_product_s_shape_holds_e
         (stated, stated),
     );
     let held = arena.config().pool(PoolKind::ReceiveWrite).count;
+    // The tenure's pool check and the attach count the fill records themselves, where the fill capacity is also held to half the lease limit.
+    let needed = storage.fill_records as u64 + 1;
     within(
         "the fill records and one within the receive-write buffers",
-        (storage.fill_capacity() as u64 + 1, wider(held)),
+        (needed, wider(held)),
         (33, 33),
     );
 
@@ -4479,7 +4481,7 @@ fn the_endpoint_at_a_concurrency_of_thirty_two_under_the_product_s_shape_holds_e
         "the cell's 12 response buffers back 6 slots"
     );
     assert!(
-        pools.pool(PoolKind::ReceiveWrite).count == 24 && 24 < storage.fill_capacity() + 1,
+        pools.pool(PoolKind::ReceiveWrite).count == 24 && 24 < needed,
         "the cell's 24 receive-write buffers stand below the 33 the fills need"
     );
 }
