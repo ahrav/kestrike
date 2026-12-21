@@ -1671,6 +1671,301 @@ fn refusal_marker_keeps_same_identity_blocked_and_allows_replacement_identity() 
     }
 }
 
+/// A state directory whose local record is `stored`, with the signed assignment and the host key removed, so no
+/// refusal of a restart over it rests on a read of either. Where `marked`, the directory also holds the refusal
+/// marker that `stored`'s own attachment retained.
+fn state_of(stored: &LocalRecord, marked: bool) -> Setup {
+    use crate::failover::fresh::LocalRecords;
+    let setup = Setup::seeded(stored);
+    fs::remove_file(setup.state.join("assignment")).unwrap();
+    fs::remove_file(setup.state.join("host.key")).unwrap();
+    if marked {
+        super::authority::FreshRecords {
+            binding: stored.binding().clone(),
+            key: stored.pair().key,
+            ..fresh_records(&setup)
+        }
+        .retain_refusal(stored)
+        .unwrap();
+    }
+    setup
+}
+
+/// The shard records the cases of a retained refusal's attachment run a restart over, each at `E = 2`: a record the
+/// restart completes on, a record whose page cap lies one byte below the empty coverage page, and a record whose
+/// named checkpoint lies at the layout's slot count.
+fn records_at_e_2() -> [(&'static str, crate::failover::records::ShardRecord); 3] {
+    use crate::failover::restart::tests::{
+        below_the_empty_page, named_at_the_slot_count, shard_record,
+    };
+    [
+        ("a record the restart completes on", shard_record(2)),
+        (
+            "a page cap below the empty page",
+            crate::failover::records::ShardRecord {
+                page_cap: below_the_empty_page(),
+                ..shard_record(2)
+            },
+        ),
+        (
+            "a checkpoint at the layout's slot count",
+            named_at_the_slot_count(),
+        ),
+    ]
+}
+
+/// The refusal of the sample holder's restart over `shard`, `volume` and the host-local source `local` of `setup`.
+/// The run sends the store no write request and the device no command, and leaves each entry of the state
+/// directory, a refusal marker among them, with the bytes it held.
+fn refused_at_the_local_step(
+    row: &str,
+    setup: &Setup,
+    (shard, volume): (
+        crate::failover::records::ShardRecord,
+        crate::failover::records::VolumeRecord,
+    ),
+    local: &impl crate::failover::restart::LocalSource,
+) -> crate::failover::restart::Refused {
+    use crate::failover::restart::tests::{Card, restart, store, writes};
+    let entries = || -> Vec<_> {
+        entry_names(setup)
+            .into_iter()
+            .map(|name| (fs::read(setup.state.join(&name)).ok(), name))
+            .collect()
+    };
+    let store = store(shard, volume);
+    let (unwritten, standing) = (writes(&store), entries());
+    let mut card = Card::new();
+    let refused = restart()
+        .run(
+            &mut crate::storage::store_tests::client(&store),
+            local,
+            &mut card,
+        )
+        .unwrap_err();
+    assert_eq!(writes(&store), unwritten, "{row}: no store write request");
+    assert!(
+        card.log.is_empty(),
+        "{row}: no device command: {:?}",
+        card.log
+    );
+    assert_eq!(
+        entries(),
+        standing,
+        "{row}: the state directory is unchanged"
+    );
+    refused
+}
+
+/// A restart requests the flip of the tenure it read only on a refusal marker that the attachment it runs for
+/// retained. The state directory holds the sample attachment's record beside the marker that attachment retained,
+/// and the restart reads both through the directory's own fresh records, over each record of [`records_at_e_2`].
+/// The records of the retaining attachment refuse `Local::Retained` with the flip of the read tenure and no
+/// recovery hint, over a record with either defect as over the one the restart completes on. The records of a
+/// replaced binding, of another key incarnation and of both refuse `Local::Binding` with neither target: the
+/// refusal they return for the same stored record with no marker beside it. The fresh records judge the caller's
+/// check ahead of the marker's read as well: the records of the retaining attachment, over a volume record that
+/// enrolls no pair for the host, refuse `Local::Unenrolled` with neither target beside a marker cut short, which a
+/// read of it refuses as `Local::Unreadable`.
+#[test]
+fn a_restart_flips_only_on_a_refusal_marker_that_the_attachment_it_runs_for_retained() {
+    use crate::failover::identity::{Incarnation, Key};
+    use crate::failover::records::VolumeRecord;
+    use crate::failover::restart::tests::volume_record;
+    use crate::failover::restart::{Check, LocalSource};
+    use crate::failover::retire::Target;
+    let original = record();
+    let replaced = crate::failover::record::Binding {
+        attachment: "attach-replacement".into(),
+        ..original.binding().clone()
+    };
+    let (retaining, later) = (
+        original.pair().key,
+        Key::attachment(Incarnation::new(900).unwrap()),
+    );
+    let rows = [
+        (
+            "the retaining attachment",
+            original.binding().clone(),
+            retaining,
+            Local::Retained,
+        ),
+        (
+            "a replaced binding",
+            replaced.clone(),
+            retaining,
+            Local::Binding,
+        ),
+        (
+            "another key incarnation",
+            original.binding().clone(),
+            later,
+            Local::Binding,
+        ),
+        (
+            "a replaced binding under another key incarnation",
+            replaced,
+            later,
+            Local::Binding,
+        ),
+    ];
+    for (over, shard) in records_at_e_2() {
+        for (attachment, binding, key, refusal) in &rows {
+            let row = format!("{attachment} over {over}");
+            let run = |setup: &Setup| {
+                let local = super::authority::FreshRecords {
+                    binding: binding.clone(),
+                    key: *key,
+                    ..fresh_records(setup)
+                };
+                refused_at_the_local_step(&row, setup, (shard, volume_record()), &local)
+            };
+            let marked = run(&state_of(&original, true));
+            let flip = (*refusal == Local::Retained).then(|| Target::of(&shard));
+            assert_eq!(
+                (&marked.check, marked.flip, marked.recovery),
+                (&Check::Local(*refusal), flip, None),
+                "{row}"
+            );
+            if flip.is_none() {
+                assert_eq!(
+                    run(&state_of(&original, false)),
+                    marked,
+                    "{row}: the refusal of the same record with no marker"
+                );
+            }
+        }
+        let row =
+            format!("the retaining attachment, unenrolled, beside a marker cut short, over {over}");
+        let setup = state_of(&original, true);
+        let marker = marker_path(&setup, &original);
+        let whole = fs::read(&marker).unwrap();
+        fs::write(&marker, &whole[..whole.len() / 2]).unwrap();
+        assert_eq!(
+            setup.lock.local(),
+            Err(Local::Unreadable),
+            "{row}: premise: the marker cannot be read"
+        );
+        let unenrolled = VolumeRecord {
+            pairs: Vec::new(),
+            ..volume_record()
+        };
+        let local = super::authority::FreshRecords {
+            binding: original.binding().clone(),
+            key: retaining,
+            ..fresh_records(&setup)
+        };
+        let refused = refused_at_the_local_step(&row, &setup, (shard, unenrolled), &local);
+        assert_eq!(
+            (&refused.check, refused.flip, refused.recovery),
+            (&Check::Local(Local::Unenrolled), None, None),
+            "{row}"
+        );
+    }
+}
+
+/// A restart over the bare owner lock, which expects no attachment of its own, judges its holder's binding and the
+/// volume record's enrollment over the stored record ahead of that record's refusal marker. Each state directory
+/// holds one record beside the marker that record's attachment retained, and the restart runs over each record of
+/// [`records_at_e_2`]. The holder's own enrolled record refuses `Local::Retained` with the flip of the read tenure
+/// and no recovery hint. A record bound to another volume or another instance, a record whose pair the volume record
+/// does not enroll or enrolls otherwise, and a record whose live attach entry binds another instance each refuse
+/// as they refuse with no marker, with neither target.
+#[test]
+fn a_restart_over_the_owner_lock_judges_its_holder_and_its_enrollment_ahead_of_a_retained_refusal_marker()
+ {
+    use crate::failover::attachments::InstanceId;
+    use crate::failover::evidence::Pair;
+    use crate::failover::record::Binding;
+    use crate::failover::records::{RecordedPair, VolumeRecord};
+    use crate::failover::restart::Check;
+    use crate::failover::restart::tests::{OTHER_INSTANCE, bound, volume_record};
+    use crate::failover::retire::Target;
+    let own = record();
+    let unenrolled = VolumeRecord {
+        pairs: Vec::new(),
+        ..volume_record()
+    };
+    let altered = VolumeRecord {
+        pairs: vec![RecordedPair {
+            pair: Pair {
+                key: crate::storage::gate_fixture::foreign().key,
+                ..own.pair()
+            },
+            ..volume_record().pairs[0]
+        }],
+        ..volume_record()
+    };
+    let mut entry_elsewhere = volume_record();
+    entry_elsewhere.events[0].instance = Some(InstanceId::new(OTHER_INSTANCE).unwrap());
+    let rows = [
+        (
+            "the holder's own enrolled record",
+            own.clone(),
+            volume_record(),
+            Local::Retained,
+        ),
+        (
+            "a record bound to another volume",
+            bound(Binding {
+                volume: "vol-0fffffffffffffff0".into(),
+                ..own.binding().clone()
+            }),
+            volume_record(),
+            Local::Binding,
+        ),
+        (
+            "a record bound to another instance",
+            bound(Binding {
+                instance: "i-0fffffffffffffff0".into(),
+                ..own.binding().clone()
+            }),
+            volume_record(),
+            Local::Binding,
+        ),
+        (
+            "a record whose pair the volume record does not enroll",
+            own.clone(),
+            unenrolled,
+            Local::Unenrolled,
+        ),
+        (
+            "a record whose pair differs from the enrolled one",
+            own.clone(),
+            altered,
+            Local::Altered,
+        ),
+        (
+            "a record whose live attach entry binds another instance",
+            own,
+            entry_elsewhere,
+            Local::Binding,
+        ),
+    ];
+    for (over, shard) in records_at_e_2() {
+        for (stored_as, stored, volume, refusal) in &rows {
+            let row = format!("{stored_as} over {over}");
+            let run = |setup: &Setup| {
+                refused_at_the_local_step(&row, setup, (shard, volume.clone()), &setup.lock)
+            };
+            let marked = run(&state_of(stored, true));
+            let flip = (*refusal == Local::Retained).then(|| Target::of(&shard));
+            assert_eq!(
+                (&marked.check, marked.flip, marked.recovery),
+                (&Check::Local(*refusal), flip, None),
+                "{row}"
+            );
+            if flip.is_none() {
+                assert_eq!(
+                    run(&state_of(stored, false)),
+                    marked,
+                    "{row}: the refusal of the same record with no marker"
+                );
+            }
+        }
+    }
+}
+
 pub(crate) fn prepared() -> AttachAuthority {
     Setup::new().prepare().unwrap()
 }
