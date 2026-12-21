@@ -1,11 +1,11 @@
 use std::sync::LazyLock;
 
 use super::super::case_tests::{array, fields, object, text};
-use super::super::coverage::declared;
 use super::super::coverage::tests::{
     Recorded, command_failure, command_row, holds_recording, probes, recorded,
     recorded_commands_give_the_scripts_argv_or_refuse, recorded_from, source,
 };
+use super::super::forms::declaration;
 use super::super::{CaseFields, DISPATCH, Depth};
 use super::*;
 use crate::json::Value;
@@ -52,7 +52,7 @@ fn join_probes() -> Vec<CaseFields> {
     probes.push(CaseFields {
         invariant: Some("safety".into()),
         step: Some(String::new()),
-        ..declared("join", "stray".into())
+        ..declaration("join", "stray".into())
     });
     probes
 }
@@ -198,7 +198,7 @@ fn a_module_name_is_literal_text_and_a_module_whose_braces_a_mutation_removes_re
     let case = Case::try_from(CaseFields {
         invariant: Some("safety".into()),
         mutations: vec![("}".into(), String::new())],
-        ..declared("join", "join-prefix-saturation-braces".into())
+        ..declaration("join", "join-prefix-saturation-braces".into())
     })
     .unwrap();
     let made = |name: &str| {
@@ -355,7 +355,7 @@ fn made_read(name: &str) -> Result<String, Refusal> {
 }
 
 fn made_case(name: &str, mutations: &[(&str, &str)]) -> Case {
-    let mut f = declared("join", name.into());
+    let mut f = declaration("join", name.into());
     f.invariant = Some("safety".into());
     f.settings.insert("BOUND".into(), "7".into());
     f.extra = "  val x = 1\n".into();
@@ -479,7 +479,7 @@ fn the_registered_join_line_refuses_settings_as_the_dispatch_orders_and_a_tlc_re
         })
         .unwrap()
     };
-    let mut unknown = declared("join", String::new());
+    let mut unknown = declaration("join", String::new());
     unknown.invariant = Some("safety".into());
     unknown.settings.insert("BOUNDS".into(), "9".into());
     assert_eq!(
@@ -489,7 +489,7 @@ fn the_registered_join_line_refuses_settings_as_the_dispatch_orders_and_a_tlc_re
             .to_string(),
         "join-capture-suffix-stray: settings ['BOUNDS'] name no join constant"
     );
-    let mut typecheck = declared("join", String::new());
+    let mut typecheck = declaration("join", String::new());
     typecheck.command = Command::Typecheck;
     typecheck.settings.insert("BOUND".into(), "9".into());
     assert_eq!(
@@ -499,7 +499,7 @@ fn the_registered_join_line_refuses_settings_as_the_dispatch_orders_and_a_tlc_re
             .to_string(),
         "join-capture-suffix-stray: a typecheck applies no settings"
     );
-    let mut replay = declared("join", String::new());
+    let mut replay = declaration("join", String::new());
     replay.command = Command::Replay;
     let texts = DISPATCH.inputs(&stray(replay), &source()).unwrap();
     let names: Vec<&str> = texts.iter().map(|(name, _)| name.as_str()).collect();
@@ -513,7 +513,7 @@ fn the_registered_join_line_refuses_settings_as_the_dispatch_orders_and_a_tlc_re
         (None, Some("live")),
         (Some(""), Some("live")),
     ] {
-        let mut recipe = declared("join", String::new());
+        let mut recipe = declaration("join", String::new());
         recipe.invariant = invariant.map(Into::into);
         recipe.temporal = temporal.map(Into::into);
         recipe.recipe = vec!["seal".into()];

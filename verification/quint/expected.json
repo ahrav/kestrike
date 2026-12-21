@@ -2566,7 +2566,7 @@
     "watchdog-run-disarm-then-rearm-reached": {"outcome": "violation runWitness"},
     "watchdog-run-idle-then-full-deadline": {"outcome": "ok runSafety", "distinct": 7},
     "watchdog-run-idle-then-full-deadline-reached": {"outcome": "violation runWitness"},
-    "watchdog-safety": {"outcome": "ok safety", "distinct": 78973},
+    "watchdog-safety": {"outcome": "ok safety", "distinct": 88441},
     "watchdog-typecheck": {"outcome": "ok"},
     "watermark-ClearFollowsPresence": {"outcome": "ok ClearFollowsPresence", "distinct": 3659341},
     "watermark-ClearIsAdmitted": {"outcome": "ok ClearIsAdmitted", "distinct": 3659341},
