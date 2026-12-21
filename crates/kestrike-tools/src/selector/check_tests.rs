@@ -4403,6 +4403,48 @@ fn a_keeper_the_loom_build_alone_compiles_keeps_the_loom_tests_alone() {
     );
 }
 
+/// A `loom` entry of the kernel library answers for its names in the Loom lane and in no other
+/// lane. `storage/mod.rs` declares `credit_model` for the Loom build alone, so the Miri sweep's
+/// build compiles no test of it: a name of that keeper in the sweep's list is refused though the
+/// entry `credit_model` of `loom` names it too. On the unchanged top the entry alone holds the
+/// name, and the rule passes.
+#[test]
+fn a_loom_test_of_a_loom_only_keeper_in_a_list_outside_loom_is_a_problem() {
+    const NAME: &str = "storage::credit_model::two_returns_are_conserved_and_never_hidden";
+    defined("kestrike/src/storage/credit_model.rs", NAME);
+    let scratch = Top::new();
+    assert!(committed_names(&["loom", "credit_model", "tests"]).contains(&NAME.to_owned()));
+    assert!(!committed_names(&["miri_sweep", "tests"]).contains(&NAME.to_owned()));
+    assert_eq!(rule(&scratch, super::storage_unit_cited), [""; 0]);
+    scratch.edit("scripts/test-inventory.json", |inventory| {
+        push_name(inventory, &["miri_sweep", "tests"], NAME);
+    });
+    assert_eq!(
+        rule(&scratch, super::storage_unit_cited),
+        [format!("the test {NAME}{LOOM_ALONE}")]
+    );
+}
+
+/// A module filter of a keeper that the Loom build alone compiles selects no test in a lane
+/// outside Loom: the ordinary build of the library's target compiles none below it, and
+/// `storage_unit` builds none of a keeper's. The filter is refused in the lane's list of
+/// ThreadSanitizer filters and on a command of the library's target.
+#[test]
+fn a_module_filter_of_a_loom_only_keeper_in_a_lane_outside_loom_is_a_problem() {
+    for line in [
+        "TSAN_FILTERS+=(storage::credit_model::)\n",
+        "step extra deadline 1m cargo test --locked -p kestrike --lib -- storage::credit_model::\n",
+    ] {
+        let scratch = Top::new();
+        append_to(&scratch.scratch.0.join("scripts/rust-lane.sh"), line);
+        assert_eq!(
+            rule(&scratch, super::storage_unit_cited),
+            [format!("the test storage::credit_model::{LOOM_ALONE}")],
+            "{line}"
+        );
+    }
+}
+
 #[test]
 fn a_name_in_a_comment_of_the_lane_script_or_of_the_keyops_driver_is_no_name_a_lane_runs() {
     let unnamed = format!("the module storage::churn_tests:: of storage{NO_LANE}");
@@ -4475,26 +4517,29 @@ fn a_script_name_with_a_reserved_module_segment_is_read_whole() {
     assert_eq!(found, expected);
 }
 
-/// The script readers capture a path of `storage` at two segments or more behind `storage`, a
-/// limit of their scan. A shorter path reaches no rule in the lane script or in a string of the
-/// keyops driver: a module, a module filter that ends in `::` and a test directly under
-/// `storage` pass, though `storage_unit` alone builds the tests of `storage::hit_tests`. The
-/// longer name under that module is refused.
+/// The script readers capture a path of `storage` at every depth, as they capture one of `host`.
+/// `storage_unit` alone builds the tests of `storage::hit_tests`, so that module, its filter that
+/// ends in `::` and a longer name under it are refused on a line of the lane script and in a
+/// string of the keyops driver, and so is a test directly under `storage`, which no keeper holds.
+/// Each of those rows stands on a line the readers do not explain, which they read as a placement
+/// in the library's target. The root filter and the filter of `storage::device`, below which the
+/// library's target keeps tests, select tests there: they pass in the lane's list of
+/// ThreadSanitizer filters and on a command of the library's target.
 #[test]
-fn a_path_of_storage_one_segment_deep_reaches_no_rule_of_the_script_readers() {
+fn a_path_of_storage_one_segment_deep_is_held_to_the_target_that_builds_it() {
     const SCRIPT: &str = "scripts/rust-lane.sh";
     const DRIVER: &str = "crates/kestrike-tools/src/quint_check/keyops.rs";
     let deep = "storage::hit_tests::a_case_no_source_defines";
     let rows = [
-        (SCRIPT, "storage::hit_tests::", None),
-        (SCRIPT, "storage::hit_tests", None),
-        (SCRIPT, "storage::a_case_no_source_defines", None),
-        (DRIVER, "storage::hit_tests::", None),
-        (SCRIPT, deep, Some(deep)),
-        (DRIVER, deep, Some(deep)),
+        (SCRIPT, "storage::hit_tests::"),
+        (SCRIPT, "storage::hit_tests"),
+        (SCRIPT, "storage::a_case_no_source_defines"),
+        (DRIVER, "storage::hit_tests::"),
+        (SCRIPT, deep),
+        (DRIVER, deep),
     ];
     let (mut found, mut expected) = (Vec::new(), Vec::new());
-    for (file, path, captured) in rows {
+    for (file, path) in rows {
         let scratch = Top::new();
         with_storage(&scratch);
         let named = match file {
@@ -4503,14 +4548,22 @@ fn a_path_of_storage_one_segment_deep_reaches_no_rule_of_the_script_readers() {
         };
         append_to(&scratch.scratch.0.join(file), &named);
         found.push((file, path, rule(&scratch, super::storage_unit_cited)));
-        let moved = captured.map(|name| {
-            format!(
-                "the test {name} of storage that a lane runs in the library's target by name builds in storage_unit"
-            )
-        });
-        expected.push((file, path, Vec::from_iter(moved)));
+        let moved = format!(
+            "the test {path} of storage that a lane runs in the library's target by name builds in storage_unit"
+        );
+        expected.push((file, path, vec![moved]));
     }
     assert_eq!(found, expected);
+    for line in [
+        "TSAN_FILTERS+=(storage::)\n",
+        "TSAN_FILTERS+=(storage::device::)\n",
+        "step extra deadline 1m cargo test --locked -p kestrike --lib -- storage::\n",
+        "step extra deadline 1m cargo test --locked -p kestrike --lib -- storage::device::\n",
+    ] {
+        let scratch = Top::new();
+        append_to(&scratch.scratch.0.join(SCRIPT), line);
+        assert_eq!(rule(&scratch, super::storage_unit_cited), [""; 0], "{line}");
+    }
 }
 
 #[test]
@@ -7680,6 +7733,150 @@ fn a_carriage_return_in_a_lane_script_line_ends_no_line() {
     ];
     let (found, expected) = lane_lines(rows);
     assert_eq!(found, expected);
+}
+
+/// `defined` asserts that `file`, a source below `crates`, defines the `fn` that `name` ends in: a
+/// case that stands on a real test fails once the test leaves its file.
+fn defined(file: &str, name: &str) {
+    let source = fs::read_to_string(top().join("crates").join(file)).expect("the source reads");
+    let test = name.rsplit("::").next().unwrap_or(name);
+    assert!(source.contains(&format!("fn {test}()")), "{file}: {name}");
+}
+
+/// `commanded` appends to the lane script of a scratch top of its own one step that runs
+/// `cargo test --locked` with `words`, and returns the problems of the four rules that judge a
+/// name of the lane script: those of `failover_unit`, of `host`, of `storage_unit` and of
+/// `cell_unit`.
+fn commanded(words: &str) -> Vec<String> {
+    let scratch = Top::new();
+    let line = format!("step extra deadline 1m cargo test --locked {words}\n");
+    append_to(&scratch.scratch.0.join("scripts/rust-lane.sh"), &line);
+    let rules: [super::Rule; 4] = [
+        super::failover_unit_cited,
+        super::host_cited,
+        super::storage_unit_cited,
+        super::cell_unit_cited,
+    ];
+    rules
+        .into_iter()
+        .flat_map(|cited| rule(&scratch, cited))
+        .collect()
+}
+
+/// A test of `host` that `crates/kestrike/src/host/exit_tests.rs` defines: `failover_unit` builds
+/// it and the library's target does not.
+const HOST_CASE: &str = "host::exit_tests::each_exit_kind_either_parks_or_ends_the_process";
+
+/// A test of the keeper `crates/kestrike/src/storage/gate.rs`: the library's target builds it and
+/// `storage_unit` does not.
+const GATE_CASE: &str =
+    "storage::gate::tests::contending_takers_and_waiters_never_overlap_and_see_each_other";
+
+/// The reader takes a name with the package and the targets of its command. A test of `host` on a
+/// command of the kernel package that selects `failover_unit`, the target that builds it, is
+/// placed there, and no rule refuses it.
+#[test]
+fn a_test_of_host_on_a_command_that_selects_failover_unit_is_no_problem() {
+    defined("kestrike/src/host/exit_tests.rs", HOST_CASE);
+    let words = format!("-p kestrike --test failover_unit -- --exact {HOST_CASE}");
+    assert_eq!(commanded(&words), [""; 0]);
+}
+
+/// A command of another package places no test in a target of the kernel package. The package
+/// `sim-host` holds a module `host` with a test of its own, and a command of that package's
+/// library that names the test is no placement of a kernel test of `host`.
+#[test]
+fn a_name_that_opens_host_on_a_command_of_another_package_is_no_problem() {
+    let name = "host::tests::the_host_reports_capacity_and_distinct_nonces";
+    defined("sim-host/src/host.rs", name);
+    let words = format!("-p sim-host --lib -- --exact {name}");
+    assert_eq!(commanded(&words), [""; 0]);
+}
+
+/// A test that the library's target keeps runs in no other target. A command of the kernel
+/// package that selects `storage_unit` alone and names a test of the keeper `gate.rs` selects no
+/// test, so the name is refused with the target that builds it.
+#[test]
+fn a_keeper_s_test_on_a_command_that_selects_another_target_alone_is_a_problem() {
+    defined("kestrike/src/storage/gate.rs", GATE_CASE);
+    let words = format!("-p kestrike --test storage_unit -- --exact {GATE_CASE}");
+    assert_eq!(
+        commanded(&words),
+        [format!(
+            "the test {GATE_CASE} of storage that a lane runs in storage_unit by name builds in the library's target"
+        )]
+    );
+}
+
+/// The library's target builds no test of `host`, so the name that passes on a command of
+/// `failover_unit` is refused on a command of the kernel package that selects the library's
+/// target alone.
+#[test]
+fn a_test_of_host_on_a_command_that_selects_the_library_s_target_alone_is_a_problem() {
+    defined("kestrike/src/host/exit_tests.rs", HOST_CASE);
+    let words = format!("-p kestrike --lib -- --exact {HOST_CASE}");
+    assert_eq!(
+        commanded(&words),
+        [format!(
+            "the test {HOST_CASE} of host that a lane runs in the library's target by name builds in failover_unit"
+        )]
+    );
+}
+
+/// Cargo hands a name to the executable of each target its command selects, and the name runs
+/// wherever one of them holds it. So a name is placed where one selected target builds it and
+/// refused where none does: a test of `storage_unit` passes on a command of the library's target
+/// and `storage_unit` and on one of `storage_unit` alone, and is refused on one of the library's
+/// target alone. A command of the measurement cell builds in the library's target and in
+/// `cell_unit`: its name passes on a command of either and is refused on one of `storage_unit`
+/// alone, with both targets that build it.
+#[test]
+fn a_name_on_a_command_of_several_targets_is_held_to_the_ones_that_build_it() {
+    const MOVED_CASE: &str =
+        "storage::hit_tests::a_read_holds_its_lease_s_right_until_its_last_terminal";
+    const COMMAND: &str = "storage::device::spdk::hardware_tests::cell::merge::merge";
+    defined("kestrike/src/storage/hit_tests.rs", MOVED_CASE);
+    defined(
+        "kestrike/src/storage/device/spdk/hardware_tests/cell/merge.rs",
+        COMMAND,
+    );
+    let moved = format!(
+        "the test {MOVED_CASE} of storage that a lane runs in the library's target by name builds in storage_unit"
+    );
+    let command = format!(
+        "the test {COMMAND} of {CELL_MODULE} that a lane runs in storage_unit by name builds in the library's target and cell_unit"
+    );
+    let rows = [
+        (
+            format!("-p kestrike --lib --test storage_unit -- --exact {MOVED_CASE}"),
+            vec![],
+        ),
+        (
+            format!("-p kestrike --test storage_unit -- --exact {MOVED_CASE}"),
+            vec![],
+        ),
+        (
+            format!("-p kestrike --lib -- --exact {MOVED_CASE}"),
+            vec![moved],
+        ),
+        (
+            format!("-p kestrike --lib -- --ignored --exact {COMMAND}"),
+            vec![],
+        ),
+        (
+            format!("-p kestrike --test cell_unit -- --ignored --exact {COMMAND}"),
+            vec![],
+        ),
+        (
+            format!("-p kestrike --test storage_unit -- --ignored --exact {COMMAND}"),
+            vec![command],
+        ),
+    ];
+    let found: Vec<_> = rows
+        .iter()
+        .map(|(words, _)| (words.clone(), commanded(words)))
+        .collect();
+    assert_eq!(found, rows);
 }
 
 /// Two ends of a segment whose last character continues a Rust identifier and is no letter, no
