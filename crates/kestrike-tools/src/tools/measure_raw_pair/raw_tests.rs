@@ -3808,3 +3808,33 @@ fn a_page_line_is_held_to_its_form_and_its_stamps_to_the_case_s_order() {
         );
     }
 }
+
+/// A close reading that did not return was written the case's bound of a second or longer behind its
+/// request, which stands at or behind its part's end, so that part ended a second or more below the last
+/// microsecond a stamp holds. Behind the file's last part no stamp follows that a wait could be read from.
+/// The fixture with both readings at every part, its part `write` moved to end at a given microsecond and
+/// its last reading, at line 4,939, unanswered, is taken where that end stands 1,000,000 below the last
+/// microsecond, the latest end behind which the case could write that state, and refused at the reading
+/// where the end stands 999,999 below it. A reader that held the wait at the next part alone took both.
+#[test]
+fn an_unanswered_close_reading_stands_the_case_s_bound_below_the_last_microsecond() {
+    let plain = samples(Which::Volume, 3);
+    let opened = "{\"part\":\"write\",\"depth\":";
+    let at = plain.lines().position(|line| line.starts_with(opened));
+    let from = 1 + at.expect("the fixture holds the part write");
+    // The part `write` ends at 10,021,040 in the fixture.
+    let last = |end_us: u64| {
+        let moved = shifted(&plain, from, end_us - 10_021_040);
+        silent_from(&moved, 9, ("unanswered", LATE), &[])
+    };
+    let latest = u64::MAX - PAGE_BOUND_US;
+    assert_eq!(latest, 18_446_744_073_708_551_615);
+    let raw = read(Which::Volume, &last(latest)).unwrap();
+    assert_eq!(raw.parts()[4].end_us(), latest);
+    assert_eq!(raw.parts()[4].pages().unwrap().close, Err(LATE.to_owned()));
+    let reason = "the close reading of the part write is unanswered behind the part's end at 18446744073708551616, and the raw volume case writes that state 1000000 or longer behind the reading's request, behind the last microsecond a stamp holds";
+    assert_eq!(
+        refusal(Which::Volume, &last(latest + 1)),
+        (4939, reason.to_owned())
+    );
+}

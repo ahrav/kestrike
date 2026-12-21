@@ -86,7 +86,9 @@
 //!   `unasked`, and a look, with neither of those two before it; a look that reads `not ended` behind one
 //!   that read `ended`; a reading that is `unanswered` whose next stamp, its part's begin or the next part's
 //!   look, stands less than [`PAGE_BOUND_US`] behind the stamp ahead of the reading, since the case writes
-//!   that state only that long behind the reading's request; and a reading that is `lost`. The case ends its
+//!   that state only that long behind the reading's request; a close reading that is `unanswered` behind a
+//!   part's end that stands less than that bound below the last microsecond a stamp holds, at the file's
+//!   last part as well, behind which no stamp follows; and a reading that is `lost`. The case ends its
 //!   run at a reading that finds the
 //!   device lost and writes neither reading and no line of that part, so no file it completed holds that
 //!   state: a file that does is refused at the reading and is not read on as behind another failure, whether
@@ -1263,6 +1265,15 @@ impl<R: BufRead> Opened<R> {
             true => Some(self.paged(name, "close")?),
             false => None,
         };
+        // A close reading that did not return was written the case's bound or longer behind its request,
+        // which stands at or behind the part's end. The look of the next part holds that wait where one
+        // follows. An end with no stamp that far behind it shows the fault at every part, the file's last
+        // among them, behind which no stamp stands.
+        if self.latch.overdue && end_us.checked_add(PAGE_BOUND_US).is_none() {
+            return Err(self.lines.refused(format!(
+                "the close reading of the part {name} is unanswered behind the part's end at {end_us}, and the raw volume case writes that state {PAGE_BOUND_US} or longer behind the reading's request, behind the last microsecond a stamp holds"
+            )));
+        }
         let stamps = [
             ("its end", Some((end_us, ended_at))),
             ("its close reading's request", asked(&closed)),
