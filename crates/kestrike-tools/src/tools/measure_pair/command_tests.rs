@@ -13,7 +13,7 @@ use super::super::fixtures::{
     held, latencies, member, number, recorded, rows, text, with, workload,
 };
 use super::super::rows::ROWS;
-use super::{cleared, created, ended};
+use super::{Ended, cleared, created, ended, settled};
 use crate::json::{self, Value};
 use crate::measure::workload::Workload;
 
@@ -571,7 +571,7 @@ fn a_latency_row_under_other_outcomes_gives_a_note_past_one_in_a_thousand() {
     let last = refused.len() - 1;
     let closing = counted(&refused[last], "fills", |fills| fills - 1);
     refused[last] = counted(&closing, "read_back", |read| read - 1);
-    let (ended, stated) = record(&refused, "fills-over.json");
+    let (ended, stated) = record(&admitted(&refused), "fills-over.json");
     let printed: Vec<&str> = ROWS.iter().copied().filter(|row| *row != ROWS[4]).collect();
     assert_eq!(targets(&ended.out), kind_rows(&printed));
     assert_eq!(ended.err, [uncounted(misses + 1), others(ROWS[4], 1, 799)]);
@@ -610,7 +610,7 @@ fn a_get_outside_the_population_that_is_no_miss_ended_otherwise_for_the_fills_ro
             let closing = counted(&lines[last], "hits", |hits| hits + 1);
             lines[last] = counted(&closing, "compared_bytes", |bytes| bytes + compared);
         }
-        lines
+        admitted(&lines)
     };
     let printed: Vec<&str> = ROWS.iter().copied().filter(|row| *row != ROWS[4]).collect();
     let desk = Desk::new();
@@ -838,7 +838,7 @@ fn the_record_counts_each_outcome_under_its_own_name() {
     let last = lines.len() - 1;
     let closing = counted(&lines[last], "fills", |fills| fills - 1);
     lines[last] = counted(&closing, "read_back", |read| read - 1);
-    let (_, record) = recorded(&desk, &lines, "driver.json");
+    let (_, record) = recorded(&desk, &admitted(&lines), "driver.json");
     let outcomes = format!(
         r#"{{"hit": {}, "miss": {misses}, "acked": {}, "refused": 1, "error": 2}}"#,
         hits - 2,
@@ -982,9 +982,10 @@ fn brief(driver: &[String]) -> Vec<String> {
 /// five requests that meet at one stamp read 4 and 5.
 ///
 /// A file whose rows state counts that its stamps do not admit is refused, with no line and
-/// no record: where row 201 states three requests in flight, one more than the stamps admit;
-/// where no steady row states more than one and two of them span one instant, one fewer than
-/// the stamps force; where row 201 holds the `order` of row 200; and where the two rows hold
+/// no record: where row 201 states three requests in flight, one more than its stamps admit;
+/// where the later admitted of two rows that start at one stamp, the earlier of which spans
+/// time, states one, one fewer than its stamps force; where row 201 holds the `order` of row
+/// 200; and where the two rows hold
 /// each other's `order`, so the row that started later holds the smaller.
 ///
 /// The control is the cell, which admits its GETs in the order of its lines. A hit gate's
@@ -1016,10 +1017,7 @@ fn a_driver_s_record_states_the_steady_count_in_flight_that_its_rows_state() {
         .all(|line| line.contains("\"hit\""));
     assert!(hits, "steady rows 200 and 201 are hits");
     // Row 200 ends where row 201 starts, and row 201 is the later admission of the two.
-    let start = number(&base[first + 1], 1);
-    let mut met = base.clone();
-    met[first] = with(&base[first], 2, start);
-    let met = admitted(&met);
+    let met = met_at(&base, first);
     let orders = [first, first + 1].map(|at| number(&met[at], 10));
     assert!(orders[0] < orders[1], "row 201 is admitted behind row 200");
     assert_eq!(
@@ -1103,18 +1101,8 @@ fn a_driver_s_record_states_the_steady_count_in_flight_that_its_rows_state() {
         (out_of_turn(loaded), smaller(loaded)),
         (crowded(loaded + 4), above_width("load")),
         (crowded(saturated + 4), above_width("saturation")),
-        (
-            above,
-            "the steady phase states 3 requests in flight as its greatest count, and its stamps \
-             force 1 and admit 2"
-                .to_owned(),
-        ),
-        (
-            under,
-            "the steady phase states 1 requests in flight as its greatest count, and its stamps \
-             force 2 and admit 2"
-                .to_owned(),
-        ),
+        (above, off_its_bounds(first + 1, 3, [1, 2])),
+        (under, off_its_bounds(first + 1, 1, [2, 2])),
         (
             shared,
             format!(
@@ -1167,18 +1155,16 @@ fn a_driver_s_record_states_the_steady_count_in_flight_that_its_rows_state() {
     assert_eq!(held(&record, &["in_flight_most", "load"]), "5");
     let ended = desk.lines(&stating(fifth, 6), &[]);
     assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{:?}", ended.err);
-    let refusal = "the load phase states 6 requests in flight as its greatest count, and its \
-                   stamps force 4 and admit 5";
-    assert!(ended.err[0].ends_with(refusal), "{:?}", ended.err);
+    let refusal = off_its_bounds(fifth, 6, [4, 5]);
+    assert!(ended.err[0].ends_with(&refusal), "{:?}", ended.err);
     // The saturation is held to its stamps as the load is. Its GETs start 2,500 microseconds
     // apart and last 9,900, so its stamps force four requests and admit four: a row of it that
-    // states five, under the concurrency of 6, is refused for its phase's count.
-    let crowded = stating(rows(&wide, "saturation").start + 4, 5);
-    let ended = desk.lines(&crowded, &[]);
+    // states five, under the concurrency of 6, is refused at its line.
+    let crowded = rows(&wide, "saturation").start + 4;
+    let ended = desk.lines(&stating(crowded, 5), &[]);
     assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{:?}", ended.err);
-    let refusal = "the saturation phase states 5 requests in flight as its greatest count, and \
-                   its stamps force 4 and admit 4";
-    assert!(ended.err[0].ends_with(refusal), "{:?}", ended.err);
+    let refusal = off_its_bounds(crowded, 5, [4, 4]);
+    assert!(ended.err[0].ends_with(&refusal), "{:?}", ended.err);
 
     let slow = WORKLOAD.replace(
         "\"requests_per_second\": 400",
@@ -1213,6 +1199,176 @@ fn a_driver_s_record_states_the_steady_count_in_flight_that_its_rows_state() {
     assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{:?}", ended.err);
     let reason = "the file holds 2 requests in flight, above the 1 slots its header states";
     assert!(ended.err[0].ends_with(reason), "{:?}", ended.err);
+}
+
+/// `base`, a file of [`brief`], with the steady row at the place `first` ended at the stamp at
+/// which the row behind it starts, numbered again: the stamps leave open whether the earlier
+/// request had ended as the later was admitted.
+fn met_at(base: &[String], first: usize) -> Vec<String> {
+    let mut met = base.to_vec();
+    met[first] = with(&base[first], 2, number(&base[first + 1], 1));
+    admitted(&met)
+}
+
+/// The refusal of the row at the place `at` of a file's lines that states `stated` requests
+/// in flight where its stamps force `least` and admit `most`.
+fn off_its_bounds(at: usize, stated: u64, [least, most]: [u64; 2]) -> String {
+    let line = at + 1;
+    format!(
+        "line {line}: states {stated} requests in flight, and its stamps force {least} and \
+         admit {most}"
+    )
+}
+
+/// Fails unless the command refuses `lines` with a reason that ends in `refusal`, with no line
+/// and, with `--record`, no record.
+fn refused(desk: &Desk, lines: &[String], refusal: &str) {
+    let ended = desk.lines(lines, &[]);
+    assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{refusal}");
+    assert!(
+        ended.err[0].ends_with(refusal),
+        "{refusal}: {:?}",
+        ended.err
+    );
+    desk.unrecorded(&text(lines), &ended);
+}
+
+/// A row's `in_flight` is held to its own start. In the file of [`met_at`] the hit on steady
+/// row 200 ends at the stamp at which row 201 starts, so row 201 alone may state two requests
+/// in flight. Where row 201 states one and the phase's first row, which starts with no
+/// request of its phase outstanding, states two, the phase's greatest count stands inside
+/// what the phase's stamps force and admit, one and two, and the file is refused at the first
+/// row: a row states no other row's overlap.
+#[test]
+fn a_row_that_states_another_row_s_overlap_is_refused_at_its_line() {
+    let desk = Desk::new();
+    let base = admitted(&brief(&driver()));
+    let steady = rows(&base, "steady").start;
+    let mut claimed = met_at(&base, steady + 200);
+    assert_eq!(number(&claimed[steady + 201], 11), 1, "row 201 states one");
+    claimed[steady] = with(&claimed[steady], 11, 2);
+    refused(&desk, &claimed, &off_its_bounds(steady, 2, [1, 1]));
+}
+
+/// A saturation row of the fixture starts behind the starts of the three rows ahead of it and
+/// ahead of their ends, so its stamps force four requests in flight and admit four. Where one
+/// such row states three, the phase's greatest count is still the four its other rows state,
+/// and the file is refused at that row.
+#[test]
+fn a_row_that_states_less_than_its_stamps_force_is_refused() {
+    let desk = Desk::new();
+    let base = driver();
+    let at = rows(&base, "saturation").start + 10;
+    assert_eq!(number(&base[at], 11), 4, "the row holds four in flight");
+    let mut under = base.clone();
+    under[at] = with(&base[at], 11, 3);
+    refused(&desk, &under, &off_its_bounds(at, 3, [4, 4]));
+}
+
+/// The rows' counts are held in the saturation as in the two phases ahead of it. Under a
+/// concurrency of 6 a saturation row of the fixture's stamps, which force four requests in
+/// flight and admit four, states five: no count of the phase stands above the concurrency,
+/// and the file is refused at that row, with no line and no record.
+#[test]
+fn a_saturation_row_that_states_one_more_than_its_stamps_admit_is_refused() {
+    let wide = WORKLOAD.replace("\"concurrency\": 4", "\"concurrency\": 6");
+    let desk = Desk::new();
+    desk.put("workload.json", &wide);
+    let wide = driver_for(&Workload::read(wide.as_bytes()).expect("it reads"), SEED);
+    let at = rows(&wide, "saturation").start + 10;
+    let mut above = wide.clone();
+    above[at] = with(&wide[at], 11, 5);
+    refused(&desk, &above, &off_its_bounds(at, 5, [4, 4]));
+}
+
+/// The command's body hands the print of its lines the closer it was given and turns that
+/// closer's failure into its exit status: with a file that takes the lines and a closer that
+/// fails, a run that ended at exit 0 ends at exit 3 with the line that the lines are not
+/// written whole, though the file holds them, and with the crate's own close it keeps exit 0.
+/// A body that wrote the lines and read no close keeps exit 0 for both.
+#[test]
+fn the_entry_gives_exit_3_where_the_close_of_its_output_fails() {
+    let desk = Desk::new();
+    let ended = Ended {
+        code: 0,
+        out: "MEASURE {}\n".to_owned(),
+        err: Vec::new(),
+    };
+    let path = desk.path("lines");
+    let refused = |_: File| Err(io::Error::other("refused at the close"));
+    let unclosed = settled(&ended, || File::create(&path), File::sync_data, refused);
+    let note = "measure-pair: the lines are not written whole: refused at the close";
+    assert_eq!(unclosed, (3, Some(note.to_owned())));
+    assert_eq!(
+        fs::read_to_string(&path).expect("the file reads"),
+        ended.out
+    );
+    let close = crate::fixtures::close;
+    let closed = settled(&ended, || File::create(&path), File::sync_data, close);
+    assert_eq!(closed, (0, None));
+}
+
+/// The place of the first steady miss of `lines`, whose fill stands on the row behind it.
+fn first_miss(lines: &[String]) -> usize {
+    let miss = rows(lines, "steady").find(|at| lines[*at].contains("\"miss\""));
+    miss.expect("a steady miss")
+}
+
+/// The steady loop queues a fill behind the turn that read its miss, so the client admits the
+/// miss ahead of its fill and the miss holds the smaller `order`, whatever the stamps read. A
+/// miss that ends at its start, with its fill first tried, started and ended at that stamp,
+/// is taken. With each other's `order` the two rows hold no `order` twice, start in the order
+/// of their admission and state counts in flight that their stamps admit, and the file is
+/// refused at the fill, which answers no miss admitted ahead of it.
+#[test]
+fn a_fill_that_holds_a_smaller_order_than_its_miss_is_refused_at_equal_stamps() {
+    let desk = Desk::new();
+    let base = admitted(&brief(&driver()));
+    let miss = first_miss(&base);
+    let stamp = number(&base[miss], 1);
+    let mut lines = base.clone();
+    lines[miss] = with(&base[miss], 2, stamp);
+    let at_once = [8, 1, 2].into_iter();
+    lines[miss + 1] = at_once.fold(base[miss + 1].clone(), |row, place| {
+        with(&row, place, stamp)
+    });
+    let lines = admitted(&lines);
+    let taken = desk.lines(&lines, &[]);
+    assert_eq!(taken.code, 0, "the miss admitted first: {:?}", taken.err);
+    let orders = [miss, miss + 1].map(|at| number(&lines[at], 10));
+    assert!(orders[0] < orders[1], "the fixture admits the miss first");
+    let mut reversed = lines.clone();
+    reversed[miss] = with(&lines[miss], 10, orders[1]);
+    reversed[miss + 1] = with(&lines[miss + 1], 10, orders[0]);
+    let unanswered = format!(
+        "line {}: is a fill that answers no miss directly ahead of it",
+        miss + 2
+    );
+    refused(&desk, &reversed, &unanswered);
+}
+
+/// A fill and the miss it answers never fly together: the turn that reads the miss takes it
+/// from the requests in flight ahead of the fill's first offer. Beside the two hits that meet
+/// at one stamp, of which the later admitted may state two requests in flight, a fill first
+/// tried and started at the stamp at which its miss ends, with no other request of the phase
+/// outstanding, states one. Where it states two on the strength of that miss alone, the file
+/// is refused at the fill.
+#[test]
+fn a_fill_counts_no_request_in_flight_for_the_miss_it_answers() {
+    let desk = Desk::new();
+    let base = admitted(&brief(&driver()));
+    let miss = first_miss(&base);
+    let read = number(&base[miss], 2);
+    let mut lines = base.clone();
+    let fill = with(&with(&base[miss + 1], 8, read), 1, read);
+    lines[miss + 1] = with(&fill, 2, read + 100);
+    let lines = admitted(&lines);
+    assert_eq!(number(&lines[miss + 1], 11), 1, "the fill states one");
+    let taken = desk.lines(&lines, &[]);
+    assert_eq!(taken.code, 0, "the fill that states one: {:?}", taken.err);
+    let mut beside = lines.clone();
+    beside[miss + 1] = with(&lines[miss + 1], 11, 2);
+    refused(&desk, &beside, &off_its_bounds(miss + 1, 2, [1, 1]));
 }
 
 /// A closed-loop phase's rate in the record is its rows a second rounded down: 64 load rows

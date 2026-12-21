@@ -28,6 +28,7 @@ mod steady;
 mod tape;
 
 pub use client::{Admission, Client, Decided, Decision};
+pub(crate) use command::printed;
 pub use command::run;
 pub use driver::{Stop, drive};
 pub use plan::Plan;

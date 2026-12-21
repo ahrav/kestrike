@@ -188,7 +188,8 @@ enum Edge {
 /// cell admits its GETs in request order and a driver's closed loop its rows in the tape's
 /// order, so the rows of either stand in the order of admission; a driver's steady loop keeps
 /// a call that the client answers `busy` waiting while it admits the calls behind it, so its
-/// rows are given by their `order`.
+/// rows stand in no such order and no reader gives them to this count: `schedule` holds each
+/// of them to its own start.
 /// A request that spans time is in flight from its start to the instant before its end, so a
 /// request that starts where another ends takes that one's place. A request that starts and
 /// ends at one stamp holds one slot at that stamp beside the requests that span it, and beside

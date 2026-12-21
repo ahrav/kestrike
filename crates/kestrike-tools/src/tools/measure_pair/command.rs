@@ -14,12 +14,14 @@ use std::path::{Path, PathBuf};
 
 use super::run::{MARKS, numbered};
 use super::{NAME, driven, gate, record, rows, schedule};
+use crate::fixtures::close;
 use crate::measure::input;
 use crate::measure::reader::{self, Value};
 use crate::measure::sha256;
 use crate::measure::targets::Targets;
 use crate::measure::workload::Workload;
 use crate::stream::{block_file_size_signal, catch_file_size_signal};
+use crate::tools::measure_drive::printed;
 
 const FILE_MAX_BYTES: u64 = 1 << 20;
 const SAMPLES_MAX_BYTES: u64 = 1 << 33;
@@ -66,10 +68,14 @@ A driver's row holds, behind its owner, order, the count of the run's calls that
 admitted ahead of it, in_flight, the count of requests the client held admitted directly behind
 its admission, itself among them, and engine_us, the instant of the engine's admission as the
 client reported it or null, which the command holds to its form and reads for nothing. A
-driver's file is refused where two of its rows hold one order, where within a phase a row that
-started behind another holds a smaller order, and where a phase's greatest in_flight stands
-under the least count of requests in flight that the phase's stamps force or above the most
-that they admit.
+driver's file is refused where two of its rows hold one order, where a row holds another order
+than the count of the file's rows ahead of it by their order, which counts from 0 through the
+load and the steady phase and passes over one order for each read-back of the closing line ahead
+of the saturation, where within a phase a row that
+started behind another holds a smaller order, and where a row's in_flight stands under one more
+than the count of the rows of its phase admitted ahead of it that end behind its start, or above
+one more than the count of those that end at or behind its start, the miss that a steady fill
+answers not among them.
 A driver's file is refused where its header or its rows differ from the tape of the workload
 file and the header's seed, where it holds another count of load rows or of steady GETs than
 that tape gives or other counts in its closing line than its rows give, where a row of a
@@ -81,8 +87,9 @@ row of it starts at or behind its begin plus saturation_s in microseconds, where
 it holds no closing line, and where it ends in a failed line, which the refusal names. How many
 requests the saturation phase made is the file's word: its rows follow the tape's saturation
 section in order, from its start again where it ends. A steady
-fill is refused unless it stands directly behind a miss of its key and intended send and is
-first tried at or behind that miss's end, and a steady miss unless a fill row stands directly
+fill is refused unless it stands directly behind a miss of its key and intended send, is
+first tried at or behind that miss's end and holds a greater order than that miss, and a steady
+miss unless a fill row stands directly
 behind it. A steady GET first tried ahead of the steady GET before it is refused, since the
 driver's open loop offers its calls in the tape's order; a fill's first attempt and a steady
 row's start are held to no such order. A steady GET behind a fill is refused where it is first
@@ -149,7 +156,9 @@ the entry of a record the command removed.
 Exit 0 once the lines are written whole. Exit 1 for an input refused or unread and for a record
 not written, with standard output empty. Exit 2 for a usage fault, a target other than 64-bit
 Linux on x86-64 or aarch64, or a SIGXFSZ that cannot be caught. Exit 3 where a write of the lines
-returns an error; standard output may then hold part of them, and a record that --record created
+returns an error, or, where standard output is a regular file, the sync of that file's data
+behind the write or the close behind that; standard output may then hold part or all of the
+lines, and a record that --record created
 stands.
 The command catches SIGXFSZ, so a write that a soft file size limit stops returns its error: a
 record at the limit is exit 1 and lines at it are exit 3.
@@ -204,15 +213,34 @@ pub(crate) fn entered(args: &[OsString], catch: fn() -> io::Result<()>) -> u8 {
     for line in &ended.err {
         let _ = writeln!(err, "{line}");
     }
-    if ended.out.is_empty() {
-        return ended.code;
+    // The lines go to a duplicate of the descriptor, as the driver's command prints its text.
+    let out = || io::stdout().as_fd().try_clone_to_owned().map(File::from);
+    let (code, note) = settled(&ended, out, File::sync_data, close);
+    if let Some(note) = note {
+        let _ = writeln!(err, "{note}");
     }
-    let out = io::stdout().as_fd().try_clone_to_owned();
-    match out.and_then(|out| File::from(out).write_all(ended.out.as_bytes())) {
-        Ok(()) => ended.code,
+    code
+}
+
+/// The exit status of a run that ended as `ended`, behind the print of its lines: they go
+/// through the driver's command's `printed` to the file `out` gives, with `sync` and `close`
+/// as that print's two steps behind its write. A run that gives no line asks for no file and
+/// keeps its status. Lines printed whole keep it as well; where `out` gives no file or the
+/// write, the sync or the close fails, the status is 3, with the line for standard error.
+pub(super) fn settled(
+    ended: &Ended,
+    out: impl FnOnce() -> io::Result<File>,
+    sync: impl FnOnce(&File) -> io::Result<()>,
+    close: impl FnOnce(File) -> io::Result<()>,
+) -> (u8, Option<String>) {
+    if ended.out.is_empty() {
+        return (ended.code, None);
+    }
+    match out().and_then(|out| printed(out, &ended.out, sync, close)) {
+        Ok(()) => (ended.code, None),
         Err(error) => {
-            let _ = writeln!(err, "{NAME}: the lines are not written whole: {error}");
-            3
+            let note = format!("{NAME}: the lines are not written whole: {error}");
+            (3, Some(note))
         }
     }
 }

@@ -186,6 +186,7 @@ fn each_latency_line_stands_on_the_requests_of_its_row_by_the_tape_s_role() {
     let closing = counted(&closing, "compared_bytes", |bytes| bytes + compared);
     let closing = counted(&closing, "fills", |fills| fills - 1);
     found[last - 1] = counted(&closing, "read_back", |read| read - 1);
+    let found = admitted(&found);
     let ended = Desk::new().lines(&found, &[]);
     assert_eq!(ended.code, 0, "{:?}", ended.err);
     let rows = samples(&found);
