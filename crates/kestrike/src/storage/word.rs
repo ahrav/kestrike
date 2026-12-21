@@ -39,7 +39,8 @@
 //! installs a fill's write right; the retain's compare-exchange, which a
 //! lookup and a volume read make; the `Release` `fetch_sub` of a dropped
 //! lease, a refunded reservation, a refused fill publication and a write or
-//! read operation's right; the park's
+//! read operation's right; the `fetch_or` of [`WRITE_FAILED`], which a fill's
+//! write set makes under its write right; the park's
 //! compare-exchange; the gate-held retirement's `AcqRel` `try_update` in
 //! `abandon`, which also moves the state to `Retired`; the anchor release's
 //! compare-exchange; the gate holder's state `fetch_xor` and `fetch_or`
@@ -296,11 +297,6 @@ pub(crate) const fn counted(word: u64, incarnation: u32) -> Option<u64> {
     }
 }
 
-#[inline(always)]
-pub(crate) fn fail_write(slot_word: &AtomicU64) {
-    slot_word.fetch_or(WRITE_FAILED, Ordering::Relaxed);
-}
-
 /// Sets [`VISITED`] on `slot_word` and changes nothing else. The caller
 /// holds a right it took through [`counted`], so the word stays on that
 /// right's incarnation with a positive count.
@@ -465,7 +461,7 @@ mod tests {
             assert_eq!(parked(word, 5, 0), Some(word | ABANDONED));
             assert_eq!(retained(word, 5), Some((word | VISITED) + REF));
             let idle = AtomicU64::new(5 | state.bits());
-            fail_write(&idle);
+            idle.fetch_or(WRITE_FAILED, Ordering::Relaxed);
             assert_eq!(
                 idle.load(Ordering::Relaxed),
                 5 | state.bits() | WRITE_FAILED

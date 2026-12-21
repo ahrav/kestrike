@@ -43,6 +43,13 @@
         "storage::escrow_model::promises_placements_and_refunds_conserve_the_escrow"
       ]
     },
+    "failed_write_model": {
+      "target": "kestrike",
+      "tests": [
+        "storage::failed_write_model::a_service_return_at_a_zero_count_reads_the_failed_write_mark_and_holds_the_extent",
+        "storage::failed_write_model::negative_control_a_release_ahead_of_the_mark_frees_the_extent_and_marks_a_free_word"
+      ]
+    },
     "fill_model": {
       "target": "kestrike",
       "tests": [
