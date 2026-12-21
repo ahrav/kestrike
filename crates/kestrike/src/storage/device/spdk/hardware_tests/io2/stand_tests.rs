@@ -15,15 +15,12 @@ use super::cell_form::{agreed, tenures};
 use super::stand::{ELSEWHERE, ELSEWHERE_NAMED, Held, TWO_ADMITTED, UNREAD, Volume, tenured};
 use super::tenure::{Stand, admitted, captured, held_form, held_path, identity, numbers_of};
 use super::tenure_tests::{
-    Dir, FIRST_US, Restored, STEP_US, Swap, TAPE, entries, furnished, plan, swapped, zeroed,
+    Dir, FIRST_US, Restored, STEP_US, Swap, TAPE, block_commented, doubled, entries,
+    form_functions, furnished, plan, swapped, zeroed,
 };
 use crate::native::Environment;
 use crate::storage::BufferArena;
 use crate::storage::owner_fixture::TestPlatform;
-
-#[path = "form_tests.rs"]
-mod form_tests;
-use form_tests::{block_commented, doubled, form_functions};
 
 /// A stand of `plan` over `lock`, a detached environment and a heap arena, with no driver started; `unstopped` is the state an earlier stretch left.
 fn volume<'a, 'l>(
