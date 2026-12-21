@@ -1585,7 +1585,7 @@ fn a_take_of_a_pending_ticket_returns_while_a_turn_s_section_holds_the_table_s_l
     );
 }
 
-/// A take's answer at each state of its ticket, under a clock the case moves by hand, over one entry that four requests take in turn. A queued and a driven request read `Pending` with their deadline; a cancelled one reads `Gone`; a ticket of an earlier generation reads `Gone` beside the entry's next request, which reads `Pending`; a published terminal is read once and then `Gone`; a take at the deadline writes `Expired`; and behind the stop a request reads `Stopped`. A lock that left a request's mark standing behind its cancel, its publication or the stop would answer `Pending` there.
+/// A take's answer at each state of its ticket, under a clock the case moves by hand, over one entry that seven requests take in turn. A queued and a driven request read `Pending` with their deadline; a cancelled one reads `Gone`; a ticket of an earlier generation reads `Gone` beside the entry's next request, which reads `Pending`; a published terminal is read once and then `Gone`; a take at the deadline writes `Expired`; and behind the stop a request reads `Stopped`. A lock that left a request's mark standing behind its cancel, its publication or the stop would answer `Pending` there. Behind an expiry the clock stands at or past the deadline, where a take asks the table whatever the mark reads, so the case moves its clock back by one microsecond behind each of the three expiries, a take's, a turn's and a wait's: a lock that left the mark standing there then answers `Pending` for a request whose terminal is written.
 #[test]
 fn a_take_answers_pending_for_a_queued_or_driven_request_alone() {
     let hand = Arc::new(Hand::default());
@@ -1654,12 +1654,42 @@ fn a_take_answers_pending_for_a_queued_or_driven_request_alone() {
     hand.now_us.store(30, Ordering::SeqCst);
     let read = done(lock.take(third));
     assert_eq!(read.terminal().outcome, Outcome::Expired);
+    // A clock moved back ahead of a deadline shows a mark left standing behind an expiry: the take then reads the mark and not the table.
+    hand.now_us.store(29, Ordering::SeqCst);
+    assert!(
+        matches!(lock.take(third), Taken::Gone),
+        "an expiry a take wrote and removed is gone"
+    );
+    hand.now_us.store(30, Ordering::SeqCst);
     lock.release(read);
 
-    let fourth = submit(40);
-    assert!(pending(fourth, 40));
+    let queued = submit(50);
+    hand.now_us.store(50, Ordering::SeqCst);
+    let mut work = Vec::with_capacity(2);
+    lock.drain(&mut work);
+    assert!(work.is_empty(), "the turn expired the queued request");
+    hand.now_us.store(49, Ordering::SeqCst);
+    let read = done(lock.take(queued));
+    assert_eq!(read.terminal().outcome, Outcome::Expired);
+    hand.now_us.store(50, Ordering::SeqCst);
+    lock.release(read);
+
+    let waited = submit(60);
+    hand.now_us.store(60, Ordering::SeqCst);
+    let read = done(lock.wait(waited));
+    assert_eq!(read.terminal().outcome, Outcome::Expired);
+    hand.now_us.store(59, Ordering::SeqCst);
+    assert!(
+        matches!(lock.take(waited), Taken::Gone),
+        "an expiry a wait wrote and removed is gone"
+    );
+    hand.now_us.store(60, Ordering::SeqCst);
+    lock.release(read);
+
+    let last = submit(70);
+    assert!(pending(last, 70));
     lock.stop();
-    let read = done(lock.take(fourth));
+    let read = done(lock.take(last));
     assert_eq!(read.terminal().outcome, Outcome::Stopped);
     lock.release(read);
 }
