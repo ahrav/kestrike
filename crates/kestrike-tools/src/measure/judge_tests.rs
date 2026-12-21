@@ -1006,7 +1006,7 @@ fn hit_latency_large_p99_takes_the_large_class_between_a_smaller_and_a_larger_cl
 }
 
 #[test]
-fn a_p99_stratum_of_367_rows_prints_no_line_and_one_of_400_prints_it() {
+fn a_p99_stratum_of_367_rows_prints_no_line_and_one_of_368_prints_it() {
     let with_stratum = |count: u64| {
         let mut made = made();
         made.rows(1).clear();
@@ -1033,31 +1033,31 @@ fn a_p99_stratum_of_367_rows_prints_no_line_and_one_of_400_prints_it() {
     };
     let all = line("hit-latency-p99", "0.396", "0.392", "0.400");
     let strata = ["hit-latency-large-p99", "fill-latency-p99"];
-    // Three of a stratum's 367 rows stand above its point, in three of the 32 batches, each of 12
-    // rows: the squared distances from the batches' shares sum to 3 * (1 - 36/367)^2 +
-    // 12 * (36/367)^2 + 17 * (33/367)^2 = 2.6932, a variance of 0.08688 over the independent
-    // 367/32 * 3/367 * 364/367 = 0.09298, so the rows are worth 367 / 0.9343 * 0.9235 = 362.7.
     let below = with_stratum(367);
     let text = below.text();
     assert!(text.contains(&all), "{text}");
     for name in strata {
         assert!(!text.contains(&format!("\"made.{name}\"")), "{text}");
-        let note = format!(
-            "{name}: 367 rows, worth 362 independent rows, give no upper order rank at 95 percent"
-        );
+        let note = format!("{name}: 367 rows give no upper order rank at 95 percent");
         assert!(noted(&below, &note), "{:?}", below.notes());
     }
-    // Four of 400 rows stand above the point, in four batches of 13 rows: the distances sum to
-    // 4 * 0.87^2 + 12 * 0.13^2 + 16 * 0.12^2 = 3.4608, a variance of 0.1116 over the independent
-    // 12.5 * 0.01 * 0.99 = 0.12375. A design effect of 0.902 is below the Student ratio, so all
-    // 400 rows count and a stratum's line is the line of the 400 hits.
-    let at = with_stratum(400);
+    // Three of a stratum's 368 rows stand above its point, in batches of 12, 11 and 11 rows of
+    // the 32, sixteen of each size: the squared distances from the batches' shares sum to
+    // (1 - 36/368)^2 + 2 * (1 - 33/368)^2 + 15 * (36/368)^2 + 14 * (33/368)^2 = 2.7274, a variance
+    // of 0.08798 over the independent 368/32 * 3/368 * 365/368 = 0.09299, so the rows are worth
+    // 368 / 0.9462 * 0.9235 = 359.2. A p99 of 359 rows has the lower rank 351, which stands for
+    // rank 359 of the 368, and no upper rank.
+    let at = with_stratum(368);
     let text = at.text();
     assert!(text.contains(&all), "{text}");
     for name in strata {
-        let printed = line(name, "0.396", "0.392", "0.400");
+        let printed = line(name, "0.365", "0.359", "0.368");
         assert!(text.contains(&printed), "{text}");
-        assert!(!noted(&at, &format!("{name}:")), "{:?}", at.notes());
+        let note = format!(
+            "{name}: 368 rows, worth 359 independent rows, give no upper order rank at 95 \
+             percent; the line holds the greatest latency in its place"
+        );
+        assert!(noted(&at, &note), "{:?}", at.notes());
     }
 }
 
@@ -1075,7 +1075,7 @@ fn ranked_hits(offset: impl Fn(u64) -> u64) -> Made {
 }
 
 #[test]
-fn the_ten_slowest_of_1000_hits_print_a_p99_spread_over_the_tape_and_none_as_one_burst() {
+fn the_ten_slowest_of_1000_hits_widen_a_p99_where_they_stand_as_one_burst_on_the_tape() {
     // Place `r * 619 % 1000` of 1,000 puts the ten slowest hits, 991 to 1,000, at the places 429,
     // 48, 667, 286, 905, 524, 143, 762, 381 and 0, in ten of the 32 batches: counts of one and
     // zero vary less than independent rows' counts, so all 1,000 rows count and take ranks 983
@@ -1084,19 +1084,24 @@ fn the_ten_slowest_of_1000_hits_print_a_p99_spread_over_the_tape_and_none_as_one
     let spread = ranked_hits(|latency| 900 * place(latency));
     let verdict = spread.verdict().expect("judged");
     assert_eq!(line_of(&verdict, "hit-latency-p99"), (990, 983, 997));
+    assert!(
+        !noted(&verdict, "hit-latency-p99:"),
+        "{:?}",
+        verdict.notes()
+    );
     // The same rows in the same order of the file, with the ten slowest intended ahead of the
     // others: they stand in the first batch, of 32 rows, which makes the rows worth 91 (the case
-    // `a_burst_at_either_end_of_1000_values_is_worth_91` of the bounds), below the 368 that an
-    // upper rank of a p99 takes.
+    // `a_burst_at_either_end_of_1000_values_is_worth_91` of the bounds). A p99 of 91 rows has the
+    // lower rank 88, which stands for rank 957 of the 1,000, and no upper rank.
     let burst = ranked_hits(|latency| match latency > 990 {
         true => latency - 991,
         false => 900 * (1 + place(latency)),
     });
     let verdict = burst.verdict().expect("judged");
-    let names: Vec<&str> = verdict.lines().iter().map(|line| line.name()).collect();
-    assert!(!names.contains(&"hit-latency-p99"), "{names:?}");
+    assert_eq!(line_of(&verdict, "hit-latency-p99"), (990, 957, 1000));
     assert!(noted(
         &verdict,
-        "hit-latency-p99: 1000 rows, worth 91 independent rows, give no upper order rank at 95 percent"
+        "hit-latency-p99: 1000 rows, worth 91 independent rows, give no upper order rank at 95 \
+         percent; the line holds the greatest latency in its place"
     ));
 }

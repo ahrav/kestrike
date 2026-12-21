@@ -2,9 +2,12 @@
 //! file.
 //!
 //! A latency line's `low` and `high` are the latencies at the order ranks of a 95 percent
-//! interval. The ranks are [`bounds::stretched`]'s for the count of independent rows that
-//! [`bounds::effective`] finds the measure's rows worth in tape order, the order of their
-//! `intended_us`, whatever the order of the file's rows.
+//! interval. A measure prints its line where [`bounds::ranks`] gives its rows both ranks, as
+//! independent rows would have them. The line's ranks are [`bounds::stretched`]'s for the count
+//! of independent rows that [`bounds::effective`] finds the measure's rows worth in tape order,
+//! the order of their `intended_us`, whatever the order of the file's rows. Where that count
+//! gives no rank on a side, the line holds the least or the greatest latency there and a note
+//! names the side.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -305,34 +308,39 @@ impl Tally {
             return;
         }
         let n = sorted.len() as u64;
+        let ranks = bounds::ranks(n, q);
+        if ranks.low().is_none() || ranks.high().is_none() {
+            let side = match (ranks.low(), ranks.high()) {
+                (None, None) => "lower or upper",
+                (None, _) => "lower",
+                _ => "upper",
+            };
+            self.notes.push(format!(
+                "{name}: {n} rows give no {side} order rank at 95 percent"
+            ));
+            return;
+        }
         let point = sorted[q.nearest_rank(n) as usize - 1];
         let effective = bounds::effective(&series.ordered, point);
         let ranks = bounds::stretched(n, effective, q);
-        let (low, high) = match (ranks.low(), ranks.high()) {
-            (Some(low), Some(high)) => (low, high),
-            (low, high) => {
-                let side = match (low, high) {
-                    (None, None) => "lower or upper",
-                    (None, _) => "lower",
-                    _ => "upper",
-                };
-                let worth = match effective == n {
-                    true => String::new(),
-                    false => format!(", worth {effective} independent rows,"),
-                };
+        for (rank, side, end) in [
+            (ranks.low(), "lower", "least"),
+            (ranks.high(), "upper", "greatest"),
+        ] {
+            if rank.is_none() {
                 self.notes.push(format!(
-                    "{name}: {n} rows{worth} give no {side} order rank at 95 percent"
+                    "{name}: {n} rows, worth {effective} independent rows, give no {side} order \
+                     rank at 95 percent; the line holds the {end} latency in its place"
                 ));
-                return;
             }
-        };
+        }
         let at = |rank: u64| u128::from(sorted[rank as usize - 1]);
         self.lines.push(Line::clamped(
             name,
             Unit::MicrosAsMillis,
             u128::from(point),
-            at(low),
-            at(high),
+            at(ranks.low().unwrap_or(1)),
+            at(ranks.high().unwrap_or(n)),
         ));
     }
 

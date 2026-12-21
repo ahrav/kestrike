@@ -294,6 +294,10 @@ fn stretched_ranks_stand_at_the_edges_of_the_effective_ranks_shares() {
     assert_eq!(exact(370, (99, 100)), (Some(362), Some(370)));
     let near = stretched(380, 370, P99);
     assert_eq!((near.low(), near.high()), (Some(371), Some(380)));
+    // A p99 of 359 values has the lower rank 351 and no upper rank: 350 * 368 / 359 = 358.77.
+    assert_eq!(exact(359, (99, 100)), (Some(351), None));
+    let edge = stretched(368, 359, P99);
+    assert_eq!((edge.low(), edge.high()), (Some(359), None));
     // A p99 of 91 values has the lower rank 88 and no upper rank: 87 * 1000 / 91 = 956.04.
     assert_eq!(exact(91, (99, 100)), (Some(88), None));
     let short = stretched(1000, 91, P99);
@@ -306,4 +310,28 @@ fn stretched_ranks_stand_at_the_edges_of_the_effective_ranks_shares() {
 #[should_panic(expected = "1001 effective of 1000 values")]
 fn more_effective_values_than_values_panic() {
     stretched(1000, 1001, P50);
+}
+
+#[test]
+fn stretched_ranks_hold_the_ranks_of_all_values_between_them() {
+    for q in [P50, P90, P99] {
+        for n in 1..=256 {
+            let plain = ranks(n, q);
+            for worth in 1..=n {
+                let wide = stretched(n, worth, q);
+                if let Some(low) = wide.low() {
+                    assert!(
+                        plain.low().is_some_and(|rank| low <= rank),
+                        "{q:?} {worth} of {n}"
+                    );
+                }
+                if let Some(high) = wide.high() {
+                    assert!(
+                        plain.high().is_some_and(|rank| rank <= high),
+                        "{q:?} {worth} of {n}"
+                    );
+                }
+            }
+        }
+    }
 }
