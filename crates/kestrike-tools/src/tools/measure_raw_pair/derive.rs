@@ -26,9 +26,15 @@
 //! A throughput line is the smaller of the volume's and the wire's body bytes a second in the rate part at
 //! depth `concurrency`, with `low` and `high` the least and greatest of ten equal parts of that part: all three
 //! figures come from the file whose part counts fewer bytes, and from the volume's where both count the same.
-//! The raw cases hold a rate part at its depth for its first `saturation_s` and then start no row, so that span
-//! is what a rate and its ten parts are taken over: a row that ends at or behind the span's end counts for no
-//! rate. The reader holds a part to that span or longer and to at most its depth of rows in flight; that the
+//! The raw cases start the rows of a rate part only on turns that begin inside its first `saturation_s`, and no
+//! row on a later turn, so that
+//! span is what a rate and its ten parts are taken over: a row that ends at or behind the span's end counts for no
+//! rate. The raw volume case holds a part at its depth through that span. On the wire the depth is a target
+//! and an upper bound that the pinger refills toward: a send that the transport refuses leaves that turn
+//! below it, in a part of fills and in a part of hits. A part of hits has a rule more: its pinger starts no
+//! exchange on a turn on which a receipt still waits for the transport, and
+//! starts toward the depth again on the first turn on which none waits. The reader holds a part to that span or
+//! longer and to at most its depth of rows in flight; how far the
 //! depth was held throughout the span is the cases' rule and no check of the tool. A part holds at most
 //! `bounds::COUNT_MAX` rows, 33,554,432, so above a span of 111 seconds those rows, and not the raw cases'
 //! reserve of 300,000 rows a second, bound the rate a part can hold: 33,554,432 rows divided by the span.
@@ -157,7 +163,9 @@ pub fn quantile<T: Copy>(sorted: &[T], q: Quantile) -> Option<[T; 3]> {
 }
 
 /// The body bytes of the counting rows of `part` that end inside its first `window_us` microseconds, the span in
-/// which the raw cases hold a rate part at its depth, and with them those bytes a second and the least and the
+/// which the turns begin on which the raw cases start a rate part's rows, at its depth or, in a part of hits of
+/// the wire, at its depth
+/// at the most, as the module's text states it, and with them those bytes a second and the least and the
 /// greatest rate of ten equal parts of that window, each row counted in the tenth its end falls in. A row that
 /// ends at or behind the window's end belongs to the part's drain and counts for no rate. `None` where the
 /// window has no length or no counting row ends in it.
@@ -207,8 +215,10 @@ pub fn over_bound(ended: usize, read: usize) -> bool {
     ended as u128 * 1000 > read as u128
 }
 
-/// The rows of the rate `part` that started inside its first `window_us` microseconds, the span in which the raw
-/// cases hold it at its depth, by class: entry `c` holds the count of those rows of class `c` that ended
+/// The rows of the rate `part` that started inside its first `window_us` microseconds, the span in which the
+/// turns begin on which the raw
+/// cases start its rows, at its depth or, in a part of hits of the wire, at its depth at the most, by class:
+/// entry `c` holds the count of those rows of class `c` that ended
 /// otherwise than well, and the count of all of them. A rate part's row is intended at its start, so a row
 /// started at its end less its latency.
 ///
@@ -277,7 +287,9 @@ pub fn stands(counts: &[[usize; 2]], weights: &[u64], bodies: &[u64]) -> bool {
 }
 
 /// The slot time of `part`, a rate part of the wire's file, over its first `window_us` microseconds, the span
-/// in which the raw wire case holds it at its depth, and ahead of it the slot time its lost exchanges held
+/// in which the turns begin on which the raw wire case starts its exchanges, a part of fills at its depth and a
+/// part of hits at its depth
+/// at the most, and ahead of it the slot time its lost exchanges held
 /// there, both in microseconds. The slot time is the part's depth times the window. A lost row holds
 /// [`LOST_US`] from its start, the time the case waits before it ends an exchange as lost, cut at the window's
 /// end: the row's own end stands at or behind that time, at the turn that found the loss, so the figure is the

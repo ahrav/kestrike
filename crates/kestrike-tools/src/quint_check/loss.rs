@@ -4,8 +4,7 @@ use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
 use std::fs::File;
 use std::io;
-use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use super::dispatch::{DETECT_WITNESS_REPLAY, Family, Module, read_sized};
 use super::{
@@ -16,7 +15,6 @@ use crate::fixtures::{
     case::{module, turned},
 };
 use crate::json::{Integer, Object, Value};
-use crate::paths;
 
 #[path = "loss_replay_recipes.rs"]
 mod replay_recipes;
@@ -1500,25 +1498,10 @@ pub(crate) fn replay_jobs() -> Result<Vec<Trace>, Refusal> {
 }
 
 fn inputs(case: &Case, source: &Path) -> Result<InputTexts, Refusal> {
-    let path = PathBuf::from(OsString::from_vec(paths::pure_bytes(&paths::join(
-        source.as_os_str().as_bytes(),
-        b"loss.qnt",
-    ))));
-    let text = model_text(&path, super::traces::bounded)?;
-    let model = forms::mutate(case, text)?;
-    let f = case.fields();
-    let recipe: Vec<&str> = f.recipe.iter().map(String::as_str).collect();
-    let limit = f
-        .settings
-        .entries()
-        .iter()
-        .find(|(key, _)| key == "BOUND")
-        .map_or(BOUND, |(_, value)| value.as_str());
-    let instance = frame(limit, &f.extra, Some(&recipe));
-    Ok(vec![
-        ("loss.qnt".into(), model),
-        ("case.qnt".into(), instance),
-    ])
+    let bindings = forms::bindings(CONSTANTS, case);
+    forms::framed_with(case, source, "loss", &bindings, turned, |path| {
+        model_text(path, super::traces::bounded)
+    })
 }
 
 fn model_text(

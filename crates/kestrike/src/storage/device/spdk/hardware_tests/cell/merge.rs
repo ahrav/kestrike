@@ -1,5 +1,10 @@
 //! The ignored `merge` case combines the files of one run's units. Each unit corresponds to one `measure` command. A merge whose checks pass publishes `cell-samples` ahead of its `cell-record`, and the record of exit 0 states the merge's success. `cell-samples` contains the common header, one span per phase from the earliest `begin_us` to the latest `end_us`, and all units' rows in `KESTRIKE_CELL_UNITS` order. For each phase, `cell-record` reports `rows`, `hit_bytes` and acknowledged `fill_bytes` per unit and in total.
 
+#[cfg(test)]
+macro_rules! unit_test {
+    ($($test:tt)*) => { $crate::command_unit_test! { $($test)* } };
+}
+
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fmt;
@@ -1156,7 +1161,7 @@ impl Shaped {
     fn formed(&self) -> bool {
         let values = self.values();
         let depth = u32::from(self.table_depth);
-        let pooled = values.pools().is_some_and(|pools| pools.is_ok());
+        let pooled = values.cell_pools().is_some_and(|pools| pools.is_ok());
         let granted = granted(IO_UNIT as u64, &values);
         let table = granted.as_ref().is_ok_and(|granted| depth <= granted.depth);
         let join = values.write_join;
@@ -1172,6 +1177,7 @@ impl Shaped {
         });
         self.read_ops > 0
             && self.read_commands > 0
+            && self.metadata_commands > 0
             && pooled
             && self.buffer_bytes.is_multiple_of(CHUNK_LEN)
             && depth >= TICK.submit_burst.max(TICK.terminal_burst)
@@ -1184,7 +1190,7 @@ impl Shaped {
     }
 
     pub(crate) fn charged(&self) -> Result<u64, String> {
-        let pools = match self.values().pools() {
+        let pools = match self.values().cell_pools() {
             Some(Ok(pools)) => pools,
             Some(Err(why)) => return Err(format!("the buffer pools: {why}")),
             None => return Err("the buffer pools: counts above 32 bits".to_owned()),
