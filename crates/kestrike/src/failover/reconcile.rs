@@ -1644,7 +1644,8 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// The store client's errors, a lost version condition included, after which the caller retries on a fresh read;
     /// [`ReconcileError::Stale`] before any write when the shard record holds another `(g, owner, E)` than `target`;
     /// [`ReconcileError::Conflict`] before any write when the active volume's record shows a creation other than
-    /// provisioning, a lineage, a modification, a layout below the floor or a state other than fresh or active, which
+    /// provisioning, a lineage, a modification, a layout below the floor or a state other than fresh or active, or
+    /// names another shard than `shard` (HOLD-UNDER-NAMED-SHARD in [`flip`](crate::failover::flip)), which
     /// no designation accepts; [`ReconcileError::Population`] when [`Population::admit`] refuses.
     #[expect(clippy::too_many_arguments)]
     pub fn reserve(
@@ -1673,7 +1674,8 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             .client
             .read::<VolumeRecord>(Key::Volume(record.value().active))?;
         let held_volume = volume.value();
-        if !reservable(held_volume) {
+        // FEASIBLE-SLOT: `serving` refuses a record that names another shard, so no designation accepts it.
+        if !reservable(held_volume) || foreign(held_volume, shard) {
             return Err(ReconcileError::Conflict);
         }
         let attach = Attach::of(held_volume, candidate.writer.host, bounds);

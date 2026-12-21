@@ -12997,3 +12997,43 @@ fn a_designation_refuses_an_active_volume_whose_record_names_another_shard() {
         );
     }
 }
+
+/// HOLD-UNDER-NAMED-SHARD at the census reservation (FEASIBLE-SLOT), over one shard record and one active volume that
+/// enrolls the candidate's pair. Where the volume record names another shard, `reserve` refuses `Conflict` before
+/// any census write: the AZ holds no census behind the refusal, so it takes no place under the population cap of
+/// one, and both records stand at their commit counts. Where it names no shard or its own, the reservation writes
+/// the census with the candidate's slot at the record's `(g, owner, E)`.
+#[test]
+fn a_reservation_refuses_an_active_volume_whose_record_names_another_shard_before_any_census_write()
+{
+    let gate = StandbyGate::qualified();
+    let candidate = SPARE + 1;
+    for (named, passes) in names_on_the_active_volume() {
+        let store = standby_world(&[candidate], &[candidate]);
+        name_the_active_volume(&store, named);
+        let target = crate::storage::store_tests::target_now(&store, sid());
+        let before = pair_commits(&store);
+        let reserved = (reconciler(&store).reserve(
+            &gate,
+            &Population { cap: 1 },
+            &wide(),
+            ZONE,
+            sid(),
+            target,
+            &roomy(host(candidate)),
+            |_| None,
+            |_| false,
+        ))
+        .map(|slot| (slot.target(), slot.host()));
+        let reservation = match passes {
+            true => Ok((target, host(candidate))),
+            false => Err(ReconcileError::Conflict),
+        };
+        let census = commits(&store, Key::Standbys(ZONE));
+        assert_eq!(
+            (reserved, census > 0, pair_commits(&store)),
+            (reservation, passes, before),
+            "naming {named:?}: {census} census commits"
+        );
+    }
+}
