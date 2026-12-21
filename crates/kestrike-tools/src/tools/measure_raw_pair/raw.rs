@@ -397,8 +397,9 @@ pub type Page = Result<Counters, String>;
 /// the file's own reasons and page values are not read.
 pub const STATELESS: &str = "the file's failed page lines hold no state, the form the raw volume case wrote ahead of that member, and no reading is read from it";
 
-/// The look of the raw volume case, ahead of a part's open reading, at whether a page command that did not
-/// return has ended: the case's clock behind the look and what it found.
+/// The look of the raw volume case, ahead of a part's open reading, at whether the page command that a
+/// reading left unanswered has ended, behind a reading that did not return or one that came out of sequence:
+/// the case's clock behind the look and what it found.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Look {
     pub at_us: u64,

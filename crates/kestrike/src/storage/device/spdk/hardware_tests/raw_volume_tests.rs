@@ -4329,7 +4329,8 @@ fn paged_rig<'d, 'a>(
 /// that opens with other bytes than the magic, here with zeros; and a page whose reads' histogram names 65
 /// bins, one more than a page holds. The reading behind them returns the fixture's page under the driver's
 /// number 5, asked at the clock's read 11 and returned at its read 13, behind the second service call. The
-/// last reading is published under another number than the next: two readings of another requester stand
+/// last reading is published under another number than the next, by an injected control: the driver's own
+/// publisher publishes two readings the case did not ask
 /// between the case's read of the last number and its request, so the first reading it finds is number 7
 /// behind number 5, which answers no request of the case, while the case's own page command, the sixth the
 /// driver took, is still unanswered: the reading is `out-of-sequence`. From there on the case asks no page:

@@ -155,7 +155,8 @@
 //! of its device; and `failed`, every other failure, behind which the run goes on. The tool's reader tells
 //! the states by that member and by no word of the reason. The run ends at a reading that finds the device
 //! lost, with neither reading of that part written, so a file the case completed holds no `lost`. Behind a
-//! reading that did not return, one line stands ahead of each later part's open reading,
+//! reading that did not return or came out of sequence, one line stands ahead of each later part's open
+//! reading,
 //! `{"page_look":{"at_us":N,"command":WORD}}`: the clock behind the look, and `ended` or `not ended`. The
 //! header and each part's lines are handed to the file and synced to
 //! its device before the next part begins, so no part is timed while the samples file's own bytes are written
@@ -839,9 +840,9 @@ struct Pages {
     /// Set by the reading that did not return inside [`PAGE_BOUND_US`], to the sequence number of the last
     /// reading the driver had published at that request, zero for none, and by a reading out of sequence, to
     /// the number it came under. The look reads the case's unanswered command as ended once the driver
-    /// publishes a reading of a greater number; where another requester publishes through the handle's
-    /// state, as a reading out of sequence shows one did, that reading can be the other's, and no reading
-    /// tells the two apart. While this is set the case asks no page.
+    /// publishes a reading of a greater number. A reading out of sequence shows a publication the case did
+    /// not ask: a reading behind the number the case saw can be another such publication, and no reading
+    /// tells that from the case's own command's. While this is set the case asks no page.
     silent: Option<u64>,
 }
 
@@ -1451,8 +1452,9 @@ impl<D: Disk> Rig<'_, '_, D> {
     /// one that the call across the bound published among them, since a service call can last as long as the
     /// device takes. Where that call also latched the loss of the driver's device, the reason keeps the
     /// timeout and states behind it the failure the driver published for the request. A reading the driver
-    /// publishes under another sequence number than the next answers
-    /// another request than this one and is written as out of sequence: the case's own command can then
+    /// publishes under another sequence number than the next shows a publication the case did not ask, and
+    /// is written as out of sequence. The branch is a check on that number alone: it reads no page of the
+    /// other publication and says nothing of who asked it, and the case's own command can then
     /// still be outstanding. From either reading on the case asks no page: each later reading is written as
     /// not asked, and ahead of each later `open` reading stands the line of one look, made by one service
     /// call, at whether the driver has published a reading behind the one the case last saw.
