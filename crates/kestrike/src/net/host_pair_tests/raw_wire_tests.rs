@@ -5336,6 +5336,87 @@ fn an_ask_is_answered_by_one_read_of_the_port_and_moves_no_run_of_its_slot() {
     assert_eq!((COUNTS_AT, BOUNDS), (104, 8));
 }
 
+/// COUNTERS: the responder keeps the highest bound it answered under each pinger's word and forgets none, as
+/// a slot keeps its pingers. Each answer below is one read of a script that fails the case on a read behind
+/// its ninth. Behind an ask of another pinger, a second copy of an earlier pinger's ask and an earlier bound
+/// of it get no read and no answer, that pinger's next bound is answered, and a second copy of that one gets
+/// none: an end that keeps the word and the bound it answered last alone, or the first bound it answered
+/// under a word, answers one of them again. In one receive, an ask at a bound the end already answered
+/// under its word gets none behind another pinger's ask: a test that holds an ask to the receive's ask
+/// before it, and not to the bound kept under its own word, answers it. Of two pingers' asks in one
+/// receive that both stand above their kept bounds, the turn answers the first pinger's alone, at the
+/// highest bound that pinger asked, and the other's is answered on a turn that takes it again: a turn that
+/// answers the receive's last pinger, or each of them, or the first ask it admitted, gives another answer.
+/// A third and a fourth pinger are answered; a fifth gets no answer at any bound, and the fourth is
+/// answered behind it: an end that gives a fifth pinger the entry of another answers it.
+#[test]
+fn a_bound_is_answered_once_behind_other_pingers_asks_and_a_fifth_pinger_s_ask_gets_none() {
+    let ((mut near, mut far), probes) = ends();
+    far.count_by(finite);
+    probes[1].reads.borrow_mut().extend((1..=9).map(read_of));
+    let ask = |near: &mut End<'static, 'static, Counted<LinkEnd<'static>>>, word: u64, bound| {
+        hands(near, (ASK, 0, bound, 0), word, (0, [0; COUNTERS]), 0);
+    };
+    // The word and the bound of each answer of the responder's turn, with the read it holds.
+    let mut answers = |near: &mut End<'static, 'static, Counted<LinkEnd<'static>>>| {
+        let told = turn(near, &mut far).into_iter();
+        let told = told.map(|(read, _, _, counts)| (read.pinger, read.sequence, counts[0]));
+        told.collect::<Vec<_>>()
+    };
+    let [a, b, c, d, e] = [0xa1, 0xb2, 0xc3, 0xd4, 0xe5];
+    ask(&mut near, a, 6);
+    assert_eq!(answers(&mut near), [(a, 6, 1)]);
+    ask(&mut near, b, 1);
+    assert_eq!(answers(&mut near), [(b, 1, 2)]);
+    for bound in [6, 3] {
+        ask(&mut near, a, bound);
+        assert_eq!(
+            answers(&mut near),
+            [],
+            "the bound {bound} behind another pinger's ask"
+        );
+    }
+    ask(&mut near, a, 7);
+    assert_eq!(answers(&mut near), [(a, 7, 3)]);
+    ask(&mut near, a, 7);
+    assert_eq!(answers(&mut near), [], "a second copy of the raised bound");
+    ask(&mut near, b, 4);
+    ask(&mut near, a, 3);
+    assert_eq!(
+        answers(&mut near),
+        [(b, 4, 4)],
+        "an answered bound behind another pinger's ask"
+    );
+    ask(&mut near, b, 5);
+    ask(&mut near, b, 6);
+    ask(&mut near, a, 8);
+    assert_eq!(
+        answers(&mut near),
+        [(b, 6, 5)],
+        "one pinger a turn, at its highest bound"
+    );
+    ask(&mut near, a, 8);
+    assert_eq!(
+        answers(&mut near),
+        [(a, 8, 6)],
+        "the ask the turn passed over, taken again"
+    );
+    ask(&mut near, c, 1);
+    assert_eq!(answers(&mut near), [(c, 1, 7)]);
+    ask(&mut near, d, 1);
+    assert_eq!(answers(&mut near), [(d, 1, 8)]);
+    for bound in [1, 8] {
+        ask(&mut near, e, bound);
+        assert_eq!(answers(&mut near), [], "a fifth pinger's bound {bound}");
+    }
+    ask(&mut near, d, 2);
+    assert_eq!(answers(&mut near), [(d, 2, 9)]);
+    assert_eq!(
+        (probes[1].reads.borrow().len(), took_of(&probes[1], TOLD)),
+        (0, 9)
+    );
+}
+
 /// COUNTERS: the pinger takes the answer under its word and the bound it asked at, a header alone, and no
 /// other. An answer of a later bound, one of another word, one with a byte behind its header, one the transport
 /// cut, one of another peer and a header of another kind under the word and the bound, an ask's own in an

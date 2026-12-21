@@ -220,8 +220,12 @@
 //!   the turn that takes an ask in that form, by the function its case gave its end, and answers on that
 //!   turn by one send of its own: a header alone under slot 0 and the ask's bound and word, which says at
 //!   its place whether the read gave the counts and holds them at [`COUNTS_AT`]. It answers each bound once:
-//!   it keeps the word and the bound it answered last, gives an ask under that word whose bound is not above
-//!   it no read and no answer, and of the asks one receive returns answers the highest bound alone. The
+//!   it keeps the word and the highest bound of each pinger it answered an ask of, four at the most, as a
+//!   slot keeps the pingers it took a request of, and forgets none. An ask gets no read and no answer where
+//!   its bound is not above the bound kept under its word, and where its word is one the end keeps none of
+//!   and no entry is free: a fifth pinger's asks get none, as its requests get no run. Of the asks one
+//!   receive returns, the turn answers one pinger's alone, the first it admits, at that pinger's highest
+//!   bound. The
 //!   pinger takes the first answer in that form under its word and the bound it asked at, and holds none for
 //!   a port whose answer says so or has not arrived inside the ask's second. The second runs from the clock
 //!   read that follows the ask's first offer and is tested at each turn's clock read, [`LOST_US`] behind it,
@@ -946,8 +950,9 @@ impl Slot {
 
 /// One end of the raw wire: the transport, its receive pool, the buffer every DATA payload is a range of, its
 /// slots with the order in which their runs leave, the headers of one batch of a queued run's datagrams, the
-/// read of its port's allowance counters that it answers a pinger's ask by, and the pinger's word and the
-/// bound of the ask it answered last.
+/// read of its port's allowance counters that it answers a pinger's ask by, and the word and the highest
+/// bound of each pinger it answered an ask of, four at the most. An entry whose bound is zero is free, an
+/// ask's bounds being one and above. No entry is forgotten.
 struct End<'p, 'a, D> {
     link: D,
     pool: &'p PacketPool<'a>,
@@ -956,7 +961,7 @@ struct End<'p, 'a, D> {
     sending: VecDeque<u32>,
     heads: [[u8; HEADER_LEN]; BATCH],
     counters: fn(&D) -> Counters,
-    answered: (u64, u32),
+    answered: [(u64, u32); 4],
 }
 
 impl<'p, 'a, D: Datagrams<'a>> End<'p, 'a, D> {
@@ -999,7 +1004,7 @@ impl<'p, 'a, D: Datagrams<'a>> End<'p, 'a, D> {
             sending: VecDeque::with_capacity(SLOTS as usize),
             heads: [[0; HEADER_LEN]; BATCH],
             counters: |_| None,
-            answered: (0, 0),
+            answered: [(0, 0); 4],
         }
     }
 
@@ -1024,8 +1029,8 @@ impl<'p, 'a, D: Datagrams<'a>> End<'p, 'a, D> {
     }
 
     /// Answers `ask`, the ask a turn admitted: reads the port's allowance counters and hands the transport
-    /// one header under the ask's bound and word, which holds what [`mark`] writes of the read, and keeps the
-    /// word and the bound as the last it answered. The header is the end's first batch header, which the
+    /// one header under the ask's bound and word, which holds what [`mark`] writes of the read. The header is
+    /// the end's first batch header, which the
     /// turn's batch writes anew behind it. An answer the transport does not take is dropped, and the
     /// transport's own turn follows, so no send stands between a post the device left uncertain and the turn
     /// that settles it.
@@ -1034,7 +1039,6 @@ impl<'p, 'a, D: Datagrams<'a>> End<'p, 'a, D> {
     ///
     /// When the transport fails the send.
     fn tell(&mut self, ask: Stamped) {
-        self.answered = (ask.pinger, ask.sequence);
         let counts = (self.counters)(&self.link);
         let head = &mut self.heads[0];
         *head = [0; HEADER_LEN];
@@ -1175,9 +1179,11 @@ impl<'p, 'a, D: Datagrams<'a>> End<'p, 'a, D> {
     /// and object bytes and names more than the count heard and no more than the DATA datagrams the run sent,
     /// and moves nothing otherwise. An ask moves no run and no count, whatever exchange its slot holds. The
     /// turn answers one, as [`End::tell`] answers it, behind its receive and ahead of its send of the queued
-    /// runs: of the asks it received that are a header alone under slot 0 with a bound of the run's
-    /// [`BOUNDS`], no object bytes and no place, the one of the highest bound, where that bound stands above
-    /// the last one the end answered under the ask's word. Every other ask gets no read and no answer. A
+    /// runs, and keeps its bound under its pinger's word. It admits an ask that is a header alone under slot
+    /// 0 with a bound of the run's [`BOUNDS`], no object bytes and no place, where that bound stands above
+    /// the bound the end keeps under the ask's word, or where the end keeps none under that word and an
+    /// entry is free. Of the asks it received it answers one pinger's, the first it admits, at the highest
+    /// bound that pinger asked. Every other ask gets no read and no answer. A
     /// datagram the transport cut, one of another peer than the pinger's and any other datagram is dropped.
     ///
     /// # Panics
@@ -1189,7 +1195,7 @@ impl<'p, 'a, D: Datagrams<'a>> End<'p, 'a, D> {
         let mut meta = [Received::default(); BATCH];
         let got = self.link.receive(self.pool, &mut into, &mut meta);
         let got = got.unwrap_or_else(|error| panic!("the transport failed a receive: {error:?}"));
-        let mut asked: Option<Stamped> = None;
+        let mut asked: Option<(usize, Stamped)> = None;
         for (lease, meta) in into.iter_mut().zip(&meta).take(got) {
             let Some(lease) = lease.take() else { continue };
             if meta.truncated || meta.peer != Some(PeerId(0)) {
@@ -1269,20 +1275,26 @@ impl<'p, 'a, D: Datagrams<'a>> End<'p, 'a, D> {
                     }
                 }
                 ASK if lease.bytes().len() == HEADER_LEN => {
-                    // An ask in its form whose bound stands above the last one answered under its word,
-                    // and above the batch's asks before it.
                     let formed = (read.slot, read.total, read.place) == (0, 0, 0)
                         && (1..=BOUNDS).contains(&read.sequence);
-                    let (word, bound) =
-                        asked.map_or(self.answered, |ask| (ask.pinger, ask.sequence));
-                    if formed && (read.pinger != word || read.sequence > bound) {
-                        asked = Some(read);
+                    // The entry of the ask's pinger, or a free one for a pinger the end keeps none of.
+                    let kept = |kept: &(u64, u32)| kept.1 > 0 && kept.0 == read.pinger;
+                    let known = self.answered.iter().position(kept);
+                    let free = || self.answered.iter().position(|kept| kept.1 == 0);
+                    let above = known.is_none_or(|at| read.sequence > self.answered[at].1);
+                    // The turn answers one pinger: an ask behind the first it admitted is that pinger's.
+                    let turn = asked.is_none_or(|(_, ask): (usize, Stamped)| {
+                        ask.pinger == read.pinger && read.sequence > ask.sequence
+                    });
+                    if let Some(entry) = known.or_else(free).filter(|_| formed && above && turn) {
+                        asked = Some((entry, read));
                     }
                 }
                 _ => {}
             }
         }
-        if let Some(ask) = asked {
+        if let Some((entry, ask)) = asked {
+            self.answered[entry] = (ask.pinger, ask.sequence);
             self.tell(ask);
         }
         self.flush();
