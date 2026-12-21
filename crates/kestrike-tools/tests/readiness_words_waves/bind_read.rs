@@ -959,7 +959,9 @@ struct Recorded {
 
 /// The POSIX seconds of the instant that `words` spell as `ps` prints a process's `lstart` in the C
 /// locale: a weekday, a month's name, a day, a time of day and a year, read as UTC. It is `None` for
-/// words laid out otherwise and for a second the calendar lacks. The weekday is not read.
+/// words laid out otherwise, for a second the calendar lacks and for a second above 59, which the
+/// calendar takes and counts into the minute behind and which neither `date -u` nor `ps` prints. The
+/// weekday is not read.
 fn instant(words: &[&str]) -> Option<i64> {
     const MONTHS: [&str; 12] = [
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
@@ -967,6 +969,9 @@ fn instant(words: &[&str]) -> Option<i64> {
     let [_, month, day, time, year] = words else {
         return None;
     };
+    if time.get(6..).is_none_or(|second| second > "59") {
+        return None;
+    }
     let month = MONTHS.iter().position(|name| name == month)? + 1;
     posix_seconds(&format!("{year}-{month:02}-{day:0>2} {time}"))
 }
@@ -1063,13 +1068,15 @@ fn read_at_the_stop(
 /// the year before, a day the month before it lacks. Under the named unit shown `active (running)`,
 /// with a start in the month before and with one two seconds before the saved time, the comparison
 /// records a stop by that unit's procedure, so the read can permit one. Under the row that permitted
-/// the stop, four reads then record the process left, the bind blocked and a repeat: one on a saved
-/// time of another zone, one on a saved time with an AM hour, one with the entry linked to another
+/// the stop, five reads then record the process left, the bind blocked and a repeat: one on a saved
+/// time of another zone, one on a saved time with an AM hour, one on a saved time whose second is
+/// 61, one with the entry linked to another
 /// node that the second heading lists, whose pair the re-read prints, and one with the process's
 /// directory removed, where the re-read prints nothing. Then the directory is
 /// made again with the same task and slot, or the same range, on the same node, and its row gives in
 /// turn a start one second before the saved time, one in the saved second, one a second later, one on
-/// the next day and one whose clock lacks its seconds. For each, the re-read prints the line's type
+/// the next day, one whose clock lacks its seconds and one, on the day before, whose second is 60.
+/// For each, the re-read prints the line's type
 /// and number and the comparison records the same three acts: the start alone withholds the stop. The
 /// tree's entries are links to character nodes of the host, so no read here shows a block device;
 /// the case runs no `ps` and no `systemctl` of the host and stops no process.
@@ -1141,6 +1148,7 @@ fn the_bind_runbook_s_read_at_the_stop_asks_no_stop_of_a_process_it_does_not_sho
         for unread in [
             "Tue Dec  1 13:00:00 CET 2026",
             "Tue Dec  1 12:00:00 AM UTC 2026",
+            "Tue Dec  1 11:59:61 UTC 2026",
         ] {
             assert_eq!(
                 at_the_stop(unread),
@@ -1162,6 +1170,7 @@ fn the_bind_runbook_s_read_at_the_stop_asks_no_stop_of_a_process_it_does_not_sho
             "Tue Dec  1 12:00:01 2026",
             "Wed Dec  2 00:00:00 2026",
             "Mon Nov 30 23:59 2026",
+            "Mon Nov 30 23:59:60 2026",
         ] {
             answers(started, UNIT, RUNNING);
             assert_eq!(
