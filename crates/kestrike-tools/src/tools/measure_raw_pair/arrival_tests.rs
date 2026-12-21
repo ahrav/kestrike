@@ -3,7 +3,8 @@
 
 use super::{IDLE_US, notes};
 use crate::tools::measure_raw_pair::raw::tests::{
-    overdue, paged, part, read as taken, samples, silent, silent_from, started, workload,
+    overdue, page_lines, paged, part, read as taken, samples, silent, silent_from, started,
+    workload,
 };
 use crate::tools::measure_raw_pair::raw::{Sample, Which};
 
@@ -135,9 +136,10 @@ fn the_idle_share_rounds_down_and_the_classes_of_one_body_size_are_one_size() {
 /// The first sentence names a page command the rows do not show as it names a held read. The open part of a
 /// file whose first reading did not return, or came out of sequence, began behind that reading, so one page
 /// command may have stood unanswered beside its rows, and the sentence says so. It says nothing of the kind
-/// where every reading returned a page, and nothing where a later reading, the close reading of `read-1`,
-/// came out of sequence: the open part had ended by then. A print that named the command for every file
-/// with a reading that gave no page fails the last.
+/// where every reading returned a page; where the part's own close reading failed for another reason, which
+/// leaves the case asking pages; and where a later reading, the close reading of `read-1`,
+/// came out of sequence: the open part had ended by then. A print that named the command for every part
+/// with a reading that gave no page fails the second of these.
 #[test]
 fn the_first_sentence_names_a_page_command_that_may_stand_beside_the_part_s_rows() {
     let command = "; the part began behind a reading of the statistics page that did not return or came out of sequence, so one page command may have stood unanswered beside its rows, which is no row and stands in no form: each form is of the rows alone and none says that the volume was idle";
@@ -156,8 +158,12 @@ fn the_first_sentence_names_a_page_command_that_may_stand_beside_the_part_s_rows
     ] {
         assert_eq!(first(&file), format!("{WHAT}{command}"));
     }
+    let closed = page_lines("close", (6_021_001, 6_021_002, 2));
+    let status = "{\"page\":\"close\",\"state\":\"failed\",\"failed\":\"the page command completed with the status word 0x0004\"}\n";
+    let failed = paged(&plain).replacen(&closed, status, 1);
+    assert!(failed.contains(status));
     let later = silent_from(&plain, 3, ("out-of-sequence", stray), &words[1..]);
-    for file in [paged(&plain), later] {
+    for file in [paged(&plain), failed, later] {
         assert_eq!(first(&file), WHAT);
     }
 }
