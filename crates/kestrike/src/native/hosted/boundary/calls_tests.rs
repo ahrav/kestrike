@@ -568,6 +568,10 @@ fn each_start_error_has_a_number_of_its_own() {
     let up = UP.map(Stage::Dataplane);
     let stages = [Stage::Thread, Stage::Memory, Stage::Driver];
     for stage in stages.into_iter().chain(up) {
+        // Names every stage of a hosted start with no catch-all arm, so a later stage stops the cases' build until the list above holds it.
+        match stage {
+            Stage::Thread | Stage::Memory | Stage::Driver | Stage::Dataplane(_) => {}
+        }
         let number = abi::start_error(&refused_at(stage));
         let before = numbers.insert(number, "a stage");
         assert_eq!(before, None, "{stage:?} shares {number}");

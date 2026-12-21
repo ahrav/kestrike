@@ -494,7 +494,8 @@ uint32_t kestrike_version(void);
  * The process that calls this is not forked from the call until it exits,
  * as the head of this file states; a refusal ahead of any native step, each
  * KESTRIKE_REFUSED and KESTRIKE_START_CONFIG_* among them, begins no such
- * rule.
+ * rule. A start that failed behind a native step, a stop that returned and a
+ * containment each leave the rule standing.
  *
  * Returns KESTRIKE_REFUSED for a record that holds, beside a count or a
  * length above zero, a null list or path or a list off its element's
