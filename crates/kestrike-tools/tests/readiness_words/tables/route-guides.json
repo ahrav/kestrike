@@ -179,7 +179,7 @@
           "each pass behind it holds the closed log required while it runs (`hold` in `storage/recovery/suffix.rs`)",
           "From a pass's proof on the log is required whether or not that pass's Publish commits (`require` in the same file)",
           "While the closed log is required the owner refuses every FILL and INVALIDATE of the shard, a PUT with the status `ObjectPressure`, until a Publish commits and the open runs again",
-          "A cold tenure that stops its open, withdraws or parks before that Publish keeps `entries.publication_due` true on each later report of the tenure",
+          "A cold tenure that stops its open, withdraws or parks before that Publish keeps `entries.publication_due` true on each later report of the tenure, and the row fires for it after six reports: read `entries.phase` and `entries.withdrawal` first, since such an owner's park, withdrawal or stop is the cause",
           "`entries.checkpoint` names a checkpoint: the tenure's suffix reservation was refused (`settle` in `host/duties.rs`)",
           "The branches below find what holds that Publish, for either cause, as they do for an open log."],
    "order": ["`entries.checkpoint` null:",
