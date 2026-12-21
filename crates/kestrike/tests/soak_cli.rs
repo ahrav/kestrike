@@ -491,6 +491,8 @@ fn an_unreadable_store_entry_refuses_the_receipt_before_truncation() {
     assert_eq!(fs::read(&record).unwrap(), b"soak store bytes");
 }
 
+const IN_FORCE: &str = "kestrike-soak: inputs in force: mode soak; ";
+
 const ACCEPTANCE_USAGE: &str = "kestrike-soak: the device acceptance mode runs with KESTRIKE_DEVICE_ACCEPTANCE=1 and KESTRIKE_MAPPINGS naming the state directory's `mappings` file\n";
 
 fn acceptance_command(selector: &str, mappings: Option<&Path>) -> Command {
@@ -923,7 +925,16 @@ fn the_acceptance_mode_refuses_a_held_lock_a_refused_state_directory_and_a_file_
         };
         assert_eq!(output.status.code(), Some(2), "{case}: {stderr}");
         assert!(stderr.starts_with(expected), "{case}: {stderr}");
-        assert_eq!(stderr, String::from_utf8_lossy(&soak.stderr), "{case}");
+        let soak_stderr = String::from_utf8_lossy(&soak.stderr);
+        let refusal = match case {
+            "no-record" => soak_stderr
+                .split_once('\n')
+                .filter(|(first, _)| first.starts_with(IN_FORCE))
+                .map(|(_, rest)| rest)
+                .unwrap_or_else(|| panic!("{case}: the soak run's inputs line: {soak_stderr}")),
+            _ => &soak_stderr,
+        };
+        assert_eq!(stderr, refusal, "{case}");
         assert!(output.stdout.is_empty(), "{case}");
         let kept: &[&str] = match case {
             "open-directory" => &["mappings"],
@@ -948,8 +959,15 @@ fn a_bare_mappings_name_locks_the_working_directory_in_both_runs() {
         let output = command.current_dir(&*dir).output().unwrap();
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert_eq!(output.status.code(), Some(2), "{mode}: {stderr}");
+        let refusal = match mode {
+            "soak" => stderr
+                .split_once('\n')
+                .filter(|(first, _)| first.starts_with(IN_FORCE))
+                .map_or("", |(_, rest)| rest),
+            _ => &stderr,
+        };
         assert!(
-            stderr.starts_with("kestrike-soak: mappings: "),
+            refusal.starts_with("kestrike-soak: mappings: "),
             "{mode}: the run took the lock and went on to the record: {stderr}"
         );
         assert!(output.stdout.is_empty(), "{mode}");
@@ -1299,4 +1317,127 @@ mod chaos {
             "[package]\nname = \"kestrike\"\nautobins = true\n# a \\ b = c\n"
         ));
     }
+}
+
+#[test]
+fn a_misspelled_input_name_is_a_usage_error_that_names_both_names_and_touches_no_file() {
+    let dir = scratch("misspelled");
+    let record = dir.join("mappings");
+    fs::write(&record, b"the binding record").unwrap();
+    let receipt = dir.join("receipt");
+    for (given, input) in [
+        ("KESTRIKE_SOAK_SECOND", "KESTRIKE_SOAK_SECONDS"),
+        ("KESTRIKE_SOAK_SEDE", "KESTRIKE_SOAK_SEED"),
+        ("kestrike_allow_no_iommu", "KESTRIKE_ALLOW_NO_IOMMU"),
+        ("KESTRIKE_DEVICE_ACCEPTENCE", "KESTRIKE_DEVICE_ACCEPTANCE"),
+    ] {
+        let output = soak_command(&record, &receipt, "1")
+            .env(given, "1")
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{stderr}");
+        assert_eq!(
+            stderr,
+            format!(
+                "kestrike-soak: {given} is set and is no input of this command; the nearest input by spelling is {input}\n"
+            )
+        );
+        assert!(output.stdout.is_empty());
+        assert!(!receipt.exists(), "no receipt for a refused run");
+        assert!(
+            !dir.join("bind.lock").exists(),
+            "no owner lock for a refused run"
+        );
+        assert!(
+            !dir.join("soak-store").exists(),
+            "no store for a refused run"
+        );
+        assert_eq!(fs::read(&record).unwrap(), b"the binding record");
+    }
+}
+
+#[test]
+fn a_misspelled_selector_is_refused_in_the_acceptance_mode_s_place() {
+    let dir = scratch("selector");
+    let record = dir.join("mappings");
+    fs::write(&record, b"the binding record").unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_kestrike-soak"))
+        .env_clear()
+        .env("KESTRIKE_DEVICE_ACCEPTANCE", "1")
+        .env("KESTRIKE_MAPPINGS", &record)
+        .env("KESTRIKE_ALLOW_NO_IOMU", "1")
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    assert_eq!(
+        stderr,
+        "kestrike-soak: KESTRIKE_ALLOW_NO_IOMU is set and is no input of this command; the nearest input by spelling is KESTRIKE_ALLOW_NO_IOMMU\n"
+    );
+    assert!(
+        !dir.join("bind.lock").exists(),
+        "no owner lock for a refused run"
+    );
+}
+
+#[test]
+fn the_acceptance_selector_beside_an_input_of_the_soak_run_is_a_usage_error_that_touches_no_file() {
+    let dir = scratch("selector-beside");
+    let record = dir.join("mappings");
+    fs::write(&record, b"the binding record").unwrap();
+    let receipt = dir.join("receipt");
+    let output = soak_command(&record, &receipt, "1")
+        .env("KESTRIKE_DEVICE_ACCEPTANCE", "1")
+        .output()
+        .unwrap();
+    assert_eq!(
+        (output.status.code(), String::from_utf8_lossy(&output.stderr)),
+        (
+            Some(2),
+            "kestrike-soak: KESTRIKE_DEVICE_ACCEPTANCE is set beside KESTRIKE_SOAK_RECEIPT, an input of the soak run; the device acceptance mode takes KESTRIKE_MAPPINGS and KESTRIKE_ALLOW_NO_IOMMU alone, so unset KESTRIKE_DEVICE_ACCEPTANCE for a soak run or the soak run's inputs for the device acceptance mode\n".into()
+        )
+    );
+    assert!(output.stdout.is_empty());
+    assert_eq!(
+        entries(&dir),
+        ["mappings"],
+        "no receipt, lock or store for a refused run"
+    );
+}
+
+#[test]
+fn a_run_past_its_owner_lock_prints_its_inputs_in_force_and_writes_them_as_the_receipt_s_first_line()
+ {
+    let dir = scratch("in-force");
+    let record = dir.join("mappings");
+    fs::write(&record, b"not a mappings record").unwrap();
+    let receipt = dir.join("receipt");
+    let output = soak_command(&record, &receipt, "1")
+        .env_remove("KESTRIKE_SOAK_SECONDS")
+        .env("KESTRIKE_SOAK_SEED", "9")
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    let first = stderr.lines().next().unwrap_or_default();
+    assert_eq!(
+        first,
+        "kestrike-soak: inputs in force: mode soak; KESTRIKE_SOAK_SECONDS=60 (default); KESTRIKE_SOAK_SEED=9 (given); \
+         KESTRIKE_ALLOW_NO_IOMMU=off (default); KESTRIKE_N_REG=3 (given); KESTRIKE_N_RESV=2 (given); \
+         KESTRIKE_T_REPORT=10 (given); KESTRIKE_T_PA=20 (given); KESTRIKE_N_RETRY=1 (given); \
+         KESTRIKE_SERVING_WINDOW_US=1000 (given); KESTRIKE_REPORT_PERIOD_US=100 (given); \
+         KESTRIKE_CLOCK_ERROR_US=0 (given)"
+    );
+    assert!(stderr.contains("mappings:"), "{stderr}");
+    let written = fs::read_to_string(&receipt).unwrap();
+    assert!(
+        written.starts_with(
+            "{\"envelope\": {\"version\": 1, \"section\": \"inputs\"}, \"inputs\": {\"mode\": \"soak\", \
+             \"KESTRIKE_SOAK_SECONDS\": {\"value\": 60, \"given\": false}, \
+             \"KESTRIKE_SOAK_SEED\": {\"value\": 9, \"given\": true}, "
+        ),
+        "{written}"
+    );
+    assert_eq!(written.lines().count(), 1, "{written}");
 }

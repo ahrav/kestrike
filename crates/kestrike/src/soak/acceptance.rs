@@ -199,6 +199,8 @@ fn opened(
     allow_no_iommu: bool,
     out: &mut dyn Sink,
 ) -> Result<Judged, Unjudged> {
+    let taken = super::bound::InForce::acceptance(|name| std::env::var(name).ok());
+    super::bound::complain(format_args!("kestrike-soak: {taken}"));
     let allowed = [pci_address(&device.entry().bdf).ok_or("the volume's PCI address")?];
     let core = current_cpu().ok_or("the current CPU")?;
     let limits = limits()?;

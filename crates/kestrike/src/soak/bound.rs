@@ -40,6 +40,239 @@ pub fn allows_no_iommu(value: Result<String, std::env::VarError>) -> bool {
     value.is_ok_and(|value| value == "1")
 }
 
+/// `kestrike-soak` reads these environment variables.
+const INPUT_NAMES: [&str; 14] = [
+    "KESTRIKE_MAPPINGS",
+    "KESTRIKE_SOAK_RECEIPT",
+    "KESTRIKE_N_REG",
+    "KESTRIKE_N_RESV",
+    "KESTRIKE_T_REPORT",
+    "KESTRIKE_T_PA",
+    "KESTRIKE_N_RETRY",
+    "KESTRIKE_SERVING_WINDOW_US",
+    "KESTRIKE_REPORT_PERIOD_US",
+    "KESTRIKE_CLOCK_ERROR_US",
+    "KESTRIKE_SOAK_SECONDS",
+    "KESTRIKE_SOAK_SEED",
+    "KESTRIKE_ALLOW_NO_IOMMU",
+    "KESTRIKE_DEVICE_ACCEPTANCE",
+];
+
+/// [`misspelled`] reports a name at an edit distance up to `NEAR`, inclusive.
+const NEAR: usize = 2;
+
+/// `given` holds the reported environment name. `inputs` contains all entries nearest to `given`, in
+/// [`INPUT_NAMES`] order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Misspelled {
+    pub given: String,
+    pub inputs: Vec<&'static str>,
+}
+
+impl std::fmt::Display for Misspelled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} is set and is no input of this command; the nearest input by spelling is {}",
+            self.given,
+            self.inputs.join(" or ")
+        )
+    }
+}
+
+/// [`misspelled`] reports the first unrecognized ASCII name of `names` within [`NEAR`] edits of an entry in
+/// [`INPUT_NAMES`], with every entry at the least distance. Letters compare without case, so
+/// `kestrike_soak_seconds` stands at zero edits from `KESTRIKE_SOAK_SECONDS` and is reported.
+pub fn misspelled<I, N>(names: I) -> Option<Misspelled>
+where
+    I: IntoIterator<Item = N>,
+    N: AsRef<std::ffi::OsStr>,
+{
+    names.into_iter().find_map(|name| {
+        let given = name.as_ref().to_str().filter(|name| name.is_ascii())?;
+        if INPUT_NAMES.contains(&given) {
+            return None;
+        }
+        let folded = given.to_ascii_uppercase();
+        let near: Vec<(usize, &'static str)> = INPUT_NAMES
+            .iter()
+            .filter_map(|input| Some((edits(folded.as_bytes(), input.as_bytes())?, *input)))
+            .collect();
+        let least = near.iter().map(|&(edits, _)| edits).min()?;
+        Some(Misspelled {
+            given: given.to_owned(),
+            inputs: near
+                .into_iter()
+                .filter(|&(edits, _)| edits == least)
+                .map(|(_, input)| input)
+                .collect(),
+        })
+    })
+}
+
+/// `edits` returns the optimal string alignment distance from `given` to `input` when the distance is at most
+/// [`NEAR`]. One edit inserts, removes or replaces a byte, or exchanges two neighbouring bytes.
+fn edits(given: &[u8], input: &[u8]) -> Option<usize> {
+    if given.len().abs_diff(input.len()) > NEAR {
+        return None;
+    }
+    let width = input.len() + 1;
+    let mut before: Vec<usize> = Vec::new();
+    let mut previous: Vec<usize> = (0..width).collect();
+    for (row, &byte) in given.iter().enumerate() {
+        let mut current = Vec::with_capacity(width);
+        current.push(row + 1);
+        for (column, &other) in input.iter().enumerate() {
+            let replaced = previous[column] + usize::from(byte != other);
+            let mut best = replaced
+                .min(previous[column + 1] + 1)
+                .min(current[column] + 1);
+            if row > 0 && column > 0 && byte == input[column - 1] && given[row - 1] == other {
+                best = best.min(before[column - 1] + 1);
+            }
+            current.push(best);
+        }
+        before = std::mem::replace(&mut previous, current);
+    }
+    Some(previous[width - 1]).filter(|&edits| edits <= NEAR)
+}
+
+const SELECTOR: &str = "KESTRIKE_DEVICE_ACCEPTANCE";
+
+/// Any name in `SOAK_ONLY` alongside `SELECTOR` triggers an environment refusal.
+const SOAK_ONLY: [&str; 11] = [
+    "KESTRIKE_SOAK_RECEIPT",
+    "KESTRIKE_N_REG",
+    "KESTRIKE_N_RESV",
+    "KESTRIKE_T_REPORT",
+    "KESTRIKE_T_PA",
+    "KESTRIKE_N_RETRY",
+    "KESTRIKE_SERVING_WINDOW_US",
+    "KESTRIKE_REPORT_PERIOD_US",
+    "KESTRIKE_CLOCK_ERROR_US",
+    "KESTRIKE_SOAK_SECONDS",
+    "KESTRIKE_SOAK_SEED",
+];
+
+/// `environment_refusal` returns the usage line if [`misspelled`] reports a name or if `SELECTOR` appears alongside
+/// any name in [`SOAK_ONLY`].
+pub fn environment_refusal<I, N>(names: I) -> Option<String>
+where
+    I: IntoIterator<Item = N>,
+    N: AsRef<std::ffi::OsStr>,
+{
+    let names: Vec<std::ffi::OsString> = names
+        .into_iter()
+        .map(|name| name.as_ref().to_owned())
+        .collect();
+    if let Some(misspelled) = misspelled(&names) {
+        return Some(misspelled.to_string());
+    }
+    if !names.iter().any(|name| name == SELECTOR) {
+        return None;
+    }
+    let beside = SOAK_ONLY
+        .into_iter()
+        .find(|input| names.iter().any(|name| name == input))?;
+    Some(format!(
+        "{SELECTOR} is set beside {beside}, an input of the soak run; the device acceptance mode takes KESTRIKE_MAPPINGS and KESTRIKE_ALLOW_NO_IOMMU alone, so unset {SELECTOR} for a soak run or the soak run's inputs for the device acceptance mode"
+    ))
+}
+
+/// `InForce` records each startup input's value and source (environment or default).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InForce {
+    mode: &'static str,
+    inputs: Vec<(&'static str, Taken)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Taken {
+    Number { value: u64, given: bool },
+    Switch { on: bool, given: bool },
+}
+
+impl InForce {
+    pub fn soak(read: impl Fn(&'static str) -> Option<String>) -> Self {
+        let defaulted = |name: &'static str, default: u64| {
+            let text = read(name);
+            let given = text.is_some();
+            let value = text.map_or(Some(default), |text| text.parse().ok());
+            (
+                name,
+                Taken::Number {
+                    value: value.unwrap_or(default),
+                    given,
+                },
+            )
+        };
+        let mut inputs = vec![
+            defaulted("KESTRIKE_SOAK_SECONDS", 60),
+            defaulted("KESTRIKE_SOAK_SEED", 1),
+            switch(&read),
+        ];
+        inputs.extend(SOAK_ONLY[1..9].iter().filter_map(|&name| {
+            let value = read(name)?.parse().ok()?;
+            Some((name, Taken::Number { value, given: true }))
+        }));
+        Self {
+            mode: "soak",
+            inputs,
+        }
+    }
+
+    pub fn acceptance(read: impl Fn(&'static str) -> Option<String>) -> Self {
+        Self {
+            mode: "acceptance",
+            inputs: vec![switch(&read)],
+        }
+    }
+
+    pub fn receipt_line(&self) -> String {
+        let inputs: Vec<String> = self
+            .inputs
+            .iter()
+            .map(|(name, taken)| match taken {
+                Taken::Number { value, given } => {
+                    format!("\"{name}\": {{\"value\": {value}, \"given\": {given}}}")
+                }
+                Taken::Switch { on, given } => {
+                    format!("\"{name}\": {{\"value\": {on}, \"given\": {given}}}")
+                }
+            })
+            .collect();
+        format!(
+            "{{\"envelope\": {{\"version\": 1, \"section\": \"inputs\"}}, \"inputs\": {{\"mode\": \"{}\", {}}}}}",
+            self.mode,
+            inputs.join(", ")
+        )
+    }
+}
+
+impl std::fmt::Display for InForce {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "inputs in force: mode {}", self.mode)?;
+        for (name, taken) in &self.inputs {
+            let (value, given) = match *taken {
+                Taken::Number { value, given } => (value.to_string(), given),
+                Taken::Switch { on, given } => (if on { "on" } else { "off" }.to_owned(), given),
+            };
+            let source = if given { "given" } else { "default" };
+            write!(f, "; {name}={value} ({source})")?;
+        }
+        Ok(())
+    }
+}
+
+fn switch(read: &impl Fn(&'static str) -> Option<String>) -> (&'static str, Taken) {
+    let text = read("KESTRIKE_ALLOW_NO_IOMMU");
+    let taken = Taken::Switch {
+        on: text.as_deref() == Some("1"),
+        given: text.is_some(),
+    };
+    ("KESTRIKE_ALLOW_NO_IOMMU", taken)
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct BoundConfig {
     /// Bytes of the volume the storage occupies, from its start.
@@ -1315,5 +1548,246 @@ mod operator_input_tests {
                 "{name}={value}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod environment_name_tests {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt as _;
+
+    use super::{
+        INPUT_NAMES, InForce, Misspelled, NEAR, SOAK_ONLY, edits, environment_refusal, misspelled,
+    };
+
+    fn changed(name: &str) -> [String; 6] {
+        let (head, last) = name.split_at(name.len() - 1);
+        let (body, before) = head.split_at(head.len() - 1);
+        [
+            head.to_owned(),
+            format!("{name}{last}"),
+            format!("{body}{last}{before}"),
+            name.to_ascii_lowercase(),
+            name.replacen("KESTRIKE_", "KESTRIK_", 1),
+            body.to_owned(),
+        ]
+    }
+
+    #[test]
+    fn every_input_name_passes_and_so_does_a_name_far_from_all_of_them() {
+        assert_eq!(misspelled(INPUT_NAMES), None);
+        let far = [
+            "PATH",
+            "HOME",
+            "SOAK_SECONDS",
+            "KESTRIKE_SERVE_SECONDS",
+            "KESTRIKE_SOAK_STORE_HELD",
+            "KESTRIKE_CELL_SHAPE",
+            "KESTRIKE_SOAK_S",
+            "KESTRIKE_",
+            "",
+        ];
+        assert_eq!(misspelled(far), None);
+        assert_eq!(misspelled(INPUT_NAMES.iter().chain(&far)), None);
+    }
+
+    #[test]
+    fn a_name_within_two_edits_of_an_input_is_reported_with_the_nearest_input() {
+        for input in INPUT_NAMES {
+            for given in changed(input) {
+                // `KESTRIKE_N_RES` stands one edit from `KESTRIKE_N_REG` and from `KESTRIKE_N_RESV`.
+                // `KESTRIKE_N_RE` and `KESTRIKE_N_RET` each stand one edit from `KESTRIKE_N_REG` and two
+                // from `KESTRIKE_N_RESV` and `KESTRIKE_N_RETRY`, respectively.
+                let nearest = match given.as_str() {
+                    "KESTRIKE_N_RES" => vec!["KESTRIKE_N_REG", "KESTRIKE_N_RESV"],
+                    "KESTRIKE_N_RE" | "KESTRIKE_N_RET" => vec!["KESTRIKE_N_REG"],
+                    _ => vec![input],
+                };
+                assert_eq!(
+                    misspelled([given.as_str()]),
+                    Some(Misspelled {
+                        given: given.clone(),
+                        inputs: nearest
+                    }),
+                    "{given}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_first_reported_name_in_the_given_order_is_returned() {
+        let names = [
+            "PATH",
+            "KESTRIKE_MAPPINGS",
+            "KESTRIKE_SOAK_SEEDS",
+            "KESTRIKE_T_AP",
+        ];
+        assert_eq!(
+            misspelled(names).map(|found| found.given),
+            Some("KESTRIKE_SOAK_SEEDS".to_owned())
+        );
+        let reversed = names.iter().rev();
+        assert_eq!(
+            misspelled(reversed).map(|found| found.given),
+            Some("KESTRIKE_T_AP".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_name_that_is_not_ascii_passes() {
+        assert_eq!(misspelled(["KESTRIKE_SOAK_SECÖNDS"]), None);
+        assert_eq!(
+            misspelled([OsStr::from_bytes(b"KESTRIKE_SOAK_SECOND\xff")]),
+            None
+        );
+    }
+
+    #[test]
+    fn the_line_holds_the_name_found_and_each_nearest_input_s_name() {
+        let line = misspelled(["KESTRIKE_SOAK_SECOND"]).unwrap().to_string();
+        assert_eq!(
+            line,
+            "KESTRIKE_SOAK_SECOND is set and is no input of this command; the nearest input by spelling is KESTRIKE_SOAK_SECONDS"
+        );
+        let line = misspelled(["KESTRIKE_N_RES"]).unwrap().to_string();
+        assert_eq!(
+            line,
+            "KESTRIKE_N_RES is set and is no input of this command; the nearest input by spelling is KESTRIKE_N_REG or KESTRIKE_N_RESV"
+        );
+    }
+
+    #[test]
+    fn edits_counts_an_insertion_a_removal_a_replacement_and_an_exchange_as_one_each() {
+        for (given, input, count) in [
+            ("abc", "abc", Some(0)),
+            ("abc", "abxc", Some(1)),
+            ("abxc", "abc", Some(1)),
+            ("abc", "axc", Some(1)),
+            ("abc", "acb", Some(1)),
+            ("abcd", "badc", Some(2)),
+            ("abcd", "ab", Some(2)),
+            ("abcd", "wxyz", None),
+            ("abcde", "ab", None),
+            ("", "abc", None),
+            ("", "ab", Some(2)),
+        ] {
+            assert_eq!(
+                edits(given.as_bytes(), input.as_bytes()),
+                count,
+                "{given} {input}"
+            );
+        }
+        assert_eq!(NEAR, 2);
+    }
+
+    #[test]
+    fn the_binary_s_source_names_the_inputs_of_the_list_and_no_other() {
+        let source = include_str!("../bin/kestrike-soak.rs");
+        let mut named: Vec<&str> = source
+            .match_indices("KESTRIKE_")
+            .map(|(start, _)| {
+                let rest = &source[start..];
+                let end = rest
+                    .find(|byte: char| {
+                        !(byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == '_')
+                    })
+                    .unwrap_or(rest.len());
+                &rest[..end]
+            })
+            .collect();
+        named.sort_unstable();
+        named.dedup();
+        let mut inputs = INPUT_NAMES.to_vec();
+        inputs.sort_unstable();
+        assert_eq!(named, inputs);
+    }
+
+    #[test]
+    fn the_selector_beside_an_input_of_the_soak_run_is_refused_and_beside_its_own_inputs_passes() {
+        let selector = "KESTRIKE_DEVICE_ACCEPTANCE";
+        let own = [
+            selector,
+            "KESTRIKE_MAPPINGS",
+            "KESTRIKE_ALLOW_NO_IOMMU",
+            "PATH",
+        ];
+        assert_eq!(environment_refusal(own), None);
+        let soak = INPUT_NAMES.iter().filter(|name| **name != selector);
+        assert_eq!(environment_refusal(soak), None);
+        for input in SOAK_ONLY {
+            assert_eq!(
+                environment_refusal(own.iter().chain(&[input])),
+                Some(format!(
+                    "KESTRIKE_DEVICE_ACCEPTANCE is set beside {input}, an input of the soak run; the device acceptance mode takes KESTRIKE_MAPPINGS and KESTRIKE_ALLOW_NO_IOMMU alone, so unset KESTRIKE_DEVICE_ACCEPTANCE for a soak run or the soak run's inputs for the device acceptance mode"
+                )),
+                "{input}"
+            );
+        }
+        assert_eq!(
+            environment_refusal([selector, "KESTRIKE_SOAK_SEDE", "KESTRIKE_SOAK_SEED"]),
+            misspelled(["KESTRIKE_SOAK_SEDE"]).map(|found| found.to_string()),
+            "a misspelled name is named first"
+        );
+    }
+
+    #[test]
+    fn the_inputs_in_force_name_each_value_and_whether_the_environment_gave_it() {
+        let given = |name: &'static str| {
+            let value = match name {
+                "KESTRIKE_SOAK_SEED" => "9",
+                "KESTRIKE_N_REG" => "3",
+                "KESTRIKE_N_RESV" => "2",
+                "KESTRIKE_T_REPORT" => "10",
+                "KESTRIKE_T_PA" => "20",
+                "KESTRIKE_N_RETRY" => "1",
+                "KESTRIKE_SERVING_WINDOW_US" => "1000",
+                "KESTRIKE_REPORT_PERIOD_US" => "100",
+                "KESTRIKE_CLOCK_ERROR_US" => "0",
+                _ => return None,
+            };
+            Some(value.to_owned())
+        };
+        let taken = InForce::soak(given);
+        assert_eq!(
+            taken.to_string(),
+            "inputs in force: mode soak; KESTRIKE_SOAK_SECONDS=60 (default); KESTRIKE_SOAK_SEED=9 (given); \
+             KESTRIKE_ALLOW_NO_IOMMU=off (default); KESTRIKE_N_REG=3 (given); KESTRIKE_N_RESV=2 (given); \
+             KESTRIKE_T_REPORT=10 (given); KESTRIKE_T_PA=20 (given); KESTRIKE_N_RETRY=1 (given); \
+             KESTRIKE_SERVING_WINDOW_US=1000 (given); KESTRIKE_REPORT_PERIOD_US=100 (given); \
+             KESTRIKE_CLOCK_ERROR_US=0 (given)"
+        );
+        assert_eq!(
+            taken.receipt_line(),
+            "{\"envelope\": {\"version\": 1, \"section\": \"inputs\"}, \"inputs\": {\"mode\": \"soak\", \
+             \"KESTRIKE_SOAK_SECONDS\": {\"value\": 60, \"given\": false}, \
+             \"KESTRIKE_SOAK_SEED\": {\"value\": 9, \"given\": true}, \
+             \"KESTRIKE_ALLOW_NO_IOMMU\": {\"value\": false, \"given\": false}, \
+             \"KESTRIKE_N_REG\": {\"value\": 3, \"given\": true}, \
+             \"KESTRIKE_N_RESV\": {\"value\": 2, \"given\": true}, \
+             \"KESTRIKE_T_REPORT\": {\"value\": 10, \"given\": true}, \
+             \"KESTRIKE_T_PA\": {\"value\": 20, \"given\": true}, \
+             \"KESTRIKE_N_RETRY\": {\"value\": 1, \"given\": true}, \
+             \"KESTRIKE_SERVING_WINDOW_US\": {\"value\": 1000, \"given\": true}, \
+             \"KESTRIKE_REPORT_PERIOD_US\": {\"value\": 100, \"given\": true}, \
+             \"KESTRIKE_CLOCK_ERROR_US\": {\"value\": 0, \"given\": true}}}"
+        );
+        let switched = |name: &'static str| {
+            matches!(name, "KESTRIKE_ALLOW_NO_IOMMU" | "KESTRIKE_SOAK_SECONDS").then(
+                || match name {
+                    "KESTRIKE_SOAK_SECONDS" => "7".to_owned(),
+                    _ => "1".to_owned(),
+                },
+            )
+        };
+        assert_eq!(
+            InForce::acceptance(switched).to_string(),
+            "inputs in force: mode acceptance; KESTRIKE_ALLOW_NO_IOMMU=on (given)"
+        );
+        assert!(
+            InForce::soak(switched)
+                .to_string()
+                .starts_with("inputs in force: mode soak; KESTRIKE_SOAK_SECONDS=7 (given); KESTRIKE_SOAK_SEED=1 (default); KESTRIKE_ALLOW_NO_IOMMU=on (given)")
+        );
     }
 }
