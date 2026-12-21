@@ -61,6 +61,7 @@ pub enum Fetch {
     Unreadable,
 }
 
+#[cfg(test)]
 impl From<bool> for Fetch {
     fn from(read: bool) -> Self {
         match read {

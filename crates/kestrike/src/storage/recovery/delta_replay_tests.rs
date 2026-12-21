@@ -115,7 +115,7 @@ impl Medium {
     }
 }
 
-fn suffix(start: u64, certified: u64, end: u64) -> Suffix {
+pub(super) fn suffix(start: u64, certified: u64, end: u64) -> Suffix {
     Suffix {
         session: SESSION,
         start,

@@ -3,7 +3,7 @@ use super::checkpoint::{CONFIRM_ROUNDS, Reread};
 use super::confirm_read_tests::{chain_decode, chunk_torn, feed, removals};
 use super::delta::{BlockHole, Record, UNIT_LEN};
 use super::delta_replay::{Fetch, Hole, SuffixLoad, replay};
-use super::delta_replay_tests::limits;
+use super::delta_replay_tests::{limits, suffix};
 use super::delta_tests::{SESSION, packed, shard, wide};
 use crate::failover::records::{FIRST_SLOT_UNIT, Layout, Suffix};
 use crate::storage::record::Crc32c;
@@ -18,15 +18,6 @@ fn written() -> (Vec<Unit>, Vec<CaptureEntry>) {
     let units = packed(5, &records);
     assert_eq!(units.len(), 4, "each insert fills one block");
     (units, inserts)
-}
-
-fn suffix(start: u64, certified: u64, end: u64) -> Suffix {
-    Suffix {
-        session: SESSION,
-        start,
-        certified,
-        end,
-    }
 }
 
 fn replayed(units: &[Unit], ancestry: &[Suffix], fetch: impl Fn(u64) -> Fetch) -> SuffixLoad {
@@ -130,12 +121,19 @@ fn an_unreadable_block_holds_below_the_certified_end_and_before_a_block_that_pas
     let mut torn = units.clone();
     torn[1][UNIT_LEN / 2] ^= 0xFF;
     let later = suffix(10, 10, 12);
-    let rows: [Row<'_>; 6] = [
+    let rows: [Row<'_>; 7] = [
         (
             "the first hole of the last suffix",
             &units[..3],
             vec![suffix(5, 5, 11)],
             8,
+            0,
+        ),
+        (
+            "the first block of the last suffix behind an earlier suffix",
+            &units[..2],
+            vec![suffix(5, 7, 7), suffix(7, 7, 11)],
+            7,
             0,
         ),
         (
@@ -268,4 +266,28 @@ fn a_block_that_a_completed_read_returned_stays_unread_when_its_second_read_is_u
         );
         assert!(!load.installable());
     }
+}
+
+#[test]
+fn blocks_marked_unreadable_in_any_order_each_reach_the_replay_as_unreadable() {
+    let (_, units, written) = removals(2);
+    let followed = [suffix(0, 2, 6), suffix(6, 6, 7)];
+    let mut decode = chain_decode(&units, &followed);
+    feed(&mut decode, 0, &written[0][..]);
+    feed(&mut decode, 1, &written[1][..]);
+    for lsn in [5, 3, 4, 2] {
+        decode.unreadable(lsn);
+        decode.unreadable(lsn);
+        feed(&mut decode, lsn, &[]);
+    }
+    feed(&mut decode, 6, &zeros());
+    confirm_holes(&mut decode);
+    assert!(decode.done());
+    let load = decode.finish().expect("no helper failed");
+    assert_eq!(
+        (&load.suffix.tail_unreadable[..], &load.suffix.unread[..]),
+        (&[2, 3, 4, 5][..], &[][..])
+    );
+    assert_eq!(load.suffix.missed, 4);
+    assert!(load.installable());
 }

@@ -1778,7 +1778,7 @@ impl ReplayJob {
                     unit.copy_from_slice(bytes);
                     Fetch::Read
                 }
-                None if self.unreadable.contains(&lsn) => Fetch::Unreadable,
+                None if self.unreadable.binary_search(&lsn).is_ok() => Fetch::Unreadable,
                 None => Fetch::Unread,
             },
         );
@@ -2266,8 +2266,9 @@ impl SlotDecode {
     pub(in crate::storage) fn unreadable(&mut self, lsn: u64) {
         if let Some(replay) = &mut self.replay
             && replay.unit(lsn).is_none()
+            && let Err(at) = replay.unreadable.binary_search(&lsn)
         {
-            replay.unreadable.push(lsn);
+            replay.unreadable.insert(at, lsn);
         }
     }
 
