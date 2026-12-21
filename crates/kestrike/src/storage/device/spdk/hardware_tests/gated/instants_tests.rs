@@ -2331,12 +2331,12 @@ fn a_hold_and_an_answer_count_as_owed_an_act_whose_acknowledgment_s_own_try_foun
 }
 
 /// An answer states the tries that found a lock of the storage held as the tenure's counters read them at its
-/// turn: the pool gate's failed tries and the sum of the shard gates', read from the storage's reports, and the
+/// turn: the pool gate's failed tries and the sum of the shard gates', read from the storage with no lock, and the
 /// capture mutex's lost tries of both ends as the turn hands them from the owner's report, the owner thread's
 /// and the store lane's by kind.
 #[test]
 fn an_answer_states_the_gates_failed_tries_and_the_capture_mutex_s_lost_tries_of_both_ends() {
-    use super::instants::{LaneTries, Tries};
+    use super::instants::Tries;
     use crate::storage::attempt_tests::shard_control;
     let setup = owner_setup();
     let (dir, base) = (setup.state.clone(), based(&setup.state));
@@ -2380,7 +2380,7 @@ fn an_answer_states_the_gates_failed_tries_and_the_capture_mutex_s_lost_tries_of
         pool_gate: Some(3),
         shard_gates: 5,
         capture_owner: 7,
-        capture_lane: LaneTries {
+        capture_lane: LostTries {
             sample: 1,
             continuation: 2,
             certification: 3,

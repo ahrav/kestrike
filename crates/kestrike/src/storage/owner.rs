@@ -90,8 +90,9 @@ pub struct PoolReport {
     /// Nonblocking gate attempts that found it busy or poisoned.
     pub failed_tries: usize,
     /// Tries of the capture mutex that takers on the owner thread found held: a fill's publication, a removal, a
-    /// retirement, the delta writer's stage, the capture pass's calls, the warm install and the owner's own calls
-    /// of the suffix entry. The store lane's lost tries stand in its completions and are no part of this count.
+    /// retirement, the delta writer's stage, the capture pass's calls, the owner's read of the suffix backlog, the
+    /// warm install and the owner's own calls of the suffix entry; in a simulation build, each fired `capture-busy`
+    /// point as well. The store lane's lost tries stand in its completions and are no part of this count.
     pub capture_lost: usize,
     /// Dropped owners whose ledger transition still awaits the gate.
     pub pending_marks: usize,
@@ -134,7 +135,7 @@ pub(super) struct Pool {
     /// The [`CaptureEpoch`](super::recovery::CaptureEpoch): the count of wholesale membership replacements.
     pub(super) capture_epoch: std::sync::atomic::AtomicU64,
     /// Tries of the capture mutex that takers on the owner thread found held ([`PoolReport::capture_lost`]). A
-    /// try that lands stores nothing here, and the count authorizes nothing.
+    /// try that lands raises nothing here, and the count authorizes nothing.
     pub(super) capture_lost: AtomicUsize,
     pub(super) control: Mapping,
     pub(super) image: PoolImage,

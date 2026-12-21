@@ -5355,6 +5355,7 @@
             "storage::recovery::capture_tests::sparse_slot_walk_sizes_reserve_and_storage_refuses_short_bound",
             "storage::recovery::capture_tests::stale_capture_handles_cannot_mix_snapshots_or_submit_units",
             "storage::recovery::capture_tests::submission_unwind_abandons_without_poisoning_membership",
+            "storage::recovery::capture_tests::the_pool_s_count_of_lost_capture_tries_stays_at_the_maximum",
             "storage::recovery::capture_tests::tries_of_the_capture_mutex_that_land_leave_the_pool_s_count_at_zero",
             "storage::recovery::capture_unrecorded_leave_tests::an_unrecorded_join_releases_the_pass_and_later_passes_hold_the_suffix_while_they_run",
             "storage::recovery::checkpoint_tests::a_cut_entry_resuming_off_the_row_the_undecoded_units_place_it_loads_cold",

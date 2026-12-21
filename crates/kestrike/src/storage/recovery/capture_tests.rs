@@ -263,7 +263,7 @@ fn capture_lost(s: &Storage<TestPlatform>) -> usize {
 }
 
 /// A fill whose publication finds the capture mutex held raises the pool's count by its busy tries: by one for a
-/// publication of one try and by three for one of three. Each is refused `Contended` as before. A fill published
+/// publication of one try and by three for one of three. Each is refused `Contended`. A fill published
 /// once the mutex is free adds nothing.
 #[test]
 fn a_fill_refused_on_a_held_capture_mutex_raises_the_pool_s_count_by_its_busy_tries() {
@@ -293,7 +293,7 @@ fn a_fill_refused_on_a_held_capture_mutex_raises_the_pool_s_count_by_its_busy_tr
 }
 
 /// A removal and a retirement of a member that find the capture mutex held raise the pool's count by one each,
-/// and each ends as it did with no count: the removal refused `Contended`, the retirement parked.
+/// and the count changes neither result: the removal is refused `Contended` and the retirement parks.
 #[test]
 fn a_removal_and_a_retirement_on_a_held_capture_mutex_raise_the_pool_s_count_by_one_each() {
     let s = storage(4, &index_config(&[4], (1, 1), 2));
@@ -325,8 +325,26 @@ fn a_removal_and_a_retirement_on_a_held_capture_mutex_raise_the_pool_s_count_by_
     );
 }
 
+/// The pool's count saturates: from one below the maximum a lost try raises it to the maximum, and a further lost
+/// try leaves it there.
+#[test]
+fn the_pool_s_count_of_lost_capture_tries_stays_at_the_maximum() {
+    let s = storage(4, &index_config(&[4], (1, 1), 2));
+    let count = &s.pool().capture_lost;
+    count.store(usize::MAX - 1, std::sync::atomic::Ordering::Relaxed);
+    let held = s.pool().capture_lock().unwrap();
+    let lost = [(); 2].map(|()| {
+        let read = s.suffix_backlog();
+        assert!(read.is_none(), "premise: the read finds the mutex held");
+        capture_lost(&s)
+    });
+    drop(held);
+    assert_eq!(lost, [usize::MAX; 2]);
+}
+
 /// What a run of tries that land leaves in the pool's count: four fills published and one removed over a free
-/// capture mutex, then eight takes of the membership lock.
+/// capture mutex, then eight takes of the membership lock, one call of the owner thread's suffix entry and one
+/// read of the suffix backlog.
 fn count_behind_landed_tries() -> usize {
     let s = storage(8, &index_config(&[8], (1, 1), 2));
     for n in 1..=4 {
@@ -336,11 +354,14 @@ fn count_behind_landed_tries() -> usize {
     for _ in 0..8 {
         drop(s.pool().capture_membership_lock().expect("a free mutex"));
     }
+    s.with_suffix_counted(|_| ()).expect("a free mutex");
+    let _ = s.suffix_backlog();
     capture_lost(&s)
 }
 
-/// A try that lands stores nothing in the pool's count: publications, a removal and takes of the membership lock
-/// over a free capture mutex leave it at 0.
+/// A try that lands raises nothing in the pool's count: publications, a removal, takes of the membership lock, a
+/// call of the owner thread's suffix entry and a read of the suffix backlog over a free capture mutex leave it at
+/// 0.
 #[test]
 fn tries_of_the_capture_mutex_that_land_leave_the_pool_s_count_at_zero() {
     assert_eq!(

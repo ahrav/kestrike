@@ -387,7 +387,8 @@ pub struct OwnerReport {
     /// of the steps and the opens that this owner adopted.
     pub lane_lost: crate::storage::checkpoint::LostTries,
     /// The tries of the capture mutex that the takers on the owner thread found held, as the storage's pool counts
-    /// them ([`PoolReport::capture_lost`](crate::storage::PoolReport::capture_lost)), read at the report.
+    /// them ([`PoolReport::capture_lost`](crate::storage::PoolReport::capture_lost)), read at the report. The pool
+    /// counts from the storage's initialization, over every owner of it.
     pub capture_lost: u64,
     /// The longest gap between the starts of two successive turns, in microseconds of the turns' clock.
     pub poll_gap_max_us: u64,

@@ -22,7 +22,8 @@
 //!   tenure's stop and the host loop's exit predicate as its last step ahead of its record. A stop behind that
 //!   read meets a parked owner.
 //! - HOLD-OBSERVES: a watch reads the volume's report, the journal's words and the lenses, for a record the
-//!   storage's pool and shard reports, and a hold reads, at
+//!   counts of failed tries in the pool's telemetry record and in the shards' reports, each with no lock, and a
+//!   hold reads, at
 //!   its decision, the tenure's stop and the host loop's exit predicate. A watch submits no command, completes
 //!   none and changes no slot. The predicate's read of a lost volume withdraws the storage's readiness, as the
 //!   host loop's own read at the end of that turn does.
@@ -618,34 +619,22 @@ pub(crate) struct Journal {
 }
 
 /// The tries that found one of the storage's locks held, as the tenure's counters stood at the record's turn.
-/// `pool_gate` and `shard_gates` are the failed tries of the pool gate and the sum of the shard gates' over the
-/// index's shards, each read where it stands in the storage's reports; `pool_gate` is null where the storage
-/// reports no pool. `capture_owner` and `capture_lane` are the capture mutex's lost tries at its two ends, from
-/// the owner's report: the owner thread's as the pool counts them, and the store lane's by kind as the owner
-/// adopted them with its jobs' completions.
+/// `pool_gate` is the pool gate's failed tries as the pool's telemetry record counts them, null once the storage
+/// is drained. `shard_gates` sums the failed tries of the shards that report and is 0 where the storage holds no
+/// index. Both are read with no lock. `capture_owner` and `capture_lane` are the capture mutex's lost tries at
+/// its two ends, from the owner's report: the owner thread's as the pool counts them, and the store lane's by
+/// kind as the owner adopted them with its jobs' completions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Tries {
     pub(crate) pool_gate: Option<u64>,
     pub(crate) shard_gates: u64,
     pub(crate) capture_owner: u64,
-    pub(crate) capture_lane: LaneTries,
-}
-
-/// The store lane's lost tries of the capture mutex, each kind apart, as `LostTries` names them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct LaneTries {
-    pub(crate) sample: u64,
-    pub(crate) continuation: u64,
-    pub(crate) certification: u64,
-    pub(crate) extension: u64,
-    pub(crate) placement: u64,
-    pub(crate) open: u64,
+    pub(crate) capture_lane: LostTries,
 }
 
 impl Tries {
-    /// The counts at `turn`: the two gates' from the storage's reports and the capture mutex's from the owner's.
+    /// The counts at `turn`: the two gates' from the storage and the capture mutex's from the owner's report.
     fn of(turn: &Turn<'_>) -> Self {
         let storage = turn.storage;
         let shards = storage
@@ -655,19 +644,17 @@ impl Tries {
         let shard_gates = (0..shards).filter_map(failed).fold(0_u64, |sum, shard| {
             sum.saturating_add(shard.failed_tries as u64)
         });
-        let (lane, owner) = turn.capture_lost;
+        let pool_gate = storage.live_pool().map(|pool| {
+            pool.telemetry()
+                .failed_tries
+                .load(std::sync::atomic::Ordering::Relaxed) as u64
+        });
+        let (capture_lane, capture_owner) = turn.capture_lost;
         Self {
-            pool_gate: storage.pool_report().map(|pool| pool.failed_tries as u64),
+            pool_gate,
             shard_gates,
-            capture_owner: owner,
-            capture_lane: LaneTries {
-                sample: lane.sample,
-                continuation: lane.continuation,
-                certification: lane.certification,
-                extension: lane.extension,
-                placement: lane.placement,
-                open: lane.open,
-            },
+            capture_owner,
+            capture_lane,
         }
     }
 }

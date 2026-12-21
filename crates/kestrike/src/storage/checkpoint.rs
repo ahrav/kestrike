@@ -1114,6 +1114,8 @@ pub struct SuffixDue {
 /// continuation or the certification and the extension, and the last two an open's; a job makes each of its tries
 /// at most once. [`suffix_step`] and [`open_suffix`] raise the member of each try they lose by one.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[cfg_attr(test, derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(test, serde(deny_unknown_fields))]
 pub struct LostTries {
     /// The step's sample of the log, ahead of every store request of the step.
     pub sample: u64,
