@@ -4,7 +4,9 @@
 
 use std::cell::{Cell, RefCell};
 
-use super::super::super::disk_tests::{Call, SCRIPT, Script, Scripted, calls, facts};
+use super::super::super::disk_tests::{
+    ABORTED_BY_REQUEST, Call, SCRIPT, Script, Scripted, calls, facts,
+};
 use super::super::super::limits::NamespaceFacts;
 use super::{
     Arm, CLASSES, Held, PAGE_BOUND_US, PART_ROWS_MAX, PLAN, Pages, Plan, Request, Rig, Settled,
@@ -12,6 +14,7 @@ use super::{
     length, loaded, named, part, part_rows, patch_sets, placed, placed_below, queue, read_start,
     reserved, run, sha256, timed, vacant, write_start,
 };
+use crate::native::Unregistered;
 use crate::storage::device::loss_pairing::unlatched;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::{
@@ -4415,7 +4418,9 @@ fn a_reading_published_at_its_bound_is_written_as_one_that_did_not_return() {
 /// part, the
 /// place and the reading's line. A look finds the loss as a reading does: behind a reading that did not
 /// return, the poll of the look's service call fails, and the refusal holds the line of the reading not
-/// asked, a look having no reason of the driver's. The reading follows the driver's latch and not its own
+/// asked, a look having no reason of the driver's. That case ends its volume in order: the lost driver is
+/// stopped and detached ahead of the script's reset, and the detach runs the callback of the page command
+/// the first reading left unanswered. The reading follows the driver's latch and not its own
 /// outcome. A page command that ends with the status of an invalid field, the status word `0x0004`, leaves
 /// the driver running, and the reading hands its line on. One that ends with the status of a controller
 /// event, an abort's `0x000e` or a deleted queue's `0x0010`, latches the loss in the driver while the
@@ -4463,6 +4468,21 @@ fn a_reading_that_finds_the_device_lost_ends_the_run_between_two_parts() {
             rig.reading(&mut pages, ("read-1", "open"), &clock),
             Err(lost("open reading of the part read-1", &unasked))
         );
+        // The first reading's page command is still the script's to answer. The case ends its volume in
+        // order, ahead of the next volume's reset of the script: the lost driver stops, and its detach runs
+        // the held command's callback, once, as aborted.
+        drop(rig);
+        let ran = || SCRIPT.with_borrow(|script| script.origins.len());
+        let held = ran();
+        assert!((0..4).any(|_| disk.quiesce() == QuiesceStatus::Stopped));
+        assert_eq!(ran(), held, "the stop runs no callback");
+        assert!(disk.detach(&Unregistered::scripted()).is_ok());
+        let last = SCRIPT.with_borrow(|script| {
+            let last = script.origins.last();
+            last.map(|ran| (ran.inside, ran.submission, ran.status))
+        });
+        let aborted = (Call::Detach, None, Some(ABORTED_BY_REQUEST));
+        assert_eq!((ran(), last), (held + 1, Some(aborted)));
     }
     for (case, status, latched) in [
         ("lost-field", 0x0002 << 1, false),
