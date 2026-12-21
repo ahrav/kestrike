@@ -1392,6 +1392,52 @@ mod tests {
 
     const TERMINAL: &str = "tests::a_kept_line_onto_a_terminal_from_a_background_group_leaves_the_verdict_and_the_exit_status";
 
+    #[derive(Debug, PartialEq, Eq)]
+    enum Reaped {
+        Ended,
+        Lost,
+        Wait,
+        Killed(i32),
+    }
+
+    fn reaped(waited: libc::pid_t, writer: libc::pid_t, stopped: bool, overdue: bool) -> Reaped {
+        match waited {
+            failed if failed < 0 => Reaped::Lost,
+            ended if ended == writer && !stopped => Reaped::Ended,
+            held if held == writer => Reaped::Killed(3),
+            _ if overdue => Reaped::Killed(5),
+            _ => Reaped::Wait,
+        }
+    }
+
+    #[test]
+    fn the_terminal_case_s_supervisor_signals_its_writer_only_behind_a_wait_that_left_it_unreaped()
+    {
+        let writer = 7;
+        let seen = [
+            (-1, false, false),
+            (-1, false, true),
+            (writer, false, false),
+            (writer, true, false),
+            (0, false, false),
+            (0, false, true),
+        ]
+        .map(|(waited, stopped, overdue)| reaped(waited, writer, stopped, overdue));
+        assert_eq!(
+            seen,
+            [
+                Reaped::Lost,
+                Reaped::Lost,
+                Reaped::Ended,
+                Reaped::Killed(3),
+                Reaped::Wait,
+                Reaped::Killed(5),
+            ],
+            "a failed wait, a failed wait past the deadline, an exit, a stop, a running writer, and one past \
+             the deadline"
+        );
+    }
+
     #[expect(
         clippy::disallowed_methods,
         reason = "the case bounds its waits for the writer and for the terminal's bytes with host time"
@@ -1446,18 +1492,23 @@ mod tests {
             // SAFETY: `state` is a writable `c_int` that outlives the call.
             let waited =
                 unsafe { libc::waitpid(writer, &mut state, libc::WUNTRACED | libc::WNOHANG) };
-            if waited == writer && !libc::WIFSTOPPED(state) {
-                break state;
-            }
-            if waited != 0 || Instant::now() >= deadline {
-                // SAFETY: `state` is a writable `c_int` that outlives the call.
-                unsafe {
-                    libc::kill(writer, libc::SIGKILL);
-                    libc::waitpid(writer, &mut state, 0);
+            let stopped = waited == writer && libc::WIFSTOPPED(state);
+            let status = match reaped(waited, writer, stopped, Instant::now() >= deadline) {
+                Reaped::Ended => break state,
+                Reaped::Lost => std::process::exit(5),
+                Reaped::Wait => {
+                    std::thread::sleep(Duration::from_millis(10));
+                    continue;
                 }
-                std::process::exit(if waited == writer { 3 } else { 5 })
+                Reaped::Killed(status) => status,
+            };
+            // SAFETY: `writer` holds the spawned child's PID, and `state` is a writable `c_int` that outlives the
+            // call.
+            unsafe {
+                libc::kill(writer, libc::SIGKILL);
+                libc::waitpid(writer, &mut state, 0);
             }
-            std::thread::sleep(Duration::from_millis(10));
+            std::process::exit(status)
         };
         if !libc::WIFEXITED(state) {
             std::process::exit(5)
