@@ -63,16 +63,17 @@
 //! names the identity which that header names, whole: its key, its allocation word, its session and its cache
 //! version.
 //!
-//! `Unwritten` and `Removed` are the ends of C in which no entry of C's suffix claims the unit at D's replay: the
+//! `Unwritten` and `Removed` are the fill arms in which no entry of C's suffix claims the unit at D's replay: the
 //! insert never reached the media, or a whole removal excludes it (FRONTIER of `storage::recovery::delta_replay`).
 //! Between them lies the end in which the insert is whole on the media and no removal of its entry follows it;
 //! there the replay gives the unit to the filled key and supersedes the lost entry (ONE-OWNER of the same module).
 //! `Kept` runs that end, with the removal of another entry of the cut behind the insert.
 //!
-//! In the first two arms D's load reads the data unit whole, reports no failed and no unread unit and installs all 50
-//! entries, and beside one unflushed tail of C's suffix its loss record holds no other count and no cause, so it
-//! counts no entry omitted and none withheld. D then holds resident the 50 objects of the cut and no other slot,
-//! each on the payload unit its checkpoint row names, so the lost entry is resident again on its unit, which holds
+//! In the first two arms D's load reads the data unit whole, reports no failed and no unread unit
+//! and installs all 50 entries, and beside those installs and one unflushed tail of C's suffix its
+//! loss record holds no other count and no cause, so it counts no entry omitted and none withheld.
+//! D then holds resident the 50 objects of the cut and no other slot, each on the payload unit its
+//! checkpoint row names, so the lost entry is resident again on its unit, which holds
 //! the fill's record. The GET of its key ends with no byte handed out, and the entry keeps its extent: ahead of the
 //! GET and behind it the entry's slot names the unit with a length of one unit and D's allocator holds the unit,
 //! absent from the allocator's free set. In every arm D's report counts one unflushed tail of C's suffix, since no
@@ -113,19 +114,20 @@
 //! The two records of `Kept` do not cancel, so what D holds and reports shows each of them applied. D's load reads the
 //! data unit whole and reports no failed and no unread unit. The insert gives the fill's payload unit to the filled
 //! object. D holds that object resident on the unit, with a length of one unit and the unit held by D's allocator, and
-//! holds no slot of an object of the cut whose entry the insert supersedes: the lost entry on that unit and the entry
-//! of the cut in the insert's slot, each of which D's report counts as superseded. The removal excludes its entry: D
-//! holds no slot of that object, D's allocator lists the object's payload unit free, and D's report counts no entry
-//! omitted. That count tells the replay's exclusion from the load's own. The INVALIDATE that C had acknowledged also
-//! stands in the coverage of the store's record, by which a load omits a covered entry that its replay left in the cut
-//! and counts it omitted, so without the exclusion the entries and the allocator read the same and the count reads
-//! one. D installs one entry for each other object of the cut and the filled object's, and beside those installs, the
-//! one tail and the superseded entries its loss record holds no other count and no cause. The GET of the lost entry's
-//! key ends `Missing` by a lookup that finds no entry: the owner's count stays, and among the reads D's device accepts
-//! from the client's admission of the GET through the end of the round in which the client has its outcome, none
-//! delivered with success by then covers the first-extent header on the unit. The arm runs twice more, once under each
-//! of two planted defects of the replay (`Plant` of `storage::recovery::delta_replay`), and the case requires that it
-//! fail each time at its assertion of what the dropped record leaves: under `DropInserts`, which takes each insert out
+//! holds no slot of an object of the cut whose entry the insert supersedes: the lost entry on that unit and another
+//! entry, in the insert's slot, whose payload unit D's allocator lists free; D's report counts both as superseded. The
+//! removal excludes its entry: D holds no slot of that object, D's allocator lists the object's payload unit free, and
+//! D's report counts no entry omitted. That count tells the replay's exclusion from the load's own. The INVALIDATE
+//! that C had acknowledged also stands in the coverage of the store's record, by which a load omits a covered entry
+//! that its replay left in the cut and counts it omitted, so without the exclusion that object's slot is still absent
+//! and its payload unit free, and the count reads one. D installs one entry for each other object of the cut and the
+//! filled object's, and beside those installs, the one tail and the superseded entries its loss record holds no other
+//! count and no cause. The GET of the lost entry's key ends `Missing` by a lookup that finds no entry: the owner's
+//! count stays, and among the reads D's device accepts from the client's admission of the GET through the end of the
+//! round in which the client has its outcome, none delivered with success by then covers the first-extent header on
+//! the unit. The arm runs twice more, once under each of two planted defects of the replay (`Plant` of
+//! `storage::recovery::delta_replay`), and the case requires that it fail each time at its assertion of what the
+//! dropped record leaves, with the reading specified for that run: under `DropInserts`, which takes each insert out
 //! ahead of its application, at what the insert leaves, and under `NoExclusion`, under which no record excludes, at
 //! what the removal leaves. The two runs suppress one record's effect apiece after decode; neither suppresses both.
 //!
@@ -179,7 +181,8 @@ const CHANGED: u8 = 0x5A;
 /// What the insert of `Kept` leaves at D. The arm's assertion of it is the one that fails under the replay's plant
 /// `DropInserts`.
 const INSERT_LEAVES: &str = "the insert of C's suffix leaves the filled object on the asked object's payload unit \
-                             and no slot of an object of the cut that it supersedes";
+                             and no slot of an object of the cut that it supersedes, and each such object's \
+                             payload unit other than the asked object's is free";
 
 /// What the removal of `Kept` leaves at D. The arm's assertion of it is the one that fails under the replay's plant
 /// `NoExclusion`.
