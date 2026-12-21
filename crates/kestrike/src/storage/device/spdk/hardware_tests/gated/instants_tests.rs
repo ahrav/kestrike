@@ -2296,11 +2296,11 @@ fn a_loss_record_whose_publication_is_refused_is_handed_over_once_and_no_second_
     stopped(&Stopped::Clean, &taking);
     stopped(&Stopped::Clean, &taking);
     drop(guard);
-    let handed = handed.borrow();
-    let [(name, line)] = handed.as_slice() else {
+    let handed_once = handed.borrow().clone();
+    let [(name, line)] = handed_once.as_slice() else {
         panic!(
             "the loss record is handed over once behind a failed publication of an answer, and no answer is \
-             tried again: {handed:?}"
+             tried again: {handed_once:?}"
         );
     };
     let record: Lost = serde_json::from_str(line.trim_end()).unwrap();
@@ -2308,6 +2308,26 @@ fn a_loss_record_whose_publication_is_refused_is_handed_over_once_and_no_second_
         (name.as_str(), record.exit.as_str()),
         ("cell-loss.1", "Exit::Rerun(ControllerEvent)"),
         "the handover carries the loss's record: {record:?}"
+    );
+    // The same latch set on the turn of the loss itself: the watch samples the loss and then answers the
+    // standing ask on that turn, and the answer's publication is refused.
+    handed.borrow_mut().clear();
+    let guard = watching(watch());
+    turned(|| {
+        let mut shown = turn(&storage, &dir, &refusing, &lost);
+        shown.now_us = ASK_PERIOD_US;
+        shown
+    });
+    exited(|| "Exit::Rerun(ControllerEvent)".to_owned());
+    stopped(&Stopped::Clean, &taking);
+    drop(guard);
+    let names: Vec<String> = (handed.borrow().iter())
+        .map(|(name, _)| name.clone())
+        .collect();
+    assert_eq!(
+        names,
+        ["cell-instant.1", "cell-loss.1"],
+        "an answer refused on the turn of the loss, behind the loss's sample, bars no loss record"
     );
 }
 
