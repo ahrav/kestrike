@@ -28,8 +28,8 @@ use super::seeded::SplitMix64;
 use super::tables::{SlotIndex, SlotState};
 use super::test_platform::{TestPlatform, finalize};
 use super::volume_fixture::{
-    BUFFER, DEPTH, Device, SESSION, TICK, ample_io, arena, arena_with, bootstrap, device_with,
-    drive, extent, place, record_bytes, settle, step,
+    BUFFER, DEPTH, Device, TICK, ample_io, arena, arena_with, bootstrap, device_with, drive,
+    extent, place, record_bytes, settle, step,
 };
 use super::writable_tests::{bytes, partition, reserve, reserve_until_refused, wide, wide_over};
 use super::{
@@ -817,7 +817,7 @@ fn a_stale_earlier_incarnation_record_at_a_lease_s_extent_is_refused() {
     let id = lease.id();
     let locator = storage.live_pool().unwrap().records()[id.slot_index()].locator();
     let earlier = AllocationId::new(id.slot(), id.incarnation() - 1);
-    let stale = record_bytes(&storage, k, earlier, SESSION, &[], &payload);
+    let stale = record_bytes(&storage, k, earlier, dev.volume.session(), &[], &payload);
     place(&storage, &dev.control, locator, &stale);
     let op = dev.volume.read(lease, u64::MAX).unwrap();
     let delivered = drive(&mut dev.volume, &dev.control, op);
