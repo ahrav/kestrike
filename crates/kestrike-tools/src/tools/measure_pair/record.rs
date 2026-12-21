@@ -85,10 +85,14 @@
 //! phase, and neither the read-back's two lines nor the client's own counters of a phase line
 //! enter it. For a driver's file read beside the client class's sustained rate, which the
 //! command requires, `sustained_bits_per_second`, that rate as given, and `throughput`: for
-//! the load and the saturation the `cap` of the phase's throughput row, as `cap` derives it
-//! from that rate and the workload file, and `uncapped`, the phase's body bytes a second as
-//! `rows::rate` computes them from the file, which the row's line prints where it stands at
-//! or under the cap, and `null` for a phase that spans no time; for a driver's file
+//! each of the three phases, in the file's order, the `cap` that applies to it, as `cap`
+//! derives it from that rate and the workload file, the fills' cap for the load and the hits'
+//! cap for the steady phase and for the saturation, and `uncapped`, the phase's body bytes a
+//! second as `rows::rate` computes them from the file, over the load's acknowledged fills and
+//! over the steady phase's and the saturation's hits, and `null` for a phase that spans no
+//! time. The load's and the saturation's figures are those of their throughput rows, which a
+//! row's line prints where it stands at or under the cap; the steady phase gives no throughput
+//! row, and its figure enters no line; for a driver's file
 //! `owner_port`, the sentence that the owner's port is not read, and behind
 //! it, where the header states one, `caller`, the header's word on how the driver takes the
 //! client's decisions, as the header states it: a record without the member is of a header
@@ -317,6 +321,7 @@ pub(super) fn text(
                 members.push(("sustained_bits_per_second".to_owned(), bits.to_string()));
                 let rows = [
                     (Stage::Load, Outcome::Acked, caps.fill),
+                    (Stage::Steady, Outcome::Hit, caps.hit),
                     (Stage::Saturation, Outcome::Hit, caps.hit),
                 ];
                 let rows = rows.map(|(stage, outcome, cap)| {

@@ -793,7 +793,7 @@ fn the_record_holds_the_table_and_the_counts_and_changes_no_line() {
     // The members stand in the order the record's module states: behind `in_flight` a driver's
     // file's stand, the most in flight, the mean, the share that other outcomes held, the
     // header's word on the build, the port's counts at each phase's bounds, the sustained rate
-    // with each throughput row's cap and figure, and the sentence on the owner's port.
+    // with each phase's cap and figure, and the sentence on the owner's port.
     let Value::Object(members) = &record else {
         panic!("{record:?} is no object");
     };

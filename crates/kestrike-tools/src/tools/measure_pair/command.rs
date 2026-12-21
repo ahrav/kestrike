@@ -246,7 +246,8 @@ a phase that spans no time, written also
 where the phase's throughput row gives no line, the header's debug_assertions, each phase's two
 readings of the port's six counts with
 each count's difference, which is null where a reading is missing or the later is the lower,
-the sustained rate as given, each throughput row's cap with the figure ahead of the cap,
+the sustained rate as given, for each of the three phases the cap that applies to it with the
+phase's figure ahead of the cap,
 the sentence that the owner's port is not read and, where the
 header states one, its caller as the header states it, so a record without that member states
 nothing of the caller's form; an entry at

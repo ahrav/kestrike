@@ -206,7 +206,8 @@ pub(super) fn lines(workload: &Workload, run: &Run, caps: Option<Caps>) -> Resul
 }
 
 /// The body bytes a second of the requests of `stage` that ended as `outcome`, over the phase's
-/// span, rounded down: the figure of the phase's throughput row ahead of its cap. `None` for a
+/// span, rounded down: the figure of a closed phase's throughput row ahead of its cap, and for
+/// the steady phase the rate of its hits that the record states. `None` for a
 /// phase the run does not open and for one that spans no time.
 pub(super) fn rate(run: &Run, stage: Stage, outcome: Outcome) -> Option<u128> {
     let phase = run.phases.iter().find(|phase| phase.stage == stage)?;

@@ -212,9 +212,14 @@ fn line_of(out: &str, row: &str) -> [f64; 3] {
 /// microseconds, a figure far above the fill cap, so `fill-throughput` prints the cap for its
 /// value and its high; its saturation carries 392 hits in a second, a figure under the hit
 /// cap, so `hit-throughput` prints as it does beside a rate that caps nothing. The record
-/// states the rate as given, each row's cap and the phase's figure ahead of the cap, which is
-/// the value the line prints beside the wide rate. No latency line and no note moves with
-/// the rate.
+/// states the rate as given and, for each of the three phases in the file's order, the
+/// applicable cap and the phase's figure ahead of the cap: for the load and the saturation the
+/// row's cap and the value the line prints beside the wide rate, and for the steady phase,
+/// which gives no throughput line, the hits' cap and the body bytes a second of its hits. The
+/// fixture's steady phase holds 2,401 hits, 514 of 8,192 bytes, 740 of 15,743, 675 of 241,011
+/// and 472 of 8,076, which are 182,354,805 body bytes over its span of 8,050,000
+/// microseconds: 22,652,770 bytes a second, rounded down. No latency line and no note moves
+/// with the rate.
 ///
 /// The caps follow the rate: at twice the kind's rate they are 909,730,466 and 906,714,058,
 /// and the fill line prints the second; at 8,000,000 bits a second they are 970,379 and
@@ -227,10 +232,12 @@ fn each_throughput_line_prints_the_lesser_of_its_figure_and_its_cap_with_the_fig
     let (wide, record) = recorded(&desk, &driver, "wide.json");
     let (hit, fill) = (line_of(&wide.out, ROWS[5]), line_of(&wide.out, ROWS[6]));
     assert_eq!(held(&record, &["sustained_bits_per_second"]), WIDE);
-    let throughput = |load: u64, saturation: u64| {
+    // The steady phase's hits stand under the hits' cap, as the saturation's do.
+    let throughput = |load: u64, hits: u64| {
         format!(
             "{{\"load\": {{\"cap\": {load}, \"uncapped\": {}}}, \
-             \"saturation\": {{\"cap\": {saturation}, \"uncapped\": {}}}}}",
+             \"steady\": {{\"cap\": {hits}, \"uncapped\": 22652770}}, \
+             \"saturation\": {{\"cap\": {hits}, \"uncapped\": {}}}}}",
             fill[0], hit[0]
         )
     };
