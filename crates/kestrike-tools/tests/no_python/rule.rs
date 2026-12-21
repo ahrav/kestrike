@@ -830,19 +830,26 @@ fn the_reader_keeps_its_place_at_a_lifetime_a_bracketed_type_a_continuation_and_
     assert_eq!(lost, [] as [&str; 0]);
 }
 
-/// A start by a constant draws its line where a constant of the source under that name holds
-/// the interpreter's name, unless a path of module words places the constant at a module that
-/// tells the name another program's. Each source holds a constant that names the interpreter
-/// beside one of the same name that names another program, and the expected lines are written
-/// by hand: a reader that takes a constant by the last word of its path alone refuses the
-/// starts of `git` by `vcs::PROGRAM` and `vcs::names::P` as well, and a reader that lets a
-/// name's spelling place a constant passes the starts of the interpreter below.
+/// A start by a constant draws its line where any constant or static of the source under that
+/// name holds the interpreter's name, whatever path names it: module paths do not tell two
+/// constants apart. Each source holds a constant that names the interpreter beside one of the
+/// same name that names another program, and the expected lines are written by hand. `modules`
+/// and `deeper` hold a start of `git` by a path to another module's constant of the same name,
+/// `vcs::PROGRAM` and `vcs::names::P`, which is refused though it starts nothing: a reader that
+/// places a constant by its path passes those two lines, and one that lets a name's spelling
+/// place a constant passes a start of the interpreter below.
 #[test]
 fn a_start_names_the_constant_of_the_scope_its_path_names() {
     let modules = "mod fixture {\n    pub const PROGRAM: &str = \"python3\";\n}\n\nmod vcs {\n    pub \
                    const PROGRAM: &str = \"git\";\n}\n\nfn run() {\n    Command::new(vcs::PROGRAM);\n    \
                    Command::new(fixture::PROGRAM);\n}\n";
-    assert_eq!(launched(modules), ["    Command::new(fixture::PROGRAM);"]);
+    assert_eq!(
+        launched(modules),
+        [
+            "    Command::new(vcs::PROGRAM);",
+            "    Command::new(fixture::PROGRAM);"
+        ]
+    );
     let impls = "impl Git {\n    const NAME: &'static str = \"git\";\n\n    fn run() {\n        \
                  Command::new(Self::NAME);\n    }\n}\n\nimpl Fixture {\n    const NAME: &'static str = \
                  \"python3\";\n\n    fn run() {\n        Command::new(Self::NAME).arg(\"-V\");\n    }\n}\n";
@@ -888,23 +895,29 @@ fn a_start_names_the_constant_of_the_scope_its_path_names() {
     let default = "trait Tool {\n    const NAME: &'static str = \"python3\";\n}\n\nimpl Tool for Runner \
                    {\n    fn run() {\n        Command::new(Self::NAME);\n    }\n}\n";
     assert_eq!(launched(default), ["        Command::new(Self::NAME);"]);
-    // A path of several words is placed by each of them. Two modules hold a module `names`: the
-    // path through `vcs` reaches the constant of `git` and the one through `fixture` the
-    // interpreter's. A reader that takes the last word ahead of the constant refuses both.
+    // A path of several words counts by its last word as well. Two modules hold a module
+    // `names`: the path through `vcs` reaches the constant of `git` and the one through
+    // `fixture` the interpreter's, and both are refused, since each ends in `P`.
     let deeper = "mod fixture {\n    pub mod names {\n        pub const P: &str = \"python3\";\n    \
                   }\n}\n\nmod vcs {\n    pub mod names {\n        pub const P: &str = \"git\";\n    \
                   }\n}\n\nfn run() {\n    Command::new(vcs::names::P);\n    \
                   Command::new(fixture::names::P);\n}\n";
-    assert_eq!(launched(deeper), ["    Command::new(fixture::names::P);"]);
-    // A path whose first word names no scope of the source is no path to the module that its
-    // last word names: the constant has no place, and another `P` holds the interpreter's name.
+    assert_eq!(
+        launched(deeper),
+        [
+            "    Command::new(vcs::names::P);",
+            "    Command::new(fixture::names::P);"
+        ]
+    );
+    // A path whose first word names no scope of the source is refused as well: another `P`
+    // holds the interpreter's name.
     let partial = "mod names {\n    pub const P: &str = \"git\";\n}\n\nmod other {\n    pub const P: \
                    &str = \"python3\";\n}\n\nfn run() {\n    Command::new(elsewhere::names::P);\n}\n";
     assert_eq!(
         launched(partial),
         ["    Command::new(elsewhere::names::P);"]
     );
-    // A module that brings the constant by a `use` declares none, and places none.
+    // A module that brings the constant by a `use` declares none.
     let brought_in = "mod fixture {\n    pub const PROGRAM: &str = \"python3\";\n}\n\nmod tool {\n    \
                       pub use super::fixture::PROGRAM;\n}\n\nfn run() {\n    \
                       Command::new(tool::PROGRAM);\n}\n";
@@ -919,7 +932,7 @@ fn a_start_names_the_constant_of_the_scope_its_path_names() {
                  \"python3\";\n    }\n}\n\nimpl Tool for Runner {\n    const NAME: &'static str = \
                  \"git\";\n\n    fn run() {\n        Command::new(Self::NAME);\n    }\n}\n";
     assert_eq!(launched(apart), ["        Command::new(Self::NAME);"]);
-    // A `use` brings a name past the declaration that the reader would place it at: the bare
+    // A `use` brings a name past the declaration that a placing reader takes it for: the bare
     // name is the constant of `fixture` and not the block's own, and the first word of the path
     // is `fixture` under another name and not the module `tool`.
     let shadowed = "use fixture::NAME;\n\nmod fixture {\n    pub const NAME: &str = \
@@ -932,8 +945,7 @@ fn a_start_names_the_constant_of_the_scope_its_path_names() {
     assert_eq!(launched(renamed), ["    Command::new(tool::PROGRAM);"]);
     // A constant of a function's body is none of the block's own, so a path to the block may
     // name another: `Self::NAME`, and `Runner::NAME` in a free function, is the trait's
-    // constant here, the interpreter, and the constant of `other` leaves the path without a
-    // place.
+    // constant here, the interpreter, beside the constant of `other`.
     let local = "trait Tool {\n    const NAME: &'static str = \"python3\";\n}\n\nimpl Tool for Runner \
                  {}\n\nimpl Runner {\n    fn other() {\n        const NAME: &str = \"git\";\n    }\n\n    \
                  fn run() {\n        Command::new(Self::NAME);\n    }\n}\n";
@@ -942,10 +954,9 @@ fn a_start_names_the_constant_of_the_scope_its_path_names() {
                  {}\n\nimpl Runner {\n    fn other() {\n        const NAME: &str = \"git\";\n    }\n}\n\nfn \
                  run() {\n    Command::new(Runner::NAME);\n}\n";
     assert_eq!(launched(named), ["    Command::new(Runner::NAME);"]);
-    // Only a member that the reader has established takes a finding away. A block of another
-    // type of the same name, a value that is another constant's, and a module that a `self`
-    // in a `use` brings under the name of a module of the source: each start is the
-    // interpreter's.
+    // No member takes a finding away. A block of another type of the same name, a value that
+    // is another constant's, and a module that a `self` in a `use` brings under the name of a
+    // module of the source: each start is the interpreter's.
     let spelled = "trait Tool {\n    const NAME: &'static str = \"python3\";\n}\n\nmod other {\n    impl \
                    Runner {\n        const NAME: &str = \"git\";\n    }\n}\n\nimpl Tool for Runner {\n    fn \
                    run() {\n        Command::new(Self::NAME);\n    }\n}\n";
@@ -960,7 +971,7 @@ fn a_start_names_the_constant_of_the_scope_its_path_names() {
     assert_eq!(launched(grouped), ["    Command::new(tool::PROGRAM);"]);
     // A bare name means a constant of a block around the start. The constant of another
     // function's body and the constant of the `impl` block itself are none, so the argument of
-    // `second` and of `run` has no place.
+    // `second` and of `run` counts by the constant of `fixture`.
     let another = "mod fixture {\n    pub const NAME: &str = \"python3\";\n}\n\nfn first() {\n    const \
                    NAME: &str = \"git\";\n}\n\nfn second(NAME: &str) {\n    Command::new(NAME);\n}\n";
     assert_eq!(launched(another), ["    Command::new(NAME);"]);
@@ -968,12 +979,11 @@ fn a_start_names_the_constant_of_the_scope_its_path_names() {
                       const NAME: &'static str = \"git\";\n\n    fn run(NAME: &str) {\n        \
                       Command::new(NAME);\n    }\n}\n";
     assert_eq!(launched(associated), ["        Command::new(NAME);"]);
-    // Nine more starts of the interpreter that a place by a name's spelling passed. Only a path
-    // of module words places a constant: a bare name beside a trait's member, `Self` in a trait
-    // inside a method, `Self` behind an alias of the type, a type parameter of a module's name,
-    // a module in a function's body beside one with no block, `crate` in a file that is no
-    // crate's root, a group of a `use` with no word of its own, a literal with an escape, and a
-    // `static` that the function assigns.
+    // Nine more starts of the interpreter that a place by a name's spelling passed: a bare
+    // name beside a trait's member, `Self` in a trait inside a method, `Self` behind an alias
+    // of the type, a type parameter of a module's name, a module in a function's body beside
+    // one with no block, `crate` in a file that is no crate's root, a group of a `use` with no
+    // word of its own, a literal with an escape, and a `static` that the function assigns.
     let member = r#"mod fixture {
     pub const NAME: &str = "python3";
 }
@@ -1115,7 +1125,7 @@ fn run() {
     assert_eq!(launched(assigned), ["        Command::new(P);"]);
     // A bound that opens with `::` puts three colons behind the type parameter it declares, so
     // the parameter `T` is no word of a path, and `T::NAME` is not the module's constant. A
-    // `static` tells nothing of what it holds at a start, so a path to one places nothing.
+    // `static` may be assigned, so its declared value tells nothing of what it holds at a start.
     let bound = r#"mod T {
     pub const NAME: &str = "git";
 }
@@ -1237,6 +1247,19 @@ mod m {
         launched(wide),
         ["fn f<e\u{301}: Tr>() { std::process::Command::new(\u{e9}::P); }"]
     );
+}
+
+/// The remedy for a refused path to another module's constant of the same name: the harmless
+/// constant and its uses take a distinct name. The source is `modules` of the case above with
+/// the constant of `vcs` renamed to `GIT`, and the expected line is written by hand: the rename
+/// clears the line of the `git` start and no other. A reader that refuses each start by a
+/// constant in a source that holds the interpreter's name under any name keeps the cleared line.
+#[test]
+fn a_rename_of_the_harmless_constant_clears_its_line_and_no_other() {
+    let renamed = "mod fixture {\n    pub const PROGRAM: &str = \"python3\";\n}\n\nmod vcs {\n    pub \
+                   const GIT: &str = \"git\";\n}\n\nfn run() {\n    Command::new(vcs::GIT);\n    \
+                   Command::new(fixture::PROGRAM);\n}\n";
+    assert_eq!(launched(renamed), ["    Command::new(fixture::PROGRAM);"]);
 }
 
 /// A fault shows a line within a bound and counts the bytes it leaves out. The line holds 31
