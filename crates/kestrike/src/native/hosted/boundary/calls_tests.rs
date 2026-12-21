@@ -58,6 +58,15 @@ fn bare(
     at_close: impl FnOnce() + Send + 'static,
 ) -> Result<Runtime, StartError> {
     let shell = Shell::new(Table::new(config.entries, config.limits()));
+    polled(shell, release, at_close)
+}
+
+/// [`bare`], over a shell the case made.
+fn polled(
+    shell: Arc<Shell>,
+    release: Release<Infallible>,
+    at_close: impl FnOnce() + Send + 'static,
+) -> Result<Runtime, StartError> {
     spawn(shell, move |shell: &Shell, tell: &mpsc::Sender<Told>| {
         drop(tell.send(Ok(Vec::new())));
         let mut work = Vec::new();
@@ -521,6 +530,44 @@ fn a_stop_spends_its_runtime_once_and_the_handle_s_calls_stay_behind_it() {
         (ABSENT, ABSENT),
         "no turn of an engine finished"
     );
+}
+
+/// A handle is kept from its first token, and nothing before it. Of two runtimes, one is stopped with no handle given and one with its handle's token taken: behind the two stops the first one's shell is gone, by the weak reference the case kept from its start, and a handle token forged from that runtime's numbers names nothing; the second one's shell stands, and its clock answers through the token.
+#[test]
+fn a_runtime_stopped_with_no_handle_given_keeps_nothing_behind_its_stop() {
+    let mut shells = Vec::new();
+    let mut started = || {
+        let stated = stated(&config());
+        let mut result = sentinel::<StartResult>();
+        let start = |config: Config| {
+            let shell = Shell::new(Table::new(config.entries, config.limits()));
+            shells.push(Arc::downgrade(&shell));
+            polled(shell, proven(), || {})
+        };
+        assert_eq!(start_over(&stated.record, &mut result, start), OK);
+        result.runtime
+    };
+    let (unasked, asked) = (started(), started());
+    let token = handle_of(asked);
+    let mut report = sentinel::<StopReport>();
+    assert_eq!(stop(unasked, &mut report), OK);
+    assert_eq!(stop(asked, &mut report), OK);
+    assert!(
+        shells[0].upgrade().is_none(),
+        "no handle was given, so the stop dropped the shell"
+    );
+    assert!(
+        shells[1].upgrade().is_some(),
+        "a given handle keeps its shell"
+    );
+    let mut now = sentinel::<u64>();
+    let forged = HandleToken {
+        slot: unasked.slot,
+        generation: unasked.generation,
+    };
+    assert_eq!(now_us(forged, &mut now), REFUSED);
+    assert_eq!(now, sentinel::<u64>());
+    assert_eq!(now_us(token, &mut now), OK);
 }
 
 /// A token that names nothing is refused by every call that takes one, with nothing written: the all-zero token, a slot no runtime holds, and a live runtime's slot at another generation. A null out-parameter is refused the same way.
