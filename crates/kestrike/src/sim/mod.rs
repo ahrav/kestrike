@@ -7,8 +7,10 @@
 //! boundary, and the long-run gate's manifest, phases and high-water marks.
 //! The `cut` core enumerates recovery cuts from a workload's descriptor,
 //! `recovery` holds the record a recovery profile's run carries, and
-//! `unwind` names a run's panic by its location and payload. `attach_tests`
-//! drives the shard simulation's stale and unrecorded attach arms.
+//! `unwind` names a run's panic by its location and payload. `lottery`
+//! holds the ticket draw a hook forces on the turn controller's selection.
+//! `attach_tests` drives the shard simulation's stale and unrecorded attach
+//! arms.
 //! `chaos` holds the macro production code asks a seeded chaos point
 //! through, and in test builds the points' catalog and decisions.
 
@@ -87,6 +89,12 @@ mod lint_tests;
 
 #[cfg(test)]
 pub(crate) mod long_run_tests;
+
+#[cfg(test)]
+pub(crate) mod lottery;
+
+#[cfg(test)]
+mod lottery_tests;
 
 #[cfg(test)]
 pub(crate) mod manifest;

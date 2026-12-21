@@ -138,6 +138,7 @@ mod order_tests;
 mod swarm;
 #[cfg(test)]
 mod tests;
+mod tickets;
 
 /// The generator version every cluster profile's record names.
 pub(crate) const GENERATOR: u8 = 4;

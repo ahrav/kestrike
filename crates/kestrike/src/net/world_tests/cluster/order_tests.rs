@@ -14,15 +14,18 @@
 //! runnable.
 
 use std::cell::RefCell;
+use std::num::NonZeroU32;
 
 use crate::oracle::Obligation;
 use crate::sim::choice::{Candidate, Chooser, Domain};
+use crate::sim::lottery::{CLASS, Lottery, Tickets};
 use crate::sim::trace::{Event, Outcome, Terminal};
 use crate::sim::turn::{End, Hook, Turn};
 
 use super::super::bundle::FAILURE;
 use super::order::Order;
 use super::tests::{RAISED, checker, drawn_at, driven, fresh, profile_at, published};
+use super::tickets::{COMMON, tickets};
 use super::{
     APPLIED, CLIENT_POLL, CLIENTS, Checker, Failure, GET, NO_EFFECT, OUTCOME, PROBE, Plant, READ,
     Ran, SOUND, Shape, content, decoded, misread, run, shape,
@@ -806,4 +809,40 @@ fn the_depth_2_control_is_caught_as_drawn_and_idle_once_its_get_is_diverted() {
 #[test]
 fn the_depth_3_control_is_caught_as_drawn_and_idle_once_its_get_is_diverted() {
     caught_as_drawn_and_idle_once_diverted(3, 7);
+}
+
+/// Runs the control of `depth` from `root` under the lottery of `tickets`,
+/// and returns the run with the tape its hook kept.
+fn drawn_by_lottery(depth: u8, root: u64, tickets: Tickets) -> (Ran, Vec<u8>) {
+    let shape = control(depth);
+    let (_, topology, _) = drawn_at(shape, root);
+    let cell = topology.hot % topology.owners;
+    let mut hook = Lottery::new(root, tickets, Witness::new(cell, topology.hot, None));
+    let profile = profile_at(shape, root);
+    let chooser = profile.recorder(&super::sites());
+    let ran = run(chooser, &profile, shape, LIMITS, &mut hook);
+    (ran, hook.into_inner().tape)
+}
+
+/// From root 10 the depth-3 control ends with no effect under the drawn
+/// selection, and under a lottery that gives every class [`COMMON`]
+/// tickets, a class of CANCELs included. Under the lottery of the
+/// cluster's tickets the same root's run forms the premise and is caught,
+/// and its tape replays to the same failure with no hook: each forced
+/// selection is a recorded decision.
+#[test]
+fn the_depth_3_control_is_idle_as_drawn_and_caught_under_the_cluster_s_tickets() {
+    fn level(_: [u8; CLASS]) -> NonZeroU32 {
+        COMMON
+    }
+    let idle = Some(Failure::Unsuccessful(NO_EFFECT));
+    let (drawn, _) = witnessed(3, 10, None);
+    assert_eq!(drawn.failure, idle);
+    let (even, _) = drawn_by_lottery(3, 10, level);
+    assert_eq!(even.failure, idle);
+    let (caught, tape) = drawn_by_lottery(3, 10, tickets);
+    assert_eq!(caught.failure, Some(FOREIGN));
+    let replay = replayed(3, 10, tape);
+    assert_eq!(replay.failure, Some(FOREIGN));
+    assert_eq!(replay.report.turn_count, caught.report.turn_count);
 }
