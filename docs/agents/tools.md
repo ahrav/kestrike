@@ -619,8 +619,8 @@ stand beside them: `quint/watchdog.qnt` as the commit that holds the rows holds 
 check program as the base's text with the outcome that
 `crates/kestrike-tools/src/quint_check/watchdog.rs` states for the directed run
 `watchdog-run-disarm-then-rearm` entered by hand. The session family's two files stand beside
-them as well: `quint/session.qnt` as the commit that holds the rows holds it, and the runner
-`quint/check.py` as the base's text with the mutation that
+them as well: `quint/session.qnt` as the commit that holds the rows holds it, and the runner, the
+deleted script quint/check.py, as the base's text with the mutation that
 `crates/kestrike-tools/src/quint_check/session_cases.rs` declares for
 `mutant-ready-skips-pending` entered by hand; the header's `runner` names the base's blob of the
 runner. The case
