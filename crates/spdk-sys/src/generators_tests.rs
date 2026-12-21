@@ -103,7 +103,8 @@ fn shared(owner: u32, mode: u32, user: u32) -> bool {
 /// `getuid`, with the same three limits:
 ///
 /// - This user is the real user id. A process whose effective user id differs makes its
-///   directories as the effective user, and the walk refuses a lineage of them.
+///   directories as the effective user, and the walk refuses a lineage of them unless that user
+///   is root.
 /// - An owner id is read as this process sees it. A mount with mapped ids, or one that another
 ///   host serves, can report this user's id or root's over a directory of another account, and
 ///   the id 0 is the root of the process's user namespace, which need not be the host's.
@@ -123,7 +124,8 @@ fn judgment(root: &Path) -> Result<PathBuf, String> {
     }
     let unresolved = |error: io::Error| format!("the scratch root {}: {error}", root.display());
     let resolved = fs::canonicalize(root).map_err(unresolved)?;
-    // SAFETY: `getuid` takes no argument, touches no memory of the caller and always succeeds.
+    // SAFETY: `getuid` takes no argument, returns a `uid_t`, which is `u32` on Linux, touches no
+    // memory of the caller and always succeeds.
     let user = unsafe { getuid() };
     let members: Vec<&Path> = resolved.ancestors().collect();
     for member in members.into_iter().rev() {
@@ -150,15 +152,17 @@ fn judgment(root: &Path) -> Result<PathBuf, String> {
 /// The helper takes each root through a link beside the root's holder, so the link's spelling
 /// names neither. A holder that its group can write is refused by its physical path, ahead of a
 /// root of the same mode below it and with no entry made in the root. A sticky holder of mode
-/// 1777, which the install tool's scratch rule admits, is refused the same way. Below a holder
-/// of mode 0700 the helper returns a directory in the resolved root.
+/// 1777, which the install tool's scratch rule admits, is refused the same way, and so is a root
+/// that its group can write below a holder of mode 0700. Below a holder of mode 0700 a root of
+/// mode 0700 is taken: the helper returns a directory in the resolved root.
 #[test]
 fn a_scratch_root_below_a_directory_that_its_group_can_write_is_refused_ahead_of_any_directory() {
     let tree = scratch("judged-root");
     for (name, holder_mode, root_mode, refused) in [
-        ("group", 0o775, 0o775, true),
-        ("sticky", 0o1777, 0o700, true),
-        ("private", 0o700, 0o700, false),
+        ("group", 0o775, 0o775, Some("group")),
+        ("sticky", 0o1777, 0o700, Some("sticky")),
+        ("own", 0o700, 0o775, Some("own/root")),
+        ("private", 0o700, 0o700, None),
     ] {
         let holder = tree.join(name);
         let root = holder.join("root");
@@ -170,18 +174,18 @@ fn a_scratch_root_below_a_directory_that_its_group_can_write_is_refused_ahead_of
         symlink(&root, &link).unwrap();
         let taken = std::panic::catch_unwind(|| scratch_under(&link, "judged"));
         let entries = fs::read_dir(&root).unwrap().count();
-        if refused {
+        if let Some(refused) = refused {
             let Err(refusal) = taken else {
-                panic!("the helper made {taken:?} below the holder of mode {holder_mode:o}");
+                panic!("the helper made {taken:?} in the row {name}");
             };
             assert_eq!(
                 refusal.downcast_ref::<String>(),
                 Some(&format!(
                     "another user owns or can write {:?}; build under a target directory of your \
                      own",
-                    [&holder]
+                    [tree.join(refused)]
                 )),
-                "the holder of mode {holder_mode:o}"
+                "the row {name}"
             );
             assert_eq!(entries, 0, "the refused root holds an entry");
         } else {
