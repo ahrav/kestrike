@@ -348,6 +348,21 @@ fn outside_probe_the_closed_form_over_restart_times() {
                 sum / u128::from(count),
             );
         }
+        let (points, mut sum, mut most) = (20_000_u32, 0.0_f64, 0.0_f64);
+        for point in 0..points {
+            let exponent = 4.0 * f64::from(point) / f64::from(points);
+            let dark_us = (100_000.0 * 10.0_f64.powf(exponent)) as u64;
+            let lag_us = next_hello_us(policy, detect_us, dark_us) - dark_us;
+            let share = lag_us as f64 / dark_us as f64;
+            sum += share;
+            most = most.max(share);
+        }
+        println!(
+            "OUTSIDE_SHARE ceiling_us={} outages_us=100000..1000000000 points={points} mean_share={:.4} \
+             most_share={most:.4}",
+            policy.backoff_ceiling_us,
+            sum / f64::from(points),
+        );
     }
 }
 
