@@ -20540,8 +20540,13 @@ fn gated_cell(open: Opened) -> (Cell, Mem) {
     (cell, mem)
 }
 
-/// The gated start's record of start 1, whole, with its first Publish committed.
+/// The gated start's record of start 1, whole, with its first Publish committed and its cause as the writer
+/// states it: the open for a start whose store named no checkpoint, and the time ceiling for any other.
 fn gated_start(cell: &Cell, named: bool) -> Value {
+    let cause = match named {
+        true => "time-ceiling",
+        false => "cold-open",
+    };
     serde_json::json!({
         "form": 1,
         "run": cell.exercise.base.run,
@@ -20552,7 +20557,7 @@ fn gated_start(cell: &Cell, named: bool) -> Value {
         "checkpoint_named": named,
         "seeded": ["shard-0"],
         "played": ["attachment-listing"],
-        "first_publish": {"cause": "time-ceiling", "turn_us": 7},
+        "first_publish": {"cause": cause, "turn_us": 7},
         "seed": cell.exercise.seed,
         "keys": cell.exercise.keys,
     })

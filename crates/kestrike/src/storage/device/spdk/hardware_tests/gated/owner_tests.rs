@@ -464,7 +464,10 @@ fn an_empty_store_opens_fresh_and_its_clean_stop_opens_warm_with_one_stop_a_tenu
     assert_eq!(first.ended, None);
     assert_eq!((rig.stops, drivers.get(), rig.attached()), (1, 1, false));
     let (start, open) = at_open.borrow()[0].clone();
-    assert_eq!(start["first_publish"]["cause"], "time-ceiling");
+    assert_eq!(
+        start["first_publish"]["cause"], "cold-open",
+        "the open made the cold tenure's first pass due"
+    );
     assert_eq!(
         (&open["open"], &open["reason_code"]),
         (&"cold".into(), &"opened fresh".into())
@@ -505,7 +508,10 @@ fn an_empty_store_opens_fresh_and_its_clean_stop_opens_warm_with_one_stop_a_tenu
         (&start["checkpoint_named"], &start["seeded"]),
         (&true.into(), &serde_json::json!([]))
     );
-    assert!(start["first_publish"].is_object());
+    assert_eq!(
+        start["first_publish"]["cause"], "time-ceiling",
+        "the warm tenure owes no publication at its open"
+    );
     assert_eq!(
         (&open["open"], &open["reason_code"]),
         (&"warm".into(), &"opened warm".into())

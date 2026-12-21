@@ -814,6 +814,18 @@ fn joined(first: Option<String>, then: Option<String>) -> Option<String> {
 /// generation and session it serves at.
 type Accepted = (Opened, bool, (u64, u64));
 
+/// What a start's record states of its tenure's first Publish: what made its pass due, and the turn that read it
+/// committed. A tenure whose store named no checkpoint as the start began opens cold, and the duties set its first
+/// publication due at its open, whatever the capture policy's time ceiling (`Duties::settle`). A tenure that
+/// loaded a named checkpoint owes none at its open, and the policy's time ceiling places its first pass.
+fn first_publish(named: bool, turn_us: Option<u64>) -> Value {
+    let cause = match named {
+        true => "time-ceiling",
+        false => "cold-open",
+    };
+    json!({"cause": cause, "turn_us": turn_us})
+}
+
 /// The reason code of an accepted open: warm, or cold behind a restart, or fresh behind a first acquisition.
 fn open_code(open: Opened, fresh: bool) -> String {
     let reason = match (open, fresh) {
@@ -1603,7 +1615,7 @@ where
             let Ok((turn_us, (open, fresh, session))) = submitted.recv() else {
                 return;
             };
-            let first = json!({"cause": "time-ceiling", "turn_us": turn_us});
+            let first = first_publish(named, Some(turn_us));
             let code = open_code(open, fresh);
             let written = crate::storage::contain(|| {
                 (scope.start(named, seeded_here, first))
@@ -1834,7 +1846,7 @@ where
         let record = match named_at_end {
             Ok(true) => {
                 let turn_us = observed.or_else(|| turns.read());
-                let first = json!({"cause": "time-ceiling", "turn_us": turn_us});
+                let first = first_publish(named, turn_us);
                 scope.start(named, &seeded, first).err()
             }
             Ok(false) => None,
