@@ -8190,3 +8190,5 @@ fn without_the_request_the_impairment_latches_the_created_receipt_until_the_rele
 mod barrier;
 #[path = "replace_fence.rs"]
 pub(super) mod fence;
+#[path = "replace_stage.rs"]
+mod stage;

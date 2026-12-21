@@ -757,10 +757,14 @@ fn a_wait_ahead_of_the_fence_alarms_fence_at_once_behind_its_detach_and_at_the_b
         let detached = if sent { instances.len() } else { 0 };
         assert_eq!(first.detaches.len(), detached, "{case:?}");
         assert_eq!(receipt(&cell, 1).unwrap().fence.is_some(), sent, "{case:?}");
-        let from = cell.zone.fence_from(shard(1));
+        let staged = cell.zone.stage_from(shard(1)).expect("the loss stage's start");
         let bound = match sent {
             true => first.at + TICK_US + 3 * SETTLE_US,
-            false => from.expect("the fence's start") + 3 * SETTLE_US,
+            false => {
+                let from = cell.zone.fence_from(shard(1)).expect("the fence's start");
+                assert!(staged < from, "{case:?} {staged} {from}");
+                staged + 3 * SETTLE_US
+            }
         };
         let world = &mut cell.fixture.world;
         let waits = match unread {
