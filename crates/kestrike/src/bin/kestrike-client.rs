@@ -4,11 +4,11 @@
 //!
 //! ```text
 //! kestrike-client serve --state <dir> --mappings <bind dir>/mappings \
-//!     --peer <owner IPv4>:<port> <size words>
+//!     --peer <owner IPv4>:<port> --shard <number> <size words>
 //! kestrike-client stop --state <dir> -- systemctl stop <unit>
 //! kestrike-client check --state <dir>
 //! kestrike-client start-fail --state <dir> --mappings <bind dir>/mappings \
-//!     --peer <IPv4 with no recorded next hop>:<port> <size words>
+//!     --peer <IPv4 with no recorded next hop>:<port> --shard <number> <size words>
 //! kestrike-client check --state <dir>
 //! ```
 //!
@@ -58,10 +58,17 @@
 //! is another directory than `<dir>` is not waited for: no `check` and no
 //! `stop` takes it, and a start that finds it held is refused at once.
 //!
+//! `--shard <number>`, required, is the shard number the client's one slot
+//! declares: the shard of the owner at `--peer`. The hosted configuration's
+//! checks refuse zero, as the paragraph below has it. The program lends its
+//! client's driver a transport no datagram crosses, so the number is
+//! compared with no READY of an owner and feeds those checks alone.
+//!
 //! The size words, each required, give every field of the dataplane's
 //! configuration and the limit of what the start charges. A start is a
 //! hosted client's start, so its words meet the hosted configuration's
-//! checks, ahead of every stage: one `--peer`, and a `read-response` pool
+//! checks, ahead of every stage: one `--peer`, a `--shard` above zero, and
+//! a `read-response` pool
 //! of at least one buffer of 8,192 bytes or more beside the two packet
 //! pools. Words those checks refuse end the start at 1 with an `end`
 //! record whose `failed` reads `unstarted`, with one exception: where the
