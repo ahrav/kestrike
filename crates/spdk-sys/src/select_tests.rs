@@ -4629,6 +4629,44 @@ fn a_share_switched_to_a_tree_outside_the_prefix_and_back_reruns_the_script_each
     assert_ne!(built(APPLIED), switched, "`share` back ran no script");
 }
 
+/// With no measure stated, a linked archive of the prefix's own `lib` that is exchanged between
+/// two builds for a link to a file outside the prefix gives no digest at the next build, though
+/// that file is older than every run. Over a copy of the host's install whose record states one
+/// patch set, with `SPDK_SYS_ARCHIVES` unset in both builds of one target directory: the first
+/// build hands on the record's digest. One linked archive then moves out of the copy, which keeps
+/// its time, and a link to it takes its name. The second build passes, runs the script and hands
+/// on no digest. A build script that named each archive by its path alone, whose time Cargo reads
+/// through the link as the older file's, runs no script and keeps the digest.
+#[cfg(not(spdk_sys_asan))]
+#[test]
+fn an_archive_exchanged_for_a_link_to_an_older_file_outside_the_prefix_gives_no_digest() {
+    const APPLIED: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    let warm = Warm::new("exchanged-archive");
+    let record = warm.lib.with_file_name("share").join("spdk-sys/build.txt");
+    std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+    std::fs::write(&record, std::format!("Patches: {APPLIED}\n")).unwrap();
+    let built = |stated: &str| {
+        let built = warm.cargo(&["build"], None::<&str>, None);
+        assert!(built.passed, "the install's copy builds:\n{}", built.stderr);
+        let out = built.script.unwrap().out;
+        let lines = std::fs::read_to_string(out.with_file_name("output")).unwrap();
+        let line = std::format!("cargo::rustc-env=SPDK_SYS_INSTALL_PATCHES={stated}");
+        assert!(
+            lines.lines().any(|held| held == line),
+            "{stated:?}: {lines}"
+        );
+        inode(&out.join("link-plan.txt"))
+    };
+    let first = built(APPLIED);
+    let (archive, outside) = (
+        warm.lib.join("libspdk_nvme.a"),
+        warm.tree.0.join("libspdk_nvme.a"),
+    );
+    std::fs::rename(&archive, &outside).unwrap();
+    std::os::unix::fs::symlink(&outside, &archive).unwrap();
+    assert_ne!(built(""), first, "the exchanged archive ran no script");
+}
+
 #[cfg(not(spdk_sys_asan))]
 #[test]
 fn the_build_refuses_a_metadata_path_with_an_entry_that_is_no_absolute_path() {
