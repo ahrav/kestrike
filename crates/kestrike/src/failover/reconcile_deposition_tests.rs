@@ -515,6 +515,25 @@ fn a_deposition_reads_lookup_rows_that_disagree_as_a_hold_of_each_instance_they_
     assert_eq!(depositions_under(held, unbound, &agreed), [None; 2]);
 }
 
+/// C's attach resolves its instance through the caller's lookup, and the owner's entry binds C's instance. The
+/// deposition returns `ReconcileError::Conflict` when C's lookup row names the owner's instance, and succeeds when
+/// the row names another instance.
+#[test]
+fn a_deposition_refuses_an_owner_instance_the_standby_holds_through_the_lookup() {
+    let unbound = |volume: &mut VolumeRecord| {
+        let standby = volume
+            .events
+            .iter_mut()
+            .find(|event| event.host == c_host());
+        standby.unwrap().instance = None;
+    };
+    let held = instance_of(c_host());
+    let shared = depositions_under(held, unbound, &[row(c_host(), held)]);
+    assert_eq!(shared, [Some(ReconcileError::Conflict); 2]);
+    let apart = depositions_under(held, unbound, &[row(c_host(), instance_of(d_host()))]);
+    assert_eq!(apart, [None; 2]);
+}
+
 #[test]
 fn a_deposition_refuses_another_target_as_stale() {
     let later = |target: Target| {
