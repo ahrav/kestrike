@@ -279,16 +279,18 @@ fn kill_group(group: u32) {
 ///
 /// `finish` holds the leader by a handle that names one process, whatever becomes of that process's
 /// number, and its kill and its waits go through the handle. The handle is opened by the leader's
-/// number, and [`held`] states the one case in which it then names another process than the
-/// leader. Its group signal goes by the group's number, which is the leader's, and only behind a
-/// look through the handle that finds the leader unreaped: an ended process that no wait has taken
-/// keeps its number, so at that look, where the handle is the leader's, the number names no group
-/// but the call's. The look shows
-/// nothing of that group's members: it also passes a leader that has left its group. Ahead of the
-/// limit no call of the helper reaps an ended leader until the writer and both readers have ended,
-/// and a process that keeps one of the three running holds the call to its limit. At the limit the
-/// helper looks and, where it finds the leader unreaped, signals the group, sends the leader
-/// `SIGKILL` and waits for it, also while one of the three still runs.
+/// number. A look through it answers for a process whose parent is the calling thread or that the
+/// thread traces, and [`held`] states the one case in which the handle then names another process
+/// than the leader. Its group signal goes by the group's number, which is the leader's, and only
+/// behind a look through the handle that finds the leader unreaped: an ended process that no wait
+/// has taken keeps its number, so at that look, where the handle is the leader's, the number names
+/// no group but the call's; in the one case that `held` states, the look finds that other process
+/// and the group signal goes by its number. The look shows nothing of that group's members: it
+/// also passes a leader that has left its group. Ahead of the limit no call of the helper reaps an
+/// ended leader until the writer and both readers have ended, and a process that keeps one of the
+/// three running holds the call to its limit. At the limit the helper looks and, where it finds
+/// the leader unreaped, signals the group, sends the leader `SIGKILL` and waits for it, also while
+/// one of the three still runs.
 ///
 /// Other waits than the helper's can take the leader. Where `SIGCHLD` is ignored or carries
 /// `SA_NOCLDWAIT`, the kernel reaps an ended leader itself. A wait of another thread can take its
@@ -322,8 +324,9 @@ fn finish(command: Command, stdin: &[u8]) -> Output {
 ///
 /// # Errors
 ///
-/// The error of `waitid`. It is `ECHILD` where the handle names no child of the calling thread:
-/// another process, or a child that the kernel or another wait has reaped.
+/// The error of `waitid`. It is `ECHILD` where the handle names no such process: one whose parent
+/// is another thread or another process and that the calling thread does not trace, or one that
+/// the kernel or another wait has reaped.
 fn through(handle: &Pinned, options: libc::c_int) -> io::Result<Option<(i32, i32)>> {
     let pidfd = libc::id_t::try_from(handle.as_fd().as_raw_fd()).expect("a descriptor is positive");
     let options = libc::WEXITED | libc::__WNOTHREAD | options;
@@ -348,14 +351,16 @@ fn through(handle: &Pinned, options: libc::c_int) -> io::Result<Option<(i32, i32
 }
 
 /// Returns `handle` once a look through it has answered. The caller is the thread that started the
-/// child, and the look answers for a process whose parent is that thread. The handle was opened by
-/// the child's number, and that number can name another process once the child is reaped. A pidfd
-/// names one process for that process's life, so the handle is the child's where the look answers,
-/// with one case left: the child was reaped ahead of the open, and its number went to another
-/// process whose parent is the calling thread. That thread starts no other child between the spawn
-/// and the look, so such a process is one that [`through`] names beside a started child. The look
-/// narrows the trust in the number to that case and does not end it. Where the handle is the
-/// child's, it names that child for every later call. `past` opens the panic.
+/// child, and the look answers for a process whose parent is that thread or that the thread
+/// traces: it shows that much of the process, and not that this spawn made it. The handle was
+/// opened by the child's number, and that number can name another process once the child is
+/// reaped. A pidfd names one process for that process's life, so the handle is the child's where
+/// the look answers, with one case left: the child was reaped ahead of the open, and its number
+/// went to another process whose parent is the calling thread or that the thread traces. That
+/// thread starts no other child between the spawn and the look, so such a process is one that
+/// [`through`] names beside a started child. The look narrows the trust in the number to that case
+/// and does not end it. Where the handle is the child's, it names that child for every later call.
+/// `past` opens the panic.
 ///
 /// # Panics
 ///
@@ -392,27 +397,28 @@ fn status((code, status): (i32, i32)) -> ExitStatus {
 /// the limit `signal` takes the group's number, which is the child's id.
 ///
 /// The helper opens its handle behind the spawn, by the child's number, and [`held`] is its next
-/// call. Where the open fails, [`Pinned::child`] panics with the child's number and the open's
-/// error; there, and where that first look fails, the helper sends nothing and leaves the call's
-/// processes to end by themselves. A pass of the loop polls the child, through the handle, only
-/// once the writer and both readers have ended, and the loop ends at the poll that reaps the
-/// child. Until then no call of the helper reaps it, and a poll that fails panics with its error:
-/// it finds no child where the leader was reaped outside the helper. A panic of the helper
-/// between its first look and its return, as of a failed poll or of a signal function that
-/// panics, drops the handle armed: the drop sends the leader `SIGKILL` through the handle and
-/// does not wait for it, so the leader's entry stays with the test process until a wait takes it.
-/// At the limit [`held`] looks first, and panics with the limit and the leader's number where the
-/// leader was reaped; where that look fails with another error, it releases the handle and the
-/// helper leaves the call running. Behind a
-/// look that finds the leader unreaped, whether it still runs or has ended, `signal` runs and the
-/// helper sends the leader `SIGKILL` through the handle, so the wait behind that returns once the
-/// leader has ended, which that kill brings about also where `signal` reached nobody: a leader
+/// call: a look that answers for a process whose parent is the calling thread or that the thread
+/// traces, and that leaves the one case that `held` states. Where the open fails,
+/// [`Pinned::child`] panics with the child's number and the open's error; there, and where that
+/// first look fails, the helper sends nothing and leaves the call's processes to end by
+/// themselves. A pass of the loop polls the child, through the handle, only once the writer and
+/// both readers have ended, and the loop ends at the poll that reaps the child. Until then no call
+/// of the helper reaps it, and a poll that fails panics with its error: it finds no child where
+/// the leader was reaped outside the helper. A panic of the helper between its first look and its
+/// return, as of a failed poll or of a signal function that panics, drops the handle armed: the
+/// drop sends the leader `SIGKILL` through the handle and does not wait for it, so the leader's
+/// entry stays with the test process until a wait takes it. At the limit [`held`] looks first, and
+/// panics with the limit and the leader's number where the leader was reaped; where that look
+/// fails with another error, it releases the handle and the helper leaves the call running. Behind
+/// a look that finds the leader unreaped, whether it still runs or has ended, `signal` runs and
+/// the helper sends the leader `SIGKILL` through the handle, so the wait behind that returns once
+/// the leader has ended, which that kill brings about also where `signal` reached nobody: a leader
 /// that has left its group, or a signal that could not be sent. The wait has no limit of its own,
-/// and the helper drops what the send and the wait return. The wait reaps the leader unless a wait
-/// outside the helper has taken it behind the look, and the panic follows with no further signal
-/// and with the same words in both cases. Behind that wait, and behind the poll that ends the
-/// loop, the helper releases the handle, whose drop then sends nothing. The child is one that the
-/// test process does not trace: to the poll, a traced child's stop reads as its end.
+/// and the helper drops what the send and the wait return. The wait reaps the leader unless the
+/// kernel or a wait outside the helper has taken it behind the look, and the panic follows with no
+/// further signal and with the same words in both cases. Behind that wait, and behind the poll
+/// that ends the loop, the helper releases the handle, whose drop then sends nothing. The child is
+/// one that the test process does not trace: to the poll, a traced child's stop reads as its end.
 fn finish_within(
     mut command: Command,
     stdin: &[u8],
@@ -514,8 +520,10 @@ const LEAVER: &str = r#"set -m; sleep 60 @REST@ & set -C; echo "$!" > "$1""#;
 /// number, to its standard output before it ends.
 const STAYER: &str = r#"sleep 60 @REST@ & set -C; echo "$!" > "$1"; echo "$$""#;
 
-/// What one `waitid` call reads of a child that the calling thread started. The call neither blocks
-/// nor takes the child's status, so a later wait reads what it would have read without the call.
+/// What one `waitid` call reads of the process of an id where the calling thread is that process's
+/// parent or traces it: a child that the thread started, or another process that [`through`]
+/// lists. The call neither blocks nor takes the process's status, so a later wait reads what it
+/// would have read without the call.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Leader {
     /// No terminal report stands for the child: it runs, or it stands stopped, under a tracer or
@@ -524,15 +532,17 @@ enum Leader {
     /// The child has ended with this `si_code` and `si_status`, and no wait has taken them. Until one
     /// does, the child keeps its number, and so does the group it leads.
     Unreaped(i32, i32),
-    /// The calling thread has no child of the id. For a child that this thread started, a wait took
-    /// its status, and the kernel may give the number to another process or group. The id of a
-    /// child that another thread started reads the same.
+    /// The calling thread is the parent of no process of the id and traces none. For a child that
+    /// this thread started, the kernel or a wait took its status, and the kernel may give the
+    /// number to another process or group. The id of a process whose parent is another thread, and
+    /// that this thread does not trace, reads the same.
     Reaped,
 }
 
 /// Reads the child `id` as [`Leader`] states. `__WNOTHREAD` holds the read to the processes whose
-/// parent is the calling thread, which [`through`] lists, so a number that the kernel has given to
-/// a child of another thread reads [`Leader::Reaped`]. Only a report of an exit, a kill or a dump
+/// parent is the calling thread or that it traces, which [`through`] lists: a number that the
+/// kernel has given to a process outside them reads [`Leader::Reaped`], and a number that it has
+/// given to another of them reads as that process. Only a report of an exit, a kill or a dump
 /// reads [`Leader::Unreaped`]: the report of a stop, which a tracer gets of its child, reads
 /// [`Leader::Running`].
 ///
@@ -649,9 +659,9 @@ fn killed(process: &Pinned, adopted: bool) {
 /// call's group, so the function sends no signal then. A leader that still runs at the limit is
 /// unreaped under any order of the loop: the function reads it within the budget of [`PROMPT`], the
 /// row passes where a read finds it ended, and a last read that still finds it running fails the
-/// row. The read asks for a child of the calling thread by the leader's number. An unreaped leader
-/// keeps the number, so the read is the leader's own; a reaped leader's number reads `Reaped`
-/// unless the kernel has given it to another child of that thread since.
+/// row. The read asks, by the leader's number, for a process whose parent is the calling thread or
+/// that it traces. An unreaped leader keeps the number, so the read is the leader's own; a reaped
+/// leader's number reads `Reaped` unless the kernel has given it to another such process since.
 #[test]
 fn an_ended_leader_is_unreaped_when_the_limit_signals_its_group() {
     let full = vec![b'x'; FULL];
@@ -1296,8 +1306,9 @@ fn a_call_returns_its_leader_s_status_and_a_late_writer_s_bytes() {
     );
 }
 
-/// [`leader`] reads a child of the calling thread alone: the thread that started a child reads it as
-/// running, and to another thread of the test process the child's number reads as no child's.
+/// [`leader`] reads no process but one whose parent is the calling thread or that the thread
+/// traces: the thread that started a child reads it as running, and to another thread of the test
+/// process, which neither started the child nor traces it, the child's number reads as no child's.
 /// [`held`] looks through a handle on the child in the same way: on another thread the look finds
 /// no child, so `held` releases the handle and panics, and the released handle's drop sends the
 /// running child no signal. The case reads the signals sent to the child with [`pending`], from
