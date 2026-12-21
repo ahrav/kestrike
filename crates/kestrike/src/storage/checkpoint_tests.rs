@@ -3962,10 +3962,12 @@ fn a_successor_behind_a_chain_that_ends_at_the_last_lsn_opens_no_suffix() {
     }
 }
 
+/// Tuple fields, in order: the opening's result, the shard-record request count, the stored ancestry if the opening
+/// changed the record's version, and the log's head.
 type SpentOpen = (
     Result<(crate::failover::records::Ancestry, bool), WriteRefused>,
     u64,
-    bool,
+    Option<crate::failover::records::Ancestry>,
     Option<u64>,
 );
 
@@ -3994,12 +3996,13 @@ fn spent_open(
     let opened = open_suffix(&mut host, &mut possible, (current, own), (&s, ends), bounds);
     let opened = opened.map(|(read, opened)| (read.value().ancestry, opened));
     let sent = store.0.borrow().requests(&Key::Shard(shard())) - requests;
-    let moved = read(&mut client(&store)).version() != version;
+    let stored = read(&mut client(&store));
+    let moved = (stored.version() != version).then(|| stored.value().ancestry);
     (opened, sent, moved, s.with_suffix(|log| log.head()).ok())
 }
 
 #[test]
-fn the_spent_check_reads_the_cut_precedes_the_certification_and_follows_the_tenure_check() {
+fn the_spent_check_reads_the_cut_and_follows_the_tenure_check_and_the_certification() {
     use crate::failover::records::Ancestry;
     use crate::storage::LSN_LIMIT;
     let session = SESSION + 2;
@@ -4015,10 +4018,21 @@ fn the_spent_check_reads_the_cut_precedes_the_certification_and_follows_the_tenu
     let spent = Err(WriteRefused::Spent);
     let loaded = *suffix_set(2).layout();
     let refused = spent_open(behind, (session, loaded), &[(SESSION, end)]);
+    let certified = Ancestry::new(&[suffix(SESSION, end - 4, end, end)]).unwrap();
     assert_eq!(
         refused,
-        (spent, 0, false, Some(0)),
-        "no certification is sent"
+        (spent, 1, Some(certified), Some(0)),
+        "the one request certifies the predecessor's suffix to the given end, and the log stays unplaced"
+    );
+    let settled = ShardRecord {
+        ancestry: certified,
+        ..behind
+    };
+    let again = spent_open(settled, (session, loaded), &[]);
+    assert_eq!(
+        again,
+        (spent, 0, None, Some(0)),
+        "an opening with no end to certify sends no request"
     );
     let wider = Layout {
         units: loaded.units + 1,
@@ -4035,8 +4049,8 @@ fn the_spent_check_reads_the_cut_precedes_the_certification_and_follows_the_tenu
         let opened = spent_open(record, (session, layout), &[(SESSION, end)]);
         assert_eq!(
             opened,
-            (Err(refusal), 0, false, Some(0)),
-            "{refusal:?} comes ahead of Spent"
+            (Err(refusal), 0, None, Some(0)),
+            "{refusal:?} comes ahead of the certification and of Spent"
         );
     }
     let tenure = spent_open(behind, (session + 2, loaded), &[(SESSION, end)]);
@@ -4054,7 +4068,7 @@ fn the_spent_check_reads_the_cut_precedes_the_certification_and_follows_the_tenu
     let at_end = spent_open(cut_at(end), (session, loaded), &[]);
     assert_eq!(
         at_end,
-        (spent, 0, false, Some(0)),
+        (spent, 0, None, Some(0)),
         "a cut at the end leaves no LSN"
     );
     let mine = suffix(session, LSN_LIMIT, LSN_LIMIT, end);

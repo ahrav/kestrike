@@ -9,8 +9,9 @@ use super::{Duties, Open};
 use crate::failover::report::Observed;
 use crate::host::lane::Lane;
 use crate::host::lane::tests::bounds;
+use crate::host::recover_tests::own_holds;
 use crate::host::serve::loop_tests::staged_over;
-use crate::host::serve::tests::warm_volume_at;
+use crate::host::serve::tests::{restart_short_of_live, warm_volume_at};
 use crate::host::{Exit, HostGate};
 use crate::net::Outcome as Fetched;
 use crate::storage::checkpoint::WriteRefused;
@@ -20,15 +21,21 @@ use crate::storage::page_coverage::{Entry, Interval};
 use crate::storage::store::sim::{MemLog, Shared};
 use crate::storage::store::{Client, Key};
 use crate::storage::store_tests::shard;
-use crate::storage::warm_sim::{invalidation_of, object_key};
+use crate::storage::warm_sim::{block_unit, invalidation_of, object_key, storage};
 use crate::storage::{
-    CacheVersion, FillPublishError, InvalidateError, LSN_LIMIT, Readiness, WorkBudget,
+    CacheVersion, FillPublishError, IO_UNIT, InvalidateError, LSN_LIMIT, MetadataOutcome,
+    Readiness, WorkBudget,
 };
 
 /// The record names a checkpoint of objects 1 to 4 and one suffix `[LSN_LIMIT, LSN_LIMIT + 1)` certified to its end,
 /// whose one block replaces object 2 and holds the invalidation of object 3.
 pub(crate) fn spent_volume() -> (Shared, Media) {
-    let (store, media, _) = warm_volume_at(LSN_LIMIT, (1, 1), |replace, entries| {
+    spent_volume_certified(1)
+}
+
+/// The record certifies the first `certified` blocks of the suffix described in [`spent_volume`].
+fn spent_volume_certified(certified: u64) -> (Shared, Media) {
+    let (store, media, _) = warm_volume_at(LSN_LIMIT, (certified, 1), |replace, entries| {
         let three = (entries.iter()).find(|entry| entry.key == object_key(3));
         vec![
             replace,
@@ -296,6 +303,28 @@ fn a_tenure_behind_a_spent_sequence_serves_hits_refuses_mutations_and_a_restart_
             "capture {capture}: a refused INVALIDATE leaves object 9 outside the coverage"
         );
     }
+}
+
+#[test]
+fn a_spent_open_certifies_the_block_its_load_read_and_a_later_hole_in_it_holds_the_restart() {
+    let volume = spent_volume_certified(0);
+    let before = shard_record(&volume.0).attempts;
+    let (first, (store, media)) = spent_tenure(volume, false, false);
+    assert_stopped_on_spent(&first, before + 1, "uncertified, first");
+    let last = shard_record(&store).ancestry.as_slice().last().copied();
+    assert_eq!(
+        last.map(|suffix| (suffix.certified, suffix.end)),
+        Some((LSN_LIMIT + 1, LSN_LIMIT + 1)),
+        "the open certified the block ahead of its stop"
+    );
+    let at = block_unit(LSN_LIMIT) as usize * IO_UNIT;
+    (media.borrow_mut()[at..at + IO_UNIT].iter_mut()).for_each(|byte| *byte = !*byte);
+    let (exit, outcome) = restart_short_of_live((&store, &own_holds(), &media), || storage(1));
+    assert!(matches!(exit, Exit::Held { .. }), "{exit:?}");
+    assert!(
+        matches!(outcome, Some(MetadataOutcome::Unloadable(_))),
+        "{outcome:?}"
+    );
 }
 
 /// The coverage page acknowledges object 8's INVALIDATE before any open, and the entry stands covered at the `Spent`
