@@ -127,13 +127,14 @@ JSON line with the archive's pins.
 
 `sim manifest` prints the manifest of run 1 of the profile in the named
 campaign and writes nothing else. It is the manifest `admit` freezes for
-the same `--campaign`, `--profile` and `--run`, and the one a sweep under
-that `--campaign` runs as run 1 of the profile, so the run below is that
+the same words, and the one a sweep under that `--campaign` and the same
+`--set` counts runs as run 1 of the profile, so the run below is that
 run. It takes `--attempts` and `--set KEY=COUNT` as `admit` does, and it
-lists a `control` profile's run as any other. Write no manifest by hand
-from the worker's listing: a count's value is its `--set` word, or else
-the supervisor's default raised to the profile's `held` value, and a
-manifest with other counts is accepted and runs another run.
+prints the manifest of a `control` profile's run as of any other. Write
+no manifest by hand from the worker's listing: a count's value is its
+`--set` word, or else the supervisor's default raised to the profile's
+`held` value, and a manifest with other counts is accepted and runs
+another run.
 
 `sim run` prints one JSON line. Its `artifact` is the run's directory,
 and its `class` and the exit status are those of
