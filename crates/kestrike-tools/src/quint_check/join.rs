@@ -5,8 +5,9 @@ use std::path::Path;
 #[cfg(target_os = "linux")]
 use std::sync::LazyLock;
 
-use super::coverage::{read, setting, steps, verify};
+use super::coverage::{read, steps, verify};
 use super::dispatch::{Family, Module};
+use super::forms::setting;
 #[cfg(target_os = "linux")]
 use super::stepped::Stepped;
 use super::{
