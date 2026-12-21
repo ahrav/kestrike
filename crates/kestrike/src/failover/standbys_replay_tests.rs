@@ -1379,7 +1379,7 @@ impl Replay<'_> {
         }));
         let tenure = self.shard_record(s)?;
         let witness = reconciler
-            .detachable(&tenure, volume, host(h))
+            .detachable(&tenure, volume, host(h), &[])
             .map_err(|error| format!("detachable {error:?}"))?;
         let listings = [
             Listing {
@@ -1402,6 +1402,7 @@ impl Replay<'_> {
                         requested: 0,
                         settle: 1,
                     },
+                    &[],
                 )
                 .map_err(|error| format!("release_attach {error:?}"))?;
         }

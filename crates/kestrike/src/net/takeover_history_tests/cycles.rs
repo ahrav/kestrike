@@ -737,7 +737,7 @@ fn readmit(world: &mut World, host: Host) {
     let (gate, volume_id) = (StandbyGate::qualified(), restart_tests::volume_id());
     let tenure = record_now(world);
     let mut reconciler = Reconciling::new(store_client(&world.records));
-    let witness = reconciler.detachable(&tenure, volume_id, host);
+    let witness = reconciler.detachable(&tenure, volume_id, host, &[]);
     let witness = witness.expect("the fenced entry's detach witness");
     let held = volume_now(world);
     let listed: Vec<String> = (held.live_hosts())
@@ -751,7 +751,7 @@ fn readmit(world: &mut World, host: Host) {
         requested: 0,
         settle: SETTLE_US,
     };
-    let released = reconciler.release_attach(&gate, &tenure, &witness, &settled, window);
+    let released = reconciler.release_attach(&gate, &tenure, &witness, &settled, window, &[]);
     released.expect("the fenced entry is recorded gone");
     let unbound: Vec<Peer> = (held.live_hosts())
         .filter(|live| {
@@ -1548,10 +1548,11 @@ fn rewrite_volume(world: &World, edit: impl FnOnce(&mut VolumeRecord)) {
     assert!(matches!(written, Outcome::Committed(_)), "{written:?}");
 }
 
-/// `make_room` readies `record` for one more entry, an attach of `host`. A record of [`MAX_EVENTS`] entries loses the
-/// first gone entry [`VolumeRecord::removable_gone`] yields for `host` whose instance `listed` omits, the entry
-/// `record_standby` removes before the same append; a shorter record stays as it is. Panics when a full record holds
-/// no such entry.
+/// `make_room` removes one gone entry for an attach of `host` when `record` is full.
+/// A record of [`MAX_EVENTS`] entries loses the gone entry `record_standby` removes before the same append.
+/// Among candidates whose instances `listed` omits, [`VolumeRecord::preferred_shed`] sheds an entry behind another
+/// host's mark only when shedding any candidate would close a host.
+/// Panics when a full record holds no such entry.
 ///
 /// [`MAX_EVENTS`]: crate::failover::records::MAX_EVENTS
 fn make_room(record: &mut VolumeRecord, host: Host, listed: &[String]) {
@@ -1563,7 +1564,7 @@ fn make_room(record: &mut VolumeRecord, host: Host, listed: &[String]) {
         (record.events[*at].instance)
             .is_some_and(|gone| listed.iter().all(|row| row != gone.as_str()))
     };
-    let shed = record.removable_gone(host).find(unlisted);
+    let shed = record.preferred_shed(Some(host), record.removable_gone(host).filter(unlisted));
     let shed = shed.expect("a full volume record holds a removable gone entry no listing shows");
     record.events.remove(shed);
 }
@@ -1840,7 +1841,7 @@ fn released(
         .event(seq)
         .and_then(|entry| entry.instance);
     let unreleased = "the replaced host was not detached and released";
-    let witness = match reconciler.detachable(&tenure, volume_id, replaced) {
+    let witness = match reconciler.detachable(&tenure, volume_id, replaced, &[]) {
         Ok(witness) => witness,
         Err(error) => {
             let at = format!("{at}: detachable: {error:?}");
@@ -1872,7 +1873,8 @@ fn released(
     let attached_gone = "an entry was recorded gone while its instance is attached";
     if !early {
         let shown = run.attached.clone();
-        let refused = reconciler.release_attach(&gate, &tenure, &witness, &settled(&shown), window);
+        let refused =
+            reconciler.release_attach(&gate, &tenure, &witness, &settled(&shown), window, &[]);
         if refused != Err(ReconcileError::Conflict) || !still_ended(world) {
             let at = format!("{at}: host {}: on listings that show it", replaced.get());
             fail(&mut run.containment, attached_gone, at);
@@ -1893,7 +1895,8 @@ fn released(
                 [SETTLE_US, 2 * SETTLE_US - 1],
             ] {
                 let early = listings(at, &clean);
-                let released = reconciler.release_attach(&gate, &tenure, &witness, &early, window);
+                let released =
+                    reconciler.release_attach(&gate, &tenure, &witness, &early, window, &[]);
                 refused &= released == Err(ReconcileError::Conflict);
             }
         }
@@ -1907,7 +1910,8 @@ fn released(
         .filter(|attached| **attached != instance)
         .cloned()
         .collect();
-    let released = reconciler.release_attach(&gate, &tenure, &witness, &settled(&listed), window);
+    let released =
+        reconciler.release_attach(&gate, &tenure, &witness, &settled(&listed), window, &[]);
     run.planted |= early && released.is_ok();
     let after = volume_now(world);
     let gone =

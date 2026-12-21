@@ -243,7 +243,9 @@ fn a_detach_before_the_owners_pair_drop_fails_the_order_check() {
     let pinned = cell.volume(1);
     cell.drop_ended_pairs();
     let mut reader = Reconciler::new(reconciler_client(cell.store()));
-    let witness = reader.detachable(&cell.shard(1), volume(1), lost).unwrap();
+    let witness = reader
+        .detachable(&cell.shard(1), volume(1), lost, &[])
+        .unwrap();
     plant_volume(&cell, 1, |held| *held = pinned);
     cell.fault_next(Arm::Timeout { commit: false });
     let reply = cell.calls().detach(Witness::Ended(&witness));
@@ -359,6 +361,68 @@ fn relisted_after_gone(rounds: usize) {
     assert_eq!(cell.volume(1).latest(late), record.latest(late));
     assert!(gone(&cell, 1, late));
     cell.clean();
+}
+
+/// DETACH-AFTER-DROP and DETACH-RELISTED treat an instance named by a live host's directory row as held by that
+/// host. The directory binding keeps the standby's instance attached and preserves the reclaimed host's entry kind,
+/// but when the reclaimed host's `Ended` entry names that host's own instance, the instance detaches and the host's
+/// latest entry becomes `Gone`.
+#[test]
+fn a_reclaimed_entry_bound_to_an_instance_a_live_host_holds_through_the_directory_takes_no_detach()
+{
+    let cases = [
+        (EventKind::Ended, true),
+        (EventKind::Gone, true),
+        (EventKind::Ended, false),
+    ];
+    for (kind, shared) in cases {
+        let mut cell = Cell::new(6, 1);
+        cell.run_until(40, |cell| cell.shard(1).standby.is_some());
+        let record = cell.shard(1);
+        let standby = record.standby.unwrap();
+        let named = [record.owner, standby];
+        let reclaimed = (1..=6).map(host).find(|held| !named.contains(held));
+        let reclaimed = reclaimed.unwrap();
+        let bound = match shared {
+            true => instance(standby.get()),
+            false => instance(reclaimed.get()),
+        };
+        plant_volume(&cell, 1, |held| {
+            let at = held.live(standby).unwrap();
+            let standing = held.events.iter_mut().find(|entry| entry.seq == at);
+            standing.unwrap().instance = None;
+            let seq = held.push(EventKind::Attach, reclaimed, ERA);
+            let entry = held.events.iter_mut().find(|entry| Some(entry.seq) == seq);
+            let entry = entry.unwrap();
+            (entry.kind, entry.instance) = (kind, Some(bound));
+        });
+        assert!(cell.volume(1).bound_by_lookup(standby));
+        if !shared {
+            cell.fixture.world.attach(volume(1), bound);
+        }
+        let listed = |cell: &Cell| cell.listed(1).contains(&bound.as_str().to_owned());
+        assert!(listed(&cell), "{kind:?} {shared}");
+        if shared {
+            for _ in 0..30 {
+                cell.tick();
+            }
+            assert!(
+                !detaches(&cell).contains(&bound),
+                "{kind:?}: a detach of the held instance"
+            );
+            let latest = cell
+                .volume(1)
+                .latest_entry(reclaimed)
+                .map(|(_, entry)| entry.kind);
+            assert_eq!(latest, Some(kind), "{kind:?}: the entry moved");
+            assert!(listed(&cell));
+        } else {
+            run(&mut cell, 200, |cell| gone(cell, 1, reclaimed));
+            assert_eq!(detaches(&cell), [bound]);
+            assert!(!listed(&cell));
+        }
+        cell.clean();
+    }
 }
 
 fn recording(of: Host) -> impl Fn(&Step) -> bool {
@@ -728,12 +792,14 @@ fn a_release_needs_two_settled_clean_listings_and_a_new_loop_starts_the_clock_ag
         instances: &listed,
     }];
     let mut planted = Reconciler::new(reconciler_client(cell.store()));
-    let witness = planted.detachable(&cell.shard(1), volume(1), lost).unwrap();
+    let witness = planted
+        .detachable(&cell.shard(1), volume(1), lost, &[])
+        .unwrap();
     let timing = crate::failover::reconcile::Settle {
         requested: 0,
         settle,
     };
-    let early = planted.release_attach(&gate, &cell.shard(1), &witness, &one, timing);
+    let early = planted.release_attach(&gate, &cell.shard(1), &witness, &one, timing, &[]);
     assert_eq!(
         early,
         Err(crate::failover::reconcile::ReconcileError::Conflict)
@@ -747,7 +813,7 @@ fn a_release_needs_two_settled_clean_listings_and_a_new_loop_starts_the_clock_ag
         },
     ];
     planted
-        .release_attach(&gate, &cell.shard(1), &witness, &two, timing)
+        .release_attach(&gate, &cell.shard(1), &witness, &two, timing, &[])
         .unwrap();
     assert!(gone(&cell, 1, lost));
 }
@@ -2823,13 +2889,15 @@ fn release_through_others(cell: &mut Cell, host: Host) {
     let two = [clean(cell.now_us), clean(cell.now_us + settle)];
     let gate = StandbyGate::qualified();
     let mut other = Reconciler::new(reconciler_client(cell.store()));
-    let witness = other.detachable(&cell.shard(1), volume(1), host).unwrap();
+    let witness = other
+        .detachable(&cell.shard(1), volume(1), host, &[])
+        .unwrap();
     let timing = crate::failover::reconcile::Settle {
         requested: 0,
         settle,
     };
     other
-        .release_attach(&gate, &cell.shard(1), &witness, &two, timing)
+        .release_attach(&gate, &cell.shard(1), &witness, &two, timing, &[])
         .unwrap();
     assert!(gone(cell, 1, host));
 }
@@ -3709,14 +3777,14 @@ pub(super) fn release_named(cell: &mut Cell, number: u32, standby: Host) {
     let gate = StandbyGate::qualified();
     let mut other = Reconciler::new(reconciler_client(cell.store()));
     let witness = other
-        .detachable(&cell.shard(number), volume(number), standby)
+        .detachable(&cell.shard(number), volume(number), standby, &[])
         .unwrap();
     let timing = crate::failover::reconcile::Settle {
         requested: 0,
         settle,
     };
     other
-        .release_attach(&gate, &cell.shard(number), &witness, &two, timing)
+        .release_attach(&gate, &cell.shard(number), &witness, &two, timing, &[])
         .unwrap();
     assert!(gone(cell, number, standby));
 }
@@ -4426,14 +4494,14 @@ fn a_named_standby_without_a_census_entry_is_reserved_after_a_refusal_that_outla
     let gate = StandbyGate::qualified();
     let mut other = Reconciler::new(reconciler_client(cell.store()));
     let witness = other
-        .detachable(&cell.shard(1), volume(1), standby)
+        .detachable(&cell.shard(1), volume(1), standby, &[])
         .unwrap();
     let timing = crate::failover::reconcile::Settle {
         requested: 0,
         settle,
     };
     other
-        .release_attach(&gate, &cell.shard(1), &witness, &two, timing)
+        .release_attach(&gate, &cell.shard(1), &witness, &two, timing, &[])
         .unwrap();
     assert!(gone(&cell, 1, standby));
 
@@ -4969,14 +5037,14 @@ fn a_named_standby_whose_last_attach_request_aged_takes_its_entry_back_after_an_
     let gate = StandbyGate::qualified();
     let mut other = Reconciler::new(reconciler_client(cell.store()));
     let witness = other
-        .detachable(&cell.shard(1), volume(1), standby)
+        .detachable(&cell.shard(1), volume(1), standby, &[])
         .unwrap();
     let timing = crate::failover::reconcile::Settle {
         requested: 0,
         settle,
     };
     other
-        .release_attach(&gate, &cell.shard(1), &witness, &two, timing)
+        .release_attach(&gate, &cell.shard(1), &witness, &two, timing, &[])
         .unwrap();
     assert!(gone(&cell, 1, standby));
 
@@ -5156,7 +5224,7 @@ fn write_run(seed: u64, draws: u64, caps: Caps, seen: &mut Writes) {
             }
             16..=18 => {
                 let mut releaser = Reconciler::new(reconciler_client(cell.store()));
-                if let Ok(witness) = releaser.detachable(&cell.shard(1), volume(1), drawn) {
+                if let Ok(witness) = releaser.detachable(&cell.shard(1), volume(1), drawn, &peers) {
                     let reply = cell.fixture.world.detached(volume(1), instance(n));
                     assert_eq!(reply, DetachReply::Accepted);
                     let listed = cell.listed(1);
@@ -5170,7 +5238,7 @@ fn write_run(seed: u64, draws: u64, caps: Caps, seen: &mut Writes) {
                     };
                     let two = [clean(settle), clean(2 * settle)];
                     releaser
-                        .release_attach(&gate, &cell.shard(1), &witness, &two, timing)
+                        .release_attach(&gate, &cell.shard(1), &witness, &two, timing, &peers)
                         .unwrap();
                     seen.gone += 1;
                 }

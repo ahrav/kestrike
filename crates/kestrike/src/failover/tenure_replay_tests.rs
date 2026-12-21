@@ -1264,7 +1264,7 @@ impl Replay {
             reconciler.mark_deposed(&gate, &witness, &[], &listings, timing)
         } else {
             let lookup = Some(takeover_tests::instance_of(record.owner));
-            reconciler.end_deposed(&gate, &witness, lookup)
+            reconciler.end_deposed(&gate, &witness, lookup, &[], &[])
         };
         written.map_err(|error| format!("the fence's write: {error:?}"))
     }
