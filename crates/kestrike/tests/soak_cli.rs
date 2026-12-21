@@ -148,6 +148,39 @@ fn a_run_refused_the_owner_lock_leaves_the_active_receipt_untouched() {
 }
 
 #[test]
+fn a_run_refused_behind_the_receipt_s_open_keeps_the_receipt_of_an_earlier_run() {
+    const EARLIER: &[u8] = b"{\"line\": \"an earlier run's evidence\"}\n";
+    let rows: [(&str, Option<&[u8]>); 2] = [
+        ("no mappings file", None),
+        (
+            "a mappings file that holds no mappings",
+            Some(b"not a mappings record"),
+        ),
+    ];
+    for (row, mappings) in rows {
+        let dir = scratch("kept-receipt");
+        let record = dir.join("mappings");
+        if let Some(bytes) = mappings {
+            fs::write(&record, bytes).unwrap();
+        }
+        let receipt = dir.join("receipt");
+        fs::write(&receipt, EARLIER).unwrap();
+        let output = soak(&record, &receipt, "1");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{row}: {stderr}");
+        assert!(
+            stderr.starts_with("kestrike-soak: mappings: "),
+            "{row}: the run opened the receipt and went on to the mappings: {stderr}"
+        );
+        assert_eq!(
+            fs::read(&receipt).unwrap(),
+            EARLIER,
+            "{row}: the refused run leaves the earlier receipt's bytes"
+        );
+    }
+}
+
+#[test]
 fn a_receipt_on_a_character_device_streams_without_truncation() {
     let dir = scratch("device");
     let record = dir.join("mappings");

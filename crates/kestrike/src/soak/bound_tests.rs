@@ -2236,6 +2236,129 @@ fn a_shared_mapping_reaches_the_receipt_s_callback_ahead_of_its_store_and_of_a_m
     assert_eq!(store_files(&setup.state), before);
 }
 
+#[test]
+fn a_run_refused_behind_its_receipt_s_open_keeps_the_bytes_of_an_earlier_run_s_receipt() {
+    use super::bound::receipted;
+    use super::policy::tests::mapped;
+    use crate::bind::authority_tests::{Setup, remove_mount_table};
+    use std::os::unix::fs::PermissionsExt as _;
+    type Change = fn(&Setup, &Path);
+    let record = |setup: &Setup| setup.state.join(STORE_DIR).join("shard-1");
+    let rows: [(&str, Change, &str); 10] = [
+        (
+            "no mappings file",
+            |setup, _| fs::remove_file(setup.state.join("mappings")).unwrap(),
+            "mappings: ",
+        ),
+        (
+            "a mappings file that holds no mappings",
+            |setup, _| fs::write(setup.state.join("mappings"), b"not a mappings record").unwrap(),
+            "mappings: ",
+        ),
+        (
+            "the mappings of an earlier boot, as behind a reboot",
+            |setup, _| {
+                let mut mappings = setup.lock.mappings().unwrap();
+                mappings.boot = "an-earlier-boot".to_owned();
+                mappings.write(&setup.state.join("mappings")).unwrap();
+            },
+            "mappings: Boot",
+        ),
+        (
+            "the mappings of another instance",
+            |setup, _| {
+                let mut mappings = setup.lock.mappings().unwrap();
+                mappings.instance = "i-0000000000000another".to_owned();
+                mappings.write(&setup.state.join("mappings")).unwrap();
+            },
+            "mappings: Instance",
+        ),
+        (
+            "mappings that record no volume",
+            |setup, _| {
+                let mut mappings = setup.lock.mappings().unwrap();
+                mappings.nvme = None;
+                mappings.eni = Some(crate::bind::mappings_tests::eni(1));
+                mappings.write(&setup.state.join("mappings")).unwrap();
+            },
+            "the mappings record no volume",
+        ),
+        (
+            "a host that shows no boot ID",
+            |setup, _| {
+                fs::remove_file(setup.host().proc.join("sys/kernel/random/boot_id")).unwrap();
+            },
+            "instance and boot",
+        ),
+        (
+            "a host whose mount table cannot be read",
+            |setup, _| remove_mount_table(setup),
+            "instance and boot",
+        ),
+        (
+            "a store directory open to its group",
+            |setup, _| {
+                let store = setup.state.join(STORE_DIR);
+                fs::set_permissions(store, fs::Permissions::from_mode(0o750)).unwrap();
+            },
+            "soak store: ",
+        ),
+        (
+            "a shard record that holds no item",
+            |setup, _| {
+                fs::write(setup.state.join(STORE_DIR).join("shard-1"), b"").unwrap();
+            },
+            "soak store: ",
+        ),
+        (
+            "a shard record with a second name",
+            |setup, outside| {
+                let record = setup.state.join(STORE_DIR).join("shard-1");
+                fs::hard_link(record, outside.join("second-name")).unwrap();
+            },
+            "soak store: ",
+        ),
+    ];
+    let mut seen = Vec::new();
+    let mut expected = Vec::new();
+    for (row, change, refusal) in rows {
+        let mut setup = Setup::new();
+        let host = setup.host().clone();
+        mapped(&setup, DeviceKind::Ebs, (0x1d0f, 0x8061));
+        let outside = setup.state.with_extension("receipts");
+        fs::create_dir(&outside).unwrap();
+        let receipt = outside.join("receipt");
+        let passed = receipted(&host, &mut setup.lock, |locked| {
+            locked.open_receipt(&receipt).map(drop)
+        })
+        .map(drop);
+        fs::write(&receipt, EARLIER_RECEIPT).unwrap();
+        let stored = record(&setup).exists();
+        change(&setup, &outside);
+        let opened = Cell::new(false);
+        let refused = receipted(&host, &mut setup.lock, |locked| {
+            let receipt = locked.open_receipt(&receipt).map(drop);
+            opened.set(receipt.is_ok());
+            receipt
+        })
+        .map(drop);
+        let kept = fs::read(&receipt).unwrap();
+        fs::remove_dir_all(&outside).unwrap();
+        let named = refused
+            .as_ref()
+            .is_err_and(|text| text.starts_with(refusal));
+        seen.push((row, passed, stored, opened.get(), named, kept));
+        expected.push((row, Ok(()), true, true, true, EARLIER_RECEIPT.to_vec()));
+        assert!(named, "{row}: {refused:?} starts with {refusal:?}");
+    }
+    assert_eq!(
+        seen, expected,
+        "(what changed behind a passed run; premise: the earlier run passed; premise: it left its shard record; \
+         premise: the refused run opened the receipt; the refusal names the row's cause; the earlier receipt's \
+         bytes behind the refused run)"
+    );
+}
+
 /// The receipt's callback runs behind the run's first open of the store directory. A directory that takes the
 /// store's name during the callback receives no record, and the run bumps the record of the store it opened.
 #[test]

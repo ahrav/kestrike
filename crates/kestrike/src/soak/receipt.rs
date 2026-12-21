@@ -3,6 +3,8 @@
 //! - RECEIPT-NOT-A-RECORD: the soak refuses a receipt that aliases the mappings, an authority file, a retained
 //!   refusal record, a single-reach hold file, their staging files or a soak-store entry before it truncates or
 //!   writes the receipt.
+//!   `open_receipt` preserves the contents of an existing regular file.
+//!   A run refused before its first receipt write therefore keeps the receipt of an earlier run.
 //! - STATE-PATH-AT-THE-OPEN: the soak refuses a receipt, ahead of its create or truncation, where the state
 //!   directory's path names another directory than the one the owner lock holds, so a receipt addressed through
 //!   the path is compared with the records it can reach.
@@ -39,12 +41,6 @@ impl Locked<'_> {
     ///
     /// # Errors
     ///
-    /// Returns an error if the receipt names a block device, cannot be opened or created, or aliases a state record, if
-    /// clearing `O_NONBLOCK`, inspecting metadata or truncating the file fails, if the state directory's path names
-    /// a different directory, if the final lookup of [`STORE_DIR`] differs from the alias scan in directory identity or
-    /// presence, and if the receipt's opened parent is the store directory the alias scan listed, the one [`STORE_DIR`]
-    /// names at that check, the store directory this run holds, or the locked directory with the receipt at a
-    /// reserved name.
     /// A first open that fails `ENXIO` at an entry that reads as a FIFO or a socket returns the
     /// `NO_READER` text. A first open that fails `EWOULDBLOCK`, as under a conflicting lease, returns
     /// `receipt: <path>: <error>`, and this call leaves the file untruncated. `open_receipt` also propagates
@@ -63,17 +59,52 @@ impl Locked<'_> {
     ///   no name (O_TMPFILE): <error>` when creating the unnamed file fails with `EOPNOTSUPP` or `EISDIR`.
     /// - `receipt: publishing <path>: <error>` when the link at the receipt name fails with an error other than
     ///   `EEXIST`.
-    pub fn open_receipt(&self, path: &Path) -> Result<File, String> {
+    pub fn open_receipt(&self, path: &Path) -> Result<Receipt, String> {
         opened(path, self, self.store())
     }
 }
 
+/// A `Receipt` opened on an existing regular file preserves its contents until truncation succeeds.
+#[derive(Debug)]
+pub struct Receipt {
+    file: File,
+    /// `standing` marks an existing regular file awaiting truncation.
+    standing: bool,
+}
+
+impl io::Write for Receipt {
+    /// # Errors
+    ///
+    /// If truncation fails, `write` returns that error before writing any bytes. The next `write` with a nonempty
+    /// buffer retries truncation.
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if self.standing && !bytes.is_empty() {
+            self.file.set_len(0)?;
+            self.standing = false;
+        }
+        self.file.write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.file.flush()
+    }
+}
+
 #[cfg(test)]
-fn open_receipt(path: &Path, state: &OwnerLock) -> Result<File, String> {
+impl std::ops::Deref for Receipt {
+    type Target = File;
+
+    fn deref(&self) -> &File {
+        &self.file
+    }
+}
+
+#[cfg(test)]
+fn open_receipt(path: &Path, state: &OwnerLock) -> Result<Receipt, String> {
     Locked::under(state).open_receipt(path)
 }
 
-fn opened(path: &Path, state: &OwnerLock, store: &Hold) -> Result<File, String> {
+fn opened(path: &Path, state: &OwnerLock, store: &Hold) -> Result<Receipt, String> {
     let block = "KESTRIKE_SOAK_RECEIPT names a block device";
     if std::fs::metadata(path).is_ok_and(|named| named.file_type().is_block_device()) {
         return Err(block.to_owned());
@@ -178,10 +209,15 @@ fn opened(path: &Path, state: &OwnerLock, store: &Hold) -> Result<File, String> 
         if let Some(record) = resolved(path, &own, state, store, scanned.as_ref())? {
             return Err(format!("KESTRIKE_SOAK_RECEIPT names the {record} record"));
         }
-        file.set_len(0)
-            .map_err(|error| format!("receipt: {error}"))?;
+        return Ok(Receipt {
+            file,
+            standing: true,
+        });
     }
-    Ok(file)
+    Ok(Receipt {
+        file,
+        standing: false,
+    })
 }
 
 struct Entry<'p> {

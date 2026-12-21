@@ -27,7 +27,8 @@
 //!
 //! `KESTRIKE_SOAK_RECEIPT` names the line-oriented receipt file.
 //! The soak run opens the receipt after it acquires the state directory's owner lock and before it accesses a device.
-//! The open truncates an existing regular file, and a refusal after the open leaves that file empty.
+//! `open_receipt` preserves the contents of an existing regular file.
+//! A run refused before its first receipt write therefore keeps the receipt of an earlier run.
 //! When the path names no entry, the open creates the receipt with `O_TMPFILE` and links it at the name after its checks, so a refusal before the link leaves no entry.
 //! When the destination file system rejects `O_TMPFILE`, the error directs the user to precreate the receipt or choose a receipt path on a file system that supports `O_TMPFILE`.
 //! Receipt creation requests mode `0666`. The umask clears permission bits unless the directory has a default ACL, in which case the receipt inherits that ACL with permissions limited by `0666`.
