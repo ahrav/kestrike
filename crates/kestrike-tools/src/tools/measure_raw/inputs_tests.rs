@@ -62,6 +62,27 @@ fn each_unset_variable_is_refused_by_its_name() {
     }
 }
 
+/// Where several variables are unset, one refusal names each of them in the order the usage text
+/// lists the variables, so one start tells every variable that is still to set; a read that
+/// names the first of them alone is refused. The unset variables are named ahead of a value of
+/// another form.
+#[test]
+fn several_unset_variables_are_refused_together_by_their_names() {
+    let none = read(&BTreeMap::new()).expect_err("an empty environment is refused");
+    assert_eq!(
+        none,
+        "KESTRIKE_CELL_RUN, KESTRIKE_CELL_CLASS, KESTRIKE_CELL_COMMIT, KESTRIKE_CELL_DEVICE, \
+         KESTRIKE_CELL_BYTES, KESTRIKE_CELL_STATE, KESTRIKE_CELL_LIMIT_S, \
+         KESTRIKE_CELL_WORKLOAD, KESTRIKE_CELL_FIO and KESTRIKE_CELL_TOOLS are unset"
+    );
+    let two = refusal(|variables| {
+        variables.remove("KESTRIKE_CELL_TOOLS");
+        variables.remove("KESTRIKE_CELL_CLASS");
+        variables.insert("KESTRIKE_CELL_RUN", OsString::from("two words"));
+    });
+    assert_eq!(two, "KESTRIKE_CELL_CLASS and KESTRIKE_CELL_TOOLS are unset");
+}
+
 #[test]
 fn a_value_that_is_not_utf_8_is_refused_by_its_variable_s_name() {
     for name in complete().into_keys().chain(["KESTRIKE_CELL_TARGETS"]) {

@@ -11,6 +11,20 @@ pub(super) const LIMIT_MAX_S: u64 = 604_800;
 const RUN_MAX_BYTES: usize = 64;
 const COMMIT_DIGITS: usize = 40;
 
+/// The variables every measure needs, in the order the usage text lists them.
+const REQUIRED: [&str; 10] = [
+    "KESTRIKE_CELL_RUN",
+    "KESTRIKE_CELL_CLASS",
+    "KESTRIKE_CELL_COMMIT",
+    "KESTRIKE_CELL_DEVICE",
+    "KESTRIKE_CELL_BYTES",
+    "KESTRIKE_CELL_STATE",
+    "KESTRIKE_CELL_LIMIT_S",
+    "KESTRIKE_CELL_WORKLOAD",
+    "KESTRIKE_CELL_FIO",
+    "KESTRIKE_CELL_TOOLS",
+];
+
 /// `Lookup` returns the value of one environment variable, or `None` where it is unset.
 pub(super) type Lookup<'l> = &'l dyn Fn(&str) -> Option<OsString>;
 
@@ -60,7 +74,16 @@ fn number(name: &str, value: &str) -> Result<u64, String> {
 }
 
 impl Inputs {
+    /// Reads the variables through `lookup`. Where more than one variable of [`REQUIRED`] is unset,
+    /// the one refusal names each of them, ahead of every check of a value's form, so one start
+    /// tells its caller every variable that is still to set.
     pub(super) fn read(lookup: Lookup<'_>) -> Result<Inputs, String> {
+        let unset = REQUIRED.into_iter().filter(|name| lookup(name).is_none());
+        if let [first @ .., last] = &unset.collect::<Vec<_>>()[..]
+            && !first.is_empty()
+        {
+            return Err(format!("{} and {last} are unset", first.join(", ")));
+        }
         let path = |name: &str| required(lookup, name).and_then(|value| absolute(name, value));
         let run = required(lookup, "KESTRIKE_CELL_RUN")?;
         let named = |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-');

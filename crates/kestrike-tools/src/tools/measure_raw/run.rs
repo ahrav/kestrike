@@ -318,7 +318,8 @@ and where the lines are not written whole inside the limit or a signal is record
 write's return: standard output may then hold none of the lines, part of them or all of them,
 and cell-record states exit 0. Exit 2 for a command line of another form or a variable that is
 unset or of another form, with the usage lines and the variables above this text's blank line
-and the fault as the last line, and on a target other than 64-bit Linux on x86-64 or
+and the fault as the last line, which names each unset variable where several are unset, and
+on a target other than 64-bit Linux on x86-64 or
 aarch64, where the command is not built, with one line.
 -h or --help as the one argument prints this text on standard output, reads no variable and
 starts no step: exit 0, or 1 where the text is not written whole.
