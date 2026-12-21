@@ -912,7 +912,7 @@ fn plant_gone(
     (entry.kind, entry.instance) = (EventKind::Gone, Some(bound));
 }
 
-fn free_host(cell: &Cell, taken: &[Host]) -> Host {
+pub(super) fn free_host(cell: &Cell, taken: &[Host]) -> Host {
     let record = cell.shard(1);
     let named =
         |host: Host| host == record.owner || Some(host) == record.standby || taken.contains(&host);
