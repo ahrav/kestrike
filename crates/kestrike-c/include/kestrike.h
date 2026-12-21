@@ -282,7 +282,10 @@ typedef struct kestrike_pool {
  * One peer: its IPv4 address, four octets in network order, and its base UDP
  * port, a number in the host's byte order as the record's `port`, the
  * client's own base port, is: 9000 is written 9000, with no htons, and a
- * program that copies from a sockaddr_in passes ntohs(sin_port).
+ * program that copies from a sockaddr_in passes ntohs(sin_port). A start
+ * refuses a port only where the eight ports from it pass 65535, so it takes
+ * a port that went through htons in all but six cases, and the client then
+ * speaks on another port than the caller meant.
  */
 typedef struct kestrike_peer {
 	uint8_t address[4];
