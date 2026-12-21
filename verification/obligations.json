@@ -8012,7 +8012,8 @@
         "storage::device::spdk::hardware_tests::fence_premise::tests::custody::a_refused_line_said_behind_the_stop_is_given_up_at_its_bound_where_standard_error_takes_none",
         "storage::device::spdk::hardware_tests::fence_premise::tests::custody::a_controllers_event_of_an_earlier_poll_at_the_same_reading_is_not_in_the_meeting",
         "storage::device::spdk::hardware_tests::fence_premise::tests::custody::a_finish_under_an_expired_watchdog_joins_its_supervisor_ahead_of_the_guards_abort",
-        "storage::device::spdk::hardware_tests::fence_premise::tests::custody::a_meeting_that_holds_a_power_loss_abort_beside_an_aborted_write_is_not_counted"
+        "storage::device::spdk::hardware_tests::fence_premise::tests::custody::a_meeting_that_holds_a_power_loss_abort_beside_an_aborted_write_is_not_counted",
+        "storage::device::spdk::hardware_tests::fence_premise::tests::rounds::a_meeting_whose_writes_in_flight_all_end_with_a_reservation_conflict_reads_apart"
       ],
       "controls": [
         {

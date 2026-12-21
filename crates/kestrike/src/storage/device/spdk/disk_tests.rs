@@ -121,6 +121,8 @@ pub(super) struct Script {
     pub(super) detaching: Option<Box<dyn FnOnce()>>,
     /// The next connect runs the callback once it has recorded its options, before it answers.
     connecting: Option<Box<dyn FnOnce()>>,
+    /// The next disconnect, the call that starts a controller's disable, runs the callback before it answers.
+    disconnecting: Option<Box<dyn FnOnce()>>,
     /// Raw NVMe status words for the next completions; an empty queue answers success.
     pub(super) status: VecDeque<u16>,
     /// Accepted log-page commands awaiting an admin poll: callback, argument and payload.
@@ -446,6 +448,12 @@ impl Scripted {
     /// `hook` runs on this thread's next scripted connect, before the connect answers.
     pub(crate) fn on_connect(hook: Box<dyn FnOnce()>) {
         SCRIPT.with_borrow_mut(|script| script.connecting = Some(hook));
+    }
+
+    /// `hook` runs inside this thread's next scripted disconnect, the call that starts a controller's disable,
+    /// before the disconnect answers.
+    pub(crate) fn on_disconnect(hook: Box<dyn FnOnce()>) {
+        SCRIPT.with_borrow_mut(|script| script.disconnecting = Some(hook));
     }
 
     /// `hook` runs inside this thread's next scripted admin poll, after the poll's own completions and before the
@@ -842,6 +850,9 @@ unsafe impl Native for Scripted {
 
     unsafe fn disconnect(ctrlr: *mut sys::spdk_nvme_ctrlr) -> i32 {
         record(Call::Disconnect, ctrlr.addr());
+        if let Some(disconnecting) = SCRIPT.with_borrow_mut(|script| script.disconnecting.take()) {
+            disconnecting();
+        }
         let rc = SCRIPT.with_borrow_mut(|script| script.disconnect.pop_front().unwrap_or(0));
         answered(rc, Answer::Rc(rc))
     }
