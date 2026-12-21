@@ -536,6 +536,8 @@ mod escrow_model;
 mod extent_census_churn_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod facade_drop_tests;
+#[cfg(all(test, loom, target_os = "linux", target_pointer_width = "64"))]
+mod failed_write_model;
 #[cfg(any(all(target_os = "linux", target_pointer_width = "64"), all(test, loom)))]
 mod fill;
 #[cfg(all(test, loom))]
