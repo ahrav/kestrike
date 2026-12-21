@@ -488,9 +488,11 @@ pub(crate) fn local_records<'r>(
 }
 
 /// The binding a gated tenure demands of the local record: the record's own, its attachment included, where
-/// the record reads and its instance and volume are the locked mappings file's; else the mappings file's
+/// the record decodes and its instance and volume are the locked mappings file's; else the mappings file's
 /// instance and volume, each empty where the file gives none, with an empty attachment, which no record holds.
-/// So the tenure compares a record's attachment with nothing but itself.
+/// So the tenure compares a record's attachment with nothing but itself. The record's binding is taken between
+/// its decode and the read of its refusal marker, so a record whose own marker is retained keeps its binding,
+/// and the tenure's local step refuses it as `Retained`.
 pub(crate) fn local_binding(lock: &crate::bind::OwnerLock) -> Binding {
     let mappings = lock.mappings().ok();
     let volume = (mappings
@@ -502,14 +504,18 @@ pub(crate) fn local_binding(lock: &crate::bind::OwnerLock) -> Binding {
         volume: volume.unwrap_or_default(),
         attachment: String::new(),
     };
-    match LocalSource::local(lock) {
-        Ok(record)
-            if (
-                record.binding().instance.as_str(),
-                record.binding().volume.as_str(),
-            ) == (mapped.instance.as_str(), mapped.volume.as_str()) =>
+    let stored = std::cell::RefCell::new(None);
+    // The read's answer decides nothing here: `live` sees each record that decodes, whatever its marker reads.
+    let _ = LocalSource::local_where(lock, &|record| {
+        *stored.borrow_mut() = Some(record.binding().clone());
+        Ok(())
+    });
+    match stored.into_inner() {
+        Some(binding)
+            if (binding.instance.as_str(), binding.volume.as_str())
+                == (mapped.instance.as_str(), mapped.volume.as_str()) =>
         {
-            record.binding().clone()
+            binding
         }
         _ => mapped,
     }

@@ -468,8 +468,11 @@ labels! {
 
 labels! {
     /// The check that refused the last recovery attempt: one label per top-level check variant of the restart, the
-    /// takeover and the fresh first acquisition, a variant name the sequences share reading as one label. The
-    /// restart's `Lineage` refusals read `RecordedHolder`, the hold they share with a recorded holder.
+    /// takeover and the fresh first acquisition, a variant name the sequences share reading as one label. Three
+    /// kinds of variant read another label than their name's. The restart's `Lineage` refusals read
+    /// `RecordedHolder`, the hold they share with a recorded holder. The `Reach` of the restart and of the fresh first
+    /// acquisition reads `Records`. The fresh first acquisition's `PageCap` reads `Fencing`, the label of the fence's
+    /// refusal of the same page cap.
     RecoveryCheck, CHECKS, [
         Records, Deposed, RecordedHolder, Unheld, Fresh, Volume, Exhausted, SuffixOnly, Local, Driver, Ready,
         HostId, FirstReport, NotHolding, Unobserved, Bump, Preempt, SecondReport, NotSole, Coverage, Stale,
