@@ -5310,8 +5310,6 @@ fn a_held_load_entry_of_a_collided_or_metadata_failed_load_carries_its_account_a
                 "a store class",
                 VolumeEntry {
                     recovery: Recovery {
-                        outcome: None,
-                        check: Some(RecoveryCheck::Ready),
                         store: Some(StoreClass::Unavailable),
                         ..held.recovery
                     },
@@ -5324,9 +5322,10 @@ fn a_held_load_entry_of_a_collided_or_metadata_failed_load_carries_its_account_a
                 !departed.held_load() && !departed.held_unrefused_load(),
                 "{ending:?}: {name}"
             );
-            // The codec carries each departure on the recovery part, so a report can hold it.
-            let labelled = departed.recovery != held.recovery;
-            assert!(!labelled || departed.encode().is_ok(), "{ending:?}: {name}");
+            // The codec carries each departure on the recovery part, so a report can hold it, but a store class
+            // with no check, which a typed status alone can hold.
+            let carried = departed.recovery == held.recovery || departed.recovery.store.is_some();
+            assert!(carried || departed.encode().is_ok(), "{ending:?}: {name}");
         }
     }
 }

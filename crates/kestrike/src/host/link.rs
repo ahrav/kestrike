@@ -660,7 +660,8 @@ impl StatusCell {
     /// the second's, and `None` when the cell is empty or the owner thread holds it. A call that loads a false flag
     /// returns without the lock, and the flag clears only on a take that leaves both slots empty. The agent's
     /// caller takes twice in a turn and stops at the first `None`, so both slots reach the agent in that turn; a
-    /// caller that takes once loses no status and passes the final status at its next take.
+    /// caller that takes once passes the final status at its next take, unless a successor's publication discards
+    /// it first.
     pub fn take(&self) -> Option<Status> {
         if !self.full.load(Ordering::Relaxed) {
             return None;
