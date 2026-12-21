@@ -476,6 +476,9 @@ struct Judgment {
     past_bound: usize,
     /// Committed page values that encode past the page cap.
     past_cap: usize,
+    /// Committed page values that read saturated beside entries, a form that a fence refuses as malformed and that
+    /// `Coverage::of_pages` reads as blocking its whole page.
+    saturated_beside_entries: usize,
     /// Successors whose fence withdrew on a malformed stored page. A refusal of another cause, a refused
     /// construction, a store error or a newer fence, has no source in these replays, and the judgment panics on one
     /// with its cause.
@@ -579,6 +582,8 @@ impl Judgment {
             for value in &values {
                 self.past_bound += usize::from(most_intervals(value) > bound);
                 self.past_cap += usize::from(value.encoded_len() > cap);
+                self.saturated_beside_entries +=
+                    usize::from(value.saturated && !value.entries.is_empty());
             }
             for pair in values.windows(2) {
                 self.shrunk += usize::from(below(at, &pair[1], &pair[0]));
@@ -600,8 +605,9 @@ fn judged(cases: std::ops::Range<u64>, plant: IndexPlant) -> Judgment {
 /// blocked set of the stored pages behind its own step and behind the last step, is covered by the fencing's own
 /// coverage behind its own step and each later one, and is covered by a successor that fenced every page; no
 /// committed page value lies below the value it replaced, none passes the tenure's interval bound, read as at least
-/// 1, or the page cap, and every successor fences. Each history is judged alone, so a history that fails its
-/// judgment is named by its case. Both runs acknowledge the same count of entries, above zero.
+/// 1, or the page cap, none reads saturated beside entries, and every successor fences. Each history is judged
+/// alone, so a history that fails its judgment is named by its case. Both runs acknowledge the same count of
+/// entries, above zero.
 #[test]
 fn an_acknowledged_entry_stays_blocked_in_the_stored_pages_the_fencing_and_a_successor() {
     let [used, unused] = [IndexPlant::Used, IndexPlant::Unused].map(|plant| {
@@ -672,11 +678,11 @@ fn a_merge_that_keeps_the_new_entry_alone_loses_acknowledged_entries_in_the_stor
 
 /// Under an index one write stale that names the current version and chunk count, which changes the page bytes of
 /// some histories, no acknowledged entry is lost to the stored pages, to the fencing's coverage or to a successor
-/// that fenced, and no committed page value lies below the value it replaced. A refused successor covers nothing
-/// to judge, so the loss at a successor is read over the successors that fenced. Every successor ends fenced or
-/// refused, and the run acknowledges entries. Each history is judged alone, so a history that fails its judgment is
-/// named by its case. The test prints, and does not assert, the count of histories that committed a page value
-/// past the interval bound and the count of successors refused.
+/// that fenced, and no committed page value lies below the value it replaced or reads saturated beside entries. A
+/// refused successor covers nothing to judge, so the loss at a successor is read over the successors that fenced.
+/// Every successor ends fenced or refused, and the run acknowledges entries. Each history is judged alone, so a
+/// history that fails its judgment is named by its case. The test prints, and does not assert, the count of
+/// histories that committed a page value past the interval bound and the count of successors refused.
 #[test]
 fn an_index_one_write_stale_under_the_current_version_loses_no_acknowledged_entry() {
     let (mut acknowledged, mut histories_past_bound, mut refused) = (0, 0, 0);
@@ -689,8 +695,13 @@ fn an_index_one_write_stale_under_the_current_version_loses_no_acknowledged_entr
             judgment.lost_at_successor,
         );
         assert_eq!(
-            (losses, judgment.shrunk, judgment.unresolved),
-            ((0, 0, 0, 0), 0, 0),
+            (
+                losses,
+                judgment.shrunk,
+                judgment.saturated_beside_entries,
+                judgment.unresolved
+            ),
+            ((0, 0, 0, 0), 0, 0, 0),
             "case {case}: {judgment:?}"
         );
         acknowledged += judgment.acknowledged;
