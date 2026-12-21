@@ -9,7 +9,9 @@ use std::time::{Duration, Instant};
 
 use super::super::store::tests::{Held, remove, state};
 use super::*;
-use crate::bind::fixture::quiet_noting;
+use crate::bind::configfs_pin_tests::{NO_MOUNT, in_a_copy_by};
+use crate::bind::fixture::{not_run, quiet_noting, run_body};
+use crate::bind::held_directory_tests::{OWNER_ALONE, default_acl};
 
 /// Opens the receipt under the owner lock of `state`, as the soak does.
 ///
@@ -399,50 +401,101 @@ fn a_new_receipt_has_the_mode_of_a_create_under_the_calling_thread_s_umask_read_
     });
 }
 
-const DEFAULT_ACL: &std::ffi::CStr = c"system.posix_acl_default";
+#[test]
+fn a_directory_that_makes_no_unnamed_file_refuses_with_the_requirement_and_the_two_acts() {
+    let path = Path::new("/receipts/fresh");
+    for code in [libc::EOPNOTSUPP, libc::EISDIR] {
+        let error = io::Error::from_raw_os_error(code);
+        assert_eq!(
+            unstaged(path, &error),
+            format!(
+                "receipt: /receipts/fresh: a receipt that does not exist yet needs a directory whose file \
+                 system makes a file with no name (O_TMPFILE): {error}; create the file first, which the run \
+                 then opens and empties, or name a directory of another file system"
+            ),
+            "the refusal behind `openat` error {code}"
+        );
+    }
+    assert_eq!(
+        unstaged(path, &io::Error::from_raw_os_error(libc::ENOSPC)),
+        "/receipts/fresh cannot be created",
+        "the refusal behind another `openat` error"
+    );
+}
 
-/// `system.posix_acl_default` stores version 2 followed by owner, owning-group and other entries. Each entry
-/// contains a tag, permission bits and the undefined ID. `OWNER_ALONE` is `user::rw-,group::---,other::---`.
-const OWNER_ALONE: [u8; 28] = [
-    2, 0, 0, 0, 1, 0, 6, 0, 255, 255, 255, 255, 4, 0, 0, 0, 255, 255, 255, 255, 32, 0, 0, 0, 255,
-    255, 255, 255,
-];
+#[test]
+fn a_new_receipt_is_refused_where_its_directory_s_default_acl_cannot_be_read_and_no_file_is_made() {
+    let state = state("receipt-unread-acl");
+    let outside = state.with_extension("receipts");
+    fs::create_dir(&outside).unwrap();
+    let (fresh, standing) = (outside.join("fresh"), outside.join("standing"));
+    fs::write(&standing, b"an earlier receipt").unwrap();
+    let unread = io::Error::from_raw_os_error(libc::EIO);
+    UNREAD_ACL.set(Some(libc::EIO));
+    let (refused, stages) = staging(|| open(&fresh, &state).err());
+    let spent = UNREAD_ACL.take();
+    let left = (lookup(&fresh), fs::read_dir(&outside).unwrap().count());
+    UNREAD_ACL.set(Some(libc::EIO));
+    let existing = open(&standing, &state).map(drop);
+    let unspent = UNREAD_ACL.take();
+    let emptied = read(&standing);
+    fs::remove_dir_all(&outside).unwrap();
+    remove(&state);
+    assert_eq!(
+        (refused, stages, spent, left),
+        (
+            Some(format!(
+                "receipt: {}: the default ACL of the receipt's directory: {unread}",
+                fresh.display()
+            )),
+            0,
+            None,
+            (Some(std::io::ErrorKind::NotFound), 1)
+        ),
+        "a receipt that does not exist yet: (the refusal, the files the open staged, the scripted error left \
+         unspent, (the lookup of the receipt's name, the entries of its directory))"
+    );
+    assert_eq!(
+        (existing, unspent, emptied),
+        (Ok(()), Some(libc::EIO), Ok(Vec::new())),
+        "an existing receipt: (the open, the scripted error left unspent, the receipt's bytes)"
+    );
+}
+
 /// `GROUP_WRITES` is `user::rw-,group::rw-,other::r--` in the layout of [`OWNER_ALONE`].
 const GROUP_WRITES: [u8; 28] = [
     2, 0, 0, 0, 1, 0, 6, 0, 255, 255, 255, 255, 4, 0, 6, 0, 255, 255, 255, 255, 32, 0, 4, 0, 255,
     255, 255, 255,
 ];
 
-fn default_acl(directory: &Path, acl: &[u8]) -> io::Result<()> {
-    let path = std::ffi::CString::new(directory.as_os_str().as_bytes()).unwrap();
-    // SAFETY: `path` and the attribute's name are NUL-terminated strings and `acl` is readable for its length;
-    // each outlives the call.
-    let set = unsafe {
-        libc::setxattr(
-            path.as_ptr(),
-            DEFAULT_ACL.as_ptr(),
-            acl.as_ptr().cast(),
-            acl.len(),
-            0,
-        )
-    };
-    if set != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
+/// `named_group` is `user::rw-,group::---,group:<group>:r--,mask::r--,other::---` in the layout of
+/// [`OWNER_ALONE`]. The named group's entry holds the group's ID in place of the undefined ID.
+fn named_group(group: u32) -> Vec<u8> {
+    let [low, second, third, high] = group.to_le_bytes();
+    vec![
+        2, 0, 0, 0, 1, 0, 6, 0, 255, 255, 255, 255, 4, 0, 0, 0, 255, 255, 255, 255, 8, 0, 4, 0,
+        low, second, third, high, 16, 0, 4, 0, 255, 255, 255, 255, 32, 0, 0, 0, 255, 255, 255, 255,
+    ]
 }
 
 /// With a directory default ACL, the file system derives a new file's permissions from the requested mode and
-/// the ACL. Receipt creation requests `0o666 & !umask`, so the receipt's mode equals the control's `& !umask`.
+/// the ACL, in the umask's place. Receipt creation requests `0o666` there, so the receipt's mode equals the
+/// control's.
 #[test]
-fn a_new_receipt_in_a_directory_with_a_default_acl_holds_no_permission_that_acl_withholds() {
-    use crate::bind::fixture::{not_run, run_body};
+fn a_new_receipt_in_a_directory_with_a_default_acl_has_the_mode_of_a_plain_create_there() {
     use std::os::unix::fs::MetadataExt;
-    let id = "soak::receipt::tests::a_new_receipt_in_a_directory_with_a_default_acl_holds_no_permission_that_acl_withholds";
+    let id = "soak::receipt::tests::a_new_receipt_in_a_directory_with_a_default_acl_has_the_mode_of_a_plain_create_there";
     run_body(id, Duration::from_secs(10), || {
-        let rows = [
-            ("user::rw-,group::---,other::---", OWNER_ALONE, 0o022),
-            ("user::rw-,group::rw-,other::r--", GROUP_WRITES, 0o027),
+        // SAFETY: `getegid` has no caller-side safety preconditions.
+        let named = named_group(unsafe { libc::getegid() });
+        let rows: [(&str, &[u8], u32); 3] = [
+            ("user::rw-,group::---,other::---", &OWNER_ALONE, 0o022),
+            ("user::rw-,group::rw-,other::r--", &GROUP_WRITES, 0o027),
+            (
+                "user::rw-,group::---,group:<the caller's group>:r--,mask::r--,other::---",
+                &named,
+                0o077,
+            ),
         ];
         let octal = |mode: u32| format!("{mode:04o}");
         let mut seen = Vec::new();
@@ -453,7 +506,7 @@ fn a_new_receipt_in_a_directory_with_a_default_acl_holds_no_permission_that_acl_
             let outside = state.with_extension("receipts");
             fs::create_dir(&outside).unwrap();
             let (receipt, control) = (outside.join("fresh"), outside.join("control"));
-            let set = default_acl(&outside, &stored).map_err(|error| error.raw_os_error());
+            let set = default_acl(&outside, stored).map_err(|error| error.raw_os_error());
             let opened = set.is_ok().then(|| {
                 let created = fs::OpenOptions::new()
                     .write(true)
@@ -483,7 +536,8 @@ fn a_new_receipt_in_a_directory_with_a_default_acl_holds_no_permission_that_acl_
             seen,
             [
                 (rows[0].0, octal(0o022), Ok(()), took(0o600, 0o600)),
-                (rows[1].0, octal(0o027), Ok(()), took(0o664, 0o640)),
+                (rows[1].0, octal(0o027), Ok(()), took(0o664, 0o664)),
+                (rows[2].0, octal(0o077), Ok(()), took(0o640, 0o640)),
             ],
             "(the directory's default ACL, the umask, the ACL was set, (the receipt's open, the mode of [a file \
              created there with `O_CREAT | O_EXCL` and 0666, the published receipt]))"
@@ -2820,6 +2874,13 @@ fn make_socket(path: &Path) {
     );
 }
 
+fn no_reader(receipt: &Path, kind: &str) -> String {
+    format!(
+        "KESTRIKE_SOAK_RECEIPT names a FIFO with no reader or a socket: {} is {kind}",
+        receipt.display()
+    )
+}
+
 /// A blocking write-only open of a FIFO with no reader waits until a reader opens it, and the soak holds the owner
 /// lock across the receipt's open, so the child's deadline bounds how long that open may take.
 #[test]
@@ -2845,9 +2906,14 @@ fn a_receipt_at_a_fifo_with_no_reader_or_a_socket_is_refused_inside_the_deadline
             let entries = records(&state);
             drop((listener, held));
             remove(&state);
-            let refused =
-                Some("KESTRIKE_SOAK_RECEIPT names a FIFO with no reader or a socket".to_owned());
-            assert_eq!(refusals, [refused.clone(), refused.clone(), refused]);
+            assert_eq!(
+                refusals,
+                [
+                    Some(no_reader(&fifo, "a FIFO with no reader")),
+                    Some(no_reader(&link, "a FIFO with no reader")),
+                    Some(no_reader(&socket, "a socket")),
+                ]
+            );
             assert_eq!(
                 kinds,
                 [
@@ -2860,6 +2926,59 @@ fn a_receipt_at_a_fifo_with_no_reader_or_a_socket_is_refused_inside_the_deadline
             assert_eq!(
                 entries, 3,
                 "the refused opens create no entry beside the lock"
+            );
+        },
+    );
+}
+
+/// Where standard output is a stream socket, `/dev/stdout` names it through a link to the process's descriptor.
+/// `journal` models that descriptor link. For `relative`, the refusal preserves the `./` component.
+#[test]
+fn the_refusal_of_a_fifo_with_no_reader_or_a_socket_names_the_receipt_s_path_and_the_kind_of_stream()
+ {
+    in_child(
+        "soak::receipt::tests::the_refusal_of_a_fifo_with_no_reader_or_a_socket_names_the_receipt_s_path_and_the_kind_of_stream",
+        || {
+            let state = state("receipt-stream-text");
+            let (fifo, journal) = (state.join("fifo"), state.join("journal"));
+            let relative = state.join(".").join("journal");
+            make_fifo(&fifo);
+            let (ours, theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+            let descriptor = format!("/proc/self/fd/{}", ours.as_raw_fd());
+            std::os::unix::fs::symlink(&descriptor, &journal).unwrap();
+            let kind = fs::metadata(&journal).map(|named| named.file_type().is_socket());
+            let refusals = [&fifo, &journal, &relative].map(|receipt| open(receipt, &state).err());
+            let entries = records(&state);
+            drop((ours, theirs));
+            remove(&state);
+            assert_eq!(
+                kind.map_err(|error| error.kind()),
+                Ok(true),
+                "premise: the link leads to a socket"
+            );
+            assert_eq!(
+                refusals,
+                [
+                    Some(format!(
+                        "KESTRIKE_SOAK_RECEIPT names a FIFO with no reader or a socket: {} is a FIFO with no \
+                         reader",
+                        fifo.display()
+                    )),
+                    Some(format!(
+                        "KESTRIKE_SOAK_RECEIPT names a FIFO with no reader or a socket: {} is a socket",
+                        journal.display()
+                    )),
+                    Some(format!(
+                        "KESTRIKE_SOAK_RECEIPT names a FIFO with no reader or a socket: {} is a socket",
+                        relative.display()
+                    )),
+                ],
+                "the refusal of (a FIFO with no reader, a link to a stream socket's descriptor, that link \
+                 through another spelling of its path)"
+            );
+            assert_eq!(
+                entries, 2,
+                "the refused opens create no entry beside the FIFO and the link"
             );
         },
     );
@@ -3183,7 +3302,7 @@ fn blocking_returns_a_failed_flag_clear_with_its_error() {
 }
 
 #[test]
-fn fifo_or_socket_answers_false_where_its_lookup_fails() {
+fn stream_names_no_kind_where_its_lookup_fails() {
     let state = state("receipt-kind-lookup");
     let (absent, dangling) = (state.join("absent"), state.join("dangling"));
     std::os::unix::fs::symlink(&absent, &dangling).unwrap();
@@ -3192,12 +3311,12 @@ fn fifo_or_socket_answers_false_where_its_lookup_fails() {
     std::os::unix::fs::symlink(&fifo, &linked).unwrap();
     let answers = [&absent, &dangling, &linked].map(|named| {
         let entry = Entry::of(named);
-        entry.map(|entry| entry.fifo_or_socket()).ok()
+        entry.map(|entry| entry.stream()).ok()
     });
     remove(&state);
     assert_eq!(
         answers,
-        [Some(false), Some(false), Some(true)],
+        [Some(None), Some(None), Some(Some("a FIFO with no reader"))],
         "a link to a FIFO answers by its target, so the dangling link answers by its failed lookup"
     );
 }
@@ -4156,13 +4275,11 @@ fn covered_open(
 /// A dedicated child isolates the fork from the test runner.
 #[test]
 fn a_store_record_under_a_mount_point_refuses_a_receipt_that_links_it_and_keeps_its_bytes() {
-    use crate::bind::configfs_pin_tests::{NO_MOUNT, in_a_copy_by};
-    use crate::bind::fixture::{not_run, run_body};
-    use std::os::unix::fs::DirBuilderExt;
     run_body(
         "soak::receipt::tests::a_store_record_under_a_mount_point_refuses_a_receipt_that_links_it_and_keeps_its_bytes",
         MOUNT_DEADLINE,
         || {
+            use std::os::unix::fs::DirBuilderExt;
             let until = Instant::now() + (MOUNT_DEADLINE - MOUNT_STOP);
             let mut seen = Vec::new();
             let mut expected = Vec::new();
@@ -4302,13 +4419,11 @@ fn bound_open(state: &Path, receipt: &Path, when: &str, note: &Path) -> i32 {
 
 #[test]
 fn a_store_bound_over_itself_around_the_run_s_first_open_or_behind_the_scan_refuses_the_receipt() {
-    use crate::bind::configfs_pin_tests::{NO_MOUNT, in_a_copy_by};
-    use crate::bind::fixture::{not_run, run_body};
-    use std::os::unix::fs::DirBuilderExt;
     run_body(
         "soak::receipt::tests::a_store_bound_over_itself_around_the_run_s_first_open_or_behind_the_scan_refuses_the_receipt",
         MOUNT_DEADLINE,
         || {
+            use std::os::unix::fs::DirBuilderExt;
             let until = Instant::now() + (MOUNT_DEADLINE - MOUNT_STOP);
             let mut seen = Vec::new();
             let mut expected = Vec::new();

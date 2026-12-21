@@ -272,7 +272,7 @@ mod group_hardware_tests;
 mod guest_tests;
 mod held_directory;
 #[cfg(test)]
-mod held_directory_tests;
+pub(crate) mod held_directory_tests;
 #[cfg(test)]
 mod held_sysfs_tests;
 mod host;

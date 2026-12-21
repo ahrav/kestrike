@@ -100,11 +100,20 @@ fn opened(path: &Path, state: &OwnerLock, store: &Hold) -> Result<File, String> 
             if let Some(change) = BEHIND_UMASK.take() {
                 change();
             }
-            let file = entry.stage(mask).map_err(|error| unstaged(path, &error))?;
+            let mode = entry.mode(mask).map_err(|error| {
+                format!(
+                    "receipt: {}: the default ACL of the receipt's directory: {error}",
+                    path.display()
+                )
+            })?;
+            let file = entry.stage(mode).map_err(|error| unstaged(path, &error))?;
             (file, true)
         }
-        Err(error) if error.raw_os_error() == Some(libc::ENXIO) && entry.fifo_or_socket() => {
-            return Err(NO_READER.to_owned());
+        Err(error) if error.raw_os_error() == Some(libc::ENXIO) => {
+            return Err(match entry.stream() {
+                Some(kind) => format!("{NO_READER}: {} is {kind}", path.display()),
+                None => cannot(),
+            });
         }
         Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
             return Err(format!("receipt: {}: {error}", path.display()));
@@ -206,16 +215,19 @@ impl<'p> Entry<'p> {
         self.directory.entry(self.name, flags, 0o666)
     }
 
-    /// `fifo_or_socket` follows a final symbolic link and answers `true` for a FIFO or a socket. The lookup follows
-    /// the failed open, so replacing the entry between open and lookup can change the refusal text; the caller
-    /// refuses the open either way. A failed lookup answers `false`.
-    fn fifo_or_socket(&self) -> bool {
-        self.directory
-            .target_metadata(self.name)
-            .is_ok_and(|named| {
-                let kind = named.file_type();
-                kind.is_fifo() || kind.is_socket()
-            })
+    /// `stream` follows a final symbolic link and names the kind of stream there, [`FIFO`] or [`SOCKET`], and
+    /// answers `None` for every other kind and for a failed lookup. The lookup follows the failed open, so
+    /// replacing the entry between open and lookup can change the refusal text; the caller refuses the open
+    /// either way.
+    fn stream(&self) -> Option<&'static str> {
+        let kind = self.directory.target_metadata(self.name).ok()?.file_type();
+        if kind.is_fifo() {
+            Some(FIFO)
+        } else if kind.is_socket() {
+            Some(SOCKET)
+        } else {
+            None
+        }
     }
 
     fn still_parent(&self) -> Result<(), String> {
@@ -231,11 +243,26 @@ impl<'p> Entry<'p> {
         Ok(())
     }
 
-    /// `mask` records the calling thread's umask before staging.
-    fn stage(&self, mask: u32) -> io::Result<File> {
+    /// `mode` returns the mode the receipt's create requests: `0o666` where the receipt's directory carries a
+    /// default ACL, which the file system applies in the umask's place, and `0o666 & !mask` elsewhere, so the
+    /// staged file takes the mode of a file created at the name with `O_CREAT` and `0o666`. `mask` is the
+    /// calling thread's umask.
+    fn mode(&self, mask: u32) -> io::Result<u32> {
+        #[cfg(test)]
+        if let Some(code) = UNREAD_ACL.take() {
+            return Err(io::Error::from_raw_os_error(code));
+        }
+        Ok(if self.directory.inherits_acl()? {
+            0o666
+        } else {
+            0o666 & !mask
+        })
+    }
+
+    fn stage(&self, mode: u32) -> io::Result<File> {
         #[cfg(test)]
         STAGE_CALLS.set(STAGE_CALLS.get() + 1);
-        self.directory.unnamed_with(0o666 & !mask)
+        self.directory.unnamed_with(mode)
     }
 
     /// `published` opens the receipt's name as the link itself and compares the opened entry with `file` by
@@ -274,7 +301,8 @@ fn unstaged(path: &Path, error: &io::Error) -> String {
     match error.raw_os_error() {
         Some(libc::EOPNOTSUPP | libc::EISDIR) => format!(
             "receipt: {}: a receipt that does not exist yet needs a directory whose file system makes a file with \
-             no name (O_TMPFILE): {error}",
+             no name (O_TMPFILE): {error}; create the file first, which the run then opens and empties, or name a \
+             directory of another file system",
             path.display()
         ),
         _ => format!("{} cannot be created", path.to_string_lossy()),
@@ -284,6 +312,8 @@ fn unstaged(path: &Path, error: &io::Error) -> String {
 const MOVED: &str = "receipt: the receipt's path names another entry than the one opened";
 const LINKED: &str = "the staged file holds a link";
 const NO_READER: &str = "KESTRIKE_SOAK_RECEIPT names a FIFO with no reader or a socket";
+const FIFO: &str = "a FIFO with no reader";
+const SOCKET: &str = "a socket";
 const UMASK_SOURCE: &str = "/proc/thread-self/status";
 
 const UMASK_BYTES: usize = 64 * 1024;
@@ -826,6 +856,9 @@ thread_local! {
     /// `Entry::published` returns this error number in place of its metadata reads on the calling thread's next
     /// call that opens the receipt's name.
     static UNREAD_NAME: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
+    /// When set, `UNREAD_ACL` makes the calling thread's next `Entry::mode` call return an `io::Error` with the
+    /// stored OS error code before reading the default ACL.
+    static UNREAD_ACL: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
     /// `umask` reads this path in place of [`UMASK_SOURCE`] on the calling thread's next call.
     static UMASK_AT: std::cell::Cell<Option<std::path::PathBuf>> = const { std::cell::Cell::new(None) };
     /// `read_once` simulates `EINTR` for the calling thread's next `INTERRUPTED_READS` attempts, ahead of the
