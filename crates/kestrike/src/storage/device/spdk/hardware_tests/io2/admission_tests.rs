@@ -2,9 +2,11 @@
 
 use std::time::Duration;
 
-use super::super::cell::binding::{BOOT, Binder, Host, INSTANCE, OwnerLock};
-use super::super::cell::measure::{Reads, Steps};
+use super::super::cell::binding::{BOOT, Binder, Host, INSTANCE, OwnerLock, mappings_path};
+use super::super::cell::measure::{Reads, Steps, device};
 use super::admission::{KIND, admitted};
+use super::measure::entered;
+use super::measure_tests::{inputs, lock_busy, once_free};
 use super::tenure_tests::Dir;
 
 fn unset(_: &str) -> Option<std::ffi::OsString> {
@@ -13,18 +15,11 @@ fn unset(_: &str) -> Option<std::ffi::OsString> {
 
 /// `release`'s answer, asked again for up to ten seconds while it reads the owner lock as held by another. A child process that another case of this test process starts holds a copy of each of the process's descriptors until its `exec`, the descriptor of an owner lock this case released among them, and the lock reads as held until then.
 fn released_once_free<T>(release: impl Fn() -> Result<T, String>) -> Result<T, String> {
-    let asked = std::time::Instant::now();
-    loop {
-        match release() {
-            Err(held)
-                if held == "release: the owner lock: WouldBlock"
-                    && asked.elapsed() < Duration::from_secs(10) =>
-            {
-                std::thread::sleep(Duration::from_millis(1));
-            }
-            answered => return answered,
-        }
-    }
+    let held = |answered: &Result<T, String>| {
+        let busy = "release: the owner lock: WouldBlock";
+        answered.as_ref().is_err_and(|held| held == busy)
+    };
+    once_free(release, held)
 }
 
 /// The kind admits the word `io2` and refuses every other word, the binder's `ebs` among them, by its own reason; a variable that names an ENI is refused ahead of the word. No refusal writes an entry.
@@ -85,7 +80,37 @@ fn the_kind_s_steps_answer_as_the_binder_s_own() {
     }
     let none = || Duration::ZERO;
     let unreleased = released_once_free(|| Steps::release(&binder, serial, None, &none));
-    assert!(unreleased.is_err(), "premise: no record holds the volume");
+    // Matching owner-lock refusals would otherwise satisfy the comparison of the two releases.
+    assert_eq!(
+        unreleased,
+        Err("release: the mappings file: mappings".to_owned()),
+        "premise: the owner lock is free and no record holds the volume"
+    );
     let kind_s = released_once_free(|| Steps::release(&steps, serial, None, &none));
     assert_eq!(kind_s, unreleased);
+}
+
+/// Under the cell's mark of an unproven stop the measure case of the kind is refused at its admission and binds nothing. The case `characterize` of this module leaves that mark, the entry `cell-unstopped` with the boot's id, where the end of its writer is not proven. With it in the state directory, the entry of the measure case, by the kind's steps and the cell's probe as the case's driver calls them, is refused in the cell's words on an unproven stop: the mark stays, and no record of a binding is written.
+#[test]
+fn a_mark_of_an_unproven_stop_refuses_the_kind_s_measure_at_its_admission() {
+    use std::os::unix::fs::MetadataExt;
+    let (root, state) = (Dir::new(), Dir::new());
+    let host = Host::rooted(root.path(), INSTANCE, BOOT);
+    let steps = admitted(&unset, host, state.path(), "io2");
+    let steps = steps.unwrap_or_else(|refused| panic!("{refused}"));
+    let mark = state.path().join("cell-unstopped");
+    std::fs::write(&mark, BOOT).unwrap();
+    let base = inputs(state.path(), false).base();
+    let owner = std::fs::metadata(state.path()).unwrap().uid();
+    let entry = || entered(&base, owner, |lock| device(&base, &steps, lock)).map(drop);
+    // An attempt that another case's child process holds off for a moment, by its copy of a descriptor of the owner lock, is made again.
+    let refused = once_free(entry, lock_busy).expect_err("the mark refuses the entry");
+    assert!(
+        refused.ends_with(
+            "a driver's stop was unproven in this boot: reboot the host before the next bind"
+        ),
+        "{refused}"
+    );
+    assert_eq!(std::fs::read_to_string(&mark).unwrap(), BOOT);
+    assert!(!mappings_path(state.path()).exists(), "nothing was bound");
 }

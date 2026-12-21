@@ -484,22 +484,34 @@ fn sharded(name: &str, built: &super::RunnerCases<'_>, shard: &Value) {
     assert!(shard_cases(built, 1 - shard).is_err(), "{name}");
 }
 
-/// Each cited Quint control appears in exactly one source: the recorded controls or
-/// `added_cases.json`. For recorded controls, the registry outcome matches both the row's
-/// `control_text` and [`outcome`] for the case built from the row's `case` field. The
+/// Each cited Quint control of a recorded family appears in exactly one source: the recorded
+/// controls or `added_cases.json`. For recorded controls, the registry outcome matches both the
+/// row's `control_text` and [`outcome`] for the case built from the row's `case` field. The
 /// rows that the recorded document's member `written` lists were written by hand: for each of
 /// them this test holds the row's `control_text` to [`outcome`] for the row's case and to the
 /// registry's entry, and the row's `shard` to the shard in which [`shard_cases`] selects the case.
 /// For added controls, the registry outcome matches both the row's `outcome` and [`outcome`] for the
 /// runner's case of that name.
+///
+/// The comparison covers cited controls of recorded families. For each family listed in
+/// `tests/quint_starts/born_in_rust.json`, `tests/quint_<family>_cli.rs` checks registry entries against
+/// the tool's listing, and the receipt verifier checks each control's violation text at admission.
 #[test]
 fn each_cited_control_entry_is_its_control_text() {
     let obligations = tree_json("verification/obligations.json");
+    let born = crate::quint_check::names_tests::born();
+    let runner = crate::quint_check::DISPATCH.cases(&top().join("quint"));
+    let runner = runner.expect("the runner lists its cases");
+    let listed = |name: &str| {
+        let mut own = runner.iter().map(Case::fields);
+        own.any(|f| f.name == name && born.iter().any(|b| b.family == f.family))
+    };
     let cited: BTreeSet<&str> = array(get(&obligations, "records"))
         .iter()
         .filter(|record| text(get(record, "job")) == "quint")
         .flat_map(|record| array(get(record, "controls")))
         .map(|control| text(get(control, "test")))
+        .filter(|name| !listed(name))
         .collect();
     assert!(!cited.is_empty());
     let controls = array(get(&RECORDED, "controls"));

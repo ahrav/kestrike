@@ -784,7 +784,7 @@ fn members(value: Option<&Value>) -> Option<Vec<(&Text, &Value)>> {
     }
 }
 
-fn entries<'a>(value: &'a Value, path: &[&str]) -> Vec<(&'a Text, &'a Value)> {
+pub(super) fn entries<'a>(value: &'a Value, path: &[&str]) -> Vec<(&'a Text, &'a Value)> {
     members(at(value, path)).unwrap_or_default()
 }
 
@@ -904,6 +904,10 @@ fn loom_keys(loaded: &Loaded) -> Result<Vec<Text>, Error> {
 }
 
 const CELL_DIRECTORY: &str = "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/";
+/// The directory of the tool `baseline-executor`. Each file of it may name the measure tick's variable,
+/// and its `environment.rs`, which sets the variable on the one build of a baseline's executor, must:
+/// a setter that no longer names it would build that executor at the test build's tick.
+const BASELINE_TOOL: &str = "crates/kestrike-tools/src/tools/baseline_executor/";
 const WARM: &str = "crates/kestrike/src/storage/volume/warm.rs";
 
 /// `tracked` lists Git-tracked paths under `top`. Git inherits the caller's environment except for
@@ -1073,17 +1077,19 @@ fn measure_problems(
         } else if path != WARM
             && path != "scripts/test-registry.json"
             && !path.starts_with(CELL_DIRECTORY)
+            && !path.starts_with(BASELINE_TOOL)
             && !MEASURE_CLEARING_TEXTS.contains(&path.as_str())
         {
             problems.push(text!(
                 path.as_str(),
-                " names the measure tick's variable outside the seam, the rig, the registry and its clearing"
+                " names the measure tick's variable outside the seam, the rig, the baseline's tool, the registry and its clearing"
             ));
         }
     }
     for holder in [
         WARM.to_owned(),
         format!("{CELL_DIRECTORY}start-commit-recipe.md"),
+        format!("{BASELINE_TOOL}environment.rs"),
     ] {
         if !found.contains(&holder) {
             problems.push(text!(
@@ -1956,12 +1962,14 @@ fn cited_alone(source: &Path, name: &str) -> Result<bool, Error> {
     Ok(true)
 }
 
-/// `ORDINARY_LINES` identifies module files whose tests the ordinary build compiles.
-const ORDINARY_LINES: [&str; 4] = [
+/// `ORDINARY_LINES` identifies module files whose tests the ordinary build compiles. The ordinary build
+/// accepts `cfg(any(test,feature="measure"))` because `test` alone satisfies the predicate.
+const ORDINARY_LINES: [&str; 5] = [
     "cfg(test)",
     "cfg(all(test,target_os=\"linux\",target_pointer_width=\"64\"))",
     "cfg(all(test,not(loom),target_os=\"linux\",target_pointer_width=\"64\"))",
     "cfg(all(test,target_arch=\"aarch64\",target_os=\"linux\",not(miri),not(loom)))",
+    "cfg(any(test,feature=\"measure\"))",
 ];
 
 /// `LOOM_LINES` identifies module files that the Loom build alone compiles.
@@ -2408,7 +2416,10 @@ struct Routing {
     module: Text,
     /// The name prefixes of the tests the library target keeps.
     library: Vec<Text>,
-    /// The tests the workspace job's records cite.
+    /// The tests the workspace job's records cite, through a record's tests or a control, less
+    /// each one that a required target of another ordinary crate lists: the candidates of the
+    /// routing to the kernel crate's targets. A member is no test that is known to exist or to
+    /// build.
     cited: BTreeSet<Text>,
     /// The dedicated target's `tests` list in the committed inventory.
     declared: Vec<Text>,
@@ -3002,8 +3013,9 @@ impl Split {
     /// - Each module test in `named`, the names a lane selects in the library target, starts with a
     ///   `library` prefix.
     /// - Each `library` prefix starts a test in `named`.
-    /// - The workspace job's records cite a test the dedicated target builds, and the target's
-    ///   `tests` in the committed inventory list every such cited test.
+    /// - The workspace job's records cite a test whose name the routing gives to the dedicated
+    ///   target, and the target's `tests` in the committed inventory list every such cited test.
+    ///   A cited test that a required target of another ordinary crate lists takes no part.
     fn routing(
         &self,
         loaded: &Loaded,
@@ -3273,11 +3285,22 @@ fn net_library(top: &Path) -> Result<Result<NetLibrary, Text>, Error> {
     Ok(Ok(NetLibrary { kept, problems }))
 }
 
+/// `cited` returns the tests the workspace job's records cite, less each one that a required target
+/// of another crate than the kernel's lists: such a test is that crate's, whatever its name starts
+/// with, and takes no part in the routing to the kernel crate's targets. The set holds routing
+/// candidates: it reads the catalog and the committed inventory, and no source.
 fn cited(loaded: &Loaded) -> BTreeSet<Text> {
+    let elsewhere: BTreeSet<Text> = entries(&loaded.committed, &["ordinary"])
+        .into_iter()
+        .filter(|(krate, _)| **krate != "kestrike")
+        .flat_map(|(_, entry)| entries(entry, &["required"]))
+        .flat_map(|(_, witnesses)| text_list(at(witnesses, &["tests"])))
+        .collect();
     records(loaded)
         .iter()
         .filter(|record| at(record, &["job"]).and_then(string).as_deref() == Some("workspace"))
         .flat_map(cited_tests)
+        .filter(|test| !elsewhere.contains(test))
         .collect()
 }
 

@@ -1,0 +1,174 @@
+use std::ffi::OsStr;
+use std::io::{self, Read, Write};
+use std::os::unix::process::ExitStatusExt;
+use std::process::ExitStatus;
+
+use super::super::first::{First, Found};
+use super::{ending, line, relay, status};
+
+#[test]
+fn a_status_is_decimal_digits_alone_and_at_most_255() {
+    let rows = [
+        ("0", Some(0)),
+        ("2", Some(2)),
+        ("101", Some(101)),
+        ("255", Some(255)),
+        ("007", Some(7)),
+        ("256", None),
+        ("+2", None),
+        ("-2", None),
+        (" 2", None),
+        ("2 ", None),
+        ("", None),
+        ("two", None),
+        ("0x2", None),
+    ];
+    for (word, expected) in rows {
+        assert_eq!(status(OsStr::new(word)), expected, "{word:?}");
+    }
+}
+
+/// A stream that gives each of its pieces to one read and then fails or ends.
+struct Pieces(Vec<io::Result<Vec<u8>>>);
+
+impl Read for Pieces {
+    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+        if self.0.is_empty() {
+            return Ok(0);
+        }
+        let piece = self.0.remove(0)?;
+        bytes[..piece.len()].copy_from_slice(&piece);
+        Ok(piece.len())
+    }
+}
+
+/// A copy that keeps what it is given until `left` writes have passed and then fails each write.
+struct Copy {
+    kept: Vec<u8>,
+    left: usize,
+}
+
+impl Write for Copy {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if self.left == 0 {
+            return Err(io::Error::from_raw_os_error(libc::EFBIG));
+        }
+        self.left -= 1;
+        self.kept.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn piece(text: &str) -> io::Result<Vec<u8>> {
+    Ok(text.as_bytes().to_vec())
+}
+
+#[test]
+fn the_relay_copies_each_piece_and_reads_on_behind_a_failed_write_and_an_interrupted_read() {
+    let stream = Pieces(vec![
+        piece("Compiling\n"),
+        Err(io::Error::from(io::ErrorKind::Interrupted)),
+        piece("error: first\n"),
+        piece("error: second\n"),
+    ]);
+    let mut copy = Copy {
+        kept: Vec::new(),
+        left: usize::MAX,
+    };
+    let mut first = First::new(b"error", b"error: first");
+    let (unread, unwritten) = relay(stream, &mut copy, &mut first);
+    assert!(unread.is_none() && unwritten.is_none());
+    assert_eq!(copy.kept, b"Compiling\nerror: first\nerror: second\n");
+    assert_eq!(first.end(), Found::Line);
+
+    let stream = Pieces(vec![piece("Compiling\n"), piece("error: first\n")]);
+    let mut copy = Copy {
+        kept: Vec::new(),
+        left: 1,
+    };
+    let mut first = First::new(b"error", b"error: first");
+    let (unread, unwritten) = relay(stream, &mut copy, &mut first);
+    assert!(unread.is_none());
+    let unwritten = unwritten.expect("the second write failed");
+    assert_eq!(unwritten.raw_os_error(), Some(libc::EFBIG));
+    assert_eq!(copy.kept, b"Compiling\n");
+    assert_eq!(
+        first.end(),
+        Found::Line,
+        "the line behind the failed write is read"
+    );
+}
+
+#[test]
+fn the_relay_ends_at_a_failed_read_with_what_it_read_ahead_of_it() {
+    let stream = Pieces(vec![
+        piece("lab\n"),
+        Err(io::Error::from_raw_os_error(libc::EIO)),
+        piece("unread\n"),
+    ]);
+    let mut copy = Copy {
+        kept: Vec::new(),
+        left: usize::MAX,
+    };
+    let mut first = First::new(b"", b"lab");
+    let (unread, unwritten) = relay(stream, &mut copy, &mut first);
+    assert_eq!(
+        unread.and_then(|error| error.raw_os_error()),
+        Some(libc::EIO)
+    );
+    assert!(unwritten.is_none());
+    assert_eq!(copy.kept, b"lab\n");
+    assert_eq!(first.end(), Found::Line);
+}
+
+#[test]
+fn an_ending_other_than_an_exit_with_the_given_status_is_a_fault() {
+    let exited = |code: i32| ExitStatus::from_raw(code << 8);
+    assert_eq!(ending(exited(2), 2), None);
+    assert_eq!(ending(exited(101), 101), None);
+    assert_eq!(
+        ending(exited(0), 101).as_deref(),
+        Some("the command exited 0, where it exits 101")
+    );
+    assert_eq!(
+        ending(exited(124), 2).as_deref(),
+        Some("the command exited 124, where it exits 2")
+    );
+    assert_eq!(
+        ending(ExitStatus::from_raw(libc::SIGKILL), 2).as_deref(),
+        Some("signal 9 ended the command, where it exits 2")
+    );
+    assert_eq!(
+        ending(ExitStatus::from_raw(libc::SIGTERM), 143).as_deref(),
+        Some("signal 15 ended the command, where it exits 143"),
+        "a signal's end is no exit with the status a shell gives it"
+    );
+}
+
+#[test]
+fn a_first_line_other_than_the_given_one_is_a_fault_that_names_the_prefix_and_the_line() {
+    let word = OsStr::new;
+    assert_eq!(line(Found::Line, word("error"), word("error: x")), None);
+    assert_eq!(
+        line(Found::Other, word("error"), word("error: x")).as_deref(),
+        Some("the first line of its standard error that starts with 'error' is not 'error: x'")
+    );
+    assert_eq!(
+        line(Found::Other, word(""), word("lab\tbuild")).as_deref(),
+        Some("the first line of its standard error is not 'lab\\tbuild'")
+    );
+    assert_eq!(
+        line(Found::None, word("error"), word("error: x")).as_deref(),
+        Some(
+            "its standard error holds no line that starts with 'error', where the first is 'error: x'"
+        )
+    );
+    assert_eq!(
+        line(Found::None, word(""), word("lab")).as_deref(),
+        Some("its standard error holds no line, where the first is 'lab'")
+    );
+}

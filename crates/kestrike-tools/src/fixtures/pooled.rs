@@ -1,13 +1,12 @@
 //! Parallel Quint trace generation. Each trace records the model digest in `model_sha256`.
 //!
-//! Each job starts Quint in its trace directory through `quint::run_with_limit`. On Linux,
+//! Each job starts Quint in its trace directory. On Linux,
 //! `quint::run_with_limit` and `quint::run` use the same `PATH` search for a bare `--quint` name.
 //! The pool resolves a `--quint` value that holds a `/` once, against the writer's working
 //! directory.
 //!
 //! On Linux, each job with a `limit` leads its own process group and starts on a thread of its
-//! own. `quint::run_with_limit` cuts a start that is still out at the limit, stops the group
-//! when the limit of the run passes, and does either when `quint::recorded` returns a signal.
+//! own.
 //!
 //! A writer whose jobs have a limit records SIGINT, SIGTERM and SIGHUP. [`publish`] reads that
 //! record once, behind its check of the staged traces and ahead of its first install. A signal
@@ -21,12 +20,15 @@ use std::io::{self, Read};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "linux")]
+use std::process::Command;
 use std::process::Stdio;
 use std::sync::Mutex;
 use std::thread;
 use std::time::Duration;
 
 use super::args::{PooledOptions, parse_pooled};
+use super::quint::Failure;
 use super::write::{self, Model, Trace, at, close};
 use crate::json::{self, Integer, Object, Text, Value};
 use crate::paths;
@@ -397,7 +399,7 @@ impl Job<'_> {
         let raw = Path::new("quint.itf.json");
         let argv = write::arguments_with_frame(model, trace, raw, main, init);
         unsignalled()?;
-        super::quint::run_with_limit(self.quint, &argv, &directory, Stdio::null, self.limit)
+        started(self.quint, &argv, &directory, Stdio::null, self.limit)
             .map_err(|error| format!("{}: {error}", trace.name()))?;
         let (mut data, format, mode) = read_trace(&directory.join(raw))
             .map_err(|error| format!("{}: Quint wrote no readable trace: {error}", trace.name()))?;
@@ -432,6 +434,198 @@ impl Job<'_> {
             path: Some(path),
         })
     }
+}
+
+#[cfg(target_os = "linux")]
+fn permit() -> io::Result<std::os::fd::OwnedFd> {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+
+    // SAFETY: `eventfd` takes two integers and touches no memory of the caller.
+    let made = unsafe { libc::eventfd(1, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK) };
+    if made < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `eventfd` returned an open descriptor that this value alone owns.
+    let made = unsafe { OwnedFd::from_raw_fd(made) };
+    if made.as_raw_fd() > libc::STDERR_FILENO {
+        return Ok(made);
+    }
+    // A child's stream settings replace its descriptors 0 to 2 ahead of its hooks, so the hook
+    // reads the permit through a copy above them. The copy shares the count and the
+    // nonblocking mode of `made`, which closes at this return.
+    // SAFETY: `F_DUPFD_CLOEXEC` uses only the open descriptor of `made` and its integer minimum.
+    let copy = unsafe {
+        libc::fcntl(
+            made.as_raw_fd(),
+            libc::F_DUPFD_CLOEXEC,
+            libc::STDERR_FILENO + 1,
+        )
+    };
+    if copy < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `fcntl` returned a new descriptor that this value alone owns.
+    Ok(unsafe { OwnedFd::from_raw_fd(copy) })
+}
+
+#[cfg(target_os = "linux")]
+fn took(permit: std::os::fd::BorrowedFd<'_>) -> bool {
+    use std::os::fd::AsRawFd;
+
+    let mut count = [0_u8; size_of::<u64>()];
+    // SAFETY: `read` writes at most `count.len()` bytes into `count`, which lives through the
+    // call.
+    let read = unsafe { libc::read(permit.as_raw_fd(), count.as_mut_ptr().cast(), count.len()) };
+    usize::try_from(read) == Ok(count.len()) && u64::from_ne_bytes(count) == 1
+}
+
+#[cfg(target_os = "linux")]
+struct Cut<'a> {
+    permit: std::os::fd::BorrowedFd<'a>,
+    limit: Duration,
+    recorded: &'a dyn Fn() -> Option<i32>,
+    clock: &'a dyn Fn() -> std::time::Instant,
+    began: std::cell::OnceCell<std::time::Instant>,
+    cause: std::cell::Cell<Option<super::quint::Cause>>,
+    refused: std::cell::Cell<bool>,
+}
+
+#[cfg(target_os = "linux")]
+impl<'a> Cut<'a> {
+    const AT_LIMIT: i32 = 0;
+
+    fn new(
+        permit: std::os::fd::BorrowedFd<'a>,
+        limit: Duration,
+        recorded: &'a dyn Fn() -> Option<i32>,
+        clock: &'a dyn Fn() -> std::time::Instant,
+    ) -> Self {
+        Self {
+            permit,
+            limit,
+            recorded,
+            clock,
+            began: std::cell::OnceCell::new(),
+            cause: std::cell::Cell::new(None),
+            refused: std::cell::Cell::new(false),
+        }
+    }
+
+    fn read(&self) -> Option<i32> {
+        use super::quint::Cause;
+
+        let cause = match ((self.recorded)(), self.cause.get()) {
+            (Some(signal), _) => Cause::Signal(signal),
+            (None, Some(cause)) => cause,
+            (None, None) => {
+                let now = (self.clock)();
+                let began = *self.began.get_or_init(|| now);
+                if now.saturating_duration_since(began) < self.limit {
+                    return None;
+                }
+                Cause::Start(self.limit)
+            }
+        };
+        if self.cause.replace(Some(cause)).is_none() {
+            self.refused.set(took(self.permit));
+        }
+        Some(match cause {
+            Cause::Signal(signal) => signal,
+            Cause::Start(_) | Cause::Limit(_) => Self::AT_LIMIT,
+        })
+    }
+
+    fn reported(&self, failure: Failure) -> Failure {
+        let Some(cause) = self.cause.get() else {
+            return failure;
+        };
+        let refused = self.refused.get();
+        let refusal = || {
+            let text =
+                "the start stayed out behind its cut; its permit is taken, so it starts no Quint";
+            Err(io::Error::new(io::ErrorKind::TimedOut, text))
+        };
+        let end = match failure {
+            Failure::Start(error) if refused && error.raw_os_error() == Some(libc::ECANCELED) => {
+                refusal()
+            }
+            Failure::Group {
+                end: Err(error), ..
+            } if refused && error.kind() == io::ErrorKind::TimedOut => refusal(),
+            Failure::Group { end, .. } => end,
+            failure => return failure,
+        };
+        Failure::Group { cause, end }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn limited(
+    program: &OsStr,
+    set: impl Fn(&mut Command) + Send + 'static,
+    limit: Duration,
+    recorded: &dyn Fn() -> Option<i32>,
+) -> Result<(), Failure> {
+    limited_with(program, set, limit, recorded, &std::time::Instant::now)
+}
+
+#[cfg(target_os = "linux")]
+fn limited_with(
+    program: &OsStr,
+    set: impl Fn(&mut Command) + Send + 'static,
+    limit: Duration,
+    recorded: &dyn Fn() -> Option<i32>,
+    clock: &dyn Fn() -> std::time::Instant,
+) -> Result<(), Failure> {
+    use std::os::fd::AsFd;
+    use std::os::unix::process::CommandExt;
+    use std::sync::Arc;
+
+    let permit = Arc::new(permit().map_err(Failure::Start)?);
+    let granted = Arc::clone(&permit);
+    let permitted = move |command: &mut Command| {
+        let permit = Arc::clone(&granted);
+        // SAFETY: the hook runs in the forked child ahead of `execve` and calls `read` alone,
+        // which is async-signal-safe. It allocates nothing and its error holds a raw code alone.
+        unsafe {
+            command.pre_exec(move || {
+                if took(permit.as_fd()) {
+                    Ok(())
+                } else {
+                    Err(io::Error::from_raw_os_error(libc::ECANCELED))
+                }
+            });
+        }
+        set(command);
+    };
+    let cut = Cut::new(permit.as_fd(), limit, recorded, clock);
+    match super::quint::launched(program, permitted, Duration::MAX, &|| cut.read()) {
+        Ok(mut job) => {
+            super::quint::led(&mut job.child, limit, recorded, &mut crate::process::pidfd)
+        }
+        Err(failure) => Err(cut.reported(failure)),
+    }
+}
+
+pub(super) fn started(
+    quint: &OsStr,
+    argv: &[OsString],
+    directory: &Path,
+    stdout_factory: impl Fn() -> Stdio + Send + 'static,
+    limit: Option<Duration>,
+) -> Result<(), Failure> {
+    #[cfg(target_os = "linux")]
+    if let Some(limit) = limit {
+        let (argv, directory) = (argv.to_vec(), directory.to_path_buf());
+        let set = move |command: &mut Command| {
+            command
+                .args(&argv)
+                .current_dir(&directory)
+                .stdout(stdout_factory());
+        };
+        return limited(quint, set, limit, &super::quint::recorded);
+    }
+    super::quint::run_with_limit(quint, argv, directory, stdout_factory, limit)
 }
 
 /// `admitted` counts the trailing line feed toward `FIXTURE_LIMIT`.

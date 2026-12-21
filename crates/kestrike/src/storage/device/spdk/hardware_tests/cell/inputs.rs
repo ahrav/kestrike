@@ -14,8 +14,8 @@ use crate::storage::layout::ObjectGeometry;
 
 pub(crate) const USAGE: &str = "\
 measure: one workload file against a bound EBS volume in five phases.
-The owner runs from the kestrike test build under a fixture authority with harness-saved coverage;
-no shipped binary serves here. A run overwrites the volume's metadata units and writes the workload's
+The owner runs from the kestrike test build or from the measure binary kestrike-measure, under a fixture
+authority with harness-saved coverage; no product binary serves here. A run overwrites the volume's metadata units and writes the workload's
 objects inside KESTRIKE_CELL_BYTES, and removes the state directory's owner file and soak store: name a
 disposable volume and a state directory of this cell alone. An admitted run removes the state directory's
 cell-record and cell-samples of an earlier run ahead of the bind: save them before a retry.
@@ -37,15 +37,18 @@ placement is best effort. A thread that may use that CPU alone is refused with r
 ahead of the state directory's creation, and RECORD states that CPU and the count of the others under cpus.
 The driver's environment starts on a CPU below 128, its lcore bound: a thread that runs on CPU 128 or above at the input
 check is refused there with recovery-cpus, ahead of the state directory's creation.
-RECORD's warm.install_run is the warm load's install tick the test executable was built with: the entries a
+RECORD's warm.install_run is the warm load's install tick the executable was built with: the entries a
 lane installs, and the pairs a destination publishes, in one tick.
-A measured run starts the cell recipe's measure executable, built with KESTRIKE_MEASURE_INSTALL_RUN=shipped,
-whose RECORD reads 1048576 there; the publication's run of 4 and the group bits of 2 stay the test build's, so
-the result is no timing of a shipped build.
+A measured run of the start form starts the cell recipe's measure executable, built with
+KESTRIKE_MEASURE_INSTALL_RUN=shipped, whose RECORD reads 1048576 there; the publication's run of 4 and the
+group bits of 2 stay the test build's, so that result is no timing of a shipped build.
+A measured run of a later build starts the recipe's copy of the binary as <binary> measure: the binary is built
+outside tests with the shipped tick, publication run and group bits, and its RECORD reads 1048576 there.
 Each MEASURE line carries the same number as members.warm_install_run, its last member: 1048576 from the
-measure executable and 16 from any other test executable.
-Run the ignored case as root in the host's PID namespace:
+measure executable or the binary and 16 from any other test executable.
+Run the command as root in the host's PID namespace, as the ignored case or as the binary's subcommand:
   <test executable> --ignored --exact storage::device::spdk::hardware_tests::cell::measure::measure --nocapture
+  <binary> measure
 Required variables:
   KESTRIKE_CELL_RUN          the run's name: 1 to 64 of A-Z a-z 0-9 . _ -
   KESTRIKE_CELL_CYCLE        the cycle, a whole number
@@ -187,6 +190,18 @@ grant again and checks the plan against the device's transfer and atomic-write g
 load's first open after zeroing. A
 refusal at zeroing before the load ends the run with exit 1 and its cut but no open entry; a refusal at open
 ends it with exit 1, its cut and that open's entry.
+The restart's open gives its warm load the restart's span: each turn of the load's wait starts with a reading of
+the run's clock, and the load is polled in that turn while the reading stands under the reading ahead of the
+open's first attach, which the samples file's restart line states as command_us, plus durations.restart_span_s.
+At a reading at or past that instant and under the command's limit with the load still running, the open shuts
+the warm volume and, where the reading ahead of the fallback's attach stands under the limit too, attaches cold
+as the fallback with the reason Bootstrapping; the span has then passed, and the restart is cut with limit where
+the first reading of its replay stands at or past the command's limit, and as replay-behind where that reading
+stands under the limit and a row was due the slack or more before the span's end. Where the reading ahead of the
+fallback's attach stands at or past the limit, the open starts no cold attach, the run is cut with limit, and
+that open's entry reads refused with the reason attach. A failed reading in that wait, or one at or past the
+command's limit, shuts the warm volume and cuts the run with clock or limit, and that open's entry reads refused
+with the reason warm-wait.
 Optional: KESTRIKE_CELL_STEP, the gate of a unit. A unit is one measure command of N on one host, each with a
 device, a state directory and a CPU set of its own, stepped by one starter. The value is <go>,<ready>: two
 distinct descriptor numbers of 3 or above that the starter left open, go the read end of a pipe and ready the
@@ -250,6 +265,20 @@ count, or the compared bytes or the share pass it. The probe's form of generator
 six members, each an integer from 0 to 18446744073709551615. A run whose five phases ran with no cut and whose
 generator is null or of any other form ends with exit 1 and the cut generator, with no judge and no MEASURE
 line, so a record of exit 0 holds a generator of the probe's form.
+The timed loop of each phase counts its turns. A turn runs from the loop's clock reading ahead of one poll of
+the rig to its reading ahead of the next, or to the loop's last reading. A turn is busy where its poll hands
+the loop a read event, a verified chunk or a read's end, and idle otherwise. A busy turn holds that poll, the
+settle behind it with the compare of each chunk, and the starts that follow; the last busy turn of a phase
+ends at the loop's last reading, which can stand ahead of that turn's settle. The count takes the loop's own
+readings, the one ahead of each poll and the loop's last, and makes no reading of its own. Beside exit 0 the
+command prints one line BUSY, behind
+the MEASURE lines and ahead of RECORD, with a JSON object of the saturation's loop: phase, busy_ns (the summed
+length of the busy turns, whole microseconds stated in nanoseconds), busy_turns, idle_turns, hits (the gets
+that read hit), span_us (the saturation's end_us less its begin_us), and cpu_ns and owner_cpu_ns, the
+processor time of the process (CLOCK_PROCESS_CPUTIME_ID) and of the owner's thread (CLOCK_THREAD_CPUTIME_ID)
+from the loop's entry to its return. busy_ns is null where the count in nanoseconds passes the largest 64-bit
+count, and cpu_ns or owner_cpu_ns is null where a reading of its clock failed or fell. cell-record holds no
+member of the line.
 Optional: KESTRIKE_ALLOW_NO_IOMMU=1 on a host with no guest IOMMU. A run the controller ends at its limit
 there is a killed owner: reboot the host before the next bind. A run whose RECORD holds `unstopped` ended with a
 driver's stop unproven, an arena registration that failed with its error retained or a registration's undo that

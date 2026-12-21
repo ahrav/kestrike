@@ -22,8 +22,10 @@ use crate::failover::evidence::Pair;
 use crate::native::{
     ArenaRegistration, DmaPolicy, EnvConfig, Environment, RegistrationError, Watchdog,
 };
-use crate::storage::owner_fixture::TestPlatform;
-use crate::storage::warm_cycle::{Captured, Patience, Rig, RigVolume};
+use crate::storage::test_platform::TestPlatform;
+#[cfg(test)]
+use crate::storage::warm_cycle::Captured;
+use crate::storage::warm_cycle::{Patience, Rig, RigVolume};
 use crate::storage::{
     BufferArena, Disk, EngineBudget, PoolKind, QuiesceStatus, ReadEvent, ReservationLimits,
     ServingAuthority, Storage, Volume,
@@ -253,6 +255,7 @@ fn tenancy(lock: &OwnerLock, queued: Queued) -> Result<super::binding::Tenancy, 
 }
 
 /// The authorities of `count` sessions drawn under `lock`, each taken as it is drawn: the queue a simulated rig takes its opens' authorities from.
+#[cfg(test)]
 pub(crate) fn taken_authorities(
     lock: &mut OwnerLock,
     count: usize,
@@ -495,6 +498,7 @@ impl<'b> Sessions<'b> {
     }
 
     /// Takes every session of the last draw under the lock, in draw order, and returns their authorities.
+    #[cfg(test)]
     pub(crate) fn take(&mut self) -> VecDeque<Result<ServingAuthority, Refused>> {
         let drawn = std::mem::take(&mut self.drawn);
         drawn
@@ -703,6 +707,7 @@ impl<'a, 'l> Spdk<'a, 'l> {
 
     /// `start_gated` starts a driver under the rig's `pair` and `Medium::Gate`.
     /// An owner that fences the device itself issues its first medium read or write after its fence passes the gate.
+    #[cfg(test)]
     pub(crate) fn start_gated(&mut self) -> Result<Capped<SpdkDisk<'l>>, Refused> {
         self.start_by(
             (self.pair, Medium::Gate),
@@ -824,6 +829,7 @@ impl<'a, 'l> Rig<'a> for Spdk<'a, 'l> {
 
     const PATIENCE: Patience = Patience::Wall(PATIENCE);
 
+    #[cfg(test)]
     fn attach<'s>(
         &mut self,
         storage: &'s Storage<TestPlatform>,
@@ -848,10 +854,12 @@ impl<'a, 'l> Rig<'a> for Spdk<'a, 'l> {
         self.failed.clone()
     }
 
+    #[cfg(test)]
     fn fault(&mut self, volume: RigVolume<'_, 'a, Self::Disk>, _: Captured) {
         self.close(volume);
     }
 
+    #[cfg(test)]
     fn close(&mut self, volume: RigVolume<'_, 'a, Self::Disk>) {
         super::owner::shut(self, volume).expect("the driver stops");
     }

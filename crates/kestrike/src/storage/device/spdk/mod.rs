@@ -71,7 +71,7 @@ mod deposition_tests;
 mod disk;
 #[cfg(test)]
 mod disk_tests;
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 mod hardware_tests;
 #[cfg(test)]
 mod inline_refusal_tests;
@@ -119,6 +119,9 @@ pub use disk::{DeviceClaim, HostIdFailure, SpdkAttachError, SpdkConfig, SpdkDisk
 pub(crate) use disk_tests::{Call, Scripted, calls};
 #[cfg(test)]
 pub(crate) use hardware_tests::cpus_of as cell_cpus_of;
+#[cfg(all(feature = "measure", not(test)))]
+#[doc(hidden)]
+pub use hardware_tests::measure;
 pub use limits::LimitsError;
 #[cfg(test)]
 pub(super) use limits::MAX_COMMAND;
