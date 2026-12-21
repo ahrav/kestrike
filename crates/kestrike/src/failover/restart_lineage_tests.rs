@@ -297,9 +297,10 @@ fn an_end_of_the_own_attach_after_the_register_refuses_the_arm_with_no_preempt()
 }
 
 /// HOLD-UNDER-NAMED-SHARD at the arm's volume read: another shard's name that lands on the volume record after Report
-/// #1's volume reread and before the arm's preempt, here right after the Register, refuses
-/// `Check::Volume(Trigger::VolumeState)` at that read with no preempt, after the bump, and requests the flip at the
-/// bumped tenure as each volume contradiction does. The write changes the name alone: the attach entries, the pairs
+/// #1's volume reread and before the arm's preempt, here right after the Register, refuses at that read with no
+/// preempt. The read stands behind the arm's bump, so the refusal holds as every refusal there but a deposition
+/// does (DEVICE-FAILURE-HOLD): `Lineage::Confirm` of `Check::Volume(Trigger::VolumeState)`, no flip, and the
+/// bumped target as the recovery hint. The write changes the name alone: the attach entries, the pairs
 /// and the shard record stay as they were. The same write of no name or of the shard's own name preempts the
 /// predecessor and reaches the fencing boundary.
 #[test]
@@ -343,13 +344,13 @@ fn another_shard_s_name_on_the_volume_record_after_the_register_refuses_the_arm_
             continue;
         }
         let refused = ran.unwrap_err();
+        let held = Check::Lineage(Lineage::Confirm(Box::new(Check::Volume(
+            Trigger::VolumeState,
+        ))));
         assert_eq!(
             (refused.check, refused.flip, refused.recovery),
-            (
-                Check::Volume(Trigger::VolumeState),
-                Some(Target::of(&shard_record(6))),
-                None
-            )
+            (held, None, Some(Target::of(&shard_record(6)))),
+            "the refusal behind the bump holds at the bumped target"
         );
         assert_eq!(card.log, UNLISTED[..5], "no preempt");
         assert!(card.preempted.is_empty());

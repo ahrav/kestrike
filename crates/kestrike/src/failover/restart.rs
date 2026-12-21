@@ -103,7 +103,8 @@
 //!   recorded holder the lineage arm cannot preempt ([`Check::RecordedHolder`]), a failed step of the lineage arm
 //!   ([`Check::Lineage`]), a Report with nobody holding beside recorded registrants ([`Check::Unheld`]) and a
 //!   coverage fencing refusal ([`Check::Coverage`]) do. Every refusal after the lineage arm's bump but a deposition
-//!   holds this way, an observed Report #2 refusal and a failed record read included ([`Lineage::Confirm`],
+//!   holds this way, an observed Report #2 refusal, a failed record read and another shard's name on the volume
+//!   record at the arm's volume reread included ([`Lineage::Confirm`],
 //!   [`Lineage::Reread`]): the rerun's step 1 and Report #1 judge that evidence again. None of them shows
 //!   volume loss, so host-local faults, store outages and unreadable Reports keep the retained volume active: host
 //!   loss keeps the volume, and only observed volume loss replaces it. A hold returns no session: a hold after the
@@ -396,7 +397,8 @@ pub enum Lineage {
     /// The Preempt-and-Abort of the holder's key did not complete with success.
     Preempt(Failed),
     /// The lineage arm propagates [`Check::Deposed`] directly and wraps the remaining Report #2, parse, and admission
-    /// checks in `Confirm`.
+    /// checks in `Confirm`, and with them the refusal of its volume reread ahead of the preempt behind another
+    /// shard's name on the record (HOLD-UNDER-NAMED-SHARD in [`flip`](crate::failover::flip)).
     Confirm(Box<Check>),
 }
 
@@ -765,10 +767,12 @@ impl Restart<'_> {
     /// (ENDED-GRANTS-NOTHING). The read judges the own entry alone ([`own_ended`]) and not the record's state, which
     /// step 1 and each Report's reread judge, so a record that reads retired or deleted refuses here as an active
     /// one does. It does judge the shard the record names (HOLD-UNDER-NAMED-SHARD in
-    /// [`flip`](crate::failover::flip)): a record that names another shard refuses
-    /// `Check::Volume(Trigger::VolumeState)` ahead of the own entry, so a name that landed behind Report #1's reread
-    /// and that this read returns reaches no preempt. A name that lands behind this read is read at Report #2's
-    /// reread, behind the preempt.
+    /// [`flip`](crate::failover::flip)): a record that names another shard refuses ahead of the own entry, so a
+    /// name that landed behind Report #1's reread and that this read returns reaches no preempt. The read stands
+    /// behind the arm's bump, so that refusal holds as every refusal there but a deposition does
+    /// (DEVICE-FAILURE-HOLD): it is [`Lineage::Confirm`] of `Check::Volume(Trigger::VolumeState)`, the form a
+    /// volume trigger of Report #2's reread takes in the arm, with no flip and the bumped target as the recovery
+    /// hint. A name that lands behind this read is read at Report #2's reread, behind the preempt.
     fn attached<S: Store, L: WatermarkLog>(
         &self,
         client: &mut Client<S, L>,
@@ -778,7 +782,8 @@ impl Restart<'_> {
             .read::<VolumeRecord>(Key::Volume(self.holder.volume))
             .map_err(|error| Check::Lineage(Lineage::Reread(error)))?;
         if foreign(volume.value(), self.shard) {
-            return Err(Check::Volume(Trigger::VolumeState));
+            let named = Check::Volume(Trigger::VolumeState);
+            return Err(Check::Lineage(Lineage::Confirm(Box::new(named))));
         }
         match own_ended(&self.holder, volume.value(), &Some(own)) {
             true => Err(Check::Local(Local::Ended)),
