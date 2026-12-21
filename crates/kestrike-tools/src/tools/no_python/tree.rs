@@ -2,7 +2,8 @@
 //!
 //! A tree is the index of a checkout or the tree of one commit. One Git child lists its entries
 //! and one `git cat-file --batch` gives each regular file's bytes. Line checks and the port
-//! list require the whole file. For other files, the rule reads the first line if the file
+//! list require the whole file, a Rust source's among them. For other files, the rule reads the
+//! first line if the file
 //! starts with `#!` and the first two bytes otherwise. [`WHOLE`] bounds the bytes held of one
 //! file. The port list is read from the tree being judged, the file at [`LEFT_PATH`], so a
 //! tree is held to its own list whatever checkout built the caller. Every record of a listing
@@ -17,7 +18,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::rule::{Finding, bounded, faults, listed, scanned, shown};
+use super::rule::{Finding, bounded, faults, listed, scanned, shown, sourced};
 
 /// The port list's path from the top of a tree.
 pub const LEFT_PATH: &str = "crates/kestrike-tools/src/tools/no_python/left.rs";
@@ -474,7 +475,8 @@ fn first_line(batch: &mut impl BufRead, held: &mut Vec<u8>, most: u64) -> io::Re
 
 /// `reply` reads one reply of `git cat-file --batch` for the blob `id` at `path`: the line
 /// `<id> blob <size>`, that many bytes and one line feed. It returns the blob's bytes where
-/// `list` is set or `scanned` selects the file. When the path alone does not select a `#!`
+/// `list` is set or `scanned` or `sourced` selects the file by its path. When the path alone
+/// does not select a `#!`
 /// blob, `reply` passes the first line to `scanned` to decide whether to retain the whole
 /// blob. Otherwise, `reply` returns the first line, including its line feed if present. For
 /// other unselected blobs, `reply` returns the first `min(size, 2)` bytes.
@@ -527,7 +529,7 @@ fn reply(
         .take(size.min(2))
         .read_to_end(&mut held)
         .map_err(failed)?;
-    let mut whole = list || scanned(path, b"");
+    let mut whole = list || scanned(path, b"") || sourced(path);
     if !whole && held == b"#!" {
         let behind = size.saturating_sub(2);
         let most = behind.min(bound.saturating_sub(2));
@@ -912,6 +914,19 @@ mod tests {
             replied("scripts/x", &[b'a'; 17], 16),
             "the whole of the file of 17 bytes",
         );
+        // A Rust source is read whole, also where it opens with an attribute, and the rule's own
+        // sources are not: a first line within the bound passes one of them whatever its size.
+        let attribute = b"#![a]\nfn a() {}\n";
+        assert_eq!(replied("data/x.rs", attribute, 16), Ok(attribute.to_vec()));
+        larger(
+            replied("data/x.rs", &[attribute.as_slice(), b"\n"].concat(), 16),
+            "the whole of the file of 17 bytes",
+        );
+        let own = "crates/kestrike-tools/tests/no_python/x.rs";
+        assert_eq!(
+            replied(own, &[attribute.as_slice(), b"\n"].concat(), 16),
+            Ok(b"#![a]\n".to_vec())
+        );
         let line = |length: usize, feed: bool, more: &[u8]| {
             let mut body = b"#![".to_vec();
             body.resize(length - usize::from(feed), b'a');
@@ -922,21 +937,11 @@ mod tests {
         };
         for (feed, more) in [(false, &b""[..]), (true, b""), (true, b"more\nlines\n")] {
             let (first, body) = line(16, feed, more);
-            assert_eq!(
-                replied("data/x.rs", &body, 16),
-                Ok(first),
-                "{feed} {more:?}"
-            );
+            assert_eq!(replied("data/x", &body, 16), Ok(first), "{feed} {more:?}");
             let (_, body) = line(17, feed, more);
-            larger(
-                replied("data/x.rs", &body, 16),
-                "the first line of the file",
-            );
+            larger(replied("data/x", &body, 16), "the first line of the file");
             let (_, body) = line(18, feed, more);
-            larger(
-                replied("data/x.rs", &body, 16),
-                "the first line of the file",
-            );
+            larger(replied("data/x", &body, 16), "the first line of the file");
         }
     }
 

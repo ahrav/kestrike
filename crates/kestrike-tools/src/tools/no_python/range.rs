@@ -1,8 +1,11 @@
 //! [`ranged`] judges each commit that a change adds to a branch's first-parent chain.
 //!
-//! It checks each commit's tree against the rule and reports each port-list row that the
-//! list of the commit's first parent lacks. When the first parent has a port list, a passing
-//! commit preserves or reduces each row's count. `ranged` also reports each shell path the
+//! It checks each commit's tree against the rule and reports each port-list row beyond those
+//! the commit's first parent allows: of one path and line, as many rows as the parent's list
+//! holds, or as many as the parent's tree holds starting lines where that is more. When the
+//! first parent has a port list, a passing
+//! commit therefore preserves or reduces each row's count, or lists a line the parent already
+//! holds. `ranged` also reports each shell path the
 //! commit adds relative to its first parent. A commit that has no parent gets the tree check
 //! alone.
 
@@ -55,16 +58,31 @@ pub fn chain(
     Ok(commits)
 }
 
-/// `gained` returns one fault line per row of `list` that `parent` lacks. Each occurrence in
-/// `parent` matches one occurrence in `list`.
-pub fn gained(list: &[(String, String)], parent: &[(String, String)]) -> Vec<String> {
-    let mut free: BTreeMap<(&str, &str), usize> = BTreeMap::new();
+/// `gained` returns one fault line per row of `list` that the first parent neither lists nor
+/// holds. `parent` is the first parent's list and `starting` the starting lines of its tree,
+/// each with its path. Of one path and line, `list` may hold as many rows as `parent` holds, or
+/// as many as `starting` holds where that is more: a row enters only for a line that the
+/// parent's tree already holds, once for each occurrence.
+pub fn gained(
+    list: &[(String, String)],
+    parent: &[(String, String)],
+    starting: &[(Vec<u8>, Vec<u8>)],
+) -> Vec<String> {
+    let mut free: BTreeMap<(&[u8], &[u8]), usize> = BTreeMap::new();
     for (path, line) in parent {
-        *free.entry((path.as_str(), line.as_str())).or_default() += 1;
+        *free.entry((path.as_bytes(), line.as_bytes())).or_default() += 1;
+    }
+    let mut held: BTreeMap<(&[u8], &[u8]), usize> = BTreeMap::new();
+    for (path, line) in starting {
+        *held.entry((path.as_slice(), line.as_slice())).or_default() += 1;
+    }
+    for (row, lines) in held {
+        let rows = free.entry(row).or_default();
+        *rows = lines.max(*rows);
     }
     let mut faults = Vec::new();
     for (path, line) in list {
-        match free.get_mut(&(path.as_str(), line.as_str())) {
+        match free.get_mut(&(path.as_bytes(), line.as_bytes())) {
             Some(count) if *count > 0 => *count -= 1,
             _ => faults.push(format!(
                 "{}: the port list holds a row that the first parent's list lacks: {}",
@@ -80,21 +98,32 @@ pub fn gained(list: &[(String, String)], parent: &[(String, String)]) -> Vec<Str
 struct Kept {
     list: Option<Rows>,
     shells: BTreeSet<Vec<u8>>,
+    /// Each starting line of the tree with its path: a copy of the tree's `Starts` findings,
+    /// within the bound on one tree's findings. `ranged` holds the copies of a commit and of
+    /// its first parent beside the findings of the tree it reads.
+    starting: Vec<(Vec<u8>, Vec<u8>)>,
 }
 
 fn kept(held: &Held) -> Result<Kept, String> {
-    let shells = held.found.iter().filter_map(|finding| match finding {
-        Finding::Shell(path) => Some(path.clone()),
-        _ => None,
-    });
+    let mut shells = BTreeSet::new();
+    let mut starting = Vec::new();
+    for finding in &held.found {
+        match finding {
+            Finding::Shell(path) => drop(shells.insert(path.clone())),
+            Finding::Starts(path, line) => starting.push((path.clone(), line.clone())),
+            Finding::Named(_) | Finding::Interpreter(_) => {}
+        }
+    }
     Ok(Kept {
         list: rows(held)?,
-        shells: shells.collect(),
+        shells,
+        starting,
     })
 }
 
 /// `ranged` returns each commit of [`chain`], oldest first, with its faults: the tree's rule
-/// faults, then the lines of [`gained`] against the first parent's list, then one line per
+/// faults, then the lines of [`gained`] against the first parent's list and the starting lines
+/// of its tree, then one line per
 /// shell path the commit adds relative to its first parent. For an empty chain it returns
 /// `head` with its tree's faults.
 ///
@@ -130,7 +159,7 @@ pub fn ranged(
         };
         if let Some(before) = before {
             if let Some(earlier) = &before.list {
-                faults.extend(gained(list, earlier));
+                faults.extend(gained(list, earlier, &before.starting));
             }
             let added = now.shells.difference(&before.shells);
             faults

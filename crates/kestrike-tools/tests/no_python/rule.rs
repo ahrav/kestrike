@@ -1,7 +1,7 @@
 //! The rule's functions on lines, paths and findings they are given.
 
 use kestrike_tools::tools::no_python::{
-    Finding, LEFT, LEFT_PATH, faults, findings, listed, scanned, starts,
+    Finding, LEFT, LEFT_PATH, faults, findings, launches, listed, scanned, sourced, starts,
 };
 
 #[test]
@@ -228,6 +228,191 @@ fn starting(path: &str, line: &str) -> Finding {
     Finding::Starts(path.as_bytes().to_vec(), line.as_bytes().to_vec())
 }
 
+/// The lines of a Rust source around `line`, which is the second of three.
+fn source(line: &str) -> Vec<u8> {
+    format!("fn run() {{\n{line}\n}}\n").into_bytes()
+}
+
+/// A rule that reads no line of a Rust source finds nothing here.
+#[test]
+fn a_rust_source_that_starts_an_interpreter_through_command_new_is_a_finding() {
+    let path = "crates/demo/src/run.rs";
+    for line in [
+        "    let mut command = Command::new(\"python3\");",
+        "    let version = std::process::Command::new( \"/usr/bin/python3.12\")",
+    ] {
+        assert_eq!(
+            findings(path.as_bytes(), Some(&source(line))),
+            [starting(path, line)],
+            "{line}"
+        );
+    }
+}
+
+/// A rule that reads no line of a Rust source finds nothing here.
+#[test]
+fn a_rust_source_that_holds_a_script_of_an_interpreter_as_a_literal_is_a_finding() {
+    let path = "crates/demo/tests/stand_in.rs";
+    for line in [
+        "const CONTROLLER: &str = \"#!/usr/bin/env python3\\nimport os\\n\";",
+        "    let text = r#\"#!/opt/PyPy/bin/Python3.11 -u",
+    ] {
+        assert_eq!(
+            findings(path.as_bytes(), Some(&source(line))),
+            [starting(path, line)],
+            "{line}"
+        );
+    }
+}
+
+/// A rule that reads no line of a Rust source finds nothing here. The second line is a stand-in
+/// that starts the interpreter by its path outside the `PATH`, so a recording file on the
+/// `PATH` sees no start of it.
+#[test]
+fn a_rust_source_that_holds_a_launcher_s_exec_of_an_interpreter_is_a_finding() {
+    let path = "crates/demo/tests/launcher.rs";
+    for line in [
+        "const STUB: &str = \"name=$1\\nshift\\nexec python3 \\\"tools/$name\\\" \\\"$@\\\"\\n\";",
+        "            \"#!/bin/sh\\n: > {} && cd {} && exec /usr/bin/python3 \\\"$@\\\"\\n\",",
+        "    let text = \"#!/bin/sh\\nexec /usr/bin/env python3 \\\"$0\\\"\\n\";",
+    ] {
+        assert_eq!(
+            findings(path.as_bytes(), Some(&source(line))),
+            [starting(path, line)],
+            "{line}"
+        );
+    }
+}
+
+#[test]
+fn a_line_of_a_rust_source_starts_an_interpreter_by_one_of_three_forms_alone() {
+    for line in [
+        "Command::new(\"python\")",
+        "let child = Command::new(\"python3\").arg(\"-c\").spawn();",
+        "Command::new(\t\"venv/bin/python3.13t\")",
+        "Command::new(\"/opt/my tools/python3\")",
+        "\"#!/usr/bin/python\"",
+        "\"#!/usr/bin/env python3\\n\"",
+        "b\"#! /usr/bin/env PYTHON3\\n\"",
+        "exec python3",
+        "\"exec\tpython3.12 -m venv v\"",
+        "\"exec  \tpython3 x\"",
+        "\"pyenv python3 tool\"",
+        "\"$(env python3 -c 'print(1)')\"",
+        "\"\\nexec python3 x\"",
+        "\"exec {}/python3 \\\"$@\\\"\"",
+        "x(); // then Command::new(\"python3\")",
+    ] {
+        assert!(launches(line.as_bytes()), "{line:?}");
+    }
+    for line in [
+        "",
+        // A module's name, a path that a call joins and a recorded argument word.
+        "mod python;",
+        "use crate::python::lines;",
+        "let stand_in = bin.join(\"python3\");",
+        "Command::new(bin.join(\"python3\"))",
+        "const START: [&str; 4] = [\"python3\", \"-I\", \"-B\", SCRIPT];",
+        ".args([\"-c\", \"python3\"])",
+        // A guard's text names the word only behind its first line.
+        "const GUARD: &str = \"#!/bin/sh\\n: > \\\"$0.python-started\\\"\\nexit 126\\n\";",
+        // A comment line, also behind blanks.
+        "// Command::new(\"python3\") starts the host's interpreter",
+        " \t/// exec python3 \"$@\"",
+        // A name that a constant, a format argument or a shell variable fills.
+        "Command::new(PYTHON)",
+        "\"exec {python} \\\"$@\\\"\"",
+        "\"exec \\\"$PYTHON\\\" tool\"",
+        // `Command::new` inside a literal, and another program with the word as an argument.
+        "\"let child = Command::new(\\\"python3\\\");\"",
+        "Command::new(\"/bin/sh\").arg(\"-c\").arg(\"python3\")",
+        "Command::new(\"python3-config\")",
+        "Command::new(\"pythonw\")",
+        "Command::new(\"python3 x\")",
+        "Command::new(r\"python3\")",
+        // An option of `env` ahead of the path, a method, a path literal and a longer word.
+        "\"env -i /usr/bin/python3 tool\"",
+        "command.exec()",
+        "let error = command.exec(); // python",
+        "PathBuf::from(\"venv/python3\")",
+        "\"exec pythonic\"",
+        "\"execute python3\"",
+        "\"env python_path=1 tool\"",
+        // A name followed by an argument, and the word with no form around it: a shell text
+        // that calls the file by its bare name or by its path, with neither `exec` nor `env`.
+        "\"python3 -c 'print(1)'\"",
+        "\"#!/bin/sh\\n/opt/scratch/python3 \\\"$@\\\"\\n\"",
+        "\"python3\"",
+        "\"#!/bin/sh\"",
+        "\"#!\" python",
+        // A literal whose `#!` opens a Rust attribute, or that no word follows, is no script.
+        "assert_eq!(first, b\"#![python]\");",
+        "let text = \"#! [allow(python_style)]\";",
+        "\"#!\\npython3 tool\"",
+    ] {
+        assert!(!launches(line.as_bytes()), "{line:?}");
+    }
+}
+
+#[test]
+fn the_rule_reads_the_forms_in_a_rust_source_outside_its_own_two_directories() {
+    for path in [
+        "src/lib.rs",
+        "crates/kestrike-tools/tests/pre_push_checks/push.rs",
+        "crates/kestrike-tools/src/tools/no_python.rs",
+        "crates/kestrike-tools/tests/no_python.rs",
+        "vendor/crates/kestrike-tools/tests/no_python/rule.rs",
+        "build.rs",
+    ] {
+        assert!(sourced(path.as_bytes()), "{path}");
+    }
+    for path in [
+        "crates/kestrike-tools/src/tools/no_python/left.rs",
+        "crates/kestrike-tools/src/tools/no_python/rule.rs",
+        "crates/kestrike-tools/tests/no_python/rule.rs",
+        "crates/kestrike-tools/tests/no_python/deep/case.rs",
+        "src/lib.RS",
+        "src/lib.rs.txt",
+        "src/lib.rs/notes",
+        "docs/rs",
+    ] {
+        assert!(!sourced(path.as_bytes()), "{path}");
+    }
+    // A source of the rule's own directories holds the forms as text, and its lines are unread.
+    let own = "crates/kestrike-tools/tests/no_python/rule.rs";
+    let line = "    let mut command = Command::new(\"python3\");";
+    assert_eq!(findings(own.as_bytes(), Some(&source(line))), []);
+    // The whole-word reading of a shell file is not the reading of a Rust source.
+    let words = "    let line = \"python3 -c 'print(1)'\";";
+    assert_eq!(findings(b"src/lib.rs", Some(&source(words))), []);
+    assert_eq!(
+        findings(b"scripts/run", Some(&source(words))),
+        [starting("scripts/run", words)]
+    );
+}
+
+/// A line that both readings take, in a Rust source that is an entry of `scripts/`, and a line
+/// that holds two forms, are one finding each, in the file's order. So is a line that holds the
+/// word once in each case, and a second line that holds it in upper case alone: a search for the
+/// two cases that moves past a line for one case only, or that reads one case after the other,
+/// yields a line twice, out of order or not at all.
+#[test]
+fn a_line_that_two_readings_or_two_forms_take_is_one_finding() {
+    let both = "    Command::new(\"python3\");";
+    let twice = "    \"#!/usr/bin/env python3\\nexec python3 x\"";
+    let upper = "    \"#!/usr/bin/PYTHON\"";
+    let mixed = "    \"#!/usr/bin/env python3 PYTHON\"";
+    let later = "    b\"#! /usr/bin/env PYTHON3\\n\"";
+    let held = format!("{upper}\n{both}\nfn pythonic() {{}}\n{mixed}\n{later}\n{twice}");
+    for path in ["scripts/run.rs", "src/run.rs"] {
+        assert_eq!(
+            findings(path.as_bytes(), Some(held.as_bytes())),
+            [upper, both, mixed, later, twice].map(|line| starting(path, line)),
+            "{path}"
+        );
+    }
+}
+
 #[test]
 fn a_tree_passes_with_exactly_the_lines_of_the_port_list() {
     let left = [
@@ -320,8 +505,9 @@ fn the_faults_name_each_path_and_stand_in_the_order_of_the_paths() {
 #[test]
 fn each_row_of_the_port_list_is_a_starting_line_of_a_file_the_rule_reads() {
     for (path, line) in LEFT {
-        assert!(scanned(path.as_bytes(), b""), "{path}");
-        assert!(starts(line.as_bytes()), "{path}: {line}");
+        let words = scanned(path.as_bytes(), b"") && starts(line.as_bytes());
+        let forms = sourced(path.as_bytes()) && launches(line.as_bytes());
+        assert!(words || forms, "{path}: {line}");
         assert!(
             !line.contains('\n') && !line.contains("\"#"),
             "{path}: {line:?}"

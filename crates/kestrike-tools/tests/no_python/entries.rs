@@ -42,7 +42,7 @@ struct Change {
     faults: &'static [&'static str],
 }
 
-const CHANGES: [Change; 5] = [
+const CHANGES: [Change; 6] = [
     Change {
         name: "a new .py file",
         stage: |repo| added(repo, "tools/new.py", "x = 1\n"),
@@ -80,7 +80,24 @@ const CHANGES: [Change; 5] = [
              'print(1)')",
         ],
     },
+    Change {
+        name: "a Rust source that starts an interpreter",
+        stage: |repo| added(repo, SOURCE, &started(1)),
+        faults: &[
+            "crates/demo/src/run.rs: the line starts a Python interpreter:     let child = \
+             std::process::Command::new(\"python3\").spawn();",
+        ],
+    },
 ];
+
+/// The Rust source of the cases that add a start form, and its starting line.
+const SOURCE: &str = "crates/demo/src/run.rs";
+const START: &str = "    let child = std::process::Command::new(\"python3\").spawn();";
+
+/// `started` is the text of a Rust source that holds [`START`] `lines` times.
+fn started(lines: usize) -> String {
+    format!("fn run() {{\n{}}}\n", format!("{START}\n").repeat(lines))
+}
 
 pub(super) fn added(repo: &Repo, path: &str, text: &str) {
     repo.write(path.as_bytes(), text.as_bytes());
@@ -478,10 +495,13 @@ fn the_ref_lines_name_each_pushed_tip_once_and_no_deleted_ref() {
     }
 }
 
+/// `with_rows` is the port list of [`ROWS`] and `more` rows behind them.
+fn with_rows(more: &[(&str, &str)]) -> String {
+    list(&[&ROWS[..], more].concat())
+}
+
 fn with_row(path: &str, line: &str) -> String {
-    let mut rows = ROWS.to_vec();
-    rows.push((path, line));
-    list(&rows)
+    with_rows(&[(path, line)])
 }
 
 /// A tree is held to the port list it holds itself. A row added to the tree's own list admits
@@ -1152,6 +1172,81 @@ fn a_second_copy_of_a_listed_row_fails_the_hosted_step_once() {
     assert_eq!(
         read(step(&repo, &base)),
         (Some(1), String::new(), lines(&tip, &[&gained(path, line)]))
+    );
+}
+
+/// The first parent's tree holds a starting line twice and lists neither, as a tree does that
+/// the rule came to read only behind it. The commit that lists both passes the hosted step: a
+/// comparison of the two lists alone faults each row.
+#[test]
+fn a_row_for_each_starting_line_the_first_parent_holds_passes_the_hosted_step() {
+    let repo = passing("no-python-range-held");
+    added(&repo, SOURCE, &started(2));
+    let parent = repo.commit(NOTHING);
+    let fault = format!("{SOURCE}: the line starts a Python interpreter: {START}");
+    assert_eq!(
+        read(tool(&repo, &["--commit", &parent], "")),
+        (Some(1), String::new(), lines(&parent, &[&fault, &fault]))
+    );
+    added(
+        &repo,
+        LEFT_PATH,
+        &with_rows(&[(SOURCE, START), (SOURCE, START)]),
+    );
+    let tip = repo.commit(NOTHING);
+    assert_eq!(read(step(&repo, &parent)), passed(&tip));
+}
+
+/// The first parent holds the line in another file alone. The row of that file enters, and the
+/// row of the file that the commit adds with its line is a fault: a comparison that asks only
+/// whether the parent holds the line anywhere passes both.
+#[test]
+fn a_row_for_a_starting_line_the_first_parent_lacks_at_its_path_fails_the_hosted_step() {
+    let repo = passing("no-python-range-lacked");
+    let other = "crates/demo/src/other.rs";
+    added(&repo, other, &started(1));
+    let parent = repo.commit(NOTHING);
+    added(&repo, SOURCE, &started(1));
+    added(
+        &repo,
+        LEFT_PATH,
+        &with_rows(&[(other, START), (SOURCE, START)]),
+    );
+    let tip = repo.commit(NOTHING);
+    assert_eq!(read(tool(&repo, &["--commit", &tip], "")), passed(&tip));
+    assert_eq!(
+        read(step(&repo, &parent)),
+        (
+            Some(1),
+            String::new(),
+            lines(&tip, &[&gained(SOURCE, START)])
+        )
+    );
+}
+
+/// The first parent holds the line once. The commit holds it twice and lists it twice, so one
+/// row enters and the second is a fault: a comparison that asks only whether the parent holds
+/// the line passes both.
+#[test]
+fn a_second_row_for_a_starting_line_the_first_parent_holds_once_fails_the_hosted_step_once() {
+    let repo = passing("no-python-range-second");
+    added(&repo, SOURCE, &started(1));
+    let parent = repo.commit(NOTHING);
+    added(&repo, SOURCE, &started(2));
+    added(
+        &repo,
+        LEFT_PATH,
+        &with_rows(&[(SOURCE, START), (SOURCE, START)]),
+    );
+    let tip = repo.commit(NOTHING);
+    assert_eq!(read(tool(&repo, &["--commit", &tip], "")), passed(&tip));
+    assert_eq!(
+        read(step(&repo, &parent)),
+        (
+            Some(1),
+            String::new(),
+            lines(&tip, &[&gained(SOURCE, START)])
+        )
     );
 }
 

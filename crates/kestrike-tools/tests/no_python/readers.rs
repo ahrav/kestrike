@@ -229,13 +229,23 @@ fn stood(command: &mut Command, repo: &Repo, script: &str) {
 fn a_file_that_opens_with_an_attribute_is_read_by_its_first_line() {
     let repo = passing("no-python-first-line");
     repo.git(&["config", "core.bigFileThreshold", "1m"]);
-    let attribute = filled_to(&repo, b"#![allow(dead_code)]\n", FILL);
-    repo.stage("100644", &attribute, b"data/attribute.rs");
+    let opens = b"#![allow(dead_code)]\n";
+    let attribute = filled_to(&repo, opens, FILL);
+    repo.stage("100644", &attribute, b"data/attribute");
     assert_eq!(read(tool(&repo, &["--staged"], "")), passed("the index"));
     // The tool needs only the attribute line, so it passes even when the blob exceeds its
     // address-space limit.
     let run = finished(spawn_with_input(limited(&repo, SPACE).arg("--staged"), ""));
     assert_eq!(read(run), passed("the index"));
+    // A Rust source is read whole for its start forms, so the same blob under a name that ends
+    // in `.rs` is larger than the bound on one file.
+    repo.git(&["rm", "-q", "--cached", "--", "data/attribute"]);
+    repo.stage("100644", &attribute, b"data/attribute.rs");
+    let size = opens.len() + FILL;
+    let whole = format!(
+        "data/attribute.rs: the whole of the file of {size} bytes is larger than the {WHOLE} bytes"
+    );
+    no_verdict(&repo, &["--staged"], "", &whole);
 }
 
 #[test]

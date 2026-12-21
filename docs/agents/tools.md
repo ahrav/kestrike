@@ -394,7 +394,9 @@ a ruling), no case runs that text under an interpreter. Each command that a case
 a POSIX `sh` stand-in or the link to `/usr/bin/cat` named above, and one case holds the text to the
 digest that its recorded replies name. Of the cases that the test files that follow run by default, none
 needs the host's Python; the three ignored cases named next fail where the host's `PATH` holds no executable
-`python3`; and a case that starts the interpreter is added to no other file without a ruling.
+`python3`; a case that starts the interpreter is added to no other file without a ruling; and
+[the no-Python rule](#the-no-python-rule) fails a Rust source that holds a start form of the
+interpreter outside the rows of the rule's port list.
 The three process cases of `crates/kestrike-tools/tests/fis_controller/judged.rs`, which are
 ignored by default, run the registry check of the controller's judgment in the controller's process
 over the checkout's own registry files, and hold that the episode starts the host's `python3` for no step.
@@ -458,9 +460,11 @@ evidence they build.
 The cases of the red-green tool (`children.rs`, `defects.rs`, `directories.rs`, `git_steps.rs`,
 `lock.rs`, `proven.rs`, `reds.rs`, `rejected.rs`, `signals.rs` and `trees.rs` under
 `crates/kestrike-tools/tests/red_green/`) run the tool, whose legs start the built binary as the tool
-`reproduce-test`, with a test executable and a `cargo` that are Python stand-ins under the `python3` of
-the host's `PATH`; `crates/kestrike-tools/tests/red_green/children.rs` links /usr/bin/python3 into the
-one directory of a case's `PATH` in one case, and in two more names as the legs' program a shell wrapper
+`reproduce-test`, with a test executable and a `cargo` that are POSIX `sh` texts of
+`crates/kestrike-tools/tests/red_green/standins.rs`, each of which starts the test executable in a
+role; no case links or starts `python3`. In one case of
+`crates/kestrike-tools/tests/red_green/children.rs` the run's `PATH` is one directory that holds a
+Git wrapper alone, and two more name as the legs' program a shell wrapper
 that records its signal mask or writes a marker and then runs the built binary. The cases that stub the
 runner name as the legs' program a POSIX `sh` stub that starts the test executable in a role, which runs
 the built binary and changes what it printed or left. The cases of `crates/kestrike-tools/tests/plant_runner/`
@@ -472,8 +476,10 @@ a role that ends the process's first thread while a second thread waits; it star
 `crates/kestrike-tools/tests/readiness.rs`,
 `the_launcher_s_check_of_the_checkout_exits_0_with_an_empty_standard_error`, starts the tool `readiness`
 on the checkout itself as `bash scripts/tool.sh readiness check`: the launcher builds into the checkout's
-`target`, and the tool's `check` starts Cargo for the source lister, the `python3` of the host's `PATH`
-for a Python source's declarations, and Git. It is the one case that runs the whole check over the
+`target`, and the tool's `check` starts Cargo for the source lister and Git. For a cited source whose
+path ends `.py` the check starts the `python3` of the host's `PATH` for the source's declarations; the
+tree tracks no such path and no committed record cites one, so over the committed catalog and record
+the check starts none. It is the one case that runs the whole check over the
 committed catalog and record, and `docs/DECISIONS.md` holds its ruling. The cases of
 `crates/kestrike-tools/tests/plants_due.rs` start `bash scripts/rust-lane.sh plants-due` in a Git
 checkout of their own: the rule under test is the tool `plants-due`, which the lane script's
@@ -1915,7 +1921,30 @@ one list it reads is the rule's own source file in the tree it judges. A tree fa
   `scripts/` whose name ends in neither `.json` nor `.jsonl`. Such a line is no comment line, its first
   byte that is no space or tab being other than `#`, and holds `python` as a whole word, alone or
   followed by digits and dots, which one `t` may follow behind a digit: `python`, `python3`,
-  `python3.12 -m venv`, `python3.13t`, `env python3` and `${PYTHON:-python3}` each hold one, and `setup-python`, `python_lines` and `python.org` hold none.
+  `python3.12 -m venv`, `python3.13t`, `env python3` and `${PYTHON:-python3}` each hold one, and `setup-python`, `python_lines` and `python.org` hold none;
+- for each line that holds a start form of a Python interpreter in a regular file whose name ends in
+  `.rs`, outside the rule's own two directories `crates/kestrike-tools/src/tools/no_python/` and
+  `crates/kestrike-tools/tests/no_python/`, whose sources hold the forms as the rule's text and its
+  cases. Such a line is no comment line, its first bytes behind its spaces and tabs being other than
+  `//`, and holds one of three forms at any place. A Python name is the word of the item above:
+  1. `Command::new(`, spaces and tabs or none, `"`, and a Python name up to the next `"`:
+     `Command::new("python3")`. A path may stand ahead of the name, every byte of the literal up to
+     its last `/`: `Command::new("/usr/bin/python3")`;
+  2. a literal whose first line is a script line of a Python interpreter, by the test the rule
+     applies to a file's first line: behind the `"`, up to the literal's first backslash, the next
+     `"` and the end of the source line, `#!`, a word that does not open with `[`, and `python` in
+     any ASCII case, as the first line of a stand-in's text. The form uses the rule's test of a
+     script's first line, so a literal that opens with a Rust attribute (`"#![python]"`) passes, as
+     a file that opens with one does;
+  3. `exec` or `env`, one space or tab or more, and a Python name: `exec python3 "$@"`. A path may
+     stand ahead of the name, a run of bytes other than a space and a tab that ends in `/`:
+     `env /usr/bin/python3`. The form reads `exec` and `env` at any byte of the line, also behind an
+     escape of a literal, as in `"shift\nexec python3"`, and at the end of a longer word, as in
+     `pyenv python3`.
+
+  The whole-word reading of the item above is not extended to a Rust source, where the word stands
+  in module names, recorded arguments and cases. A Rust source that the item above takes as well, an
+  entry of `scripts/` or a script, is read by both, and a line that both take is one fault.
 
 The rule reads text, and these pass it. Each stays the reviewer's, as
 [the review policy](../../REVIEW.md) states:
@@ -1924,8 +1953,19 @@ The rule reads text, and these pass it. Each stays the reviewer's, as
 - an interpreter under another name or behind another program, as `pypy3` or `uv run`;
 - a line of a here-document that a listed line feeds to an interpreter, and a `#!` line inside a
   here-document that writes a helper, which the rule reads as a comment line;
-- a start of Python in a file outside the classes above, as a Rust source that starts `python3` through
-  `Command::new`;
+- in a Rust source, a start by another text than the three forms. Two are limits of the reading. A
+  line of a shell text that calls a file named `python3` by its bare name or by its path, with
+  neither `exec` nor `env` ahead of it, as `"#!/bin/sh\n/opt/scratch/python3 \"$@\"\n"`: a form
+  that refused it would read a path and a name with an argument behind them, and would take path
+  literals and recorded commands that start nothing. And a path that Rust code builds, by a join on
+  another line than the start (`let python = bin.join("python3");` ahead of `Command::new(python)`),
+  by a constant (`Command::new(PYTHON)`) or by a format argument that holds the whole path
+  (`exec {python}`): no reader of text can refuse it, since the name is no part of the line that
+  starts the process. Four more texts pass because the forms ask for the name in one place: a join
+  inside the call (`Command::new(bin.join("python3"))`), a name behind a quote (`exec "python3"`),
+  a name behind an option of `env` (`env -i /usr/bin/python3`), and in the first form a name behind
+  the `r` of a raw literal (`Command::new(r"python3")`);
+- a start of Python in a file outside the classes above;
 - a new helper written in shell that starts no Python, at the hooks and in the build: the rule on a
   tree fails no file for being a shell file, and
   [What gets committed](../../AGENTS.md#what-gets-committed) has every new script, helper and tool
@@ -1938,14 +1978,24 @@ The rule reads text, and these pass it. Each stays the reviewer's, as
 starts a Python interpreter today, verbatim, with its file. A starting line passes where the list holds a row of its path
 and its bytes that no other line of the file has taken. A starting line with no such row is a fault,
 and so is a row that no line of the tree takes, so a tree passes with exactly the listed lines. The
-change that ports a line removes its row in the same commit. The last row left with the port of the
-hardware workflow's, the reach measurement's and the GenMC recipe's lines, so the list stands with no
-row and a tree passes with no starting line.
+change that ports a line removes its row in the same commit. The list holds six rows, one for each
+`Command::new("python3")` of the recorder and replay arms that replay a script of an older commit and
+that no plain run of the suite reaches: two lines of `crates/kestrike-tools/tests/judge_tlc/replay.rs`,
+one of `crates/kestrike-tools/tests/peak_rss/recorder.rs`, one of
+`crates/kestrike-tools/tests/peak_rss/replay.rs` and two of
+`crates/kestrike-tools/tests/scan_barriers/recorder.rs`. A listed line keeps its bytes and its path,
+white space included, until its port: a change of either leaves a row that no line takes and a line
+that no row takes, and the port, with the row's removal, is the cure of that fault. A line of the
+second form can wait in no row, since a row's text ends at the first `"#` and such a line holds one:
+its cure is its removal.
 The list is a constant of the rule's source: no option, other file of the tree or variable adds a row,
 so a new starting line needs an edit of the rule itself, which
 [the review policy](../../REVIEW.md) has a reviewer report. A change that adds a starting line
 together with its row passes the hooks and the build script, which read one tree. The hosted step
-fails it: the port list of each commit it reads holds only rows of its first parent's list.
+fails it: a row enters the port list of a commit it reads only for a line that the tree of the
+commit's first parent, read by the same tool, already holds as a starting line at that path, once for
+each occurrence. The six rows entered so, with the reading of a Rust source, for lines the tree held
+before it.
 
 Each entry reads the list from the tree it judges, the file's text in the index or in the commit, so
 a tree is held to its own list whatever checkout built the tool: a change that stages a new line
@@ -1971,10 +2021,18 @@ schedule and on a manual start, and reads the head each time. With `--since` it 
 well: each commit on the head's first-parent chain that the base does not reach. On a pull request
 that is the test merge, read against the base branch's tip, and on a push to `main` it is each commit
 the push adds to `main`'s first-parent chain, after the push. Each commit of the range is held to the
-rule by its own tree, so a Python file that one commit of a push adds and a later one deletes fails
-the step. Each is also held to its first parent's port list: a row of the commit's list that the
-parent's list lacks is a fault, where each occurrence in the parent's list matches one in the
-commit's, so the list only loses rows along the chain. Each is held to its first parent's shell files
+rule by its own tree and by the port list that tree holds, so a Python file that one commit of a push
+adds and a later one deletes fails the step, and an earlier commit of a range of several commits is
+judged with its own list, whatever the head's list holds. Each is also held to its first parent: a
+row of the commit's list that the parent's list lacks is the fault
+`the port list holds a row that the first parent's list lacks`, where each occurrence in the parent's
+list matches one in the commit's, unless the parent's tree holds the row's line as a starting line at
+the row's path, which admits one row for each such line. The tool reads the parent's tree as it reads
+the commit's, by the reading it was built with. So the list only loses rows along the chain, except
+that a row may enter for a line the first parent's tree already holds: a row for a line the parent
+lacks at that path is a fault, and so is a second row for a line the parent holds once. The condition
+let the rows of the Rust sources enter with the reading that found their lines, and it stands unless
+a later change removes it. Each is held to its first parent's shell files
 as well: a shell file of the commit at a path where the parent's tree holds no shell file is the
 fault `the commit adds a shell file`. A shell file is an entry whose path ends in `.sh`, or a regular
 file whose first line opens with `#!` and a word that does not open with `[` and holds a piece that
@@ -2002,10 +2060,15 @@ index, and so does an index file whose modification time is older than the last 
 is not named `build.rs`: a target directory that holds a run of a script of that name, as the
 script was before it ran in every build, compiles and runs this one anew.
 
-Cost, measured on the campaign's aarch64 host: `cargo check --workspace` with nothing else to do
-takes 0.80 s against 0.10 s with a watched index. Git sends each regular blob of the index whole
-in every build, so the cost follows the blobs' bytes and not the count of files. The entry of
-2026-12-11 in `docs/DECISIONS.md` holds the runs and what they leave unmeasured.
+Cost, measured on an aarch64 worker of the campaign with 16 processors: `cargo check --workspace`
+with nothing else to do takes 0.97 s with the reading of a Rust source and took 0.96 s at the commit
+below it (medians of seven runs each, both between 0.96 and 0.98 s), against 0.10 s with a watched
+index on the host of the entry of 2026-12-11. Git sends each regular blob of the index whole
+in every build, so the cost follows the blobs' bytes and not the count of files. The script keeps
+each Rust source whole and finds the lines that hold the letters `python` through the standard
+library's byte search before it reads one for a form: Cargo builds a build script unoptimized, and
+a walk of every line of every Rust source would take longer than Git takes to write the blobs. The
+entry of 2026-12-11 in `docs/DECISIONS.md` holds the earlier runs and what they leave unmeasured.
 
 The script stops the build with one line for each fault, and with `the index has no verdict` where
 the directory is not the top of a Git work tree: a copy of the tree without its repository, or
@@ -2018,9 +2081,11 @@ their bytes, a path at stage 0 has one record, and the stages of an unmerged pat
 with an empty component, `.` or `..` gives no verdict, and so does a commit's listing whose ids
 have another length than the id the entry named: Git then read the name as a ref or an
 abbreviation. Git sends each regular blob in full. The reader keeps the whole blob for the port
-list, for a file the rule selects by its path, and for a script. Of any other file it keeps the
+list, for a file the rule selects by its path, a Rust source outside the rule's own two
+directories among them, and for a script. Of any other file it keeps the
 first two bytes, or the first line where the file starts with `#!`, and drains the rest. It keeps
-at most 134,217,728 bytes of one file: a larger file that the rule reads whole, and a larger first
+at most 134,217,728 bytes of one file: a larger file that the rule reads whole, a larger Rust
+source among them, and a larger first
 line, give no verdict. The findings of one tree are charged against 134,217,728 bytes as well,
 each with its path and its line, and a tree whose findings take more has no verdict.
 
@@ -2062,11 +2127,15 @@ index is outside every entry until `git add` stages it.
 
 The tool replaces no script and has no row in [Rules held twice](#rules-held-twice). The cases
 `no_python::entries` hold each entry to a new `.py` file, a file renamed to `.py`, a first line that
-names an interpreter, a workflow line that starts one and a new starting line in
-`scripts/rust-lane.sh`, and hold the checkout's index and head to the rule through the tool. They
+names an interpreter, a workflow line that starts one, a new starting line in
+`scripts/rust-lane.sh` and a Rust source that starts one through `Command::new`, and hold the
+checkout's index and head to the rule through the tool. They
 run the hosted step's command line, read from the workflow, on a range whose earlier commit adds a
 Python file that a later one deletes, on a commit that adds a starting line together with its
-row, and on a commit that adds a shell file with no Python. The cases `no_python::readers` hold
+row, on a commit that lists lines its first parent holds, lacks at the row's path or holds once
+under two rows, and on a commit that adds a shell file with no Python. The cases `no_python::rule`
+hold each of the three forms to a line that a rule which reads no Rust source passes, and to the
+lines that pass by design. The cases `no_python::readers` hold
 the build script to the index of each build, the listings to Git's order, the ref lines to Git's
 fields and the repository's id length, the reads to the bound on one file, and each Git child to
 its limit and to no fetch.

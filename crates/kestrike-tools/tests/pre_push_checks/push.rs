@@ -1,9 +1,10 @@
 //! The fixture of the cases that start the tool: the scratch repository of the hook's self-test, a stand-in
-//! `python3` first on `PATH`, and a push that starts the built binary as `pre-push-checks origin url` with
+//! `check-runner` first on `PATH`, and a push that starts the built binary as `pre-push-checks origin url` with
 //! one ref line per pair of commits on standard input.
 //!
-//! The stand-in is a POSIX `sh` program named `python3`. A script
-//! missing in the working directory exits 2, as the interpreter does. A script that holds a line
+//! The stand-in is a POSIX `sh` program named `check-runner`, which the fixture's launcher stub starts
+//! on a check's script. A script
+//! missing in the working directory exits 2. A script that holds a line
 //! `# exit N` exits `N` and logs nothing. Any other script appends `NAME ARGUMENT...` to the file
 //! `STUB_LOG` names, `NAME` being the script's file name, and exits with the value of `STUB_<NAME>`,
 //! the name upper-cased
@@ -35,7 +36,7 @@
 //! `STUB_THREAD` names and waits until `/proc` gives that process the state of a zombie or 1000 sleeps
 //! of 0.01 seconds pass.
 //!
-//! A second directory of the fixture follows the stand-ins' directory on `PATH`. Its `python3` appends its
+//! A second directory of the fixture follows the stand-ins' directory on `PATH`. Its `check-runner` appends its
 //! arguments to `STUB_LOG.unguarded` and exits 126. Unless the thread is already panicking,
 //! [`Fixture::drop`] panics if it finds an entry at that name.
 //!
@@ -83,13 +84,13 @@ pub const ARGUMENTS: &str = "// The receipt verifier's argument rules.\n";
 /// The receipt admission's command, as the hook announces it and lists it among a push's failures.
 pub const ADMIT: &str = "bash scripts/tool.sh verify-receipts admit";
 
-/// The contract check's stand-in script, which [`LAUNCHER_STUB`] starts through `python3`. A tip that
+/// The contract check's stand-in script, which [`LAUNCHER_STUB`] starts through `check-runner`. A tip that
 /// holds it as [`STUB`] logs the check's line, and any change under `chaos/` selects the check.
 pub const VALIDATOR: &str = "chaos/tools/chaos-validate-contract";
 
-/// The `scripts/tool.sh` of [`Fixture::checking`]: `python3` on the file of `chaos/tools/` that its
-/// first argument names, with its other arguments.
-pub const LAUNCHER_STUB: &str = "name=$1\nshift\nexec python3 \"chaos/tools/$name\" \"$@\"\n";
+/// The `scripts/tool.sh` of [`Fixture::checking`]: the stand-in `check-runner` on the file of
+/// `chaos/tools/` that its first argument names, with its other arguments.
+pub const LAUNCHER_STUB: &str = "name=$1\nshift\nexec check-runner \"chaos/tools/$name\" \"$@\"\n";
 
 /// The changed files that select both checks at a tip that holds [`VALIDATOR`] and [`JUDGES`]: the
 /// first selects the contract check and the second the judges' cases.
@@ -172,15 +173,14 @@ pub const HOLDS_LOCK: &str = r#"holds_lock() {
 
 const LOCK: &str = "# the checkout's lock\nversion = 4\n";
 
-/// The `python3` of the fixture's second `PATH` directory, which a search reaches where the first holds
-/// no `python3` it can start. It appends its arguments to `STUB_LOG.unguarded` and exits 126.
+/// The `check-runner` of the fixture's second `PATH` directory, which a search reaches where the first holds
+/// no `check-runner` it can start. It appends its arguments to `STUB_LOG.unguarded` and exits 126.
 const GUARD: &str = "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$STUB_LOG.unguarded\"\nexit 126\n";
 
-const PYTHON: &str = r#"if [ "$1" = -I ]; then shift; fi
-script=$1
+const RUNNER: &str = r#"script=$1
 shift
 if [ ! -f "$script" ]; then
-  printf "python3: can't open file '%s': [Errno 2] No such file or directory\n" "$script" >&2
+  printf "check-runner: the script '%s' is absent\n" "$script" >&2
   exit 2
 fi
 fixed=$(sed -n 's/^# exit \([0-9][0-9]*\)$/\1/p' "$script" | head -n 1)
@@ -559,7 +559,7 @@ impl Drop for Fixture {
             panic!("a stand-in waited for a signal the case did not send: {unsent}");
         }
         if let Some(unguarded) = unguarded {
-            panic!("python3 started with no stand-in first on PATH: {unguarded}");
+            panic!("check-runner started with no stand-in first on PATH: {unguarded}");
         }
         if let Err(error) = removed {
             panic!("{}: {error}", self.temp.display());
@@ -570,7 +570,7 @@ impl Drop for Fixture {
 impl Fixture {
     /// `new` builds the self-test's repository: `scripts/judge-verus.py` as a stub, a Verus declaration
     /// and an inventory whose digest matches `crates/v.rs`, and a plain Rust file, with `origin/main`
-    /// at that commit. This tree holds no script of a check that starts `python3`. No check reads the
+    /// at that commit. This tree holds no script of a check that starts `check-runner`. No check reads the
     /// stub's words; its path matches the selection pattern, so a tip that removes it, as a link at
     /// `scripts` does, selects the selection checks. The tool's own
     /// image runs the Verus reconciliation on this tree, the test selection's check only at a tip to
@@ -624,10 +624,10 @@ impl Fixture {
                 .create(dir)
                 .expect("the directory is made");
         }
-        executable(&guard.join("python3"), GUARD);
+        executable(&guard.join("check-runner"), GUARD);
         executable(
-            &bin.join("python3"),
-            &format!("#!/bin/sh\n{HOLDS_LOCK}{PYTHON}"),
+            &bin.join("check-runner"),
+            &format!("#!/bin/sh\n{HOLDS_LOCK}{RUNNER}"),
         );
         executable(
             &bin.join("cargo"),

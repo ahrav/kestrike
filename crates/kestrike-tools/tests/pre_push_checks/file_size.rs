@@ -512,7 +512,7 @@ fn alone(
     disposition: libc::sighandler_t,
     blocked: bool,
 ) -> Vec<(String, bool, bool, bool)> {
-    let mut direct = fx.command(fx.bin.join("python3"));
+    let mut direct = fx.command(fx.bin.join("check-runner"));
     started(&mut direct, disposition, None);
     if blocked {
         // SAFETY: the hook calls `sigemptyset`, `sigaddset` and `sigprocmask`, which are
@@ -545,7 +545,7 @@ fn alone(
 #[test]
 fn a_check_starts_with_the_file_size_signal_at_its_default_action() {
     let fx = Fixture::checking();
-    super::push::executable(&fx.bin.join("python3"), SIGNALS);
+    super::push::executable(&fx.bin.join("check-runner"), SIGNALS);
     super::push::executable(
         &fx.bin.join("cargo"),
         &format!("{SIGNALS}{}\n", super::push::CASE_PASSED),

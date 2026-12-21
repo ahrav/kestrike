@@ -2,7 +2,8 @@
 //!
 //! [`judged`] is the one rule: it fails a tree for each tracked path whose name ends in one of
 //! [`ENDINGS`], for each regular file whose first line names a Python interpreter, and for each
-//! line that starts one in a file [`scanned`] takes, outside the rows of the port list the tree
+//! line that starts one in a file [`scanned`] takes or holds a start form of one in a Rust
+//! source [`sourced`] takes, outside the rows of the port list the tree
 //! holds at [`LEFT_PATH`], which [`LEFT`] is in the tree this crate was built from. Each entry
 //! calls it on its own tree: `--staged` on the index, which the pre-commit hook starts,
 //! `--pushed` on the tip of each ref line of standard input, which the pre-push hook starts,
@@ -30,7 +31,9 @@ use std::process::Stdio;
 
 pub use left::LEFT;
 pub use range::{chain, gained, ranged};
-pub use rule::{ENDINGS, Finding, bounded, faults, findings, listed, scanned, starts};
+pub use rule::{
+    ENDINGS, Finding, bounded, faults, findings, launches, listed, scanned, sourced, starts,
+};
 use tree::STALL;
 pub use tree::{
     Entry, FOUND, Held, LEFT_PATH, SETS, STORED, Start, Tree, WHOLE, entered, is_object_id, judged,
@@ -89,15 +92,25 @@ fn help() -> String {
          a word, a .yml or .yaml file under .github/, a Makefile, and a file under scripts/ other\n\
          than a .json or .jsonl file. Such a line is no comment line and holds python as a\n\
          whole word, alone or followed by digits and dots, which one t may follow behind a\n\
-         digit. The port list, the file\n\
+         digit. A line of a file whose name ends in .rs, outside the rule's own directories\n\
+         crates/kestrike-tools/src/tools/no_python/ and crates/kestrike-tools/tests/no_python/,\n\
+         starts one where it is no comment line, which opens with //, and holds one of three\n\
+         forms: Command::new(\"NAME\"), where NAME is that word with or without a path ahead\n\
+         of it; a literal that opens with #! and a word, as a script's first line does, and\n\
+         holds the letters python in any case ahead of its first backslash; and exec or env,\n\
+         spaces or tabs, and that word, with or without a path ahead of it.\n\
+         The port list, the file\n\
          {LEFT_PATH} of the tree, holds the lines that\n\
          start a Python interpreter today: a tree passes with exactly the lines of its own\n\
          list, and fails for each other such line and for each line of the list it lacks. A\n\
          tree with no such file has no verdict.\n\n\
          With --since, the tool reads the tree of each commit on COMMIT's first-parent chain\n\
          that BASE does not reach, and COMMIT's own tree where BASE reaches it. Such a commit\n\
-         also fails for each row of its port list that the list of its first parent lacks,\n\
-         where that parent holds a list, and for each shell file it adds against its first\n\
+         also fails for each row of its port list beyond those its first parent allows, where\n\
+         that parent holds a list: of one path and line the commit's list may hold as many\n\
+         rows as the parent's list holds, or as many as the parent's tree holds lines that\n\
+         start a Python interpreter where that is more. It fails as well for each shell file\n\
+         it adds against its first\n\
          parent: a path that ends in .sh, or a file whose first line opens with #! and a word\n\
          and holds a piece that ends in sh, cut at white space, /, = and quote marks. A\n\
          commit with no parent is read by its tree alone.\n\n\

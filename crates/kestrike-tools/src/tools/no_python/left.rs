@@ -5,5 +5,32 @@
 //! reads: the line that opens the constant, rows of a path and a raw string, and `];`.
 
 /// Each row is a file's path from the top of the tree and one of its lines without the line
-/// feed. A line that stands twice in a file has two rows.
-pub const LEFT: &[(&str, &str)] = &[];
+/// feed. A line that stands twice in a file has two rows. The six rows are the starts of the
+/// recorder and replay arms that replay a script of an older commit, which no plain run of the
+/// suite reaches; each line keeps its path and its bytes until the change that ports it.
+pub const LEFT: &[(&str, &str)] = &[
+    (
+        "crates/kestrike-tools/tests/judge_tlc/replay.rs",
+        r#"            let mut command = Command::new("python3");"#,
+    ),
+    (
+        "crates/kestrike-tools/tests/judge_tlc/replay.rs",
+        r#"    let mut command = Command::new("python3");"#,
+    ),
+    (
+        "crates/kestrike-tools/tests/peak_rss/recorder.rs",
+        r#"    let version = Command::new("python3")"#,
+    ),
+    (
+        "crates/kestrike-tools/tests/peak_rss/replay.rs",
+        r#"            let mut command = Command::new("python3");"#,
+    ),
+    (
+        "crates/kestrike-tools/tests/scan_barriers/recorder.rs",
+        r#"    let mut command = Command::new("python3");"#,
+    ),
+    (
+        "crates/kestrike-tools/tests/scan_barriers/recorder.rs",
+        r#"    let mut version = Command::new("python3");"#,
+    ),
+];

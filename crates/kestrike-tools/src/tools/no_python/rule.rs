@@ -3,17 +3,21 @@
 //! [`findings`] takes an entry's path and, for a regular file, its bytes. [`faults`] turns the
 //! findings of every entry into the tree's faults: one for each path whose name is a Python
 //! file's, one for each first line that names a Python interpreter, and one for each difference
-//! between the lines that start one and the port list. A tree passes where [`faults`] returns no
+//! between the lines that start one and the port list. A line starts one by [`starts`] in a file
+//! [`scanned`] takes, and by [`launches`], which reads three forms, in a Rust source [`sourced`]
+//! takes. A tree passes where [`faults`] returns no
 //! line. The rule reads the tree alone: no commit before it, no file of the tree that lists
 //! paths, no count.
 
 use std::collections::BTreeMap;
+use std::io::BufRead;
 
 /// The endings of a Python file's name, compared in any ASCII case.
 pub const ENDINGS: [&str; 4] = [".py", ".pyi", ".pyw", ".ipynb"];
 
 /// [`faults`] evaluates `Named`, `Interpreter`, and `Starts`; the range check compares `Shell`
-/// paths between a commit and its first parent.
+/// paths between a commit and its first parent, and admits a port-list row for a `Starts` line
+/// of the first parent's tree.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Finding {
     /// The path ends in one of [`ENDINGS`].
@@ -21,8 +25,9 @@ pub enum Finding {
     /// The entry is a regular file whose first line is a script's and holds `python` in any
     /// ASCII case.
     Interpreter(Vec<u8>),
-    /// A line that [`starts`] takes, in a regular file that [`scanned`] takes: the path and the
-    /// line without its line feed.
+    /// A line that [`starts`] takes, in a regular file that [`scanned`] takes, or a line that
+    /// [`launches`] takes, in a regular file that [`sourced`] takes: the path and the line
+    /// without its line feed.
     Starts(Vec<u8>, Vec<u8>),
     /// The entry is a shell file by [`shell`].
     Shell(Vec<u8>),
@@ -46,17 +51,42 @@ pub fn shell(path: &[u8], first: &[u8]) -> bool {
     path.ends_with(b".sh") || (script(first) && named())
 }
 
+/// `last` returns the name of `path`: the piece behind its last `/`.
+fn last(path: &[u8]) -> &[u8] {
+    path.rsplit(|&byte| byte == b'/').next().unwrap_or(path)
+}
+
+/// `blank` holds for a space and a tab.
+fn blank(byte: &u8) -> bool {
+    matches!(byte, b' ' | b'\t')
+}
+
 /// `scanned` tells whether the rule reads the lines of the file at `path` whose first line is
 /// `first`: a file whose name ends in `.sh`, a script, a `.yml` or `.yaml` file under
 /// `.github/`, a file named `Makefile`, `makefile` or `GNUmakefile` or whose name ends in `.mk`,
 /// and a file under `scripts/` whose name ends in neither `.json` nor `.jsonl`.
 pub fn scanned(path: &[u8], first: &[u8]) -> bool {
-    let name = path.rsplit(|&byte| byte == b'/').next().unwrap_or(path);
+    let name = last(path);
     let ends = |ending: &[u8]| name.ends_with(ending);
     let workflow = path.starts_with(b".github/") && (ends(b".yml") || ends(b".yaml"));
     let makefile = matches!(name, b"Makefile" | b"makefile" | b"GNUmakefile") || ends(b".mk");
     let entry = path.starts_with(b"scripts/") && !ends(b".json") && !ends(b".jsonl");
     ends(b".sh") || script(first) || workflow || makefile || entry
+}
+
+/// `word` returns the length of the Python name that opens `text`: `python`, alone or followed
+/// by digits and dots, which one `t` may follow behind a digit. The name ends at the text's end
+/// and at each byte other than an ASCII letter, a digit, `_` and `-`.
+fn word(text: &[u8]) -> Option<usize> {
+    let rest = text.strip_prefix(b"python")?;
+    let version = |byte: &&u8| byte.is_ascii_digit() || **byte == b'.';
+    let digits = rest.iter().take_while(version).count();
+    // The free-threaded build's name ends in `t` behind the last digit of its version.
+    let threaded =
+        digits > 0 && rest[digits - 1].is_ascii_digit() && rest.get(digits) == Some(&b't');
+    let end = digits + usize::from(threaded);
+    let goes_on = |byte: &u8| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-');
+    (!rest.get(end).is_some_and(goes_on)).then_some(b"python".len() + end)
 }
 
 /// `starts` tells whether `line` starts a Python interpreter: the line is no comment, its first
@@ -68,27 +98,146 @@ pub fn scanned(path: &[u8], first: &[u8]) -> bool {
 /// `python3.12 -m venv` and `python3.13t` each hold one.
 pub fn starts(line: &[u8]) -> bool {
     let name = |byte: &u8| byte.is_ascii_alphanumeric() || *byte == b'_';
-    let blank = |byte: &u8| matches!(byte, b' ' | b'\t');
     if line.iter().find(|byte| !blank(byte)) == Some(&b'#') {
         return false;
     }
     (0..line.len()).any(|at| {
-        let Some(rest) = line[at..].strip_prefix(b"python") else {
-            return false;
-        };
-        let version = |byte: &&u8| byte.is_ascii_digit() || **byte == b'.';
-        let digits = rest.iter().take_while(version).count();
-        // The free-threaded build's name ends in `t` behind the last digit of its version.
-        let threaded =
-            digits > 0 && rest[digits - 1].is_ascii_digit() && rest.get(digits) == Some(&b't');
-        let end = digits + usize::from(threaded);
-        let joined = match &line[..at] {
+        let joined = || match &line[..at] {
             [.., before, b'-'] => name(before),
             [.., before] => name(before) || *before == b'.',
             [] => false,
         };
-        let goes_on = |byte: &u8| name(byte) || *byte == b'-';
-        !joined && !rest.get(end).is_some_and(goes_on)
+        word(&line[at..]).is_some() && !joined()
+    })
+}
+
+/// The rule's own two directories. A Rust source below one holds the forms as the rule's text
+/// and its cases, and [`sourced`] takes none of them.
+const OWN: [&[u8]; 2] = [
+    b"crates/kestrike-tools/src/tools/no_python/",
+    b"crates/kestrike-tools/tests/no_python/",
+];
+
+/// `sourced` tells whether the rule reads the lines of the file at `path` by [`launches`]: a
+/// file whose name ends in `.rs`, outside the rule's own two directories.
+pub fn sourced(path: &[u8]) -> bool {
+    path.ends_with(b".rs") && !OWN.iter().any(|own| path.starts_with(own))
+}
+
+/// `spelled` tells whether `piece` is `python` in any ASCII case.
+fn spelled(piece: &[u8]) -> bool {
+    piece.eq_ignore_ascii_case(b"python")
+}
+
+/// `letters` tells whether `text` holds `python` in any ASCII case.
+fn letters(text: &[u8]) -> bool {
+    text.windows(6).any(spelled)
+}
+
+/// `names` tells whether `first`, the first line of a file or of a literal, is a script's and
+/// holds `python` in any ASCII case.
+fn names(first: &[u8]) -> bool {
+    script(first) && letters(first)
+}
+
+/// `launches` tells whether `line`, a line of a Rust source, holds a start form of a Python
+/// interpreter. A comment line, whose first bytes behind its spaces and tabs are `//`, holds
+/// none. A Python name is the word [`starts`] takes. The forms, each at any place of the line:
+///
+/// 1. `Command::new(`, spaces and tabs or none, `"` and a Python name up to the next `"`:
+///    `Command::new("python3")`. A path may stand ahead of the name, every byte of the literal
+///    up to its last `/`: `Command::new("/usr/bin/python3")`.
+/// 2. A literal whose first line is a script's and names the interpreter, by the test of a
+///    file's first line: `"` and, up to the next `\`, the next `"` and the line's end, `#!`, a
+///    word that does not open with `[`, and `python` in any ASCII case. A literal that opens
+///    with a Rust attribute passes, as a file that opens with one does.
+/// 3. `exec` or `env`, one space or tab or more, and a Python name: `exec python3`. A path may
+///    stand ahead of the name, a run of bytes other than a space and a tab that ends in `/`:
+///    `env /usr/bin/python3`. The form reads `exec` and `env` at any byte, also at the end of a
+///    longer word, as in `pyenv python3`.
+///
+/// A name passes behind an option of `env`, behind a quote, as an argument of another call
+/// (`join("python3")`) and where a constant or a format argument holds it.
+pub fn launches(line: &[u8]) -> bool {
+    let blanks = |text: &[u8]| text.iter().take_while(|byte| blank(byte)).count();
+    if line[blanks(line)..].starts_with(b"//") {
+        return false;
+    }
+    let called = |rest: &[u8]| {
+        let behind = rest.strip_prefix(b"Command::new(")?;
+        let literal = behind[blanks(behind)..].strip_prefix(b"\"")?;
+        let closes = literal.iter().position(|&byte| byte == b'"')?;
+        let name = last(&literal[..closes]);
+        (word(name) == Some(name.len())).then_some(())
+    };
+    let scripted = |rest: &[u8]| {
+        let literal = rest.strip_prefix(b"\"")?;
+        let first = literal.split(|byte| matches!(byte, b'\\' | b'"')).next()?;
+        names(first).then_some(())
+    };
+    let executed = |rest: &[u8]| {
+        let behind = rest
+            .strip_prefix(b"exec")
+            .or_else(|| rest.strip_prefix(b"env"))?;
+        let name = match blanks(behind) {
+            0 => return None,
+            gap => behind[gap..].split(blank).next()?,
+        };
+        word(last(name)).map(drop)
+    };
+    // Each form opens with one of three bytes, so every other place of the line costs one
+    // comparison in the build script's unoptimized build.
+    (0..line.len()).any(|at| {
+        let rest = &line[at..];
+        let form = match line[at] {
+            b'C' => called(rest),
+            b'"' => scripted(rest),
+            b'e' => executed(rest),
+            _ => None,
+        };
+        form.is_some()
+    })
+}
+
+/// `lettered` yields each line of `held` that holds `python` in any ASCII case, once, in the
+/// file's order and without its line feed. [`starts`] and [`launches`] take no other line. It
+/// finds the word by its second letter through the library's byte search, which keeps the read
+/// of every Rust source of the index a fraction of a second in the build script's unoptimized
+/// build.
+fn lettered(held: &[u8]) -> impl Iterator<Item = &[u8]> {
+    // The offset of the first `byte` at or behind `from`, or the length of `held`. A slice
+    // reads with no error.
+    let next = |from: usize, byte: u8| {
+        let from = from.min(held.len());
+        let mut rest = &held[from..];
+        let read = rest.skip_until(byte).unwrap_or_default();
+        match from + read {
+            behind if read > 0 && held[behind - 1] == byte => behind - 1,
+            _ => held.len(),
+        }
+    };
+    let mut ahead = [(b'y', next(0, b'y')), (b'Y', next(0, b'Y'))];
+    std::iter::from_fn(move || {
+        loop {
+            let at = ahead[0].1.min(ahead[1].1);
+            if at == held.len() {
+                return None;
+            }
+            let opens = at.checked_sub(1);
+            let found = opens.and_then(|opens| held.get(opens..opens + 6));
+            let found = found.is_some_and(spelled);
+            // Behind a line that holds the word, the search goes on behind its line feed.
+            let end = if found { next(at, b'\n') } else { at };
+            for (letter, offset) in &mut ahead {
+                if *offset <= end {
+                    *offset = next(end + 1, *letter);
+                }
+            }
+            if found {
+                let feed = held[..at].iter().rposition(|&byte| byte == b'\n');
+                return Some(&held[feed.map_or(0, |feed| feed + 1)..end]);
+            }
+        }
     })
 }
 
@@ -132,16 +281,15 @@ pub fn bounded(path: &[u8], held: Option<&[u8]>, room: &mut u64) -> Option<Vec<F
         }
         return Some(found);
     };
-    let mut lines = held.split(|&byte| byte == b'\n');
-    let first = lines.next().unwrap_or_default();
-    let letters = |piece: &[u8]| piece.eq_ignore_ascii_case(b"python");
-    if script(first) && first.windows(6).any(letters) {
+    let first = held.split(|&byte| byte == b'\n').next().unwrap_or_default();
+    if names(first) {
         charged(path.len())?;
         found.push(Finding::Interpreter(path.to_vec()));
     }
-    if scanned(path, first) {
-        for line in std::iter::once(first).chain(lines) {
-            if starts(line) {
+    let (words, forms) = (scanned(path, first), sourced(path));
+    if words || forms {
+        for line in lettered(held) {
+            if (words && starts(line)) || (forms && launches(line)) {
                 charged(path.len().checked_add(line.len())?)?;
                 found.push(Finding::Starts(path.to_vec(), line.to_vec()));
             }
