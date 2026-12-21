@@ -1181,6 +1181,14 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     /// by an exact-version compare-and-swap on `read`'s version. Every other field is the read value's, so the
     /// retained volume keeps `g`, its identity, `ck` and the recovery manifest, and the witness names the successor.
     ///
+    /// The CAS checks use `read`, `target` and `successor`. The predecessor's recorded pair and the zone loop's fence
+    /// mark (`VolumeRecord::deposed`) are the caller's checks. After `read`, [`Takeover::run`] reads the active
+    /// volume's record and returns `Unfenced` at step 1, before this CAS, if that record lacks the predecessor's mark
+    /// (TAKEOVER-FENCE). After `read`, any other caller reads the active volume's record and sends this CAS only if
+    /// the record shows the predecessor's mark.
+    ///
+    /// [`Takeover::run`]: crate::failover::takeover::Takeover::run
+    ///
     /// # Errors
     ///
     /// [`StoreError::Stale`] with [`Stale::Target`] before any request when `read` holds another `(g, owner, E)` than

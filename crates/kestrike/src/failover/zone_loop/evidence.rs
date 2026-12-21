@@ -387,6 +387,7 @@ struct Seen {
     latest: Option<Arc<HostReport>>,
     advanced_us: Option<u64>,
     unanswered_us: Option<u64>,
+    gap_us: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -413,6 +414,7 @@ impl ReportMemory {
                 latest: None,
                 advanced_us: None,
                 unanswered_us: None,
+                gap_us: None,
             };
             (entry.host, kept.unwrap_or_else(untracked))
         };
@@ -437,14 +439,27 @@ impl ReportMemory {
         self.hosts.get(&host)?.latest.as_ref()
     }
 
+    /// Marks `host`'s report read at `now_us` unanswered and clears the held report's [`ReportMemory::gap_us`]. The
+    /// next advance sets the gap to `None` where `now_us` is at or after the host's previous advance, or its baseline
+    /// before the first advance. The held report stays [`ReportMemory::latest`].
     pub fn unanswered(&mut self, host: Host, now_us: u64) {
         if let Some(seen) = self.hosts.get_mut(&host) {
             seen.unanswered_us = Some(now_us);
+            seen.gap_us = None;
         }
     }
 
     pub fn forget(&mut self, host: Host) {
         self.hosts.remove(&host);
+    }
+
+    /// The loop time from the host's previous advance, or its baseline before the first advance, to the held
+    /// report's advance. It reads `None` for a baseline, for a report of a boot the reader admitted as
+    /// [`BootAdmission::New`], for an advance whose unanswered mark is at or after the preceding advance's stamp (the
+    /// baseline stamp for the first advance), for an advance at a loop time below that stamp, and after an
+    /// unanswered read until the next advance.
+    pub(crate) fn gap_us(&self, host: Host) -> Option<u64> {
+        self.hosts.get(&host)?.gap_us
     }
 
     pub fn answered_us(&self, host: Host, now_us: u64) -> u64 {
@@ -490,6 +505,7 @@ impl ReportMemory {
         let Some(current) = seen.current else {
             seen.current = Some(slot);
             seen.baseline_us = now_us;
+            seen.unanswered_us = None;
             return true;
         };
         let promoted = match (admission, recorded) {
@@ -503,6 +519,10 @@ impl ReportMemory {
             for kept in seen.boots.iter_mut().flatten() {
                 kept.rose = false;
             }
+            let since = seen.advanced_us.unwrap_or(seen.baseline_us);
+            let unanswered = seen.unanswered_us.take().is_some_and(|at| at >= since);
+            let blind = unanswered || matches!(admission, BootAdmission::New { .. });
+            seen.gap_us = (!blind).then(|| now_us.checked_sub(since)).flatten();
             seen.advanced_us = Some(now_us);
         } else {
             seen.boots[slot] = Some(Boot {

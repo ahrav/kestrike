@@ -102,6 +102,9 @@ fn flip(store: &Shared) {
 
 type Pending = Option<(RequestId, u64, Vec<u8>)>;
 
+/// For a GET sent at or after `point`, `row.exposed` counts each response byte the client collects, with or without
+/// an outcome. The pending buffer preserves the full response, so a completed pre-`point` GET can initialize
+/// `expected` and a later hit requires an exact match.
 fn pump(
     rounds: &Rounds<'_>,
     now: u64,
@@ -111,9 +114,12 @@ fn pump(
 ) {
     let mut held = pending.borrow_mut();
     let done = held.as_mut().and_then(|(id, sent, bytes)| {
-        rounds
-            .fetched(*id, bytes)
-            .map(|outcome| (*sent, outcome, core::mem::take(bytes)))
+        let before = bytes.len();
+        let outcome = rounds.fetched(*id, bytes);
+        if point.is_some_and(|at| *sent >= at) {
+            row.borrow_mut().exposed += bytes.len() - before;
+        }
+        outcome.map(|outcome| (*sent, outcome, core::mem::take(bytes)))
     });
     let Some((sent, outcome, bytes)) = done else {
         return;
@@ -129,16 +135,13 @@ fn pump(
         (Some(at), Fetched::Complete) if exact => {
             row.hits += 1;
             row.last_hit = Some(now - at);
-            row.exposed += bytes.len();
         }
         (Some(at), Fetched::Missing) => {
             row.misses += 1;
             row.first_miss.get_or_insert(now - at);
-            row.exposed += bytes.len();
         }
         (Some(_), _) => {
             row.others += 1;
-            row.exposed += bytes.len();
         }
         (None, _) => {}
     }
@@ -234,6 +237,8 @@ fn displaced_under(
             },
         );
         let at = flipped.get().expect("the flip committed");
+        let now = stage.rounds.now.get();
+        pump(&stage.rounds, now, Some(at), (&pending, &expected), &row);
         let mut row = row.borrow_mut();
         if row.ended.is_none() && served.exit != Exit::Stopped {
             row.ended = Some((last.get() - at, served.exit));
@@ -409,6 +414,8 @@ fn released(phase: u64, detached: bool, period: u64) -> Row {
             },
         );
         let at = taken.get().expect("the takeover ran");
+        let now = stage.rounds.now.get();
+        pump(&stage.rounds, now, Some(at), (&pending, &expected), &row);
         let mut row = row.borrow_mut();
         if row.ended.is_none() && served.exit != Exit::Stopped {
             row.ended = Some((last.get() - at, served.exit));
@@ -446,4 +453,67 @@ fn a_predecessor_behind_the_takeover_fence_returns_no_byte_behind_the_successors
             );
         }
     }
+}
+
+/// When a GET sent behind the boundary is pending and `rounds.control.pending() > 0`, the link starts dropping every
+/// new datagram toward the owner, including any acknowledgements the client sends for the GET's DATA. The GET
+/// surfaces its DATA and remains pending after the final `pump`, and `row.exposed` counts its surfaced DATA exactly
+/// once.
+#[test]
+fn a_get_behind_the_boundary_that_surfaces_data_and_no_outcome_counts_its_bytes_as_exposed() {
+    use crate::net::link::Faults;
+    let row = RefCell::new(Row::default());
+    let pending: RefCell<Pending> = RefCell::new(None);
+    staged(|mut stage| {
+        let expected = RefCell::new(None::<Vec<u8>>);
+        let (point, withheld) = (Cell::new(None::<u64>), Cell::new(false));
+        let surfaced_at = Cell::new(None::<u64>);
+        let (served, _) = stage.serve_until(
+            |rounds, turn, stop| {
+                let now = turn * ROUND_US + rounds.skip.get();
+                let active = rounds.client.borrow().state() == SessionState::Active;
+                if point.get().is_none() && active {
+                    point.set(Some(now));
+                }
+                pump(rounds, now, point.get(), (&pending, &expected), &row);
+                if !withheld.get() && pending.borrow().is_some() && rounds.control.pending() > 0 {
+                    let losing = Faults {
+                        loss: 100,
+                        ..Faults::default()
+                    };
+                    rounds.fault_toward_owner(losing);
+                    withheld.set(true);
+                }
+                let surfaced =
+                    (pending.borrow().as_ref()).is_some_and(|(_, _, bytes)| !bytes.is_empty());
+                if surfaced && surfaced_at.get().is_none() {
+                    surfaced_at.set(Some(turn));
+                }
+                if surfaced_at.get().is_some_and(|at| turn >= at + 20) {
+                    stop.store(true, Ordering::Release);
+                }
+                send(rounds, now, &pending, stop.load(Ordering::Acquire));
+            },
+            |_, _| None,
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        let now = stage.rounds.now.get();
+        pump(&stage.rounds, now, point.get(), (&pending, &expected), &row);
+    });
+    let row = row.into_inner();
+    let held = pending.into_inner();
+    let surfaced = held.as_ref().map_or(0, |(_, _, bytes)| bytes.len());
+    assert!(
+        surfaced > 0,
+        "premise: the GET has DATA and no outcome: {held:?}"
+    );
+    assert_eq!(
+        (row.hits, row.misses, row.others),
+        (0, 0, 0),
+        "premise: no GET behind the boundary has an outcome: {row:?}"
+    );
+    assert_eq!(
+        row.exposed, surfaced,
+        "the surfaced bytes count once: {row:?}"
+    );
 }

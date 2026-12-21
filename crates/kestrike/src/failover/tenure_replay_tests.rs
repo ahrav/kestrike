@@ -1253,7 +1253,7 @@ impl Replay {
         let record = self.stored()?;
         let standby = record.standby.ok_or("the stored record names no standby")?;
         let witness = reconciler
-            .deposition(&gate, shard(), Target::of(&record), standby)
+            .deposition(&gate, shard(), Target::of(&record), standby, &[])
             .map_err(|error| format!("the fence's witness: {error:?}"))?;
         let written = if mark {
             let listings = [1, 2].map(|at| Listing { at, instances: &[] });

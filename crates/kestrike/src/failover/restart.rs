@@ -931,15 +931,21 @@ impl Restart<'_> {
             if tests::planted(tests::Plant::NoLineage) {
                 return Err(Check::RecordedHolder);
             }
-            return LineagePreempt::resolve_counted(
+            let preempt = LineagePreempt::resolve_counted(
                 report,
                 &census,
                 volume.recorded_beside(self.holder.host),
                 own,
                 &self.bounds,
             )
-            .map(Some)
-            .map_err(|_| Check::RecordedHolder);
+            .map_err(|_| Check::RecordedHolder)?;
+            let named = preempt.preempted();
+            let holder = volume.pairs.iter().find(|held| held.pair.key == named);
+            let fenced = |host| volume.live(host).is_some() || volume.deposed(host).is_some();
+            return match holder.is_some_and(|held| fenced(held.host)) {
+                true => Ok(Some(preempt)),
+                false => Err(Check::RecordedHolder),
+            };
         }
         if crate::storage::unheld_among_recorded(report, &census, own, &self.bounds) {
             return Err(Check::Unheld);
