@@ -301,6 +301,10 @@ impl LocalStore {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error),
         };
+        #[cfg(test)]
+        if let (true, Some(errno)) = (write, UNWRITABLE.get()) {
+            return Err(io::Error::from_raw_os_error(errno));
+        }
         self.admits(path, &file)?;
         Ok(Some(file))
     }
@@ -522,6 +526,9 @@ fn standing(path: &Path, file: &File) -> io::Result<bool> {
 thread_local! {
     /// The next call of `standing` on this thread takes the errno and returns it as its error.
     static UNREAD: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
+    /// While this is set, each open of a standing record file for reading and writing fails with the errno
+    /// on this thread, as an open of a file that reads and unlinks and takes no open for writing does.
+    static UNWRITABLE: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
 }
 
 /// The offset of the slot of `file` that holds the record, and its item. Syncing the file's data before reading its
@@ -1583,7 +1590,8 @@ fn reset_order(
 /// page's where no page stands, over which the create of that record answers `Unknown`; and a first
 /// coverage page that the session's create
 /// of the shard refuses, which is one the
-/// store does not load, its owner, its mode and its link count among what the load reads, or one that is
+/// store does not open for reading and writing, as the create opens it, or does not load, its owner, its
+/// mode and its link count among what the load reads, or one that is
 /// not empty at its first version. A reset that stopped behind the removal of such an entry would leave a
 /// store that the next open takes for a first run, beside the local records the reset had not reached. So
 /// the plan is refused where it would remove the only reason of such a refusal:
@@ -1613,7 +1621,9 @@ fn reset_order(
 /// nothing of a directory's rule of equal names.
 ///
 /// The look writes nothing: it seeds no watermark, runs no open of a client and creates or bumps
-/// no record. The page is judged as the store's load and the client's check of a page it finds judge it,
+/// no record. The page is judged through the open for reading and writing that the session's create makes
+/// of a page that stands, with nothing written through it, and then as the store's load and the client's
+/// check of a page it finds judge it,
 /// through `store`; `watermark` is the device and inode the watermark's name resolved to.
 ///
 /// # Errors
@@ -1758,7 +1768,13 @@ fn unguarded(
     };
     staged(Key::Shard(shard))?;
     let path = store.path(&Key::Page(shard, 0));
-    let refused = match store.load(&path) {
+    // The page as the create of the shard opens it, for reading and writing: a page that takes no such open
+    // is one the create refuses, whatever a read of it returns. The look writes nothing through the open.
+    let page = store.open(&path, true).and_then(|file| {
+        file.map(|file| current(&file).map(|(_, item)| item))
+            .transpose()
+    });
+    let refused = match page {
         Ok(None) => return staged(Key::Page(shard, 0)),
         Ok(Some(Item { version, value })) => {
             let empty =

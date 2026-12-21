@@ -4127,6 +4127,53 @@ fn a_reset_over_a_first_run_s_empty_page_and_no_shard_record_goes_on_and_the_ope
     remove(&state);
 }
 
+/// The create of the shard opens a first coverage page that stands for reading and writing, and the reset's
+/// look judges the page through that open. A page that reads and unlinks and takes no open for writing, as a
+/// file under fs-verity does, is a complete empty page at its first version to a look that reads it alone,
+/// and the session's create refuses it. Over a store with no shard record, an unmarked watermark and such a
+/// page, beside a local record, the open refuses the store for the page, the reset refuses the plan with
+/// nothing removed and the page's bytes as they stood, and the open still refuses. Once the page takes an
+/// open for writing, the store is the control's and the open takes it.
+#[test]
+fn a_reset_refuses_a_plan_over_a_first_page_that_takes_no_open_for_writing() {
+    let (state, mut lock) = shardless("reset-plan-unwritable");
+    let store = state.join(STORE_DIR);
+    fs::write(state.join("authority"), b"a local record").unwrap();
+    plant_first_page(&store, &empty_first_page(), 0o600);
+    let stood = [names(&store), names(&state)];
+    let page = fs::read(store.join("page-1-0")).unwrap();
+    UNWRITABLE.set(Some(libc::EPERM));
+    let before = volume_session(&mut lock, "vol-0a");
+    let (ended, removal) = reset_stopped_behind_its_first_removal(&mut lock);
+    let behind = volume_session(&mut lock, "vol-0a");
+    UNWRITABLE.set(None);
+    let before = before.unwrap_err();
+    assert!(
+        before.contains("soak store: Refused(Unsent)"),
+        "before the reset: {before}"
+    );
+    let ended = ended.unwrap_err();
+    assert!(
+        ended.contains("its first coverage page \"page-1-0\"")
+            && ended.contains("so nothing is removed"),
+        "{ended}"
+    );
+    assert!(!removal, "the refused plan reached no removal");
+    let behind = behind.map(|session| session.epoch().get()).unwrap_err();
+    assert!(
+        behind.contains("soak store: Refused(Unsent)"),
+        "behind the reset: {behind}"
+    );
+    assert_eq!([names(&store), names(&state)], stood, "every entry stands");
+    let stands = fs::read(store.join("page-1-0")).unwrap();
+    assert!(stands == page, "the page keeps its bytes");
+    let taken = volume_session(&mut lock, "vol-0a").unwrap();
+    assert_eq!(taken.epoch().get(), 2, "the open takes a page it can write");
+    drop(lock);
+    fs::remove_file(state.join("authority")).unwrap();
+    remove(&state);
+}
+
 /// An unmarked format 3 watermark of sixty-four slots, the fewest a file holds, as the decision on the format
 /// states its bytes: the 128-byte header, format 2's with version 3 and 64 zero bytes behind it, and free
 /// slots of 128 bytes, each the marker, zeros to byte 116 and the leading 12 bytes of the SHA-256 of its index
