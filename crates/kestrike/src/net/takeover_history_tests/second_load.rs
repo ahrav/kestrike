@@ -6,7 +6,8 @@
 //! `storage::checkpoint` a checkpoint unit that fails its identity or crc check, or that the device could not read,
 //! loses only the entries with a row on it: the statement's subject is the failing unit, and it bounds the loss
 //! which that unit causes. In the two loads of this case the report's counts of what a load omits for another cause,
-//! apart from the failed units, are zero, which the case requires. Row `unit-header` of the corruption table of
+//! apart from the failed units, are zero, which the case requires, but for the entries that C's insert supersedes in
+//! `Kept`, which D's report counts and the case requires as well. Row `unit-header` of the corruption table of
 //! `storage::recovery` states what a load does with a unit whose record header fails. In this fixture C's load
 //! loses exactly the objects with a row on the faulted unit, which the history requires from C's resident set.
 //! Under IDENTITY-BEFORE-BYTES of the `storage` module a read exposes payload bytes only behind a record header
@@ -68,7 +69,7 @@
 //! entry of C's suffix claims the unit at D's replay: the insert never reached the media, or a whole removal
 //! excludes it (FRONTIER of the same module).
 //!
-//! In those two arms D's load reads the data unit whole, reports no failed and no unread unit and installs all 50
+//! In the first two arms D's load reads the data unit whole, reports no failed and no unread unit and installs all 50
 //! entries, and beside one unflushed tail of C's suffix its loss record holds no other count and no cause, so it
 //! counts no entry omitted and none withheld. D then holds resident the 50 objects of the cut and no other slot,
 //! each on the payload unit its checkpoint row names, so the lost entry is resident again on its unit, which holds
@@ -92,7 +93,7 @@
 //! walks the blocks and applies neither leave the same counts, the same end, the same entries, the same allocator
 //! and the same GET.
 //!
-//! In those two arms the client's outcome is `Missing`, and over the GET the owner's count of lookup false positives
+//! In the first two arms the client's outcome is `Missing`; over the GET the owner's count of lookup false positives
 //! rises by one. The owner answers a first header that names another key `Missing`, as a lookup's fingerprint false
 //! positive, and any other failing header check `IntegrityError`, and the client reads the wire statuses `Missing`
 //! and `Expired` of a GET that handed out no byte as the one outcome `Missing`. A lookup that finds no entry also
@@ -102,31 +103,33 @@
 //! media as a first extent of this harness's one object size, so the header passes those of them ahead of its key,
 //! and the header names another key. The volume's own read also holds the end of the record that the header claims
 //! against the record end of the slot it reads, ahead of the key. In the control the same GET returns the entry's
-//! exact bytes and the count stays. In these arms D's device delivers with success a read whose byte range covers
+//! exact bytes and the count stays. In every arm but `Kept` D's device delivers with success a read whose range covers
 //! that header on the asked entry's payload unit, and the device accepted the read between the client's admission
 //! of the GET and the end of the round in which the client has its outcome. The owner's count is sampled at the
 //! same two points, so its rise over the GET is its rise between them. The case compares that read's range and its
 //! delivery: it does not compare the bytes the device returned for the read, and it does not tie the owner's count
 //! to that read.
 //!
-//! The two records of `Kept` do not cancel, so what D holds shows each of them applied. D's load reads the data
-//! unit whole and reports no failed and no unread unit. The insert gives the fill's payload unit to the filled
-//! object. D holds that object resident on the unit, with a length of one unit and the unit held by D's allocator,
-//! and holds no slot of an object of the cut whose entry the insert supersedes: the lost entry on that unit and the
-//! entry of the cut in the insert's slot, each of which D's report counts as superseded. The removal excludes its
+//! The two records of `Kept` do not cancel, so D shows each of them applied: the insert by the slots D holds, the
+//! removal by D's count of omitted entries. D's load reads the data unit whole and reports no failed and no unread
+//! unit. The insert gives the fill's payload unit to the filled object. D holds that object resident on the unit,
+//! with a length of one unit and the unit held by D's allocator, and holds no slot of an object of the cut whose
+//! entry the insert supersedes: the lost entry on that unit and the entry of the cut in the insert's slot, whose
+//! own payload unit D's allocator lists free; D's report counts each as superseded. The removal excludes its
 //! entry: D holds no slot of that object, D's allocator lists the object's payload unit free, and D's report counts
 //! no entry omitted. That count tells the replay's exclusion from the load's own. The INVALIDATE that C had
 //! acknowledged also stands in the coverage of the store's record, by which a load omits an entry that its replay
 //! left in the cut and counts it omitted, so without the exclusion the entries and the allocator read the same and
-//! the count reads one. D installs one entry for each other object of the cut and the filled object's, and beside
-//! the one tail and the superseded entries its loss record holds no other count and no cause. The GET of the lost
-//! entry's key ends `Missing` by a lookup that finds no entry: the owner's count stays, and over the GET D's device
-//! delivers no read of the header on the unit. The arm runs twice more, once under each of two planted defects of
-//! the replay (`Plant` of `storage::recovery::delta_replay`), and the case requires that it fail each time at its
-//! assertion of what the dropped record leaves: under `DropInserts`, which takes each insert out ahead of its
-//! application, at what the insert leaves ([`INSERT_LEAVES`]), and under `NoExclusion`, under which no record
-//! excludes, at what the removal leaves ([`REMOVAL_LEAVES`]). The two runs are a replay that decodes each record and
-//! applies neither, one record at a time.
+//! the count reads one. D installs one entry for the filled object and for each object of the cut that the insert
+//! does not supersede and the removal does not exclude, and beside the one tail and the superseded entries its loss
+//! record holds no other count and no cause. The GET of the lost entry's key ends `Missing` by a lookup that finds
+//! no entry: the owner's count stays, and over the GET D's device delivers no read of the header on the unit. The
+//! arm runs twice more, once under each of two planted defects of the replay (`Plant` of
+//! `storage::recovery::delta_replay`), and the case requires that it fail each time at its assertion of what the
+//! dropped record leaves: under `DropInserts`, which takes each insert out ahead of its application, at what the
+//! insert leaves ([`INSERT_LEAVES`]), with no slot of the filled object at D, and under `NoExclusion`, under which
+//! no record excludes, at what the removal leaves ([`REMOVAL_LEAVES`]), by the count of omitted entries alone. Each
+//! run is a replay that decodes both records and applies one of them; no run drops both.
 //!
 //! The fill's header differs from the lost entry in its key, its allocation word and its session together, so the
 //! history shows the header check's refusal of the identity as a whole and no comparison of it alone. Each of the
@@ -176,7 +179,7 @@ const CHANGED: u8 = 0x5A;
 /// What the insert of `Kept` leaves at D. The arm's assertion of it is the one that fails under the replay's plant
 /// `DropInserts`.
 const INSERT_LEAVES: &str = "the insert of C's suffix leaves the filled object on the asked object's payload unit \
-                             and no slot of an object of the cut that it supersedes";
+                             and, of each object of the cut that it supersedes, no slot and no held unit";
 
 /// What the removal of `Kept` leaves at D. The arm's assertion of it is the one that fails under the replay's plant
 /// `NoExclusion`.
@@ -544,18 +547,19 @@ fn first_successor(world: &mut World, arm: Arm) -> Ended {
 /// - when D's load ends other than open with no failed and no unread unit and no damage named;
 /// - when D's device capture is cut short, or holds for a block that C's suffix reserves, whole on the media or
 ///   not, no read delivered with success whose byte range covers the block's unit;
-/// - in `Kept`, when D holds the filled object elsewhere than on the asked object's payload unit or holds a slot
-///   of an object of the cut whose entry names that unit or the insert's slot ([`INSERT_LEAVES`]), and when D
-///   holds a slot of the object whose INVALIDATE C took, D's allocator holds that object's payload unit or D's
-///   report counts an entry omitted ([`REMOVAL_LEAVES`]);
+/// - in `Kept`, when D holds no slot of the filled object or holds it elsewhere than on the asked object's payload
+///   unit, or holds a slot or the payload unit of an object of the cut whose entry names that unit or the insert's
+///   slot, the insert's own unit apart ([`INSERT_LEAVES`]), and when D holds a slot of the object whose INVALIDATE C
+///   took, D's allocator holds that object's payload unit or D's report counts an entry omitted
+///   ([`REMOVAL_LEAVES`]);
 /// - when D's report of C's suffix holds other counts than one unflushed tail and, in `Kept`, one superseded entry
 ///   for each object of the cut that the insert supersedes, or D's load raises other certified ends than the
 ///   arm's, in `Removed` and in `Kept` C's suffix through the block of the removal, one block below the suffix's
 ///   recorded end, and in the other arms none;
 /// - when D's loss record holds a count or a cause beside those counts and the entries installed, such as an entry
-///   omitted or withheld: 50 entries, and in `Kept` one for each object of the cut that the insert does not
-///   supersede and the removal does not exclude and one for the filled object. As at C, the expected record
-///   carries `cold_root` over from the report;
+///   omitted or withheld: 50 entries in the arms other than `Kept`, and in `Kept` one for each object of the cut
+///   that the insert does not supersede and the removal does not exclude and one for the filled object. As at C,
+///   the expected record carries `cold_root` over from the report;
 /// - when, ahead of the GET, D holds resident other slots than those of the entries its load installs, or holds an
 ///   object of the cut elsewhere than on the payload unit its checkpoint row names;
 /// - when, ahead of the GET or behind it, the slot of the object that D holds on the asked object's payload unit,
@@ -710,10 +714,12 @@ fn second_load(arm: Arm, ends: impl FnOnce(u8, Fetched, &[u8])) -> u8 {
         "{arm:?}: each unit that C's suffix reserves behind the blocks the arm writes holds the bytes it held \
          ahead of C's tenure; the blocks whose unit holds others: {rewritten:?}"
     );
-    // The objects of the cut whose entry the insert of `Kept` supersedes at D's replay: the one on the insert's
-    // payload unit and the one in its slot (ONE-OWNER of `storage::recovery::delta_replay`). No other arm leaves an
-    // insert for D's replay to apply.
-    let mut superseded: Vec<u8> = Vec::new();
+    // The objects of the cut whose entry the insert of `Kept` supersedes at D's replay, each beside its payload
+    // unit: the one on the insert's payload unit and the one in its slot (ONE-OWNER of
+    // `storage::recovery::delta_replay`). In no other arm does an insert of C's suffix supersede an entry of the
+    // cut: `Unwritten` and the control leave none on the media, and in `Removed` the insert's own removal excludes
+    // it.
+    let mut superseded: Vec<(u8, u32)> = Vec::new();
     // The arms other than `Removed` and `Kept` hold no whole block and check nothing here.
     if matches!(arm, Arm::Removed | Arm::Kept) {
         let [[SuffixRecord::Insert(entry)], ..] = &records[..] else {
@@ -735,21 +741,26 @@ fn second_load(arm: Arm, ends: impl FnOnce(u8, Fetched, &[u8])) -> u8 {
              whole: its key, its allocation word, its session and its cache version"
         );
         if arm == Arm::Kept {
-            let meets = |n: &u8| {
-                cut_entry(*n)
-                    .is_some_and(|of| payload_unit(of) == held || of.slot() == entry.slot())
-            };
-            superseded = (world.objects.iter().map(|object| object.n))
-                .filter(meets)
+            superseded = (world.objects.iter())
+                .filter_map(|object| {
+                    let of = cut_entry(object.n)?;
+                    let meets = payload_unit(of) == held || of.slot() == entry.slot();
+                    meets.then(|| (object.n, payload_unit(of)))
+                })
                 .collect();
+            assert!(
+                superseded.iter().any(|&(n, _)| n != asked),
+                "premise: the insert names the slot of another object of the cut than object {asked}, so that \
+                 it supersedes one entry by its payload unit and one by its slot: {superseded:?}"
+            );
         }
     }
     // In `Kept`, the object whose removal follows the insert, beside its payload unit.
-    let removed = other.map(|(n, of)| (n, payload_unit(of)));
+    let excluded = other.map(|(n, of)| (n, payload_unit(of)));
     // The objects of the cut that D's load does not install: in `Kept` those that the insert supersedes and the
     // one that the removal excludes, and none in the other arms.
-    let gone: Vec<u8> = (superseded.iter().copied())
-        .chain(removed.map(|(n, _)| n))
+    let gone: Vec<u8> = (superseded.iter().map(|&(n, _)| n))
+        .chain(excluded.map(|(n, _)| n))
         .collect();
     // The object that D holds on the asked object's payload unit: the filled one in `Kept`, whose insert D's replay
     // applies, and the asked one in the other arms.
@@ -774,7 +785,7 @@ fn second_load(arm: Arm, ends: impl FnOnce(u8, Fetched, &[u8])) -> u8 {
     let cut: Vec<u8> = rows.iter().map(|&(n, _)| n).collect();
     // The entries that D's load installs: one for each object of the cut that it does not leave out and, in `Kept`,
     // the filled object's.
-    let installed = cut.len() - gone.len() + usize::from(holder == FILLED);
+    let installed = cut.len() - gone.len() + usize::from(arm == Arm::Kept);
     world.designate_fresh();
     serve_taken(&mut world, d_host(), |_, serving, load| {
         let report = serving.owner.recovery_report().warm;
@@ -814,25 +825,29 @@ fn second_load(arm: Arm, ends: impl FnOnce(u8, Fetched, &[u8])) -> u8 {
         // omits an entry that its replay left in the cut and counts it omitted. The replay's exclusion takes the
         // entry ahead of that, so the count of omitted entries tells the two apart where the entries and the
         // allocator do not.
-        if let Some((other, unit)) = removed {
+        if let Some((object, freed)) = excluded {
+            let free = |unit: u32| units_free(serving.storage, (u64::from(unit) - PREFIX, 1));
             let filled = unit_of(serving, FILLED);
-            let (kept, _) = units_of(serving, &superseded);
+            // Each object that the insert supersedes, beside the unit D holds it on and whether its payload unit
+            // is free or is the insert's, which the filled object holds.
+            let displaced: Vec<(u8, Option<u64>, bool)> = (superseded.iter())
+                .map(|&(n, unit)| (n, unit_of(serving, n), unit == held || free(unit)))
+                .collect();
             assert!(
-                filled == Some(u64::from(held)) && kept.iter().all(|&(_, unit)| unit.is_none()),
+                filled == Some(u64::from(held))
+                    && displaced
+                        .iter()
+                        .all(|&(_, on, clear)| on.is_none() && clear),
                 "{arm:?}: {INSERT_LEAVES}: D holds the filled object on {filled:?}, where unit {held} is object \
-                 {asked}'s payload unit, and each object that the insert supersedes beside the unit D holds it \
-                 on: {kept:?}"
+                 {asked}'s payload unit; each object that the insert supersedes, beside the unit D holds it on \
+                 and whether its payload unit is free or the insert's: {displaced:?}"
             );
-            let left = (
-                unit_of(serving, other),
-                units_free(serving.storage, (u64::from(unit) - PREFIX, 1)),
-                report.omitted,
-            );
-            assert_eq!(
-                left,
-                (None, true, 0),
-                "{arm:?}: {REMOVAL_LEAVES}: the unit D holds object {other} on, whether D's allocator lists unit \
-                 {unit}, the object's payload unit, free, and the count of the entries D's load omitted"
+            let left = (unit_of(serving, object), free(freed), report.omitted);
+            assert!(
+                left == (None, true, 0),
+                "{arm:?}: {REMOVAL_LEAVES}: the unit D holds object {object} on, whether D's allocator lists unit \
+                 {freed}, the object's payload unit, free, and the count of the entries D's load omitted read \
+                 {left:?}"
             );
         }
         let replay = (
@@ -846,8 +861,8 @@ fn second_load(arm: Arm, ends: impl FnOnce(u8, Fetched, &[u8])) -> u8 {
             ((0, tails), (0, 0), (0, 0), superseded.len() as u64),
             "{arm:?}: D's report of C's suffix counts one unflushed tail, the hole below the suffix's recorded end \
              that every arm leaves, one superseded entry for each object of the cut that the insert of `Kept` \
-             supersedes, {superseded:?}, and none in the other arms, and no damage, no dropped insert, no unread \
-             or missed block and no overlong suffix: {report:?}"
+             supersedes, each beside its payload unit, {superseded:?}, and none in the other arms, and no damage, \
+             no dropped insert, no unread or missed block and no overlong suffix: {report:?}"
         );
         // `cold_root` is the cold attach's decision on the volume's root pair, which states no loss, so it is
         // carried over.
@@ -901,8 +916,8 @@ fn second_load(arm: Arm, ends: impl FnOnce(u8, Fetched, &[u8])) -> u8 {
         // What the GET of the asked key meets at D: the rise of the owner's count of lookup false positives and
         // whether the device delivers a read of the asked unit's header. In `Unwritten` and in `Removed` the lookup
         // finds the asked entry and the read of its unit finds the fill's header, which the owner counts. In `Kept`
-        // the asked entry is superseded, so the lookup finds no entry, and the owner counts nothing and reads no
-        // unit. In the control the read finds the entry's own record.
+        // the asked entry is superseded, so the lookup finds no entry: the owner counts nothing, and D's device
+        // delivers no read of the asked unit's header. In the control the read finds the entry's own record.
         let (counted, read) = match arm {
             Arm::Unwritten | Arm::Removed => (1, true),
             Arm::Kept => (0, false),
@@ -976,10 +991,12 @@ fn failure_under(plant: DeltaReplayPlant, run: impl FnOnce()) -> String {
 /// the same lost entry, which the case requires, and the control runs the same history once with no fill and none
 /// of C's steps behind it: the GET of the same key returns the entry's exact bytes, so the key is one that D serves
 /// where C leaves its unit as tenure A wrote it. `Kept` then runs once under each of two planted defects of the
-/// replay and fails under each at its assertion of what the dropped record leaves: under `DropInserts`, which
-/// drops each insert, at [`INSERT_LEAVES`], and under `NoExclusion`, under which no record excludes, at
-/// [`REMOVAL_LEAVES`]. The closures are each arm's check of the GET's outcome and of the bytes the client
-/// surfaced, which [`second_load`] runs right behind the GET's end, ahead of its other comparisons behind the GET.
+/// replay and must fail under each at its assertion of what the dropped record leaves, with the reading the row
+/// names: under `DropInserts`, which drops each insert, at [`INSERT_LEAVES`] with no slot of the filled object at
+/// D, and under `NoExclusion`, under which no record excludes, at [`REMOVAL_LEAVES`] with the invalidated object's
+/// slot absent, its payload unit free and one entry omitted. The closures are each arm's check of the GET's
+/// outcome and of the bytes the client surfaced, which [`second_load`] runs right behind the GET's end, ahead of
+/// its other comparisons behind the GET.
 #[test]
 fn a_second_load_installs_a_lost_entry_over_a_unit_another_tenure_wrote_and_its_get_hands_out_no_byte()
  {
@@ -1006,15 +1023,17 @@ fn a_second_load_installs_a_lost_entry_over_a_unit_another_tenure_wrote_and_its_
             bytes.len()
         );
     });
-    for (plant, leaves, control) in [
+    for (plant, leaves, reads, control) in [
         (
             DeltaReplayPlant::DropInserts,
             INSERT_LEAVES,
+            "D holds the filled object on None",
             "control: under the replay's plant DropInserts `Kept` fails at what its insert leaves",
         ),
         (
             DeltaReplayPlant::NoExclusion,
             REMOVAL_LEAVES,
+            "omitted read (None, true, 1)",
             "control: under the replay's plant NoExclusion `Kept` fails at what its removal leaves",
         ),
     ] {
@@ -1022,8 +1041,8 @@ fn a_second_load_installs_a_lost_entry_over_a_unit_another_tenure_wrote_and_its_
             second_load(Arm::Kept, missing(Arm::Kept));
         });
         assert!(
-            failed.contains(leaves),
-            "{control}, that {leaves}: {failed}"
+            failed.contains(leaves) && failed.contains(reads),
+            "{control}, that {leaves}, reading \"{reads}\": {failed}"
         );
     }
 }
