@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 41 |
+| Revision | 42 |
 | Status | DRAFT |
 | Outcome | The operator knows what the recovery alarm means and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `recovery` and whose `runbook` is this guide. The rows `hold-no-holder`, `suffix-only`, `recovery-stuck`, `shard-blocked`, `fresh-refused`, `owner-stalled`, `owner-ended-fault`, `metadata-unsupported`, `replacement-held` and `volume-unnamed` name their procedures directly. An owner entry that reads `entries.metadata` `unsupported`, `foreign-format`, `format-mismatch` or `slot-unreadable` fires no row of this guide; [the section below](#an-owner-entry-that-reads-entriesmetadata-unsupported) routes it. An owner entry that reads `other-device` or `blank-device` fires no row either; [its section below](#an-owner-entry-that-reads-entriesmetadata-other-device-or-blank-device) routes it. An owner entry with `entries.metadata` `unloadable` that RB-blocker's step 3 sends to the row `load-refused` enters at that row. |
@@ -502,7 +502,9 @@ or, for an arrival with no ticket, at the place the Deviation names for such an 
   and the suspend-bracket limit the cache's reader takes as its words, with no more access than the cache's
   process holds, and it constructs a reader over the two opened files by `SegmentV2::from_files` and takes its `read`. It prints a first line with
   the paths and the settings it took, the run's mode, the link of its time namespace and which of the two inputs
-  opened, and one line for each read, and writes no file; the text of the module
+  opened, and one line for each read, and writes no file; for each input that did not open it writes one line on
+  standard error ahead of the first, with the input's path and the error of its open, which the operator records
+  with the report; the text of the module
   `clock_probe` in `crates/kestrike/src/bin/kestrike-inspect.rs` states its lines and its exit statuses. The probe runs
   in the time namespace of the clock daemon and of the cache's process, shown by the links that
   RB-activation step 12 names: the link the probe printed as the word `time-ns` of its first line, which is

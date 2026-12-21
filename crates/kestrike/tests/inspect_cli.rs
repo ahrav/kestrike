@@ -644,7 +644,18 @@ mod clock_probe {
         let stdout = String::from_utf8(output.stdout.clone()).unwrap();
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert_eq!(status(output), Some(ended), "{stdout}{stderr}");
-        assert_eq!(stderr, "", "a run that reports writes no diagnostic");
+        // A run that reports names each input that did not open, with the error the case's own open of it
+        // gives, and writes no other diagnostic.
+        let unopened = |named: &str, path: &Path| {
+            fs::File::open(path).err().map_or_else(String::new, |error| {
+                format!("kestrike-inspect: clock-probe: the {named} {path:?} did not open: {error}\n")
+            })
+        };
+        assert_eq!(
+            stderr,
+            unopened("segment", paths.0) + &unopened("marker device", paths.1),
+            "{stdout}"
+        );
         let lines: Vec<&str> = stdout.lines().collect();
         let [first, read_1, read_2, read_3] = lines[..] else {
             panic!("the report holds four lines: {stdout}");
@@ -712,6 +723,70 @@ mod clock_probe {
                 untrusted("Missing"),
             ]
         );
+    }
+
+    /// The report of a run reads the same whatever kept an input from opening: `inputs=segment-unopened`,
+    /// `read=1 unreadable` and the cause `Missing`. The run names the input on standard error with its path and
+    /// the error of its open, so a path that names no file, a file the run's user may not read and a path under
+    /// a file are told apart: each of the three ends 1 with the same three reads and with its own error's text.
+    /// The errors are the ones the system gives for each path, written out here. A run as root opens a file of
+    /// mode 000, so that path is left out there.
+    #[test]
+    fn an_input_that_did_not_open_is_named_with_the_error_of_its_open() {
+        let fixture = Fixture::new("unopened");
+        fs::write(fixture.marker(), device(MARKER)).unwrap();
+        // The file of mode 000 stands in a directory of its own: the run's directory is listed around the
+        // run, bytes and all.
+        let apart = Fixture::new("unopened-closed");
+        let closed = apart.segment();
+        fs::write(&closed, segment()).unwrap();
+        fs::set_permissions(&closed, fs::Permissions::from_mode(0o000)).unwrap();
+        // SAFETY: `geteuid` has no caller-side safety preconditions.
+        let root = unsafe { libc::geteuid() } == 0;
+        let paths = [
+            (
+                fixture.0.join("absent"),
+                "No such file or directory (os error 2)",
+            ),
+            (closed.clone(), "Permission denied (os error 13)"),
+            (
+                fixture.marker().join("shm0"),
+                "Not a directory (os error 20)",
+            ),
+        ];
+        for (segment, error) in paths.iter().filter(|(path, _)| !root || *path != closed) {
+            let marker = fixture.marker();
+            let mut args: Vec<&OsStr> = vec![
+                "clock-probe".as_ref(),
+                "--segment".as_ref(),
+                segment.as_os_str(),
+                "--marker".as_ref(),
+                marker.as_os_str(),
+            ];
+            args.extend(settings());
+            let output = launched(&fixture, |command| {
+                command.args(&args);
+            });
+            assert_eq!(status(&output), Some(1), "{segment:?}");
+            assert_eq!(
+                String::from_utf8_lossy(&output.stderr),
+                format!(
+                    "kestrike-inspect: clock-probe: the segment {segment:?} did not open: {error}\n"
+                ),
+            );
+            let stdout = String::from_utf8(output.stdout).unwrap();
+            let lines: Vec<&str> = stdout.lines().collect();
+            assert!(lines[0].ends_with(" inputs=segment-unopened"), "{stdout}");
+            assert_eq!(
+                lines[1..],
+                [
+                    "read=1 unreadable",
+                    "read=2 unjudged",
+                    "read=3 trust=untrusted cause=Missing earliest=0 latest=0 width=unjudged readings=1 waited-ms=0",
+                ],
+                "{stdout}"
+            );
+        }
     }
 
     /// A whole segment with an equal marker, written before the program starts, passes reads 1 and 2 and every
