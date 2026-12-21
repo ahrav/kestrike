@@ -15,9 +15,12 @@
 //!   parked status; duties that hold no status link have no ending status, and a park behind them publishes the
 //!   `Starting` status as parked, with the exit's label and no entry. With no served tenure it publishes
 //!   nothing behind its `Starting` status, so the agent's
-//!   silence rule reads the host as it reads a process that holds no tenure; the one exception is a request to
-//!   retire that a fresh acquisition or a bring-up short of `Live` ended with, which publishes a parked status
-//!   with the exit's label and no entry. A park reads the role through the store client: an exit that parks
+//!   silence rule reads the host as it reads a process that holds no tenure; the two exceptions publish a parked
+//!   status with the exit's label and no entry: a request to retire that a fresh acquisition or a bring-up short
+//!   of `Live` ended with, and a retired role read behind a volume record that names another shard while the
+//!   shard record still names this host owner and that volume active ([`Unbegun::foreign`]), since a known
+//!   local refusal is no silence on the host's detector. A park reads the role through the store client: an
+//!   exit that parks
 //!   behind a lane whose end unwound has no client left and runs no park, which the result shows as an exit
 //!   that parks beside no park's end and no client. An unwind of the caller's `stop` or `park`, or of
 //!   [`bring_up`]'s setup ahead of its first turn, is no exit: it leaves through [`incarnate`]. A vetting step
@@ -88,6 +91,7 @@ use super::serve::{
     teardown, wait,
 };
 use crate::failover::attachments::{ControlPlane, InstanceId};
+use crate::failover::flip::{VolumeMismatch, volume_state};
 use crate::failover::fresh::Refusals;
 use crate::failover::planned::{Deadline, RequestKey};
 use crate::failover::reconcile::StandbyGate;
@@ -222,6 +226,11 @@ pub struct Unbegun<'a, D: Disk> {
     /// unwind of the caller's code ahead of the sequence, or on a volume read that returned another volume's
     /// record ([`MISREAD`]), each through an exit that does not park.
     pub parking: Option<Parking>,
+    /// Whether the role read returned a volume record that names another shard than the shard record's while the
+    /// shard record names this host owner and the volume active (HOLD-UNDER-NAMED-SHARD in `failover::flip`).
+    /// The retired role of such a read is a refusal this host knows, so the park behind it publishes a parked
+    /// status (ONE-EXIT). False for every other end, a retired role of any other cause among them.
+    pub foreign: bool,
     /// The [`held_status`] of a restart held behind its bump, whether the bump's reply is unknown or the bump was
     /// refused as unsent, where its hand-over failed on every
     /// try.
@@ -290,6 +299,7 @@ where
             device: Release::Unconnected,
             role: None,
             parking: None,
+            foreign: false,
             unpublished: None,
         }))
     };
@@ -327,6 +337,10 @@ where
     if volume.volume != holder.volume {
         return ended(Exit::Fault(MISREAD.to_owned()));
     }
+    // HOLD-UNDER-NAMED-SHARD: the two records of the role read decide whether its retired role is the refusal of
+    // another shard's name on a volume that the shard record still names this host owner of, as its active one.
+    let foreign = (record.owner, record.active) == (holder.host, holder.volume)
+        && volume_state(&record, &volume) == Err(VolumeMismatch::ForeignShard);
     // The fencer below is the reserving one. A record of another reach selects a sequence of single reach, whose
     // fresh arm persists its local record and writes the volume's records ahead of the statement check that
     // would refuse this fencer, so such a record is refused here, ahead of every write and of the connect.
@@ -339,6 +353,7 @@ where
             device: Release::Unconnected,
             role: Some(role),
             parking: Parking::behind(role, false),
+            foreign: false,
             unpublished: None,
         }));
     }
@@ -368,6 +383,7 @@ where
                     device: Release::Unconnected,
                     role: Some(role),
                     parking: Parking::behind(role, false),
+                    foreign: false,
                     unpublished: None,
                 }));
             }
@@ -417,6 +433,7 @@ where
                 device,
                 role: Some(role),
                 parking: Parking::behind(role, bumped),
+                foreign,
                 unpublished: last.and_then(|status| hand_over(cell, status, tries).err()),
             }))
         }
@@ -1230,6 +1247,7 @@ where
                     device,
                     role,
                     parking,
+                    foreign,
                     unpublished,
                 } = *ended;
                 // An end `begin` reached with its vetting step uncalled: where the step's drop unwinds, that
@@ -1243,7 +1261,7 @@ where
                     Release::Unconnected => Err(transport),
                 };
                 // With no served tenure a park publishes nothing, but for a fresh acquisition's request to
-                // retire.
+                // retire and for a retired role read behind another shard's name on the volume's record.
                 let retiring = matches!(exit, Exit::Retire(_)) && role == Some(Role::Fresh);
                 break 'ended Unstopped {
                     exit,
@@ -1252,7 +1270,7 @@ where
                     unpublished,
                     held,
                     store: Kept::Client(client),
-                    parks_on: retiring.then_some(starting),
+                    parks_on: (retiring || foreign).then_some(starting),
                     parking,
                 };
             }
@@ -1568,7 +1586,8 @@ struct Unstopped<'s, 'a, 'm, 'l, P: Platform, D: Disk, T, S, L> {
     store: Kept<'l, S, L, P>,
     /// The status a park behind this end publishes as its parked status: the status of the turn that ended a
     /// served tenure, or the `Starting` status for a request to retire of a fresh acquisition or of a bring-up
-    /// short of `Live`, and for a served tenure whose duties hold no status link. A linked tenure that ended
+    /// short of `Live`, for a retired role read behind another shard's name ([`Unbegun::foreign`]), and for a
+    /// served tenure whose duties hold no status link. A linked tenure that ended
     /// ahead of its first recorded view has an ending status with no entry. `None` for every other end with no
     /// served tenure, whose park publishes nothing.
     parks_on: Option<Status>,
