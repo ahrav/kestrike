@@ -8,13 +8,14 @@ call.
 
 ## Commands
 
-Each command takes one argument, the absolute path of the configuration
-file:
+`init`, `run` and `verdict` each take one argument, the absolute path of the
+configuration file, and `schema` takes none:
 
 ```sh
 kestrike-reconciler init --config /etc/kestrike-reconciler/config.json
 kestrike-reconciler run --config /etc/kestrike-reconciler/config.json
 kestrike-reconciler verdict --config /etc/kestrike-reconciler/config.json
+kestrike-reconciler schema
 ```
 
 - `init` validates the configuration and every file it names, creates the
@@ -87,8 +88,17 @@ kestrike-reconciler verdict --config /etc/kestrike-reconciler/config.json
   process of its own: it loads the configuration file as it stands and
   holds no credentials at its start, where a running service keeps what it
   loaded and holds ([Verdict output](#verdict-output)).
+- `schema` prints one line on standard output, `status_schema=<n>`, the
+  schema this executable seals, and exits 0
+  ([The sealed status's schema](#the-sealed-statuss-schema)). It is the
+  line a run of the same executable prints. The command loads no
+  configuration, opens neither the state directory nor the store table and
+  sends no request, so it runs from the file ahead of the file's install,
+  as any user, on a host that can run the executable. A word behind
+  `schema` is refused with exit 2, and a standard output that refuses the
+  line ends the command with exit 1 and the refusal on standard error.
 
-Each command checks the configuration file, then the directory file, then
+Each of `init`, `run` and `verdict` checks the configuration file, then the directory file, then
 the zone values, then the status key file, then that the zone name extends
 the region's name, and stops at the first failed check, which the error
 message names. Every input file must be a regular file that belongs to root
@@ -186,9 +196,9 @@ under the unit the streams go to the journal.
 
 | Code | Meaning |
 | --- | --- |
-| 0 | `init` recorded the watermark, `run` stopped on SIGTERM or SIGINT after its tick in progress, or `verdict` read the zone's volumes complete, whatever the verdicts it printed. |
-| 1 | The store table failed to open (its `DescribeTable` call failed, returned an error or an unusable reply, or the table client's draw from the operating system's entropy failed), the signal handlers failed to install, the boot clock failed to read, or the status writer's draw from the operating system's entropy failed. A boot clock that fails to read at the end of the withdrawing tick is named on standard error and the run exits 3. `verdict` reads the boot clock once, ahead of its one read, and exits 1 with no line on standard output when that fails. |
-| 2 | The command line, the configuration or a file it names failed a check, or the zone name does not extend the region's name. |
+| 0 | `init` recorded the watermark, `run` stopped on SIGTERM or SIGINT after its tick in progress, `verdict` read the zone's volumes complete, whatever the verdicts it printed, or `schema` wrote its line. |
+| 1 | The store table failed to open (its `DescribeTable` call failed, returned an error or an unusable reply, or the table client's draw from the operating system's entropy failed), the signal handlers failed to install, the boot clock failed to read, or the status writer's draw from the operating system's entropy failed. A boot clock that fails to read at the end of the withdrawing tick is named on standard error and the run exits 3. `verdict` reads the boot clock once, ahead of its one read, and exits 1 with no line on standard output when that fails. `schema` exits 1 when standard output refuses its line. |
+| 2 | The command line, the configuration or a file it names failed a check, or the zone name does not extend the region's name. A word behind `schema` fails the command line's check. |
 | 3 | The store client withdrew (`ClientWithdrawn`) under its alarm: `Regression` (a record's version or value fell below its mark, or a marked record was absent), `Checkpoint` (at the adopted checkpoint's generation, a shard record named an earlier `(session, capture)`, the adopted `(session, capture)` with another slot or unit count, or no checkpoint in a form other than the cold fallback's clear; or, at the marked version, a shard record's checkpoint presence differed from the one the client last observed; or, above the marked version, a shard record named no checkpoint at the generation of the checkpoint the client last observed, either in a form other than that checkpoint's clear or with a version that rose over the mark by no more than its `E` did; the client holds the last observed checkpoint in its process alone, so the watermark file does not show it), `Log` (the watermark failed to record, or a batch unwound) or `Namespace` (a record named another store instance). Inspect the store before a restart; the watermark keeps the marks the client raised. |
 | 4 | The state directory failed a check, another process holds its lock, it holds no watermark (`run`), already holds one or holds another entry without one (`init`), the recorded watermark failed to reload, or a status failed to publish into it on a tick after which the store client reads admitted. A publish that fails on the withdrawing tick is named on standard error and the run exits 3. |
 | 5 | `verdict` read the zone's volumes incomplete: the listing failed, or it named a volume in two forms, two rows of one volume that differ ([Verdict output](#verdict-output)). The first line reads `volumes=incomplete` and no volume line follows. |
@@ -495,7 +505,8 @@ row's window raised to match.
 
 `status.sealed` starts with the four bytes `RSTS` and, in the two bytes
 behind them, its schema as a big-endian number:
-`od -An -tu1 -j4 -N2 <state>/status.sealed` prints `0 3` for schema 3. A
+`od -An -tu1 -j4 -N2 <state>/status.sealed` prints the two bytes as
+decimal numbers, `   0   3` for schema 3. A
 build seals one schema, the `schema` of the
 `crates/kestrike/src/failover/report/status_contract.json` it ships, and a
 reader built for one schema accepts that schema alone: it refuses a status
@@ -510,12 +521,17 @@ sealed status it published. A run that ends before it publishes a sealed
 status prints no such line. Under the unit the line stands in the journal, so a
 reader of the journal learns the schema without the state directory, which
 is private to the service's user:
-`journalctl _SYSTEMD_INVOCATION_ID="$(systemctl show -p InvocationID --value kestrike-reconciler)" | grep status_schema=`.
+`systemctl is-active --quiet kestrike-reconciler && journalctl _SYSTEMD_INVOCATION_ID="$(systemctl show -p InvocationID --value kestrike-reconciler)" | grep status_schema=`.
 Each start of the unit is one invocation, so the match prints the running
 service's line alone and leaves out the line of an earlier run, a run of
-another build among them. That line is the one read of the schema the
-running service seals. Where the match prints no line, record the running
-schema as unread: the run has published no sealed status yet, its build
+another build among them. The read is made only while the unit reads
+`active`, which `is-active` checks first: a unit that was stopped while it
+is enabled, a unit that ended `failed` and a unit that waits for its
+restart each keep the `InvocationID` of their last run, so the match alone
+prints the line of that ended run. That line is the one read of the schema the
+running service seals. Where the read prints no line, record the running
+schema as unread: the unit is not active, the run has published no sealed
+status yet, its build
 prints no such line, or the journal has dropped the line of a long run.
 The `od` command above reads the schema of the file it is given, and
 `status.sealed` is a leftover file: it stays in the state directory from
@@ -529,7 +545,8 @@ accepts no status of the zone from that start on, so `status-absent` fires
 after its window and every other row that reads the status stays quiet,
 the pages among them, as each row's `missing` member states. Before the
 first start of a reconciler executable in a zone, read the schema that
-executable seals from that executable and see that the evaluator holds a
+executable seals from that executable, with `schema` run from the file
+ahead of its install (`<file> schema` prints `status_schema=<n>`), and see that the evaluator holds a
 reader for it, built from the status contract of that executable's build,
 beside its reader for the schema the running service seals
 ([RB-activation step 11](../runbooks/failover/RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares)
@@ -539,7 +556,9 @@ a zone whose running schema is unread, a zone with no running service, a
 stopped unit among them, and a zone's first reconciler start. It is
 waived only where both schemas are read and equal: the schema read from
 that executable and the schema the running service seals, read from the
-running invocation's line as the paragraph above states. The `schema` of
+running invocation's line as the paragraph above states. An executable
+that answers `schema` with `unknown command` and exit 2 is of a build
+earlier than the command, and its schema is unread. The `schema` of
 a checkout's `status_contract.json` is no read of the schema an
 executable seals. The
 evaluator keeps the earlier reader until no reconciler executable that a

@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 14 |
+| Revision | 15 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation, and its Action for two runs in a row that end by exit 1, by another status outside 2 to 4 or by a signal): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -101,10 +101,13 @@
   read the schema the service seals and the time of the unit's last start: the `status_schema=<n>` line of
   the unit's running invocation, which each run prints once, ahead of the status line of the first tick whose
   sealed status it published
-  (`journalctl _SYSTEMD_INVOCATION_ID="$(systemctl show -p InvocationID --value kestrike-reconciler)" | grep status_schema=`),
+  (`systemctl is-active --quiet kestrike-reconciler && journalctl _SYSTEMD_INVOCATION_ID="$(systemctl show -p InvocationID --value kestrike-reconciler)" | grep status_schema=`),
   and `systemctl show -p ActiveEnterTimestamp kestrike-reconciler`. Each start of the unit is one invocation, so
-  the match leaves out a line that an earlier run printed, a run of another build among them. Where the match
-  prints no line, the run has published no sealed status, the running build prints none or the journal has
+  the match leaves out a line that an earlier run printed, a run of another build among them, and `is-active`
+  keeps the read to a unit that reads `active`: a unit that is stopped, `failed` or waiting for its restart can
+  keep the `InvocationID` of its last run, whose line the match alone would print. Where the read
+  prints no line, the unit is not active, the run has published no sealed status, the running build prints none
+  or the journal has
   dropped it: record the schema as unread.
   A service started on another
   build can seal another schema than the evaluator's reader accepts; that reader refuses each status by name,

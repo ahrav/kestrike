@@ -421,10 +421,9 @@ mod init {
         assert_eq!(binary(&["init".as_ref()]).status.code(), Some(2));
     }
 
-    /// `verdict` is a command, so the refusal names the missing `--config` and no unknown command, and the
-    /// usage names each of the three commands on a line of its own.
+    /// `verdict` parses as a command, so the refusal states the expected `--config <file>`.
     #[test]
-    fn verdict_with_no_config_exits_2_with_a_usage_that_names_three_commands() {
+    fn verdict_with_no_config_exits_2_with_a_usage_that_names_each_command() {
         let output = binary(&["verdict".as_ref()]);
         assert_eq!(output.status.code(), Some(2));
         assert!(output.stdout.is_empty());
@@ -433,7 +432,64 @@ mod init {
             "kestrike-reconciler: expected `--config <file>` after the command\n\
              usage: kestrike-reconciler init --config <file>\n       \
              kestrike-reconciler run --config <file>\n       \
-             kestrike-reconciler verdict --config <file>\n"
+             kestrike-reconciler verdict --config <file>\n       \
+             kestrike-reconciler schema\n"
+        );
+    }
+
+    #[test]
+    fn schema_prints_the_schema_the_executable_seals_and_makes_no_entry() {
+        let scratch = Scratch::new("schema-word");
+        let empty = scratch.path().join("empty");
+        fs::create_dir(&empty).unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_kestrike-reconciler"))
+            .arg("schema")
+            .current_dir(&empty)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(0));
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            format!("status_schema={SCHEMA}\n")
+        );
+        assert_eq!(stderr(&output), "");
+        assert_eq!(fs::read_dir(&empty).unwrap().count(), 0);
+    }
+
+    /// The CLI rejects arguments to `schema` before loading the configuration.
+    #[test]
+    fn schema_with_a_word_behind_it_exits_2_and_prints_no_schema() {
+        let scratch = Scratch::new("schema-argument");
+        let config = scratch.config(|_| {});
+        let output = command("schema", &config);
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty(), "{output:?}");
+        let refusal = stderr(&output);
+        assert_eq!(
+            refusal.lines().next(),
+            Some("kestrike-reconciler: `schema` takes no argument"),
+            "{refusal}"
+        );
+        let absent = fs::symlink_metadata(scratch.path().join("state")).unwrap_err();
+        assert_eq!(absent.kind(), std::io::ErrorKind::NotFound);
+    }
+
+    /// The schema line is the entire result, so `schema` exits 1 when the write fails.
+    #[test]
+    fn schema_exits_1_when_standard_output_refuses_its_line() {
+        let full = std::fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/full")
+            .unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_kestrike-reconciler"))
+            .arg("schema")
+            .stdout(full)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        assert_eq!(
+            stderr(&output),
+            "kestrike-reconciler: standard output: No space left on device (os error 28)\n"
         );
     }
 }

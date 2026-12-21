@@ -10,8 +10,14 @@
 //! output and returns its exit code. It sends only `DescribeVolumes` and `DescribeVolumeStatus`, and it opens
 //! neither the state directory nor the store table. Cases run `process::verdict` over a volume listing of their
 //! own, in a process of its own; no case runs `fn verdict` here, whose listing calls the provider.
+//!
+//! `schema` prints the line `status_schema=<n>` that a run prints ahead of its first sealed status
+//! (`status::schema_line`) and exits. It loads no configuration, opens neither the state directory nor the store
+//! table and sends no request, so the schema an executable seals is read from that executable ahead of its
+//! start.
 
 use std::io::Write;
+use std::path::Path;
 use std::process::ExitCode;
 
 use kestrike_reconciler::aws;
@@ -21,6 +27,7 @@ use kestrike_reconciler::process;
 use kestrike_reconciler::run::{self, Exit};
 use kestrike_reconciler::signal;
 use kestrike_reconciler::state::State;
+use kestrike_reconciler::status;
 
 fn main() -> ExitCode {
     let args: Result<Vec<String>, _> = std::env::args_os()
@@ -37,20 +44,31 @@ fn main() -> ExitCode {
             return ExitCode::from(cli::EXIT_CONFIG);
         }
     };
-    let (Command::Init { config } | Command::Run { config } | Command::Verdict { config }) =
-        &command;
-    let service = match config::load(config) {
-        Ok(service) => service,
+    let served = |act: fn(&Service) -> u8, config: &Path| match config::load(config) {
+        Ok(service) => act(&service),
         Err(error) => {
             cli::report(format_args!("{}: {error}", config.display()));
-            return ExitCode::from(cli::EXIT_CONFIG);
+            cli::EXIT_CONFIG
         }
     };
     ExitCode::from(match command {
-        Command::Init { .. } => init(&service),
-        Command::Run { .. } => run(&service),
-        Command::Verdict { .. } => verdict(&service),
+        Command::Init { config } => served(init, &config),
+        Command::Run { config } => served(run, &config),
+        Command::Verdict { config } => served(verdict, &config),
+        Command::Schema => schema(),
     })
+}
+
+/// Writes the schema line to standard output. A refused write is named on standard error and exits
+/// [`cli::EXIT_OPEN`], since the line is the command's whole result.
+fn schema() -> u8 {
+    match writeln!(std::io::stdout(), "{}", status::schema_line()) {
+        Ok(()) => cli::EXIT_OK,
+        Err(error) => {
+            cli::report(format_args!("standard output: {error}"));
+            cli::EXIT_OPEN
+        }
+    }
 }
 
 fn init(service: &Service) -> u8 {
