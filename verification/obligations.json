@@ -579,7 +579,9 @@
         "host::incarnation::tests::a_final_status_the_cell_refuses_at_its_first_tries_is_handed_over_on_a_later_try",
         "host::incarnation::tests::settle_ends_unwound_where_the_last_driver_call_of_its_release_unwinds",
         "host::incarnation::tests::a_park_behind_another_shard_s_name_on_the_owned_active_volume_keeps_the_host_healthy_while_holds_and_silence_count",
-        "host::incarnation::tests::a_restart_that_meets_another_shard_s_name_behind_its_role_read_parks_on_a_parked_status"
+        "host::incarnation::tests::a_restart_that_meets_another_shard_s_name_behind_its_role_read_parks_on_a_parked_status",
+        "host::incarnation::tests::a_refused_restart_reaches_its_stop_ahead_of_every_record_read_behind_its_recovery",
+        "host::incarnation::tests::a_park_whose_first_role_read_fails_takes_its_parked_status_at_a_later_read_of_another_shard_s_name"
       ],
       "controls": [
         {
