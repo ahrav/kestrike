@@ -97,7 +97,7 @@ use super::native::{Native, Spdk};
 use crate::bind::{Host, Mappings, OwnerLock};
 #[cfg(test)]
 use crate::native::{
-    ArenaRegistration, DmaPolicy, EnvConfig, Environment, RegistrationStep, Watchdog,
+    ArenaRegistration, DmaPolicy, EnvConfig, Environment, RegistrationStep, Reserved, Watchdog,
     registration_tests,
 };
 use crate::native::{PciAddress, Supervisor};
@@ -1580,7 +1580,8 @@ fn shut_table<'l, N: Native>(
 /// `KESTRIKE_CONTROLLER_REQUESTS` and `KESTRIKE_CONTROLLER_ACKS` name,
 /// to fence the endpoint and contain the device and host. The registration
 /// stays retained with the backing mapped, and the watchdog's drop waits
-/// for the controller's acknowledgement.
+/// for the controller's acknowledgement. The case's order is
+/// [`stall_escalates`], which a case without a volume runs as well.
 #[test]
 #[ignore = "needs a disposable EBS volume that scripts/bind-holders.sh showed no process holds and kestrike-bind then bound, named by KESTRIKE_MAPPINGS, and the containment controller's FIFOs"]
 fn a_watchdog_expiry_during_a_pre_proof_stall_escalates_to_the_controller() {
@@ -1602,15 +1603,52 @@ fn a_watchdog_expiry_during_a_pre_proof_stall_escalates_to_the_controller() {
         )
         .unwrap(),
     );
-    let (lock, env) = bound();
-    let arena = arena_on(TestPlatform::linux(), 16, 5);
-    let (mut registration, disk) = start(&lock, &env, &arena);
-    let depth = u16::try_from(CONFIG.queue_depth).unwrap();
-    let mut table = CommandTable::new(disk, &arena, depth, &mut EngineBudget::new(usize::MAX))
-        .map_err(|(error, _)| error)
-        .unwrap();
+    stall_escalates(
+        &supervisor,
+        |supervisor| Watchdog::reserve(Duration::from_millis(100), supervisor),
+        || (bound(), arena_on(TestPlatform::linux(), 16, 5)),
+        |(lock, env), arena| {
+            let (registration, disk) = start(lock, env, arena);
+            let depth = u16::try_from(CONFIG.queue_depth).unwrap();
+            let table = CommandTable::new(disk, arena, depth, &mut EngineBudget::new(usize::MAX))
+                .map_err(|(error, _)| error)
+                .unwrap();
+            (registration, table)
+        },
+        Reserved::begin,
+    );
+}
+
+/// The stall case over the volume that `bind` binds and `attach` attaches: the cell's, or the scripted
+/// driver's over a heap arena. `reserve` starts the worker of the case's watchdog first, idle, so a worker
+/// that cannot start fails the case with nothing bound and no command dispatched. The deadline starts where
+/// `begin` runs, at the entry of the stall the case plants ahead of the proof and behind the lines the stop
+/// wrote ahead of it: it times the planted stall alone, whatever time standard error took for those lines,
+/// and no hang ahead of the stall. The stall hands the begun watchdog into a place declared behind the
+/// guard, so an unwind joins it, which runs its containment to its return, ahead of the guard's abort.
+#[cfg(test)]
+fn stall_escalates<B, N, W, R>(
+    supervisor: &Arc<crate::native::ControllerSupervisor<W, R>>,
+    reserve: impl FnOnce(Arc<dyn Supervisor>) -> std::io::Result<Reserved>,
+    bind: impl FnOnce() -> (B, BufferArena<TestPlatform>),
+    attach: impl for<'a> FnOnce(
+        &'a B,
+        &'a BufferArena<TestPlatform>,
+    ) -> (ArenaRegistration<'a>, SpdkTable<'a, 'a, N>),
+    begin: impl FnOnce(Reserved) -> Watchdog + 'static,
+) where
+    N: Native,
+    W: std::io::Write + Send + 'static,
+    R: std::io::BufRead + Send + 'static,
+{
+    let reserved =
+        reserve(supervisor.clone()).expect("the watchdog's worker starts ahead of the bind");
+    let (bound, arena) = bind();
+    let (mut registration, mut table) = attach(&bound, &arena);
     // Declared after the table, so an unwind aborts before the table returns a buffer the controller may still access.
     let guard = AbortOnUnwind;
+    // Declared after the guard, so an unwind joins a begun watchdog ahead of the guard's abort.
+    let begun = std::rc::Rc::new(std::cell::RefCell::new(None));
     let tokens = dispatch_of(&mut table, &arena, READS, WRITES);
     let mut out = Vec::with_capacity(tokens.len());
     witness(&mut table, &mut out).expect("an outstanding witness");
@@ -1618,12 +1656,13 @@ fn a_watchdog_expiry_during_a_pre_proof_stall_escalates_to_the_controller() {
         "census before stall: {:?}",
         census(&table, &arena)
     ));
-    let watchdog = Watchdog::arm(Duration::from_millis(100), supervisor.clone()).unwrap();
-    let waited = supervisor.clone();
+    let (waited, handed) = (supervisor.clone(), std::rc::Rc::clone(&begun));
     let stalled = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let stalling = stalled.clone();
     table.driver().stall_before_proof(move || {
         let unrequested_at_entry = !waited.requested();
+        // The worker idled until this statement, so the deadline starts with the stall.
+        *handed.borrow_mut() = Some(begin(reserved));
         let start = Instant::now();
         while !waited.requested() && start.elapsed() < PATIENCE {
             std::thread::sleep(Duration::from_millis(5));
@@ -1639,6 +1678,7 @@ fn a_watchdog_expiry_during_a_pre_proof_stall_escalates_to_the_controller() {
     })
     .expect("the disable proves the stop after the stall");
     check_stopped(&stopped, &tokens);
+    let watchdog: Watchdog = begun.take().expect("the stall began the watchdog");
     assert!(watchdog.expired());
     // Asserted after the proof, so a stall the request did not land inside fails the case with the device stopped.
     assert!(

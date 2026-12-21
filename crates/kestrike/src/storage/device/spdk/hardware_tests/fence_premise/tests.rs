@@ -44,6 +44,7 @@ mod handoff;
 mod issuing;
 mod refusals;
 mod rounds;
+mod stall;
 mod stops;
 mod tapping;
 mod waiting;

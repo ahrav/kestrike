@@ -216,7 +216,7 @@ fn pipe_at_capacity() -> (std::io::PipeReader, std::io::PipeWriter, usize) {
 }
 
 /// Takes every byte the pipe of [`pipe_at_capacity`] holds, through its reading end, which does not wait.
-fn drained(mut reader: &std::io::PipeReader) -> Vec<u8> {
+pub(super) fn drained(mut reader: &std::io::PipeReader) -> Vec<u8> {
     let mut bytes = Vec::new();
     let ended = reader.read_to_end(&mut bytes);
     let ended = ended.expect_err("a pipe whose writing end is open has no end");
