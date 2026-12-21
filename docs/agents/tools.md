@@ -1970,8 +1970,9 @@ The rule reads text, and these pass it. Each stays the reviewer's, as
   constant of the source under that name, so the rule fails closed there: a path one of whose
   words names no scope the source holds at its place, a scope that declares no constant of the
   name, as a module that brings it by a `use`, a bare name that neither the scope nor the module
-  around the start declares, and a word or a name that a `use` in a scope the reader looks in
-  brings, by itself or by a `*`. The tool `measurement-frame` holds one such start: `python_declarations` of
+  around the start declares, a word or a name that a `use` in a scope the reader looks in
+  brings, by itself or by a `*`, and a path to a scope in which a function's body declares the
+  name, since that is no constant of the scope and the path may name another, as a trait's. The tool `measurement-frame` holds one such start: `python_declarations` of
   `crates/kestrike-tools/src/measurement_frame/declarations.rs` starts the path a lookup gives for the
   name `Sources` holds, for an anchor whose path ends in `.py`. The built tool ends that start at
   once: the `Sources` it makes name no Python command, and it refuses such an anchor with

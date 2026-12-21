@@ -458,15 +458,16 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
         }
         name
     };
-    // Each constant and static with its scope and whether its value names the interpreter, each
-    // name that a `use` brings into a scope, `*` where it brings every name, and the scope of
-    // each word `Command`.
-    let mut declared: Vec<(usize, &[u8], bool)> = Vec::new();
+    // Each constant and static with its scope, whether its value names the interpreter and
+    // whether it stands deeper than its scope's own braces, as in a function's body; each name
+    // that a `use` brings into a scope, `*` where it brings every name; and the scope of each
+    // word `Command`.
+    let mut declared: Vec<(usize, &[u8], bool, bool)> = Vec::new();
     let mut brought: Vec<(usize, &[u8])> = Vec::new();
     let mut sites = BTreeMap::new();
     let mut named = BTreeSet::new();
     for (index, (offset, piece)) in pieces.iter().enumerate() {
-        let scope = open.last().map_or(0, |(_, scope)| *scope);
+        let (level, scope) = open.last().copied().unwrap_or_default();
         match piece {
             Piece::Mark(b'{') => {
                 braces += 1;
@@ -541,7 +542,7 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
                     continue;
                 }
                 let path = text(value).filter(|path| mark(value + 1, b';') && program(path));
-                declared.push((scope, constant, path.is_some()));
+                declared.push((scope, constant, path.is_some(), braces > level));
                 if path.is_some_and(|path| path.starts_with(b"/")) {
                     named.insert(pieces[value].0);
                 }
@@ -584,12 +585,14 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
     // declare the name, it names the interpreter where one of its values there does. A
     // constant that the reader cannot place is a constant of any scope of the source under
     // that name, so the start fails closed: a word names no scope there, the scopes reached
-    // declare no such name, or a `use` in a scope the reader looks in brings the word, the
-    // name or every name, which may be another than the one the scope declares.
+    // declare no such name, a `use` in a scope the reader looks in brings the word, the name
+    // or every name, which may be another than the one the scope declares, or a function's
+    // body in a scope that a path reaches declares the name, which is no constant of that
+    // scope, so that the path may name another, as a trait's.
     let resolved = |site: usize, path: &[&[u8]], name: &[u8]| {
         let held = |within: &dyn Fn(usize) -> bool| {
             let mut found = None;
-            for (scope, constant, python) in &declared {
+            for (scope, constant, python, _) in &declared {
                 if *constant == name && within(*scope) {
                     found = Some(found.unwrap_or(false) || *python);
                 }
@@ -645,7 +648,11 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
                 word => inside(&reached, word),
             };
         }
-        let placed = match brings(&reached, name) {
+        let buried = |(scope, constant, _, deep): &(usize, &[u8], bool, bool)| {
+            *deep && *constant == name && reached.contains(scope)
+        };
+        let lost = brings(&reached, name) || (!path.is_empty() && declared.iter().any(buried));
+        let placed = match lost {
             true => None,
             false => held(&|at| reached.contains(&at)),
         };

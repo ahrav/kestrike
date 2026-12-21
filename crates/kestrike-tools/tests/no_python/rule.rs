@@ -923,6 +923,18 @@ fn a_start_names_the_constant_of_the_scope_its_path_names() {
                    const PROGRAM: &str = \"git\";\n}\n\nfn run() {\n    use fixture as tool;\n    \
                    Command::new(tool::PROGRAM);\n}\n";
     assert_eq!(launched(renamed), ["    Command::new(tool::PROGRAM);"]);
+    // A constant of a function's body is none of the block's own, so a path to the block may
+    // name another: `Self::NAME`, and `Runner::NAME` in a free function, is the trait's
+    // constant here, the interpreter, and the constant of `other` leaves the path without a
+    // place.
+    let local = "trait Tool {\n    const NAME: &'static str = \"python3\";\n}\n\nimpl Tool for Runner \
+                 {}\n\nimpl Runner {\n    fn other() {\n        const NAME: &str = \"git\";\n    }\n\n    \
+                 fn run() {\n        Command::new(Self::NAME);\n    }\n}\n";
+    assert_eq!(launched(local), ["        Command::new(Self::NAME);"]);
+    let named = "trait Tool {\n    const NAME: &'static str = \"python3\";\n}\n\nimpl Tool for Runner \
+                 {}\n\nimpl Runner {\n    fn other() {\n        const NAME: &str = \"git\";\n    }\n}\n\nfn \
+                 run() {\n    Command::new(Runner::NAME);\n}\n";
+    assert_eq!(launched(named), ["    Command::new(Runner::NAME);"]);
 }
 
 /// A fault shows a line within a bound and counts the bytes it leaves out. The line holds 31
