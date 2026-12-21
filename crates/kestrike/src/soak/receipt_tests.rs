@@ -757,8 +757,9 @@ fn a_receipt_whose_guard_cannot_look_up_the_store_directory_is_refused_and_creat
 
 fn no_store_directory() -> String {
     format!(
-        "receipt: the soak-store directory: {}",
-        std::io::Error::from(std::io::ErrorKind::NotADirectory)
+        "receipt: the soak-store directory: {}; {}",
+        std::io::Error::from(std::io::ErrorKind::NotADirectory),
+        crate::soak::store::PRIVATE_STORE
     )
 }
 

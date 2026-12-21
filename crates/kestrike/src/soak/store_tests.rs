@@ -726,6 +726,16 @@ fn a_fifo_link_or_oversized_watermark_refuses() {
         volume_session(&mut lock, "vol-0a").is_err(),
         "an oversized watermark"
     );
+    Mappings::write_bytes(&watermark, &held.0).unwrap();
+    fs::set_permissions(&watermark, fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(
+        volume_session(&mut lock, "vol-0a").map(|session| session.get()),
+        Err(format!(
+            "soak watermark: the watermark file is not a regular file of this user with mode 0600; {PRIVATE_WATERMARK}"
+        )),
+        "a watermark of another mode"
+    );
+    fs::set_permissions(&watermark, fs::Permissions::from_mode(0o600)).unwrap();
     assert_eq!(fs::read(&shard).unwrap(), held.1);
     Mappings::write_bytes(&watermark, &held.0).unwrap();
     assert_eq!(

@@ -705,8 +705,16 @@ impl WatermarkLog for FileLog {
     /// refuses with `InvalidData`.
     fn load(&self) -> io::Result<Watermark> {
         let owner = std::fs::metadata("/proc/self")?.uid();
-        let bytes =
-            crate::bind::Mappings::read_bytes(&self.path, LOAD_LIMIT, |meta| private(meta, owner))?;
+        let shared = std::cell::Cell::new(false);
+        let bytes = crate::bind::Mappings::read_bytes(&self.path, LOAD_LIMIT, |meta| {
+            let admitted = private(meta, owner);
+            shared.set(!admitted);
+            admitted
+        })
+        .map_err(|error| match shared.get() {
+            true => io::Error::new(io::ErrorKind::InvalidData, Shared),
+            false => error,
+        })?;
         Watermark::decode(&bytes).map_err(|_| io::ErrorKind::InvalidData.into())
     }
 
@@ -758,7 +766,10 @@ impl WatermarkLog for FileLog {
         let owner = std::fs::metadata("/proc/self")?.uid();
         let file = crate::bind::HeldDirectory::regular_at(&self.path, true)?;
         let meta = file.metadata()?;
-        if !meta.is_file() || !private(&meta, owner) || meta.len() > LOAD_LIMIT {
+        if !meta.is_file() || !private(&meta, owner) {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, Shared));
+        }
+        if meta.len() > LOAD_LIMIT {
             return Err(io::ErrorKind::InvalidData.into());
         }
         let mut bytes = Vec::with_capacity(usize::try_from(meta.len()).unwrap_or(0));
@@ -836,6 +847,23 @@ impl std::fmt::Display for Linked {
 }
 
 impl std::error::Error for Linked {}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Shared;
+
+impl Shared {
+    pub(crate) fn of(error: &io::Error) -> bool {
+        (error.get_ref()).is_some_and(|cause| cause.is::<Self>())
+    }
+}
+
+impl std::fmt::Display for Shared {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the watermark file is not a regular file of this user with mode 0600")
+    }
+}
+
+impl std::error::Error for Shared {}
 
 #[cfg(test)]
 #[path = "watermark_decode_tests.rs"]

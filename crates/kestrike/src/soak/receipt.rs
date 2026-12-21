@@ -581,7 +581,13 @@ fn state_lookup(error: io::Error) -> String {
 }
 
 fn store_lookup(error: io::Error) -> String {
-    format!("receipt: the {STORE_DIR} directory: {error}")
+    match error.kind() {
+        io::ErrorKind::NotADirectory => format!(
+            "receipt: the {STORE_DIR} directory: {error}; {}",
+            super::store::PRIVATE_STORE
+        ),
+        _ => format!("receipt: the {STORE_DIR} directory: {error}"),
+    }
 }
 
 const FIXED: [&str; 4] = [
