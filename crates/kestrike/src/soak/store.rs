@@ -22,7 +22,10 @@
 //! an interrupted write with other bytes, a crash during the write-back can leave the record's current slot failing
 //! its digest. The file then loads the other slot, whose version lies below a watermark that marks the current
 //! slot's version, and every later open refuses the record as a regression. The watermark's reload rewrites the
-//! watermark file in place at every open and relies on atomic sector writes in the same way.
+//! format 2 watermark file in place at every open and relies on atomic sector writes in the same way; a format 3
+//! file it replaces whole instead, through the record writer's rename and directory sync, so a crash leaves the
+//! format 3 file or the format 2 file, each whole, and the reload rewrites no sector of either in place
+//! ([`FileLog`]'s reload states both).
 //!
 //! DIRECTORY-LOCK: one store value writes a directory's records at a time, and the directory lock holds that.
 //! [`LocalStore::over`] opens the held directory through its descriptor and takes an exclusive `flock` on that open
