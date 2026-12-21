@@ -2899,7 +2899,10 @@ fn a_volume_s_file_holds_both_readings_at_every_part_or_a_page_line_at_none() {
         "{plain}{}",
         page_lines("close", (10_021_041, 10_021_042, 1))
     );
-    assert_eq!(refusal(Which::Volume, &closed), (4912, mix));
+    assert_eq!(refusal(Which::Volume, &closed), (4912, mix.clone()));
+    // The page line is told by its first member: with white space inside it, it is refused as one.
+    let spaced = closed.replacen("{\"page\":\"close\",", "{ \"page\":\"close\",", 1);
+    assert_eq!(refusal(Which::Volume, &spaced), (4912, mix));
     let wire = paged(&samples(Which::Wire, 3));
     assert_eq!(
         refusal(Which::Wire, &wire),
@@ -3478,6 +3481,21 @@ fn a_page_line_is_held_to_its_form_and_its_stamps_to_the_case_s_order() {
         ["ended"; 4],
     );
     let look = "{\"page_look\":{\"at_us\":6021007,\"command\":\"ended\"}}\n";
+    // A page line and a look are told by their first member and not by their opening bytes: with white
+    // space inside the first page line, and inside a look, the file reads as it did.
+    let first_page = "{\"page\":\"open\",\"asked_us\":994,";
+    let spaced = held.replacen(first_page, "{ \"page\" : \"open\", \"asked_us\":994,", 1);
+    assert!(spaced != held);
+    assert_eq!(
+        read(Which::Volume, &spaced).unwrap(),
+        read(Which::Volume, &held).unwrap()
+    );
+    let wide = "{ \"page_look\" : {\"at_us\":6021007, \"command\":\"ended\"}}\n";
+    assert!(quiet.contains(look));
+    assert_eq!(
+        read(Which::Volume, &quiet.replacen(look, wide, 1)).unwrap(),
+        read(Which::Volume, &quiet).unwrap()
+    );
     let formless = "is no look at a page command ahead of the part read-1";
     for (to, at, fault) in [
         (

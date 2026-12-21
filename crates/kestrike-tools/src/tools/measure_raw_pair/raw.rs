@@ -58,7 +58,9 @@
 //!   does not state it.
 //! - A volume's file holds the raw volume case's two readings of the volume's statistics page at every part,
 //!   or a page line at none, as a file written ahead of those readings does; a file with a page line at some
-//!   parts alone is refused. The lines of a part's open reading stand ahead of its opening line and those of
+//!   parts alone is refused. The reader tells a page line and a look by the name of the line's first member
+//!   and not by its opening bytes, so white space inside a line changes nothing. The lines of a part's open
+//!   reading stand ahead of its opening line and those of
 //!   its close reading behind its closing line. A reading that returned a page is three lines:
 //!   `{"page":AT,"asked_us":N,"returned_us":N,"sequence":N,"read":{"ops":N,"bytes":N,"time_us":N},"write":{"ops":N,"bytes":N,"time_us":N},"exceeded":{"volume_iops_us":N,"volume_throughput_us":N,"instance_iops_us":N,"instance_throughput_us":N}}`
 //!   with `open` or `close` for `AT`, then `{"page_read_latency":[[LOWER_US,UPPER_US,COUNT],...]}` and
@@ -480,7 +482,7 @@ struct Lines<R> {
     source: R,
     at: usize,
     line: Vec<u8>,
-    /// Set while `line` holds a line that [`opens_with`](Self::opens_with) read ahead, or the file's end
+    /// Set while `line` holds a line that [`leads`](Self::leads) read ahead, or the file's end
     /// found there: whether it was a line. The next [`advance`](Self::advance) takes it.
     ahead: Option<bool>,
 }
@@ -493,12 +495,19 @@ impl<R: BufRead> Lines<R> {
         }
     }
 
-    /// Whether the file holds a next line and that line opens with `prefix`. The line is read ahead, held to
-    /// the bound and the form of every line, and stays the next line [`advance`](Self::advance) gives.
-    fn opens_with(&mut self, prefix: &[u8]) -> Result<bool, Refused> {
+    /// Whether the file holds a next line that is a JSON object whose first member `named` takes by its name.
+    /// The line is told by that member and not by its bytes, so white space inside it changes nothing. A
+    /// line that is no JSON value leads with no member, and is refused where it is read. The line is read
+    /// ahead, held to the bound and the form of every line, and stays the next line
+    /// [`advance`](Self::advance) gives.
+    fn leads(&mut self, named: impl Fn(&str) -> bool) -> Result<bool, Refused> {
         let found = self.advance()?;
         self.ahead = Some(found);
-        Ok(found && self.line.starts_with(prefix))
+        Ok(found
+            && match reader::parse(&self.line) {
+                Ok(Value::Object(members)) => members.first().is_some_and(|(name, _)| named(name)),
+                _ => false,
+            })
     }
 
     /// Reads the next line into `line`, without its line feed, and returns whether the file held one.
@@ -986,8 +995,8 @@ impl<R: BufRead> Opened<R> {
         // A file of a run that wrote nothing holds neither write part.
         let rates = &rates[..if self.arm.reads_only { 2 } else { 4 }];
         // A volume's file holds both readings of the statistics page at every part, or a page line at none:
-        // the line behind the header says which.
-        let paged = self.which == Which::Volume && self.lines.opens_with(b"{\"page\":")?;
+        // the line behind the header says which, by its first member.
+        let paged = self.which == Which::Volume && self.lines.leads(|name| name == "page")?;
         let first = self.part(open, (Follows::Open, 0), (None, paged), (schedule, cap))?;
         let held_read = match self.arm.held_read {
             true => Some(self.held_line()?),
@@ -1076,8 +1085,10 @@ impl<R: BufRead> Opened<R> {
         (schedule, cap): (&Schedule, u64),
     ) -> Result<Part, Refused> {
         let mix = "is a page line, and the file holds none at its first part: a volume's file holds both readings of the statistics page at every part or a page line at none";
+        // A page line of any kind, a reading's, a look's or a line of bins, by its first member's name.
+        let page_line = |name: &str| name.starts_with("page");
         let stray = !paged && self.which == Which::Volume;
-        if stray && self.lines.opens_with(b"{\"page")? {
+        if stray && self.lines.leads(page_line)? {
             return Err(self.lines.refused(mix));
         }
         let after_us = before.map_or(0, |part| part.end_us);
@@ -1137,7 +1148,7 @@ impl<R: BufRead> Opened<R> {
         ];
         let placed = ordered(&stamps);
         placed.map_err(|fault| self.lines.refused(format!("the part {name}: {fault}")))?;
-        if stray && self.lines.opens_with(b"{\"page")? {
+        if stray && self.lines.leads(page_line)? {
             return Err(self.lines.refused(mix));
         }
         let pages = opened.zip(closed);
@@ -1161,9 +1172,9 @@ impl<R: BufRead> Opened<R> {
     ///
     /// # Errors
     ///
-    /// A line that opens as a look and is of another form.
+    /// A line that leads with a look's member and is of another form.
     fn look(&mut self, name: &str) -> Result<Option<Look>, Refused> {
-        if !self.lines.opens_with(b"{\"page_look\":")? {
+        if !self.lines.leads(|name| name == "page_look")? {
             return Ok(None);
         }
         let value = self.lines.value()?;
