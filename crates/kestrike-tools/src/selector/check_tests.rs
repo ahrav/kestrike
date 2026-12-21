@@ -7721,7 +7721,7 @@ fn a_path_that_names_a_documentation_case_in_the_lane_script_is_no_name_a_lane_r
         (format!("TSAN_FILTERS+=(tag\\ --doc {HOSTED})\n"), true),
         (format!("{step} tag\\ --doc {HOSTED}\n"), true),
         (
-            format!("LABEL=tag\\ --doc cargo test -p kestrike --tests -- {HOSTED}\n"),
+            format!("LABEL=tag\\ --doc cargo test -p kestrike -- {HOSTED}\n"),
             true,
         ),
         (
@@ -7990,6 +7990,51 @@ fn a_name_on_a_command_of_several_targets_is_held_to_the_ones_that_build_it() {
         (
             format!("-p kestrike --test storage_unit -- --ignored --exact {COMMAND}"),
             vec![command],
+        ),
+    ];
+    let found: Vec<_> = rows
+        .iter()
+        .map(|(words, _)| (words.clone(), commanded(words)))
+        .collect();
+    assert_eq!(found, rows);
+}
+
+/// Cargo's `--tests` and `--all-targets` select the library's target and every test target of
+/// the package, so a name on such a command is placed where one of them builds it: a test of
+/// `host`, which `failover_unit` alone builds, passes on both, and a keeper's test passes by the
+/// library's target. `--lib` selects the library's target alone, and so does a command that
+/// names no target, since the reader lists no default targets of a package: the test of `host`
+/// is refused on each. A test of a keeper that the Loom build alone compiles builds in no target
+/// of a lane outside Loom and stays refused on a command of every test target.
+#[test]
+fn a_plural_target_selector_selects_every_test_target_beside_the_library_s() {
+    const LOOM_CASE: &str = "storage::credit_model::two_returns_are_conserved_and_never_hidden";
+    defined("kestrike/src/host/exit_tests.rs", HOST_CASE);
+    defined("kestrike/src/storage/gate.rs", GATE_CASE);
+    let in_library = vec![format!(
+        "the test {HOST_CASE} of host that a lane runs in the library's target by name builds in failover_unit"
+    )];
+    let rows = [
+        (
+            format!("-p kestrike --tests -- --exact {HOST_CASE}"),
+            vec![],
+        ),
+        (
+            format!("-p kestrike --all-targets -- --exact {HOST_CASE}"),
+            vec![],
+        ),
+        (
+            format!("-p kestrike --lib -- --exact {HOST_CASE}"),
+            in_library.clone(),
+        ),
+        (format!("-p kestrike -- --exact {HOST_CASE}"), in_library),
+        (
+            format!("-p kestrike --tests -- --exact {GATE_CASE}"),
+            vec![],
+        ),
+        (
+            format!("-p kestrike --tests -- --exact {LOOM_CASE}"),
+            vec![format!("the test {LOOM_CASE}{LOOM_ALONE}")],
         ),
     ];
     let found: Vec<_> = rows

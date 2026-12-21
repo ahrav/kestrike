@@ -4266,8 +4266,13 @@ enum Reach {
     /// A command of another package than the kernel crate's, which places no test of that crate.
     Elsewhere,
     /// A command of the kernel package. `library` is true where it selects the library's target,
-    /// and `tests` holds each test target that it names.
-    Kernel { library: bool, tests: Vec<String> },
+    /// `tests` holds each test target that it names, and `every` is true where it selects every
+    /// test target of the package.
+    Kernel {
+        library: bool,
+        tests: Vec<String>,
+        every: bool,
+    },
     /// No command: neither [`DECLARED`], the keyops driver's constant nor a Cargo test command
     /// explains where the name stands.
     Unread,
@@ -4280,6 +4285,7 @@ impl Reach {
         Self::Kernel {
             library: true,
             tests,
+            every: false,
         }
     }
 }
@@ -4406,9 +4412,9 @@ const VALUED: [&str; 7] = [
 /// command's `--` an option of [`VALUED`] takes the next word as its value, whatever that word
 /// is: the reader takes no command in which such an option stands directly ahead of a word that
 /// opens with `-`, so it reads no option's value as `--skip` or `--exact`. The command
-/// selects the library's target by
-/// `--lib`, by `--tests`, by `--all-targets` or by naming no target, and a test target by a
-/// `--test` of its own. The reader lists no default targets of a package: on a command that names
+/// selects the library's target by `--lib` or by naming no target, a test target by a `--test`
+/// of its own, and the library's target with every test target of the package by `--tests` or
+/// by `--all-targets`. The reader lists no default targets of a package: on a command that names
 /// no target, a name that another unit-test target alone builds is refused, though Cargo would
 /// run it there.
 fn cargo_test(words: &[Word]) -> Option<CargoTest> {
@@ -4422,7 +4428,8 @@ fn cargo_test(words: &[Word]) -> Option<CargoTest> {
         return None;
     }
     let (mut packages, mut tests) = (Vec::new(), Vec::new());
-    let (mut library, mut others, mut names) = (false, false, words.len());
+    let (mut library, mut every, mut others) = (false, false, false);
+    let mut names = words.len();
     let mut rest = (test + 1..words.len()).map(|at| (at, words[at].text.as_str()));
     while let Some((at, word)) = rest.next() {
         let (option, value) = word
@@ -4443,7 +4450,8 @@ fn cargo_test(words: &[Word]) -> Option<CargoTest> {
                     packages.push(value);
                 }
             }
-            "--lib" | "--tests" | "--all-targets" => library = true,
+            "--lib" => library = true,
+            "--tests" | "--all-targets" => every = true,
             "--workspace" | "--all" => return None,
             "--no-run" => return None,
             "--doc" | "--bins" | "--bin" | "--examples" | "--example" | "--benches" | "--bench" => {
@@ -4478,8 +4486,12 @@ fn cargo_test(words: &[Word]) -> Option<CargoTest> {
         return None;
     }
     let reach = if package == "kestrike" {
-        let library = library || (tests.is_empty() && !others);
-        Reach::Kernel { library, tests }
+        let library = library || every || (tests.is_empty() && !others);
+        Reach::Kernel {
+            library,
+            tests,
+            every,
+        }
     } else {
         Reach::Elsewhere
     };
@@ -4669,7 +4681,8 @@ struct Placed {
 /// `place` judges `script`, one name of the lane script or the keyops driver, by the targets that
 /// its command selects, in a lane outside Loom. A name on a command of another package places
 /// nothing. A name of the kernel package is placed where a selected target builds it by
-/// [`Split::built`], and it is refused where none does.
+/// [`Split::built`], and it is refused where none does. A command of every test target selects
+/// each dedicated target that the trees name.
 /// - Placed in the library's target, a name that a keeper keeps joins `outside`, where it answers
 ///   for its keeper, a filter that is a keeper's module whole joins it closed with `::`, and a
 ///   filter above the keepers joins nothing.
@@ -4687,10 +4700,14 @@ struct Placed {
 /// ahead of every other judgment: no test's name ends so, and the trees' lists would read it by
 /// its module's prefix.
 fn place(script: ScriptName, outside: &mut BTreeSet<Text>, shapes: &mut Vec<Text>) {
-    let (selected, tests, read) = match script.reach {
+    let (selected, tests, every, read) = match script.reach {
         Reach::Elsewhere => return,
-        Reach::Kernel { library, tests } => (library, tests, true),
-        Reach::Unread => (true, Vec::new(), false),
+        Reach::Kernel {
+            library,
+            tests,
+            every,
+        } => (library, tests, every, true),
+        Reach::Unread => (true, Vec::new(), false, false),
     };
     let name = script.name;
     if script.exact && name.ends_with(&Text::from("::")) {
@@ -4708,9 +4725,10 @@ fn place(script: ScriptName, outside: &mut BTreeSet<Text>, shapes: &mut Vec<Text
         &STORAGE
     };
     let held = tree.built(&name, script.exact);
-    let dedicated = tests
-        .iter()
-        .any(|test| held.targets.contains(&test.as_str()));
+    let dedicated = (every && !held.targets.is_empty())
+        || tests
+            .iter()
+            .any(|test| held.targets.contains(&test.as_str()));
     if selected && held.library {
         if !read {
             shapes.push(text!(
