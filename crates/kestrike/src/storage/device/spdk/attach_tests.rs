@@ -2815,6 +2815,10 @@ fn every_attach_refusal_writes_its_code_and_the_values_it_carries() {
             "SpdkAttachError::Limits error=SectorSize(3)".to_owned(),
         ),
         (
+            SpdkAttachError::Limits(LimitsError::Boundary(100)),
+            "SpdkAttachError::Limits error=Boundary(100)".to_owned(),
+        ),
+        (
             SpdkAttachError::Geometry,
             "SpdkAttachError::Geometry".to_owned(),
         ),

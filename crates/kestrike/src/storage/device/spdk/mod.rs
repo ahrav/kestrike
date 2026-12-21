@@ -7,7 +7,8 @@
 //!   size, capacity), copies the controller and namespace Identify data
 //!   into the driver's [`AttachFacts`](super::AttachFacts) before any later
 //!   native call, refuses a namespace with metadata or protection
-//!   information or a sector size that does not divide 4 KiB, forms the
+//!   information, a sector size that does not divide 4 KiB or an optimal
+//!   I/O boundary that is no power of two, forms the
 //!   [`DeviceAcceptance`](super::DeviceAcceptance) record from that copy,
 //!   and, once `confirm_host_id` and then `namespace_unchanged` pass, allocates
 //!   one I/O qpair sized so every accepted command, split at the namespace's
