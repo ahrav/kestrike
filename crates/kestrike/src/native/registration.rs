@@ -677,8 +677,16 @@ impl<'a> ArenaRegistration<'a> {
     ///
     /// [`Retained`] when a device has not proved its stop, a step fails, or
     /// the watchdog expired; the arena stays held.
-    pub fn unregister(mut self, watchdog: &Watchdog) -> Result<Unregistered<'a>, Retained<'a>> {
-        if let Err((step, code)) = self.undo(watchdog) {
+    pub fn unregister(self, watchdog: &Watchdog) -> Result<Unregistered<'a>, Retained<'a>> {
+        self.unregister_within(watchdog, || {})
+    }
+
+    pub(crate) fn unregister_within(
+        mut self,
+        watchdog: &Watchdog,
+        gate: impl Fn(),
+    ) -> Result<Unregistered<'a>, Retained<'a>> {
+        if let Err((step, code)) = self.undo(watchdog, gate) {
             return Err(Retained {
                 error: error(step, code, None, true),
                 registration: Box::new(self),
@@ -689,7 +697,11 @@ impl<'a> ArenaRegistration<'a> {
         Ok(Unregistered(self.id, PhantomData))
     }
 
-    fn undo(&mut self, watchdog: &Watchdog) -> Result<(), (RegistrationStep, Option<i32>)> {
+    fn undo(
+        &mut self,
+        watchdog: &Watchdog,
+        gate: impl Fn(),
+    ) -> Result<(), (RegistrationStep, Option<i32>)> {
         let (base, extent) = self.range();
         let alive = || {
             if watchdog.due() {
@@ -698,21 +710,25 @@ impl<'a> ArenaRegistration<'a> {
                 Ok(())
             }
         };
+        let admitted = || {
+            gate();
+            alive()
+        };
         if self.devices > 0 {
             return Err((RegistrationStep::DeviceStop, None));
         }
-        alive()?;
+        admitted()?;
         self.port
             .spdk_unregister(base, extent)
             .map_err(|code| (RegistrationStep::SpdkUnregister, Some(code)))?;
         if self.mapped && self.report.mode == DmaMode::Iommu {
-            alive()?;
+            admitted()?;
             self.port
                 .container_unmap(base, base as u64, extent)
                 .map_err(|code| (RegistrationStep::Unmap, Some(code)))?;
             self.report.mappings = 0;
         }
-        alive()?;
+        admitted()?;
         self.port
             .extmem_unregister(base, extent)
             .map_err(|code| (RegistrationStep::ExtmemUnregister, Some(code)))?;

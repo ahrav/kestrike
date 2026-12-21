@@ -238,6 +238,35 @@ pub(crate) fn membership(
     storage.pool().capture_membership_guard()
 }
 
+pub(crate) fn joined(volume: &mut crate::storage::VolumeConfig, join: u32) -> Result<(), String> {
+    volume.write_join = join;
+    Ok(())
+}
+
+pub(crate) fn joins(join: u32) -> bool {
+    let _ = join;
+    true
+}
+
+pub(crate) fn checkpoint_run<P: crate::storage::Platform, D: crate::storage::Disk>(
+    volume: &crate::storage::Volume<'_, '_, P, D>,
+) -> u32 {
+    volume.checkpoint_run()
+}
+
+pub(crate) fn stage_run<P: crate::storage::Platform, D: crate::storage::Disk>(
+    volume: &mut crate::storage::Volume<'_, '_, P, D>,
+    possible: &crate::storage::checkpoint::PossiblyNamed,
+    stage: &mut crate::storage::checkpoint::StagedCheckpoint,
+    (unit, count): (u32, u32),
+) -> Result<(), crate::storage::UnitRefused> {
+    volume.stage_unit_run(possible, stage, (unit, count))
+}
+
+pub(crate) fn run_written(slot: u32, unit: u32, count: u32) -> crate::storage::UnitDone {
+    crate::storage::UnitDone::Written { slot, unit, count }
+}
+
 #[cfg(test)]
 mod verdict_tests {
     use super::super::ops::{Op, Outcome};
@@ -910,6 +939,33 @@ pub(crate) fn removed(dir: &Path, name: &str) -> io::Result<()> {
 
 fn record_discarded(lock: &OwnerLock) -> io::Result<()> {
     Mappings::discard_in(lock.0.directory(), bind::MAPPINGS_NAME.as_ref())
+}
+
+pub(crate) fn state_admitted(lock: &OwnerLock) -> Result<(), String> {
+    (lock.0.check_authority_directory())
+        .map(drop)
+        .map_err(|error| format!("{error:?}"))
+}
+
+#[cfg(test)]
+pub(crate) fn scratch_base(base: PathBuf) -> PathBuf {
+    bind::fixture::disk_base(base)
+}
+
+#[cfg(test)]
+pub(crate) type Roots = bind::authority_tests::Roots;
+
+#[cfg(test)]
+pub(crate) fn volatile_at(root: PathBuf) -> Roots {
+    Roots::named(vec![root])
+}
+
+#[cfg(test)]
+pub(crate) type Typed = bind::authority_tests::Typed;
+
+#[cfg(test)]
+pub(crate) fn typed_as(dir: &Path, answer: Result<libc::c_long, i32>) -> Typed {
+    Typed::new(dir, answer)
 }
 
 pub(crate) fn spawn_quiet() -> MutexGuard<'static, u32> {
@@ -1671,6 +1727,12 @@ pub(crate) fn volume_on(
     slots: usize,
 ) -> crate::storage::VolumeConfig {
     crate::storage::test_volume_on(cpus, payload, units, slots)
+}
+
+pub(crate) fn warm_reads_peak<P: crate::storage::Platform, D: crate::storage::Disk>(
+    volume: &crate::storage::Volume<'_, '_, P, D>,
+) -> Option<u32> {
+    Some(volume.recovery_report().warm_reads_peak)
 }
 
 #[cfg(test)]

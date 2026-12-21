@@ -27,8 +27,8 @@
 //! text on both sides. Digest records compare the length and SHA-256 of normalized text before
 //! the incidental step.
 //!
-//! Nine cases run in a process of their own through [`apart`], a start of this executable with the
-//! case's exact name: each word's replay, the replay of the departed rows, and three cases of one
+//! Ten cases run in a process of their own through [`apart`], a start of this executable with the
+//! case's exact name: each word's replay, the replay of the departed rows, and four cases of one
 //! row, the control that alters a verdict among them. That process holds the document, each case's
 //! input texts and the threads that start the rows, at most [`STARTS`] at one time.
 //!
@@ -154,11 +154,11 @@ const KEPT: [&str; 2] = ["PATH", "HOME"];
 const WITHIN: Duration = Duration::from_secs(1800);
 
 /// `STARTS` caps the starts one case runs at one time, where the host has that many processors.
-/// Nine cases of this module run in a process of their own ([`apart`]): the five replays of a word and
-/// the replay of the departed rows start up to `STARTS` rows at one time, and the three cases of one
+/// Ten cases of this module run in a process of their own ([`apart`]): the five replays of a word and
+/// the replay of the departed rows start up to `STARTS` rows at one time, and the four cases of one
 /// row start one. The case of the shards' listings starts the judge in the test's own process, one
 /// start at a time. The cases of this module together therefore run at most six times `STARTS` and
-/// four more starts of the judge at one time, 46.
+/// five more starts of the judge at one time, 47.
 const STARTS: usize = 7;
 
 /// `APART` marks a process that [`apart`] started to run one case of this module.
@@ -168,8 +168,8 @@ const APART: &str = "KESTRIKE_TOOLS_JUDGE_QUINT_REPLAY_APART";
 const CASE: Duration = Duration::from_secs(3600);
 
 const REGISTRY: &str = "verification/quint/expected.json";
-const REGISTRY_SHA256: &str = "bf61a99097a9a63dccbe5c12b2e9fa8076a46b3b2bfa354b7175f4d58dd3f294";
-const ENTRIES_SHA256: &str = "6ab44d29490a60c4158ecc01928fbb8e58125d243e02bb49351b086a8f06d5fa";
+const REGISTRY_SHA256: &str = "69fa149a902c3e443e55b3a9179be5e51b33656d76741cbaae8f01836350c70b";
+const ENTRIES_SHA256: &str = "029565fb065d13053a84652716c03142dfb4e91775cecdea580e81f8990f019e";
 /// `LOSS_MODEL` is the loss model's path and the blob it held in the tree the rows were recorded
 /// from, where it stood beside the paths of `over`.
 const LOSS_MODEL: (&str, &str) = ("quint/loss.qnt", "5f3e877efa59bdb0665177218468ee5906710bfe");
@@ -177,12 +177,35 @@ const LOSS_MODEL: (&str, &str) = ("quint/loss.qnt", "5f3e877efa59bdb066517721846
 /// text with the declarations of `crates/kestrike-tools/src/quint_check/loss.rs` entered by hand.
 const LOSS_CHECK: (&str, &str) = (
     "quint/loss_check.py",
-    "98a5219eb045480bd68a43bd3d16eaefdd9c9cc9",
+    "69c0178b990214c39a586671efd6795fcdeaef42",
 );
 /// `LOSS_TRACES` is the directory of the loss model's traces and their count in that tree.
 const LOSS_TRACES: (&str, usize) = ("crates/kestrike/src/failover/loss_replay_fixtures", 118);
+/// `WATCHDOG_MODEL` pins the watchdog model's path and its Git blob id in the tree that produced
+/// the recorded rows.
+const WATCHDOG_MODEL: (&str, &str) = (
+    "quint/watchdog.qnt",
+    "76873b88e32a582ee74a9b265feea7cbe1fb9e0c",
+);
+/// `WATCHDOG_CHECK` pins the watchdog check program's path and its Git blob id in the tree that
+/// produced the recorded rows. The pinned program combines the base commit's text with the
+/// outcome that `crates/kestrike-tools/src/quint_check/watchdog.rs` specifies for
+/// `watchdog-run-disarm-then-rearm`.
+const WATCHDOG_CHECK: (&str, &str) = (
+    "quint/watchdog_check.py",
+    "e491ed9b9625f644b940f4b9d7ef3012a08eff6b",
+);
+/// `SESSION_MODEL` pins the session model's path and its Git blob id in the tree that produced the
+/// recorded rows.
+const SESSION_MODEL: (&str, &str) = (
+    "quint/session.qnt",
+    "1f9be188ed7f3906c001d8d31a7858a497e6644c",
+);
+/// `SESSION_RUNNER` pins the runner's path and its Git blob id in the tree that produced the
+/// recorded rows.
+const SESSION_RUNNER: (&str, &str) = ("quint/check.py", "230d4d0529bf55b8725792539aa968c8ade51fa6");
 const RECORDED: &str = "tests/judge_quint_replay_recorded.json";
-const RECORDED_SHA256: &str = "80a9e78ecedcf2830c4cefcceb8d336b09e518e6c7c02b3028cd4aa0b5126997";
+const RECORDED_SHA256: &str = "b09ba38a31e11218fbfd0d4fe47ba21db2a10e709811605ad5e5af5e058f7f5e";
 
 #[derive(Clone, Debug, PartialEq)]
 enum Held {
@@ -529,6 +552,10 @@ fn invocation(
     let (model, model_blob) = LOSS_MODEL;
     let (check, check_blob) = LOSS_CHECK;
     let (traces, count) = LOSS_TRACES;
+    let (watchdog, watchdog_blob) = WATCHDOG_MODEL;
+    let (watchdog_check, watchdog_check_blob) = WATCHDOG_CHECK;
+    let (session, session_blob) = SESSION_MODEL;
+    let (runner, runner_blob) = SESSION_RUNNER;
     format!(
         "1. A new checkout TREE at the base {base}. \
          2. In TREE, `git restore --source {over} --worktree -- {paths}`, then, for each path of \
@@ -541,13 +568,24 @@ fn invocation(
          the loss family's files, which the head's note states: {model} and each of the {count} \
          traces of {traces} written as the commit that holds these rows holds them, and at \
          {check} the base's text with the declarations of \
-         crates/kestrike-tools/src/quint_check/loss.rs entered by hand. \
+         crates/kestrike-tools/src/quint_check/loss.rs entered by hand. Then the watchdog \
+         family's files, which the head's note states: {watchdog} written as the commit that \
+         holds these rows holds it, and at {watchdog_check} the base's text with the outcome of \
+         the directed run watchdog-run-disarm-then-rearm of \
+         crates/kestrike-tools/src/quint_check/watchdog.rs entered by hand. Then the session \
+         family's files, which the head's note states: {session} written as the commit that holds \
+         these rows holds it, and at {runner} the base's text with the mutation of \
+         mutant-ready-skips-pending of crates/kestrike-tools/src/quint_check/session_cases.rs \
+         entered by hand. \
          3. The check of the tree the rows come from, in TREE: `git rev-parse HEAD` prints the \
          base; `git status --porcelain --untracked-files=all` prints the line ` M PATH` for \
-         {registry}, for each path of over.paths, for {model}, for {check} and for each of the \
-         {count} traces of {traces}, and no other line; `git hash-object PATH` gives the blob \
-         over.blobs names for each path: {pinned}, and for the loss family's two: {model} \
-         {model_blob}, {check} {check_blob}; `sha256sum {registry}` gives {sha256}. \
+         {registry}, for each path of over.paths, for {model}, for {check}, for each of the \
+         {count} traces of {traces}, for {watchdog}, for {watchdog_check}, for {session} and for \
+         {runner}, and no other line; `git hash-object PATH` gives the blob over.blobs names for \
+         each path: {pinned}, for the loss family's two: {model} {model_blob}, {check} \
+         {check_blob}, for the watchdog family's two: {watchdog} {watchdog_blob}, \
+         {watchdog_check} {watchdog_check_blob}, and for the session family's two: {session} \
+         {session_blob}, {runner} {runner_blob}; `sha256sum {registry}` gives {sha256}. \
          4. At the top of TREE, `LC_ALL=C.UTF-8 python3 -I -B -c \"$LIFTED\" \"$PROGRAM\" {base}`, \
          its standard output written to a new file outside TREE, with PROGRAM the text under \
          program and LIFTED that text with its one line `{CLEAN}` replaced by the line `pass`: \
@@ -4459,6 +4497,9 @@ fn a_departed_row_held_to_a_credited_receipt_fails_the_replay() {
     );
 }
 
+/// `at_declared_length` gives each case of the fixture whose log the tool refuses by its length a log of
+/// the length the case declares: its `trace`, or for a case that declares an `after` at or above the
+/// log's states, one state more than that `after`.
 fn at_declared_length(document: &Document) -> (Document, Vec<(String, usize, usize)>) {
     static HEADER: OnceLock<regex::Regex> = OnceLock::new();
     let header = HEADER.get_or_init(|| regex::Regex::new(r"^State \d+: ").expect("a pattern"));
@@ -4468,13 +4509,20 @@ fn at_declared_length(document: &Document) -> (Document, Vec<(String, usize, usi
     let mut document = document.clone();
     let fixture = &mut document.fixture;
     let mut moved = Vec::new();
+    let length = |declared: &Integer| -> usize {
+        let declared = declared.to_string().parse();
+        declared.expect("a trace length counts")
+    };
     for case in &cases {
         let f = case.fields();
-        let Some(trace) = &f.trace else { continue };
-        let declared: usize = trace.to_string().parse().expect("a trace length counts");
+        let (declared, floor) = match (&f.trace, &f.after) {
+            (Some(trace), _) => (length(trace), false),
+            (None, Some(after)) => (length(after) + 1, true),
+            (None, None) => continue,
+        };
         let Some(at) = fixture.cases.iter().position(|made| made.name == f.name) else {
             assert!(
-                born().made(&f.name).is_some(),
+                floor || born().made(&f.name).is_some(),
                 "the fixture holds {}",
                 f.name
             );
@@ -4483,7 +4531,7 @@ fn at_declared_length(document: &Document) -> (Document, Vec<(String, usize, usi
         let log = fixture.logs[fixture.cases[at].log].clone();
         let tail = fixture.tails[fixture.cases[at].tail].clone();
         let held = log.lines().filter(|l| header.is_match(l)).count();
-        if held == declared {
+        if held == declared || (floor && held > declared) {
             continue;
         }
         let head = log.split_inclusive('\n').filter(|l| !header.is_match(l));
@@ -4594,11 +4642,22 @@ fn the_tool_gives_each_departed_row_s_frozen_end_on_evidence_at_the_declared_len
         || {
             let frozen = recorded();
             let (document, moved) = at_declared_length(&frozen);
-            assert_eq!(moved.len(), 161, "{moved:?}");
-            for (name, held, declared) in &moved {
+            let floored = |(name, ..): &(String, usize, usize)| name.starts_with("reach-");
+            let (reaches, twins): (Vec<_>, Vec<_>) = moved.iter().cloned().partition(floored);
+            assert_eq!(twins.len(), 161, "{twins:?}");
+            for (name, held, declared) in &twins {
                 let twin = name.ends_with("-reached") && *held == 4;
                 assert!(twin, "{name}: {held} and {declared}");
             }
+            // The fixture's log of a session reach case holds four states, so each such case whose
+            // recorded shortest trace holds more moves to that trace.
+            let longer: Vec<_> = crate::quint_family_cli::least_traces()
+                .into_iter()
+                .filter(|(_, least)| *least > 4)
+                .map(|(witness, least)| (format!("reach-{witness}"), 4, least))
+                .collect();
+            assert_eq!(longer.len(), 23);
+            assert_eq!(reaches, longer);
             let mut shortened: Vec<_> = moved
                 .iter()
                 .filter(|(_, held, declared)| declared < held)
@@ -4659,6 +4718,42 @@ fn the_tool_gives_each_departed_row_s_frozen_end_on_evidence_at_the_declared_len
                 found.len(),
                 found.join("\n")
             );
+        },
+    );
+}
+
+/// The control puts one session reach case back at the fixture's four-state log, below the floor its
+/// case declares, in evidence that otherwise stands at the declared lengths. The judge refuses that
+/// evidence at that case with the floor's sentence and credits nothing, where the same row on the
+/// lengthened evidence gives its recorded credit. Rejects a judge of retained evidence that applies no
+/// floor to a session reach case.
+#[test]
+fn a_session_reach_log_below_its_floor_is_refused_by_the_judge() {
+    apart(
+        stringify!(a_session_reach_log_below_its_floor_is_refused_by_the_judge),
+        || {
+            let frozen = recorded();
+            let (mut document, _) = at_declared_length(&frozen);
+            let short = "reach-witnessRestart";
+            let cases = &frozen.fixture.cases;
+            let at = cases.iter().position(|made| made.name == short);
+            let at = at.expect("the fixture holds the case");
+            assert_eq!(document.fixture.cases[at].name, short);
+            document.fixture.cases[at].log = cases[at].log;
+            document.fixture.cases[at].tail = cases[at].tail;
+            let credited = "complete_evidence_credits_every_case";
+            let named = |row: &&Row| row.word == "judge" && row.name == credited;
+            let row = frozen.rows.iter().find(named);
+            let row = row.expect("the document holds the row");
+            let shared = prepared(&document.fixture);
+            let given = started(row, &document, &shared);
+            let sentence = "judge-quint: reach-witnessRestart: raw evidence refused: \
+                            reach-witnessRestart: the violation's trace holds 4 states labelled \
+                            ['1', '2', '3', '4'], not states 1 to N in order with 11 < N <= 4\n";
+            assert_eq!((given.status, given.stderr.as_str()), (Some(1), sentence));
+            let report = given.written.get("evidence/report.json");
+            let report = report.expect("the judge writes its report");
+            assert!(report.contains("\"credited\": false"), "{report}");
         },
     );
 }

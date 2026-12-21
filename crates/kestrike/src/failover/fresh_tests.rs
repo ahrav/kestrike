@@ -1408,14 +1408,39 @@ fn cases() -> Vec<Case> {
         },
         Case {
             shard: ShardRecord {
-                page_cap: std::num::NonZeroU32::new(1).unwrap(),
+                page_cap: restart::tests::below_the_empty_page(),
+                ..shard_record(0)
+            },
+            ..case("page cap", Check::PageCap, Flip::None, 0)
+        },
+        // The page cap's check stands behind the last standing record check, whose refusal requests the flip.
+        Case {
+            shard: ShardRecord {
+                generation: crate::net::ownership::ShardGeneration::new(u64::from(u32::MAX))
+                    .unwrap(),
+                page_cap: restart::tests::below_the_empty_page(),
                 ..shard_record(0)
             },
             ..case(
-                "page cap",
-                Check::Fencing(FencingRefusal::PageCap),
+                "exhausted generation over a page cap below the empty page",
+                Check::Exhausted(SessionRefusal::GenerationExhausted),
+                Flip::Read,
+                0,
+            )
+        },
+        // The passing sibling of the page cap's refusal: a cap at the encoded empty page passes the record checks,
+        // so the sequence lays its local record and sends its bump.
+        Case {
+            shard: ShardRecord {
+                page_cap: restart::tests::at_the_empty_page(),
+                ..shard_record(0)
+            },
+            arms: vec![Arm::Pass, Arm::Pass, Arm::Pass, Arm::Unsent],
+            ..case(
+                "a bump that returns Unsent over a page cap at the empty page",
+                Check::Bump(StoreError::Refused(Refusal::Unsent)),
                 Flip::None,
-                8,
+                1,
             )
         },
         Case {
@@ -1621,6 +1646,7 @@ fn refuses_at_each_check_with_no_later_command() {
         let mut monitor = Refusals::default();
         let mut local = records(&log);
         let mut traced = fresh_client(&store, &mut local);
+        let seeded = restart::tests::writes(&store);
         let refused = fresh()
             .run(
                 &mut traced,
@@ -1662,9 +1688,9 @@ fn refuses_at_each_check_with_no_later_command() {
         }
         if case.log.is_empty() {
             assert_eq!(
-                store.0.borrow().commit_count(&Key::Shard(shard())),
-                1,
-                "{}",
+                restart::tests::writes(&store),
+                seeded,
+                "{}: no enrollment, no bump and no page write",
                 case.name
             );
         }

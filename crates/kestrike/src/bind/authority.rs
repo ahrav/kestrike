@@ -219,8 +219,8 @@ pub(crate) fn authority_directory(state_dir: &Path) -> Result<u32, AdmissionErro
     Ok(owner)
 }
 
-/// `durable_type` rejects failed type reads and file system types that [`tmpfs_or_ramfs`] identifies. In a test
-/// build, on a thread that sets `STAND_IN_ROOTS`, `durable_type` passes every type.
+/// `durable_type` rejects failed type reads and file system types that [`tmpfs_or_ramfs`] identifies. In test
+/// builds, `durable_type` returns `Ok(())` for every input while the calling thread's `STAND_IN_ROOTS` is `Some`.
 pub(super) fn durable_type(
     kind: std::io::Result<super::local_fs::Magic>,
 ) -> Result<(), AdmissionError> {
@@ -228,10 +228,7 @@ pub(super) fn durable_type(
     if STAND_IN_ROOTS.with_borrow(Option::is_some) {
         return Ok(());
     }
-    match kind {
-        Ok(kind) if !tmpfs_or_ramfs(kind) => Ok(()),
-        Ok(_) | Err(_) => Err(AdmissionError::StateDirectory),
-    }
+    durable(kind.map(tmpfs_or_ramfs))
 }
 
 /// `tmpfs_or_ramfs` classifies the supplied `f_type`. An overlay reports its own file system type, and a disk file
@@ -578,9 +575,9 @@ impl OwnerLock {
 
     /// `check_authority_directory` applies [`authority_directory`]'s rule to the locked directory. The check reads
     /// the file system type, owner and mode from the held descriptor and requires the state directory path's own
-    /// final entry to match the held directory by device and inode. The check rejects the directory before record
-    /// access if the type read fails or `local_fs::local` rejects the type, and rejects a held directory whose type
-    /// [`durable_type`] rejects, from the same read. These checks establish the directory and
+    /// final entry to match the held directory by device and inode. The locality and durability checks use the
+    /// same file system type reading. A failed read or a type that `local_fs::local` rejects yields
+    /// `StateDirectory` before the durability check. These checks establish the directory and
     /// path conditions only at the time of the reads. The lock's record reads, writes and removals that follow the
     /// check resolve their names in the held directory, whatever directory the path names by then.
     ///
@@ -592,11 +589,8 @@ impl OwnerLock {
     pub(crate) fn check_authority_directory(&self) -> Result<u32, AdmissionError> {
         let refused = |_| AdmissionError::StateDirectory;
         let held = self.directory().metadata().map_err(refused)?;
-        let kind = self.directory().file_system_type();
-        if !kind
-            .as_ref()
-            .is_ok_and(|kind| super::local_fs::local(*kind))
-        {
+        let kind = self.directory().file_system_type().map_err(refused)?;
+        if !super::local_fs::local(kind) {
             return Err(AdmissionError::StateDirectory);
         }
         durable(volatile(self.state_dir()))?;
@@ -610,15 +604,12 @@ impl OwnerLock {
         if (named.dev(), named.ino()) != (held.dev(), held.ino()) {
             return Err(AdmissionError::StateDirectory);
         }
-        durable_type(kind)?;
+        durable_type(Ok(kind))?;
         #[cfg(test)]
         super::replay_control::act_ahead_of("directoryChecked");
         Ok(owner)
     }
-    #[cfg(any(test, feature = "measure"))]
-    pub(crate) fn check_durable_type(&self) -> Result<(), AdmissionError> {
-        durable_type(self.directory().file_system_type())
-    }
+
     /// The state directory's owner and its verified assignment.
     fn assignment(&self) -> Result<(u32, AuthenticatedAssignment), AdmissionError> {
         let owner = self.check_authority_directory()?;
@@ -886,6 +877,17 @@ impl OwnerLock {
 
 impl crate::failover::restart::LocalSource for OwnerLock {
     fn local(&self) -> Result<LocalRecord, crate::failover::restart::Local> {
+        self.local_where(&|_| Ok(()))
+    }
+
+    /// The stored record, with `live` judged between its decode and the read of its refusal marker. The lock looks
+    /// the marker up under the stored record's own binding and key incarnation and holds no attachment of the
+    /// caller's to compare, so `live` is what ties a retained refusal to the attachment the caller runs for: a
+    /// record `live` refuses returns that error with no marker read.
+    fn local_where(
+        &self,
+        live: &dyn Fn(&LocalRecord) -> Result<(), crate::failover::restart::Local>,
+    ) -> Result<LocalRecord, crate::failover::restart::Local> {
         use crate::failover::restart::Local;
         let owner = self
             .check_authority_directory()
@@ -893,6 +895,7 @@ impl crate::failover::restart::LocalSource for OwnerLock {
         match self.read_local(owner) {
             Ok(Some(record)) => {
                 let record = record.map_err(Local::Invalid)?;
+                live(&record)?;
                 if self
                     .retained_refusal(owner, record.binding(), record.pair().key.incarnation())
                     .map_err(|_| Local::Unreadable)?
@@ -949,13 +952,21 @@ impl FreshRecords<'_> {
 
 impl crate::failover::restart::LocalSource for FreshRecords<'_> {
     fn local(&self) -> Result<LocalRecord, crate::failover::restart::Local> {
-        let record = self.lock.local()?;
-        if record.binding() != &self.binding
-            || record.pair().key.incarnation() != self.key.incarnation()
-        {
-            return Err(crate::failover::restart::Local::Binding);
-        }
-        Ok(record)
+        self.local_where(&|_| Ok(()))
+    }
+
+    /// The lock's stored record, held to the binding and the key incarnation these records expect ahead of `live`
+    /// and of the marker's read: a stored record of another attachment refuses `Binding`, whatever marker that
+    /// attachment retained.
+    fn local_where(
+        &self,
+        live: &dyn Fn(&LocalRecord) -> Result<(), crate::failover::restart::Local>,
+    ) -> Result<LocalRecord, crate::failover::restart::Local> {
+        self.lock.local_where(&|record| {
+            self.own_record(record)
+                .map_err(|_| crate::failover::restart::Local::Binding)?;
+            live(record)
+        })
     }
 }
 

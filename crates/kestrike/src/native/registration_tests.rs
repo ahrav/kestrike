@@ -235,17 +235,8 @@ impl Fake {
             let expired = super::watchdog::expired(&expiry.shared);
             self.0.borrow_mut().stalled = Some((contained, expired));
         }
-        let inside = {
-            let mut s = self.0.borrow_mut();
-            match s.inside.take() {
-                Some((at, inside)) if at == call => Some(inside),
-                other => {
-                    s.inside = other;
-                    None
-                }
-            }
-        };
-        if let Some(inside) = inside {
+        let inside = self.0.borrow_mut().inside.take_if(|(at, _)| *at == call);
+        if let Some((_, inside)) = inside {
             inside();
         }
         let s = self.0.borrow();
@@ -536,14 +527,41 @@ pub(crate) fn unregister_refused_behind<'a>(
     register(env, arena, &fake, IOMMU).unwrap()
 }
 
-pub(crate) fn unregistering_behind<'a>(
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum UndoStep {
+    Spdk,
+    Unmap,
+    Extmem,
+}
+
+impl UndoStep {
+    fn call(self) -> Call {
+        match self {
+            Self::Spdk => Call::SpdkUnregister,
+            Self::Unmap => Call::Unmap,
+            Self::Extmem => Call::ExtmemUnregister,
+        }
+    }
+}
+
+pub(crate) fn undoing_behind<'a>(
     env: &'a Environment,
     arena: &'a BufferArena<TestPlatform>,
-    inside: Box<dyn FnOnce()>,
-) -> ArenaRegistration<'a> {
+    mapped: bool,
+    (at, inside): (UndoStep, Box<dyn FnOnce()>),
+) -> (ArenaRegistration<'a>, impl Fn() -> Vec<UndoStep> + 'static) {
     let fake = Fake::iommu();
-    fake.0.borrow_mut().inside = Some((Call::SpdkUnregister, inside));
-    register(env, arena, &fake, IOMMU).unwrap()
+    fake.0.borrow_mut().inside = Some((at.call(), inside));
+    let mut registration = register(env, arena, &fake, IOMMU).unwrap();
+    if mapped {
+        registration.map().unwrap();
+    }
+    let undone = move || {
+        let steps = [UndoStep::Spdk, UndoStep::Unmap, UndoStep::Extmem];
+        let ran = |call: &Call| steps.into_iter().find(|step| step.call() == *call);
+        fake.calls().iter().filter_map(ran).collect()
+    };
+    (registration, undone)
 }
 
 /// The arena's release outcome: `Ok` when it unmapped, else the outstanding registration holds.
