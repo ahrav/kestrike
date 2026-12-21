@@ -1054,6 +1054,52 @@ fn the_reload_of_the_largest_format_3_file_that_loads_keeps_every_mark_in_a_tabl
     assert!(expected.encode() == Err(CodecError::Length));
 }
 
+/// The sweep of an open holds a staged watermark's bytes no longer than their decode: it frees them, and the
+/// watermark they decode to, ahead of its load of the log beside them. The staged file and the log here hold one
+/// mark each in a table of 131,071 slots, 8 MiB a file, so a sweep that kept the staged bytes through the log's
+/// load would hold both files at once. The thread's peak of live bytes during the sweep is held against that
+/// sum, a bound the two files' lengths give, and against no figure of one run: it stays below the sum where the
+/// staged bytes are freed first and reaches it where they are not. The sweep removes the staged file, whose
+/// marks the log beside it answers for by loading.
+#[test]
+fn the_sweep_holds_a_marked_staged_watermark_no_longer_than_its_decode() {
+    use std::os::fd::AsFd;
+
+    const SLOTS: usize = (8 << 20) / SLOT - 1;
+    let scratch = Removed(crate::scratch::own_dir(
+        &crate::bind::fixture::temp_base(),
+        "watermark-sweep-peak",
+        0o700,
+    ));
+    let (path, staged) = (scratch.0.join("mark"), scratch.0.join("mark.tmp"));
+    let mut marked = Watermark::default();
+    let page = Key::Page(shard(9), 0);
+    assert_eq!(
+        marked.observe(page, (Version::new(5).unwrap(), (7, 0))),
+        Ok(true)
+    );
+    let file = marked.encoded(SLOTS);
+    let bytes = file.len();
+    assert_eq!(bytes, 8 << 20, "each file's length");
+    put(&path, &file);
+    put(&staged, &file);
+    drop(file);
+    let held = std::fs::File::open(&scratch.0).unwrap();
+    let log = FileLog::new(path).unwrap();
+    let live = crate::instrument::live_bytes();
+    crate::instrument::reset_peak();
+    let kept = log.swept(held.as_fd());
+    let most = crate::instrument::peak_bytes().wrapping_sub(live);
+    let kept = crate::bind::KeptStaging::joined(&kept);
+    assert_eq!(kept, "", "the entries the sweep kept");
+    assert!(!staged.exists(), "the sweep removed the staged file");
+    assert!(most >= bytes, "the sweep read a file whole: {most} bytes");
+    assert!(
+        most < 2 * bytes,
+        "the sweep held {most} bytes at its most, and the staged file and the log hold {bytes} each"
+    );
+}
+
 /// A converted table holds the source's slot count and no more: over a format 3 file filled to its last slot the
 /// reload keeps the sixty-four slots, the fewest a file holds, so a raise of a new mark finds no free slot and
 /// replaces the file whole.

@@ -750,11 +750,18 @@ impl FileLog {
         use std::os::unix::ffi::OsStrExt;
         let names = |stem: &[u8]| stem == self.name.as_bytes();
         let whole = |_: &[u8], file: &File| -> io::Result<bool> {
-            let bytes = crate::bind::Mappings::read_opened(file, LOAD_LIMIT, |_| true)?;
-            match Watermark::decode(&bytes) {
-                Ok(staged) if staged == Watermark::default() => Ok(true),
-                Ok(_) => self.loads_in(directory).map(|()| true),
-                Err(_) => Ok(false),
+            // The staged file's bytes and the watermark they decode to end with this block, so neither stands
+            // beside the log's bytes while the log loads.
+            let marked = {
+                let bytes = crate::bind::Mappings::read_opened(file, LOAD_LIMIT, |_| true)?;
+                match Watermark::decode(&bytes) {
+                    Ok(staged) => staged != Watermark::default(),
+                    Err(_) => return Ok(false),
+                }
+            };
+            match marked {
+                true => self.loads_in(directory).map(|()| true),
+                false => Ok(true),
             }
         };
         let family = crate::bind::Family {
