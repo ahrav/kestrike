@@ -115,12 +115,15 @@ alone, and a shipped composition that meets `other-device` or `blank-device` end
   `persist` of a retained refusal at `E = 0`. Every other request names its exact tenure.
 - **Action:** For a serving owner's request, read `entries.flip`, `entries.withdrawal`, `entries.role` and
   `entries.phase` ([reading a host report](README.md#reading-a-host-report)). For a request before service,
-  the target is in `Exit::Retire`; read the cause on the incarnation's `open` line if it was captured.
+  the target is in `Exit::Retire`. The command that shows an incarnation's `open` line reads
+  `TBD - BLOCKS EXECUTION`: read this incarnation's line, if kept, for the sequence's refusal or the bring-up's
+  open outcome before `Live`, not a withdrawal's cause; if unread, make the target check below without it.
   If a fresh acquisition or a bring-up short of `Live` parks on that exit, it offers a parked status
   labelled `retire` with no entry. If the restart sequence itself parks on that exit, it publishes
   nothing after `Starting`. Read the shard record ([reading a store record](README.md#reading-a-store-record)).
   If neither an entry nor the incarnation's exit text gives the request's target, take the unconfirmed-request
-  Deviation with the record and any entry.
+  Deviation with the record, any entry, the parked status where the report offers one and the incarnation's
+  `open` line if kept.
 - **Expected invariant:** the record still holds the request's `(g, owner, E)`, or `E + 1` for a recovering
   request.
 - **Timeout:** none.

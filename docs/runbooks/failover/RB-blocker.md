@@ -1980,8 +1980,10 @@ and `owner-attach-ended`, read in the recovery and standby-capacity guides). Rep
 `TBD - BLOCKS EXECUTION`; escalate to `{escalation_owner}` with the entry.
 
 On a shared-reach restart, `Local::Unreadable` is a failure of the host-local read, not of a store read.
-Of the eight local refusals at step 2, this is the one that ends `Rerun::Records`. Read the cause on the open
-line, if kept: after the volume and incarnation it reads `refused restart::Check::Local local=Unreadable`.
+Of the eight `restart::Local` variants, this is the one that ends `Rerun::Records`. The command that shows an
+incarnation's `open` line reads `TBD - BLOCKS EXECUTION`: where the line is unread, use the evidence already
+read for the escalation above. On a kept line the volume and incarnation precede
+`refused restart::Check::Local local=Unreadable`.
 With the owner lock as the source, the line does not distinguish these three failures:
 
 - The state directory fails its checks: the held directory must pass the local-filesystem and volatility
@@ -1992,8 +1994,9 @@ With the owner lock as the source, the line does not distinguish these three fai
 - After the local record decodes, the refusal marker cannot be checked: its lookup fails for a reason other
   than absence, its private-file read or decode fails, or it names a different binding or key incarnation.
 
-This refusal ends the restart before a tenure. There is no report entry for this end to supply with the
-escalation above. Repairing the record remains `TBD - BLOCKS EXECUTION`.
+This refusal ends the restart before a tenure. This end supplies no report entry. For the escalation above, send
+the shard-record read, the owner's host report if read, and this incarnation's refused `open` line if already
+kept.
 
 ## A fresh acquisition that refused with no retirement request
 
