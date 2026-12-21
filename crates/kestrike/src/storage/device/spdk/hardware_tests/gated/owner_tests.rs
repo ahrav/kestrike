@@ -31,12 +31,14 @@ use crate::failover::evidence::Pair;
 use crate::failover::poll::Holder;
 use crate::failover::records::{Host, ShardRecord, VolumeId, VolumeRecord};
 use crate::storage::device::sim::SimDisk;
-use crate::storage::gate_fixture::{self, Control, Reserving, registry, reserving_as};
+use crate::storage::gate_fixture::{
+    self, Control, OwnerClock, Reserving, Strategy, registry, reserving_as,
+};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::store::Key;
 use crate::storage::{
     BufferArena, CommandTable, DeviceRange, Disk, EngineBudget, IO_UNIT, Operation, PoolKind,
-    Refusal, ReservationLimits, ServingAuthority,
+    Refusal, ReservationLimits, ServingAuthority, ServingClock,
 };
 
 const WATCHDOG: Duration = Duration::from_secs(60);
@@ -213,6 +215,7 @@ pub(super) struct Run<'r> {
     pub(super) limit_s: u64,
     pub(super) opened: &'r dyn Fn(&Setup),
     pub(super) ticks_ns: &'r dyn Fn() -> Option<u64>,
+    pub(super) authority_clock: &'r dyn Fn() -> Box<dyn ServingClock>,
     pub(super) timed: bool,
     pub(super) clock_us: &'r dyn Fn() -> Option<u64>,
     pub(super) publish: &'r Publisher<'r>,
@@ -243,6 +246,7 @@ impl Run<'_> {
             limit_s: LIMIT_S,
             opened: &|_| {},
             ticks_ns: &boot_ticks,
+            authority_clock: &boot_clock,
             timed: true,
             clock_us: &super::super::cell::measure::clock_us,
             publish: &put,
@@ -256,6 +260,30 @@ impl Run<'_> {
             intake: &|| true,
         }
     }
+}
+
+/// One reading of a turn clock that its fixture steps: `elapsed`, the microseconds the fixture's tenure has run,
+/// moves one on and is read in nanoseconds. [`stepped_clock`] reads the same cell for the serving authority, so
+/// each bound of the tenure on either clock is a count of the owner's polls and host time moves neither clock.
+///
+/// Stepped time passes only while the owner polls: a stall of the owner's own thread passes none. A wait on
+/// another thread's work, the store lane's or the open record's writer's, is counted in polls and so gets the
+/// host time those polls take: less than the host's clock gives it where a poll takes under a microsecond.
+pub(super) fn stepped_ticks(elapsed: &Cell<u64>) -> Option<u64> {
+    elapsed.set(elapsed.get() + 1);
+    elapsed.get().checked_mul(1_000)
+}
+
+/// The serving authority's clock over `elapsed`: it reads the microseconds [`stepped_ticks`] left there, and no
+/// reading of it moves them.
+pub(super) fn stepped_clock(elapsed: &Rc<Cell<u64>>) -> Box<dyn ServingClock> {
+    Box::new(OwnerClock {
+        strategy: Strategy::Honest {
+            offset_us: 0,
+            error_us: 0,
+        },
+        now: Rc::clone(elapsed),
+    })
 }
 
 pub(super) fn tenured_by<'a, R, W>(
@@ -315,7 +343,7 @@ where
                 opened: &opened,
                 intake: run.intake,
                 ticks_ns: run.ticks_ns,
-                authority_clock: &boot_clock,
+                authority_clock: run.authority_clock,
                 clock_us: run.clock_us,
                 timed: &|| run.timed,
                 publish: run.publish,

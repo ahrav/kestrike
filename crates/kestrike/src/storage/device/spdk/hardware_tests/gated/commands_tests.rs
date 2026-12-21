@@ -20,7 +20,9 @@ use super::super::cell::sim::{CYCLE, RUN, Sim};
 use super::super::cell::state;
 use super::ops::{Link, PLANT, Plant};
 use super::owner::{BOUNDS, Inside, SERVICING, Tenured};
-use super::owner_tests::{Doubled, Run, SEED, rig, shape, tenured_by};
+use super::owner_tests::{
+    Doubled, Run, SEED, rig, shape, stepped_clock, stepped_ticks, tenured_by,
+};
 use super::sizing;
 use crate::bind::authority_tests::{Setup, owner_setup};
 use crate::storage::device::sim::{SimControl, Stage};
@@ -170,6 +172,11 @@ pub(super) struct Killed {
     page: Vec<u8>,
 }
 
+/// `killed` runs the cycle's first tenure over the simulated disk, filled by the cell's fill of the cases'
+/// pattern on a client's thread and cut by a kill with the pattern's last act in flight. The fixture steps the
+/// tenure's turn clock and its serving authority's clock ([`stepped_ticks`]): stepped time passes only while
+/// the owner polls, so a stall of the owner's own thread passes none, and a wait on another thread's work is
+/// counted in polls.
 pub(super) fn killed<'a, W: Inside<'a, Sim<'a>>>(
     setup: &Setup,
     rig: &mut Sim<'a>,
@@ -220,6 +227,8 @@ pub(super) fn killed<'a, W: Inside<'a, Sim<'a>>>(
     });
     super::super::cell::commands::taken(&setup.state, 1, FIRST_BOOT, true).unwrap();
     let dir = setup.state.clone();
+    let elapsed = Rc::new(Cell::new(0));
+    let (ticks, clock) = (|| stepped_ticks(&elapsed), || stepped_clock(&elapsed));
     let (tenured, filled) = std::thread::scope(|threads| {
         let client = threads.spawn(|| {
             let _stop = Raised(&stop);
@@ -232,6 +241,8 @@ pub(super) fn killed<'a, W: Inside<'a, Sim<'a>>>(
             stop: Some(&stop),
             stops_at_open: false,
             patience_us: 200_000,
+            ticks_ns: &ticks,
+            authority_clock: &clock,
             ..Run::of(1)
         };
         let tenured = tenured_by(rig, doubled, setup, run);

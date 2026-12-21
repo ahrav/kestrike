@@ -37,7 +37,9 @@ use super::hold::{
 use super::instant::Instant;
 use super::instants::Given;
 use super::owner::{BOUNDS, Inside, Tenured};
-use super::owner_tests::{Doubled, Run, rig, shape, shard_record, tenured_by};
+use super::owner_tests::{
+    Doubled, Run, rig, shape, shard_record, stepped_clock, stepped_ticks, tenured_by,
+};
 use super::reading::{
     self, Beneath, CLASSES, Driven, Failed, Found, Gate, Judged, Medium, Observed, Open, Owed,
     Prebind, READING, Report, Retained, Road, Settled, Start, UNHELD, UNREAD, UNSTORED, Under,
@@ -8443,6 +8445,10 @@ fn entries_of(dir: &Path) -> Vec<String> {
 /// and the read at the hold turns the simulated devices. A client that unwinds fails the case, and so
 /// does a fill that ends short with no hold standing: a fill ends short only where the park raised the
 /// tenure's stop under it, so a tenure that held nothing filled whole.
+///
+/// The fixture steps the tenure's turn clock and its serving authority's clock ([`stepped_ticks`]): stepped
+/// time passes only while the owner polls, so a stall of the owner's own thread passes none, and a wait on
+/// another thread's work is counted in polls.
 fn hung(setup: &Setup, rig: &mut Sim<'_>, instant: Instant, armed: bool) -> Hung {
     let acts = acts();
     let sized = sizing::sized(&shape(), counted(&acts), &BOUNDS).unwrap();
@@ -8488,6 +8494,8 @@ fn hung(setup: &Setup, rig: &mut Sim<'_>, instant: Instant, armed: bool) -> Hung
     }
     let mut recording = Recording::new(Doubled::new(), writes);
     let (pattern, dir) = (counted(&acts), setup.state.clone());
+    let elapsed = Rc::new(Cell::new(0));
+    let (ticks, clock) = (|| stepped_ticks(&elapsed), || stepped_clock(&elapsed));
     let (tenured, filled) = std::thread::scope(|threads| {
         let client = (!instant.opens()).then(|| {
             threads.spawn(|| {
@@ -8504,6 +8512,8 @@ fn hung(setup: &Setup, rig: &mut Sim<'_>, instant: Instant, armed: bool) -> Hung
             stop: Some(&stop),
             stops_at_open: instant.opens(),
             patience_us: 200_000,
+            ticks_ns: &ticks,
+            authority_clock: &clock,
             ..Run::of(1)
         };
         let tenured = tenured_by(rig, &mut recording, setup, run);
