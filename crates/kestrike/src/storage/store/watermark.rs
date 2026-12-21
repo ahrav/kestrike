@@ -852,10 +852,12 @@ impl FileLog {
     /// # Errors
     ///
     /// `new` returns `InvalidInput` if `path` lacks a file name or continues past it, as `watermark/` and
-    /// `watermark/.` do, or if that name ends in `.tmp` in any ASCII case once its bytes outside ASCII and then its
+    /// `watermark/.` do, or if that name ends in `.tmp` or in `.displaced` in any ASCII case once its bytes
+    /// outside ASCII and then its
     /// trailing periods are dropped, as `watermark.TMP` and `watermark.tmp.` do.
-    /// The record writer appends `.tmp` to each record path for staging.
-    /// Reserving that suffix keeps record paths distinct from staging paths.
+    /// The record writer appends `.tmp` to each record path for staging, and `.displaced` for the entry a
+    /// converting record takes from the path.
+    /// Reserving those suffixes keeps record paths distinct from staging paths and from displaced paths.
     /// `new` returns `InvalidInput` for a `path` of `PATH_MAX` bytes or more, because the kernel rejects a path of
     /// that length with `ENAMETOOLONG`.
     pub fn new(path: PathBuf) -> io::Result<Self> {

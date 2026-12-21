@@ -16,6 +16,7 @@ const READ: &[u8] = b"the file the caller read";
 const WRITTEN: &[u8] = b"the written record";
 const STOOD: &[u8] = b"another writer's record";
 const TAKEN: &[u8] = b"an entry at the displaced name";
+const SECOND: &[u8] = b"a second writer's record";
 
 fn scratch(name: &str) -> PathBuf {
     crate::scratch::own_dir(
@@ -34,6 +35,8 @@ enum Act {
     Remove,
     /// Removes the entry at the record's displaced name.
     Vacate,
+    /// Renames a second file of its own over the record's name.
+    Supplant,
 }
 
 /// The seam a row sets ahead of the write: none, the errno of the next exchange, or the errno of the look or of
@@ -47,13 +50,15 @@ enum Seam {
 }
 
 /// The file a name links behind the write, told by its inode: the file the caller read, the other writer's
-/// file, the entry that stood at the displaced name ahead of the write, or a file of none of those inodes that
+/// file, a second writer's file, the entry that stood at the displaced name ahead of the write, or a file of
+/// none of those inodes that
 /// holds the written bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Links {
     Nothing,
     Read,
     Stood,
+    Second,
     Taken,
     Written,
 }
@@ -98,6 +103,8 @@ struct Row<'a> {
     taken: bool,
     /// What another party does, at which occurrence of which step, counted from zero.
     act: Option<(RecordStep, usize, Act)>,
+    /// A second act of another party, as `act`.
+    then: Option<(RecordStep, usize, Act)>,
     outcomes: &'a [(RecordStep, Scripted)],
     seam: Seam,
     /// `None` for a write that returns its file; for a refusal its kind, its cause and a part of its text.
@@ -128,10 +135,17 @@ type Seen = (
 /// Runs `row`'s write over a record that holds [`READ`], which the caller read, in a directory of its own.
 fn ran(row: &Row<'_>) -> Seen {
     let dir = scratch("row");
-    let [record, staging, displaced, other] =
-        ["record", "record.tmp", "record.displaced", "other"].map(|name| dir.join(name));
+    let [record, staging, displaced, other, second] = [
+        "record",
+        "record.tmp",
+        "record.displaced",
+        "other",
+        "second",
+    ]
+    .map(|name| dir.join(name));
     fs::write(&record, READ).unwrap();
     fs::write(&other, STOOD).unwrap();
+    fs::write(&second, SECOND).unwrap();
     if row.taken {
         fs::write(&displaced, TAKEN).unwrap();
     }
@@ -139,6 +153,7 @@ fn ran(row: &Row<'_>) -> Seen {
     let known = [
         (inode(&record), Links::Read, READ),
         (inode(&other), Links::Stood, STOOD),
+        (inode(&second), Links::Second, SECOND),
         (inode(&displaced), Links::Taken, TAKEN),
     ];
     match row.seam {
@@ -147,18 +162,22 @@ fn ran(row: &Row<'_>) -> Seen {
         Seam::Look(errno) => CLEANUP_LOOK_ERRNO.set(Some(errno)),
         Seam::Unlink(errno) => CLEANUP_UNLINK_ERRNO.set(Some(errno)),
     }
-    let (act, at, vacated, from) = (row.act, record.clone(), displaced.clone(), other.clone());
+    let (acts, at, vacated) = ([row.act, row.then], record.clone(), displaced.clone());
+    let (from, supplanting) = (other.clone(), second.clone());
     let mut seen = Vec::new();
     let observe = move |step: RecordStep| {
         let nth = seen.iter().filter(|earlier| **earlier == step).count();
         seen.push(step);
-        match act {
-            Some((when, occurrence, act)) if when == step && occurrence == nth => match act {
+        for (when, occurrence, act) in acts.into_iter().flatten() {
+            if when != step || occurrence != nth {
+                continue;
+            }
+            match act {
                 Act::Replace => fs::rename(&from, &at).unwrap(),
                 Act::Remove => fs::remove_file(&at).unwrap(),
                 Act::Vacate => fs::remove_file(&vacated).unwrap(),
-            },
-            _ => {}
+                Act::Supplant => fs::rename(&supplanting, &at).unwrap(),
+            }
         }
     };
     let (written, reached) = scripted_run(row.outcomes, observe, || {
@@ -215,7 +234,9 @@ fn ran(row: &Row<'_>) -> Seen {
 /// A cleanup that fails turns `Displaced` into `DisplacedUncleared` and leaves the written file at the
 /// displaced name. A look at the displaced entry that fails swaps the names back. A swap back that fails, and
 /// an unlink of the file read that fails, say in their text what the two names link. A record's name that
-/// links nothing behind the publication refuses `NotFound` with `Absent`. A cleanup that fails behind any
+/// links nothing behind the publication refuses `NotFound` with `Absent`. A second file that takes the
+/// record's name between the exchange and the swap back is displaced in its turn: it stands at the displaced
+/// name, and the refusal says so. A cleanup that fails behind any
 /// other refusal leaves the write's file where it stood and the refusal as it is. No other row leaves an
 /// entry
 /// at the staging name.
@@ -236,10 +257,14 @@ fn the_exchanging_write_replaces_the_file_read_alone_and_each_refusal_leaves_the
     let flags = "RENAME_NOREPLACE or RENAME_EXCHANGE: the file system refuses the flag (EINVAL)";
     let taken =
         "the displaced name \"record.displaced\" holds an entry, and this write changed nothing";
+    let second_entry = "a second entry took the record's name behind the exchange: it stands at the displaced \
+                        name \"record.displaced\", the entry the exchange displaced stands at the record's \
+                        name, and the written file stands at neither";
     let row = |what, act, refusal, left, steps| Row {
         what,
         taken: false,
         act,
+        then: None,
         outcomes: &[],
         seam: Seam::No,
         refusal,
@@ -455,6 +480,27 @@ fn the_exchanging_write_replaces_the_file_read_alone_and_each_refusal_leaves_the
             (stood, nothing),
             PUBLISHED,
         ),
+        Row {
+            then: Some((Probe, 0, Act::Supplant)),
+            ..row(
+                "a second file at the record's name behind the exchange",
+                Some((Exchange, 0, replace)),
+                Some((ErrorKind::NotFound, None, second_entry)),
+                (stood, Links::Second),
+                SWAPPED_BACK,
+            )
+        },
+        Row {
+            outcomes: &[(Probe, Scripted::Errno(libc::EIO))],
+            then: Some((Probe, 0, Act::Supplant)),
+            ..row(
+                "a look that fails, and a second file at the record's name",
+                None,
+                Some((ErrorKind::NotFound, None, second_entry)),
+                (read, Links::Second),
+                SWAPPED_BACK,
+            )
+        },
         row(
             "the record's name unlinked behind the exchange",
             Some((Unlink, 0, remove)),

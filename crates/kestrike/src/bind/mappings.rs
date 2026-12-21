@@ -22,6 +22,9 @@
 //!   return, with its inode and its bytes. The entry it takes from the record's name stands at the record's
 //!   displaced name until that look: a name no staging sweep reads and no record is written under, where no
 //!   write removes an entry but this form's, behind a look that shows the file read or the write's own file.
+//!   Two returns leave an entry it found at the record's name at the displaced name instead, kept and named
+//!   in the write's error: a swap back that fails, and a second entry that takes the record's name between
+//!   the exchange and the swap back.
 //!
 //! The file's `format` field names its format, and a reader refuses a file
 //! with no `format` line naming [`FORMAT`] before it reads any other key.
@@ -874,8 +877,9 @@ impl Mappings {
     /// The I/O error of the first failed step, or `InvalidInput` for a file
     /// recording no device, a value that would forge a field, a record
     /// [`Mappings::read`] would refuse or read as another, or a `path`
-    /// whose last name ends in `.tmp` in any ASCII case, the suffix of a
-    /// staging name. A failure before the rename leaves `path` unchanged.
+    /// whose last name ends in `.tmp` or in `.displaced` in any ASCII
+    /// case, the suffixes of a staging name and of a displaced name. A
+    /// failure before the rename leaves `path` unchanged.
     /// The write stages the bytes in an unnamed file of `path`'s directory
     /// and links that file at the staging name `path` plus `.tmp` once it
     /// is synced. If any entry occupies the staging name, the link fails
@@ -1054,7 +1058,9 @@ impl Mappings {
     /// | behind the directory sync | `W` | none | none |
     ///
     /// No rename of the write is synced by itself, so a power cut ahead of the directory sync can leave any
-    /// earlier row. Behind a crash the owner's next staging sweep removes a whole file at the staging name, as
+    /// earlier row; a write that refuses makes no directory sync, so behind its return a power cut can leave
+    /// any row that stood ahead of the refusal. Behind a crash the owner's next staging sweep removes a whole
+    /// file at the staging name, as
     /// behind any record write. No sweep, no opener and no write reads or removes an entry at the displaced
     /// name, and no open is refused for one; the next write of this form refuses at step 2 while an entry
     /// stands there, with a text that names it, and changes nothing, and every other write of the record runs.
@@ -1064,7 +1070,12 @@ impl Mappings {
     /// kept at the displaced name and is not lost.
     ///
     /// The look of step 4 and the unlink behind it are two calls: an entry that takes the displaced name
-    /// between them is unlinked. No write of this crate puts an entry at that name but the move of step 2.
+    /// between them is unlinked. No write of this crate puts an entry at that name but this one, by its move
+    /// and its exchanges. The swap back exchanges what the two names link by then: a second entry that takes
+    /// the record's name between the exchange and the swap back is displaced in its turn and stands at the
+    /// displaced name, and the write's error names it. The displaced name is the record's name with ten bytes
+    /// behind it: where the directory cannot hold a name of that length, the move fails with the file
+    /// system's error and nothing is renamed at the record's name.
     ///
     /// # Errors
     ///
@@ -1088,6 +1099,9 @@ impl Mappings {
     ///   change the error.
     /// - The error of a swap back that failed, with a text: the record's name may link the written file, and
     ///   the entry it displaced may stand at the displaced name.
+    /// - An error of kind `NotFound` with a text and no cause of the writer's, where the swap back found a
+    ///   second entry at the record's name: that entry stands at the displaced name, the entry the exchange
+    ///   displaced stands at the record's name, and the written file stands at neither.
     /// - The error of the unlink of step 4, other than `NotFound`, with a text: the record's name links the
     ///   written file, and the file read stands at the displaced name.
     /// - An error of kind `NotFound` that carries [`Unconfirmed::Absent`] where the look at the record's name
@@ -1294,7 +1308,10 @@ impl Mappings {
     /// back, so the entry stands at `name` as it stood, and the write's file is unlinked where `displaced`
     /// still links it ([`refused`](Self::refused)).
     ///
-    /// The look and the unlink are two calls: an entry that takes `displaced` between them is unlinked.
+    /// The look and the unlink are two calls: an entry that takes `displaced` between them is unlinked. The
+    /// swap back exchanges what the two names link by then, so a second entry that took `name` behind the
+    /// exchange stands at `displaced` behind it; a look at `displaced` tells that, by the write's own file
+    /// standing there no longer.
     ///
     /// # Errors
     ///
@@ -1303,7 +1320,7 @@ impl Mappings {
     /// error otherwise, with a text that names the flag where it is `EINVAL` or `ENOSYS`, and the look's own
     /// error behind the swap back: behind each, `name` links what it linked. The error of a swap back that
     /// failed, and of an unlink of `read` that failed other than by `NotFound`, each with a text that says what
-    /// the two names may link.
+    /// the two names may link. `NotFound` with a text where the swap back displaced a second entry.
     fn exchanged(
         directory: &HeldDirectory,
         (displaced, name): (&OsStr, &OsStr),
@@ -1334,6 +1351,17 @@ impl Mappings {
                         );
                         Precondition::error(text, failed)
                     })?;
+                    // The swap back exchanges what the two names link by then. Where the displaced name does
+                    // not link the write's file behind it, a second entry took the record's name behind the
+                    // exchange, and the swap back displaced that entry in its turn.
+                    if let Ok(false) = directory.links(displaced, &file) {
+                        let text = format!(
+                            "a second entry took the record's name behind the exchange: it stands at the \
+                             displaced name {displaced:?}, the entry the exchange displaced stands at the \
+                             record's name, and the written file stands at neither"
+                        );
+                        return Err(Precondition::error(text, Unconfirmed::Displaced.error()));
+                    }
                     looked
                         .err()
                         .unwrap_or_else(|| Unconfirmed::Displaced.error())
