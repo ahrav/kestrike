@@ -448,6 +448,14 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
     }
 
+    /// Joins the owner's recovery I/O share to `pool`, the one word every owner of the host counts its charges in
+    /// under one `HostShare` and one clock: the share then borrows what the host's other owners leave idle, as the
+    /// share's HOST-POOL states. A caller joins before the first tick, since a charge made before the join stands
+    /// outside the pool.
+    pub fn pool_recovery_io(&mut self, pool: &'static super::super::recovery::HostPool) {
+        self.recovery_io.join(pool);
+    }
+
     /// Whether the recovery I/O share's report window open at `now`, a tick of the poll clock, refused a charge. The
     /// reading lasts until that window is one interval old, whether or not the share's bucket drained since.
     pub(crate) fn recovery_io_full(&self, now: u64) -> bool {

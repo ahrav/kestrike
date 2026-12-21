@@ -1988,6 +1988,79 @@ fn a_warm_load_above_the_recovery_io_share_defers_its_slot_reads_and_installs_ev
     );
 }
 
+/// A warm load through the production attach as one of eight owners of a host share of 32 units per 160 ticks, whose
+/// part drains one unit in 40 ticks and whose bucket holds one unit and 256 bytes of bulk room. Alone on its part
+/// the load's second slot read reaches the device 38 ticks after the first, once the bucket has drained to those 256
+/// bytes. In a pool the other seven owners leave idle the pool lends the second read 5 ticks after the first, the
+/// ticks the host's share takes to drain one unit, and the load ends those 33 ticks sooner. Either load installs
+/// every captured entry with the writer's units. The report's window counts the units the bucket held: both reads
+/// of the load alone, and the first read of the pooled load, whose second read the pool lent.
+#[test]
+fn a_warm_load_in_an_idle_pool_reads_its_slot_at_the_host_s_rate() {
+    use super::super::super::recovery::{HostPool, HostShare};
+    static POOL: HostPool = HostPool::new();
+    let (store, entries, named, layout, _, writer) = checkpointed(3);
+    assert_eq!(named.units, 2, "the slot spans two one-unit reads");
+    let run = |pool: Option<&'static HostPool>| {
+        let storage = storage_with(|volume| {
+            volume.metadata_commands = 2;
+            volume.recovery.jobs = (super::super::super::checkpoint::WINDOWS + 1) as u32;
+            volume.recovery.adopt = volume.recovery.jobs;
+            volume.recovery.io = HostShare {
+                bytes: 32 * IO_UNIT as u64,
+                interval: 160,
+                owners: 8,
+            };
+        });
+        let source = |session: &crate::storage::Session| {
+            WarmSource::new(
+                &manifest(named, 0, &[], session.generation().get()),
+                layout,
+                session,
+                &fenced(&[]),
+            )
+        };
+        relaunch_sourced_on(storage, &store, 2, source, |storage, volume, control| {
+            if let Some(pool) = pool {
+                volume.pool_recovery_io(pool);
+            }
+            let (mut ticks, mut end) = (Vec::new(), 0);
+            for now in 1..=2_000u64 {
+                end = now;
+                if !volume.readiness().initializing() {
+                    break;
+                }
+                control.tick(64);
+                let _ = volume.poll_storage(now, &mut Vec::with_capacity(16));
+                if let Some((ran, released)) = volume
+                    .metadata
+                    .helpers
+                    .as_mut()
+                    .and_then(|helpers| helpers.parked())
+                {
+                    released.extend(ran.drain(..));
+                }
+                ticks.resize(prefix_reads(control).len(), now);
+            }
+            assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open);
+            assert_eq!(ticks.len(), 2, "each slot unit is read once");
+            assert_eq!(units(storage), writer);
+            assert_eq!(
+                resident(storage),
+                entries.len(),
+                "every captured entry installs"
+            );
+            let held = volume.recovery_report().io_peak_bytes;
+            (ticks[1] - ticks[0], end, held)
+        })
+    };
+    let (alone, pooled) = (run(None), run(Some(&POOL)));
+    let unit = IO_UNIT as u64;
+    assert_eq!((alone.0, alone.2), (38, 2 * unit));
+    assert_eq!((pooled.0, pooled.2), (5, unit));
+    assert_eq!(alone.1 - pooled.1, 33, "{alone:?} {pooled:?}");
+}
+
 /// Slot reads take the recovery I/O share as they reach the device: while the device turns every submit away as full
 /// for five intervals from the attach's first tick, both slot reads wait staged in the two metadata cells and each
 /// refusal returns its charge, so both cells' submits reach the device at every tick of the span. The tick after the

@@ -50,8 +50,88 @@
 //! counts as saturated once it refuses a charge, one the bucket could not hold when it was offered. A saturated
 //! window reads full until it is `interval` ticks old, whether or not the bucket drained since.
 //!
+//! HOST-POOL: a [`HostPool`] is one word that the owners of one host share, which lends an owner the part of the host
+//! share the others leave idle. The word is the theoretical arrival time of the generic cell rate algorithm's
+//! virtual scheduling (ITU-T Recommendation I.371, *Traffic control and congestion control in B-ISDN*): the tick at
+//! which the charges the pool counted so far have drained at the host's rate, `bytes` per `interval`, kept in 2^-16
+//! ticks. Each charge moves the word past the later of the word and the clock by the ticks its bytes take at that
+//! rate, rounded up, so the word less the clock is the host's level and a word at or behind the clock is an idle
+//! host. An owner that joined a pool counts in it every charge its bucket holds, whatever the word reads, so no
+//! owner waits for its own part behind another's loan. A charge its bucket refuses is lent when the word, after the
+//! charge, stands at most the owner's largest bulk charge ahead of the clock; a lent charge enters neither the
+//! bucket nor the report windows, and a refused loan is the window's refusal. The level less the bytes the buckets
+//! hold never passes the largest tolerance of a loan, since a loan leaves the level within it, a charge a bucket
+//! holds adds to both, and the word drains at least as fast as the buckets together. While the host runs at most
+//! `owners` owners and each counts in one pool under one `HostShare`, the charges all owners make in any span of one
+//! interval therefore sum to at most `bytes` plus the owners' capacities plus the largest bulk charge of a borrowing
+//! owner. An owner borrows only while its part holds its capacity plus its largest bulk charge, so that sum stays
+//! within `2 * bytes`. A refund takes the charge back out of the word. A clock reading past `u64::MAX >> 16` ticks
+//! counts and lends nothing. A charge whose ticks pass `u64::MAX` is lent nothing, an owner whose largest bulk
+//! charge takes that many borrows nothing, and a word that reached `u64::MAX` stays there and lends nothing more.
+//! Loans go to whichever owner asks first; the pool divides nothing between two borrowers.
+//!
 //! One `IoShare` exists per owner: its volume's attach builds it and moves it into the volume, and `IoShare` is a
 //! move-only type, so that volume holds the owner's single budget.
+
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// The fraction bits of a pool's ticks: its word counts 2^-16 ticks.
+const POOL_FRACTION: u32 = 16;
+
+/// What the owners of one host leave idle of its recovery I/O share, lent through one word they all count their
+/// charges in; HOST-POOL states the word and what a loan keeps. The pool is that word and nothing beside it, so it
+/// stands wherever every owner of the host reaches it.
+#[derive(Debug, Default)]
+#[repr(transparent)]
+pub struct HostPool {
+    /// The tick, in 2^-16 ticks, at which the charges counted so far have drained at the host's rate.
+    drained: AtomicU64,
+}
+
+impl HostPool {
+    /// An idle pool.
+    pub const fn new() -> Self {
+        Self {
+            drained: AtomicU64::new(0),
+        }
+    }
+
+    /// `now` in the word's ticks, or `None` for a reading the word cannot hold.
+    fn ticks(now: u64) -> Option<u64> {
+        now.checked_mul(1 << POOL_FRACTION)
+    }
+
+    /// Counts a charge of `span` word ticks an owner's bucket holds at `now` and returns the ticks counted: the word
+    /// moves `span` past the later of itself and `now`, whatever it reads.
+    fn count(&self, now: u64, span: u64) -> u64 {
+        let Some(now) = Self::ticks(now) else {
+            return 0;
+        };
+        let moved = |at: u64| at.max(now).saturating_add(span);
+        (self.drained).update(Ordering::Relaxed, Ordering::Relaxed, moved);
+        span
+    }
+
+    /// Lends a charge of `span` word ticks at `now` and returns whether it did: the word moves as for a counted
+    /// charge, and only where it then stands at most `tolerance` ticks ahead of `now`.
+    pub(super) fn lend(&self, now: u64, span: u64, tolerance: u64) -> bool {
+        let Some((now, bound)) =
+            Self::ticks(now).and_then(|now| Some((now, now.checked_add(tolerance)?)))
+        else {
+            return false;
+        };
+        let moved = |at: u64| at.max(now).checked_add(span).filter(|next| *next <= bound);
+        (self.drained)
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, moved)
+            .is_ok()
+    }
+
+    /// Takes `span` counted or lent word ticks back out of the word; a word at `u64::MAX` stays there.
+    fn take_back(&self, span: u64) {
+        let moved = |at: u64| at.saturating_sub(if at == u64::MAX { 0 } else { span });
+        (self.drained).update(Ordering::Relaxed, Ordering::Relaxed, moved);
+    }
+}
 
 /// The bytes of the capacity a bulk charge leaves to suffix blocks: one delta block.
 pub(crate) const RESERVE: u64 = super::delta::UNIT_LEN as u64;
@@ -122,6 +202,19 @@ pub(crate) struct IoShare {
     /// The most bytes charged in one closed window, and the windows that refused a charge.
     peak: u64,
     saturated: u64,
+    /// The host's bytes per interval, the rate a pool's word drains at, and the largest bulk charge, the level a
+    /// loan to this owner leaves the pool within.
+    host: u64,
+    largest: u64,
+    /// The pool the owner joined, and the most word ticks the pool stands ahead of the clock after a loan to this
+    /// owner: zero for an owner that counts its charges and borrows nothing.
+    pool: Option<&'static HostPool>,
+    tolerance: u64,
+    /// The word ticks the pool counted for the last charge admitted, whether that charge was lent, and the bytes
+    /// lent since the attach less the refunded ones.
+    counted: u64,
+    lent: bool,
+    loans: u64,
 }
 
 impl IoShare {
@@ -145,11 +238,42 @@ impl IoShare {
             refused: false,
             peak: 0,
             saturated: 0,
+            host: host.bytes,
+            largest,
+            pool: None,
+            tolerance: 0,
+            counted: 0,
+            lent: false,
+            loans: 0,
         })
     }
 
-    /// Charges `bytes` of `class` at `now` and returns whether the bucket holds them; a refusal charges nothing and
-    /// marks the window saturated. A `now` before the last drain drains nothing and charges the open window.
+    /// Joins `pool`, the one every owner of this share's host counts in under the same `HostShare` and clock: from
+    /// here the owner counts each charge its bucket holds in the pool, and borrows from it where its part holds its
+    /// capacity plus its largest bulk charge and the word holds that charge's ticks, as HOST-POOL states.
+    pub(in crate::storage) fn join(&mut self, pool: &'static HostPool) {
+        let capacity = (self.suffix / u128::from(self.interval)) as u64;
+        let borrows = (capacity.checked_add(self.largest)).is_some_and(|sum| sum <= self.part);
+        let tolerance = self.span(self.largest);
+        self.tolerance = if borrows && tolerance < u64::MAX {
+            tolerance
+        } else {
+            0
+        };
+        self.pool = Some(pool);
+    }
+
+    /// The pool's word ticks `bytes` take at the host's rate, rounded up, and `u64::MAX` for more than the word holds.
+    fn span(&self, bytes: u64) -> u64 {
+        let ticks = u128::from(bytes) * u128::from(self.interval);
+        (ticks.checked_mul(1 << POOL_FRACTION))
+            .and_then(|ticks| u64::try_from(ticks.div_ceil(u128::from(self.host))).ok())
+            .unwrap_or(u64::MAX)
+    }
+
+    /// Charges `bytes` of `class` at `now` and returns whether the bucket holds them or the owner's pool lent them; a
+    /// refusal charges nothing and marks the window saturated. A `now` before the last drain drains nothing and
+    /// charges the open window.
     #[must_use]
     pub(crate) fn admit(&mut self, now: u64, bytes: u64, class: IoClass) -> bool {
         let elapsed = now.saturating_sub(self.drained);
@@ -181,16 +305,37 @@ impl IoShare {
         if fits {
             self.held = held;
             self.used = self.used.saturating_add(bytes);
-        } else if !self.refused {
+            self.counted = (self.pool).map_or(0, |pool| pool.count(now, self.span(bytes)));
+            self.lent = false;
+            return true;
+        }
+        let lent = (self.pool).and_then(|pool| {
+            let span = self.span(bytes);
+            pool.lend(now, span, self.tolerance).then_some(span)
+        });
+        if let Some(span) = lent {
+            (self.counted, self.lent) = (span, true);
+            self.loans = self.loans.saturating_add(bytes);
+            return true;
+        }
+        if !self.refused {
             self.refused = true;
             self.saturated += 1;
         }
-        fits
+        false
     }
 
-    /// Returns `bytes` the volume charged at this tick for a command the device then turned away, so the bucket and
-    /// the window hold a metadata command's bytes only once the device accepted it.
+    /// Returns `bytes` the volume charged at this tick for a command the device then turned away, the last charge
+    /// admitted, so the bucket, the window and the pool hold a metadata command's bytes only once the device
+    /// accepted it.
     pub(crate) fn refund(&mut self, bytes: u64) {
+        if let Some(pool) = self.pool {
+            pool.take_back(std::mem::take(&mut self.counted));
+        }
+        if std::mem::take(&mut self.lent) {
+            self.loans = (self.loans.checked_sub(bytes)).expect("a refund returns the last loan");
+            return;
+        }
         let charged = u128::from(bytes) * u128::from(self.interval);
         (self.used, self.held) = (self.used.checked_sub(bytes))
             .zip(self.held.checked_sub(charged))
@@ -205,6 +350,12 @@ impl IoShare {
     /// The windows that refused at least one charge so far.
     pub(crate) fn saturated(&self) -> u64 {
         self.saturated
+    }
+
+    /// The bytes the owner's pool lent it since the attach, less the refunded ones.
+    #[cfg(test)]
+    pub(crate) fn loans(&self) -> u64 {
+        self.loans
     }
 
     /// The part plus the bucket capacity, the most bytes one window can charge, saturating at `u64::MAX`. [`Self::of`]
