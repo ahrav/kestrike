@@ -20,14 +20,27 @@ use crate::storage::{
     ServingAuthority, Storage,
 };
 
-/// A cell case's build directory. `new` makes it under the temporary directory by its absolute path, and
-/// `under` makes it under the root its caller names. This `Scratch` stays apart from the tools crate's
-/// checked helper: that helper is test-build code of the tools crate, and this crate has no dependency
-/// edge to it.
+/// A cell case's build directory. In the head's tree `new` makes it under the base that the crate's selection
+/// returns, `select` of `crates/kestrike/src/scratch.rs`: the canonical form of the temporary directory where the
+/// crate's rule admits it, and otherwise the checked fallback under the home directory. Where the selection
+/// refuses, `new` panics with its refusal: the rule admits neither candidate, or the selection refuses the
+/// effective user by its reading of the kernel's overflow user ID. In a start tree, whose crate holds no
+/// selection, `new` makes it under the temporary directory as the environment spells it. `under` makes it under
+/// the directory its caller names and checks nothing of the way to that directory. This `Scratch` stays apart
+/// from the tools crate's checked helper: that helper is test-build code of the tools crate, and this crate has
+/// no dependency edge to it.
 pub(crate) struct Scratch(super::device_tests::BuildScratch);
 
 impl Scratch {
     pub(crate) fn new() -> Self {
+        let selected = std::cell::Cell::new(None);
+        super::binding::head_form! {
+            let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+            selected.set(Some(Self::selected(&std::env::temp_dir(), home.as_deref())));
+        }
+        if let Some(scratch) = selected.into_inner() {
+            return scratch;
+        }
         let base = std::env::temp_dir();
         match base.is_absolute() {
             true => Self::under(&base),
@@ -1485,6 +1498,102 @@ super::binding::head_form! {
             closed_load(Some(kept_share)),
             4,
             "the room of a kept read share"
+        );
+    }
+
+    impl Scratch {
+        /// `selected` makes the directory under the base that the crate's selection returns for `temp`, `home` and
+        /// the calling thread's effective user.
+        ///
+        /// # Panics
+        ///
+        /// `selected` panics with the selection's refusal: the crate's rule admits neither candidate, or the
+        /// selection refuses the effective user by its reading of the kernel's overflow user ID.
+        fn selected(temp: &std::path::Path, home: Option<&std::path::Path>) -> Self {
+            match crate::scratch::select(temp, home, super::commands_tests::euid()) {
+                Ok(base) => Self::under(&base),
+                Err(refusal) => panic!("{refusal}"),
+            }
+        }
+    }
+
+    /// The crate's rule refuses a directory of mode 0777 at its own level on every host: its group and others can
+    /// write it, and it is not sticky. With a home the selection makes the fallback under it, so `selected` makes
+    /// its root there, and so does `Scratch::new` in a child whose temporary directory is the refused one; with
+    /// no home the selection refuses, and `selected` panics with that refusal. Throughout, the refused directory
+    /// holds no entry and keeps its pinned modification time, which an entry made there and removed would move.
+    #[test]
+    fn the_fixture_makes_no_entry_in_a_refused_temporary_directory_and_takes_the_home_fallback_or_panics_with_the_refusal() {
+        use std::os::unix::fs::PermissionsExt;
+        const ID: &str = concat!(
+            "storage::device::spdk::hardware_tests::cell::owner_tests::",
+            "the_fixture_makes_no_entry_in_a_refused_temporary_directory_and_takes_the_home_fallback_or_panics_with_the_refusal",
+        );
+        const UNDER: &str = "root under ";
+        let canonical_parent =
+            |scratch: &Scratch| std::fs::canonicalize(scratch.path().parent().unwrap()).unwrap();
+        if crate::exact_child::is_child(ID) {
+            crate::exact_child::report(&crate::exact_child::entered(ID));
+            let under = canonical_parent(&Scratch::new());
+            crate::exact_child::report(&format!("{UNDER}{}", under.display()));
+            return;
+        }
+        let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+        let home = home.filter(|home| home.is_absolute());
+        let home = home.expect("premise: HOME names an absolute directory");
+        let owner = super::commands_tests::euid();
+        let own = Scratch::new();
+        let refused = own.path().join("refused");
+        std::fs::create_dir(&refused).unwrap();
+        std::fs::set_permissions(&refused, std::fs::Permissions::from_mode(0o777)).unwrap();
+        let pinned = std::time::UNIX_EPOCH + std::time::Duration::from_secs(86_400);
+        let held = std::fs::File::open(&refused).unwrap();
+        held.set_modified(pinned)
+            .expect("premise: the case sets its directory's time");
+        crate::scratch::select(&refused, Some(&home), owner)
+            .expect("premise: the rule admits the fallback under HOME");
+        let fallback = std::fs::canonicalize(home.join(crate::scratch::HOME_BASE)).unwrap();
+        let refusal = crate::scratch::select(&refused, None, owner)
+            .expect_err("premise: with no home the selection refuses the directory");
+
+        let scratch = Scratch::selected(&refused, Some(&home));
+        assert_eq!(
+            canonical_parent(&scratch),
+            fallback,
+            "the root's parent directory is the home fallback"
+        );
+        let text = refused
+            .to_str()
+            .expect("premise: the refused directory's path is text");
+        let told = super::tools_tests::told_by_a_child_this_process_reaps(ID, &[("TMPDIR", text)]);
+        let told: Vec<&str> = told
+            .iter()
+            .filter_map(|line| line.strip_prefix(UNDER))
+            .collect();
+        let stood = fallback
+            .to_str()
+            .expect("premise: the fallback's path is text");
+        assert_eq!(
+            told,
+            [stood],
+            "a child's `Scratch::new` makes its root under the home fallback"
+        );
+        let ended = std::panic::catch_unwind(|| drop(Scratch::selected(&refused, None)));
+        let ended = ended.expect_err("with no fallback the fixture panics");
+        assert_eq!(
+            ended.downcast_ref::<String>(),
+            Some(&refusal),
+            "the panic carries the selection's refusal"
+        );
+        let entries: Vec<_> = std::fs::read_dir(&refused).unwrap().collect();
+        assert!(
+            entries.is_empty(),
+            "the refused directory holds {entries:?}"
+        );
+        assert_eq!(
+            held.metadata().unwrap().modified().unwrap(),
+            pinned,
+            "an entry was made in the refused directory and removed"
         );
     }
 }
