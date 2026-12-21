@@ -3410,6 +3410,7 @@
             "net::owner_drain_tests::the_local_paths_follow_the_drain_stages",
             "net::owner_drain_tests::transfer_committed_settles_only_the_receipt_of_this_tenure_s_transfer_to_its_target",
             "net::owner_drain_tests::transfer_submitted_records_one_transfer_and_keeps_its_target",
+            "net::owner_entry_tests::a_first_extent_key_mismatch_answers_missing_and_counts_one_read_defect",
             "net::owner_entry_tests::a_relaunched_tenure_starts_its_counts_at_zero",
             "net::owner_entry_tests::an_open_suffix_log_gives_the_entry_its_backlog",
             "net::owner_entry_tests::an_over_limit_quarantine_gauge_reads_unavailable",
