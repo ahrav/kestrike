@@ -4391,7 +4391,8 @@ const VALUED: [&str; 7] = [
 /// behind that word, or behind one toolchain word, which opens with `+`: where another word
 /// stands between them, `cargo` can be an operand of the command the shell runs, as in
 /// `env -u cargo -u test`, and the reader takes no command. Every word from `cargo` on is text
-/// alone, and one `-p` or
+/// alone: a word that holds a brace, `*`, `?`, `[` or `~` outside quotes, which Bash can expand
+/// into other words, leaves the command unread as `$`, a backquote and an operator do. One `-p` or
 /// `--package` names a package by a plain name. Cargo reads a package from `-pNAME` and from a
 /// group of short options that ends in `p` as well, as in `-qp NAME`, where the options ahead of
 /// `p` are of `q`, `r` and `v`, which take no value: the reader takes no command with such a

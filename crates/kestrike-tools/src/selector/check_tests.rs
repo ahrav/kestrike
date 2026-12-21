@@ -7990,6 +7990,14 @@ fn the_reader_takes_a_cargo_test_command_by_its_own_words() {
             no_name("storage::device::"),
         ),
         (
+            "-p kestrike --lib -- --exact storage::churn_tests::".to_owned(),
+            no_name("storage::churn_tests::"),
+        ),
+        (
+            "-p kestrike --test failover_unit -- --exact host::exit_tests::".to_owned(),
+            no_name("host::exit_tests::"),
+        ),
+        (
             "-p kestrike --test storage_unit -- --exact storage::hit_tests::".to_owned(),
             no_name("storage::hit_tests::"),
         ),
