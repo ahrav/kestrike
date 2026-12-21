@@ -1190,6 +1190,15 @@ fn stand(root: &str) -> Result<&'static str, Refusal> {
     stand_of(root).ok_or_else(|| Refusal(format!("loss: root {root} has no stand")))
 }
 
+/// The action a `rooted` wrapper admits at every turn behind its prefix.
+const FREE: &str = "step";
+
+/// The turn a `rooted` wrapper scripts behind its prefix where it holds the root's stand: the
+/// stand ahead of [`FREE`].
+fn guarded(stand: &str) -> String {
+    format!("{stand}, {FREE}")
+}
+
 fn rooted(prefix: &[String], stand: Option<&str>) -> String {
     let len = prefix.len();
     let mut action = String::from("  action rooted = any {\n");
@@ -1200,9 +1209,10 @@ fn rooted(prefix: &[String], stand: Option<&str>) -> String {
     match stand.filter(|stand| !stand.is_empty()) {
         Some(stand) => writeln!(
             action,
-            "    all {{ turn == {len}, {stand}, step }},\n    all {{ turn > {len}, step }},"
+            "    all {{ turn == {len}, {} }},\n    all {{ turn > {len}, {FREE} }},",
+            guarded(stand)
         ),
-        None => writeln!(action, "    all {{ turn >= {len}, step }},"),
+        None => writeln!(action, "    all {{ turn >= {len}, {FREE} }},"),
     }
     .expect("a String takes every write");
     action.push_str("  }\n");
@@ -1217,7 +1227,7 @@ static GENERATED: LazyLock<Vec<Case>> =
 
 /// Each wrapper [`rooted`] writes over the family's roots with the turns it scripts, written
 /// once a process in the roots' order: a root's wrapper with the root's prefix, then the
-/// wrapper that holds the root's stand, which scripts the stand ahead of `step` as one turn
+/// wrapper that holds the root's stand, which scripts the stand ahead of [`FREE`] as one turn
 /// more.
 #[cfg(target_os = "linux")]
 static WRAPPERS: LazyLock<Vec<(String, Vec<String>)>> = LazyLock::new(|| {
@@ -1225,8 +1235,12 @@ static WRAPPERS: LazyLock<Vec<(String, Vec<String>)>> = LazyLock::new(|| {
     for root in roots() {
         wrappers.push((rooted(&root.prefix, None), root.prefix.clone()));
         if let Some(stand) = stand_of(root.name) {
-            let guarded = format!("{stand}, step");
-            let turns = root.prefix.iter().cloned().chain([guarded]).collect();
+            let turns = root
+                .prefix
+                .iter()
+                .cloned()
+                .chain([guarded(stand)])
+                .collect();
             wrappers.push((rooted(&root.prefix, Some(stand)), turns));
         }
     }
@@ -1235,11 +1249,11 @@ static WRAPPERS: LazyLock<Vec<(String, Vec<String>)>> = LazyLock::new(|| {
 
 /// `stepped` states what the `rooted` wrapper of the search `case` scripts: the turns of the
 /// wrapper of [`WRAPPERS`] that the case's `extra` opens with, a root's prefix and one turn
-/// more for a wrapper that holds the root's stand. Behind those turns runs the model's `step`,
-/// from the model's own `init` and over the model as the case's `mutations` leave it. A case
-/// the command runs under another step or under none states nothing, and neither does a case
-/// that is none of [`GENERATED`]: a text that opens with a wrapper and goes on otherwise than
-/// the generator writes it can narrow the action the wrapper names.
+/// more for a wrapper that holds the root's stand. Behind those turns runs [`FREE`], the
+/// model's `step`, from the model's own `init` and over the model as the case's `mutations`
+/// leave it. A case the command runs under another step or under none states nothing, and
+/// neither does a case that is none of [`GENERATED`]: a text that opens with a wrapper and
+/// goes on otherwise than the generator writes it can narrow the action the wrapper names.
 #[cfg(target_os = "linux")]
 pub(super) fn stepped(case: &Case) -> Option<Stepped> {
     let f = case.fields();
@@ -1251,7 +1265,7 @@ pub(super) fn stepped(case: &Case) -> Option<Stepped> {
     Some(Stepped {
         step: "rooted".into(),
         turns: turns.clone(),
-        action: "step".into(),
+        action: FREE.into(),
         model_init: true,
         reduced: false,
     })
