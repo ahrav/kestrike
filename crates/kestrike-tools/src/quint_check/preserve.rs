@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
 
-use super::coverage::{declared, framed_argv, steps};
+use super::coverage::{framed_argv, steps};
 use super::dispatch::{Family, Module};
 use super::tenure::prefixed;
 use super::{Case, CaseFields, Depth, Expected, InputTexts, Refusal, Settings, Traces, forms};
@@ -907,7 +907,7 @@ fn fallback_cases(cases: &mut Vec<Case>) -> Result<(), Refusal> {
 }
 
 fn named(name: String) -> CaseFields {
-    declared("preserve", name)
+    forms::declaration("preserve", name)
 }
 
 fn bounded(bound: impl ToString) -> Settings {

@@ -3,6 +3,7 @@
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{self, Read};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::Path;
 
 use super::case::property_repr;
@@ -224,9 +225,8 @@ impl Dispatch {
 
     /// Unknown settings take precedence over inapplicable settings, then trace binding, then file reads.
     /// When `replay_traces` returns `Ok(Some(declared))`, `inputs` verifies `declared.directory()`, joined
-    /// to the parent of `source` or to `source` where it has no parent, against the models under `source`
-    /// before the family reads its input texts.
-    /// A replay named [`DETECT_WITNESS_REPLAY`] requires committed traces in every family.
+    /// to the lexical parent of `source` and normalized by `paths::pure_bytes`, against the models under
+    /// `source`, before the family reads its input texts.
     pub fn inputs(&self, case: &Case, source: &Path) -> Result<InputTexts, Refusal> {
         let family = self.family_checks(case)?;
         let f = case.fields();
@@ -253,9 +253,9 @@ impl Dispatch {
             return Err(Refusal(format!("{}: a {kind} applies no settings", f.name)));
         }
         if let Some(declared) = self.replay_traces(case)? {
-            let top = source.parent().unwrap_or(source);
+            let top = OsString::from_vec(crate::paths::parent_os(source.as_os_str().as_bytes()));
             verify_fixtures(
-                &top.join(declared.directory()),
+                &super::forms::pure_joined(Path::new(&top), declared.directory()),
                 source,
                 declared.key(),
                 declared.traces(),
@@ -341,7 +341,7 @@ impl Dispatch {
         loop {
             for &at in &round {
                 let Some(model) = witness(at) else { continue };
-                let path = source.join(model.file);
+                let path = super::forms::pure_joined(source, model.file);
                 let failed = |e| Refusal(format!("{}: {e}", path.display()));
                 texts[at] = Some(read_model_closing(&path, &mut close).map_err(failed)?);
             }
