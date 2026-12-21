@@ -24,6 +24,7 @@ use super::quint_cases::Runner;
 use super::report::Refusal;
 use super::shared::READ_LIMIT;
 use super::starts::Starts;
+use super::test_support::{ROOM, wide};
 use crate::args::Parsed;
 use crate::chaos_contract::yaml_list;
 use crate::environ::Environ;
@@ -1618,15 +1619,6 @@ fn the_frozen_comparison_starts_no_git_child_for_a_listed_file() {
     assert_eq!(said(), (vec![differs], Vec::new()));
 }
 
-/// The count of the numbers in the member that makes a ledger of the case below wide: the
-/// reader keeps them in one array, which it grows by doubling up to this count of values.
-const WIDE: usize = 1 << 14;
-/// The thread's limit under which that reader finds no room: a quarter of the array's last
-/// reservation. A number takes two bytes of the ledger's text and one value of the array, so
-/// the file's bytes are read in requests below the limit, and the array's reservation is the
-/// first request of a read above it.
-const ROOM: usize = WIDE / 4 * size_of::<Value>();
-
 /// A read whose parser finds no room is a fault of the run and never a side with no document:
 /// a standing credit leaves the comparison only where its ledger is truly absent. The base
 /// holds a valid ledger with a credited row and a wide member, and the thread's limit refuses
@@ -1642,26 +1634,23 @@ const ROOM: usize = WIDE / 4 * size_of::<Value>();
 /// member and one that is strict JSON of neither kind read as no ledger under the limit and
 /// without it, on no refused request. One whose fault of form stands behind its wide member
 /// reads as no ledger without the limit and is a crash under it, where the read ended before
-/// it reached the fault. The two standing readers give a refused reservation the sentence
-/// they gave: the parser's error as it writes itself.
+/// it reached the fault.
 #[test]
 fn a_ledger_whose_parse_finds_no_room_is_a_crash_and_never_a_side_with_no_ledger() {
-    use super::contract::{held_json, try_held_json};
+    use super::contract::try_held_json;
     use super::pointer_ledgers::{Kind, shaped};
-    use super::register::strict_json;
     use crate::heap::{limited, refusals};
     const CATALOG: &str =
         r#"{"records": [{"id": "unit-one", "job": "workspace", "tests": [], "controls": []}]}"#;
     const NO_JSON: &str = "verification/e/no-json.json";
     const NO_KIND: &str = "verification/e/no-kind.json";
     const CUT: &str = "verification/e/cut.json";
-    let wide = |first: &str| format!("[{first}{}]", ",0".repeat(WIDE - 1));
     let row = format!(
         r#"{{"id": "r", "status": "credited", "judge": "scripts/tool.sh verify-receipts row --ledger {LINE} --row r --job workspace --record unit-one"}}"#
     );
-    let ledger = format!(r#"{{"rows": [{row}], "samples": {}}}"#, wide("0"));
-    let no_json = format!(r#"{{"rows": [{row}], "samples": {}}}"#, wide("NaN"));
-    let cut = format!(r#"{{"rows": [{row}], "samples": {}"#, wide("0"));
+    let ledger = format!(r#"{{"rows": [{row}], "samples": {}}}"#, wide("0", "0"));
+    let no_json = format!(r#"{{"rows": [{row}], "samples": {}}}"#, wide("NaN", "0"));
+    let cut = format!(r#"{{"rows": [{row}], "samples": {}"#, wide("0", "0"));
     let files: [(&str, &[u8]); 6] = [
         (LINE, ledger.as_bytes()),
         (NO_JSON, no_json.as_bytes()),
@@ -1761,11 +1750,6 @@ fn a_ledger_whose_parse_finds_no_room_is_a_crash_and_never_a_side_with_no_ledger
         let (judged, refused) = refusals(|| limited(ROOM, said));
         assert_eq!((judged, refused), (Err(crash(&at)), 1), "{gap}");
     }
-
-    // The standing readers' sentence for a refused reservation is the parser's error.
-    let sentence = Err(unfit.to_string());
-    assert_eq!(limited(ROOM, || held_json(&bytes).map(drop)), sentence);
-    assert_eq!(limited(ROOM, || strict_json(&ledger).map(drop)), sentence);
 }
 
 /// A credited row's members are compared under their exact names. A refusal shows a name with

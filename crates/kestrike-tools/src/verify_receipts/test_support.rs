@@ -3,7 +3,9 @@
 use std::ffi::OsString;
 use std::sync::LazyLock;
 
+use super::register::try_strict_json;
 use super::run;
+use crate::heap::limited;
 use crate::json::{self, Object, Value};
 
 pub(super) static DOCUMENT: LazyLock<Value> =
@@ -74,4 +76,26 @@ pub(super) fn args(row: &Value) -> &[Value] {
 
 pub(super) fn case(row: &Value) -> &str {
     ascii_or_utf8(field(row, "case"))
+}
+
+/// The count of the numbers in the array that makes a document of a no-room case wide: the
+/// reader keeps them in one array, which it grows by doubling up to this count of values.
+pub(super) const WIDE: usize = 1 << 14;
+
+/// The thread's limit under which that reader finds no room: a quarter of the array's last
+/// reservation. A number takes two bytes of the document's text and one value of the array, so
+/// the text is read in requests below the limit, and the array's reservation is the first
+/// request of a read above it.
+pub(super) const ROOM: usize = WIDE / 4 * size_of::<Value>();
+
+/// `wide` is a JSON array of [`WIDE`] values: `first`, then `rest` at each further place.
+pub(super) fn wide(first: &str, rest: &str) -> String {
+    format!("[{first}{}]", format!(",{rest}").repeat(WIDE - 1))
+}
+
+/// `no_room` is the reader's own sentence for the reservation it is refused under [`ROOM`]
+/// while it reads `document`, a text that holds a [`wide`] array.
+pub(super) fn no_room(document: &str) -> String {
+    let read = limited(ROOM, || try_strict_json(document).map(drop));
+    read.expect_err("the reader finds no room").to_string()
 }

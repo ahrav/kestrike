@@ -1,5 +1,5 @@
 //! [`Runner`] reads the Quint runner's cases for one command through starts of `quint-check
-//! cases`, each through [`Starts::output`] under [`LISTING`]. The first judgment that reads a
+//! cases`, each through [`Starts::json`] under [`LISTING`]. The first judgment that reads a
 //! case starts `quint-check cases --fields`, which lists the fields of every family's cases in
 //! the runner's order from their declarations alone; the runner keeps that list for the
 //! judgments behind it, since the committed runner and models stay unchanged for one command. A
@@ -14,7 +14,6 @@ use std::ffi::OsString;
 use std::num::NonZeroU32;
 
 use super::fault::Fault;
-use super::register::strict_json;
 use super::shared::Crash;
 use super::starts::{Limit, Starts};
 use crate::json::{Object, Value};
@@ -168,12 +167,11 @@ fn case(listed: &Value) -> Result<(Listed, Option<Passing>), Fault> {
 ///
 /// # Errors
 ///
-/// `printed` returns a `Crash` fault: the crash of [`Starts::output`], or `quint-check cases
+/// `printed` returns a `Crash` fault: the crash of [`Starts::json`], or `quint-check cases
 /// printed no list of cases: <reason>` for any other output.
 fn printed(starts: &Starts, words: &[OsString]) -> Result<Vec<Value>, Fault> {
-    let printed = starts.output(TOOL, words, LISTING, &[])?;
-    let text = str::from_utf8(&printed).map_err(|error| unlisted(&error.to_string()))?;
-    match strict_json(text).map_err(|reason| unlisted(&reason))? {
+    let printed = starts.json(TOOL, words, LISTING, &[])?;
+    match printed.map_err(|reason| unlisted(&reason))? {
         Value::Array(cases) => Ok(cases),
         _ => Err(unlisted("it holds no JSON array")),
     }

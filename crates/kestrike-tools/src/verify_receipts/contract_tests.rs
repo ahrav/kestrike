@@ -14,8 +14,10 @@ use super::contract::{
 use super::register::Files;
 use super::report::Refusal;
 use super::shared::READ_LIMIT;
+use super::test_support::{ROOM, no_room, wide};
 use crate::environ::{Environ, get, set};
 use crate::fixtures::tests::script;
+use crate::heap::{limited, refusals};
 use crate::json::{self, Object, Text, Value};
 use crate::measurement_frame::test_support::shell_word;
 use crate::measurement_frame::tracked_tree::{commit, environ, git, repository, starts};
@@ -1065,4 +1067,67 @@ fn a_failed_read_of_the_base_s_inventory_is_a_crash_where_an_absent_inventory_re
     );
     assert!(starts(&log).contains(&format!("cat-file blob {inventory}")));
     assert_eq!(read(&absent, &failing).unwrap().invariants.len(), 1);
+}
+
+/// A valid catalog of the base whose parse finds no room is a crash that names the file, the
+/// base's commit and the reservation: under the thread's limit the reader is refused the one
+/// reservation of the catalog's wide array, and with the limit lifted the same base is read.
+/// The control is a base catalog that is no JSON ahead of its wide array, which is the crash
+/// of its own fault under the limit, on no refused request, and without it. The command passes
+/// the register's fault on as well: a valid row of the working tree whose parse finds no room
+/// ends the comparison as the crash of that entry, where the command's sink drops a refusal,
+/// and with the limit lifted the same tree is compared and refused for nothing.
+#[test]
+fn a_base_catalog_or_a_register_row_whose_parse_finds_no_room_is_a_crash_of_the_command() {
+    let widened = |first: &str| {
+        format!(
+            r#"{{"records": [{}], "samples": {}}}"#,
+            record("kept", "one"),
+            wide(first, "0")
+        )
+    };
+    let scratch = repository("contract-no-room", &[(CATALOG, widened("0").as_bytes())]);
+    let top = &scratch.0;
+    let held = commit(top, "held");
+    write(top, CATALOG, &widened("NaN"));
+    let no_json = commit(top, "no json");
+    let read = |base: &str| {
+        let base = base_contract(top, OsStr::new(base), &environ());
+        base.map(|base| base.invariants.len())
+            .map_err(|fault| fault.to_string())
+    };
+    let fault = format!(
+        "Crash: unreadable {CATALOG} at {held}: {}",
+        no_room(&widened("0"))
+    );
+    assert_eq!(refusals(|| limited(ROOM, || read(&held))), (Err(fault), 1));
+    assert_eq!(read(&held), Ok(1));
+    let blamed = Err(format!(
+        "Crash: unreadable {CATALOG} at {no_json}: holds NaN, which is no JSON value"
+    ));
+    let under = refusals(|| limited(ROOM, || read(&no_json)));
+    assert_eq!(under, (blamed.clone(), 0));
+    assert_eq!(read(&no_json), blamed);
+
+    let narrow = catalog(&[("kept", "one")]);
+    write(top, CATALOG, &narrow);
+    let base = commit(top, "narrow");
+    let row = format!(
+        r#"{{"id": "wide", "kind": "contract-change", "changed": "kept", "samples": {}}}"#,
+        wide("0", "0")
+    );
+    write(top, "verification/intake/wide.json", &row);
+    let head = json::parse(&narrow).unwrap();
+    let compare = || {
+        let compared = contract_command(top, &head, Some(OsStr::new(&base)), &environ(), &[]);
+        compared
+            .map(|compared| compared.refusals.len())
+            .map_err(|fault| fault.to_string())
+    };
+    let fault = format!(
+        "Crash: unreadable register entry wide.json: {}",
+        no_room(&row)
+    );
+    assert_eq!(refusals(|| limited(ROOM, compare)), (Err(fault), 1));
+    assert_eq!(compare(), Ok(0));
 }

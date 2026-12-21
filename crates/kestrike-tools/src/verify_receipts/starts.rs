@@ -31,9 +31,11 @@ use std::process::{Child, Command, Output, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use super::register::try_strict_json;
 use super::shared::Crash;
 use super::terminations::Terminations;
 use crate::bounded_start::{PREFIX, REAP, REFUSED};
+use crate::json::Value;
 use crate::process::{self, FIRST_PAUSE, GRACE, POLL};
 use crate::text::{Text, text};
 
@@ -269,6 +271,34 @@ impl Starts {
             return Err(crash(tool, words, &reason));
         }
         Ok(ended.stdout)
+    }
+
+    /// `json` reads the standard output of [`Starts::output`] as UTF-8 and as strict JSON
+    /// through [`try_strict_json`], in one parse. The inner error is the reason the output is
+    /// no such document, which the caller reports as what the tool printed.
+    ///
+    /// # Errors
+    ///
+    /// `json` returns the crashes of [`Starts::output`]. Where the parser's allocator refuses
+    /// a reservation it returns the crash `<tool> <words> printed an output whose read found
+    /// no room: <n> more bytes do not fit in memory`: such a read says nothing of what the
+    /// tool printed, so no caller reports it as an output of another form.
+    pub fn json(
+        &self,
+        tool: &str,
+        words: &[OsString],
+        limit: Limit,
+        environment: &[Variable<'_>],
+    ) -> Result<Result<Value, String>, Crash> {
+        let printed = self.output(tool, words, limit, environment)?;
+        let no_room = |unfit| {
+            let reason = format!("printed an output whose read found no room: {unfit}");
+            crash(tool, words, &reason)
+        };
+        match str::from_utf8(&printed) {
+            Ok(text) => try_strict_json(text).map_err(no_room),
+            Err(error) => Ok(Err(error.to_string())),
+        }
     }
 }
 

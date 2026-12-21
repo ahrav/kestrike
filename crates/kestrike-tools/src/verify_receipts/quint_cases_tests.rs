@@ -7,6 +7,8 @@ use std::fs;
 
 use super::quint_cases::{LISTING, Listed, Runner};
 use super::starts_tests::stand_in;
+use super::test_support::{ROOM, no_room, wide};
+use crate::heap::{limited, refusals};
 use crate::json::{self, Value};
 use crate::paths::tests::Scratch;
 
@@ -474,4 +476,43 @@ fn an_output_that_lists_no_cases_is_a_crash() {
         failing.passing(&chosen).err().expect("a crash").to_string(),
         "Crash: quint-check cases --case kept ended with exit 2 and standard error 'refused\\n'"
     );
+}
+
+/// A valid listing whose parse finds no room is a crash of the read, which names the start
+/// and the reservation, and not a runner that printed no list of cases: under the thread's
+/// limit the reader is refused the one reservation of a case's wide array, and with the limit
+/// lifted the same output lists the case. The control is an output that is no JSON ahead of
+/// its wide array, which is the runner's own crash under the limit, on no refused request,
+/// and without it.
+#[test]
+fn a_listing_whose_parse_finds_no_room_is_a_crash_of_the_read_and_no_other_listing() {
+    let listed = |first: &str| {
+        let sampled = format!(r#""invariant": "Safe", "samples": {}"#, wide(first, "0"));
+        format!("[{}]", case("a-safe", "a", &sampled))
+    };
+    let count = |runner: &Runner| {
+        let cases = runner.cases();
+        cases
+            .map(<[Listed]>::len)
+            .map_err(|fault| fault.to_string())
+    };
+    let scratch = Scratch::new("quint-cases-no-room");
+    let runner = listing(&scratch, &listed("0"));
+    let fault = format!(
+        "Crash: quint-check cases --fields printed an output whose read found no room: {}",
+        no_room(&listed("0"))
+    );
+    let under = refusals(|| limited(ROOM, || count(&runner)));
+    assert_eq!(under, (Err(fault), 1));
+    assert_eq!(count(&runner), Ok(1));
+
+    let scratch = Scratch::new("quint-cases-no-room-blamed");
+    let runner = listing(&scratch, &listed("NaN"));
+    let blamed = Err(
+        "Crash: quint-check cases printed no list of cases: holds NaN, which is no JSON value"
+            .to_owned(),
+    );
+    let under = refusals(|| limited(ROOM, || count(&runner)));
+    assert_eq!(under, (blamed.clone(), 0));
+    assert_eq!(count(&runner), blamed);
 }
