@@ -663,6 +663,73 @@ fn a_log_s_sweep_writes_back_every_byte_it_read_of_the_live_log() {
 }
 
 #[test]
+fn a_log_s_sweep_keeps_a_marked_stage_beside_a_log_with_a_second_hard_link_and_writes_nothing() {
+    use std::os::fd::AsFd;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    use crate::bind::record_step::{RecordStep, SCRIPT, Script};
+
+    let marks = marked(Key::Page(Shard::new(1).unwrap(), 0), 3)
+        .encode()
+        .unwrap();
+    let directory = crate::scratch::own_dir(&std::env::temp_dir(), "watermark-linked", 0o700);
+    let [log_path, staging, second] =
+        ["watermark", "watermark.tmp", "second-name"].map(|name| directory.join(name));
+    for path in [&log_path, &staging] {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)
+            .and_then(|mut file| std::io::Write::write_all(&mut file, &marks))
+            .unwrap();
+    }
+    std::fs::hard_link(&log_path, &second).unwrap();
+    let live = std::fs::File::options()
+        .write(true)
+        .open(&log_path)
+        .unwrap();
+    let past = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(86_400);
+    live.set_modified(past).unwrap();
+    let held = std::fs::File::open(&directory).unwrap();
+    let log = FileLog::new(log_path.clone()).unwrap();
+    let mut seen = Vec::new();
+    for linked in [true, false] {
+        if !linked {
+            std::fs::remove_file(&second).unwrap();
+        }
+        SCRIPT.set(Some(Script {
+            outcomes: Vec::new(),
+            reached: Vec::new(),
+            observe: Box::new(|_| {}),
+        }));
+        let kept: Vec<String> = log
+            .swept(held.as_fd())
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        let reached = SCRIPT.take().unwrap().reached;
+        let wrote = reached
+            .iter()
+            .any(|(step, _)| matches!(step, RecordStep::Write | RecordStep::FileSync));
+        let unwritten = live.metadata().unwrap().modified().unwrap() == past;
+        seen.push((kept, wrote, unwritten, staging.exists()));
+    }
+    std::fs::remove_dir_all(&directory).unwrap();
+    let named = "kept the staging entry \"watermark.tmp\": its read failed: it holds marks and the log \
+                 \"watermark\" beside it does not load: the watermark file has more than one hard link";
+    assert_eq!(
+        seen,
+        [
+            (vec![named.to_owned()], false, true, true),
+            (vec![], true, false, false)
+        ],
+        "(the reports, a write or a sync of the log ran, the log's file is unwritten, the stage stands): beside \
+         a log with a second name, then beside the same log under one name"
+    );
+}
+
+#[test]
 fn a_log_s_sweep_keeps_a_marked_stage_whose_layout_an_in_place_raise_left() {
     use std::os::fd::AsFd;
     use std::os::unix::fs::OpenOptionsExt;

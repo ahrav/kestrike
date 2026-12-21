@@ -815,6 +815,12 @@ impl FileLog {
                 .map_err(refused)?;
         let (mark, _, slots, _) = Watermark::decode_slots(&bytes)
             .map_err(|_| refused(io::ErrorKind::InvalidData.into()))?;
+        if file.metadata().map_err(refused)?.nlink() > 1 {
+            return Err(refused(io::Error::new(io::ErrorKind::InvalidData, Linked)));
+        }
+        if !held.links(&self.name, &file).map_err(refused)? {
+            return Err(refused(io::ErrorKind::NotFound.into()));
+        }
         Ok((file, bytes, mark, slots))
     }
 
