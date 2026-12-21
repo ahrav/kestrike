@@ -56,7 +56,7 @@ pub struct Answers {
     /// its prefix.
     pub includedir: String,
     /// The bytes the `prefix` query printed, which `select::digest_words`
-    /// reads.
+    /// and `select::record_directory` read.
     pub prefix: Vec<u8>,
     /// The install's compile flags, word by word.
     pub cflags: Vec<String>,
@@ -83,8 +83,10 @@ pub struct Answers {
 /// on one line. libdpdk's libraries are kept as printed too, without their
 /// final line feeds, since `select::sanitizer` reads them as the shell's
 /// pattern does; SPDK's libraries and the modules' search paths are kept
-/// without the white space around them. Every answer but the
-/// prefix names paths the build goes on to read, so it is taken as the text
+/// without the white space around them. The prefix names one path the build
+/// reads, the install's build record, and stays bytes: each of its two
+/// readers takes text that is no UTF-8 as no prefix. Every other answer
+/// names paths the build goes on to read, so it is taken as the text
 /// it is and refused where it is no UTF-8: a decoding that replaced a byte
 /// would name another path than the install's metadata does.
 ///
@@ -311,7 +313,8 @@ enum Token<'a> {
 /// when named by `-l`. The plan checks a file in `libdir` for each archive
 /// and for each bundled archive; a system library is a name alone, so an
 /// archive of the install that the metadata names by `-l` gets no file
-/// check here, and the build tracks and hashes no file for it.
+/// check here, and the build stages and hashes no file for it; the build
+/// script names such an archive, or a link to its place, as a rerun input.
 fn classify(token: &str) -> Result<Token<'_>, String> {
     let (lib, by_path) = match token {
         "-pthread" | "-Wl,--as-needed" | "-Wl,--export-dynamic" => return Ok(Token::Ignored),
