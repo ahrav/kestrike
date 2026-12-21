@@ -14101,6 +14101,10 @@
           "violation": "violation InDomain"
         },
         {
+          "test": "mint-mutant-write-skips-a-version-at-the-write",
+          "violation": "violation InDomain"
+        },
+        {
           "test": "mint-mutant-write-moves-the-binding",
           "violation": "violation InDomain"
         },
@@ -14121,7 +14125,7 @@
           "violation": "violation CrossBehindMint"
         }
       ],
-      "reference": "quint/mint.qnt at the constants crates/kestrike-tools/src/quint_check/mint.rs states; crates/kestrike-tools/src/quint_check/mint.rs holds the three directed runs and the eighteen text replacements of the model's copy; quint/README.md states the finite instance, what counts toward the 28 steps and the trusted base; the check holds for the model alone, and the Rust tests of b-mint-after-acknowledged-bump check the single-reach sequences"
+      "reference": "quint/mint.qnt at the constants crates/kestrike-tools/src/quint_check/mint.rs states; crates/kestrike-tools/src/quint_check/mint.rs holds the three directed runs and the nineteen mutants of the model's copy; quint/README.md states the finite instance, what counts toward the 28 steps and the trusted base; the check holds for the model alone, and the Rust tests of b-mint-after-acknowledged-bump check the single-reach sequences"
     },
     {
       "id": "miri-abandoned-fill-held-until-terminal",
