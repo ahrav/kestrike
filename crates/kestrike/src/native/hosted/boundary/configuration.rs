@@ -11,7 +11,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use super::super::{Config, Dataplane, PrincipalKey};
+use super::super::{Config, Dataplane, PrincipalKey, Slot};
 use super::abi::{self, LIST_CAP, PATH_CAP};
 use super::reads::{key, list};
 use crate::native::dma::DmaPolicy;
@@ -33,18 +33,27 @@ unsafe fn path(pointer: *const u8, len: u32) -> Option<PathBuf> {
 ///
 /// # Safety
 ///
-/// Each list of `record` whose count is neither zero nor above its cap is null, off its element's alignment, or points to its count of initialized elements in one allocation, each path likewise for its length of bytes, and the credential is null or points to 32 initialized bytes; all of them stay allocated, and nothing writes them, for this call.
+/// Each list of `record` whose count is neither zero nor above its cap is null, off its element's alignment, or points to its count of initialized elements in one allocation, each slot's endpoints likewise, each path likewise for its length of bytes, and the credential is null or points to 32 initialized bytes; all of them stay allocated, and nothing writes them, for this call.
 pub(super) unsafe fn build(record: &abi::Config) -> Option<Config> {
-    // SAFETY: the caller's contract, for each of the six reads.
-    let (pools, nodes, peers, clients, hugepage_dir, mappings) = unsafe {
+    // SAFETY: the caller's contract, for each of the seven reads.
+    let (pools, nodes, peers, clients, slots, hugepage_dir, mappings) = unsafe {
         (
             list(record.pools, record.pools_count, LIST_CAP)?,
             list(record.nodes, record.nodes_count, LIST_CAP)?,
             list(record.peers, record.peers_count, LIST_CAP)?,
             list(record.clients, record.clients_count, LIST_CAP)?,
+            list(record.slots, record.slots_count, LIST_CAP)?,
             path(record.hugepage_dir, record.hugepage_dir_len)?,
             path(record.mappings, record.mappings_len)?,
         )
+    };
+    let slot = |slot: &abi::Slot| {
+        // SAFETY: the caller's contract, for this slot's endpoints.
+        let endpoints = unsafe { list(slot.endpoints, slot.endpoints_count, LIST_CAP) }?;
+        Some(Slot {
+            shard: slot.shard,
+            endpoints: endpoints.to_vec(),
+        })
     };
     // SAFETY: by the caller's contract the credential is null or points to 32 initialized bytes.
     let key = unsafe { key(record.key) }?;
@@ -102,6 +111,7 @@ pub(super) unsafe fn build(record: &abi::Config) -> Option<Config> {
         key: PrincipalKey::from_bytes(key),
         key_epoch: record.key_epoch,
         clients: clients.iter().map(client).collect(),
+        slots: slots.iter().map(slot).collect::<Option<_>>()?,
         entries: record.entries,
         metadata_cap: record.metadata_cap,
         body_cap: record.body_cap,

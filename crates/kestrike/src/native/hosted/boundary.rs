@@ -263,7 +263,7 @@ mod verification {
 pub use abi::{
     ABSENT, CANCEL_ENDED, CANCEL_NOTHING, Client, Completion, Config, CountersRecord, HandleToken,
     LIST_CAP, LendResult, LoanToken, OK, PANICKED, PATH_CAP, PRESENT, Peer, Pool, Put, REFUSED,
-    RuntimeToken, START_CONFIG_RECORD, START_STARTED, StartResult, StopReport, SubmitResult,
+    RuntimeToken, START_CONFIG_RECORD, START_STARTED, Slot, StartResult, StopReport, SubmitResult,
     TAKEN_DONE, TAKEN_GONE, TAKEN_PENDING, Taken, Ticket, VERSION, cancelled, cause, no_iommu,
     no_iommu_of, outcome, page, page_of, pool_kind, pool_kind_of, presence, release_stage,
     start_error, taken,

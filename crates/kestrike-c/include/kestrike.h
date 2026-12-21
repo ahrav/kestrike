@@ -130,6 +130,8 @@ extern "C" {
 #define KESTRIKE_START_CONFIG_ENTRIES 122
 /* `engine_bytes` */
 #define KESTRIKE_START_CONFIG_DATAPLANE_ENGINE_BYTES 123
+/* `slots` */
+#define KESTRIKE_START_CONFIG_SLOTS 124
 /* The polling thread could not be started. */
 #define KESTRIKE_START_STAGE_THREAD 200
 /* The sixteen stages of the dataplane's bring-up, in the start's order. */
@@ -328,6 +330,16 @@ typedef struct kestrike_client {
 } kestrike_client;
 
 /*
+ * One slot: the shard it declares, from 1, and the endpoints that may
+ * serve it, each by its index among `clients`, as a list.
+ */
+typedef struct kestrike_slot {
+	const uint32_t *endpoints;
+	uint32_t endpoints_count;
+	uint32_t shard;
+} kestrike_slot;
+
+/*
  * What kestrike_start starts from. The record opens with two head words,
  * its size and the header's ABI version, which KESTRIKE_CONFIG_INIT writes
  * and which stay the first two members in every version. Every other member
@@ -351,6 +363,7 @@ typedef struct kestrike_config {
 	const uint8_t *mappings;
 	const uint8_t *key;
 	const kestrike_client *clients; /* one for each peer, in order */
+	const kestrike_slot *slots; /* in configuration order */
 	uint64_t batch;
 	uint64_t recovery_us;
 	uint64_t teardown_us;
@@ -364,6 +377,7 @@ typedef struct kestrike_config {
 	uint32_t hugepage_dir_len;
 	uint32_t mappings_len;
 	uint32_t clients_count;
+	uint32_t slots_count;
 	uint32_t page; /* a KESTRIKE_PAGE_* value */
 	uint32_t reserve;
 	uint32_t descriptors;
@@ -387,7 +401,7 @@ typedef struct kestrike_config {
 	{                                                                      \
 		sizeof(kestrike_config), KESTRIKE_ABI_VERSION, 0, 0, 0, 0, 0,  \
 			0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,  \
-			0, 0, 0, 0, 0, 0, 0                                    \
+			0, 0, 0, 0, 0, 0, 0, 0, 0                              \
 	}
 
 /*
@@ -520,7 +534,8 @@ uint32_t kestrike_version(void);
  *
  * Returns KESTRIKE_REFUSED for a record that holds, beside a count or a
  * length above zero, a null list or path or a list off its element's
- * alignment; a null `key`; a count or a length above its cap; a node of
+ * alignment, a slot's list of endpoints among the lists; a null `key`; a
+ * count or a length above its cap; a node of
  * 1024 or more; a `batch` or an `engine_bytes` that fits no size; or a
  * number that is no member of its enumeration. Else a start error's number.
  */

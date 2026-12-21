@@ -56,6 +56,15 @@ pub struct Peer {
     pub port: u16,
 }
 
+/// One slot of the hosted client, its shard and the endpoints that may serve it as a list: `kestrike_slot`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct Slot {
+    pub endpoints: *const u32,
+    pub endpoints_count: u32,
+    pub shard: u32,
+}
+
 /// The engine's client configuration for one peer, a member for each leaf value: `kestrike_client`.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
@@ -90,6 +99,7 @@ pub struct Config {
     pub mappings: *const u8,
     pub key: *const u8,
     pub clients: *const Client,
+    pub slots: *const Slot,
     pub batch: u64,
     pub recovery_us: u64,
     pub teardown_us: u64,
@@ -103,6 +113,7 @@ pub struct Config {
     pub hugepage_dir_len: u32,
     pub mappings_len: u32,
     pub clients_count: u32,
+    pub slots_count: u32,
     pub page: u32,
     pub reserve: u32,
     pub descriptors: u32,
@@ -271,7 +282,7 @@ pub fn start_error(error: &StartError) -> i32 {
     }
 }
 
-/// The number of the field `ConfigError::field` names for `error`, 101 to 123 in the order that function first names each: one arm for each name, each kind of the handle's refusals and of the validators it calls written out.
+/// The number of the field `ConfigError::field` names for `error`, 101 to 124. A name keeps its number: 101 to 123 follow the order in which that function names those fields, and `slots`, which it names among them, holds the next free number, 124. One arm for each name, each kind of the handle's refusals and of the validators it calls written out.
 fn config_error(error: &ConfigError) -> i32 {
     use BufferConfigError as Arena;
     use ConfigError as Refused;
@@ -322,6 +333,7 @@ fn config_error(error: &ConfigError) -> i32 {
         Refused::EntryRoom => 121,                   // `body_cap`
         Refused::Entries | Refused::EntryBytes(_) => 122, // `entries`
         Refused::EngineBytes { .. } => 123,          // `dataplane.engine_bytes`
+        Refused::Slots => 124,                       // `slots`
     }
 }
 
