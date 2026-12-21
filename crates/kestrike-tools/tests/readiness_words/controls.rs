@@ -243,6 +243,44 @@ fn a_field_is_refused_where_a_second_label_of_its_name_ends_its_line() {
 }
 
 #[test]
+fn a_field_ends_at_a_separator_line_ahead_of_text_that_stands_outside_its_item() {
+    let page = |separator: &str, lead: &str| {
+        format!(
+            "### Step 3: Watch\n- **Action:** read the gate\n  each tick.\n{separator}\n{lead}The order \
+             stands here.\n- **Evidence:** the tick.\n"
+        )
+    };
+    let action = |page: &str| text(cut_all(page, &[field("3", "Action")]));
+    for separator in ["", " ", "  ", "    ", "\t", " \t "] {
+        for lead in ["", " "] {
+            assert_eq!(
+                action(&page(separator, lead)),
+                "read the gate each tick.",
+                "the separator {separator:?} ends the item ahead of text behind the lead {lead:?}"
+            );
+        }
+        for lead in ["  ", "    ", "\t"] {
+            assert_eq!(
+                action(&page(separator, lead)),
+                "read the gate each tick. The order stands here.",
+                "behind the separator {separator:?} the lead {lead:?} keeps the text in the item"
+            );
+        }
+    }
+    let unbroken = "### Step 3: Watch\n- **Action:** read the gate\nThe order stands here.\n";
+    assert_eq!(
+        action(unbroken),
+        "read the gate The order stands here.",
+        "with no separator line the text continues the item's paragraph"
+    );
+    let last =
+        "### Step 3: Watch\n- **Action:** read the gate\n  each tick.\n\n \n### Step 4: Hold\n";
+    assert_eq!(action(last), "read the gate each tick.");
+    let evidence = text(cut_all(&page(" ", ""), &[field("3", "Evidence")]));
+    assert_eq!(evidence, "the tick.");
+}
+
+#[test]
 fn a_section_runs_from_its_heading_line_to_the_next_line_that_opens_with_two_hashes() {
     let section = |heading: &str| Cut::Section(heading.to_owned());
     let text_of = "## A b\nq\n## A\nx  y\n### c\n## B\nz\n## C\n## D\n";

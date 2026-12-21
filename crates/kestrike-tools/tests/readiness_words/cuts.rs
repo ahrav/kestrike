@@ -368,7 +368,8 @@ fn cut_text(reading: &Reading, each: &Cut) -> Result<Found, Failure> {
             let step = reading.slice(step_at(reading, step)?);
             one_label(&step.mask, field)?;
             let span = field_span(&step.mask, field).map_err(|opened| opened.to_string())?;
-            step.slice(span).joined()
+            let end = item_end(&step.text()[span.clone()]);
+            step.slice(span.start..span.start + end).joined()
         }
         Cut::Section(heading) => {
             let start = heading_line(reading, heading)?;
@@ -445,6 +446,26 @@ fn step_at(reading: &Reading, step: &str) -> Result<Range<usize>, String> {
 
 fn line_starts(text: &str) -> impl Iterator<Item = usize> + '_ {
     std::iter::once(0).chain(text.match_indices('\n').map(|(at, _)| at + 1))
+}
+
+/// `item_end` returns the exclusive byte offset where the field's list-item text ends.
+/// After a run of blank lines, two leading spaces or a leading tab keep the next text line in the
+/// item. Any other prefix ends the item at the start of the run.
+fn item_end(item: &str) -> usize {
+    let mut separator = None;
+    for start in line_starts(item).skip(1) {
+        let line = line_at(item, start);
+        if line.trim_matches([' ', '\t']).is_empty() {
+            separator.get_or_insert(start);
+            continue;
+        }
+        let continues = line.starts_with("  ") || line.starts_with('\t');
+        match separator.take() {
+            Some(at) if !continues => return at,
+            _ => {}
+        }
+    }
+    item.len()
 }
 
 /// `one_label` holds where exactly one line of `step` opens with the bare label of `field`,
