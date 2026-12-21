@@ -478,6 +478,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 );
             }
         };
+        let loss_read = admitted;
         let kept = !admitted && self.loss_kept(shard, records, needed);
         if kept && others > 0 && !receipt.released {
             return self.latch(gate, receipt.request, budget);
@@ -501,7 +502,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             }
             return self.reject((shard, target), volume, trigger, budget);
         }
-        if spare_host_lost(tick.view, records, volume) {
+        if loss_read && spare_host_lost(tick.view, records, volume) {
             return self.abandon(gate, (shard, target), (&receipt, volume, beside), budget);
         }
         let listed = listed_layout(&receipt, tick.view);
@@ -742,7 +743,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             None => {}
         }
         match self.sighting(gate, tick, (shard, records)) {
-            Ok(Some(witness)) => Some(self.bar(gate, &witness, overdue, None)),
+            Ok(Some(witness)) => {
+                self.fence_read(tick, &witness);
+                Some(self.bar(gate, &witness, overdue, None))
+            }
             Ok(None) => None,
             Err(error) => Some(Err(self.failed(error))),
         }
@@ -1220,6 +1224,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             Err(Unwitnessed::Refused(error)) => return (self.failed(error), None),
         };
         if let Some(overdue) = self.fence_bar_due(tick, shard) {
+            self.fence_read(tick, &witness);
             witness = match self.bar(gate, &witness, overdue, None) {
                 Ok(barred) => barred,
                 Err(verdict) => return (verdict, None),
@@ -1254,11 +1259,17 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                         return (verdict, None);
                     }
                 };
-                let (mut replied, mut spent) = (None, false);
+                let (mut replied, mut spent, mut moved) = (None, false, None);
                 for instance in due {
                     let Some(bound) = witness.bound(instance.as_str()) else {
                         continue;
                     };
+                    if replied.is_some()
+                        && let Err(error) = self.reconciler.barred_stands(gate, &witness)
+                    {
+                        moved = Some(error);
+                        break;
+                    }
                     if !budget.spend_call() {
                         spent = true;
                         break;
@@ -1275,6 +1286,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 let verdict = match (overdue, replied, spent) {
                     (true, ..) => Verdict::Alarm(Reason::Fence),
                     (_, Some(DetachReply::Unknown), _) => Verdict::Wait(Reason::Unknown),
+                    _ if let Some(error) = moved => self.failed(error),
                     (_, _, true) => Verdict::Wait(Reason::Budget),
                     _ => Verdict::Wait(idle),
                 };

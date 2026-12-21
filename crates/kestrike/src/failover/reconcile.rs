@@ -1926,11 +1926,29 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             ..current.clone()
         };
         let held = (self.client.replace(&receipt, next)).map_err(written_back)?;
-        Ok(Displacement {
+        let barred = Displacement {
             shard_version: written.version(),
             receipt_version: held.version(),
             ..witness.clone()
-        })
+        };
+        self.barred_stands(_gate, &barred)?;
+        Ok(barred)
+    }
+
+    pub fn barred_stands(
+        &mut self,
+        _gate: &StandbyGate,
+        witness: &Displacement,
+    ) -> Result<(), ReconcileError> {
+        let read = self.client.read::<ShardRecord>(Key::Shard(witness.shard))?;
+        if read.version() != witness.shard_version {
+            return Err(ReconcileError::Conflict);
+        }
+        let receipt = self.receipt(witness.shard)?;
+        if receipt.map(|receipt| receipt.version()) != Some(witness.receipt_version) {
+            return Err(ReconcileError::Conflict);
+        }
+        Ok(())
     }
 
     /// `deposition` returns the active volume's events for `target.owner` when the shard record holds `target` and

@@ -97,6 +97,7 @@ pub struct ZoneLoop<S, L> {
     /// The volumes each shard's flips displaced, until their retirements settle.
     displaced: replace::Displaced,
     barriers: std::collections::BTreeSet<Shard>,
+    unread_now: std::collections::BTreeSet<crate::failover::records::VolumeId>,
     /// The replacement volumes a listing mismatch rejected, until their retirements settle.
     rejected: replace::Rejected,
     /// The abandons this loop decided, from their write spend until their receipt writes land (ABANDON-OWED in
@@ -171,6 +172,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             hold_barred: replace::HoldBarred::new(),
             displaced: replace::Displaced::new(),
             barriers: std::collections::BTreeSet::new(),
+            unread_now: std::collections::BTreeSet::new(),
             rejected: replace::Rejected::new(),
             owed: replace::Owed::new(),
             sighted: actuate::Sighted::new(),

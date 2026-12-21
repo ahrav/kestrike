@@ -264,6 +264,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             )
         });
         self.forget_seen(seen);
+        let listed: BTreeSet<VolumeId> = rows.iter().map(|row| row.volume).collect();
+        self.clean.retain(|(volume, _), _| listed.contains(volume));
+        for fencing in self.fences.values_mut() {
+            if !listed.contains(&fencing.witness.volume()) {
+                fencing.kept = None;
+            }
+        }
     }
 
     /// Within a volume, a matching attachment ID invalidates the corresponding `clean` entry, and an attachment ID
@@ -290,6 +297,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// A step's `Unlisted` result for `volume` discards the kept listings of `volume`'s entries and the first listing
     /// of each fence of `volume`.
     pub(super) fn unread(&mut self, volume: VolumeId) {
+        self.unread_now.insert(volume);
         self.clean.retain(|(held, _), _| *held != volume);
         let fenced = self.fences.values_mut();
         let fenced = fenced.filter(|fencing| fencing.witness.volume() == volume);
@@ -662,8 +670,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let owner = host == record.owner;
         let entry = (volume, seq, shard);
         let Some(survey) = listing(tick.view, volume) else {
+            self.unread(volume);
             return (self.fencing(tick, owner, entry, Reason::Unlisted), None);
         };
+        if self.unread_now.contains(&volume) {
+            return (self.fencing(tick, owner, entry, Reason::Unlisted), None);
+        }
         let sighted = tick.fresh.get(&volume).into_iter().flatten();
         if survey
             .iter()
@@ -1145,6 +1157,19 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
     }
 
+    /// On a shard-version mismatch, `fence_read` uses the same origin bound as `Self::fence`.
+    pub(super) fn fence_read(&mut self, tick: &Tick<'_>, witness: &Displacement) {
+        let tick_us = self.bounds.config().tick_us;
+        let floor = tick.started_us.saturating_add(tick_us);
+        let made = tick.surveyed_us.saturating_add(tick_us);
+        if let Some(fencing) = self.fences.get_mut(&witness.shard())
+            && fencing.witness.shard_version() != witness.shard_version()
+        {
+            fencing.origin = fencing.origin.max(made.max(floor));
+            fencing.kept = None;
+        }
+    }
+
     pub(super) fn fence_own(&self, request: Request, attempt: u32) -> bool {
         let fencing = self.fences.get(&request.shard);
         let fencing = fencing.filter(|fencing| {
@@ -1248,6 +1273,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     pub(crate) fn fence_kept(&self, shard: Shard) -> Option<u64> {
         let fencing = self.fences.get(&shard)?;
         fencing.kept.as_ref().map(|(at, _)| *at)
+    }
+
+    pub(crate) fn fence_origin(&self, shard: Shard) -> Option<u64> {
+        Some(self.fences.get(&shard)?.origin)
     }
 
     pub(crate) fn keep_clean(

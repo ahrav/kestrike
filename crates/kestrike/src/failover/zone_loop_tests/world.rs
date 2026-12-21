@@ -66,6 +66,7 @@ pub(crate) struct Faults {
     pub(crate) listings: BTreeMap<VolumeId, VecDeque<Vec<String>>>,
     /// A callback the double runs once, behind its next attachment listing of the hook's volume.
     pub(crate) listed: Option<ListingHook>,
+    pub(crate) detached: Option<ListingHook>,
     /// The sightings `VolumeSource::sighted` takes behind a volume listing that `volumes` refuses.
     pub(crate) sightings: Vec<(VolumeId, Vec<String>)>,
 }
@@ -650,7 +651,12 @@ impl Attacher for World {
         let (volume, instance) = (witness.volume(), witness.instance());
         self.record(Event::Detach(volume, instance));
         self.check_detach(witness);
-        self.detach_reply(volume, instance)
+        let reply = self.detach_reply(volume, instance);
+        let due = matches!(&self.faults.detached, Some(ListingHook(at, _)) if *at == volume);
+        if let Some(ListingHook(_, then)) = self.faults.detached.take_if(|_| due) {
+            then();
+        }
+        reply
     }
 
     fn attach(&mut self, volume: VolumeId, instance: InstanceId) -> AttachReply {
