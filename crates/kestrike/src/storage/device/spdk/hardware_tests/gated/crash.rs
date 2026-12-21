@@ -1905,7 +1905,8 @@ fn beside_clean_end(ordinal: u64) -> String {
 ///
 /// `witnessed` names the start that was armed with `loss` and left no loss record, the loss record whose start
 /// was armed with another word or with none, the loss record whose start's end record reads a clean stop, the
-/// loss record whose start holds no accepted open or opened under another session, and
+/// loss record whose start holds no accepted open or opened under another session, the loss record that the
+/// listing named and that is absent at its read, and
 /// the start `behind` that was not armed with `loss`. It returns the failure of the directory's scan, the
 /// error of [`accepted_opens`] where a loss record stands, and the refusal of a record it reads.
 fn witnessed(

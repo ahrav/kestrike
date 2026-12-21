@@ -10275,9 +10275,14 @@ fn a_loss_record_behind_a_later_clean_stop_is_held_to_the_accepted_open_of_its_s
         third["ordinal"] = 3.into();
         let third: Lost = serde_json::from_value(third).unwrap();
         state::publish(dir, &record_name("loss", 3), line(&third).as_bytes()).unwrap();
+        let unopened = check_with(exercise, None, 4);
+        // The same start beside an open record that its owner refused, which names no session.
+        let refusal = commands::refusal("record");
+        let refused = super::super::cell::exercise::open_record(base, 3, &refusal);
+        state::publish(dir, &record_name("open", 3), refused.as_bytes()).unwrap();
         (
             [own, ended],
-            [other, pending, check_with(exercise, None, 4)],
+            [other, pending, unopened, check_with(exercise, None, 4)],
         )
     });
     assert_eq!(
@@ -10297,6 +10302,7 @@ fn a_loss_record_behind_a_later_clean_stop_is_held_to_the_accepted_open_of_its_s
     let whys = [
         "cell-loss.1 names another session than the open of its start",
         "cell-loss.1 stands beside a clean end record of its start, which no loss leaves",
+        "start 3 left a loss record and no accepted open",
         "start 3 left a loss record and no accepted open",
     ];
     for ((exit, result, report), why) in cut.into_iter().zip(whys) {
@@ -10610,6 +10616,20 @@ fn a_cycle_of_a_device_loss_records_it_relays_it_and_is_judged_behind_the_restar
     let (second, judged, parks) = tenure(&cycle, (&mut rig, &mut doubled), (2, &given), |_| {
         let whole = check_with(exercise, None, 2);
         let failing = check_with(exercise, Some(key), 2);
+        // The judged start was given the word and owes no loss record; one that stands at its ordinal is read
+        // whole and held to its own accepted open. The first is start 1's record under the ordinal of start 2,
+        // so of another session than start 2's open; the second also counts more owed than acknowledged acts.
+        let restarted = |change: &dyn Fn(&mut Lost)| {
+            let mut second: Value = serde_json::from_str(line(&record).trim_end()).unwrap();
+            second["ordinal"] = 2.into();
+            let mut second: Lost = serde_json::from_value(second).unwrap();
+            change(&mut second);
+            state::publish(dir, &record_name("loss", 2), line(&second).as_bytes()).unwrap();
+            check_with(exercise, None, 2)
+        };
+        let elsewhere = restarted(&|_| ());
+        let overdue = restarted(&|lost| lost.owed = Some(lost.acked + 1));
+        std::fs::remove_file(dir.join(record_name("loss", 2))).unwrap();
         let (name, instant) = (record_name("loss", 1), record_name("instant", 1));
         let rewritten = |change: &dyn Fn(&mut Lost)| {
             let mut changed = record.clone();
@@ -10663,7 +10683,8 @@ fn a_cycle_of_a_device_loss_records_it_relays_it_and_is_judged_behind_the_restar
         std::fs::remove_file(dir.join(record_name("armed", 1))).unwrap();
         let unarmed = check_with(exercise, None, 2);
         let cut = [
-            lowered, fewer, carried, other, foreign, worded, unread, absent, unarmed,
+            elsewhere, overdue, lowered, fewer, carried, other, foreign, worded, unread, absent,
+            unarmed,
         ];
         (whole, failing, passing, asked, cut, changed)
     });
@@ -10715,6 +10736,8 @@ fn a_cycle_of_a_device_loss_records_it_relays_it_and_is_judged_behind_the_restar
         "a loss record that states no count leaves the rule the count of the owner's last answer"
     );
     let whys = [
+        "cell-loss.2 names another session than the open of its start",
+        "cell-loss.2 states more owed acts than acknowledged ones",
         "cell-loss.1 states fewer owed acts than cell-instant.1",
         "states a count of owed acts",
         "cell-loss.1 states fewer taken acts than cell-instant.1",
