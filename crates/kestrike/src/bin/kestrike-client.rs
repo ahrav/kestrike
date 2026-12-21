@@ -276,9 +276,10 @@
 //! held, publishes no `end` record and writes none of the native log of
 //! the environment's initialization, which it holds back for the lines
 //! behind that record: the drivers' probe report of a contained start
-//! reaches no journal. Under the unit that park ends at the
-//! service manager's stop timeout; a `start-fail`, which runs under no
-//! unit, parks until it is killed.
+//! reaches no journal. Under the unit the service manager's stop timeout
+//! can end that park with no further act, and neither that timeout's
+//! settings nor the process's exit shows a contained device; a
+//! `start-fail`, which runs under no unit, parks until it is killed.
 //!
 //! A start whose release held from the port's attach on with the port's stop
 //! unproven, which is every such hold at or ahead of the registration's
@@ -290,8 +291,9 @@
 //! `start-fail` among them, which parks until it is killed. The start
 //! prints no `END` line and none of the lines behind the record. As it
 //! parks it makes at most one attempt at one line on the error stream,
-//! which a unit's journal holds where the attempt was made and the stream
-//! took it:
+//! which a unit's journal can hold where the attempt was made and the
+//! stream took it; the line is best effort, and even a write the stream
+//! took need not appear in that journal:
 //! `kestrike: the release of the client's dataplane held with its port's stop unproven; custody stays held until the host is contained`.
 //! A client asked to contain makes the same one attempt at its own line:
 //! `kestrike: a stop of the client's dataplane stayed unproven or passed its deadline; custody stays held until the host is contained`.
@@ -301,8 +303,14 @@
 //! The runbook of the bind reads either line as a reason to keep custody
 //! and a journal that holds neither as showing nothing. The
 //! parked process keeps its locks, so a `check` beside it answers
-//! `check:running`; `check:release` is the answer once that process has
-//! ended. A release held behind the proven stop, at the port's close or
+//! `check:running`. Once that process has ended, a `check` answers by
+//! what it then reads, in the order of its reasons: `check:state` where
+//! the state directory is refused or cannot be locked, `check:count` where
+//! the host's count is unreadable, `check:record` where no whole `end`
+//! record stands, as behind a park that published none or whose attempt
+//! at one failed, `check:first` and `check:unequal` by the record's first
+//! count, and `check:release` only where none of the reasons ahead of it
+//! is the answer. A release held behind the proven stop, at the port's close or
 //! a later stage, and one of a start refused ahead of the port's attach,
 //! end the start at 1 as before.
 //!

@@ -86,7 +86,7 @@
   {"case": "the_committed_host_requirement_names_a_multi_attach_io2_volume_under_kind_ebs_and_the_attach_that_refuses_the_others",
    "document": "docs/runbooks/failover/RB-bind-volume.md",
    "region": [{"step": "1", "field": "Rollback or roll-forward"}],
-   "equals": "none; the step changes nothing. The services stopped for an attempt that is abandoned here are handed back once no bind is in progress and the controller is on `nvme`; for a retry that is pending they stay stopped."},
+   "equals": "none; the step changes nothing. The services stopped for an attempt that is abandoned here are handed back once no bind is in progress and the controller is on `nvme`; for a retry that is pending they stay stopped; where a stop of a hosted client reads unresolved, start nothing, as the Entry conditions state."},
   {"case": "the_committed_host_requirement_names_a_multi_attach_io2_volume_under_kind_ebs_and_the_attach_that_refuses_the_others",
    "document": "docs/runbooks/failover/RB-bind-volume.md",
    "region": [{"step": "2", "field": "Precondition"}],
