@@ -1814,9 +1814,8 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         let mut next = held.clone();
         if held.events.len() >= MAX_EVENTS {
             let both = [first.instances, second.instances];
-            let sheds = held.sheds_in_order(mark_sheds(held, owner, Some(instance), &both));
-            next.events
-                .remove(*sheds.first().ok_or(ReconcileError::Conflict)?);
+            let shed = held.preferred_shed(None, mark_sheds(held, owner, Some(instance), &both));
+            next.events.remove(shed.ok_or(ReconcileError::Conflict)?);
         }
         (next.push(EventKind::Detach, owner, entry.era)).ok_or(ReconcileError::Conflict)?;
         self.client.replace(&read, next)?;
@@ -3480,7 +3479,7 @@ fn standby_successor(
             .instance
             .is_some_and(|gone| !listed.contains(&gone))
     });
-    (held.sheds_in_order(unlisted).into_iter()).find_map(|at| successor(bound.clone(), Some(at)))
+    successor(bound, Some(held.preferred_shed(Some(host), unlisted)?))
 }
 
 /// BIND-AT-ATTACH over the whole of `held`: every live attach binds an instance, and instance bindings are unique
