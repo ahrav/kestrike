@@ -1605,15 +1605,19 @@ fn a_record_whose_sync_fails_leaves_no_entry() {
 /// held to the file that was written. A link that is made and then returns an error leaves a
 /// record written, and the publication returns no error. A link that returns an error and
 /// makes no entry, and one that returns it beside another file at the name, is a record not
-/// written, with the link's error, and the other file stays as it is. Where the name does not
+/// written, with the link's error, and the other file stays as it is. So is a last name of
+/// 256 bytes, more than a directory takes, on a path under the system's bound, which the
+/// system refuses to the link and to the look alike: no entry stands under such a name, and
+/// the command, given it as its record, exits 1 with the words it had, no line on standard
+/// output and no entry. Where the name does not
 /// read, here in a directory whose every permission bit the link's step took away, the
 /// publication says that whether the record is written is unknown, with both causes, and the
 /// record in fact stands; the superuser reads the name whatever its directory's mode, and is
 /// answered that the record is written.
 ///
 /// The case rejects a publication that reads every error of the link as a record not written,
-/// one that takes any entry at the name for the record, and one that reads a name it cannot
-/// read as no entry.
+/// one that takes any entry at the name for the record, one that reads a name it cannot
+/// read as no entry, and one that reads a name too long as an outcome unknown.
 #[test]
 fn a_link_that_returns_an_error_is_held_to_the_name_it_was_to_make() {
     let desk = Desk::new();
@@ -1645,6 +1649,24 @@ fn a_link_that_returns_an_error_is_held_to_the_name_it_was_to_make() {
     let refused = created(&taken, whole, File::sync_all, beside).expect_err("another file");
     assert!(refused.ends_with(unwritten), "{refused}");
     assert_eq!(read(&taken), "another", "the other file is as it was");
+
+    let long = desk.path(&"r".repeat(256));
+    assert!(
+        long.as_os_str().len() < 4_096,
+        "the path is one the system takes"
+    );
+    let ended = desk.lines(&gate(), &["--record", long.to_str().expect("UTF-8")]);
+    let named = format!(
+        "measure-pair: {long:?}: the record is not written: File name too long (os error 36)"
+    );
+    assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{:?}", ended.err);
+    assert_eq!(ended.err, [named]);
+    let listed = fs::read_dir(desk.path("")).expect("the directory lists");
+    let mut names = listed.map(|entry| entry.expect("an entry reads").file_name());
+    assert!(
+        names.all(|name| name.len() < 256),
+        "no entry of the name stands"
+    );
 
     let closed = desk.path("closed");
     fs::create_dir(&closed).expect("the directory is made");

@@ -575,7 +575,8 @@ fn planned(path: &Path, workload: &Workload, run: &str) -> Result<String, String
 /// name of `path` is read once in the held directory, with no link followed, and its device
 /// and inode numbers are held to those of the file, which stays open through the look: the
 /// file itself there is a record written, and another file or no entry is a record not
-/// written, with the link's error.
+/// written, with the link's error. A name that the system takes as no name, one too long,
+/// reads as no entry.
 ///
 /// The directory is opened by one direct call of `open` with `O_PATH`, repeated where a signal
 /// interrupts it, so the open asks no permission of the directory itself. The standard
@@ -598,8 +599,8 @@ fn planned(path: &Path, workload: &Workload, run: &str) -> Result<String, String
 /// `PATH_MAX` bytes or more, with the system's words for a name too long, a directory that
 /// does not open or takes no file with no name, a failed `write` or `synced`, or a link that
 /// is refused, an entry that stands at `path` among its causes. Where `link` returns an error
-/// and the look at the name fails for another cause than a missing entry, the error says that
-/// whether the record is written is unknown, with both causes.
+/// and the look at the name fails for another cause than a missing entry or a name too long,
+/// the error says that whether the record is written is unknown, with both causes.
 fn created(
     path: &Path,
     write: impl FnOnce(&mut File) -> io::Result<()>,
@@ -660,10 +661,14 @@ fn created(
     let numbers = |status: fs::Metadata| (status.dev(), status.ino());
     let entry = Path::new(&through(&held)).join(OsStr::from_bytes(name));
     let stands = fs::symlink_metadata(entry).map(numbers);
+    // A missing entry and a name that the system takes as no name both read as no entry:
+    // a directory holds nothing under a name longer than the system takes.
+    let none =
+        |look: &io::Error| matches!(look.raw_os_error(), Some(libc::ENOENT | libc::ENAMETOOLONG));
     match (stands, file.metadata().map(numbers)) {
         (Ok(stands), Ok(wrote)) if stands == wrote => Ok(()),
         (Ok(_), Ok(_)) => Err(unwritten(error)),
-        (Err(none), _) if none.kind() == io::ErrorKind::NotFound => Err(unwritten(error)),
+        (Err(look), _) if none(&look) => Err(unwritten(error)),
         (Err(look), _) | (_, Err(look)) => Err(format!(
             "{path:?}: whether the record is written is unknown: its link returned an error \
              ({error}), and its name is not held to the file that was written ({look})"
