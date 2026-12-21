@@ -27,7 +27,8 @@ pub(crate) const STATUS_KEY: &str = include_str!("../tests/fixtures/status.key")
 /// code of the tools crate, and this crate has no dependency edge to it.
 pub(crate) struct Scratch {
     path: PathBuf,
-    /// The device and inode numbers of the directory `new` made, read right behind its creation.
+    /// The device and inode numbers read at the path right behind the creation: those of the directory `new`
+    /// made, or of an entry that took the path between the creation and the read.
     acquired: (u64, u64),
 }
 
@@ -89,12 +90,12 @@ impl Scratch {
 ///
 /// - the directory `new` made, by its device and inode numbers: the standard library's removal removes it with
 ///   the tree below it, and removes a link below it as a link;
-/// - another entry, a directory that replaced the acquired one among them, or no entry: the drop removes
-///   nothing.
+/// - another entry, a directory that replaced the acquired one among them, no entry, or a path that cannot be
+///   read: the drop removes nothing.
 ///
 /// The removal names the path once more, so a directory that takes the path behind the drop's read is removed
-/// in the acquired one's place. A file system mounted inside the tree is not refused: the removal enters it and
-/// removes its entries. A removal that fails is ignored, and what it did not remove stays.
+/// in the acquired one's place. The removal enters a file system mounted inside the tree and removes its
+/// entries. A removal that fails is ignored, and what it did not remove stays.
 impl Drop for Scratch {
     fn drop(&mut self) {
         let stands = fs::symlink_metadata(&self.path)
