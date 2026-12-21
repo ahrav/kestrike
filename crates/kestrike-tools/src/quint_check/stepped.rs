@@ -3,9 +3,11 @@
 //! ahead of the action behind them, and what the search under it starts from, reads and
 //! declares. Four sites state it, each from its own generator or command: the loss family's
 //! `rooted` wrapper, the tenure family's reclaim wrapper, the detect family's command and the
-//! join family's projections. No site reads a model's text, and no step's name decides what a
-//! site states. A case of any other site states nothing, so a reader that counts a search of
-//! every state finds none in it.
+//! join family's projections. No site reads a model's text, and none takes a step by its name
+//! alone: a wrapper's site states a case whose text opens with what its own generator writes,
+//! the join's a case its row's projection generates, and the detect family's a case that
+//! defines nothing of its own. A case of any other site states nothing, so a reader that counts
+//! a search of every state finds none in it.
 
 use super::{Case, CaseFields, Command, Depth, detect_route, join, loss, tenure};
 use crate::json::{Integer, Object, Text, Value};
