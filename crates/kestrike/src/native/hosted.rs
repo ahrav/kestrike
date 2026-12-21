@@ -1788,6 +1788,9 @@ fn stoppable() -> std::io::Result<()> {
 /// storage controller, as an owner's do, or no network interface. The
 /// locks the refused start took are given back as this returns, ahead of
 /// that line.
+///
+/// `admitted` returns an error when the state-directory sweep retains an
+/// entry. The error names each retained entry.
 pub(crate) fn admitted(words: &Start, wait: Duration) -> Result<(Locks, Mappings, String), String> {
     admitted_on(&Host::system(), words, wait)
 }
@@ -1831,8 +1834,14 @@ pub(crate) fn admitted_on(
     let state = own.as_ref().map_or(lock.directory(), OwnerLock::directory);
     let kept = crate::bind::sweep(state, &RECORDS);
     if !kept.is_empty() {
+        let step = match kept.iter().any(|kept| kept.entry().is_some()) {
+            true => {
+                "; move each kept staging entry out of the state directory by hand and start again"
+            }
+            false => "",
+        };
         let kept = crate::bind::KeptStaging::joined(&kept);
-        return Err(format!("the state directory: {kept}"));
+        return Err(format!("the state directory: {kept}{step}"));
     }
     // The end record goes first: a removal cut short between the two leaves a ready record alone, which no step reads as a start that ended.
     for name in [END, READY] {
