@@ -77,8 +77,8 @@ fn reference(fired: &Fired) -> &Reference {
 
 /// Every shipped row whose condition is `in` over one report, on each value it lists: the row's control history
 /// with the signal set to that value fires once, and the firing names the row's signal, that value and one accepted
-/// record, the one the row fired on. The rows list 64 values between them, two of them flags, and
-/// `store-regression-reconciler` on `log` and on `regression` are two of the 64.
+/// record, the one the row fired on. The rows list 67 values between them, two of them flags, and
+/// `store-regression-reconciler` on `log` and on `regression` are two of the 67.
 #[test]
 fn a_firing_of_an_in_row_over_one_report_names_its_signal_each_listed_value_and_the_record_that_raised_it()
  {
@@ -103,7 +103,7 @@ fn a_firing_of_an_in_row_over_one_report_names_its_signal_each_listed_value_and_
             pairs.push((id, value));
         }
     }
-    assert_eq!(pairs.len(), 64, "the values the rows list");
+    assert_eq!(pairs.len(), 67, "the values the rows list");
     let flags = pairs.iter().filter(|(_, value)| value.is_boolean());
     assert_eq!(flags.count(), 2, "the flags among them");
     for label in [json!("log"), json!("regression")] {
