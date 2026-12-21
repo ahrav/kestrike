@@ -106,7 +106,7 @@ fn census<D: Disk>(volume: &Volume<'_, '_, TestPlatform, D>) -> u32 {
         .filter(|mapped| {
             matches!(
                 mapped.owner,
-                super::attach::Owner::Write(_) | super::attach::Owner::Run(_)
+                super::attach::Owner::Write { .. } | super::attach::Owner::Run(_)
             )
         })
         .count() as u32;

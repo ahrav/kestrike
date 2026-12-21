@@ -317,8 +317,8 @@ fn extent_writes(storage: &Storage<TestPlatform>, len: usize) -> Vec<usize> {
 /// A replacement of three extents whose write at the first, middle or final
 /// extent fails publishes nothing: publication refuses `Incomplete`, the
 /// incumbent's bytes still read back, and once the fill ends and service
-/// runs, the hold set holds the replacement's extents in pop order to its
-/// cap and every other unit of the replacement is free again.
+/// runs, the hold set retains the extent the failed command wrote if the
+/// unit cap admits it, and every other unit of the replacement is free again.
 #[test]
 fn a_failed_write_at_any_extent_publishes_nothing_and_keeps_the_incumbent() {
     for failed in 0..3 {
@@ -331,7 +331,7 @@ fn a_failed_write_at_any_extent_publishes_nothing_and_keeps_the_incumbent() {
         let lease = fill
             .publish(&mut dev.volume, u64::MAX, TRIES, &mut budget())
             .unwrap();
-        let free = storage.domain_report().map(|d| d.free_units);
+        let free = pool(&storage).0.free / IO_UNIT;
         let replacement = payload(3, 10);
         let counts = extent_writes(&storage, replacement.len());
         let target: usize = counts[..failed].iter().sum::<usize>() + counts[failed] / 2;
@@ -348,9 +348,10 @@ fn a_failed_write_at_any_extent_publishes_nothing_and_keeps_the_incumbent() {
             "extent {failed}: the set failed"
         );
         let extents = extents_of(&storage, fill.id().slot_index());
+        let cap = hold_unit_limit(768);
         assert!(
-            extents.len() == 3 && extents[2].1 + extents[1].1 > hold_unit_limit(768),
-            "premise: the unit cap admits the last extent and refuses the one before it: {extents:?}"
+            extents.len() == 3 && extents[2].1 <= cap && extents[..2].iter().all(|e| e.1 > cap),
+            "premise: the unit cap admits the last extent and refuses each full one: {extents:?}"
         );
         assert_eq!(
             fill.publish(&mut dev.volume, u64::MAX, TRIES, &mut budget())
@@ -375,21 +376,27 @@ fn a_failed_write_at_any_extent_publishes_nothing_and_keeps_the_incumbent() {
             service(&storage);
             let _ = storage.service(&mut budget());
         }
-        let (holds, held) = write_holds(&storage);
+        let expected = if failed == 2 {
+            (vec![extents[2]], extents[2].1)
+        } else {
+            (Vec::new(), 0)
+        };
+        let held = expected.1;
         assert_eq!(
-            (holds, held),
-            (vec![extents[2]], extents[2].1),
-            "extent {failed}: the hold set holds the failed fill's extents in pop order to its cap"
+            write_holds(&storage),
+            expected,
+            "extent {failed}: the hold set holds the extent the failed command wrote where the unit cap admits it"
         );
         assert_eq!(
-            storage.domain_report().map(|d| d.free_units),
-            free.map(|free| free - held),
+            pool(&storage).0.free / IO_UNIT,
+            free - held as usize,
             "extent {failed}: every unit of the replacement the hold set leaves is free again"
         );
-        for extent in &extents[..2] {
-            assert!(
+        for (index, extent) in extents.iter().enumerate() {
+            assert_eq!(
                 units_free(&storage, (extent.0, extent.1 as u32)),
-                "extent {failed}: {extent:?} is free again"
+                held == 0 || index != 2,
+                "extent {failed}: extent {index}"
             );
         }
         drop(lease);
@@ -397,17 +404,27 @@ fn a_failed_write_at_any_extent_publishes_nothing_and_keeps_the_incumbent() {
 }
 
 #[test]
-fn a_failed_sequence_at_the_hold_cap_holds_its_last_extent_and_returns_the_rest_as_one_run() {
-    let storage = storage();
+fn a_failed_sequence_at_the_hold_cap_holds_the_failed_extent_it_pops_first_and_returns_the_rest_as_one_run()
+ {
+    let units = 2304;
+    let storage = storage_admitting(units, 3);
     let buffers = arena_with(4, 4);
-    let mut dev = Device::new(&storage, &buffers);
+    let (volume, control) = attach_sized(&storage, &buffers, DEPTH, BUFFER, 16 << 20)
+        .expect("premise: the device holds the volume");
+    let mut dev = Device { volume, control };
     fill_holds(&storage, HOLD_LIMIT - 1);
     let free = pool(&storage).0.free / IO_UNIT;
     let replacement = payload(3, 10);
+    let counts = extent_writes(&storage, replacement.len());
+    let last = counts[0] + counts[1];
     let mut fill = reserve(&storage, &key(1), &replacement);
-    let total = free - pool(&storage).0.free / IO_UNIT;
+    let extents = extents_of(&storage, fill.id().slot_index());
+    assert!(
+        extents.len() == 3 && extents[0].1 <= hold_unit_limit(units as u64),
+        "premise: the unit cap admits each of the three extents: {extents:?}"
+    );
     stream(&mut dev, &mut fill, &replacement, |dev, count, token| {
-        if count == 0 {
+        if count == 0 || count == last {
             dev.control
                 .fault(token, Fault::Status(DeviceStatus::Kernel(-5)));
         }
@@ -421,65 +438,85 @@ fn a_failed_sequence_at_the_hold_cap_holds_its_last_extent_and_returns_the_rest_
     }
     let (holds, held) = write_holds(&storage);
     assert_eq!(
-        holds.len(),
-        HOLD_LIMIT,
-        "the last extent takes the last entry"
+        (holds.len(), holds[HOLD_LIMIT - 1], held),
+        (HOLD_LIMIT, extents[2], extents[2].1),
+        "the last extent, popped first, takes the last entry, and the full set refuses the first extent"
     );
-    let (start, len) = holds[HOLD_LIMIT - 1];
-    assert_eq!(held, len, "the planted entries hold no unit");
     assert_eq!(
         pool(&storage).0.free / IO_UNIT,
-        free - len as usize,
+        free - held as usize,
         "the replacement's other extents are free again"
     );
-    let rest = total as u64 - len;
+    let rest = extents[0].1 + extents[1].1;
     assert!(
-        units_free(&storage, (start - rest, rest as u32)),
-        "the other extents adjoin below the held one and return as one free run"
+        extents[0].0 + rest == extents[2].0 && units_free(&storage, (extents[0].0, rest as u32)),
+        "the first two extents adjoin below the held one and return as one free run"
     );
 }
 
 #[test]
-fn a_failed_sequence_under_the_hold_caps_holds_every_extent_in_pop_order() {
+fn a_failed_sequence_under_the_hold_caps_holds_the_extent_its_failed_command_wrote() {
     let units = 2304;
-    let storage = storage_admitting(units, 3);
-    let buffers = arena_with(4, 4);
-    let (volume, control) = attach_sized(&storage, &buffers, DEPTH, BUFFER, 16 << 20)
-        .expect("premise: the device holds the volume");
-    let mut dev = Device { volume, control };
-    let free = pool(&storage).0.free / IO_UNIT;
-    let replacement = payload(3, 10);
-    let mut fill = reserve(&storage, &key(1), &replacement);
-    let extents = extents_of(&storage, fill.id().slot_index());
-    let total: u64 = extents.iter().map(|extent| extent.1).sum();
-    assert!(
-        extents.len() == 3 && total <= hold_unit_limit(units as u64),
-        "premise: the caps admit each of the three extents: {extents:?}"
-    );
-    stream(&mut dev, &mut fill, &replacement, |dev, count, token| {
-        if count == 0 {
-            dev.control
-                .fault(token, Fault::Status(DeviceStatus::Kernel(-5)));
+    for failed in 0..3 {
+        let storage = storage_admitting(units, 3);
+        let buffers = arena_with(4, 4);
+        let (volume, control) = attach_sized(&storage, &buffers, DEPTH, BUFFER, 16 << 20)
+            .expect("premise: the device holds the volume");
+        let mut dev = Device { volume, control };
+        let free = pool(&storage).0.free / IO_UNIT;
+        let replacement = payload(3, 10);
+        let counts = extent_writes(&storage, replacement.len());
+        let target: usize = counts[..failed].iter().sum::<usize>() + counts[failed] / 2;
+        let mut fill = reserve(&storage, &key(1), &replacement);
+        let extents = extents_of(&storage, fill.id().slot_index());
+        let total: u64 = extents.iter().map(|extent| extent.1).sum();
+        assert!(
+            extents.len() == 3 && total <= hold_unit_limit(units as u64),
+            "premise: the caps admit each of the three extents: {extents:?}"
+        );
+        stream(&mut dev, &mut fill, &replacement, |dev, count, token| {
+            if count == target {
+                dev.control
+                    .fault(token, Fault::Status(DeviceStatus::Kernel(-5)));
+            }
+        });
+        assert!(
+            fill.progress(&dev.volume).failed,
+            "premise: extent {failed}: the set failed"
+        );
+        fill.abort();
+        settle(&mut dev.volume, &dev.control);
+        let mut reclaimed = 0;
+        for _ in 0..8 {
+            service(&storage);
+            reclaimed += storage
+                .service(&mut budget())
+                .map_or(0, |report| report.reclaimed_bytes);
         }
-    });
-    assert!(fill.progress(&dev.volume).failed, "premise: the set failed");
-    fill.abort();
-    settle(&mut dev.volume, &dev.control);
-    for _ in 0..8 {
-        service(&storage);
-        let _ = storage.service(&mut budget());
+        let held = extents[failed];
+        assert_eq!(
+            write_holds(&storage),
+            (vec![held], held.1),
+            "extent {failed}: the hold set holds the extent the failed command wrote and no other"
+        );
+        assert_eq!(
+            pool(&storage).0.free / IO_UNIT,
+            free - held.1 as usize,
+            "extent {failed}: every other unit of the sequence is free again"
+        );
+        for (index, extent) in extents.iter().enumerate() {
+            assert_eq!(
+                units_free(&storage, (extent.0, extent.1 as u32)),
+                index != failed,
+                "extent {failed}: extent {index} is free exactly when its writes did not fail"
+            );
+        }
+        assert_eq!(
+            reclaimed,
+            (total - held.1) as usize * IO_UNIT,
+            "extent {failed}: service reports the bytes it freed and none of the held extent"
+        );
     }
-    let pop_order: Vec<(u64, u64)> = extents.iter().rev().copied().collect();
-    assert_eq!(
-        write_holds(&storage),
-        (pop_order, total),
-        "service holds the last extent first and the first extent last"
-    );
-    assert_eq!(
-        pool(&storage).0.free / IO_UNIT,
-        free - total as usize,
-        "no unit of the failed sequence is free again"
-    );
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

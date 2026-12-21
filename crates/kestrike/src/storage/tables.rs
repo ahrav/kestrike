@@ -54,7 +54,7 @@ use super::blocks::{ArenaLists, BIT_WORDS, BlockArena, ROOT_WORDS};
 use super::config::ValidatedConfig;
 use super::control::{ControlLayout, ControlLayoutOverflow, Field};
 use super::extent::{
-    ExtentAllocator, ExtentLocator, ExtentRoot, HeldPhase, RunNode, index_capacity,
+    ExtentAllocator, ExtentLocator, ExtentRoot, HeldPhase, HoldFloor, RunNode, index_capacity,
     index_table_nodes, space_words,
 };
 use super::free::{self, FreeSlots};
@@ -105,8 +105,9 @@ pub(crate) fn hold_extent(
     locator: ExtentLocator,
     phase: HeldPhase,
     payload: usize,
+    floor: HoldFloor,
 ) -> Option<usize> {
-    match extents.hold(locator, phase, payload) {
+    match extents.hold(locator, phase, payload, floor) {
         Ok(true) => Some(extents.visits()),
         Ok(false) => None,
         Err(_) => panic!("{EXTENT_REFUSED}"),

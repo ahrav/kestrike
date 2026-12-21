@@ -1,5 +1,7 @@
 //! Only device failures and short writes set `WRITE_FAILED` on every live member's slot word in a joined write.
 
+use super::super::super::extent::ExtentLocator;
+use super::super::super::owner_fixture::held_units;
 use super::super::super::volume_fixture::settle;
 use super::super::super::word::WRITE_FAILED;
 use super::super::volume_tests::last_submitted;
@@ -30,6 +32,16 @@ fn marked(
 ) -> bool {
     let pool = storage.live_pool().expect("live");
     pool.word(reservation.id().slot_index()) & WRITE_FAILED != 0
+}
+
+fn recorded(
+    storage: &Storage<TestPlatform>,
+    reservation: &ExtentReservation<'_, TestPlatform>,
+) -> bool {
+    let (start, len) = held_units(storage, reservation.id());
+    let extent = ExtentLocator::new(start, len).expect("a held extent");
+    let pool = storage.live_pool().expect("live");
+    pool.failed_writes.take(extent)
 }
 
 fn quiesce<'a>(
@@ -64,8 +76,8 @@ fn submit<'a>(
     last_submitted(control)
 }
 
-/// Each result reports whether the corresponding one-unit member's slot word holds `WRITE_FAILED` after `end`.
-fn marks_behind(end: End) -> [bool; 2] {
+/// Each result reports whether the corresponding one-unit member's slot word holds `WRITE_FAILED` after `end`, and whether a failed range is recorded on its extent.
+fn marks_behind(end: End) -> [(bool, bool); 2] {
     let storage = joined_storage(JOIN);
     let arena = arena_with(4, 8);
     let (mut volume, control, sets) = joined_pair(&storage, &arena);
@@ -149,7 +161,10 @@ fn marks_behind(end: End) -> [bool; 2] {
     } else {
         every_member_failed(&storage, &volume, &sets, &format!("premise: {end:?}"));
     }
-    [0, 1].map(|index| marked(&storage, &sets[index].0))
+    [0, 1].map(|index| {
+        let member = &sets[index].0;
+        (marked(&storage, member), recorded(&storage, member))
+    })
 }
 
 #[test]
@@ -169,7 +184,7 @@ fn a_device_or_short_failure_marks_every_member_and_each_other_ending_marks_none
         (End::Unwound, false),
         (End::Quiesced, false),
     ] {
-        assert_eq!(marks_behind(end), [mark; 2], "{end:?}");
+        assert_eq!(marks_behind(end), [(mark, mark); 2], "{end:?}");
     }
 }
 
@@ -198,8 +213,11 @@ fn a_failed_command_marks_its_live_member_and_leaves_a_stale_member_s_slot_unmar
             "{plant}: premise: the stale member's record keeps its right"
         );
         assert_eq!(
-            [0, 1].map(|index| marked(&storage, &sets[index].0)),
-            [false, true],
+            [0, 1].map(|index| {
+                let member = &sets[index].0;
+                (marked(&storage, member), recorded(&storage, member))
+            }),
+            [(false, false), (true, true)],
             "{plant}"
         );
     }
@@ -224,7 +242,7 @@ fn a_failed_terminal_under_a_token_the_volume_no_longer_maps_is_stale_and_marks_
         control.fault(token, Fault::Status(EIO));
         settle(&mut volume, &control);
         assert!(
-            !marked(&storage, &reservation),
+            !marked(&storage, &reservation) && !recorded(&storage, &reservation),
             "join {join}: the stale terminal marks nothing"
         );
         assert_eq!(

@@ -692,7 +692,7 @@ fn release_slot(tables: &mut Tables<'_>, slot: usize) {
 /// be current again and the word is the `Free` value the next claim
 /// expects. The record keeps the returned locator, or the sequence handle
 /// naming the freed block, until the next claim overwrites it. Returns the units
-/// returned and the visits the extent allocator and the
+/// returned, how many joined the free set, and the visits the extent allocator and the
 /// arena counted, at most [`Pool::held_work`] for what the slot holds, for
 /// the caller to debit.
 #[inline(always)]
@@ -701,7 +701,7 @@ pub(crate) fn return_extent(
     pool: &Pool,
     slot: usize,
     phase: HeldPhase,
-) -> (u32, usize) {
+) -> Returned {
     assert_eq!(
         tables.step(slot),
         0,
@@ -733,9 +733,10 @@ pub(crate) fn return_extent(
     // and, for a sequence, the arena take back; an extent whose units are not all held is corrupt, and the
     // panic poisons the gate the caller holds.
     let failed = previous & WRITE_FAILED != 0;
-    let (units, visits) = return_held(tables, pool, slot, phase, failed);
+    let returned = return_held(tables, pool, slot, phase, failed);
+    let units = returned.units;
     #[cfg(test)]
-    RETURN_VISITS.with(|total| total.set(total.get() + visits));
+    RETURN_VISITS.with(|total| total.set(total.get() + returned.visits));
     // The extent's return ends membership: a still-linked slot leaves its
     // list and a detached or marked one leaves the counts, from the policy
     // bits the read-modify-write above cleared, so the next incarnation
@@ -753,7 +754,7 @@ pub(crate) fn return_extent(
             retire_units(tables, units);
         }
     }
-    (units, visits)
+    returned
 }
 
 /// Returns every extent `slot` holds, from phase `phase`, to the free set:
@@ -778,15 +779,18 @@ fn return_held(
     slot: usize,
     phase: HeldPhase,
     failed: bool,
-) -> (u32, usize) {
+) -> Returned {
     let tail = tables.tails[slot];
     let returned = match tables.held(slot) {
         Held::Direct(locator) => {
             let payload = pool.extent_payload(locator, Some(tail));
-            (
-                locator.len_units(),
-                give_back(&mut tables.extents(), locator, (phase, payload), failed),
-            )
+            let extents = &mut tables.extents();
+            let (freed, visits) = give_back(extents, pool, locator, (phase, payload), failed);
+            Returned {
+                units: locator.len_units(),
+                freed,
+                visits,
+            }
         }
         Held::Sequence { block, count } => {
             let owner = tables.owner(slot);
@@ -814,8 +818,8 @@ fn return_sequence(
     (block, count, owner): (Block, u32, AllocationId),
     tail: u16,
     (phase, failed): (HeldPhase, bool),
-) -> (u32, usize) {
-    let (mut units, mut visits, mut holding) = (0, 0, failed);
+) -> Returned {
+    let (mut units, mut freed, mut visits) = (0, 0, 0);
     // The run of adjoining popped extents not yet returned: its first and
     // end units and its payload bytes.
     let mut run: Option<(u64, u64, usize)> = None;
@@ -834,16 +838,11 @@ fn return_sequence(
             payload <= locator.len_units() as usize * IO_UNIT,
             "{EXTENT_REFUSED}"
         );
-        if holding {
-            if let Some(held) = hold_extent(&mut extents, locator, phase, payload) {
-                visits += held;
-                if let Some(other) = run.take() {
-                    visits += release_run(&mut extents, other, phase);
-                }
-                continue;
-            }
-            holding = false;
+        if let Some(held) = try_hold(&mut extents, pool, locator, (phase, payload), failed) {
+            visits += held;
+            continue;
         }
+        freed += locator.len_units();
         run = match run {
             Some((low, high, held)) if end == low => Some((start, high, held + payload)),
             Some((low, high, held)) if start == high => Some((low, end, held + payload)),
@@ -861,7 +860,19 @@ fn return_sequence(
     arena
         .free(block, owner, count, &mut steps)
         .expect(SEQUENCE_REFUSED);
-    (units, visits + BlockArena::FREE_STEPS - steps.remaining())
+    Returned {
+        units,
+        freed,
+        visits: visits + BlockArena::FREE_STEPS - steps.remaining(),
+    }
+}
+
+/// `units` counts all returned units; `freed` counts the subset that joined the free set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Returned {
+    pub units: u32,
+    pub freed: u32,
+    pub visits: usize,
 }
 
 /// One extent of a return that service spreads over its visits: the
@@ -870,6 +881,8 @@ fn return_sequence(
 pub(crate) struct ReturnedExtent {
     pub index: u32,
     pub units: u32,
+    /// The returned units that joined the free set.
+    pub freed: u32,
     pub visits: usize,
 }
 
@@ -877,7 +890,9 @@ pub(crate) struct ReturnedExtent {
 /// `count` extents as the slot's record names it, from phase `phase`, when
 /// the prefix holds two or more, and `None` otherwise, when the next return
 /// of the slot is its final one. The extent's charge moves to free:
-/// its payload from `phase`, its padding from waste. The slot, its word,
+/// its payload from `phase`, its padding from waste. On a slot whose word
+/// holds [`WRITE_FAILED`], an extent that shares a unit with a recorded
+/// failed write goes to [`hold_extent`] first. The slot, its word,
 /// its incarnation, its pending membership and its block stay as they
 /// are, and a slot in flight has its in-flight units shrink by the
 /// extent's. The caller holds the gate, has validated that no accessor
@@ -925,10 +940,12 @@ pub(crate) fn return_last(
         payload <= locator.len_units() as usize * IO_UNIT,
         "{EXTENT_REFUSED}"
     );
+    let (freed, visits) = give_back(&mut extents, pool, locator, (phase, payload), failed);
     let extent = ReturnedExtent {
         index,
         units: locator.len_units(),
-        visits: 1 + give_back(&mut extents, locator, (phase, payload), failed),
+        freed,
+        visits: 1 + visits,
     };
     tables.bound_runs();
     tables.queue().returned_part(extent.units, current);
@@ -940,17 +957,37 @@ pub(crate) fn return_last(
     Some(extent)
 }
 
+/// Returns the units freed and the visits counted.
 #[inline(always)]
 fn give_back(
     extents: &mut ExtentAllocator<'_>,
+    pool: &Pool,
     locator: ExtentLocator,
     (phase, payload): (HeldPhase, usize),
     failed: bool,
-) -> usize {
-    if failed && let Some(visits) = hold_extent(extents, locator, phase, payload) {
-        return visits;
+) -> (u32, usize) {
+    match try_hold(extents, pool, locator, (phase, payload), failed) {
+        Some(visits) => (0, visits),
+        None => (
+            locator.len_units(),
+            release_extent(extents, locator, phase, payload),
+        ),
     }
-    release_extent(extents, locator, phase, payload)
+}
+
+#[inline(always)]
+fn try_hold(
+    extents: &mut ExtentAllocator<'_>,
+    pool: &Pool,
+    locator: ExtentLocator,
+    (phase, payload): (HeldPhase, usize),
+    failed: bool,
+) -> Option<usize> {
+    if failed && pool.failed_writes.take(locator) {
+        hold_extent(extents, locator, phase, payload, pool.hold_floor())
+    } else {
+        None
+    }
 }
 
 /// Returns the run `(low, high, payload)` of adjoining extents from phase

@@ -144,6 +144,7 @@ pub(super) struct Pool {
     /// commit, so an attempt that ends before its commit leaves it set for
     /// the storage's life. The close service reads it without the gate.
     pub(super) warm_hold: AtomicBool,
+    pub(super) failed_writes: super::failed_writes::FailedWrites,
 }
 
 impl Pool {
@@ -991,6 +992,14 @@ impl Pool {
     pub(super) fn watermarks(&self) -> Option<VolumeWatermarks> {
         // SAFETY: as for `try_lock`.
         unsafe { self.image.tables.watermarks(&self.control) }
+    }
+
+    /// A hold preserves the clean reserve plus space for the largest record. When maintenance is configured, it also keeps placeable units at or above the low watermark.
+    pub(super) fn hold_floor(&self) -> super::extent::HoldFloor {
+        super::extent::HoldFloor {
+            free_units: self.image.reserve_units + self.image.largest_units,
+            placeable_units: self.watermarks().map_or(0, |marks| marks.low_units),
+        }
     }
 
     /// The volume's pending removal mark.
