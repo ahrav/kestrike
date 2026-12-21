@@ -19,7 +19,9 @@
 //! - EVERY-END-PRINTS: each command's end prints its own line with its raw status, as it is delivered. Once a
 //!   second the run prints the ends since the last such line, or since the serving began, with the longest time
 //!   that passed in them without an end, the driver's controller event and timeout reports, and submits a Report,
-//!   whose line prints the generation, the type and every registrant row from the Report's bytes.
+//!   whose line prints the generation, the type and every registrant row from the Report's bytes. A second that
+//!   passed with no reading of the run's clock has no such lines and no Report: it prints as unsent ahead of the
+//!   next second's lines, and no Report submitted later carries its number.
 //! - The run releases nothing: the pair stays registered and holding behind it, and the lanes' blocks keep the
 //!   last pattern written.
 
@@ -64,7 +66,8 @@ pub(super) struct Summary {
     /// Reports taken, the gate's and the last one among them.
     pub(super) reports: u64,
     /// Reports that did not show the own pair as the one holder, seconds that took no Report because the one
-    /// before was still in flight, and a last Report that a stalled run did not take.
+    /// before was still in flight or because the run read no clock in them, and a last Report that a stalled run
+    /// did not take.
     pub(super) unheld: u64,
     pub(super) event: Option<ControllerEvent>,
     pub(super) timeouts: u64,
@@ -511,6 +514,17 @@ impl<'l, N: Native> Serving<'_, '_, '_, 'l, N> {
             }
         }
     }
+
+    /// Says that second `n` passed with no sample: the run read no clock between the second's time and `now`,
+    /// where a later second's time has come as well. The second took no Report, so it shows no holder and counts
+    /// with the Reports that showed none.
+    fn unsampled(&mut self, n: u64, now: Duration) {
+        self.summary.unheld += 1;
+        self.console.say(format!(
+            "holder report: n {n} at-ms {} unsent: the second passed with no reading of the clock",
+            now.as_millis()
+        ));
+    }
 }
 
 impl<'l, N: Native> Serving<'_, '_, '_, 'l, N> {
@@ -528,10 +542,13 @@ impl<'l, N: Native> Serving<'_, '_, '_, 'l, N> {
 
     /// Keeps each lane's command in flight for `bound` with the lines of each second, then lets each lane end
     /// its round: the read owed for a write that ended is still submitted, and no further write. The first
-    /// second's sample starts here, so it counts no end and no wait of the attach or the gate. It returns early
-    /// where the table lost its device, and [`PATIENCE`] past the bound where a command stays in flight: the stop
-    /// then ends what is outstanding. Returns whether the run may take its last Report: `false` only for that
-    /// stall, where a Report would run ahead of the ends of the commands still in flight.
+    /// second's sample starts here, so it counts no end and no wait of the attach or the gate. A reading of the
+    /// clock samples the newest second whose time has come, and every second ahead of it that had no sample is
+    /// unsent ([`unsampled`](Self::unsampled)): a run that did not run across several seconds takes one sample
+    /// behind them, under the last one's number. It returns early where the table lost its device, and
+    /// [`PATIENCE`] past the bound where a command stays in flight: the stop then ends what is outstanding.
+    /// Returns whether the run may take its last Report: `false` only for that stall, where a Report would run
+    /// ahead of the ends of the commands still in flight.
     fn serve(&mut self, bound: Duration) -> bool {
         let start = (self.console.clock)();
         (self.last, self.ended, self.gap) = (start, 0, Duration::ZERO);
@@ -541,9 +558,13 @@ impl<'l, N: Native> Serving<'_, '_, '_, 'l, N> {
         loop {
             let now = (self.console.clock)();
             let elapsed = now.saturating_sub(start);
-            if self.second <= bound.as_secs() && elapsed >= Duration::from_secs(self.second) {
-                self.tick(self.second, now);
-                self.second += 1;
+            let due = elapsed.as_secs().min(bound.as_secs());
+            if self.second <= due {
+                for passed in self.second..due {
+                    self.unsampled(passed, now);
+                }
+                self.tick(due, now);
+                self.second = due + 1;
             }
             let ending = elapsed >= bound;
             self.polled(if ending { Rearm::Owed } else { Rearm::Next });

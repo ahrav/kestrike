@@ -14,7 +14,7 @@ use super::super::super::disk::attached;
 use super::super::super::disk_tests::{Call, SCRIPT, Scripted, calls, facts};
 use super::super::super::limits::NamespaceFacts;
 use super::holder::{LANES, SPAN, Summary, hold, report_fields};
-use super::station::{Station, limits, scripted};
+use super::station::{Console, STEP, Station, UNIX_MS, limits, scripted};
 use crate::bind::authority_tests::{Placement, Setup};
 use crate::failover::evidence::{Pair, Registrant};
 use crate::failover::restart::LocalSource;
@@ -735,6 +735,67 @@ fn a_second_that_takes_no_report_fails_the_judgement() {
     );
     assert_eq!(ran.summary.unheld, 1, "the second that took no Report");
     let judged = ran.summary.judged().unwrap_err();
+    assert!(judged.contains(" unheld 1 "), "{judged}");
+}
+
+/// A second that passed with no reading of the run's clock is unsent and fails the judgement, and no Report
+/// submitted later carries its number. The clock here steps as a scripted console's does through the first
+/// second's lines and from reading 22 on shows three seconds more: the run did not run across them, and its next
+/// reading stands behind its bound of three seconds. Second 2 passed with no sample, and the sample taken at
+/// that reading is second 3's.
+#[test]
+fn a_second_that_passed_with_no_reading_of_the_clock_is_unsent_and_no_later_report_fills_it() {
+    let bdf = "0000:d2:05.0";
+    let setup = bound(bdf);
+    let (env, arena) = (Environment::detached(), arena());
+    let station = Station {
+        host: setup.host(),
+        lock: &setup.lock,
+        arena: &arena,
+        registration: registration_tests::registered(&env, &arena),
+        config: CONFIG,
+        limits: limits(),
+    };
+    let (mut lines, mut readings) = (Vec::new(), 0);
+    let mut clock = || {
+        readings += 1;
+        STEP * readings + Duration::from_secs(if readings < 22 { 0 } else { 3 })
+    };
+    let mut say = |line: String| lines.push(line);
+    let mut console = Console {
+        unix_ms: UNIX_MS,
+        clock: &mut clock,
+        say: &mut say,
+    };
+    let summary = hold::<Scripted>(station, &Placement, Duration::from_secs(3), &mut console);
+    assert!(!attached().contains(bdf), "the run ends detached");
+    let opening = |prefix: &str| {
+        (lines.iter())
+            .filter(|line| line.starts_with(prefix))
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        opening("holder second: n 1 ").len(),
+        1,
+        "premise: the first second's lines stand ahead of the jump: {lines:?}"
+    );
+    assert_eq!(
+        opening("holder report: n 2 "),
+        ["holder report: n 2 at-ms 5200 unsent: the second passed with no reading of the clock"]
+    );
+    assert!(opening("holder second: n 2 ").is_empty(), "{lines:?}");
+    assert_eq!(
+        opening("holder second: n 3 at-ms 5200 ").len(),
+        1,
+        "{lines:?}"
+    );
+    assert_eq!(
+        (summary.errors, summary.mismatches, summary.unheld),
+        (0, 0, 1),
+        "every command ended in success, and one second took no Report"
+    );
+    let judged = summary.judged().unwrap_err();
     assert!(judged.contains(" unheld 1 "), "{judged}");
 }
 
