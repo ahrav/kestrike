@@ -211,9 +211,11 @@
 //!   begin read and one behind its end read, and reads no port and sends no datagram of the exchange below
 //!   between the two. A snapshot holds, for each port, the five counts the port's read gives, in the port's
 //!   order, or none where the read gave none. It holds the values the read returned and vouches for no more:
-//!   not for a delay with which the device publishes a count, and not for a count where the device's
-//!   statistics command failed without a reset, which the port's read does not tell from one that
-//!   succeeded. The pinger reads its own port by the function its caller gives
+//!   not for a delay with which the device publishes a count. A read whose statistics command failed gives
+//!   none where the end's executable linked a native install built from its commit's patch set, whose ENA
+//!   driver counts no allowance counter as read behind a failed command. The two patch sets of the header
+//!   line's `facts` state that of the pinger's executable, and nothing states it of the responder's. The
+//!   pinger reads its own port by the function its caller gives
 //!   the run, as it reads the clock by its caller's. The responder's port it asks for by one exchange of two
 //!   headers. The ask is a header alone under slot 0 and the pinger's word and names, where a request holds
 //!   its sequence, which of the run's eight bounds it is, counted from one. The responder reads its port on
