@@ -15,8 +15,8 @@
 //! `measure-pair lines --record`, each in a child whose file mode mask is 000: the samples file
 //! and the record hold no permission bit outside 0644. The dry run's standard output is the one
 //! line of the digest of the file it closed, which `measure-pair lines` takes as the file's
-//! stated digest, and a dry run whose standard output takes no byte, a device that is full or a
-//! file at the child's soft file size limit, exits 1.
+//! stated digest, and a dry run whose standard output takes no byte, a device that is full, a
+//! descriptor open for reading alone or a file at the child's soft file size limit, exits 1.
 
 use std::ffi::OsStr;
 use std::fs;
@@ -327,22 +327,30 @@ fn a_samples_file_and_a_record_created_under_a_mask_of_000_hold_no_bit_outside_0
     assert_eq!(held & !0o644, 0, "the record's mode {held:o}");
 
     // A dry run whose line is not printed whole exits 1: its standard output is a device that
-    // takes no byte. The samples file it closed stands.
-    let unprinted = at("unprinted.jsonl");
-    let mut full = Command::new("/bin/sh");
-    full.args(["-c", "exec \"$@\" > /dev/full", "sh", BINARY])
-        .arg(tree())
-        .args(["measure-drive", "dry"])
-        .args(words(
-            &["--plan", "--tape", "--samples"],
-            &[&plan, &tape, &unprinted],
-        ));
-    let output = bounded(full, WITHIN);
-    let notes = String::from_utf8_lossy(&output.stderr).into_owned();
-    assert_eq!(output.status.code(), Some(1), "{notes}");
+    // takes no byte, or a descriptor open for reading alone, whose refusal of a write the
+    // standard library's own handle takes as done. The samples file it closed stands.
     let unwritten = "measure-drive: the line samples_sha256 is not printed whole: ";
-    assert!(notes.starts_with(unwritten), "{notes}");
-    assert_eq!(fs::read(&unprinted).expect("the file stands"), bytes);
+    for (name, redirect) in [
+        ("unprinted.jsonl", "> /dev/full"),
+        ("unwritable.jsonl", "1< /dev/null"),
+    ] {
+        let unprinted = at(name);
+        let mut refused = Command::new("/bin/sh");
+        refused
+            .args(["-c", &format!("exec \"$@\" {redirect}"), "sh", BINARY])
+            .arg(tree())
+            .args(["measure-drive", "dry"])
+            .args(words(
+                &["--plan", "--tape", "--samples"],
+                &[&plan, &tape, &unprinted],
+            ));
+        let output = bounded(refused, WITHIN);
+        let notes = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert_eq!(output.status.code(), Some(1), "{redirect}: {notes}");
+        assert!(notes.starts_with(unwritten), "{redirect}: {notes}");
+        let stands = fs::read(&unprinted).expect("the file stands");
+        assert_eq!(stands, bytes, "{redirect}");
+    }
 
     // The digest is read through the handle the run created the file with, so a mask that
     // leaves the file no permission bit takes nothing from the line: the run writes the same

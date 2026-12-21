@@ -2,8 +2,8 @@
 //! plan, and `dry` on that plan and the workload's tape creates a samples file that holds the three
 //! phases and the closing line, the same bytes at a second run, and gives the line of the
 //! file's digest behind its close alone: the digest of the file it created, whatever the
-//! samples path names by then, and no line where the file's sync fails. `dry` refuses a plan
-//! and a tape of two workload files ahead of the samples file.
+//! samples path names by then, and no line where the file's sync or its read fails. `dry`
+//! refuses a plan and a tape of two workload files ahead of the samples file.
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
@@ -159,6 +159,30 @@ fn a_samples_file_whose_sync_fails_ends_the_dry_run_at_exit_1_with_no_line() {
     assert_eq!(status, 1, "{reason}");
     let unsynced = "\"/dev/null\": the samples file is not synced: ";
     assert!(reason.starts_with(unsynced), "{reason}");
+}
+
+/// A samples file that is not read for its digest ends the dry run at exit 1 with no line. The
+/// file is open for writing alone: the run into it closes and its data syncs, and the first
+/// read of it fails. A dry run that took a failed read as the file's end gives the line of
+/// the digest of no byte, which is the digest of no file the run wrote.
+#[test]
+fn a_samples_file_that_is_not_read_ends_the_dry_run_at_exit_1_with_no_line() {
+    let scratch = Scratch::new("measure-drive-unread");
+    let case = Case::new();
+    let samples = scratch.0.join("samples.jsonl");
+    let file = fs::File::options()
+        .write(true)
+        .create_new(true)
+        .open(&samples);
+    let file = file.expect("the samples file is created");
+    let ended = command::dried_into(&mut StandIn::default(), &case.tape, file, &samples);
+    let (status, reason) = ended.expect_err("the read fails");
+    assert_eq!(status, 1, "{reason}");
+    let unread = format!("{samples:?}: the samples file is not read for its digest: ");
+    assert!(reason.starts_with(&unread), "{reason}");
+    let written = fs::read_to_string(&samples).expect("the samples file reads");
+    let last = written.lines().last().expect("a last line");
+    assert!(last.starts_with("{\"closed\":"), "the run closed: {last}");
 }
 
 /// A text is printed whole only behind a close that reports no error: a filesystem may report

@@ -257,7 +257,9 @@ fn a_row_states_its_place_among_the_admitted_calls_and_the_client_s_count_in_fli
 /// instant for the fourth. A driver that wrote the client's reading as it came, the
 /// row's own start, or an instant held inside the row's span, states another value. An
 /// instant ahead of the run's start is of no request of the run: the client that reports one
-/// broke its interface, and the run stops there with no row of that request.
+/// broke its interface, and the run stops there with no row of that request. The reading that
+/// is the run's start is the first instant of the run: a client that reports it for its first
+/// request, admitted in the microsecond of that reading, is taken, and the row states 0.
 #[test]
 fn a_row_states_the_engine_s_admission_on_the_sample_clock_where_the_client_reported_one() {
     let case = Case::new();
@@ -283,6 +285,12 @@ fn a_row_states_the_engine_s_admission_on_the_sample_clock_where_the_client_repo
         "{ended:?}"
     );
     assert!(file.span("load").rows.iter().all(|row| row.key != first));
+    let mut rig = Rig::put(first, 0, Change::Engine(ORIGIN_US));
+    let file = case.closes(&mut rig);
+    let rows = &file.span("load").rows;
+    let row = rows.iter().find(|row| row.key == first);
+    let row = row.expect("the first fill ends in a row");
+    assert_eq!(row.engine_us, Some(0), "{}", row.line);
 }
 
 /// The first two words of the content of key 0, computed apart from this crate: `splitmix(0)` is

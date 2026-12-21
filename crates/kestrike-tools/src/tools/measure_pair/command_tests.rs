@@ -1157,18 +1157,27 @@ fn a_driver_s_record_states_the_steady_count_in_flight_that_its_rows_state() {
     desk.put("workload.json", &wide);
     let wide = driver_for(&Workload::read(wide.as_bytes()).expect("it reads"), SEED);
     let fifth = rows(&wide, "load").start + 4;
-    let stating = |count: u64| {
+    let stating = |at: usize, count: u64| {
         let mut lines = wide.clone();
-        lines[fifth] = with(&wide[fifth], 11, count);
+        lines[at] = with(&wide[at], 11, count);
         lines
     };
-    let (_, record) = recorded(&desk, &stating(5), "five.json");
+    let (_, record) = recorded(&desk, &stating(fifth, 5), "five.json");
     assert_eq!(held(&record, &["in_flight", "load"]), "4");
     assert_eq!(held(&record, &["in_flight_most", "load"]), "5");
-    let ended = desk.lines(&stating(6), &[]);
+    let ended = desk.lines(&stating(fifth, 6), &[]);
     assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{:?}", ended.err);
     let refusal = "the load phase states 6 requests in flight as its greatest count, and its \
                    stamps force 4 and admit 5";
+    assert!(ended.err[0].ends_with(refusal), "{:?}", ended.err);
+    // The saturation is held to its stamps as the load is. Its GETs start 2,500 microseconds
+    // apart and last 9,900, so its stamps force four requests and admit four: a row of it that
+    // states five, under the concurrency of 6, is refused for its phase's count.
+    let crowded = stating(rows(&wide, "saturation").start + 4, 5);
+    let ended = desk.lines(&crowded, &[]);
+    assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{:?}", ended.err);
+    let refusal = "the saturation phase states 5 requests in flight as its greatest count, and \
+                   its stamps force 4 and admit 4";
     assert!(ended.err[0].ends_with(refusal), "{:?}", ended.err);
 
     let slow = WORKLOAD.replace(
