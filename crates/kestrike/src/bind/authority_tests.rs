@@ -1143,6 +1143,12 @@ fn a_local_record_written_under_a_umask_that_clears_the_owner_s_write_bit_is_one
     super::fixture::in_own_working_directory(|| {
         let mut setup = owner_setup();
         let record = crate::failover::fresh::tests::local_record();
+        fs::remove_file(setup.state.join("authority")).unwrap();
+        assert_eq!(
+            setup.lock.local(),
+            Err(crate::failover::restart::Local::Absent),
+            "premise: the state directory holds no record ahead of the write"
+        );
         // SAFETY: `umask` takes the mask by value and always returns the previous mask.
         let before = unsafe { libc::umask(0o277) };
         let plain = OpenOptions::new()
