@@ -6265,6 +6265,137 @@ fn a_restart_that_meets_another_shard_s_name_behind_its_role_read_parks_on_a_par
     }
 }
 
+/// STOP-BEFORE-WAIT: a restart that refuses with its driver connected reads no record between its refusal and the
+/// caller's stop, and the park behind that stop reads another shard's name for itself. The name lands in the
+/// connect, behind step 1 and ahead of Report #1, so the reread of the volume's record behind that Report refuses
+/// the volume with a request to retire while the fencer holds the driver, which goes to the stop. The case takes
+/// the store double's requests on the volume's record and on the shard's, and the reservation commands the device
+/// double logged, at the connect, in the caller's stop and in each call of `park`, and states each by hand: the
+/// stop stands behind the sequence's own requests and commands alone, and each role read of the park behind the
+/// stop. The park's first read returns the name, and the park publishes a parked status with the label `retire`
+/// ahead of each call of `park`.
+///
+/// In the second row the connect sets the stop request, so the park begins with it set: it reads no role, issues
+/// no store request behind the stop and publishes nothing behind the `Starting` status.
+#[test]
+fn a_refused_restart_reaches_its_stop_ahead_of_every_record_read_behind_its_recovery() {
+    let (shard, holder) = (inputs().shard(), *inputs().holder());
+    let another = crate::net::ownership::Shard::new(shard.get() + 1).unwrap();
+    let (volume, record) = (Key::Volume(holder.volume), Key::Shard(shard));
+    let starting = Status::idle(shard, holder.volume, run(2), Phase::Starting);
+    let parked = Status {
+        ended: Some(Label::Retire),
+        ..Status::idle(shard, holder.volume, run(2), Phase::Parked)
+    };
+    // Each point of a run with the store's requests on the volume's record and on the shard's, counted from the
+    // incarnation's start, and the device's reservation commands. The connect stands behind the role read and
+    // step 1, a read of each record each, and ahead of every command. The stop stands behind the landing's write
+    // of the volume's record, Report #1 and the reread of the volume's record that refuses: no request and no
+    // command stands between that refusal and the stop.
+    let refusal = [
+        ("connect", (2, 2), vec![]),
+        ("stop", (4, 2), vec!["report"]),
+    ];
+    // Each call of `park` stands behind one more role read of the park, a read of each record.
+    let parks = [
+        ("park", (5, 3), vec!["report"]),
+        ("park", (6, 4), vec!["report"]),
+    ];
+    for halts in [false, true] {
+        let (world, link) = (World::warm(false), Link::default());
+        let trace = Rc::new(RefCell::new(Vec::new()));
+        let counted = {
+            let store = world.store.clone();
+            move || {
+                let store = store.0.borrow();
+                (store.requests(&volume), store.requests(&record))
+            }
+        };
+        let from = counted();
+        let point = |name: &'static str| {
+            let (counted, registry) = (counted.clone(), world.registry.clone());
+            let trace = Rc::clone(&trace);
+            move || {
+                let (volume, record) = counted();
+                let requests = (volume - from.0, record - from.1);
+                trace
+                    .borrow_mut()
+                    .push((name, requests, commands(&registry)));
+            }
+        };
+        let (connected, lands) = (point("connect"), world.store.clone());
+        let connecting = Box::new(move || {
+            connected();
+            crate::host::duties::tests::rewrite::<VolumeRecord>(&lands, volume, |held| {
+                VolumeRecord {
+                    shard: Some(another),
+                    ..held
+                }
+            });
+        });
+        let (called, took) = (point("park"), RefCell::new(Vec::new()));
+        let mut turn = || {
+            called();
+            took.borrow_mut().push(link.status.take());
+        };
+        let drive = Drive {
+            connecting,
+            stopping: Box::new(point("stop")),
+            stop_at_connect: halts,
+            park: &mut turn,
+            ..Drive::plain()
+        };
+        let ran = incarnation(&world, &link, drive);
+        let ending = ran.ending.expect("a restart role runs its sequence");
+        assert!(
+            matches!(ending.exit, Exit::Retire(target) if target.attempts == 4),
+            "stop set {halts}: {:?}",
+            ending.exit
+        );
+        assert_eq!(
+            first_word(&ending.open),
+            "restart::Check::Volume",
+            "stop set {halts}: the reread behind Report #1 refuses the volume"
+        );
+        assert_eq!(shard_now(&world.store).attempts, 4, "stop set {halts}");
+        assert_eq!(
+            (ran.custody, ending.stopped, ending.left),
+            (
+                Some(Handed::Driver),
+                Stopped::Custody(Ok(())),
+                Some(Exit::Stopped)
+            ),
+            "stop set {halts}: the stop is handed the fencer's driver and proven, and the park ends on its stop"
+        );
+        let read = [Request::Read(volume), Request::Read(record)];
+        let (points, reads, statuses) = match halts {
+            false => (
+                [&refusal[..], &parks[..]].concat(),
+                [&read[..], &read[..]].concat(),
+                vec![Some(parked); 2],
+            ),
+            true => (refusal.to_vec(), Vec::new(), Vec::new()),
+        };
+        assert_eq!(trace.take(), points, "stop set {halts}");
+        assert_eq!(
+            ran.recorder.take(),
+            reads,
+            "stop set {halts}: the store requests behind the stop are the park's role reads"
+        );
+        assert_eq!(
+            took.take(),
+            statuses,
+            "stop set {halts}: what each call of `park` found in the cell"
+        );
+        let left = link.status.take();
+        assert_eq!(
+            left,
+            halts.then_some(starting),
+            "stop set {halts}: a park that read no role published nothing behind the Starting status"
+        );
+    }
+}
+
 /// A park keeps its parked status in the host's reports under a view period longer than the agent's staleness
 /// bound. The caller's view period is five status periods here. The host's agent turns once in each call of
 /// `park`, a status period apart, over the status the link's cell holds, and seals a report a status period:
