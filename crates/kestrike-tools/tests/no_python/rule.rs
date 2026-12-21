@@ -722,7 +722,7 @@ fn a_line_of_rust_source_that_names_the_interpreter_is_a_fault_whatever_the_port
         "crates/a/src/b.rs: the line of Rust source names a Python interpreter as a program to \
          start: {line}"
     );
-    assert_eq!(faults(&held, &[]), [fault.clone()]);
+    assert_eq!(faults(&held, &[]), [fault.as_str()]);
     let row = format!(
         "crates/a/src/b.rs: the port list names a line the file does not hold; remove its row \
          from the list: {line}"
