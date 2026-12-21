@@ -384,6 +384,8 @@ mod same_boot_replacement_tests;
 mod serial_kind_tests;
 mod serve;
 #[cfg(test)]
+mod serve_class_order_tests;
+#[cfg(test)]
 mod serve_clone_tests;
 #[cfg(test)]
 mod serve_data_crc_tests;

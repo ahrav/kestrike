@@ -10,7 +10,7 @@
 //! - A DATA fragment's body crc is the crc32c of exactly the payload bytes it carries, derived at staging from the verified checksums of the record windows its chunks span and the bytes of the partial windows at its ends ([`Chunk::crc`]); the chunk's checksums stay in the core's table for the chunk's row while the chunk is retained.
 //! - A chunk stays retained until the receipt base passes its last fragment, or its request ends, and every device reference to its buffer returned; [`ServeCore::reap`] drops such chunks, visiting only requests whose holding bit is set, with no further ACK. A request holds at most [`BUFFERS_PER_READ`] distinct backing buffers, plus one for each read command beyond the first the core lets a request hold outstanding or granted, across retained chunks, chunks a device still reads, and its outstanding or granted read commands; the next command is granted only within that bound, wherever the client's cumulative grant stands, so a read keeps its buffers full while its client drains them, and each released chunk frees the buffer of one more command.
 //! - A fragment's first send needs the client's cumulative grant to exceed its index; a retransmission needs no grant. Every datagram takes one pacing token from its peer and its wire bytes from the core's egress [`Shaper`] at staging, whose rate the caller's [`control`](ServeCore::control) steps settle just below the share of the host's bandwidth allowance whose bursts the allowance queues; a frame stages only when both admit it. The request the shaper refused keeps its turn, and the next data round visits it once the bucket holds its frame's bytes. A data round that stages nothing because the shaper refused it after its poll's replies runs before the replies of every following poll until a data round stages a frame or ends with no request waiting, and over those polls replies spend only the bytes above the refused frame's need, so the frame's credit accumulates however small the refill between polls and however many replies arrive; then the next poll's replies spend first again.
-//! - Each poll stages one batch, and the caller reports its sent prefix. A data round visits the ready requests in table-slot order from its cursor and sends up to [`DATA_BURST`] frames of each visited request before it moves on. Visits throttled by the shaper or partly covered by the sent prefix keep their sent-frame count across polls, so the per-visit limit holds across polls. A visit the pacer stops before it stages a frame leaves the cursor where the visit found it. Unsent frames regain their pre-staging state, pacing tokens and shaper bytes. Reply and data rounds resume at their earliest unsent frames, and a round the shaper throttles resumes at the throttled source. A COMPLETE in the sent prefix ends its request.
+//! - Each poll stages one batch, and the caller reports its sent prefix. A data round visits the ready requests of the lowest size class that has one, in table-slot order from that class's cursor, and sends up to [`DATA_BURST`] frames of each visited request before it moves on; a request's class is the lowest whose bound of `DATA_BURST << class` fragments covers the fragments its client has not acknowledged, so the requests nearest their end send first and the requests of one class take turns. Visits throttled by the shaper or partly covered by the sent prefix keep their sent-frame count across polls, each in its class, so the per-visit limit holds across polls. A visit the pacer stops before it stages a frame leaves its class's cursor where the visit found it. Unsent frames regain their pre-staging state, pacing tokens and shaper bytes. Reply and data rounds resume at their earliest unsent frames, and a round the shaper throttles resumes at the throttled source. A COMPLETE in the sent prefix ends its request.
 //! - An ACK that names another manifest, lowers the base or the grant, acknowledges an unsent fragment, or grants more than the window above its base changes nothing.
 //! - An ACK's receipt mask names the fragments the client holds above its base; the fragments below the highest held one that the mask leaves out are holes, and the core queues them for resending ahead of new fragments, at most once per guard interval per request, so one lost fragment costs about a round trip instead of a retry interval; the guard is [`HOLE_GUARD_US`] before a request's first round and before the first round after its receipt base advances, and doubles with each further round while the base stands, up to [`HOLE_GUARD_DOUBLINGS`] times, so a request whose holes lie on a flow that delivers nothing resends into that flow at lengthening intervals; a hole round never names an unsent fragment, and a mask that does is stale. Retries restart from the receipt base after a wait without progress that starts at `retry_us` and doubles with each retry since the request's last progress, up to [`RETRY_DOUBLINGS`](super::RETRY_DOUBLINGS) times, at most `attempts` times, and clear the queued holes; the deadline and attempt exhaustion end the request with one ERROR. A duplicate GET with the same fingerprint and session tightens the deadline and requeues the unacknowledged work of the live request and its one read, or replays the cached terminal; a duplicate from the same session with another fingerprint is refused `ConflictingRequest`, and one from another session is refused `SessionMismatch` while the request is live and dropped with no reply once it ended.
 //! - A logical end stops every send except a queued ERROR at once and drops every retained chunk no device reads. The request keeps its table slot and peer share, draining, until three conditions hold together: its ERROR, if any, was sent or cleared by a matching CANCEL or the session's retirement; every device reference to its chunks returned; and the caller's drain predicate proves its read drained.
@@ -49,6 +49,11 @@ pub const HOLE_GUARD_DOUBLINGS: u8 = 8;
 pub const DATA_BURST: usize = 8;
 
 const _: () = assert!(DATA_BURST <= u8::MAX as usize);
+
+/// Size classes of the data round. A request is of the lowest class `c` whose bound of `DATA_BURST << c` fragments covers the fragments its client has not acknowledged, and of the last class when no bound covers them; a request without a manifest is of class 0. A data round visits the ready requests of the lowest class that has one, so a request that can finish within one visit never waits behind a longer transfer (shortest remaining processing time first, in classes).
+const CLASSES: usize = 8;
+
+const _: () = assert!(CLASSES >= 1 && CLASSES <= u8::MAX as usize);
 
 /// Timing and limits of the owner's transfers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -548,16 +553,22 @@ pub struct ServeCore {
     reply_busy: Box<[u64]>,
     /// The first peer the next reply round visits.
     reply_cursor: u16,
-    /// The first request slot the next data round visits.
-    cursor: u32,
-    /// The slot whose visit the next data round continues, and the frames that visit already sent.
-    open_burst: Option<(u32, u8)>,
+    /// For each size class, the first request slot the class's next visit considers.
+    cursors: [u32; CLASSES],
+    /// For each size class, the slot whose visit the class's next visit continues, and the frames that visit already sent.
+    open_bursts: [Option<(u32, u8)>; CLASSES],
     /// At most every unended request's due time, so a tick before it returns at once.
     tick_due_us: u64,
     /// One bit per table slot, set for every request that may have a frame to send; a data round visits only set slots and clears a bit whose request has none.
     ready: Box<[u64]>,
     /// Set bits in `ready`.
     ready_count: u32,
+    /// Each table slot's size class: that of its request's unacknowledged fragments, set at admission, at the manifest's binding and at each accepted ACK.
+    class_of: Box<[u8]>,
+    /// One ready set per size class, each of `ready`'s length, class `c` at words `c * len..(c + 1) * len`: a slot's bit is set in its class's set exactly while it is set in `ready`, and in no other class's set.
+    class_ready: Box<[u64]>,
+    /// Set bits in each class's ready set.
+    class_counts: [u32; CLASSES],
     /// Ready bits a data round set aside for requests whose peer was out of pacing tokens; empty between polls.
     deferred: Box<[u64]>,
     /// Each table slot's due time: for an unended request, at most its deadline and, unless it is disarmed, its retry from its last progress; `u64::MAX` for a free slot or an ended request.
@@ -615,7 +626,8 @@ impl ServeCore {
             )?
             .checked_add(usize::from(peers) * size_of::<(u32, u32)>())?
             .checked_add(Self::ready_words(u32::from(peers)) * size_of::<u64>())?
-            .checked_add(4 * Self::ready_words(request_slots) * size_of::<u64>())?
+            .checked_add((4 + CLASSES) * Self::ready_words(request_slots) * size_of::<u64>())?
+            .checked_add(request_slots as usize)?
             .checked_add((request_slots as usize) * size_of::<u64>())?
             .checked_add((batch as usize).checked_mul(size_of::<Staged>())?)
     }
@@ -687,11 +699,14 @@ impl ServeCore {
             put_results: 0,
             reply_busy: vec![0; Self::ready_words(u32::from(peers))].into_boxed_slice(),
             reply_cursor: 0,
-            cursor: 0,
-            open_burst: None,
+            cursors: [0; CLASSES],
+            open_bursts: [None; CLASSES],
             tick_due_us: u64::MAX,
             ready: vec![0; words].into_boxed_slice(),
             ready_count: 0,
+            class_of: vec![0; request_slots as usize].into_boxed_slice(),
+            class_ready: vec![0; CLASSES * words].into_boxed_slice(),
+            class_counts: [0; CLASSES],
             deferred: vec![0; words].into_boxed_slice(),
             due,
             ended: vec![0; words].into_boxed_slice(),
@@ -746,26 +761,57 @@ impl ServeCore {
     /// Marks request `id` as possibly having a frame to send.
     #[inline]
     fn mark(&mut self, id: RequestId) {
-        let slot = usize::from(id.slot());
-        let (word, bit) = (&mut self.ready[slot / 64], 1 << (slot % 64));
-        self.ready_count += u32::from(*word & bit == 0);
-        *word |= bit;
+        self.set_ready(usize::from(id.slot()));
         self.egress_need = 0;
+    }
+
+    /// Sets table slot `slot`'s ready bit, in `ready` and in its class's set.
+    #[inline]
+    fn set_ready(&mut self, slot: usize) {
+        let (word, bit) = (&mut self.ready[slot / 64], 1 << (slot % 64));
+        if *word & bit == 0 {
+            *word |= bit;
+            self.ready_count += 1;
+            let class = usize::from(self.class_of[slot]);
+            self.class_ready[class * self.ready.len() + slot / 64] |= bit;
+            self.class_counts[class] += 1;
+        }
     }
 
     #[inline]
     fn unmark(&mut self, slot: u32) {
         let slot = slot as usize;
         let (word, bit) = (&mut self.ready[slot / 64], 1 << (slot % 64));
-        self.ready_count -= u32::from(*word & bit != 0);
-        *word &= !bit;
+        if *word & bit != 0 {
+            *word &= !bit;
+            self.ready_count -= 1;
+            let class = usize::from(self.class_of[slot]);
+            self.class_ready[class * self.ready.len() + slot / 64] &= !bit;
+            self.class_counts[class] -= 1;
+        }
         self.egress_need = 0;
     }
 
-    /// The first set ready bit at or after `from`, wrapping once to the slots before it.
+    /// Gives table slot `slot` the size class `class`, moving a set ready bit to that class's set.
     #[inline]
-    fn next_ready(&self, from: u32) -> Option<u32> {
-        next_set_wrapping(&self.ready, from)
+    fn classify(&mut self, slot: usize, class: u8) {
+        let old = std::mem::replace(&mut self.class_of[slot], class);
+        let (words, bit) = (self.ready.len(), 1 << (slot % 64));
+        if old != class && self.ready[slot / 64] & bit != 0 {
+            self.class_ready[usize::from(old) * words + slot / 64] &= !bit;
+            self.class_counts[usize::from(old)] -= 1;
+            self.class_ready[usize::from(class) * words + slot / 64] |= bit;
+            self.class_counts[usize::from(class)] += 1;
+        }
+    }
+
+    /// The slot a data round visits next and its class: of the lowest class with a ready slot, the first ready slot at or after the class's cursor, wrapping once to the slots before it.
+    #[inline]
+    fn next_ready(&self) -> Option<(usize, u32)> {
+        let class = self.class_counts.iter().position(|&count| count > 0)?;
+        let words = self.ready.len();
+        let set = &self.class_ready[class * words..][..words];
+        next_set_wrapping(set, self.cursors[class]).map(|slot| (class, slot))
     }
 
     /// Queues `reply` on its peer's ring and returns whether the ring took it; a full ring, or a peer outside the core, drops it and counts the drop.
@@ -992,6 +1038,8 @@ impl ServeCore {
                 return self.refuse(&ask, Status::RequestPressure);
             }
         };
+        // A fresh request has no manifest, which is class 0, whatever class the slot's last request left.
+        self.classify(usize::from(table.slot()), 0);
         self.report.requests += 1;
         // The due time covers a retry from admission too, so a wait that starts before it passes needs no arming.
         self.arm(
@@ -1308,11 +1356,13 @@ impl ServeCore {
                 }
                 serve.manifest = Some(manifest);
                 serve.start_due = true;
+                let class = size_class(serve);
                 // The request now waits on the START receipt; a disarmed request arms its retry from its last progress.
                 if std::mem::take(&mut serve.disarmed) {
                     let retry_at = serve.retry_from_progress(self.config.retry_us);
                     self.arm(id, retry_at);
                 }
+                self.classify(usize::from(id.slot()), class);
                 self.mark(id);
                 true
             }
@@ -1465,6 +1515,8 @@ impl ServeCore {
         if serve.base == manifest.count() && serve.read_complete {
             serve.complete_due = true;
         }
+        let class = size_class(serve);
+        self.classify(usize::from(table.slot()), class);
         self.mark(table);
         self.set_holding(usize::from(table.slot()), holding);
         if earlier {
@@ -1626,11 +1678,10 @@ impl ServeCore {
         serve.disarmed = false;
         serve.start_due = false;
         self.egress_need = 0;
-        if self
-            .open_burst
-            .is_some_and(|(slot, _)| slot == u32::from(id.slot()))
-        {
-            self.open_burst = None;
+        for open in &mut self.open_bursts {
+            if open.is_some_and(|(slot, _)| slot == u32::from(id.slot())) {
+                *open = None;
+            }
         }
         // Chunks a device still reads stay until their last reference returns; `reap` drops them.
         let holding = serve.reap();
@@ -1874,7 +1925,7 @@ impl ServeCore {
         }
     }
 
-    /// The shaper ends the round before any visit while its bucket holds fewer bytes than it last refused the cursor's request. With no request marked ready, the round stages nothing and preserves the cursor and `open_burst`.
+    /// The shaper ends the round before any visit while its bucket holds fewer bytes than it last refused the cursor's request. With no request marked ready, the round stages nothing and preserves the cursors and the open bursts.
     /// Returns whether the shaper ended the round before it staged a frame.
     #[inline(always)]
     fn stage_requests<C: Chunk, F>(
@@ -1893,7 +1944,7 @@ impl ServeCore {
         self.visit_ready(requests, now_us, budget)
     }
 
-    /// Each visit stages up to [`DATA_BURST`] frames for a ready request, starting at the cursor. The round ends when `budget` frames are staged, when every ready request has staged its last frame or waits on its peer's pacer for this round, or when the shaper throttles a frame. Throttling saves the visit's staged-frame count in `open_burst` and positions the next poll at the throttled slot. The round's first visit continues `open_burst` if the visit reaches that burst's slot.
+    /// Each visit stages up to [`DATA_BURST`] frames for a ready request: of the lowest size class that has a ready request, the first at or after the class's cursor. The round ends when `budget` frames are staged, when every ready request has staged its last frame or waits on its peer's pacer for this round, or when the shaper throttles a frame. Throttling saves the visit's staged-frame count in its class's open burst and positions the class's next visit at the throttled slot. A class's next visit continues the class's open burst if it reaches that burst's slot, so a visit that a lower class's requests interrupt keeps its count.
     /// Returns whether the shaper ended the round before it staged a frame.
     fn visit_ready<C: Chunk, F>(
         &mut self,
@@ -1906,25 +1957,24 @@ impl ServeCore {
         let mut moved: Option<(usize, usize)> = None;
         let mut throttled = false;
         let slots = requests.table().slots();
-        let mut open = self.open_burst.take();
-        'round: while self.staged.len() < budget && self.ready_count > 0 {
-            let Some(slot) = self.next_ready(self.cursor) else {
+        'round: while self.staged.len() < budget {
+            let Some((class, slot)) = self.next_ready() else {
                 break;
             };
-            let resumed = match open.take() {
+            let resumed = match self.open_bursts[class].take() {
                 Some((at, sent)) if at == slot => sent,
                 _ => 0,
             };
-            let found = self.cursor;
-            self.cursor = if slot + 1 == slots { 0 } else { slot + 1 };
+            let found = self.cursors[class];
+            self.cursors[class] = if slot + 1 == slots { 0 } else { slot + 1 };
             let mut burst = resumed;
             while usize::from(burst) < DATA_BURST && self.staged.len() < budget {
                 match self.stage_one(requests, slot, burst, now_us) {
                     Step::Sent => burst += 1,
                     Step::Throttled => {
                         // Throttling preserves the request's turn and accumulated burst count across polls.
-                        self.cursor = slot;
-                        self.open_burst = Some((slot, burst));
+                        self.cursors[class] = slot;
+                        self.open_bursts[class] = Some((slot, burst));
                         throttled = true;
                         break 'round;
                     }
@@ -1935,9 +1985,9 @@ impl ServeCore {
                     Step::Paced => {
                         if burst == resumed {
                             // A visit that staged nothing leaves the cursor where it found it, so the request keeps its turn.
-                            self.cursor = found;
+                            self.cursors[class] = found;
                             if resumed > 0 {
-                                self.open_burst = Some((slot, resumed));
+                                self.open_bursts[class] = Some((slot, resumed));
                             }
                         }
                         let word = self.defer(slot);
@@ -1953,14 +2003,11 @@ impl ServeCore {
         if let Some((low, high)) = moved {
             self.restore(low..=high);
         }
-        if open.is_some() {
-            self.open_burst = open;
-        }
         throttled && self.staged.len() == staged_before
     }
 
     /// Ends the requests whose COMPLETE is among the first `taken` staged frames and counts their terminals and hole resends; every later frame goes back to where it was staged from, its pacing token and shaper bytes refunded, so the next poll offers it again.
-    /// Restoring unaccepted frames newest first restores each request's state before its earliest unaccepted frame. This order leaves `reply_cursor` and `cursor` at the earliest unaccepted reply and request sources, where the next poll starts.
+    /// Restoring unaccepted frames newest first restores each request's state before its earliest unaccepted frame. This order leaves `reply_cursor` and each class's cursor at the earliest unaccepted reply and request sources, where the next poll starts.
     fn settle<C: Chunk, F>(&mut self, requests: &mut Requests<C, F>, taken: usize, now_us: u64) {
         let staged = std::mem::take(&mut self.staged);
         for frame in &staged[..taken] {
@@ -2006,8 +2053,9 @@ impl ServeCore {
                 | Source::Error(id, _)
                 | Source::Data { id, .. } => {
                     let slot = u32::from(id.slot());
-                    self.cursor = slot;
-                    self.open_burst = Some((slot, frame.burst));
+                    let class = usize::from(self.class_of[usize::from(id.slot())]);
+                    self.cursors[class] = slot;
+                    self.open_bursts[class] = Some((slot, frame.burst));
                     // The round may have cleared the request's ready bit once it had staged every frame it had; the frame it gets back sets it again.
                     self.mark(id);
                 }
@@ -2081,12 +2129,14 @@ impl ServeCore {
         slot / 64
     }
 
-    /// Returns the deferred bits of `words` to the ready set; a bit already set counts zero, so `ready_count` stays the set's population.
+    /// Returns the deferred bits of `words` to the ready set, each in its slot's class; a bit already set counts zero, so the ready counts stay the sets' populations.
     fn restore(&mut self, words: std::ops::RangeInclusive<usize>) {
         for word in words {
-            let bits = std::mem::take(&mut self.deferred[word]);
-            self.ready_count += (bits & !self.ready[word]).count_ones();
-            self.ready[word] |= bits;
+            let mut bits = std::mem::take(&mut self.deferred[word]);
+            while bits != 0 {
+                self.set_ready(word * 64 + bits.trailing_zeros() as usize);
+                bits &= bits - 1;
+            }
         }
     }
 
@@ -2290,11 +2340,14 @@ impl Clone for ServeCore {
             put_results,
             reply_busy,
             reply_cursor,
-            cursor,
-            open_burst,
+            cursors,
+            open_bursts,
             tick_due_us,
             ready,
             ready_count,
+            class_of,
+            class_ready,
+            class_counts,
             deferred,
             due,
             ended,
@@ -2327,11 +2380,14 @@ impl Clone for ServeCore {
             put_results: *put_results,
             reply_busy: reply_busy.clone(),
             reply_cursor: *reply_cursor,
-            cursor: *cursor,
-            open_burst: *open_burst,
+            cursors: *cursors,
+            open_bursts: *open_bursts,
             tick_due_us: *tick_due_us,
             ready: ready.clone(),
             ready_count: *ready_count,
+            class_of: class_of.clone(),
+            class_ready: class_ready.clone(),
+            class_counts: *class_counts,
             deferred: deferred.clone(),
             due: due.clone(),
             ended: ended.clone(),
@@ -2368,11 +2424,14 @@ impl std::fmt::Debug for ServeCore {
             put_results,
             reply_busy,
             reply_cursor,
-            cursor,
-            open_burst,
+            cursors,
+            open_bursts,
             tick_due_us,
             ready,
             ready_count,
+            class_of,
+            class_ready,
+            class_counts,
             deferred,
             due,
             ended,
@@ -2402,11 +2461,14 @@ impl std::fmt::Debug for ServeCore {
             .field("put_results", put_results)
             .field("reply_busy", reply_busy)
             .field("reply_cursor", reply_cursor)
-            .field("cursor", cursor)
-            .field("open_burst", open_burst)
+            .field("cursors", cursors)
+            .field("open_bursts", open_bursts)
             .field("tick_due_us", tick_due_us)
             .field("ready", ready)
             .field("ready_count", ready_count)
+            .field("class_of", class_of)
+            .field("class_ready", class_ready)
+            .field("class_counts", class_counts)
             .field("deferred", deferred)
             .field("due", due)
             .field("ended", ended)
@@ -2499,6 +2561,11 @@ impl ServeCore {
                 ready || next_frame(serve).is_none(),
                 "slot {slot} has a frame but no ready bit"
             );
+            assert_eq!(
+                self.class_of[slot],
+                size_class(serve),
+                "slot {slot}'s size class is its request's"
+            );
             assert_eq!(ended, serve.ended, "slot {slot}'s ended bit");
             assert!(
                 serve.holes == 0
@@ -2547,6 +2614,22 @@ impl ServeCore {
         }
         let ready: u32 = self.ready.iter().map(|word| word.count_ones()).sum();
         assert_eq!(self.ready_count, ready, "the ready count matches the set");
+        let words = self.ready.len();
+        for class in 0..CLASSES {
+            let set = &self.class_ready[class * words..][..words];
+            let members: u32 = set.iter().map(|word| word.count_ones()).sum();
+            assert_eq!(
+                self.class_counts[class], members,
+                "class {class}'s ready count matches its set"
+            );
+            for slot in 0..requests.table().slots() as usize {
+                assert_eq!(
+                    bit(set, slot),
+                    bit(&self.ready, slot) && usize::from(self.class_of[slot]) == class,
+                    "slot {slot}'s ready bit stands in its class's set alone"
+                );
+            }
+        }
         let holders: u32 = self.holding.iter().map(|word| word.count_ones()).sum();
         assert_eq!(self.holders, holders, "the holder count matches the set");
         assert!(
@@ -2805,6 +2888,19 @@ fn unbind_sent<C, F>(requests: &mut Requests<C, F>, id: RequestId) {
             requests.unbind(peer, wire.slot(), id);
         }
     }
+}
+
+/// The size class of `serve`: the lowest class whose bound covers the fragments its client has not acknowledged, the last class when none does, and 0 without a manifest.
+#[inline(always)]
+fn size_class<C>(serve: &Serve<C>) -> u8 {
+    let left = serve
+        .manifest
+        .map_or(0, |manifest| manifest.count().saturating_sub(serve.base));
+    // The visits of `DATA_BURST` frames that send `left` fragments, at least one.
+    let visits = left.div_ceil(DATA_BURST as u32).max(1);
+    // The lowest `c` with `visits <= 1 << c`.
+    let class = u32::BITS - (visits - 1).leading_zeros();
+    class.min(CLASSES as u32 - 1) as u8
 }
 
 /// The frame request `serve` sends next: an ERROR, then START, then COMPLETE, then the next DATA fragment: the lowest queued hole, else the retransmission round's next, else the first send the grant admits. The caller stages a DATA fragment only once [`cover`] finds its bytes retained.
