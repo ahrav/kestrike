@@ -141,8 +141,14 @@ fn unformed(entry: &Value) -> Option<String> {
     Some(lacks.to_owned())
 }
 
-fn taken(value: &Value, at: &str) -> Result<Taken, String> {
-    let step = object(Some(value), at)?;
+/// `taken` reads the member at the place `index` of `steps`, counted from 0. A sentence on the
+/// member names that place and, where the member's `step` reads, the step it names: the checks
+/// name a step by its number, and a place in the list is no step's number.
+fn taken(value: &Value, index: usize) -> Result<Taken, String> {
+    let at = format!("item {index} of `steps`");
+    let step = object(Some(value), &at)?;
+    let named = number(step, &at, "step")?;
+    let at = &format!("{at}, the member of step {named},");
     let place = format!("`precondition` of {at}");
     let precondition = object(step.get("precondition"), &place)?;
     let Some(Value::Bool(holds)) = precondition.get("holds") else {
@@ -152,7 +158,7 @@ fn taken(value: &Value, at: &str) -> Result<Taken, String> {
     string(step, at, "taken_at")?;
     string(step, at, "prepared_by")?;
     Ok(Taken {
-        step: number(step, at, "step")?,
+        step: named,
         title: string(step, at, "title")?.to_owned(),
         holds: *holds,
         result: string(step, at, "result")?.to_owned(),
@@ -202,7 +208,7 @@ pub fn read(text: &str) -> Result<Record, String> {
     let steps = list(record, "the record", "steps")?
         .iter()
         .enumerate()
-        .map(|(index, step)| taken(step, &format!("item {index} of `steps`")))
+        .map(|(index, step)| taken(step, index))
         .collect::<Result<_, _>>()?;
     let at = format!("`{MARKED}`");
     let marked = match record.get(MARKED) {

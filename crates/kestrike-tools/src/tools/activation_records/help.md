@@ -112,7 +112,11 @@ Exit 2 prints one line on standard error where the record or the runbook gives n
   tree takes more memory than the reader may reserve, repeats a key, holds a member `step` with
   a number behind it under another key than `step11`, or holds a member other than `step11`,
   outside an evidence entry, that is absent, or one that is blank, a text with a lone surrogate,
-  an integer outside 0 to 2^64 - 1 or of another JSON type than its form. The tree's reservation
+  an integer outside 0 to 2^64 - 1 or of another JSON type than its form. The line names the
+  first such member. It names a member of `steps` by its place in the list, counted from 0,
+  and by the step that member names, as in "item 3 of `steps`, the member of step 4,": the
+  place is no step's number. A member whose `step` gives no number has its place alone. The
+  tree's reservation
   is the one the tool answers with a status: behind it the tool copies the texts it keeps, of a
   record of at most 16777216 bytes, and a copy the allocator refuses ends the process;
 - a REV that names no single commit (one with a path behind a colon names a tree or a file), a

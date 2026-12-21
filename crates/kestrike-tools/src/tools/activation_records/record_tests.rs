@@ -154,6 +154,32 @@ fn a_record_without_a_member_of_its_form_is_unread() {
             );
         }
     }
+    // A member of `steps` is named by its place in the list, counted from 0, and by the step it
+    // names, which is how the checks' lines name it. A member with no `step` to read has its
+    // place alone.
+    let place = "item 1 of `steps`, the member of step 2,";
+    let found = read(&without(&["steps", "1"], "prepared_by")).expect_err("prepared_by");
+    assert_eq!(found, format!("{place} holds no text `prepared_by`"));
+    let found = read(&without(&["steps", "1"], "precondition")).expect_err("precondition");
+    assert_eq!(found, format!("`precondition` of {place} is no object"));
+    let found = read(&without(&["steps", "1", "precondition"], "holds")).expect_err("holds");
+    let holds = format!("`precondition` of {place} holds no true or false `holds`");
+    assert_eq!(found, holds);
+    let found = read(&without(&["steps", "1"], "step")).expect_err("step");
+    assert_eq!(found, "item 1 of `steps` holds no number `step` from 0 up");
+    // The place is no step's number less one: in a record without its first step's member,
+    // the member at place 0 is step 2's.
+    let mut record = json::parse(&without(&["steps", "1"], "taken_at")).expect("JSON");
+    let Value::Object(members) = &mut record else {
+        panic!("the record is an object");
+    };
+    let Some(Value::Array(steps)) = members.get_mut("steps") else {
+        panic!("the record's `steps` is a list");
+    };
+    drop(steps.remove(0));
+    let found = read(&json::dump(&record)).expect_err("taken_at");
+    let second = "item 0 of `steps`, the member of step 2, holds no text `taken_at`";
+    assert_eq!(found, second);
 }
 
 #[test]
