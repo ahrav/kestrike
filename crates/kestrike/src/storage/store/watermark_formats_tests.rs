@@ -11,7 +11,7 @@ use std::path::Path;
 use sha2::{Digest, Sha256};
 
 use super::{
-    ENTRY, Entry, FREE, FileLog, LOAD_LIMIT, Mark, Presence, SLOT, Watermark, sealed, slot,
+    ENTRY, Entry, FORMAT, FREE, FileLog, LOAD_LIMIT, Mark, Presence, SLOT, Watermark, sealed, slot,
 };
 use crate::failover::records::{CodecError, NamedCheckpoint};
 use crate::net::ownership::{Shard, ShardGeneration};
@@ -482,6 +482,26 @@ fn body_of_free() -> [u8; BODY] {
     let mut free = [0; BODY];
     free[0] = FREE;
     free
+}
+
+/// The decode returns each mark's slot index for a file of the format this build writes in place, which a reload
+/// keeps for in-place raises, and no index for a file of the other format it reads, which a reload replaces
+/// whole. The two committed files hold the same marks; the marks of a file fill a prefix of its slots, so the
+/// indices of the written format's file are the slots below its number of marks, one each.
+#[test]
+fn the_decode_keeps_slot_indices_for_a_file_of_the_written_format_alone() {
+    let marks = committed().len();
+    for file in [V2, V3] {
+        let (decoded, indices, _, version) = Watermark::decode_slots(file).unwrap();
+        assert_eq!(decoded.marks.len(), marks, "format {version}: its marks");
+        let mut slots: Vec<usize> = indices.into_values().collect();
+        slots.sort_unstable();
+        let kept: Vec<usize> = match version == FORMAT {
+            true => (0..marks).collect(),
+            false => Vec::new(),
+        };
+        assert_eq!(slots, kept, "format {version}: the slot indices kept");
+    }
 }
 
 /// Writes `bytes` to a new file at `path` with mode 0600, the mode of a log file, whatever the umask of the
@@ -977,8 +997,8 @@ fn the_reload_of_the_largest_format_3_file_that_loads_keeps_every_mark_in_a_tabl
     expected.marks.extend(marks);
 
     let mut log = FileLog::new(path.clone()).unwrap();
-    // A load reads the 128 MiB file whole. The bytes this thread holds at their most during it are the file, the
-    // marks and the decoder's slot map.
+    // A load reads the 128 MiB file whole. The bytes this thread holds at their most during it are the file and
+    // the marks.
     let live = crate::instrument::live_bytes();
     crate::instrument::reset_peak();
     let loaded = log.load().map_err(|error| error.kind());

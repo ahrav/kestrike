@@ -495,10 +495,11 @@ impl Watermark {
         Self::decode_slots(bytes).map(|(mark, ..)| mark)
     }
 
-    /// Decodes as [`Watermark::decode`] does, and also returns each mark's slot index, the slot count and the
-    /// file's format version. A [`FileLog`] reload of a [`FORMAT`] file keeps the indices and the slot count for
-    /// in-place raises. A reload of a file of another version converts it: it keeps the slot count alone and takes
-    /// the indices of the file it records, whose marks lie in key order.
+    /// Decodes as [`Watermark::decode`] does, and also returns the slot count, the file's format version and, for a
+    /// file of [`FORMAT`], the format this build writes in place, each mark's slot index; for a file of another
+    /// version it returns no index. A [`FileLog`] reload of a [`FORMAT`] file keeps the indices and the slot count
+    /// for in-place raises. A reload of a file of another version converts it: it keeps the slot count alone and
+    /// takes the indices of the file it records, whose marks lie in key order.
     fn decode_slots(
         bytes: &[u8],
     ) -> Result<(Self, BTreeMap<Entry, usize>, usize, u16), CodecError> {
@@ -514,21 +515,25 @@ impl Watermark {
         let version = r.u16()?;
         // Each format's table is read at its own slot length, fixed at compile time, so the slot loop's splits,
         // digest input and zero checks run over constant lengths. A length with no arm here is a version this
-        // build does not read.
+        // build does not read. The slot indices are kept for a file of the written format alone: no caller
+        // reads the indices of a file a reload replaces whole.
+        let indexed = version == FORMAT;
         let (mark, indices, count) = match width(version) {
-            Some(SLOT) => Self::table::<SLOT>(r, rest)?,
-            Some(WIDE) => Self::table::<WIDE>(r, rest)?,
+            Some(SLOT) => Self::table::<SLOT>(r, rest, indexed)?,
+            Some(WIDE) => Self::table::<WIDE>(r, rest, indexed)?,
             _ => return Err(CodecError::Version),
         };
         Ok((mark, indices, count, version))
     }
 
-    /// The marks, each mark's slot index and the slot count of a file whose header and slots hold `N` bytes each,
-    /// from `r`, the header's body behind its version, and `rest`, the file behind the header's first `SLOT`
-    /// bytes: the header's remaining `N - SLOT` bytes, which are zero, and then the slots.
+    /// The marks, the slot count and, with `indexed`, each mark's slot index of a file whose header and slots hold
+    /// `N` bytes each, from `r`, the header's body behind its version, and `rest`, the file behind the header's
+    /// first `SLOT` bytes: the header's remaining `N - SLOT` bytes, which are zero, and then the slots. Without
+    /// `indexed` the map of indices is empty; the marks' own map refuses two slots of one key either way.
     fn table<const N: usize>(
         mut r: Reader<'_>,
         rest: &[u8],
+        indexed: bool,
     ) -> Result<(Self, BTreeMap<Entry, usize>, usize), CodecError> {
         let count = r.u32()? as usize;
         if r.0.iter().any(|&byte| byte != 0) {
@@ -553,7 +558,9 @@ impl Watermark {
                     if mark.marks.insert(entry, held).is_some() {
                         return Err(CodecError::Field);
                     }
-                    indices.insert(entry, index);
+                    if indexed {
+                        indices.insert(entry, index);
+                    }
                 }
             }
         }
@@ -982,9 +989,10 @@ impl WatermarkLog for FileLog {
                 }
             }
             false => {
-                // The record reads the marks and the source's slot count alone. The file's bytes and the decoder's
-                // slot map end here, so they do not stand beside the encoding the record lays out.
-                drop((bytes, slots));
+                // The record reads the marks and the source's slot count alone. The file's bytes end here, so
+                // they do not stand beside the encoding the record lays out; the decode kept no slot index of a
+                // file of this format.
+                drop(bytes);
                 written(&self.path, &mark, capacity, Some(&file)).map_err(unconverted)?
             }
         };
