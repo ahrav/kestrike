@@ -4,9 +4,7 @@
 
 use std::cell::{Cell, RefCell};
 
-use super::super::super::disk_tests::{
-    ABORTED_BY_REQUEST, Call, SCRIPT, Script, Scripted, calls, facts,
-};
+use super::super::super::disk_tests::{ABORTED_BY_REQUEST, Call, SCRIPT, Scripted, calls, facts};
 use super::super::super::limits::NamespaceFacts;
 use super::{
     Arm, CLASSES, Held, PAGE_BOUND_US, PART_ROWS_MAX, PLAN, Pages, Plan, Request, Rig, Settled,
