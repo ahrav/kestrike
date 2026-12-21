@@ -1262,6 +1262,37 @@ fn a_rename_of_the_harmless_constant_clears_its_line_and_no_other() {
     assert_eq!(launched(renamed), ["    Command::new(fixture::PROGRAM);"]);
 }
 
+/// A `use` with `as` brings a constant under another name, and the new name counts as the name
+/// it was brought from: a start by it draws its line where a constant of the source under the
+/// old name holds the interpreter's name. The expected lines are written by hand. A reader
+/// that takes a start's word by its own spelling alone passes the first three sources, the
+/// third of which renames a name twice; one that takes the new name for the interpreter's
+/// whatever it was brought from refuses the fourth; and one that takes every `as` of a source
+/// for a rename refuses the last, where the `as` stands in a macro's text and `TOOL` is `git`.
+#[test]
+fn a_name_that_a_use_renames_counts_as_the_name_it_was_brought_from() {
+    let renamed = "mod fixture {\n    pub const PROGRAM: &str = \"python3\";\n}\n\nuse fixture::PROGRAM as \
+                   TOOL;\n\nfn run() {\n    Command::new(TOOL);\n}\n";
+    assert_eq!(launched(renamed), ["    Command::new(TOOL);"]);
+    let grouped = "mod fixture {\n    pub const PROGRAM: &str = \"python3\";\n    pub const FLAG: &str = \
+                   \"-V\";\n}\n\nmod tool {\n    pub use super::fixture::{FLAG, PROGRAM as NAME};\n}\n\nfn \
+                   run() {\n    Command::new(tool::NAME).arg(tool::FLAG);\n}\n";
+    assert_eq!(
+        launched(grouped),
+        ["    Command::new(tool::NAME).arg(tool::FLAG);"]
+    );
+    let twice = "fn run() {\n    use tool::NAME as LAST;\n    Command::new(LAST);\n}\n\nmod tool {\n    pub \
+                 use super::fixture::PROGRAM as NAME;\n}\n\nmod fixture {\n    pub const PROGRAM: &str = \
+                 \"python3\";\n}\n";
+    assert_eq!(launched(twice), ["    Command::new(LAST);"]);
+    let harmless = "mod fixture {\n    pub const PROGRAM: &str = \"python3\";\n    pub const GIT: &str = \
+                    \"git\";\n}\n\nuse fixture::GIT as TOOL;\n\nfn run() {\n    Command::new(TOOL);\n}\n";
+    assert_eq!(launched(harmless), [] as [&str; 0]);
+    let quoted = "const PROGRAM: &str = \"python3\";\nconst TOOL: &str = \"git\";\n\nfn run() {\n    let \
+                  cast = stringify!(PROGRAM as TOOL);\n    Command::new(TOOL);\n}\n";
+    assert_eq!(launched(quoted), [] as [&str; 0]);
+}
+
 /// A fault shows a line within a bound and counts the bytes it leaves out. The line holds 31
 /// bytes of code and 20 tabs, 51 bytes in all, which is within the bound of 64; written out,
 /// each tab is two bytes, so the line would take 71. Sixteen tabs fit behind the code, and four

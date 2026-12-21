@@ -2065,7 +2065,9 @@ The rule reads text, and these pass it. Each stays the reviewer's, as
   constant of the source under the same name holds the interpreter's name. A start by a
   constant, named alone or by a path, is refused where any constant or static of the source
   under that name holds the interpreter's name, whatever path names it: module paths do not tell
-  two constants apart. So a path to another module's constant of the same name,
+  two constants apart. A name that a `use` renames with `as` counts as the name it was brought
+  from, so a start by the new name is refused where a constant of the source under the old name
+  holds the interpreter's name. So a path to another module's constant of the same name,
   `Command::new(vcs::PROGRAM)` beside another module's `PROGRAM = "python3"`, is refused though
   it starts nothing, as a bare name, `Self`, `crate` and a type's word are. The remedy is to
   rename one of the two constants and its uses or, where a trait fixes the name, to move one

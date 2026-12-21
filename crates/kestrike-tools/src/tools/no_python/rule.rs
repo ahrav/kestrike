@@ -393,7 +393,8 @@ fn spells(held: &[u8]) -> (bool, bool) {
 ///   alone or as the last part of a path, or a constant or static of this source whose value is
 ///   such a literal, named alone or by a path. A start by a constant is refused where any
 ///   constant or static of this source under that name holds the interpreter's name, whatever
-///   path names it: module paths do not tell two constants apart. `<Command>::new` is the same
+///   path names it: module paths do not tell two constants apart. A name that a `use` renames
+///   with `as` counts as the name it was brought from. `<Command>::new` is the same
 ///   start, and so is one with a generic list behind `new` or in the constant's path;
 /// - the value of a constant or static: a string literal that spells an absolute path whose last
 ///   part is the name;
@@ -438,11 +439,30 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
         Some(Piece::Text(text, _)) => Some(text),
         _ => None,
     };
-    // Each constant and static of the source with whether its value names the interpreter.
+    // Each constant and static of the source with whether its value names the interpreter, and
+    // each name that a `use` renames with the name it brings under it.
     let mut declared = Vec::new();
+    let mut renamed: Vec<(&[u8], &[u8])> = Vec::new();
     let mut named = BTreeSet::new();
+    // The index behind the last `use` that was read, so that each is read once.
+    let mut read = 0;
     for (index, (offset, piece)) in pieces.iter().enumerate() {
         match piece {
+            // A `use` holds words, `::`, braces, commas and `*` up to its `;`. Behind an `as`
+            // stands the name that the word ahead of it is brought under.
+            Piece::Word(b"use") if index >= read => {
+                read = index + 1;
+                while let Some(piece) = at(read) {
+                    match (piece, at(read - 1), at(read + 1)) {
+                        (Piece::Word(b"as"), Some(Piece::Word(from)), Some(Piece::Word(to))) => {
+                            renamed.push((from, to));
+                        }
+                        (Piece::Word(_) | Piece::Mark(b':' | b',' | b'{' | b'}' | b'*'), ..) => {}
+                        _ => break,
+                    }
+                    read += 1;
+                }
+            }
             // `'static` names a lifetime and declares nothing.
             Piece::Word(b"const" | b"static") if index == 0 || !mark(index - 1, b'\'') => {
                 let name = index + 1 + usize::from(at(index + 1) == Some(Piece::Word(b"mut")));
@@ -504,12 +524,28 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
             .flatten();
         closed.map_or(index, |end| end + 1)
     };
-    // Whether a start that names a constant by `name` names the interpreter: a constant or
-    // static of the source under that name holds its name, whatever path leads to `name`.
-    let resolved = |name: &[u8]| {
-        let anywhere = |(constant, python): &(&[u8], bool)| *constant == name && *python;
-        declared.iter().any(anywhere)
-    };
+    // The names under which a start names the interpreter: the name of each constant or static
+    // whose value holds its name and each name that a `use` renames one of them to, a renamed
+    // name among them. A rename only adds a name.
+    let holds = declared.iter().filter(|(_, python)| *python);
+    let mut names: Vec<&[u8]> = holds.map(|(name, _)| *name).collect();
+    loop {
+        names.sort_unstable();
+        names.dedup();
+        let known = names.len();
+        for (from, to) in &renamed {
+            let held = |name: &&[u8]| names[..known].binary_search(name).is_ok();
+            if held(from) && !held(to) {
+                names.push(to);
+            }
+        }
+        if names.len() == known {
+            break;
+        }
+    }
+    // Whether a start that names a constant by `name` names the interpreter, whatever path
+    // leads to `name`.
+    let resolved = |name: &[u8]| names.binary_search(&name).is_ok();
     for index in 0..pieces.len() {
         if at(index) != Some(Piece::Word(b"Command")) {
             continue;
