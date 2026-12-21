@@ -220,6 +220,8 @@ pub struct Storage<P: Platform> {
     pub(super) read_ahead: u8,
     /// Table slots that volume's metadata commands may hold at once.
     pub(super) metadata_commands: u32,
+    /// `write_join` limits bytes per joined write command; 0 disables joining.
+    pub(super) write_join: u32,
     /// Resubmits of a failed metadata write before the volume records `MetadataFailed`.
     pub(super) metadata_retries: u32,
     /// The recovery helpers' bounds for that volume's load attempts.
