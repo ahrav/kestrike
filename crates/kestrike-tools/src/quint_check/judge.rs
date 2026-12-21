@@ -332,6 +332,22 @@ fn state_end(lines: &[Line<'_>], header: usize, limit: usize) -> usize {
     report.unwrap_or(limit)
 }
 
+/// # Errors
+///
+/// `held` returns [`Refused::Value`] when the allocation for `count` lines fails.
+fn held<'l>(
+    name: &str,
+    count: usize,
+    lines: impl Iterator<Item = Line<'l>>,
+) -> Result<Vec<Line<'l>>, Refused> {
+    let mut held = Vec::new();
+    if held.try_reserve_exact(count).is_err() {
+        refuse! { Value, name, "out of memory for the log's {count} lines" }
+    }
+    held.extend(lines.take(count));
+    Ok(held)
+}
+
 fn marked(log: &str, marker: &str) -> bool {
     lines(log).any(|line| line.text.starts_with(marker))
 }
@@ -671,7 +687,7 @@ fn checked(case: &Case, log: &str, code: &Integer, bound: Option<&str>) -> Facts
             refuse! { Mismatch, name, "expected '{want}' (exit {code})" }
         }
     }
-    let lines: Vec<_> = lines(log).collect();
+    let lines = held(name, lines(log).count(), lines(log))?;
     let (at, states) = match summary(&lines) {
         Ok(Some(found)) => found,
         Ok(None) => refuse! { Mismatch, name, "TLC reports no explored state" },

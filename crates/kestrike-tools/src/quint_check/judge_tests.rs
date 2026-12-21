@@ -2328,3 +2328,16 @@ fn a_stuttering_marker_s_line_ends_at_its_own_break() {
         assert_eq!(traced(&stray(false), &states), length(2), "{ahead:?}");
     }
 }
+
+#[test]
+fn a_log_whose_lines_no_allocation_holds_is_a_value_refusal() {
+    let log = "a\nb\n";
+    let all = held("stray", 2, lines(log)).unwrap();
+    let texts: Vec<_> = all.iter().map(|line| line.text).collect();
+    assert_eq!(texts, ["a", "b"]);
+    let refused = format!("stray: out of memory for the log's {} lines", usize::MAX);
+    assert_eq!(
+        held("stray", usize::MAX, lines(log)).err(),
+        Some(Refused::Value(refused))
+    );
+}
