@@ -2552,33 +2552,27 @@ fn a_tree_whose_ledgers_are_not_named_reports_as_the_tree_without_them() {
     }
 }
 
-/// The rule reads the expected outcomes through no link. Behind a link the admission itself
-/// still reads the file, and an outcome that both sides lack would compare equal, so a credit
-/// that names a case is a crash there; with no credit the rule reads no outcome and passes.
+/// Neither the admission nor the rule reads the expected outcomes through a link. Behind a link
+/// at the file, the admission's own read of the declaration, which the catalog's lookup asks
+/// for over the fixture's Quint record, ends the run in the crash of an unreadable declaration
+/// that names the link: with no credit, beside a held status, and beside a held status and a
+/// credited row whose record a gate of the linked file would block. The rule's own refusal of
+/// the link stands behind that crash at the command line; the library's case
+/// `a_held_property_s_expected_outcomes_behind_a_link_are_the_rule_s_own_crash` holds it. An
+/// outcome that both sides lack would compare equal, so a credit that names a case with no
+/// outcome in the working tree's file is a crash of the rule.
 #[test]
 fn an_expected_outcome_file_behind_a_link_is_a_crash_beside_a_credit() {
-    const LINKED: &[&[Edit]] = &[&[Aside(EXPECTED)]];
-    let plain = ran(&Case {
-        head: LINKED,
-        ..ON_F
-    });
-    assert_eq!(difference(&ON_F, &plain), None);
-    let credited = ran(&Case {
-        head: &[CREDIT, &[Aside(EXPECTED)]],
-        ..ON_F
-    });
-    assert_eq!(credited.0, 2, "{credited:?}");
-    let reason = "unreadable verification/quint/expected.json in the working tree";
-    assert!(
-        credited.1.contains(reason) || credited.2.contains(reason),
-        "{credited:?}"
-    );
-    // The lane's blocks are read from the rule's one copy of the file, which no link leads to:
-    // behind a link, a file whose `blocked` mapping names a case of the record ends in the same
-    // crash beside a held status and beside a credited row, where a reader of the file's
-    // ordinary pathname would decide through the link that the record holds a blocked case.
     const GATE: Edit = Set(EXPECTED, BLOCKED, r#""an external gate""#);
-    let gated = [
+    let linked = [
+        Case {
+            head: &[&[Aside(EXPECTED)]],
+            ..ON_F
+        },
+        Case {
+            head: &[CREDIT, &[Aside(EXPECTED)]],
+            ..ON_F
+        },
         Case {
             head: &[&[GATE], CREDIT, &[Aside(EXPECTED)]],
             ..ON_F
@@ -2591,7 +2585,9 @@ fn an_expected_outcome_file_behind_a_link_is_a_crash_beside_a_credit() {
             ..ON_E
         },
     ];
-    for case in &gated {
+    let reason =
+        "verification/quint/expected.json: 'verification/quint/expected.json' is a symbolic link";
+    for case in &linked {
         let ended = ran(case);
         let named = ended.1.contains(reason) || ended.2.contains(reason);
         assert!(ended.0 == 2 && named, "{ended:?}");

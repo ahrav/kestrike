@@ -1469,6 +1469,47 @@ fn a_held_property_s_test_that_the_runner_lists_twice_is_refused_in_either_order
     );
 }
 
+/// The rule reads a held property's expected outcomes through no link: with the file moved
+/// aside and a link to it in its place, the judgment ends in the rule's own crash, whether or
+/// not the `blocked` mapping of the linked file names the record's case. A reader of the
+/// file's ordinary pathname would pass the held status through the first link, and through the
+/// second refuse it for a blocked case.
+#[test]
+fn a_held_property_s_expected_outcomes_behind_a_link_are_the_rule_s_own_crash() {
+    use std::os::unix::fs::symlink;
+
+    use super::quint_cases_tests::{case, listing};
+    let checked = case("twice", "a", r#""invariant": "Inv""#);
+    let gated = r#", "tests": ["twice"], "blocked": {"twice": "a gate"}"#;
+    for gate in ["", gated] {
+        let (scratch, catalog, _) = held("pointer-held-link");
+        let file = scratch.0.join("verification/quint/expected.json");
+        let outcomes = r#""cases": {"twice": {"outcome": "ok Inv", "distinct": 1}}"#;
+        fs::write(
+            file.with_file_name("aside"),
+            format!("{{{outcomes}{gate}}}"),
+        )
+        .unwrap();
+        fs::remove_file(&file).unwrap();
+        symlink("aside", &file).unwrap();
+        let listed = Scratch::new("pointer-held-runner");
+        let quint = listing(&listed, &format!("[{checked}]"));
+        let named = [OsString::from("formal/ledger.json")];
+        let pointed = judgment(
+            &scratch.0,
+            &environ(),
+            &catalog,
+            &Value::Null,
+            &quint,
+            &named,
+            None,
+        );
+        let fault = pointed.err().map(|fault| fault.to_string());
+        let crash = "Crash: unreadable verification/quint/expected.json in the working tree";
+        assert_eq!(fault.as_deref(), Some(crash), "{gate}");
+    }
+}
+
 /// The read of a held property's files at the commit its check names stands under each
 /// variable that sets Git's pathspec mode: the judgment is the one without the variable, a
 /// pass where the files stand as at that commit and the refusal that names the file where one

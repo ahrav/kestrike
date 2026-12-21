@@ -1,15 +1,22 @@
-//! The admission's one parse of the Quint declaration, at the command line. Each case builds
-//! the pointer cases' fixture, whose catalog holds one Quint record, with the case's text as
-//! the Quint declaration, commits it as a repository's one commit under the name `origin/main` and
-//! runs the built tool's `admit --base origin/main` on it. The catalog's lookup of the names
+//! The admission's read of the Quint declaration, at the command line: it judges one parse of
+//! the file, and it reads the file through no link. Each case builds the pointer cases'
+//! fixture, whose catalog holds one Quint record, and runs the built tool's `admit` on it.
+//!
+//! The cases of the one parse put the case's text in the declaration's place, commit the
+//! fixture as a repository's one commit under the name `origin/main` and run
+//! `admit --base origin/main`. The catalog's lookup of the names
 //! that record may cite reads the declaration ahead of the admission's first question to Git,
 //! which asks for the base, and the check of the declaration's `blocked` mapping stands behind
 //! that question. A stand-in for Git, first on the tool's search path, therefore changes the
 //! file between those two uses at its first call, and hands every question on to Git.
+//!
+//! The cases of the link policy put a link, a file or nothing where the declaration or its
+//! directory stands and run `admit` with no base, which asks Git nothing.
 
 use std::ffi::OsString;
 use std::fs;
-use std::path::Path;
+use std::os::unix::fs::symlink;
+use std::path::{Path, PathBuf};
 
 use super::json::{self, Value};
 use super::pointer::{self, EXPECTED, WORKFLOW};
@@ -21,6 +28,23 @@ const CITED: &str = "binder-reach-guarded-unlink";
 
 /// The lane's fault for a `blocked` mapping that holds an empty gate.
 const EMPTY_GATE: &str = "the blocked mapping names an undeclared case or empty gate";
+
+const CATALOG: &str = "verification/obligations.json";
+
+/// The join's five saved files, which an `evidence-quint` upload lists beside the directory
+/// of the shard runs or without it.
+const SAVED: [&str; 5] = [
+    "report.json",
+    "receipt.json",
+    "credit.json",
+    "pins.txt",
+    "quint-shards.json",
+];
+
+/// How a run ends in the crash of a declaration that cannot be read, with the checkout's top
+/// written as [`placed`] writes it.
+const UNREADABLE: &str =
+    "verify-receipts: crash: unreadable <top>/verification/quint/expected.json: ";
 
 /// What the stand-in for Git does to the declaration at its first call.
 enum Between<'a> {
@@ -51,29 +75,36 @@ fn first() -> String {
     declaration(&[("blocked", &format!(r#"{{"{CITED}": ""}}"#))])
 }
 
-/// `admitted` runs the admission over the fixture with `first` as its Quint declaration, under
-/// a workflow whose `evidence-quint` upload lists the directory of the shard runs where
-/// `listed` holds and the join's report in its place otherwise, and returns the run's exit
-/// status with the crash lines of its standard error. With a change `between`, Git's stand-in
-/// makes it at its first call, and the declaration's path is held to the change behind the
-/// run, so a run that asked Git nothing fails the case.
-fn admitted(first: &str, listed: bool, between: Option<Between<'_>>) -> (u8, Vec<String>) {
-    let (scratch, _removed) = CommandLine.scratch();
-    let (top, bin) = (scratch.join("checkout"), scratch.join("bin"));
-    for directory in [&top, &bin] {
-        fs::create_dir(directory).expect("a scratch directory is made");
-    }
+/// `checkout` builds the pointer cases' fixture at `checkout` below `scratch` and returns its
+/// top. Its workflow's `evidence-quint` upload lists the directory of the shard runs where
+/// `listed` holds, and the join's five saved files in the directory's place otherwise.
+fn checkout(scratch: &Path, listed: bool) -> PathBuf {
+    let top = scratch.join("checkout");
+    fs::create_dir(&top).expect("the checkout's directory is made");
     pointer::fixture(&top);
     if !listed {
         let workflow = fs::read_to_string(top.join(WORKFLOW)).expect("the workflow reads");
-        let shards = "            ${{ env.EVIDENCE }}/shards\n";
-        let unlisted = workflow.replace(shards, "            ${{ env.EVIDENCE }}/report.json\n");
+        let line = |name: &&str| format!("            ${{{{ env.EVIDENCE }}}}/{name}\n");
+        let saved: String = SAVED.iter().map(line).collect();
+        let unlisted = workflow.replace(&line(&"shards"), &saved);
         assert_ne!(
             unlisted, workflow,
             "the fixture's upload lists the directory"
         );
         pointer::write(&top, WORKFLOW, &unlisted);
     }
+    top
+}
+
+/// `admitted` runs the admission over the fixture of [`checkout`] with `first` as its Quint
+/// declaration, and returns the run's exit
+/// status with the crash lines of its standard error. With a change `between`, Git's stand-in
+/// makes it at its first call, and the declaration's path is held to the change behind the
+/// run, so a run that asked Git nothing fails the case.
+fn admitted(first: &str, listed: bool, between: Option<Between<'_>>) -> (u8, Vec<String>) {
+    let (scratch, _removed) = CommandLine.scratch();
+    let (top, bin) = (checkout(&scratch, listed), scratch.join("bin"));
+    fs::create_dir(&bin).expect("the stand-in's directory is made");
     pointer::write(&top, EXPECTED, first);
     committed(&top).expect("the fixture is committed as the base");
     let (declared, aside) = (top.join(EXPECTED), scratch.join("aside.json"));
@@ -148,12 +179,191 @@ fn the_admission_refuses_a_declaration_that_repeats_a_member_as_unreadable() {
     let last = declaration(&[("blocked", "{}")]);
     let repeated = format!(r#"{{"blocked": {{"{CITED}": ""}}, {}"#, &last[1..]);
     let ended = [true, false].map(|listed| admitted(&repeated, listed, None));
-    let unreadable = |(code, crashes): &(u8, Vec<String>)| {
+    let repeat = |(code, crashes): &(u8, Vec<String>)| {
         let named = |crash: &String| {
             crash.starts_with(&format!("{CRASH}unreadable "))
                 && crash.ends_with("/verification/quint/expected.json: repeated member blocked")
         };
         *code == 2 && crashes.len() == 1 && crashes.iter().all(named)
     };
-    assert!(ended.iter().all(unreadable), "{ended:?}");
+    assert!(ended.iter().all(repeat), "{ended:?}");
+}
+
+/// What stands where the checkout holds the declaration.
+#[derive(Clone, Copy, Debug)]
+enum Place {
+    /// A link at the file to a readable declaration outside the checkout.
+    LeafLink,
+    /// A link at the file's directory, `verification/quint`, to a directory outside the
+    /// checkout that holds a readable declaration.
+    ParentLink,
+    /// A link at the file to a name that no entry bears.
+    Dangling,
+    /// A link at the file to itself.
+    Looping,
+    /// A regular file at `verification/quint`, where the declaration's directory stands.
+    File,
+    /// No entry at the file.
+    NoFile,
+    /// No entry at `verification/quint`.
+    NoDirectory,
+}
+
+/// `placed` runs `admit` over the fixture of [`checkout`] with `place` where its declaration
+/// stood, and with the fixture's one Quint record in its catalog where `record` holds. With
+/// no record, the catalog holds no Quint record and the workflow's `quint` job is the recorded
+/// checkout's, with no credit step: the admission refuses a credited lane that no record
+/// names, and the checkout is otherwise one it admits. It returns the run's exit status with
+/// the crash lines of its standard error, the checkout's top written `<top>`. The declaration
+/// that a link leads to is the fixture's own, which the admission passes.
+fn placed(place: Place, listed: bool, record: bool) -> (u8, Vec<String>) {
+    let (scratch, _removed) = CommandLine.scratch();
+    let top = checkout(&scratch, listed);
+    if !record {
+        let text = fs::read_to_string(top.join(CATALOG)).expect("the catalog reads");
+        let Ok(Value::Object(mut catalog)) = json::parse(&text) else {
+            panic!("the catalog is an object");
+        };
+        let Some(Value::Array(records)) = catalog.get_mut("records") else {
+            panic!("the catalog holds its records");
+        };
+        let quint = Value::String("quint".into());
+        let held = records.len();
+        records.retain(
+            |record| !matches!(record, Value::Object(record) if record.get("job") == Some(&quint)),
+        );
+        assert_eq!(
+            records.len() + 1,
+            held,
+            "the fixture holds one Quint record"
+        );
+        pointer::write(&top, CATALOG, &json::line(&Value::Object(catalog)));
+        let workflow = fs::read_to_string(top.join(WORKFLOW)).expect("the workflow reads");
+        let uncredited = workflow
+            .replace(pointer::QUINT_JOB, "  quint:\n    steps:\n")
+            .replace("asan, qemu, quint]", "asan, qemu]");
+        assert_ne!(uncredited, workflow, "the fixture credits the quint lane");
+        pointer::write(&top, WORKFLOW, &uncredited);
+    }
+    let declared = top.join(EXPECTED);
+    let folder = declared
+        .parent()
+        .expect("the declaration stands in a directory");
+    let outside = scratch.join("outside");
+    let made = match place {
+        Place::LeafLink => {
+            fs::rename(&declared, &outside).and_then(|()| symlink(&outside, &declared))
+        }
+        Place::ParentLink => fs::rename(folder, &outside).and_then(|()| symlink(&outside, folder)),
+        Place::Dangling => fs::remove_file(&declared).and_then(|()| symlink("nowhere", &declared)),
+        Place::Looping => {
+            fs::remove_file(&declared).and_then(|()| symlink("expected.json", &declared))
+        }
+        Place::File => fs::remove_dir_all(folder).and_then(|()| fs::write(folder, "a file\n")),
+        Place::NoFile => fs::remove_file(&declared),
+        Place::NoDirectory => fs::remove_dir_all(folder),
+    };
+    made.expect("the declaration's place is made");
+    let environ = [("PATH".into(), "/usr/bin:/bin".into())];
+    let (code, _, stderr) = CommandLine.run(&top, &["admit".into()], &environ);
+    let stderr = String::from_utf8(stderr).expect("the notices are UTF-8");
+    let shown = stderr.replace(&top.display().to_string(), "<top>");
+    let crashes = shown.lines().filter(|line| line.starts_with(CRASH));
+    (code, crashes.map(str::to_owned).collect())
+}
+
+/// `unreadable` holds for a run that ended at exit 2 in the one crash of a declaration that
+/// cannot be read.
+fn unreadable((code, crashes): &(u8, Vec<String>)) -> bool {
+    *code == 2 && matches!(crashes.as_slice(), [crash] if crash.starts_with(UNREADABLE))
+}
+
+/// The admission reads the declaration through no link: a link at the file or at its
+/// directory is the crash of an unreadable declaration, whether the link leads to a readable
+/// declaration outside the checkout, to no entry or to itself, under both answers of the
+/// upload, and over a catalog that holds a Quint record as over one that holds none. These
+/// are the sixteen rows of four links, two uploads and two catalogs. An admission that
+/// followed the link would judge a file that the Quint judge refuses to read, and admit each
+/// of the eight checkouts whose link resolves; one that took a link that does not resolve for
+/// an absent declaration would admit the checkout with no Quint record under an upload that
+/// lists the directory of the shard runs.
+#[test]
+fn the_admission_reads_the_declaration_through_no_link() {
+    let links = [
+        Place::LeafLink,
+        Place::ParentLink,
+        Place::Dangling,
+        Place::Looping,
+    ];
+    let mut other = Vec::new();
+    for place in links {
+        for (listed, record) in [(true, true), (true, false), (false, true), (false, false)] {
+            let ended = placed(place, listed, record);
+            if !unreadable(&ended) {
+                other.push((place, listed, record, ended));
+            }
+        }
+    }
+    let rows = other.len();
+    assert!(
+        other.is_empty(),
+        "{rows} of 16 rows end otherwise: {other:#?}"
+    );
+}
+
+/// A link at the file that does not resolve, to no entry or to itself, is the crash of an
+/// unreadable declaration over the fixture's catalog, whose Quint record makes the catalog's
+/// lookup ask for the file, under both answers of the upload.
+#[test]
+fn a_link_that_does_not_resolve_is_an_unreadable_declaration_where_a_quint_record_asks_for_it() {
+    for place in [Place::Dangling, Place::Looping] {
+        for listed in [true, false] {
+            let ended = placed(place, listed, true);
+            assert!(unreadable(&ended), "{place:?}, listed {listed}: {ended:?}");
+        }
+    }
+}
+
+/// A regular file where the declaration's directory stands is the crash of an unreadable
+/// declaration, and no absent declaration, under both answers of the upload and over both
+/// catalogs. The fixture's workflow is the pointer cases' `.github/workflows/agent-checks.yml`,
+/// whose `evidence-quint` upload lists `${{ env.EVIDENCE }}/shards`, and the same file with the
+/// five saved files in that line's place. Under the first, the listing upload, with no Quint
+/// record in the catalog, an admission that took the failed open for an absent declaration
+/// would hold no `blocked` mapping to the lane's validation and admit the checkout.
+#[test]
+fn a_file_where_the_declaration_s_directory_stands_is_an_unreadable_declaration() {
+    let mut other = Vec::new();
+    for (listed, record) in [(true, true), (true, false), (false, true), (false, false)] {
+        let ended = placed(Place::File, listed, record);
+        if !unreadable(&ended) {
+            other.push((listed, record, ended));
+        }
+    }
+    let rows = other.len();
+    assert!(
+        other.is_empty(),
+        "{rows} of 4 rows end otherwise: {other:#?}"
+    );
+}
+
+/// An entry that is absent stays an absent declaration: with no entry at the file, or none at
+/// its directory, a checkout with no Quint record is admitted under an upload that lists the
+/// directory of the shard runs. Every use that needs the file ends in the crash of an absent
+/// file: the catalog's lookup over a Quint record, under both answers, and the check of the
+/// `blocked` mapping under an upload of the five saved files, with a Quint record in the
+/// catalog and with none.
+#[test]
+fn an_absent_declaration_stays_absent_and_a_use_that_needs_the_file_ends_in_its_crash() {
+    let absent = format!(
+        "{UNREADABLE}[Errno 2] No such file or directory: '<top>/verification/quint/expected.json'"
+    );
+    for place in [Place::NoFile, Place::NoDirectory] {
+        assert_eq!(placed(place, true, false), (0, Vec::new()), "{place:?}");
+        for (listed, record) in [(true, true), (false, true), (false, false)] {
+            let ended = placed(place, listed, record);
+            let crash = (2, vec![absent.clone()]);
+            assert_eq!(ended, crash, "{place:?}, listed {listed}, record {record}");
+        }
+    }
 }
