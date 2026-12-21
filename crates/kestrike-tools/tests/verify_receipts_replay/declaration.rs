@@ -216,8 +216,8 @@ enum Place {
 
 /// `unrecorded` takes the fixture's one Quint record out of the catalog of the checkout at
 /// `top` and gives its workflow the recorded checkout's `quint` job, which holds no credit
-/// step: the admission refuses a credited lane that no record names, and the checkout is
-/// otherwise one it admits.
+/// step, and the recorded gate's `needs`, which name no `quint`: the admission refuses a
+/// credited lane that no record names, and the checkout is otherwise one it admits.
 fn unrecorded(top: &Path) {
     let text = fs::read_to_string(top.join(CATALOG)).expect("the catalog reads");
     let Ok(Value::Object(mut catalog)) = json::parse(&text) else {
@@ -362,7 +362,8 @@ fn a_file_where_the_declaration_s_directory_stands_is_an_unreadable_declaration(
 /// refuses it by its kind, as the Quint judge refuses it. The row is the listing upload's with
 /// no Quint record in the catalog. An admission that asked the path whether it is a file would
 /// take the FIFO for no declaration and admit the checkout, and one that opened the path for
-/// data would wait for a writer until the runner's bound ends the run, which fails the case.
+/// data with an open that waits for a writer would wait until the runner's bound ends the
+/// run, which fails the case.
 #[test]
 fn a_fifo_where_the_declaration_stands_is_an_unreadable_declaration_and_holds_no_run() {
     let ended = placed(Place::Fifo, true, false);
@@ -373,9 +374,8 @@ fn a_fifo_where_the_declaration_stands_is_an_unreadable_declaration_and_holds_no
 /// An entry that is absent stays an absent declaration: with no entry at the file, or none at
 /// its directory, a checkout with no Quint record is admitted under an upload that lists the
 /// directory of the shard runs. Every use that needs the file ends in the crash of an absent
-/// file: the catalog's lookup over a Quint record, under both answers, and the check of the
-/// `blocked` mapping under an upload of the five saved files, with a Quint record in the
-/// catalog and with none.
+/// file: the catalog's lookup over a Quint record, under both answers, and with no Quint
+/// record the check of the `blocked` mapping under an upload of the five saved files.
 #[test]
 fn an_absent_declaration_stays_absent_and_a_use_that_needs_the_file_ends_in_its_crash() {
     let absent = format!(

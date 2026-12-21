@@ -43,7 +43,7 @@ impl<'a> QuintDeclaration<'a> {
     /// regular file it reaches under the limits of [`super::shared::read_json`] and parses it
     /// with [`json::try_parse_unique`], the parser the Quint judge reads the declaration with.
     /// A walk that finds no entry, at the file or at a directory above it, is an absent
-    /// declaration. Every other end is a declaration that stands and cannot be read, among
+    /// declaration. Every other failure is a declaration that stands and cannot be read, among
     /// them a link at a component, whether or not it resolves, a file where a directory
     /// stands, and an entry at the path that is no regular file.
     fn read(&self) -> &Result<Value, Unparsed> {
@@ -84,11 +84,12 @@ impl<'a> QuintDeclaration<'a> {
     ///
     /// # Errors
     ///
-    /// `value` returns each crash of [`super::shared::read_json`], `unreadable <path>:
-    /// <reason>`, that of a failed open of an absent file among them, with the reason
-    /// `repeated member <name>` for an object that repeats a member. For a link at a component
-    /// below the checkout's top the reason is `<repr of the link's path below the top> is a
-    /// symbolic link`, and for an entry at the path that is no regular file, `it is no regular
+    /// `value` returns the crash `unreadable <path>: <reason>`. A failed open, that of an
+    /// absent file among them, and a regular file that cannot be read or parsed give the
+    /// reason that [`super::shared::read_json`] gives, and an object that repeats a member
+    /// gives `repeated member <name>`. For a link at a component below the checkout's top the
+    /// reason is `<repr of the link's path below the top> is a symbolic link`, and for an
+    /// entry at the path that is no regular file, a directory among them, `it is no regular
     /// file`.
     pub(super) fn value(&self) -> Result<&Value, Fault> {
         let read = self.read().as_ref();
