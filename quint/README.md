@@ -223,7 +223,15 @@ The tool `quint-check` runs on Linux. `scripts/tool.sh` builds it with the
 pinned Rust toolchain. `quint-check cases` lists the 2,756 cases from all 46
 families in declaration order, each with its input texts; `cases --fields`
 lists them without the texts, and `cases --case NAME` lists the named cases
-alone. A run records each completed case in
+alone. The `--fields` form alone adds the member `stepped` to each case: for
+a case of the loss family's `rooted` wrapper, the tenure family's reclaim
+wrapper, the detect family's command or a join projection it states the step
+the runner passes to the checker (`step`), the turns that step scripts
+(`turns`, `count`), the action behind them (`action`), whether the search
+starts at the model's own `init` (`model_init`), whether the runner replaces
+a text of a source beyond the case's mutations (`reduced`) and whether the
+case declares its depth as its bound plus one (`pinned`); for every other
+case it is `null`. A run records each completed case in
 `results.json` and retains the inputs and log under that case's directory.
 `bash scripts/rust-lane.sh quint` installs the pinned tools and starts the
 runner through the same command. See [the tools guide](../docs/agents/tools.md)

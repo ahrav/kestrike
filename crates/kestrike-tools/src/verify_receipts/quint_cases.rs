@@ -1,7 +1,8 @@
 //! [`Runner`] reads the Quint runner's cases for one command through starts of `quint-check
 //! cases`, each through [`Starts::json`] under [`LISTING`]. The first judgment that reads a
 //! case starts `quint-check cases --fields`, which lists the fields of every family's cases in
-//! the runner's order from their declarations alone; the runner keeps that list for the
+//! the runner's order from their declarations alone, and with them what the runner states of
+//! the step it passes for a case; the runner keeps that list for the
 //! judgments behind it, since the committed runner and models stay unchanged for one command. A
 //! judgment that reads the texts of passing cases starts `quint-check cases` with one `--case`
 //! pair for each of them, so the runner writes the input texts of those cases alone, and a
@@ -14,9 +15,9 @@ use std::ffi::OsString;
 use std::num::NonZeroU32;
 
 use super::fault::Fault;
-use super::shared::Crash;
+use super::shared::{Crash, same_json};
 use super::starts::{Limit, Starts};
-use crate::json::{Object, Value};
+use crate::json::{Integer, Object, Value};
 use crate::text::text;
 
 const TOOL: &str = "quint-check";
@@ -41,11 +42,13 @@ pub(super) struct Listed {
     /// Each replacement the case declares for its model's text, the old text with the new one,
     /// in the case's order: the listing's `mutations`.
     pub replacements: Vec<(String, String)>,
-    /// Whether the case is a `tlc` case among those that follows no recipe and names no step: a
-    /// check of every state within its bounds. A `simulate` case samples them, a case with a
-    /// recipe checks the one trace its recipe scripts, and a case with a step searches under the
-    /// action that step names, which the case's own text may define to admit one scripted
-    /// prefix ahead of the model's steps.
+    /// Whether the case is a `tlc` case among those that follows no recipe and searches every
+    /// state within its bounds: it names no step, or the fields listing states of its step
+    /// what [`unscripted`] holds. A `simulate` case samples the states, a case with a recipe
+    /// checks the one trace its recipe scripts, and any other case with a step searches what
+    /// that step admits: the states behind a scripted prefix, the states of a narrower action,
+    /// of a start of the case's own or of reduced inputs, a search whose depth nothing pins,
+    /// or a step of which the listing states nothing.
     pub exhaustive: bool,
     /// The outcome that the lane's expected-outcome file pins for the case, as the Quint judge
     /// writes it: `ok` or `violation`, and for a `tlc` case that word, a space and its property.
@@ -123,6 +126,24 @@ fn replacement(mutation: &Value) -> Option<(String, String)> {
     }
 }
 
+/// `unscripted` is the member `stepped` that the fields listing holds for a case under `step`
+/// whose search leaves no state of its bounds out: the runner passes the case's own step, the
+/// step scripts no turn, the action behind it is the model family's whole `step`, the search
+/// starts at the model's own `init`, the model's inputs are unreduced, and the case pins its
+/// depth at its bound plus one. The runner states each value from its generators and its
+/// commands; the verifier reads the statement and no name of a step.
+fn unscripted(step: &str) -> Value {
+    let mut stated = Object::new();
+    stated.insert("step", Value::String(step.into()));
+    stated.insert("turns", Value::Array(Vec::new()));
+    stated.insert("count", Value::Integer(Integer::from(0u64)));
+    stated.insert("action", Value::String("step".into()));
+    stated.insert("model_init", Value::Bool(true));
+    stated.insert("reduced", Value::Bool(false));
+    stated.insert("pinned", Value::Bool(true));
+    Value::Object(stated)
+}
+
 /// `case` reads a listed case's fields, and the texts of a case that passes.
 fn case(listed: &Value) -> Result<(Listed, Option<Passing>), Fault> {
     let Value::Object(case) = listed else {
@@ -143,6 +164,10 @@ fn case(listed: &Value) -> Result<(Listed, Option<Passing>), Fault> {
     let property = invariant.or(optional(case, "temporal")?);
     let tlc = command == "tlc";
     let step = optional(case, "step")?.filter(|step| !step.is_empty());
+    let whole = step.as_deref().is_none_or(|step| {
+        let stated = case.get("stepped");
+        stated.is_some_and(|stated| same_json(stated, &unscripted(step)))
+    });
     let outcome = match tlc {
         true => format!("{expected} {}", property.as_deref().unwrap_or_default()),
         false => expected.clone(),
@@ -152,7 +177,7 @@ fn case(listed: &Value) -> Result<(Listed, Option<Passing>), Fault> {
         family: word(case, "family")?,
         property,
         passes: checks && replacements.is_empty(),
-        exhaustive: tlc && checks && replacements.is_empty() && recipe.is_empty() && step.is_none(),
+        exhaustive: tlc && checks && replacements.is_empty() && recipe.is_empty() && whole,
         outcome,
         counted: tlc && expected == "ok",
         expected,
@@ -252,7 +277,9 @@ impl Runner {
     ///
     /// `passing` returns the fault of [`listed`], and `quint-check cases printed no list of
     /// cases: <reason>` for a listing that holds a case under a name `chosen` lacks and for one
-    /// whose passing cases are other cases than `chosen`, by any field.
+    /// whose passing cases are other cases than `chosen`, by any field but the exhaustive mark:
+    /// the fields listing alone states what a step scripts, so a named case takes that mark
+    /// from its entry of `chosen`.
     pub(super) fn passing(&self, chosen: &[&Listed]) -> Result<Vec<Passing>, Fault> {
         if chosen.is_empty() {
             return Ok(Vec::new());
@@ -272,10 +299,13 @@ impl Runner {
             let reason = format!("it lists the case {}, which no --case names", other.name);
             return Err(unlisted(&reason));
         }
-        let (cases, texts): (Vec<Listed>, Vec<Passing>) = listed
+        let (mut cases, texts): (Vec<Listed>, Vec<Passing>) = listed
             .into_iter()
             .filter_map(|(case, texts)| Some((case, texts?)))
             .unzip();
+        for (case, chosen) in cases.iter_mut().zip(chosen) {
+            case.exhaustive = chosen.exhaustive;
+        }
         if !cases.iter().eq(chosen.iter().copied()) {
             return Err(unlisted("its passing cases differ from the cases named"));
         }

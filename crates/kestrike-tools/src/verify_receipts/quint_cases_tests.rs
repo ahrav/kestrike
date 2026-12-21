@@ -35,7 +35,9 @@ echo ']'
 "#;
 
 /// `listing` gives a runner whose stand-in lists `cases`. Where `cases` is a JSON array of
-/// objects that each hold a text `name`, the stand-in also answers a start with `--case` pairs.
+/// objects that each hold a text `name`, the stand-in also answers a start with `--case` pairs,
+/// with each named case as `cases` holds it less its member `stepped`, which the runner's
+/// fields form alone holds.
 pub(super) fn listing(scratch: &Scratch, cases: &str) -> Runner {
     let file = |name: &str| scratch.0.join(format!("supervisor.{name}"));
     fs::write(file("cases"), cases).expect("the listing is written");
@@ -51,7 +53,11 @@ pub(super) fn listing(scratch: &Scratch, cases: &str) -> Runner {
             let lines: String = names.iter().map(|name| format!("{name}\n")).collect();
             fs::write(file("names"), lines).expect("the names are written");
             for (at, case) in listed.iter().enumerate() {
-                fs::write(file(&format!("case.{}", at + 1)), json::line(case))
+                let mut named = case.clone();
+                if let Value::Object(members) = &mut named {
+                    members.remove("stepped");
+                }
+                fs::write(file(&format!("case.{}", at + 1)), json::line(&named))
                     .expect("the case is written");
             }
         }
@@ -281,10 +287,10 @@ fn a_case_that_steps_under_a_scripted_prefix_passes_and_is_no_exhaustive_check()
     assert_eq!(read, [("kept", true, true), ("prefixed", true, false)]);
 }
 
-/// A step that names an action of the model stands for no exhaustive check either: the reader
-/// takes a step by its name, and a name tells no action that scripts a prefix from one that
-/// admits every step of the model. A step that is the empty text is no step, as the runner
-/// takes it, and the case counts as the one beside it that names none.
+/// A step of which the listing states nothing stands for no exhaustive check, an action of
+/// the model among them: the reader counts what the runner states of a step and takes no step
+/// by its name. A step that is the empty text is no step, as the runner takes it, and the
+/// case counts as the one beside it that names none.
 #[test]
 fn a_step_that_names_an_action_of_the_model_is_no_exhaustive_check_and_an_empty_one_no_step() {
     let scratch = Scratch::new("quint-cases");
@@ -515,4 +521,151 @@ fn a_listing_whose_parse_finds_no_room_is_a_crash_of_the_read_and_no_other_listi
     let under = refusals(|| limited(ROOM, || count(&runner)));
     assert_eq!(under, (blamed.clone(), 0));
     assert_eq!(count(&runner), blamed);
+}
+
+/// What the fields listing states of a step that leaves a search whole, for a case under the
+/// step `rooted`.
+const WHOLE: &str = r#"{"step": "rooted", "turns": [], "count": 0, "action": "step", "model_init": true, "reduced": false, "pinned": true}"#;
+
+/// A `tlc` case under a step is an exhaustive check where the listing states of that step no
+/// scripted turn, the model's whole `step`, the model's own `init`, unreduced inputs and a
+/// depth pinned at the bound plus one, and nowhere else. Each refused case differs from the
+/// counted one in one statement: a script of one turn, a narrower action, a start of the
+/// case's own, reduced inputs, a depth nothing pins, a passed step other than the case's, a
+/// count that is not its turns', a member that lacks a statement, a null member, a member of
+/// another form, and no member. A case that applies a mutation, follows a recipe, samples or
+/// expects a violation is none whatever the listing states of its step. A reader that counts
+/// a step by its name, or by one statement of the member, counts one of the refused cases.
+#[test]
+fn a_case_under_a_step_is_an_exhaustive_check_only_where_the_listing_states_its_search_whole() {
+    let other = |old: &str, new: &str| {
+        let stated = WHOLE.replace(old, new);
+        assert_ne!(stated, WHOLE, "{old}");
+        stated
+    };
+    let rows: [(&str, String, &str, bool); 15] = [
+        ("whole", WHOLE.to_owned(), "", true),
+        (
+            "scripted",
+            other(
+                r#""turns": [], "count": 0"#,
+                r#""turns": ["seal"], "count": 1"#,
+            ),
+            "",
+            false,
+        ),
+        (
+            "narrower",
+            other(r#""action": "step""#, r#""action": "reclaimStep""#),
+            "",
+            false,
+        ),
+        (
+            "own-start",
+            other(r#""model_init": true"#, r#""model_init": false"#),
+            "",
+            false,
+        ),
+        (
+            "reduced",
+            other(r#""reduced": false"#, r#""reduced": true"#),
+            "",
+            false,
+        ),
+        (
+            "unpinned",
+            other(r#""pinned": true"#, r#""pinned": false"#),
+            "",
+            false,
+        ),
+        (
+            "another-step",
+            other(r#""step": "rooted""#, r#""step": "prefixed""#),
+            "",
+            false,
+        ),
+        (
+            "uncounted",
+            other(r#""count": 0"#, r#""count": 1"#),
+            "",
+            false,
+        ),
+        ("partial", other(r#", "pinned": true"#, ""), "", false),
+        ("unstated", "null".to_owned(), "", false),
+        ("misstated", r#""whole""#.to_owned(), "", false),
+        (
+            "mutated",
+            WHOLE.to_owned(),
+            r#""mutations": [["a", "b"]], "#,
+            false,
+        ),
+        (
+            "scheduled",
+            WHOLE.to_owned(),
+            r#""recipe": ["seal"], "#,
+            false,
+        ),
+        (
+            "simulated",
+            WHOLE.to_owned(),
+            r#""command": "simulate", "#,
+            false,
+        ),
+        (
+            "violated",
+            WHOLE.to_owned(),
+            r#""expected": "violation", "#,
+            false,
+        ),
+    ];
+    let cases: Vec<String> = rows
+        .iter()
+        .map(|(name, stated, more, _)| {
+            let members = format!(r#""step": "rooted", "stepped": {stated}, {more}{TEXTS}"#);
+            case(name, "a", &members)
+        })
+        .collect();
+    let scratch = Scratch::new("quint-cases-stepped");
+    let runner = listing(&scratch, &format!("[{}]", cases.join(", ")));
+    let listed = runner.cases().unwrap();
+    let read: Vec<_> = listed
+        .iter()
+        .map(|case| (case.name.as_str(), case.exhaustive))
+        .collect();
+    let expected: Vec<_> = rows.iter().map(|row| (row.0, row.3)).collect();
+    assert_eq!(read, expected);
+
+    let absent = case("absent", "a", &format!(r#""step": "rooted", {TEXTS}"#));
+    let scratch = Scratch::new("quint-cases-stepped-absent");
+    let runner = listing(&scratch, &format!("[{absent}]"));
+    assert!(!runner.cases().unwrap()[0].exhaustive);
+}
+
+/// The texts of a case that counts under its step are read by name: the runner's named form
+/// holds no statement of a step, so the case it lists reads as no exhaustive check there, and
+/// the reader takes that mark from the case's entry of the fields listing and compares every
+/// other field. A reader that compares the mark ends this read as a crash for cases that
+/// differ in nothing the named form states.
+#[test]
+fn the_texts_of_a_case_under_a_step_read_by_name_whatever_the_named_form_states_of_the_step() {
+    let whole = format!(r#""step": "rooted", "stepped": {WHOLE}, {TEXTS}"#);
+    let cases = format!(
+        "[{}, {}]",
+        case("kept", "a", TEXTS),
+        case("whole", "a", &whole)
+    );
+    let scratch = Scratch::new("quint-cases-stepped-named");
+    let runner = listing(&scratch, &cases);
+    let listed = runner.cases().unwrap();
+    let marks: Vec<_> = listed.iter().map(|case| case.exhaustive).collect();
+    assert_eq!(marks, [true, true]);
+    let named = fs::read_to_string(scratch.0.join("supervisor.case.2")).unwrap();
+    assert!(named.contains(r#""step": "rooted""#) && !named.contains("stepped"));
+    let chosen: Vec<&Listed> = listed.iter().collect();
+    let texts = runner.passing(&chosen).unwrap();
+    assert_eq!(texts.len(), 2);
+    assert_eq!(
+        starts(&scratch),
+        [start("--fields"), start("--case kept --case whole")]
+    );
 }

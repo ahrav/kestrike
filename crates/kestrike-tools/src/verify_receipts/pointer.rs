@@ -528,7 +528,9 @@ fn quint_target_gap(
 /// target's `bounds` text and a record file of exactly its `status`, `bounds` and `check`; its
 /// record `record`, which its link names as `linked`, holds no case the lane withholds from
 /// credit and names a test that the Quint runner lists as an exhaustive check that passes, a
-/// `tlc` case that expects `ok`, applies no mutation, follows no recipe and names no step; the
+/// `tlc` case that expects `ok`, applies no mutation and follows no recipe, and that names no
+/// step or a step of which the runner's listing states no scripted turn, the model's whole
+/// `step`, the model's own `init`, unreduced inputs and a depth pinned at the bound plus one; the
 /// head reaches the commit, whose ledger is read by its kind and holds the property under its
 /// id once, each item [`property_items`] compares equals the working tree's there, and the
 /// expected outcome of each case the record names is the entry the lane pins for it. Any other
@@ -590,7 +592,7 @@ fn held_gap<'a>(
     }
     if !record_models(head, record)?.is_ok_and(|cited| cited.exhaustive) {
         return gap(format!(
-            "its record {linked} names no test that the Quint runner lists as an exhaustive check that passes: a tlc case that expects ok, applies no mutation, follows no recipe and names no step"
+            "its record {linked} names no test that the Quint runner lists as an exhaustive check that passes: a tlc case that expects ok, applies no mutation and follows no recipe, and that names no step or a step of which the runner's listing states no scripted turn, the model's whole step, the model's own init, unreduced inputs and a depth pinned at the bound plus one"
         ));
     }
     let Some(at) = head.side(commit)? else {

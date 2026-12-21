@@ -785,7 +785,9 @@ fn a_malformed_blocked_mapping_is_a_fault_whether_or_not_the_upload_lists_the_sh
 /// under the thread's limit the reader is refused the one reservation of the file's wide
 /// array, and with the limit lifted the same file is read. The control is a file that is no
 /// JSON ahead of its wide array, which is the crash of its own fault under the limit, on no
-/// refused request, and without it.
+/// refused request, and without it. The sentence is the one the folding reader gave this
+/// call, so the case rejects a split form that words a refused reservation as a file that is
+/// no document, or that leaves the reservation out of its sentence.
 #[test]
 fn a_strict_read_whose_parse_finds_no_room_is_a_crash_of_the_file_and_the_reservation() {
     let scratch = Scratch::new("verify-receipts-admit-no-room");

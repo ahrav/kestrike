@@ -4,8 +4,10 @@
 //! unset field. The operands behind `cases` select what the array holds: none lists every case
 //! with its input texts and its module, `--fields` lists every case from its declaration alone,
 //! with empty `inputs` and a null `module`, and `--case NAME` pairs list the named cases alone,
-//! each with its input texts and its module. Every form refuses a listing that holds a case whose
-//! family the run table leaves out.
+//! each with its input texts and its module. Behind the members of [`FIELDS`] the `--fields` form
+//! alone holds the member [`STEPPED`]: what the case's site states of the step the runner passes
+//! for it ([`Stepped`]), and `null` for a case of which no site states anything. Every form
+//! refuses a listing that holds a case whose family the run table leaves out.
 
 use std::ffi::{OsStr, OsString};
 use std::io;
@@ -14,6 +16,7 @@ use std::path::Path;
 
 use super::command::unknown;
 use super::dispatch::named;
+use super::stepped::Stepped;
 use super::{Case, Command, DISPATCH, Expected, InputTexts, RUN_TABLE};
 use crate::json::{self, Integer, Object, Text, Value};
 use crate::python;
@@ -45,6 +48,9 @@ const FIELDS: [&str; 18] = [
     "inputs",
     "module",
 ];
+
+/// The member that the `--fields` form holds behind those of [`FIELDS`].
+const STEPPED: &str = "stepped";
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum Unlisted {
@@ -150,7 +156,11 @@ fn gathered(top: &Path, run_table: &[&str], listing: &Listing<'_>) -> Result<Vec
             return Err(Unlisted::Failed(reason));
         }
         let row = match listing {
-            Listing::Fields => case_fields(case, &InputTexts::new(), None),
+            Listing::Fields => case_fields(case, &InputTexts::new(), None).map(|mut listed| {
+                let stated = Stepped::of(case).map(|stepped| stepped.member(case));
+                listed.insert(STEPPED, stated.unwrap_or(Value::Null));
+                Value::Object(listed)
+            }),
             Listing::Named(names) if !names.iter().any(|name| named(case, name)) => continue,
             Listing::Whole | Listing::Named(_) => {
                 let inputs = DISPATCH.inputs(case, &source).map_err(refused)?;
@@ -185,10 +195,10 @@ fn case_value(case: &Case, inputs: &InputTexts) -> Result<Value, String> {
     } else {
         None
     };
-    case_fields(case, inputs, module)
+    case_fields(case, inputs, module).map(Value::Object)
 }
 
-fn case_fields(case: &Case, inputs: &InputTexts, module: Option<&str>) -> Result<Value, String> {
+fn case_fields(case: &Case, inputs: &InputTexts, module: Option<&str>) -> Result<Object, String> {
     let f = case.fields();
     let text = |text: &str| Value::String(Text::from(text));
     let optional = |held: &Option<String>| held.as_deref().map_or(Value::Null, text);
@@ -241,5 +251,5 @@ fn case_fields(case: &Case, inputs: &InputTexts, module: Option<&str>) -> Result
     for (field, value) in FIELDS.iter().zip(values) {
         listed.insert(*field, value);
     }
-    Ok(Value::Object(listed))
+    Ok(listed)
 }

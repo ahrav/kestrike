@@ -111,7 +111,10 @@ block device.
   of a lane-backed formal property without its target's bounds text, its
   record file, its check at a commit the head reaches and, among its record's
   tests, a `tlc` case that the Quint runner lists as expecting `ok` with no
-  mutation, no recipe and no step (the rule reads that declaration and no
+  mutation and no recipe, and with no step or with a step of which the
+  listing's member `stepped` states no scripted turn, the model's whole
+  `step`, the model's own `init`, unreduced inputs and a depth pinned at the
+  bound plus one (the rule reads that declaration and no
   run of the lane), or over a case of its record that the lane withholds
   from credit, that the Quint runner does not list or
   whose expected outcome is not the entry the lane pins for it, a

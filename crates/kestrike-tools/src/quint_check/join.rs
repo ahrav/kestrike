@@ -5,6 +5,8 @@ use std::path::Path;
 
 use super::coverage::{read, setting, steps, verify};
 use super::dispatch::{Family, Module};
+#[cfg(target_os = "linux")]
+use super::stepped::Stepped;
 use super::{
     Case, Command, InputTexts, Mutant, Projection, Refusal, Settings, Traces, forms,
     projection_cases,
@@ -220,6 +222,25 @@ fn row_of<'a>(case: &Case, rows: &'a [Row]) -> Result<&'a Row, Refusal> {
 #[cfg(target_os = "linux")]
 pub(crate) fn projection_module(case: &Case) -> Result<&'static str, Refusal> {
     row_of(case, PROJECTIONS).map(|row| row.module)
+}
+
+/// `stepped` states what the projection of `case` scripts, from the row whose sources and
+/// reductions [`texts`] gives the case: the step the command passes is the case's own, the
+/// turns are the row's prefix, behind which the row's step runs from the projection's own
+/// `init`, and the inputs are reduced where the row replaces a text of a source, which the
+/// case's `mutations` do not name. A type check and a case of no row state nothing.
+#[cfg(target_os = "linux")]
+pub(super) fn stepped(case: &Case) -> Option<Stepped> {
+    let f = case.fields();
+    let searches = matches!(f.command, Command::Tlc | Command::Simulate);
+    let row = row_of(case, PROJECTIONS).ok().filter(|_| searches)?;
+    Some(Stepped {
+        step: f.step.clone()?,
+        turns: steps(row.prefix),
+        action: row.step.into(),
+        model_init: true,
+        reduced: !row.reductions.is_empty(),
+    })
 }
 
 pub(crate) fn module_text(joins: &str, module: &str) -> Result<String, Refusal> {

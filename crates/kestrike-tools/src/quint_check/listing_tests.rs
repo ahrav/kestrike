@@ -275,6 +275,9 @@ fn a_listing_of_named_cases_holds_the_frozen_rows_of_those_cases() {
         let field = fields
             .iter()
             .find(|field| text_of(object(field), "name") == name);
+        let stated = field.and_then(|field| object(field).get("stepped"));
+        let stated = stated.expect("the fields form holds the member of its own");
+        emptied.insert("stepped", stated.clone());
         assert_eq!(field, Some(&Value::Object(emptied)), "{name}");
     }
 
