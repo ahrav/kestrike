@@ -39,9 +39,19 @@ use super::requests::RequestId;
 use super::rules::{Chain, Effect, MANIFEST, Message, Rule, Selector};
 use crate::failover::route::HighWater;
 
+mod outside_return_tests;
 mod owners;
 mod session_limits;
 mod sessions;
+
+thread_local! {
+    static POLICY_OF: std::cell::Cell<Option<SessionPolicy>> = const { std::cell::Cell::new(None) };
+    static PASS_OVER_DOWN: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+pub(super) fn passes_over_down() -> Option<u64> {
+    PASS_OVER_DOWN.get()
+}
 
 /// The client's shape under the fixtures' session caps: the owner as its one peer, four request slots and a receive reserve of one batch.
 const SHAPE: EndpointConfig = EndpointConfig {
@@ -276,6 +286,9 @@ fn scene_of(
     body: impl FnOnce(Scene<'_, '_>),
 ) {
     let _sessions = crate::storage::restart_sessions();
+    if std::env::var_os("OUTSIDE_PASS_OVER_DOWN").is_some() {
+        PASS_OVER_DOWN.set(Some(OPEN_US));
+    }
     let shape = Shape {
         units: 512,
         slots: 8,
@@ -2991,7 +3004,7 @@ fn config<'c>() -> DriverConfig<'c> {
         limits: LIMITS,
         slots: &ONE_SLOT[..],
         key_function: slot_zero,
-        policy: POLICY,
+        policy: POLICY_OF.with(std::cell::Cell::get).unwrap_or(POLICY),
     }
 }
 

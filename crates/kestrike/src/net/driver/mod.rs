@@ -397,7 +397,7 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
                                 break false;
                             };
                             // A FAULT IS PASSED OVER AS AN UNROUTED REFUSAL: nothing is offered, and the endpoint's policy opens a session anew.
-                            let shown = if router.faulted(endpoint) {
+                            let shown = if router.faulted(endpoint, now_us) {
                                 Signal::Unrouted
                             } else {
                                 operation.stand_at(place, endpoint);
