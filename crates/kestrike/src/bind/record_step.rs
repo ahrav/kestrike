@@ -18,9 +18,9 @@ use std::io::{self, Write};
 /// create.
 ///
 /// A mappings record's write ([`Mappings::write`](super::Mappings::write),
-/// [`Mappings::write_bytes_in`](super::Mappings::write_bytes_in)) unlinks a
-/// stale temporary file, best effort, creates the temporary file
-/// exclusively, writes it, syncs it, renames it onto the record's path, and
+/// [`Mappings::write_bytes_in`](super::Mappings::write_bytes_in)) opens an
+/// unnamed file in the record's directory (`Create`), writes it, syncs it,
+/// links it at the staging name, renames it onto the record's path, and
 /// opens and syncs the directory holding that path. A create-only write
 /// (`Mappings::create_bytes`, `Mappings::create_bytes_in`) takes the same
 /// steps, and its [`RecordStep::Rename`] is a rename that leaves an entry
@@ -55,10 +55,10 @@ use std::io::{self, Write};
 #[derive(Clone, Copy)]
 #[cfg_attr(test, derive(Debug, PartialEq, Eq))]
 pub(crate) enum RecordStep {
-    TemporaryUnlink,
     Create,
     Write,
     FileSync,
+    Link,
     Rename,
     DirectoryOpen,
     DirectorySync,
@@ -163,7 +163,7 @@ pub(crate) fn step<T>(at: RecordStep, call: impl FnOnce() -> io::Result<T>) -> i
 /// step when `directory` has the scripted device and inode, and a scripted
 /// `Short` panics.
 #[inline(always)]
-pub(crate) fn sync_directory(directory: &File) -> io::Result<()> {
+pub(super) fn sync_directory(directory: &File) -> io::Result<()> {
     admitted(RecordStep::DirectorySync, Some(directory))?;
     directory.sync_all()
 }

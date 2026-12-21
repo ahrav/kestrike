@@ -18,7 +18,7 @@ use super::owner::{CellRig, Cut, Opened, Refused, Shape, Turn};
 use super::owner_tests::{Exchange, Scratch};
 use super::phases::{
     Bench, FLOOR, PHASES, Peer, Plan, Ran, Runner, Step, Stretch, WATCH, five_phases, gate_turn,
-    gated, packet_bytes, released,
+    gated, packet_bytes,
 };
 use super::samples::{FILE_LIMIT, LINE_LIMIT, Samples, row_bytes, unwritten};
 use super::sim::Sim;
@@ -31,6 +31,16 @@ use crate::storage::os::{LinuxPlatform, OsCode, Platform};
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::warm_cycle::{Captured, Patience, Rig, RigVolume};
 use crate::storage::{BufferArena, Operation, ReadEvent, ServingAuthority, Storage};
+
+/// `released` maps successful waits to `Ok(())` so tests can compare outcomes while retaining each `Cut`.
+fn released(
+    step: &mut Step,
+    word: &str,
+    clock: (&mut dyn FnMut() -> Option<u64>, u64),
+    turn: &mut dyn FnMut(),
+) -> Result<(), Cut> {
+    super::phases::released(step, word, clock, turn).map(drop)
+}
 
 pub(crate) const TAPE: &str =
     include_str!("../../../../../../../kestrike-tools/tests/measure/tape.jsonl");
@@ -3980,6 +3990,7 @@ fn the_ready_capture_and_the_starter_s_line_read_stop_at_their_byte_and_time_bou
 pub(crate) enum Release {
     Now,
     Stepped,
+    Held(Duration),
     Closed,
 }
 
@@ -4007,6 +4018,10 @@ fn starter(
         }
         match act {
             Release::Now | Release::Stepped => release.write_all(line.as_bytes()).unwrap(),
+            Release::Held(held) => {
+                std::thread::sleep(held);
+                release.write_all(line.as_bytes()).unwrap();
+            }
             Release::Closed => break,
         }
     }
@@ -4128,6 +4143,37 @@ fn a_gated_run_released_ahead_makes_two_readings_a_wait_ahead_of_each_phase_s_fi
     }
 }
 
+/// The saturation-to-restart interval includes both the clean stop and any restart gate wait.
+fn stop_us(ran: &Ran) -> u64 {
+    let (_, _, phases) = form(ran.samples.text());
+    let phase = |name: &str| phases.iter().find(|phase| phase.name == name).unwrap();
+    let (saturation, restart) = (phase("saturation"), phase("restart"));
+    let between = restart.begin_us - saturation.end_us.unwrap();
+    between - ran.restart_wait_us.unwrap_or(0)
+}
+
+#[test]
+fn a_gated_run_records_the_restart_gate_s_wait_apart_from_the_clean_stop() {
+    let plan = plan();
+    let (ungated, _) = run_with(&plan, TAPE, &Scratch::new(), STEP_US);
+    assert_eq!((&ungated.cut, ungated.restart_wait_us), (&None, None));
+    let lines = PHASES.map(|word| format!("{word}\n")).concat();
+    let ahead = released_ahead(&plan, &lines);
+    let two = Some(2 * STEP_US);
+    assert_eq!((&ahead.cut, ahead.restart_wait_us), (&None, two));
+    let hold = |word: &str| match word {
+        "restart" => Release::Held(Duration::from_millis(40)),
+        _ => Release::Now,
+    };
+    let (held, _, heard) = gated_run(&plan, hold);
+    assert_eq!(held.cut, None);
+    assert_eq!(heard, PHASES.map(|word| format!("{word}\n")));
+    let waited = held.restart_wait_us.unwrap();
+    assert!(waited > 2 * STEP_US, "{waited}");
+    let stop = stop_us(&ungated);
+    assert_eq!((stop_us(&ahead), stop_us(&held)), (stop, stop));
+}
+
 #[test]
 fn a_gated_run_never_released_at_steady_is_cut_with_limit_inside_the_wait_and_stops_its_tenure() {
     let (ungated, _) = run_with(&plan(), TAPE, &Scratch::new(), STEP_US);
@@ -4196,17 +4242,19 @@ fn an_ungated_run_steps_its_rig_at_no_reading_between_a_phase_s_end_and_the_next
     assert!(rig.stepped.iter().any(within));
 }
 
+/// Each build form pins a separate SHA-256 digest for its ungated run's samples.
 #[test]
-fn an_ungated_run_on_the_stepped_clock_writes_one_fixed_samples_file() {
+fn an_ungated_run_writes_the_bytes_its_build_form_seals() {
     let (ran, _) = ran(&plan(), &Scratch::new());
     let digest = super::tools::sha256_of(ran.samples.text().as_bytes());
-    assert_eq!(
-        digest,
-        "93bc8f157f70b574303bfaa2de082d106ef96be1a6d24b3622cbfe66dceebe90"
-    );
+    let sealed = Cell::new("93bc8f157f70b574303bfaa2de082d106ef96be1a6d24b3622cbfe66dceebe90");
+    super::binding::head_form! {
+        sealed.set("33d1446af359def12a082d01a9394fc8799921c9be6cf1c3721e56ed3f1dda7e");
+    }
+    assert_eq!(digest, sealed.get());
 }
 
-/// `UNGATED_AHEAD` pairs the line count through the restart's opening line with the SHA-256 of those newline-terminated samples.
+/// `UNGATED_AHEAD` pairs the line count through the restart's opening line with the start form's SHA-256 of those newline-terminated samples.
 const UNGATED_AHEAD: (usize, &str) = (
     82,
     "3278492e6c04f59615158710d7c0315c447cf9b692847d1b2fc4f11ab205c45e",
@@ -4240,7 +4288,7 @@ fill 6 1048576 acked
 fill 7 1048576 acked
 {"phase":"refill","end_us":N}"#;
 
-/// The test masks phase timestamps after the restart's opening line and checks each restart sample's intended time relative to `command_us`.
+/// The test masks phase timestamps after the restart's opening line and checks each restart sample's intended time relative to `command_us`. Each build form pins a separate SHA-256 digest for the lines through the restart's opening line.
 #[test]
 fn an_ungated_run_keeps_its_rows_and_the_restart_s_intended_instants() {
     let (ran, _) = ran(&plan(), &Scratch::new());
@@ -4248,7 +4296,11 @@ fn an_ungated_run_keeps_its_rows_and_the_restart_s_intended_instants() {
     let feeds = text.match_indices('\n').map(|(at, _)| at + 1);
     let (ahead, behind) = text.split_at(feeds.take(UNGATED_AHEAD.0).last().unwrap());
     assert_eq!(ahead.matches('\n').count(), UNGATED_AHEAD.0);
-    assert_eq!(super::tools::sha256_of(ahead.as_bytes()), UNGATED_AHEAD.1);
+    let sealed = Cell::new(UNGATED_AHEAD.1);
+    super::binding::head_form! {
+        sealed.set("9fd01b22cc77b6a23ffe690f081f5787eb2f662f75579d4292b1fcb820aa1ed8");
+    }
+    assert_eq!(super::tools::sha256_of(ahead.as_bytes()), sealed.get());
     let opening: Value = serde_json::from_str(ahead.lines().last().unwrap()).unwrap();
     assert_eq!(opening["phase"], "restart");
     let command_us = opening["command_us"].as_u64().unwrap();

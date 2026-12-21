@@ -556,19 +556,13 @@ fn a_write_whose_lookup_is_interrupted_past_its_retries_returns_eintr_with_the_n
     use std::io::ErrorKind;
     let (earlier, written) = ("the earlier record", "the written record");
     let rows = [
+        (RecordStep::Link, 9, Some(earlier), None, RecordStep::Link),
         (
-            RecordStep::FileSync,
-            9,
-            Some(earlier),
-            None,
-            RecordStep::FileSync,
-        ),
-        (
-            RecordStep::FileSync,
+            RecordStep::Link,
             18,
             Some(earlier),
             Some(written),
-            RecordStep::FileSync,
+            RecordStep::Link,
         ),
         (
             RecordStep::Rename,
@@ -804,10 +798,31 @@ fn a_record_the_writer_admits_reads_back_as_itself() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-/// Another file or a symbolic link takes the staging name behind the writer's last write, as its sync is reached.
-/// The writer matches the staging name to its own file between the sync and the rename, so the write refuses with
-/// `InvalidData` ahead of the rename step, the record keeps the bytes it held, and the entry at the staging name
-/// stays.
+#[test]
+fn a_staging_name_another_file_takes_behind_the_link_refuses_the_rename_and_both_files_stay() {
+    use super::Unconfirmed;
+    use super::mappings::LINKED;
+    let dir = scratch("taken-behind-link");
+    let (path, staging) = (dir.join("record"), dir.join("record.tmp"));
+    Mappings::write_bytes(&path, b"the earlier record").unwrap();
+    let at = staging.clone();
+    LINKED.set(Some(Box::new(move || {
+        fs::remove_file(&at).unwrap();
+        fs::write(&at, b"another writer's file").unwrap();
+    })));
+    let written = Mappings::write_bytes(&path, b"the written record");
+    let left = (fs::read(&path).unwrap(), fs::read(&staging).unwrap());
+    fs::remove_dir_all(dir).unwrap();
+    let refused = written.map_err(|error| (error.kind(), Unconfirmed::of(&error)));
+    let staged = Some(Unconfirmed::Staging);
+    assert_eq!(refused, Err((std::io::ErrorKind::InvalidData, staged)));
+    let kept = (
+        b"the earlier record".to_vec(),
+        b"another writer's file".to_vec(),
+    );
+    assert_eq!(left, kept, "(the record, the entry at the staging name)");
+}
+
 #[test]
 fn a_staging_name_replaced_ahead_of_the_install_is_refused_and_the_record_keeps_its_bytes() {
     use super::record_step::{RecordStep, SCRIPT, Script};
@@ -834,8 +849,7 @@ fn a_staging_name_replaced_ahead_of_the_install_is_refused_and_the_record_keeps_
             outcomes: Vec::new(),
             reached: Vec::new(),
             observe: Box::new(move |step| {
-                if step == RecordStep::FileSync {
-                    fs::remove_file(&replace.0).unwrap();
+                if step == RecordStep::Link {
                     plant(&replace.0, &replace.1);
                 }
             }),
@@ -850,12 +864,12 @@ fn a_staging_name_replaced_ahead_of_the_install_is_refused_and_the_record_keeps_
         fs::remove_dir_all(dir).unwrap();
         assert_eq!(
             reached.last(),
-            Some(&(RecordStep::FileSync, None)),
+            Some(&(RecordStep::Link, None)),
             "{row}: the write synced its file and reached no rename"
         );
         assert_eq!(
-            written.map_err(|error| error.kind()),
-            Err(std::io::ErrorKind::InvalidData),
+            written.map_err(|error| (error.kind(), error.to_string().contains("\"record.tmp\""))),
+            Err((std::io::ErrorKind::AlreadyExists, true)),
             "{row}"
         );
         assert!(installed, "{row}: the record is a regular file");
@@ -1092,10 +1106,10 @@ fn a_failed_write_removes_the_staging_file_it_created_and_leaves_another_entry_a
         Mappings::write_bytes(&path, b"the earlier record").unwrap();
         let at = staging.clone();
         SCRIPT.set(Some(Script {
-            outcomes: vec![(RecordStep::FileSync, Scripted::Errno(libc::EIO))],
+            outcomes: vec![(RecordStep::Rename, Scripted::Errno(libc::EIO))],
             reached: Vec::new(),
             observe: Box::new(move |step| {
-                if replaced && step == RecordStep::FileSync {
+                if replaced && step == RecordStep::Rename {
                     fs::remove_file(&at).unwrap();
                     fs::write(&at, b"another writer's file").unwrap();
                 }
@@ -1389,4 +1403,341 @@ fn a_create_only_write_publishes_mode_0600_under_a_mask_that_takes_an_owner_bit_
             }
         },
     );
+}
+
+/// The private forms of the record write set the staging file's mode on its unnamed descriptor and read it back
+/// there, ahead of the write and the link. Under a mask that takes the owner's write bit from the mode the
+/// create asks for, a change of mode that returns success and changes nothing (`MODE_KEPT`) refuses
+/// `write_private` and `write_kept_over` with `PermissionDenied` and no cause of the writer's: the record keeps
+/// its bytes and its inode, and no staging entry stands. Under the same mask and without the seam each form
+/// publishes a file of mode 0600. The body runs in a child of its own, since the mask is the whole process's.
+#[test]
+fn a_private_write_whose_change_of_mode_does_not_take_is_refused_with_nothing_staged() {
+    crate::exact_child::run(
+        "bind::mappings_tests::a_private_write_whose_change_of_mode_does_not_take_is_refused_with_nothing_staged",
+        std::time::Duration::from_secs(60),
+        || {
+            use super::Unconfirmed;
+            use super::mappings::MODE_KEPT;
+            use std::os::unix::fs::{MetadataExt, PermissionsExt};
+            const EARLIER: &[u8] = b"the earlier record";
+            const WRITTEN: &[u8] = b"the written record";
+            type Write = fn(&std::path::Path, &fs::File) -> std::io::Result<fs::File>;
+            let forms: [(&str, Write); 2] = [
+                ("write_private", |path, _| {
+                    Mappings::write_private(path, WRITTEN)
+                }),
+                ("write_kept_over", |path, read| {
+                    Mappings::write_kept_over(path, WRITTEN, read)
+                }),
+            ];
+            for (form, write) in forms {
+                for kept in [true, false] {
+                    let dir = scratch("mode-kept");
+                    let path = dir.join("record");
+                    fs::write(&path, EARLIER).unwrap();
+                    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+                    let read = fs::File::open(&path).unwrap();
+                    let stood = read.metadata().unwrap().ino();
+                    // SAFETY: `umask` reads no memory, and the child runs this one test, so no other test sees
+                    // the changed mask.
+                    let earlier = unsafe { libc::umask(0o200) };
+                    MODE_KEPT.set(kept);
+                    let written = write(&path, &read);
+                    // SAFETY: as above.
+                    unsafe { libc::umask(earlier) };
+                    assert!(
+                        !MODE_KEPT.take(),
+                        "{form}: the write reached its change of mode"
+                    );
+                    let meta = fs::metadata(&path).unwrap();
+                    let left = (
+                        fs::read(&path).unwrap(),
+                        meta.ino() == stood,
+                        format!("{:o}", meta.mode() & 0o7777),
+                    );
+                    let listed = fs::read_dir(&dir).unwrap();
+                    let names: Vec<_> = listed.map(|entry| entry.unwrap().file_name()).collect();
+                    fs::remove_dir_all(dir).unwrap();
+                    let written = written
+                        .map(drop)
+                        .map_err(|error| (error.kind(), Unconfirmed::of(&error)));
+                    let (answer, stands) = match kept {
+                        true => (
+                            Err((std::io::ErrorKind::PermissionDenied, None)),
+                            (EARLIER.to_vec(), true, "600".to_owned()),
+                        ),
+                        false => (Ok(()), (WRITTEN.to_vec(), false, "600".to_owned())),
+                    };
+                    assert_eq!(written, answer, "{form}, the seam {kept}");
+                    assert_eq!(
+                        left, stands,
+                        "{form}, the seam {kept}: the record's bytes, whether it is the file that stood, its mode"
+                    );
+                    assert_eq!(names, ["record"], "{form}, the seam {kept}: nothing staged");
+                }
+            }
+        },
+    );
+}
+
+/// A write for a caller that replaces the file it read refuses `NotFound` where the record's name links another
+/// file than the one read, or none, and tells a confirmed cleanup from one that failed. With no seam the
+/// refusal carries `Displaced` and nothing is staged. With the cleanup's look at the staging name failing, and
+/// with its unlink failing, the refusal carries `DisplacedUncleared` with the kind of that failure: the record's
+/// name stands as it stood, another file with its bytes and its inode or still none, and the staging file
+/// stands with the written bytes. A look or an unlink that finds no entry leaves nothing staged, so the refusal
+/// stays `Displaced`; the seam returns its errno ahead of the call, so in those two rows the file that no
+/// unlink reached still stands. Every other refusal that passes through the same cleanup returns as it did,
+/// behind a cleanup that failed as well: a rename's error, a staging name that links another file, and the
+/// create-only form's taken name.
+#[test]
+fn a_displaced_write_whose_cleanup_fails_says_that_its_staging_file_may_stand() {
+    use super::mappings::{CLEANUP_LOOK_ERRNO, CLEANUP_UNLINK_ERRNO, LINKED};
+    use super::record_step::{RecordStep, Scripted, scripted_run};
+    use super::{Taken, Unconfirmed};
+    use std::io::ErrorKind::{InvalidData, NotFound};
+    use std::os::unix::fs::MetadataExt;
+    const STOOD: &[u8] = b"another writer's record";
+    const WRITTEN: &[u8] = b"the written record";
+    #[derive(Debug, Clone, Copy)]
+    enum Seam {
+        No,
+        Look(i32),
+        Unlink(i32),
+    }
+    let set = |seam: Seam| match seam {
+        Seam::No => {}
+        Seam::Look(errno) => CLEANUP_LOOK_ERRNO.set(Some(errno)),
+        Seam::Unlink(errno) => CLEANUP_UNLINK_ERRNO.set(Some(errno)),
+    };
+    let taken = || (CLEANUP_LOOK_ERRNO.take(), CLEANUP_UNLINK_ERRNO.take());
+    let uncleared =
+        |errno| Unconfirmed::DisplacedUncleared(std::io::Error::from_raw_os_error(errno).kind());
+    // Each row: whether the record's name links a file at the write, the cleanup's call that fails, the cause
+    // the refusal carries, and whether the staging file stands behind it.
+    let rows = [
+        (true, Seam::No, Unconfirmed::Displaced, false),
+        (false, Seam::No, Unconfirmed::Displaced, false),
+        (
+            true,
+            Seam::Look(libc::EACCES),
+            uncleared(libc::EACCES),
+            true,
+        ),
+        (
+            false,
+            Seam::Look(libc::EACCES),
+            uncleared(libc::EACCES),
+            true,
+        ),
+        (
+            true,
+            Seam::Unlink(libc::EROFS),
+            uncleared(libc::EROFS),
+            true,
+        ),
+        (
+            false,
+            Seam::Unlink(libc::EROFS),
+            uncleared(libc::EROFS),
+            true,
+        ),
+        (true, Seam::Look(libc::ENOENT), Unconfirmed::Displaced, true),
+        (
+            false,
+            Seam::Unlink(libc::ENOENT),
+            Unconfirmed::Displaced,
+            true,
+        ),
+    ];
+    for (named, seam, cause, staged) in rows {
+        let dir = scratch("displaced-cleanup");
+        let [path, staging, other] = ["record", "record.tmp", "read"].map(|name| dir.join(name));
+        fs::write(&other, b"the file the caller read").unwrap();
+        if named {
+            fs::write(&path, STOOD).unwrap();
+        }
+        let stood = named.then(|| fs::metadata(&path).unwrap().ino());
+        let read = fs::File::open(&other).unwrap();
+        set(seam);
+        let written = Mappings::write_kept_over(&path, WRITTEN, &read);
+        let unreached = taken();
+        let left = (
+            fs::read(&path).ok(),
+            fs::metadata(&path).ok().map(|meta| meta.ino()),
+            fs::read(&staging).ok(),
+        );
+        fs::remove_dir_all(dir).unwrap();
+        let row = format!("a file at the name {named}, {seam:?}");
+        assert_eq!(
+            unreached,
+            (None, None),
+            "{row}: the cleanup reached the call"
+        );
+        let refused = written
+            .map(drop)
+            .map_err(|error| (error.kind(), Unconfirmed::of(&error)));
+        assert_eq!(refused, Err((NotFound, Some(cause))), "{row}");
+        let stands = (
+            named.then(|| STOOD.to_vec()),
+            stood,
+            staged.then(|| WRITTEN.to_vec()),
+        );
+        assert_eq!(
+            left, stands,
+            "{row}: the record's bytes and its inode as they stood, and the staging file"
+        );
+    }
+
+    let dir = scratch("refused-cleanup");
+    let (path, staging) = (dir.join("record"), dir.join("record.tmp"));
+    fs::write(&path, STOOD).unwrap();
+    let cause = |error: &std::io::Error| {
+        (
+            error.raw_os_error(),
+            Unconfirmed::of(error),
+            Taken::of(error),
+        )
+    };
+    let failed = (RecordStep::Rename, Scripted::Errno(libc::EIO));
+    set(Seam::Unlink(libc::EROFS));
+    let (renamed, _) = scripted_run(
+        &[failed],
+        |_| {},
+        || Mappings::write_private(&path, WRITTEN),
+    );
+    assert_eq!(taken(), (None, None), "a rename's error: the unlink");
+    let renamed = renamed.map(drop).map_err(|error| cause(&error));
+    assert_eq!(renamed, Err((Some(libc::EIO), None, false)));
+    assert_eq!(fs::read(&staging).ok().as_deref(), Some(WRITTEN));
+    fs::remove_file(&staging).unwrap();
+
+    set(Seam::Unlink(libc::EROFS));
+    let created = Mappings::create_bytes(&path, WRITTEN);
+    assert_eq!(taken(), (None, None), "a taken name: the unlink");
+    let created = created.map_err(|error| cause(&error));
+    assert_eq!(created, Err((None, None, true)));
+    assert_eq!(fs::read(&staging).ok().as_deref(), Some(WRITTEN));
+    fs::remove_file(&staging).unwrap();
+
+    let at = staging.clone();
+    LINKED.set(Some(Box::new(move || {
+        fs::remove_file(&at).unwrap();
+        fs::write(&at, b"another writer's file").unwrap();
+    })));
+    set(Seam::Look(libc::EACCES));
+    let foreign = Mappings::write_private(&path, WRITTEN);
+    assert_eq!(
+        taken(),
+        (None, None),
+        "another file at the staging name: the look"
+    );
+    let foreign = foreign
+        .map(drop)
+        .map_err(|error| (error.kind(), cause(&error)));
+    let staged = (None, Some(Unconfirmed::Staging), false);
+    assert_eq!(foreign, Err((InvalidData, staged)));
+    let left = (fs::read(&path).unwrap(), fs::read(&staging).unwrap());
+    fs::remove_dir_all(dir).unwrap();
+    let kept = (STOOD.to_vec(), b"another writer's file".to_vec());
+    assert_eq!(left, kept, "(the record, the entry at the staging name)");
+}
+
+/// On vfat, `record.tmp` can resolve to a record with the short name `RECORD.TMP` or the name `record.tmp.`.
+/// The case plants that record at `record.tmp`, the entry the writer's link meets on any file system.
+fn aliased(other: &[u8]) -> (std::io::Result<()>, Option<Vec<u8>>, bool) {
+    use super::held_directory::HeldDirectory;
+    let dir = scratch("aliased");
+    fs::write(dir.join("record.tmp"), other).unwrap();
+    let held = HeldDirectory::open(&dir).unwrap();
+    let written = Mappings::write_bytes_in(&held, "record".as_ref(), b"the written record");
+    let left = (
+        fs::read(dir.join("record.tmp")).ok(),
+        dir.join("record").exists(),
+    );
+    fs::remove_dir_all(dir).unwrap();
+    (written, left.0, left.1)
+}
+
+#[test]
+fn a_write_whose_staging_name_is_another_record_s_short_alias_refuses_and_keeps_that_record() {
+    let other = b"the record an earlier build wrote under a long name";
+    let (written, left, record) = aliased(other);
+    let refused =
+        written.map_err(|error| (error.kind(), error.to_string().contains("\"record.tmp\"")));
+    assert_eq!(refused, Err((std::io::ErrorKind::AlreadyExists, true)));
+    assert_eq!((left.as_deref(), record), (Some(&other[..]), false));
+}
+
+#[test]
+fn a_write_whose_staging_name_is_a_record_with_a_trailing_period_refuses_and_keeps_that_record() {
+    let other = b"the record an earlier build wrote as record.tmp.";
+    let (written, left, record) = aliased(other);
+    let refused =
+        written.map_err(|error| (error.kind(), error.to_string().contains("\"record.tmp\"")));
+    assert_eq!(refused, Err((std::io::ErrorKind::AlreadyExists, true)));
+    assert_eq!((left.as_deref(), record), (Some(&other[..]), false));
+}
+
+#[test]
+fn a_link_that_answers_enoent_names_procfs_and_the_record_s_directory_and_keeps_the_record() {
+    use super::record_step::{RecordStep, SCRIPT, Script, Scripted};
+    let dir = scratch("link-enoent");
+    let path = dir.join("record");
+    Mappings::write_bytes(&path, b"the earlier record").unwrap();
+    SCRIPT.set(Some(Script {
+        outcomes: vec![(RecordStep::Link, Scripted::Errno(libc::ENOENT))],
+        reached: Vec::new(),
+        observe: Box::new(|_| {}),
+    }));
+    let written = Mappings::write_bytes(&path, b"the written record");
+    SCRIPT.take();
+    let left = (fs::read(&path).unwrap(), dir.join("record.tmp").exists());
+    fs::remove_dir_all(dir).unwrap();
+    let error = written.unwrap_err();
+    let text = error.to_string();
+    assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+    assert!(
+        text.contains("/proc") && text.contains("directory was removed"),
+        "{text}"
+    );
+    assert_eq!(left, (b"the earlier record".to_vec(), false));
+}
+
+/// After `EINTR` at `RecordStep::Link`, the write proceeds to rename if `record.tmp` names the write's unnamed file.
+#[test]
+fn a_link_whose_report_is_cut_behind_its_own_link_goes_on_and_installs_the_record() {
+    use super::held_directory::HeldDirectory;
+    use super::record_step::{RecordStep, SCRIPT, Script, Scripted};
+    let dir = scratch("cut-link-report");
+    let held = fs::canonicalize(&dir).unwrap();
+    let prefix = format!("{}/#", held.display());
+    SCRIPT.set(Some(Script {
+        outcomes: vec![(RecordStep::Link, Scripted::Errno(libc::EINTR))],
+        reached: Vec::new(),
+        observe: Box::new(move |step| {
+            if step != RecordStep::Link {
+                return;
+            }
+            let own = fs::read_dir("/proc/self/fd").unwrap().find_map(|entry| {
+                let link = entry.ok()?.path();
+                let target = fs::read_link(&link).ok()?;
+                target.to_str()?.starts_with(&prefix).then_some(link)
+            });
+            let file = fs::File::open(own.expect("the write's unnamed file")).unwrap();
+            let directory = HeldDirectory::open(&held).unwrap();
+            directory.link(&file, "record.tmp".as_ref()).unwrap();
+        }),
+    }));
+    let written = Mappings::write_bytes(&dir.join("record"), b"the written record");
+    let reached = SCRIPT.take().unwrap().reached;
+    let left = (
+        fs::read(dir.join("record")).ok(),
+        dir.join("record.tmp").exists(),
+    );
+    fs::remove_dir_all(&dir).unwrap();
+    written.unwrap();
+    assert!(reached.contains(&(RecordStep::Rename, None)), "{reached:?}");
+    assert_eq!(left, (Some(b"the written record".to_vec()), false));
 }

@@ -37,6 +37,7 @@ use super::requests::RequestId;
 use super::rules::{Chain, Effect, MANIFEST, Message, Rule, Selector};
 use crate::failover::route::HighWater;
 
+mod session_limits;
 mod sessions;
 
 /// The client's shape under the fixtures' session caps: the owner as its one peer, four request slots and a receive reserve of one batch.
@@ -157,6 +158,8 @@ struct Scene<'s, 'm> {
     owner_receive: &'m PacketPool<'m>,
     /// Owners launched so far, which gives each its boot nonce.
     launched: u8,
+    /// The driver's two byte limits, whose sum sizes each submit's buffer.
+    limits: Limits,
     /// The next round's number; the round runs at `turn * ROUND_US`.
     turn: u64,
     /// The owner takes no turn.
@@ -198,7 +201,7 @@ fn scene_with(
     scene_sized(seed, key_function, published, SIZES, body);
 }
 
-/// What a scene is built with beside the fixtures' own values: the client's batch, which is the receive pool's reserve too, the table's entries, the PUTs the owner lets the driver's principal run at once, the client's bootstrap resends for each opening or accepted CHALLENGE, and whether an [`Uploader`] stands beside the driver.
+/// What a scene is built with beside the fixtures' own values: the client's batch, which is the receive pool's reserve too, the table's entries, the PUTs the owner lets the driver's principal run at once, the client's bootstrap resends for each opening or accepted CHALLENGE, whether an [`Uploader`] stands beside the driver, the driver's two byte limits, and the most body bytes the owner's store takes.
 #[derive(Debug, Clone, Copy)]
 struct Sizes {
     batch: u32,
@@ -206,15 +209,19 @@ struct Sizes {
     peer_puts: u32,
     bootstrap_attempts: u32,
     uploader: bool,
+    limits: Limits,
+    store_body: usize,
 }
 
-/// The sizes of every scene that names none: a batch of eight, [`ENTRIES`] entries, the fixtures' one PUT a peer, the four bootstrap resends [`OPEN_US`] counts on, and no uploader.
+/// The sizes of every scene that names none: a batch of eight, [`ENTRIES`] entries, the fixtures' one PUT a peer, the four bootstrap resends [`OPEN_US`] counts on, no uploader, and [`LIMITS`] for the driver and for the store's body.
 const SIZES: Sizes = Sizes {
     batch: SHAPE.batch,
     entries: ENTRIES,
     peer_puts: OWNER.put.peer_puts,
     bootstrap_attempts: 4,
     uploader: false,
+    limits: LIMITS,
+    store_body: LIMITS.body_cap as usize,
 };
 
 /// [`scene_with`] for a scene of `sizes`: the driver's receive pool reserves one batch beside the 24 buffers every scene keeps for data, each direction of the link carries 64 datagrams or two batches, whichever is more, and the owner's request slots for a peer hold its PUTs beside its GET reserve.
@@ -254,7 +261,7 @@ fn scene_of(
         slots: 8,
     };
     let build = || {
-        let mut storage = sequence_storage_with_body(LIMITS.body_cap as usize, shape);
+        let mut storage = sequence_storage_with_body(sizes.store_body, shape);
         storage.install_hasher(crate::index::KeyHasher::with_key_pair(
             seed,
             seed.rotate_left(32),
@@ -344,7 +351,7 @@ fn scene_of(
             ..client_config(0)
         },
         entries: sizes.entries,
-        limits: LIMITS,
+        limits: sizes.limits,
         slots: ONE_SLOT,
         key_function,
         ..config()
@@ -371,6 +378,7 @@ fn scene_of(
         address,
         owner_receive: &owner_receive,
         launched: 1,
+        limits: sizes.limits,
         turn: 0,
         silent: false,
         held: false,
@@ -400,6 +408,127 @@ fn fenced(owner: &mut TestOwner<'_, '_, '_>) -> StoreClient<Shared, MemLog> {
 /// [`scene_with`] with every key routed to the one slot and an empty volume.
 fn scene(seed: u64, body: impl FnOnce(Scene<'_, '_>)) {
     scene_with(seed, slot_zero, &[], body);
+}
+
+/// What a caller that builds its own driver gets over one link beside one owner: the driver's end, a receive view and a release board over an arena of the caller's pools, and the owner's side, which the caller turns.
+pub(crate) struct Linked<'s, 'm> {
+    /// The driver's end of the link.
+    pub(crate) end: LinkEnd<'m>,
+    /// The arena of the caller's pools, whose `ReadResponse` buffers serve a put's source slots.
+    pub(crate) arena: &'m crate::storage::BufferArena<TestPlatform>,
+    pub(crate) view: &'m PacketPool<'m>,
+    pub(crate) releases: &'m Releases,
+    pub(crate) owner: OwnerSide<'s, 'm>,
+}
+
+/// The client a [`linked`] owner admits, with a batch of `batch`, its principal's key and that key's epoch.
+pub(crate) fn linked_client(batch: u32) -> (ClientConfig, [u8; 32], u32) {
+    let client = ClientConfig {
+        batch,
+        ..client_config(0)
+    };
+    let key = entries()[0].key.try_into().expect("a key of 32 bytes");
+    (client, key, 1)
+}
+
+/// The owner's side of a [`Linked`] scene, turned by the scene's caller.
+pub(crate) struct OwnerSide<'s, 'm> {
+    owner: TestOwner<'s, 'm, 'm>,
+    control: SimControl,
+    net: Rc<RefCell<Net<'m>>>,
+    coverage: StoreClient<Shared, MemLog>,
+    turn: u64,
+}
+
+impl OwnerSide<'_, '_> {
+    /// One turn of the owner's side at `now_us`: the link's advance, the device's tick, and the owner's poll with its coverage of the INVALIDATEs it holds. What the driver sent before the call reaches the owner in it, and what the owner sends is on the link for the driver's next receive behind the next call's advance.
+    pub(crate) fn turn(&mut self, now_us: u64) {
+        self.net.borrow_mut().advance(self.turn);
+        self.control.tick(64);
+        self.owner.poll(now_us);
+        let covered = (self.owner).cover_pending(&mut self.coverage, &mut Vec::new(), now_us);
+        assert!(covered.is_ok(), "the owner keeps its fencing");
+        self.turn += 1;
+    }
+}
+
+/// A heap arena of `pools`, charged to `budget`.
+pub(crate) fn heap_arena(
+    pools: &[crate::storage::PoolSpec],
+    budget: &mut EngineBudget,
+) -> crate::storage::BufferArena<TestPlatform> {
+    let config = crate::storage::BufferConfig {
+        hugepage: crate::storage::HugepageSize::TwoMiB,
+        nodes: crate::storage::NodeMask::from_nodes(&[0]).expect("node 0"),
+        pools,
+    };
+    crate::storage::BufferArena::initialize(
+        &config.validate().expect("the caller's pools are valid"),
+        TestPlatform::heap(4096),
+        budget,
+    )
+    .unwrap_or_else(|failure| panic!("the heap arena maps: {:?}", failure.error))
+}
+
+/// A link of seed `seed` beside an owner as [`scene_sized`] starts one, with an empty volume, for a driver that `body` builds: the driver's side is an arena of `pools`, its receive view with `reserve` control buffers and a release board of the fixtures' request slots. Each direction of the link carries 64 datagrams or two of the client's `batch`, whichever is more; the owner grants the client's principal PUT and holds a fenced coverage.
+pub(crate) fn linked(
+    seed: u64,
+    pools: &[crate::storage::PoolSpec],
+    (reserve, batch): (u32, u32),
+    body: impl FnOnce(Linked<'_, '_>),
+) {
+    let _sessions = crate::storage::restart_sessions();
+    let shape = Shape {
+        units: 512,
+        slots: 8,
+    };
+    let mut storage = sequence_storage_with_body(LIMITS.body_cap as usize, shape);
+    storage.install_hasher(crate::index::KeyHasher::with_key_pair(
+        seed,
+        seed.rotate_left(32),
+    ));
+    let buffers = crate::storage::volume_fixture::arena_with(
+        (super::BUFFERS_PER_READ * OWNER.request_slots).max(16),
+        (2 * storage.fill_capacity() as u32).max(4),
+    );
+    let owner_receive = pool();
+    let mut budget = EngineBudget::new(1 << 24);
+    let arena = heap_arena(pools, &mut budget);
+    let receive = PacketPool::new(&arena, crate::storage::PoolKind::PacketReceive, reserve)
+        .expect("the arena's receive view");
+    let releases = Releases::new(SHAPE.request_slots, &mut budget).unwrap();
+    let capacity = 64.max(2 * batch as usize);
+    let (end, owner_end, net) = network(capacity, 8384, seed, [super::link::Faults::default(); 2]);
+    let device = Device::new(&storage, &buffers);
+    let (mut owner, control) = super::put_tests::start_on(
+        device,
+        &storage,
+        &owner_receive,
+        vec![owner_end],
+        (OWNER, &PRINCIPALS[..1]),
+        fixed(0xA0),
+    )
+    .map_err(|(refused, _)| refused)
+    .expect("the owner starts");
+    let store = crate::storage::store_tests::seeded_under(owner.tenure());
+    let (fencing, coverage) = super::put_tests::fenced_coverage(&store, owner.tenure());
+    assert!(
+        owner.install_coverage(fencing).is_ok(),
+        "the coverage installs"
+    );
+    body(Linked {
+        end,
+        arena: &arena,
+        view: &receive,
+        releases: &releases,
+        owner: OwnerSide {
+            owner,
+            control,
+            net,
+            coverage,
+            turn: 0,
+        },
+    });
 }
 
 impl<'m> Scene<'_, 'm> {
@@ -530,7 +659,7 @@ impl<'m> Scene<'_, 'm> {
         bytes: &[u8],
         wait_us: u64,
     ) -> OperationId {
-        let mut buffer = vec![0; (LIMITS.metadata_cap + LIMITS.body_cap) as usize];
+        let mut buffer = vec![0; (self.limits.metadata_cap + self.limits.body_cap) as usize];
         buffer[..bytes.len()].copy_from_slice(bytes);
         let now = self.now();
         let submit = Submit {
@@ -2414,6 +2543,47 @@ fn a_turn_returns_the_next_time_it_has_work() {
     });
 }
 
+/// The driver tells its caller an operation's admission and its retirement: no admission ahead of the turn whose engine call admits the operation, and that turn's time from then on, as the terminal carries it; not retired while the operation is pending, while its terminal stands untaken, and while the engine's request waits behind a transport that refuses its CANCEL, and retired once the request left the engine.
+#[test]
+fn the_driver_tells_an_operation_s_admission_and_its_retirement() {
+    scene(0xAD41, |mut scene| {
+        scene.open(1);
+        scene.silent = true;
+        let get = scene.submit(key(1), Request::Get, &[], 40_000);
+        assert_eq!(
+            scene.driver.admitted_us(get),
+            None,
+            "no turn offered the get"
+        );
+        assert!(!scene.driver.retired(get));
+        let admitted_us = scene.now();
+        scene.round();
+        assert_eq!(scene.driver.admitted_us(get), Some(admitted_us));
+        let blocked = super::link::Faults {
+            would_block: 100,
+            ..Default::default()
+        };
+        scene.net.borrow_mut().set_faults(1, blocked);
+        assert!(scene.cancel(get));
+        scene.round();
+        assert!(!scene.driver.retired(get), "the terminal stands untaken");
+        let Taken::Done(cancelled) = scene.take(get) else {
+            panic!("the cancel ended the get");
+        };
+        assert_eq!(cancelled.admitted_us, Some(admitted_us));
+        assert!(!scene.driver.retired(get), "the CANCEL waits to leave");
+        scene.net.borrow_mut().set_faults(1, Default::default());
+        scene.silent = false;
+        scene.drain();
+        assert!(scene.driver.retired(get), "the request left the engine");
+        assert_eq!(
+            scene.driver.admitted_us(get),
+            None,
+            "a handle of no operation"
+        );
+    });
+}
+
 /// One poll makes one receive call, so a turn that received a datagram returns its own time: the transport may hold more than the call returned, whether the call filled its batch or came back short. Five invalidates are sent, the link delivers each INVALIDATED twice, and the driver takes no turn for three rounds, so ten frames stand on the link against a batch of eight. The next turn reads the first four INVALIDATEDs with their copies, acknowledges four invalidates and returns its own time while the fifth's INVALIDATED stands in the transport. The turn behind it reads the two frames left, acknowledges the fifth and returns its own time again. The third receives nothing and has no further work.
 #[test]
 fn a_turn_that_received_datagrams_returns_its_own_time() {
@@ -2826,4 +2996,251 @@ fn a_batch_at_the_inbox_bound_acknowledges_every_invalidate_of_one_receive() {
         assert_eq!(late, 0, "each INVALIDATED named its invalidate");
         scene.drain();
     });
+}
+
+/// A get the owner refused for size: `Failed` with the too-large status and the owner's endpoint, no object and no byte.
+fn refused_for_size(terminal: &Terminal, what: &str) {
+    assert_eq!(
+        (
+            terminal.outcome,
+            terminal.status,
+            terminal.endpoint,
+            terminal.object,
+            terminal.bytes()
+        ),
+        (
+            Outcome::Failed,
+            Some(Status::TooLarge),
+            Some(0),
+            None,
+            &[][..]
+        ),
+        "{what}"
+    );
+}
+
+/// The two byte limits are separate and inclusive, and spare room of one pays for none of the other. The owner's volume holds two objects of one sum: (63, 193) and (64, 192) bytes of metadata and body. A driver whose limits are (63, 193) reads the first exact, at both limits, and the owner refuses it the second, one byte above its metadata limit though one below its body limit; a driver of (64, 192) reads the second exact and is refused the first, one byte above its body limit; a driver of (64, 193) reads both exact, each one byte below one limit. Each refusal is the owner's reply, so it names the endpoint.
+#[test]
+fn a_get_s_two_limits_are_inclusive_and_the_owner_refuses_an_object_above_either() {
+    let stored = [(63, 193), (64, 192)]
+        .map(|(metadata, body): (usize, usize)| (metadata, payload(metadata + body, body as u64)));
+    let published: Vec<_> = (1..)
+        .zip(&stored)
+        .map(|(name, (metadata, bytes))| (key(name), *metadata, bytes.as_slice()))
+        .collect();
+    for (metadata_cap, body_cap) in [(63, 193), (64, 192), (64, 193)] {
+        let limits = Limits {
+            metadata_cap,
+            body_cap,
+        };
+        let sizes = Sizes { limits, ..SIZES };
+        scene_sized(0x11A1, slot_zero, &published, sizes, |mut scene| {
+            scene.open(1);
+            for (name, metadata, bytes) in &published {
+                let body = bytes.len() - metadata;
+                let what = format!("({metadata}, {body}) under limits of {limits:?}");
+                let id = scene.submit(*name, Request::Get, &[], 40_000);
+                let terminal = scene.end(id, 200);
+                if *metadata > metadata_cap as usize || body > body_cap as usize {
+                    refused_for_size(&terminal, &what);
+                    continue;
+                }
+                let Some(object) = terminal.object else {
+                    panic!("{what} is read: {terminal:?}");
+                };
+                assert_eq!(
+                    (
+                        terminal.outcome,
+                        object.metadata_len as usize,
+                        object.body_len as usize
+                    ),
+                    (Outcome::Complete, *metadata, body),
+                    "{what}"
+                );
+                assert!(terminal.bytes() == *bytes, "{what} reads its exact bytes");
+            }
+            scene.drain();
+        });
+    }
+}
+
+/// A limit of zero admits only an empty component, and no part of a longer one is returned. A driver whose limits are (3, 0) reads three metadata bytes with no body as `Complete`; the owner refuses it the same three bytes with one body byte for size; and a key the volume does not hold ends `Missing` with the endpoint and no status. A driver whose limits are (0, 4) reads four body bytes with no metadata and is refused one metadata byte with three of body. The volume's own limits are wider, and the objects were published into it apart from the driver.
+#[test]
+fn a_zero_limit_reads_the_other_component_alone_and_refuses_one_byte_of_its_own() {
+    // The limits, the object that fills them, and the object that puts one byte into the component whose limit is zero, each as its metadata and body lengths.
+    let rows = [((3, 0), (3, 0), (3, 1)), ((0, 4), (0, 4), (1, 3))];
+    for ((metadata_cap, body_cap), fills, one_over) in rows {
+        let stored = [fills, one_over]
+            .map(|(metadata, body): (usize, usize)| (metadata, payload(metadata + body, 1)));
+        let published = [
+            (key(1), stored[0].0, stored[0].1.as_slice()),
+            (key(2), stored[1].0, stored[1].1.as_slice()),
+        ];
+        let alone = &stored[0].1;
+        let limits = Limits {
+            metadata_cap,
+            body_cap,
+        };
+        let sizes = Sizes { limits, ..SIZES };
+        scene_sized(0x30, slot_zero, &published, sizes, |mut scene| {
+            scene.open(1);
+            let [read, refused, absent] = [key(1), key(2), key(3)].map(|key| {
+                let id = scene.submit(key, Request::Get, &[], 40_000);
+                scene.end(id, 200)
+            });
+            let object = read.object.expect("a complete get names its object");
+            assert_eq!(
+                (
+                    read.outcome,
+                    object.metadata_len,
+                    object.body_len,
+                    read.bytes()
+                ),
+                (Outcome::Complete, metadata_cap, body_cap, alone.as_slice()),
+                "limits of {limits:?}"
+            );
+            refused_for_size(&refused, &format!("one byte above the zero of {limits:?}"));
+            assert_eq!(
+                (
+                    absent.outcome,
+                    absent.status,
+                    absent.endpoint,
+                    absent.object
+                ),
+                (Outcome::Missing, None, Some(0), None),
+                "limits of {limits:?}"
+            );
+            scene.drain();
+        });
+    }
+}
+
+/// The store applies its own limits to a put the driver admitted: a replacement whose body is one byte above the store's body limit, and within the driver's, ends `Failed` with the too-large status and the owner's endpoint, and it replaced nothing: a get then reads the incumbent's exact bytes.
+#[test]
+fn a_put_above_the_store_s_narrower_limit_is_refused_for_size_and_replaces_nothing() {
+    let incumbent = payload(100, 3);
+    let published = [(key(1), 0, incumbent.as_slice())];
+    let sizes = Sizes {
+        store_body: FRAGMENT_LEN as usize,
+        ..SIZES
+    };
+    scene_sized(0x570E, slot_zero, &published, sizes, |mut scene| {
+        scene.open(1);
+        let wider = payload(sizes.store_body + 1, 4);
+        let put = Request::Put {
+            version: CacheVersion(2),
+            metadata_len: 0,
+            body_len: wider.len() as u32,
+            ttl_ms: 60_000,
+        };
+        let id = scene.submit(key(1), put, &wider, 40_000);
+        let refused = scene.end(id, 400);
+        assert_eq!(
+            (refused.outcome, refused.status, refused.endpoint),
+            (Outcome::Failed, Some(Status::TooLarge), Some(0)),
+            "the store's size refusal decides the put"
+        );
+        let id = scene.submit(key(1), Request::Get, &[], 40_000);
+        let reread = scene.end(id, 200);
+        assert_eq!(reread.outcome, Outcome::Complete);
+        assert!(
+            reread.bytes() == incumbent.as_slice(),
+            "the refused put replaced nothing"
+        );
+        scene.drain();
+    });
+}
+
+/// A get of a key behind an upload that stays one fragment short: the producer, a put of two fragments whose wait is `producer_us`, loses its last fragment and its own cancel on the link, so the owner's wait for it ends the fill; the reader, a get of the same key with a wait of `reader_us`, is submitted once the owner holds the fill open. Returns the reader's terminal and its deadline.
+fn parked_behind_a_short_producer(producer_us: u64, reader_us: u64) -> (Terminal, u64) {
+    let mut read = None;
+    scene(0x9A2C, |mut scene| {
+        scene.open(1);
+        let last = Selector::All(vec![
+            Selector::Kind(Kind::PutData),
+            Selector::Fragments { first: 1, last: 1 },
+        ]);
+        let rules = vec![
+            Rule::new(last, Effect::Drop),
+            Rule::new(Selector::Kind(Kind::PutCancel), Effect::Drop),
+        ];
+        let chain = Chain::new(rules, &[], &MANIFEST).expect("a chain within the manifest");
+        scene.net.borrow_mut().set_rules(chain);
+        let sent = payload(2 * FRAGMENT_LEN as usize, 9);
+        let put = Request::Put {
+            version: CacheVersion(1),
+            metadata_len: 0,
+            body_len: sent.len() as u32,
+            ttl_ms: 60_000,
+        };
+        let producer = scene.submit(key(1), put, &sent, producer_us);
+        // The owner grants the upload and takes its first fragment within these rounds, far inside either wait.
+        for _ in 0..20 {
+            scene.round();
+        }
+        let deadline_us = scene.now() + reader_us;
+        let reader = scene.submit(key(1), Request::Get, &[], reader_us);
+        for _ in 0..20 {
+            scene.round();
+        }
+        assert!(
+            matches!(scene.take(reader), Taken::Pending),
+            "the get is parked behind the open fill"
+        );
+        let terminal = scene.end(reader, 2_000);
+        let unpublished = scene.end(producer, 2_000);
+        assert_ne!(unpublished.outcome, Outcome::Published);
+        scene.net.borrow_mut().set_rules(
+            Chain::new(Vec::new(), &[], &MANIFEST).expect("a chain within the manifest"),
+        );
+        scene.drain();
+        read = Some((terminal, deadline_us));
+    });
+    read.expect("the scene ran")
+}
+
+/// A get parked behind a fill inherits the failure of the fill's producer: the producer's wait of 40 milliseconds ends the fill one fragment short, and the reader, whose own wait is 30 seconds, ends `Failed` with the timed-out status and the owner's endpoint, far ahead of its deadline, with no object and no byte.
+#[test]
+fn a_get_parked_behind_a_fill_ends_failed_with_the_producer_s_timeout() {
+    let (terminal, deadline_us) = parked_behind_a_short_producer(40_000, 30_000_000);
+    assert_eq!(
+        (
+            terminal.outcome,
+            terminal.status,
+            terminal.endpoint,
+            terminal.object,
+            terminal.bytes()
+        ),
+        (
+            Outcome::Failed,
+            Some(Status::TimedOut),
+            Some(0),
+            None,
+            &[][..]
+        )
+    );
+    assert!(
+        terminal.decided_us < deadline_us / 2,
+        "the producer's timeout decided, not the reader's deadline: {terminal:?}"
+    );
+}
+
+/// A get parked behind a fill whose own deadline comes first ends `Expired` there, with no status, no endpoint, no object and no byte: the reader's wait is 20 milliseconds and the producer's 60.
+#[test]
+fn a_get_parked_behind_a_fill_expires_at_its_own_deadline_first() {
+    let (terminal, deadline_us) = parked_behind_a_short_producer(60_000, 20_000);
+    assert_eq!(
+        (
+            terminal.outcome,
+            terminal.status,
+            terminal.endpoint,
+            terminal.object,
+            terminal.bytes()
+        ),
+        (Outcome::Expired, None, None, None, &[][..])
+    );
+    assert!(
+        terminal.decided_us >= deadline_us && terminal.decided_us <= deadline_us + ROUND_US,
+        "the reader's own deadline decided: {terminal:?}"
+    );
 }
