@@ -1578,15 +1578,16 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
 
     /// DETACH-AFTER-DROP: the witness a control-plane detach of `host`'s attachment of `volume` requires, from a read
     /// of the volume record that shows the host's latest entry ended, bound to an instance, with no pair recorded
-    /// for it, and its instance bound by no other attach entry and by no other entry that holds a recorded pair. An
-    /// unenrolled attach passes at once. A caller can read the witness before it holds the gate; the
+    /// for it (`detach_ready`). Another attach entry or another entry with a recorded pair blocks the witness if it
+    /// binds the same instance, and so does another live or paired host whose rows of `peers`, the caller's
+    /// directory lookup, name the same instance. A caller can obtain the witness before acquiring the gate; the
     /// detach call that takes the witness runs under [`StandbyGate`].
     ///
     /// # Errors
     ///
     /// The store client's errors; [`ReconcileError::Conflict`] when the host's latest entry is not ended, binds no
-    /// instance or still has its pair recorded, or when another attach entry, or another entry with a recorded pair,
-    /// binds its instance.
+    /// instance or still has its pair recorded, or when another attach entry, another entry with a recorded pair, or
+    /// another live or paired host through `peers` binds its instance.
     /// [`ReconcileError::SingleReach`] for a shard record of `Instance` or `Attached` reach, and
     /// [`ReconcileError::Conflict`] for one that names another active volume, each ahead of the volume read.
     pub fn detachable(
@@ -1594,10 +1595,12 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         record: &ShardRecord,
         volume: VolumeId,
         host: Host,
+        peers: &[Peer],
     ) -> Result<Detachable, ReconcileError> {
         reclaims(record, volume)?;
         let read = self.client.read::<VolumeRecord>(Key::Volume(volume))?;
-        let (seq, instance) = detach_ready(read.value(), host).ok_or(ReconcileError::Conflict)?;
+        let (seq, instance) =
+            detach_ready(read.value(), host, peers).ok_or(ReconcileError::Conflict)?;
         Ok(Detachable {
             volume,
             host,
@@ -1607,13 +1610,16 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     }
 
     /// DETACH-RELISTED: the witness a control-plane detach of `host`'s gone attachment of `volume` requires, from a
-    /// read of the volume record that shows the host's latest entry gone and bound to an instance that no attach or
-    /// ended entry of the record binds. The detach call that takes the witness runs under [`StandbyGate`].
+    /// read of the volume record that shows the host's latest entry gone and bound to an instance (`relist_ready`).
+    /// An attach or ended entry of the record that binds the same instance blocks the witness, and so does another
+    /// live or paired host whose rows of `peers`, the caller's directory lookup, name the same instance. The detach
+    /// call that takes the witness runs under [`StandbyGate`].
     ///
     /// # Errors
     ///
     /// The store client's errors; [`ReconcileError::Conflict`] when the host's latest entry is not gone or binds no
-    /// instance, or when an attach or ended entry of the record binds its instance.
+    /// instance, or when an attach or ended entry of the record, or another live or paired host through `peers`,
+    /// binds its instance.
     /// [`ReconcileError::SingleReach`] for a shard record of `Instance` or `Attached` reach, and
     /// [`ReconcileError::Conflict`] for one that names another active volume, each ahead of the volume read.
     pub fn relisted(
@@ -1621,10 +1627,12 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         record: &ShardRecord,
         volume: VolumeId,
         host: Host,
+        peers: &[Peer],
     ) -> Result<Relisted, ReconcileError> {
         reclaims(record, volume)?;
         let read = self.client.read::<VolumeRecord>(Key::Volume(volume))?;
-        let (seq, instance) = relist_ready(read.value(), host).ok_or(ReconcileError::Conflict)?;
+        let (seq, instance) =
+            relist_ready(read.value(), host, peers).ok_or(ReconcileError::Conflict)?;
         Ok(Relisted {
             volume,
             host,
@@ -1844,7 +1852,8 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     ///
     /// The store client's errors; [`ReconcileError::Conflict`] with no write when the host's latest entry is another
     /// entry, or is the witnessed entry neither ended with no pair nor gone, or binds another instance than the
-    /// witness's; when another attach entry, or another entry with a recorded pair, binds the instance, as for
+    /// witness's; when another attach entry, another entry with a recorded pair, or another live or paired host
+    /// through `peers` binds the instance, as for
     /// [`Reconciler::detachable`]; or when `timing.settle` is zero, the listings are not two, lie less than
     /// `timing.settle` apart, the earlier precedes `timing.requested + timing.settle`, or a listing contains the
     /// instance or holds a row that [`InstanceId::new`] refuses, since an unreadable row may name the instance.
@@ -1857,6 +1866,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         witness: &Detachable,
         listings: &[Listing<'_>],
         timing: Settle,
+        peers: &[Peer],
     ) -> Result<(), ReconcileError> {
         reclaims(record, witness.volume)?;
         let read = self
@@ -1874,7 +1884,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             Some((seq, _)) if seq == witness.seq => {}
             _ => return Err(ReconcileError::Conflict),
         }
-        let (seq, instance) = detach_ready(held, witness.host)
+        let (seq, instance) = detach_ready(held, witness.host, peers)
             .filter(|&(_, instance)| instance == witness.instance)
             .ok_or(ReconcileError::Conflict)?;
         let [first, second] = listings else {
@@ -3775,16 +3785,31 @@ fn ended_bound(held: &VolumeRecord, host: Host, lookup: InstanceId) -> Option<Vo
     Some(next)
 }
 
-/// The number and instance of `host`'s latest entry in `held` when a detach may take it: an ended entry with no
-/// recorded pair whose instance no other attach entry, and no other entry with a recorded pair, binds. END-BINDS:
-/// the entry names the instance the detach goes to, so an ended entry that names none takes no detach witness, and
-/// with no witness no gone mark ([`Reconciler::release_attach`]).
-fn detach_ready(held: &VolumeRecord, host: Host) -> Option<(u32, InstanceId)> {
+/// DETACH-AFTER-DROP: a detach requires `host`'s latest entry in `held` to be unpinned and ended, bound to an
+/// instance exclusive to `host` ([`held_elsewhere`] over `peers`, the caller's directory lookup). END-BINDS: the
+/// detach witness identifies the instance the ended entry names.
+pub(crate) fn detach_ready(
+    held: &VolumeRecord,
+    host: Host,
+    peers: &[Peer],
+) -> Option<(u32, InstanceId)> {
     let (seq, event) = held.latest_entry(host)?;
     let instance = event.instance?;
-    let shared = shares_instance(held, seq, instance);
+    let shared = held_elsewhere(held, peers, (host, seq), instance);
     (event.kind == EventKind::Ended && held.pinned(host, seq).is_none() && !shared)
         .then_some((seq, instance))
+}
+
+/// `held_elsewhere` checks whether a detach of `instance`, which `host`'s entry `seq` binds, would also remove an
+/// attachment another host holds: another entry of `held` binds it ([`shares_instance`]), or a host other than
+/// `host` holds it through `peers` ([`lookup_holds`]).
+fn held_elsewhere(
+    held: &VolumeRecord,
+    peers: &[Peer],
+    (host, seq): (Host, u32),
+    instance: InstanceId,
+) -> bool {
+    shares_instance(held, seq, instance) || lookup_holds(held, peers, host, instance)
 }
 
 /// A detach of `instance` would also remove an attachment another entry of `held` holds.
@@ -3797,8 +3822,7 @@ fn shares_instance(held: &VolumeRecord, seq: u32, instance: InstanceId) -> bool 
 }
 
 /// `owner_shares_instance` checks whether detaching `owner`'s recorded instance would also detach another host's
-/// attachment: [`shares_instance`] checks for a shared binding in `held`, and [`lookup_holds`] checks for a host
-/// that holds the instance through `peers`.
+/// attachment ([`held_elsewhere`]).
 pub(crate) fn owner_shares_instance(held: &VolumeRecord, owner: Host, peers: &[Peer]) -> bool {
     let Some((seq, entry)) = held.latest_entry(owner) else {
         return false;
@@ -3806,7 +3830,7 @@ pub(crate) fn owner_shares_instance(held: &VolumeRecord, owner: Host, peers: &[P
     let Some(instance) = entry.instance else {
         return false;
     };
-    shares_instance(held, seq, instance) || lookup_holds(held, peers, owner, instance)
+    held_elsewhere(held, peers, (owner, seq), instance)
 }
 
 /// Whether a host other than `except` holds `instance` through `peers`, the caller's directory lookup. For a host
@@ -3823,12 +3847,18 @@ fn lookup_holds(held: &VolumeRecord, peers: &[Peer], except: Host, instance: Ins
     })
 }
 
-/// The latest entry of `host` in `held` with its instance when that entry is gone and binds an instance no attach or
-/// ended entry of `held` binds.
-pub(crate) fn relist_ready(held: &VolumeRecord, host: Host) -> Option<(u32, InstanceId)> {
+/// DETACH-RELISTED: a relisted detach requires `host`'s latest entry in `held` to be gone. An attach or ended
+/// entry of `held` that binds its instance ([`bound`]), or a host other than `host` that holds the instance through
+/// `peers`, the caller's directory lookup ([`lookup_holds`]), blocks the detach.
+pub(crate) fn relist_ready(
+    held: &VolumeRecord,
+    host: Host,
+    peers: &[Peer],
+) -> Option<(u32, InstanceId)> {
     let (seq, event) = held.latest_entry(host)?;
     let instance = event.instance?;
-    (event.kind == EventKind::Gone && !bound(held, instance)).then_some((seq, instance))
+    let held_by_other = bound(held, instance) || lookup_holds(held, peers, host, instance);
+    (event.kind == EventKind::Gone && !held_by_other).then_some((seq, instance))
 }
 
 fn moved(held: &VolumeRecord, seq: u32, kind: EventKind) -> Option<VolumeRecord> {

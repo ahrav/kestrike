@@ -302,7 +302,9 @@ use std::sync::Arc;
 use crate::failover::arbiter::QUORUM_MIN;
 use crate::failover::attachments::InstanceId;
 use crate::failover::loss::{self, Decision, Health, Phase, Receipt, Request};
-use crate::failover::reconcile::{self, end_binds, end_ready, relist_ready, reservable};
+use crate::failover::reconcile::{
+    self, detach_ready, end_binds, end_ready, relist_ready, reservable,
+};
 use crate::failover::records::{
     EventKind, Host, LayoutRefusal, MAX_ATTACHED, MIN_ERA, Reach, RecordedPair, ShardRecord,
     VolumeId, VolumeRecord, VolumeState,
@@ -1869,22 +1871,17 @@ impl<'a> Zone<'a> {
         let record = &records.record;
         let volume = &records.active;
         let shard = record.shard;
+        let peers = self.view.directory.peers();
         let mut steps = Vec::new();
         let hosts: BTreeSet<Host> = volume.events.iter().map(|event| event.host).collect();
         for host in hosts.into_iter().filter(|&host| reclaimable(record, host)) {
-            if let Some((_, instance)) = relist_ready(volume, host) {
+            if let Some((_, instance)) = relist_ready(volume, host, &peers) {
                 if self.shows(records, instance) == Some(true) {
                     steps.push(Step::Detach { shard, host });
                 }
                 continue;
             }
-            let Some((seq, event)) = volume.latest_entry(host) else {
-                continue;
-            };
-            if event.kind != EventKind::Ended || volume.pinned(host, seq).is_some() {
-                continue;
-            }
-            let Some(instance) = event.instance else {
+            let Some((_, instance)) = detach_ready(volume, host, &peers) else {
                 continue;
             };
             match self.shows(records, instance) {

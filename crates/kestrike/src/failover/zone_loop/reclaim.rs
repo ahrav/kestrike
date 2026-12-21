@@ -15,7 +15,8 @@
 //!   is kept by the surveyed instance, so a witness that binds another waits `Moved`. The loop sends a
 //!   repeat request at least `detach_settle_us` after its previous detach request for the same volume and instance,
 //!   an unknown reply included. A listing that holds an unreadable identifier and omits the instance gives
-//!   `Wait(Unlisted)`.
+//!   `Wait(Unlisted)`. Both witnesses read the directory's peers, and a live or paired host whose directory rows
+//!   name the instance blocks both witnesses regardless of ownership.
 //! - RELEASE-SETTLED: `release_attach` keeps the first whole survey listing that omits the instance and is taken at
 //!   least `detach_settle_us` after this loop's last attach or detach request for the entry returned, and calls
 //!   `Reconciler::release_attach` with it and a second such listing at least `detach_settle_us` after the first.
@@ -190,14 +191,6 @@ pub(super) enum Fenced {
         second: (u64, Vec<String>),
         timing: Settle,
     },
-}
-
-/// `owner_peers` supplies directory peers for the record owner's ATTACH-OUTSIDE-DESIRED-STATE check.
-fn owner_peers(view: &ZoneView, owner: bool) -> Vec<Peer> {
-    match owner {
-        true => view.directory.peers(),
-        false => Vec::new(),
-    }
 }
 
 /// `foreign` implements ATTACH-OUTSIDE-DESIRED-STATE for the record owner's fence steps.
@@ -404,7 +397,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             };
         }
         let surveyed = |at: u32, bound: InstanceId| at == seq && Some(bound) == event.instance;
-        let peers = owner_peers(tick.view, owner);
+        let peers = tick.view.directory.peers();
         let deposed = match owner {
             true => match self.deposed(gate, &record, &peers) {
                 Ok(witness) => Some(witness),
@@ -415,13 +408,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let (ended, relisted) = if owner {
             (None, None)
         } else if gone {
-            match self.reconciler.relisted(&record, volume, host) {
+            match self.reconciler.relisted(&record, volume, host, &peers) {
                 Ok(witness) if surveyed(witness.seq(), witness.instance()) => (None, Some(witness)),
                 Ok(_) => return (Verdict::Wait(Reason::Moved), None),
                 Err(error) => return (self.failed(error), None),
             }
         } else {
-            match self.reconciler.detachable(&record, volume, host) {
+            match self.reconciler.detachable(&record, volume, host, &peers) {
                 Ok(witness) if surveyed(witness.seq(), witness.instance()) => (Some(witness), None),
                 Ok(_) => return (Verdict::Wait(Reason::Moved), None),
                 Err(error) => return (self.failed(error), None),
@@ -550,7 +543,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         if sighted.clone().any(|id| InstanceId::new(id).is_none()) {
             return (self.fencing(tick, owner, entry, Reason::Unlisted), None);
         }
-        let peers = owner_peers(tick.view, owner);
+        let peers = tick.view.directory.peers();
         let held = &records.active;
         if owner && foreign(held, &peers, survey.iter().chain(sighted)) {
             self.clean.remove(&(volume, seq));
@@ -589,7 +582,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 (requested, budget),
             );
         }
-        let witness = match self.reconciler.detachable(&record, volume, host) {
+        let witness = match self.reconciler.detachable(&record, volume, host, &peers) {
             Ok(witness) if witness.seq() == seq && witness.instance() == instance => witness,
             Ok(_) => return (Verdict::Wait(Reason::Moved), None),
             Err(error) => return (self.failed(error), None),
@@ -611,7 +604,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             requested,
             settle: settle_us,
         };
-        let released = (self.reconciler).release_attach(gate, &record, &witness, &listings, timing);
+        let released =
+            (self.reconciler).release_attach(gate, &record, &witness, &listings, timing, &peers);
         match released {
             Ok(()) => {
                 self.clean.remove(&(volume, seq));
