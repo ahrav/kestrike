@@ -17,6 +17,10 @@
 //!   sent that controller no command through the fencer, and the controller may have been reset and connected
 //!   ahead of the refusal.
 //!   The connect closure of such a caller installs the authority on that attachment and makes no second attach.
+//!   Across a standby's wait that attachment stands as the stage left it, with its medium withheld and no
+//!   command sent on it: the fencer the wait holds is unconnected, and the takeover's `Device::start`, behind
+//!   its acknowledged compare-and-swap, is the first call that reaches the controller. The closure installs
+//!   there by `Pending::install_restart`, over the host-local record the takeover's second step read.
 //! - The connect closure carries the device work before the first reservation command (see [`Connected`]): the
 //!   fencer builds its table over the driver the closure returned ready, and the host-ID step compares the supplied
 //!   host ID with the host ID of the pair the closure returned. A closure that attached and then failed a readiness

@@ -8,6 +8,16 @@
 //! standing attach runs, and the stop takes its proof ahead of any park. The connect's own steps, which WITHHELD
 //! lists, stand inside that form on a host that holds the volume's reservation and on one that does not.
 //!
+//! The sequences whose connect installs are three: a restart's and a fresh first acquisition's, and the takeover
+//! of a host the records name standby. A standby waits inside its incarnation with the handle in its stage's
+//! place, as the stage's check left it: attached, no authority, the medium withheld. The wait holds no handle of
+//! the controller and sends it no command, and nothing polls it; an install is the first call that reaches it
+//! again, and only a takeover's connect makes one, behind that takeover's acknowledged compare-and-swap. A wait
+//! that ends with no takeover leaves the handle to its stage's stop. What a wait of hours leaves of a real
+//! controller while nothing polls it, its keep-alive and its outstanding event requests among it, no case of
+//! this tree shows: the install's own reads (INSTALL-REVALIDATES) are what stands between such a wait and an
+//! authority.
+//!
 //! The module compiles for tests and under the lab cfg alone, and [`lab_withheld_attach`], under the lab cfg
 //! alone, is the one way a binary reaches it. The attaches under an authority (`SpdkDisk::attach`,
 //! `attach_mapped`, `attach_restart` and their single-reach forms), which these texts call the standing attaches,
@@ -47,12 +57,14 @@
 //! - CHECK-RECORDS-RANGE: [`Pending::check`] records the page-verified range of the registration that leased
 //!   the controller, for the reservation gate, and nothing else: no data range, no pair and no admission.
 //! - INSTALL-ONCE: an install consumes the handle. It forms its authority through the admission the standing
-//!   attach runs (`OwnerLock::restart_authority` over the record the restart's second step checked, or
-//!   `OwnerLock::prepare_authority` behind the fresh path's acknowledged compare-and-swap), holds the locked
+//!   attach runs (`OwnerLock::restart_authority` over the record the restart's second step checked, or over the
+//!   record a standby's takeover read at its second step, behind that takeover's acknowledged compare-and-swap;
+//!   or `OwnerLock::prepare_authority` behind the fresh path's acknowledged compare-and-swap), holds the locked
 //!   mappings file to the running host and to the admitted entry through the check `connect_locked` runs, and
-//!   requires that entry to equal, in every field, the one the attach connected for. The restart's install also
+//!   requires that entry to equal, in every field, the one the attach connected for. The restart's install,
+//!   which a takeover's connect takes as well, also
 //!   holds the record it is given to the one the state directory holds, read through the owner lock as the
-//!   restart's second step reads it, ahead of the admission. It makes no second attach
+//!   restart's second step and the takeover's read it, ahead of the admission. It makes no second attach
 //!   and maps nothing.
 //! - INSTALL-REVALIDATES: ahead of the authority the install reads the controller's readiness, requires the
 //!   registration that leased the controller to be verified with the range the check recorded, and reads the
@@ -173,13 +185,17 @@ impl<'l, N: Native> Pending<'l, N> {
         self.disk.record_range(registration)
     }
 
-    /// The restart's install, at its connect: under `record`, which must be the record the restart checked at its
-    /// second step, read through the owner lock the attach borrowed (INSTALL-ONCE, INSTALL-REVALIDATES). The
+    /// The restart's install, at its connect, and the install a standby's takeover takes at its connect, behind
+    /// that takeover's acknowledged compare-and-swap: under `record`, which must be the record the restart checked
+    /// at its second step, or the takeover read at its second step,
+    /// read through the owner lock the attach borrowed (INSTALL-ONCE, INSTALL-REVALIDATES). The
     /// install reads the state directory's record through that lock again, as the second step reads it, and
     /// refuses a `record` that is not that one in every field, ahead of the admission and of every command: a
     /// fencer compares the connected pair's host identifier alone, so a record of the same identifier under
     /// another key would pass its step and spend a restart attempt.
-    /// `registration` is the one the attach leased from, verified.
+    /// `registration` is the one the attach leased from, verified. A takeover runs no vetting step of a restart
+    /// or of a fresh acquisition ahead of this install: what its sequence checked ahead of its write is its own
+    /// first two steps.
     ///
     /// # Errors
     ///
@@ -280,8 +296,9 @@ impl<'l, N: Native> Pending<'l, N> {
 /// What an end of the owner's stage holds of its controller, for the stage's stop (HAND-BACK).
 #[must_use = "a controller that was handed back ends through its stop"]
 pub enum Handed<'a, 'l, N: Native = Spdk> {
-    /// The connect never ran: the sequence refused ahead of its first device call, the role waits, or the
-    /// process was asked to stop.
+    /// The connect never ran: the sequence refused ahead of its first device call, a standby's wait ended with
+    /// no takeover or with one that refused ahead of its connect, the role is unnamed, or the process was asked
+    /// to stop.
     Pending(Pending<'l, N>),
     /// The driver a connect took: an installed one that a sequence, a volume or a teardown gave back with every
     /// command ended, or the one a refused install handed back.

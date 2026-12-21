@@ -343,7 +343,7 @@ fn a_standby_s_begin_waits_out_its_view_periods_and_takes_over_at_a_nomination_o
 
 /// A nomination that names another target than the record's is refused: its takeover stops at its first step
 /// with no write and no device command, the volume's recovery status reads the refusal with the next step
-/// `stop`, and the wait goes on to its stop request. `begin` then ends `Exit::Stopped`, with no device connected
+/// `stop`, and the wait goes on to its stop request. `begin` then ends `Exit::Stopped`, with no device connected by its fencer
 /// and no role for a park to wait in.
 #[test]
 fn a_nomination_of_another_target_is_refused_and_the_standby_s_wait_goes_on_to_its_stop() {
@@ -431,7 +431,7 @@ fn an_unnamed_role_s_begin_returns_that_it_waits_with_no_view_period_and_no_conn
 }
 
 /// A stop request while a standby waits ends its incarnation `Exit::Stopped` at the next view period: one role
-/// read a period until then, no write, no attempt on the recovery status, no device connected and no role for a
+/// read a period until then, no write, no attempt on the recovery status, no device connected by its fencer and no role for a
 /// park to wait in.
 #[test]
 fn a_stop_while_a_standby_waits_ends_its_begin_stopped_with_no_device() {
@@ -734,7 +734,7 @@ fn control_a_park_that_ends_at_once_and_stores_no_stop_fails_the_one_view_period
 /// The driver lends the wait the caller's step that persists the local record. Through the driver a named
 /// standby whose live attach holds no enrolled pair enrolls as it does through `begin`: the caller's step is
 /// asked once, with the key of that attach, the wait's one write enrolls the pair of the record the step
-/// answered, and the wait goes on to its stop request with no device connected and no call of the caller's
+/// answered, and the wait goes on to its stop request with no device connected by its fencer and no call of the caller's
 /// stop. Where the driver lends a step of its own, the caller's is never asked and the pair stays out of the
 /// volume record.
 #[test]

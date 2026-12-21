@@ -11,8 +11,13 @@
 //! - STANDBY-UNCONNECTED: [`standby`], which [`begin`] reaches for a role read that names the host standby,
 //!   ahead of every fencer, builds that role's fencer, its signals and its call of [`stand_by`]. It builds the
 //!   fencer over a connect that has not run and hands it straight to the arm, which calls it only inside a
-//!   takeover, behind that takeover's acknowledged write: a standby's wait holds no disk. The incarnation keeps
-//!   its caller's transport, unstopped, through the wait.
+//!   takeover, behind that takeover's acknowledged write: a standby's wait holds no disk through its fencer.
+//!   Where the caller's stage attached the volume's controller ahead of the records (the withheld attach of
+//!   `storage::device::spdk::withheld`), that controller stays the caller's through the wait, as the bring-up
+//!   left it: attached, its medium withheld, with no command sent on it by the wait. The takeover's connect is
+//!   the first call that reaches it, and installs the takeover's authority on it behind the acknowledged
+//!   write; the takeover then fences and its tenure serves at `E + 1` in the same process. The incarnation
+//!   keeps its caller's transport, unstopped, through the wait.
 //! - ONE-EXIT: [`incarnate`] returns one [`Exit`]. An exit that parks holds the process in [`wait`], in the role
 //!   its outcome implies ([`Parking`]), and runs no second recovery; the way the park ended comes back beside the
 //!   exit. What a park publishes follows where it
@@ -53,7 +58,9 @@
 //!   records and no connect took it, the caller's stop quiesces that controller to its proven stop as well: that
 //!   withheld attach is the one device work ahead of the records (the WITHHELD invariant of
 //!   `storage::device::spdk::withheld`), which resets and connects this host's own
-//!   controller, with no host identifier, no reservation command and no read or write. A park follows only a
+//!   controller, with no host identifier, no reservation command and no read or write. A standby's wait is no
+//!   park: it runs ahead of every exit, and the stage's controller stays attached and withheld through it
+//!   (STANDBY-UNCONNECTED). A park follows only a
 //!   stop that returned `Ok`. An
 //!   incarnation that took no custody and does not park, and an unnamed role, which waits, return the transport
 //!   in the
@@ -347,7 +354,10 @@ pub struct Unbegun<'a, D: Disk> {
 /// A role read that names the host standby reaches [`standby`] behind the check of the volume read and ahead of
 /// the reach check, the lookup of the peers, the vetting step and the fencer, which are a restart's and a fresh
 /// acquisition's: the branch builds the standby's fencer, unconnected (STANDBY-UNCONNECTED), and waits through
-/// `waiting`, with the link and the run of `announce` and with `recovery`. The first reading of `now_us` dates
+/// `waiting`, with the link and the run of `announce` and with `recovery`. A controller the caller's stage
+/// attached with its medium withheld stays in the caller's place through that wait, attached and sent no
+/// command; `device.connect` reaches it only inside a takeover, behind that takeover's acknowledged write.
+/// The first reading of `now_us` dates
 /// no attempt for that role: each takeover's attempt is dated on `waiting.now`. The vetting step is not called
 /// for that role: the records of this role read select the wait alone, and a takeover reads its own. `begin`
 /// drops the uncalled step, and the closures of `waiting`, as it returns: outside every unwind boundary, and
@@ -601,8 +611,14 @@ fn named_elsewhere(holder: &Holder, record: &ShardRecord, volume: &VolumeRecord)
 
 /// The standby branch of [`begin`]: the wait of a host the records name standby and the takeover a nomination
 /// it accepts starts, through [`stand_by`]. It builds the standby's fencer over `device` with the connect
-/// uncalled and hands it to the arm, so the wait holds no device and the first device step follows a takeover's
-/// acknowledged write (STANDBY-UNCONNECTED). The signals of the wait are the stop flag, the view period, the
+/// uncalled and hands it to the arm, so the wait's fencer holds no device and its first device step follows a
+/// takeover's acknowledged write (STANDBY-UNCONNECTED). Where the caller's stage attached the volume's
+/// controller ahead of the records, with its medium withheld, that controller stays in the caller's place
+/// through the wait, attached and sent no command, and `device.connect` is the one call that takes it: inside
+/// a takeover, behind that takeover's acknowledged write, where it installs the takeover's authority on that
+/// attachment over the host-local record the takeover's second step read. No vetting step of a restart or of a
+/// fresh acquisition runs on that road, and the checks that stand on it are the takeover's own, the
+/// install's and the bring-up's. The signals of the wait are the stop flag, the view period, the
 /// witness clock and the window of `waiting`; the status cell of `link`, which takes the wait's statuses; the
 /// inbox of `link`, whose latest nomination each view period takes ([`Inbox::nomination`](super::link::Inbox));
 /// `run`, which those statuses carry; and `recovery`, on which each takeover the arm runs is one attempt.
@@ -615,7 +631,8 @@ fn named_elsewhere(holder: &Holder, record: &ShardRecord, volume: &VolumeRecord)
 /// The arm contains its takeover and its role reads. It calls the wait's other signals outside its unwind
 /// boundary, and only while its fencer holds no disk: an unwind of the view period, of the witness clock, of
 /// the persist step, of a store request of the enrollment or of the lookup a takeover asks leaves through
-/// this function with nothing connected.
+/// this function with nothing connected by the fencer; a controller the caller's stage attached is then still
+/// in the caller's place, attached and withheld.
 ///
 /// Each call starts a new wait: a witness the arm took and did not act on, and the reading its last status was
 /// published at, do not carry into the next call.
@@ -1404,7 +1421,8 @@ pub enum Incarnated<S, L, Z, T> {
 /// lookup of a peer's instance that a takeover asks. The driver catches that unwind with its payload kept,
 /// drops the uncalled vetting step inside an unwind boundary and resumes the payload, so a step whose drop
 /// unwinds leaves the unwind as it is. The client and the transport drop in the frame that
-/// unwound, and no disk was connected.
+/// unwound, and the fencer connected no disk; a controller the caller's stage attached stays in the caller's
+/// place, attached and withheld, and is the caller's to stop.
 ///
 /// A role read that names the host standby waits in [`standby`], inside [`begin`]: `park` is the wait's view
 /// period, [`Composition::stop`] ends the wait, and [`Composition::witness_us`], [`Composition::window_us`] and
@@ -1413,7 +1431,10 @@ pub enum Incarnated<S, L, Z, T> {
 /// tenure is a refused open with the cause [`begin`] returned. No exit of the wait parks, so its end follows
 /// STOP-BEFORE-WAIT as every end ahead of a tenure does: a driver or a table its fencer released goes to the
 /// caller's stop with the transport, and an end that connected no disk took no custody and returns its
-/// transport with no stop.
+/// transport with no stop. A controller the caller's stage attached, which stays attached and withheld through
+/// the wait and which no takeover's connect took, is then still the stage's, for the stage's own proven stop
+/// and detach. A takeover whose connect installed on it and was refused hands the driver back through its
+/// fencer: that end is [`Rerun::Takeover`], with the driver for the caller's stop, and no retry at that tenure.
 ///
 /// The open is accepted once the owner is `Live` and its duties are built, as [`Opening::accepted`] states.
 /// Every other end is a refused open with its [`Cause`]: the one [`begin`] or [`settle`] returned, or else the

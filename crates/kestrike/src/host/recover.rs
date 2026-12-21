@@ -815,9 +815,15 @@ pub struct Signals<'w, W, N, T> {
 /// through [`wait_with`], and calls `fencer` only inside a takeover, so a fencer that connects at its first
 /// command holds no device during the wait. A controller that the caller's stage attached ahead of the records,
 /// by the withheld attach (which resets and connects this host's own controller, with no host identifier, no
-/// reservation command and no read or write: the WITHHELD invariant of `storage::device::spdk::withheld`), is the
-/// caller's to quiesce to its proven stop ahead of the wait's
-/// first status. Each view period, after the role read:
+/// reservation command and no read or write: the WITHHELD invariant of `storage::device::spdk::withheld`), stays
+/// the caller's through the wait, as its bring-up left it: attached, its medium withheld, in the caller's place.
+/// The arm holds no handle of it and sends it no command, admin, medium or reservation, in a view period, a
+/// role read, an enrollment or a publication. The connect of `fencer` is the one call that takes it, inside a
+/// takeover and behind that takeover's acknowledged compare-and-swap, and installs the takeover's authority on
+/// it; the takeover then fences and its tenure serves at `E + 1` in the same process. A takeover whose install
+/// is refused ends [`Rerun::Takeover`] with the handed-back driver in the caller's custody, for its stop, and
+/// takes no retry at that tenure. A wait that ends with no takeover leaves the controller with the caller, for
+/// the caller's own proven stop. Each view period, after the role read:
 ///
 /// - `Role::Unnamed` or `Role::Standby`,
 ///   while the role read's volume record shows this host's live attach with no enrolled pair

@@ -433,7 +433,8 @@ where
                 unpublished.is_none(),
                 "the volume's cell refused the held status of an incarnation on every try"
             );
-            // A standby role's incarnation ended at the cut of its first view period, with no device connected:
+            // A standby role's incarnation ended at the cut of its first view period, with no device connected by its
+            // fencer:
             // its process waits, and the fleet reads it as the waiting incarnation.
             if let Some(role @ Role::Standby { .. }) = role {
                 assert_eq!(
