@@ -104,7 +104,7 @@ fn a_reused_recipe_without_the_stale_attempt_refuses_every_case() {
 #[test]
 fn the_registered_prefix_line_refuses_settings_as_the_dispatch_orders_and_binds_no_traces() {
     let stray = |f: CaseFields| Case::try_from(f).unwrap();
-    let mut unknown = declared("prefix", "stray".into());
+    let mut unknown = forms::declaration("prefix", "stray".into());
     unknown.invariant = Some("safety".into());
     unknown.settings.insert("BOUNDS".into(), "9".into());
     assert_eq!(
@@ -114,7 +114,7 @@ fn the_registered_prefix_line_refuses_settings_as_the_dispatch_orders_and_binds_
             .to_string(),
         "stray: settings ['BOUNDS'] name no prefix constant"
     );
-    let mut typecheck = declared("prefix", "stray".into());
+    let mut typecheck = forms::declaration("prefix", "stray".into());
     typecheck.command = Command::Typecheck;
     typecheck.settings.insert("BOUND".into(), "9".into());
     assert_eq!(
@@ -124,7 +124,7 @@ fn the_registered_prefix_line_refuses_settings_as_the_dispatch_orders_and_binds_
             .to_string(),
         "stray: a typecheck applies no settings"
     );
-    let mut replay = declared("prefix", "stray".into());
+    let mut replay = forms::declaration("prefix", "stray".into());
     replay.command = Command::Replay;
     let texts = DISPATCH.inputs(&stray(replay), &source()).unwrap();
     let names: Vec<&str> = texts.iter().map(|(name, _)| name.as_str()).collect();
