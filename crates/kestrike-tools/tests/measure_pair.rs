@@ -540,7 +540,9 @@ fn printed(words: &[&OsStr]) -> String {
 /// The samples file is the one `measure-drive dry` writes for [`SMALL`] with the binary's own
 /// tape and plan, with its header's `debug_assertions` stated as `false`, as a build without
 /// debug assertions states it, since the command prints no line and no observation for the
-/// file of another build. The expected text of each form is put together from the two
+/// file of another build. Three of its rows give a note and no line, so the observation is
+/// closed by the line that names them, which stands with the observation behind the lines.
+/// The expected text of each form is put together from the two
 /// streams of a run of the same words with each stream on a pipe of its own.
 ///
 /// The case rejects a command that writes the observation at standard error's own offset
@@ -599,8 +601,15 @@ fn both_streams_on_one_file_hold_each_line_whole_and_the_observation_behind_them
     let apart = lines(Stdio::piped(), Stdio::piped());
     let text = |bytes: Vec<u8>| String::from_utf8(bytes).expect("the stream is UTF-8");
     let (out, err) = (text(apart.stdout), text(apart.stderr));
-    let observed = |line: &&str| line.starts_with("measure-pair: observed: ");
+    let observed = |line: &&str| {
+        let opened = ["measure-pair: observed: ", "measure-pair: no line for "];
+        opened.iter().any(|words| line.starts_with(words))
+    };
     let (reading, notes): (Vec<&str>, Vec<&str>) = err.split_inclusive('\n').partition(observed);
+    let closing = reading
+        .last()
+        .expect("the observation and its closing line");
+    assert!(closing.starts_with("measure-pair: no line for "), "{err}");
     let (notes, reading) = (notes.concat(), reading.concat());
     assert_eq!(err, format!("{notes}{reading}"), "the notes stand first");
     assert!(out.starts_with("MEASURE ") && out.ends_with('\n'), "{out}");

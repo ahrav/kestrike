@@ -39,7 +39,8 @@
 //! `measure-pair: observed: `: for each body size how its steady hits arrived, beside a
 //! request in flight, behind a short gap, idle or first, and how long its steady fills were
 //! first tried behind their misses' ends. The reading is an observation: no line, no note, no
-//! exit status and no record reads it.
+//! exit status and no record reads it. Where a row of the driver's form gave no line, one
+//! line behind the reading, opened `measure-pair: no line for `, names each such row.
 //!
 //! A latency is a sample's end less its intended send, a quantile the nearest rank
 //! `ceil(q * n)` of `measure::bounds` with the two ranks of its 95 percent interval as `low` and

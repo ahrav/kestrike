@@ -108,6 +108,11 @@ size among the steady fills one line gives their count and the median, the 99th 
 the greatest of a fill's first attempt less its miss's end, an interval that includes the work
 ahead of the offer and does not isolate the copy. The observation enters no target, no noise
 reading and no row's computation, and no line, note, exit status or record member reads it.
+Where a row of the seven gave no line, a note in its place or a row that the targets file
+leaves out, one more line stands behind the observation, opened measure-pair: no line for, and
+names each such row: the observation takes more of a terminal than the notes and the lines, so
+the last line of standard error says which lines the run lacks. It repeats what the notes
+state, and nothing reads it.
 The command writes it behind the lines of standard output, so that its bytes take no room of
 theirs where the two streams are one file. Where the two are one regular file under an offset
 each, as a shell's > log 2> log opens them, each write on standard error is first moved up to
@@ -369,7 +374,9 @@ fn written(
 }
 
 /// The ending of a run and, apart from it, the lines of the observation of a driver's file,
-/// which stand on standard error behind the ending's own. A refused run holds none.
+/// which stand on standard error behind the ending's own, with one line behind them that
+/// names the rows of the form that gave no line, where a row gave none. A refused run holds
+/// none.
 pub(super) fn observed(args: &[OsString]) -> (Ended, Vec<String>) {
     let (os, arch) = (std::env::consts::OS, std::env::consts::ARCH);
     let refused = |code: u8, reason: String| {
@@ -536,7 +543,20 @@ fn judged(asked: &Asked) -> Result<(Ended, Vec<String>), String> {
         out: membered(&verdict.text(), &run.members, run.mark),
         err: prefixed(verdict.notes(), ""),
     };
-    let observed = prefixed(&arrivals::observed(&run), "observed: ");
+    let mut observed = prefixed(&arrivals::observed(&run), "observed: ");
+    // An observation stands between the notes and the end of standard error, and takes more
+    // rows of a terminal than the notes and the lines together. Behind it the rows of the
+    // driver's form that gave no line are named once more: the last line says which lines
+    // the run lacks.
+    let lined = |row: &&str| verdict.lines().iter().any(|line| line.name() == *row);
+    let unlined = rows::ROWS.iter().copied().filter(|row| !lined(row));
+    let unlined = unlined.collect::<Vec<&str>>().join(", ");
+    if !observed.is_empty() && !unlined.is_empty() {
+        observed.push(format!(
+            "{NAME}: no line for {unlined}: each row named here gave a note in its line's \
+             place, ahead of the observation"
+        ));
+    }
     // The record is published last: the ending and the observation stand computed ahead of
     // it, so no computation of the run stands between a record that is linked and the return.
     if let (Some(path), Some(place)) = (&asked.record, place) {

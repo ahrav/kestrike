@@ -16,7 +16,7 @@ use super::super::fixtures::{
     gate_of, held, latencies, member, number, recorded, rows, text, with, workload,
 };
 use super::super::rows::ROWS;
-use super::{Ended, linked, placed, published, written};
+use super::{Ended, linked, observed, placed, published, written};
 use crate::json::{self, Value};
 use crate::measure::workload::Workload;
 
@@ -100,6 +100,68 @@ fn the_large_row_alone_gives_its_note_where_its_own_requests_ended_otherwise() {
     let note = others(ROWS[3], 2, larges.len());
     assert!(ended.err.contains(&note), "{note}\n{:?}", ended.err);
     assert_eq!(ended.err.len(), 2, "{:?}", ended.err);
+}
+
+/// Behind the observation of a driver's file one line names the rows of the form that gave no
+/// line, and it is the last line for standard error. The driver's fixture gives its seven
+/// lines, and nothing closes its observation. With two hits of the large object ended in an
+/// error the large row gives its note and six lines stand: the observation is closed by the
+/// line that names that row, and the ending, its notes among it, is as it was. Beside a
+/// targets file that holds two of the rows the closing line names the five it leaves out, in
+/// the rows' order.
+///
+/// The case rejects a command that closes every observation with a line, one that names the
+/// rows that gave a line, one that counts a row the targets file left out as given, and one
+/// that writes the closing line among the notes, ahead of the observation.
+#[test]
+fn the_rows_that_gave_no_line_are_named_once_more_behind_the_observation() {
+    let desk = Desk::new();
+    let driver = driver();
+    let opened = |line: &String| line.starts_with("measure-pair: observed: ");
+    let closing = |rows: &str| {
+        format!(
+            "measure-pair: no line for {rows}: each row named here gave a note in its line's \
+             place, ahead of the observation"
+        )
+    };
+    let (whole, reading) = desk.observed(&driver);
+    assert_eq!(targets(&whole.out).len(), 7, "{:?}", whole.err);
+    assert!(!reading.is_empty(), "the fixture gives an observation");
+    assert!(reading.iter().all(opened), "{reading:#?}");
+
+    let two = r#"{"kind":"io2-served","targets":[{"id":"io2-served.hit-latency-p99"},{"id":"io2-served.fill-throughput"}]}"#;
+    let two = desk.put("two.json", two);
+    let words: Vec<OsString> = vec![
+        "lines".into(),
+        "--workload".into(),
+        desk.path("workload.json").into(),
+        "--samples".into(),
+        desk.path("samples.jsonl").into(),
+        "--targets".into(),
+        two.into(),
+    ];
+    let (selected, reading) = observed(&words);
+    assert_eq!(targets(&selected.out).len(), 2, "{:?}", selected.err);
+    let (last, observation) = reading.split_last().expect("a closing line");
+    let left_out = "hit-latency-p50, hit-latency-p90, hit-latency-large-p99, fill-latency-p99, \
+                    hit-throughput";
+    assert_eq!(*last, closing(left_out));
+    assert!(observation.iter().all(opened), "{observation:#?}");
+
+    let steady = rows(&driver, "steady");
+    let large = |at: &usize| driver[*at].contains(",241011,\"hit\"");
+    let larges: Vec<usize> = steady.filter(large).collect();
+    let failed = larges[..2].iter();
+    let lines = failed.fold(driver.clone(), |lines, at| errored(&lines, *at));
+    let (ended, reading) = desk.observed(&lines);
+    assert_eq!(ended.code, 0, "{:?}", ended.err);
+    assert_eq!(targets(&ended.out).len(), 6, "{:?}", ended.err);
+    let (last, observation) = reading.split_last().expect("a closing line");
+    assert_eq!(*last, closing("hit-latency-large-p99"));
+    assert!(!observation.is_empty(), "the observation stands ahead");
+    assert!(observation.iter().all(opened), "{observation:#?}");
+    assert_eq!(ended.err.len(), 2, "{:?}", ended.err);
+    assert!(ended.err.iter().all(|note| !note.contains("no line for")));
 }
 
 /// The hit gate's file, with 368 hits of the large record or more, gives the kind's four
