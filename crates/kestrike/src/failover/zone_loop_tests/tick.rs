@@ -1543,3 +1543,101 @@ fn an_enrollment_that_starts_late_in_a_long_exposure_counts_from_its_own_start()
     parts.push(past);
     assert_eq!(fired_on_parts(ENROLLING_PAST, &parts), 1);
 }
+
+#[test]
+fn the_budgets_read_the_directory_s_shards_and_leave_out_a_shard_whose_volume_read_fails() {
+    use crate::failover::records::ATTEMPTS_MAX;
+    use crate::failover::report::Members;
+    use crate::failover::zone_loop::observe::Source;
+    use crate::storage::store::StoreError;
+    use crate::storage::store::sim::Arm;
+    let bumped = |fixture: &Fixture, shard: u32, times: u32| {
+        let mut owner = super::observe::owner(&fixture.store);
+        for _ in 0..times {
+            let read = owner.read::<ShardRecord>(Key::Shard(Shard::new(shard).unwrap()));
+            owner.bump(&read.unwrap()).unwrap();
+        }
+    };
+    let attempts = |fixture: &Fixture, shard: u32| {
+        let key = Key::Shard(Shard::new(shard).unwrap());
+        let read = super::observe::owner(&fixture.store).read::<ShardRecord>(key);
+        u64::from(read.unwrap().value().attempts)
+    };
+    let known = |used: u64| Members::Known {
+        used,
+        limit: u64::from(ATTEMPTS_MAX),
+    };
+    let made = |listed: u32| {
+        let mut fixture = Fixture::new(3, 3);
+        bumped(&fixture, 2, 2);
+        bumped(&fixture, 3, 5);
+        fixture.listing = Some(super::directory::listing(3, listed));
+        warm(&mut fixture, 12);
+        fixture
+    };
+    let mut every = made(3);
+    let (one, two, three) = (
+        attempts(&every, 1),
+        attempts(&every, 2),
+        attempts(&every, 3),
+    );
+    assert!(one < two && two < three, "premise: {one}, {two}, {three}");
+    let whole = tick(&mut every, START + 200 * S).part;
+    assert_eq!(
+        whole.budgets.attempts,
+        known(three),
+        "every shard listed: the highest attempt counter of the three records"
+    );
+    let mut fixture = made(2);
+    let before = super::loss::reads(&fixture.world).len();
+    let listed = tick(&mut fixture, START + 210 * S).part;
+    assert!(listed.flags.store, "every store read answered");
+    assert_eq!(
+        listed.budgets.attempts,
+        known(two),
+        "shard 3 unlisted: its record, the store's highest, reaches no budget"
+    );
+    let reads = super::loss::reads(&fixture.world)[before..].to_vec();
+    let record = reads
+        .iter()
+        .position(|key| *key == Key::Shard(Shard::new(2).unwrap()));
+    let companion = reads.iter().position(|key| *key == Key::Volume(volume(2)));
+    let (record, companion) = (record.unwrap(), companion.unwrap());
+    assert!(
+        record < companion,
+        "the volume read follows its shard record's"
+    );
+    assert!(!reads.contains(&Key::Shard(Shard::new(3).unwrap())));
+    for _ in 0..companion {
+        fixture.store.schedule(Arm::Pass);
+    }
+    fixture.store.schedule(Arm::Unavailable);
+    let failed = tick(&mut fixture, START + 220 * S);
+    let row = failed.survey.status().shards[1];
+    assert_eq!(
+        (row.state, row.blocker),
+        (
+            ShardState::Unobserved(Source::Store(StoreError::Unavailable)),
+            Some(Blocker::StoreUnavailable)
+        ),
+        "shard 2's volume read failed behind its shard record's"
+    );
+    assert!(!failed.part.flags.store, "the store flag reads false");
+    assert_eq!(
+        failed.part.budgets.attempts,
+        known(one),
+        "the shard whose companion read failed is left out of the budgets for the tick"
+    );
+    assert_eq!(
+        (failed.part.budgets.generation, failed.part.budgets.lsn),
+        (listed.budgets.generation, listed.budgets.lsn),
+        "the other two budgets stay known beside it"
+    );
+    let again = tick(&mut fixture, START + 230 * S).part;
+    assert!(again.flags.store);
+    assert_eq!(
+        again.budgets.attempts,
+        known(two),
+        "a complete tick counts the record again"
+    );
+}

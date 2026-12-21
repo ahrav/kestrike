@@ -88,7 +88,7 @@ keeps the earlier reader until no reconciler executable that a zone's deployment
 the evaluator has read each status sealed in it or that status is discarded on record \
 (the section on the sealed status's schema in docs/agents/reconciler.md and the status paragraph of RB-rollback)";
 
-const BREAKS: [Break; 3] = [
+const BREAKS: [Break; 5] = [
     Break {
         family: "Mappings",
         change: "bind-by-kind",
@@ -112,6 +112,24 @@ const BREAKS: [Break; 3] = [
         migration: Migration::Telemetry {
             step: (2, 3),
             reader: STATUS_ROAD,
+        },
+    },
+    Break {
+        family: "Link",
+        change: "spent-sequence-stop",
+        migration: Migration::Owed {
+            before: Versions::one(2),
+            after: Versions::one(3),
+            work: "format-step-migrations",
+        },
+    },
+    Break {
+        family: "Report",
+        change: "spent-sequence-stop",
+        migration: Migration::Owed {
+            before: Versions::one(3),
+            after: Versions::one(4),
+            work: "format-step-migrations",
         },
     },
 ];

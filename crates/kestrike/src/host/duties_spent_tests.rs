@@ -411,3 +411,169 @@ fn negative_control_a_spent_stop_without_the_mutation_latch_acknowledges_an_abse
         "the wire INVALIDATE is acknowledged"
     );
 }
+
+type Refused = (Result<(), InvalidateError>, Result<(), InvalidateError>);
+
+fn refusals_at_the_stop() -> [Refused; 3] {
+    use crate::failover::serving::{Cause, Event};
+    staged_over(spent_volume(), |mut stage| {
+        let mut duties = duties_on(&stage, false);
+        let storage = stage.storage;
+        let mut refusals = None;
+        stage.serve_until(
+            |_, _, _| {},
+            |owner, now| {
+                let exit = duties.turn(owner, now);
+                if duties.open != Open::Stopped {
+                    return exit;
+                }
+                let mut budget = WorkBudget::new(1 << 20);
+                let mut refused = |owner: &mut crate::host::serve::loop_tests::TestOwner<'_>| {
+                    let direct = owner.invalidate(&object_key(9), 4, &mut budget);
+                    let held = owner.invalidate_interval(
+                        &object_key(9),
+                        absent_interval(),
+                        4,
+                        &mut budget,
+                    );
+                    (direct.map(drop), held.map(drop))
+                };
+                let serving = refused(owner);
+                storage.close();
+                let closed = refused(owner);
+                owner.authority_event(Event::Withdraw(Cause::Unheld), now);
+                refusals = Some([serving, closed, refused(owner)]);
+                Some(Exit::Stopped)
+            },
+        );
+        refusals.expect("the open stopped")
+    })
+}
+
+#[test]
+fn the_latch_reads_history_while_the_authority_serves_and_withdrawn_once_it_withdrew() {
+    use crate::storage::checkpoint::{PLANT, Plant};
+    let [serving, closed, withdrawn] = refusals_at_the_stop();
+    let history = Err(InvalidateError::History);
+    assert_eq!(serving, (history, history), "the authority serves");
+    let shut = Err(InvalidateError::Closed);
+    assert_eq!(
+        closed,
+        (shut, history),
+        "the storage closed: the direct INVALIDATE reads Closed"
+    );
+    let gone = Err(InvalidateError::Withdrawn);
+    assert_eq!(
+        withdrawn,
+        (shut, gone),
+        "the authority withdrew as well: the interval INVALIDATE reads Withdrawn"
+    );
+    PLANT.with(|plant| plant.set(Some(Plant::Unlatched)));
+    let [serving, ..] = refusals_at_the_stop();
+    PLANT.with(|plant| plant.set(None));
+    assert_eq!(
+        serving,
+        (Ok(()), Ok(())),
+        "the control: without the latch both INVALIDATEs of the absent key succeed"
+    );
+}
+
+#[derive(Debug)]
+struct Flight {
+    hold: Result<(), InvalidateError>,
+    held: (usize, usize),
+    ended: bool,
+    acknowledged: Vec<Entry>,
+    covered: bool,
+}
+
+fn flight_at_the_stop(volume: (Shared, Media)) -> (Flight, (Shared, Media)) {
+    use crate::storage::page_coverage::Cover;
+    staged_over(volume, |mut stage| {
+        let mut duties = duties_on(&stage, false);
+        let store = stage.store.clone();
+        let (mut flight, mut seen) = (None, None);
+        stage.serve_until(
+            |_, _, _| {},
+            |owner, now| {
+                let settled = matches!(duties.open, Open::Opened | Open::Stopped);
+                if flight.is_none() && !settled && owner.readiness() == Readiness::Live {
+                    let mut budget = WorkBudget::new(1 << 20);
+                    let hold = owner.invalidate_interval(
+                        &object_key(8),
+                        absent_interval(),
+                        4,
+                        &mut budget,
+                    );
+                    let mut client = Client::open(store.clone(), MemLog::default()).unwrap();
+                    let begun = owner.cover_begin(None, now).expect("the fencing stands");
+                    let mut request = begun.expect("the held pair starts a page write");
+                    let (before, mut acknowledged) = (page_commits(&store), Vec::new());
+                    let reply = loop {
+                        let reply = request.run(&mut client);
+                        if page_commits(&store) > before {
+                            break reply;
+                        }
+                        match owner.cover_end(reply, &mut acknowledged, now) {
+                            Ok(Cover::Next(next)) => request = next,
+                            other => panic!("the write ended ahead of its commit: {other:?}"),
+                        }
+                    };
+                    assert!(acknowledged.is_empty(), "the committing reply is in flight");
+                    flight = Some((hold.map(drop), reply, owner.held_invalidations()));
+                }
+                let exit = duties.turn(owner, now);
+                if duties.open != Open::Stopped {
+                    return exit;
+                }
+                let (hold, reply, held) =
+                    flight.take().expect("the pair was held ahead of the stop");
+                let at_stop = owner.held_invalidations();
+                let mut acknowledged = Vec::new();
+                let ended = owner.cover_end(reply, &mut acknowledged, now).is_ok();
+                let fencing = owner.coverage_mut().expect("the fencing");
+                seen = Some(Flight {
+                    hold,
+                    held: (held, at_stop),
+                    ended,
+                    acknowledged,
+                    covered: !fencing.admits(&object_key(8), CacheVersion(4)),
+                });
+                Some(Exit::Stopped)
+            },
+        );
+        (
+            seen.expect("the open stopped"),
+            (store, stage.media.clone()),
+        )
+    })
+}
+
+#[test]
+fn a_page_write_in_flight_at_the_stop_acknowledges_nothing_and_its_committed_page_stands_behind_a_restart()
+ {
+    use crate::storage::checkpoint::{PLANT, Plant};
+    let (flight, volume) = flight_at_the_stop(spent_volume());
+    assert_eq!(
+        (flight.hold, flight.held),
+        (Ok(()), (1, 0)),
+        "held ahead of the stop, dropped at it"
+    );
+    assert!(flight.ended, "the reply ends its write");
+    assert_eq!(flight.acknowledged, [], "the latch acknowledges nothing");
+    assert!(flight.covered, "object 8 stays covered at the stop");
+    let (restart, _) = spent_tenure(volume, false, false);
+    assert_eq!(
+        restart.covered,
+        Some((true, false)),
+        "the restart's fence carries the page that committed"
+    );
+    PLANT.with(|plant| plant.set(Some(Plant::Unlatched)));
+    let (unlatched, _) = flight_at_the_stop(spent_volume());
+    PLANT.with(|plant| plant.set(None));
+    assert_eq!(
+        (unlatched.held, unlatched.acknowledged),
+        ((1, 1), vec![(object_key(8), absent_interval())]),
+        "the control: without the latch the reply acknowledges the pair"
+    );
+}
