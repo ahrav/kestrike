@@ -1757,3 +1757,69 @@ fn each_refusal_of_the_reload_stands_ahead_of_the_record_of_a_format_3_file() {
          and what the path names behind the reload"
     );
 }
+
+/// A stop of a converting reload between its record's link and its rename leaves the format 3 file beside the
+/// record's whole staged sibling. Over a table that an in-place raise filled past half, forty marks in seventy
+/// slots, the sibling holds the marks in the source's seventy slots, where a whole record of forty marks lays
+/// them out in eighty. The sweep of the next open takes that sibling away, since the log beside it loads, and
+/// the reload behind the sweep records the format 2 file.
+#[test]
+fn a_stop_inside_the_reload_s_record_of_a_table_filled_past_half_leaves_a_sibling_the_next_open_clears()
+ {
+    use std::cell::RefCell;
+    use std::os::fd::AsFd;
+    use std::rc::Rc;
+
+    use crate::bind::record_step::{RecordStep, SCRIPT, Script};
+
+    let directory = crate::scratch::own_dir(&std::env::temp_dir(), "watermark-stop", 0o700);
+    let (path, staged) = (directory.join("mark"), directory.join("mark.tmp"));
+    let marks: Vec<_> = (1..=40).rev().map(numbered).collect();
+    let expected = watermark(&marks);
+    let source = encoded3(&marks, 70);
+    let kind = |error: std::io::Error| error.kind();
+    put(&path, &source);
+    let sibling = Rc::new(RefCell::new(None));
+    let (seen, named) = (Rc::clone(&sibling), staged.clone());
+    SCRIPT.set(Some(Script {
+        outcomes: Vec::new(),
+        reached: Vec::new(),
+        observe: Box::new(move |step| {
+            if matches!(step, RecordStep::Rename) {
+                *seen.borrow_mut() = std::fs::read(&named).ok();
+            }
+        }),
+    }));
+    let reloaded = FileLog::new(path.clone()).unwrap().reload().map_err(kind);
+    SCRIPT.set(None);
+    assert_eq!(reloaded.as_ref(), Ok(&expected), "the reload");
+    let sibling = sibling.borrow_mut().take();
+    let sibling = sibling.expect("the staged sibling stands at the rename");
+    let whole = expected.encode().unwrap();
+    assert_eq!(
+        (sibling.len(), whole.len()),
+        (SLOT * (1 + 70), SLOT * (1 + 80)),
+        "premise: the sibling keeps the source's slot count, which no whole record gives forty marks"
+    );
+
+    // The two files a stop between the link and the rename leaves.
+    std::fs::remove_file(&path).unwrap();
+    put(&path, &source);
+    put(&staged, &sibling);
+    let held = std::fs::File::open(&directory).unwrap();
+    let mut log = FileLog::new(path.clone()).unwrap();
+    let kept = log.swept(held.as_fd()).len();
+    assert_eq!(
+        (kept, staged.exists()),
+        (0, false),
+        "the sweep of the next open"
+    );
+    assert_eq!(
+        log.reload().map_err(kind).as_ref(),
+        Ok(&expected),
+        "the reload behind the sweep"
+    );
+    let left = (std::fs::read(&path).unwrap() == sibling, staged.exists());
+    assert_eq!(left, (true, false), "the file behind the reload");
+    std::fs::remove_dir_all(&directory).unwrap();
+}
