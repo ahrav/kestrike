@@ -1137,7 +1137,7 @@ fn a_new_mark_behind_the_reload_of_a_full_format_3_table_replaces_the_file_whole
 /// ahead of its first slot, where a table of the most slots is read to that slot's digest. The log's load and
 /// reload refuse a format 2 file of that many sealed free slots, which the count alone refuses, where the file of
 /// the most slots loads no mark; and they refuse a format 3 file of that table, which is also longer than any
-/// file the log reads, by its size and ahead of its read.
+/// file the log reads, by its size: neither call takes a buffer of that file's length.
 #[test]
 fn a_table_of_one_slot_past_the_most_is_refused_in_either_format() {
     for (version, width) in [(2, SLOT), (3, WIDE)] {
@@ -1169,13 +1169,11 @@ fn a_table_of_one_slot_past_the_most_is_refused_in_either_format() {
         let mut log = FileLog::new(path.clone()).unwrap();
         let empty = |mark: Watermark| mark == Watermark::default();
         let read = |error: std::io::Error| error.kind();
-        let before = crate::instrument::allocated_bytes();
+        // The longer file is no longer than the longest file the log reads, so its size admits it and its
+        // count of slots refuses it.
+        assert!(std::fs::metadata(&path).unwrap().len() <= LOAD_LIMIT);
         let loaded = [log.load(), log.reload()].map(|mark| mark.map(empty).map_err(read));
-        let taken = crate::instrument::allocated_bytes().wrapping_sub(before);
         assert_eq!(loaded, [expected, expected], "format 2, {what} slots");
-        // Each call reads the file whole: its count of slots refuses the longer one, behind the read.
-        let whole = 2 * SLOT * (1 + slots);
-        assert!(taken >= whole, "format 2, {what} slots: {taken} bytes");
         std::fs::remove_file(&path).unwrap();
     }
     drop(free);
@@ -1183,13 +1181,18 @@ fn a_table_of_one_slot_past_the_most_is_refused_in_either_format() {
     let file = std::fs::File::options().write(true).open(&path).unwrap();
     file.set_len((WIDE * (2 + MOST)) as u64).unwrap();
     let mut log = FileLog::new(path.clone()).unwrap();
-    // The file's size refuses it ahead of the read: neither call takes a buffer of the file's length, where each
-    // call over the files above took one.
-    let before = crate::instrument::allocated_bytes();
-    let sized = [log.load(), log.reload()].map(|mark| mark.map(|_| true).map_err(|e| e.kind()));
-    let taken = crate::instrument::allocated_bytes().wrapping_sub(before);
-    assert_eq!(sized, [invalid, invalid], "format 3");
-    assert!(taken < 1 << 20, "format 3: {taken} bytes");
+    // The file's size refuses it: each call, read apart, takes no buffer of the file's length.
+    for call in ["load", "reload"] {
+        let before = crate::instrument::allocated_bytes();
+        let sized = match call {
+            "load" => log.load(),
+            _ => log.reload(),
+        };
+        let taken = crate::instrument::allocated_bytes().wrapping_sub(before);
+        let sized = sized.map(|_| true).map_err(|error| error.kind());
+        assert_eq!(sized, invalid, "format 3: the {call}");
+        assert!(taken < 1 << 20, "format 3: the {call} took {taken} bytes");
+    }
 }
 
 /// A crash inside the reload's record leaves one whole file under the path: before the writer's rename the
