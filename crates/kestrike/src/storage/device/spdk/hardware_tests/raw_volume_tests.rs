@@ -4480,6 +4480,31 @@ fn a_reading_published_at_its_bound_is_written_as_one_that_did_not_return() {
     assert!(stamps.borrow().is_empty(), "each stamp was read once");
 }
 
+/// PAGE: one service call can latch the loss of the device and cross the bound. The poll of the page command
+/// fails with the code 6, which turns the driver gone and publishes its failure for the request, and the
+/// clock's read behind that call stands 1,000,000 microseconds behind the request. The bound is judged first:
+/// the reading is one that did not return, and the case asks no further page. Its reason keeps the timeout
+/// and states the driver's failure behind it, and the run's reading refuses with that line, the driver's
+/// device being lost. A reason of the timeout alone would not say why the device is lost, and one of the
+/// failure alone would hide the reading the bound judged.
+#[test]
+fn a_service_call_that_latches_the_loss_across_the_bound_keeps_both_in_the_refusal_s_line() {
+    let (arena, mut disk) = scripted("lost-late", 256 << 10);
+    SCRIPT.with_borrow_mut(|script| script.admin_rc.push_back(-libc::ENXIO));
+    let (mut rig, mut pages) = paged_rig(&mut disk, &arena);
+    let stamps = RefCell::new(vec![5, 6, 1_000_005]);
+    let clock = || stamps.borrow_mut().remove(0);
+    let line = "{\"page\":\"open\",\"state\":\"unanswered\",\"failed\":\"the reading asked at 5 did not return inside 1000000 microseconds, and the driver's device is gone with the code 6\"}";
+    assert_eq!(
+        rig.reading(&mut pages, ("read", "open"), &clock),
+        Err(format!(
+            "the driver's device is lost behind the open reading of the part read, which reads {line}"
+        ))
+    );
+    assert_eq!(pages.silent, Some(0));
+    assert!(stamps.borrow().is_empty(), "each stamp was read once");
+}
+
 /// PAGE: a reading or a look that finds the driver's device lost ends the run between two parts. The admin
 /// poll of the first page command fails with the code 6, which turns the driver gone. On a rig the reading
 /// is written with that reason, as `lost`, and the run's own reading of the same boundary refuses with the

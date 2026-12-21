@@ -1449,7 +1449,9 @@ impl<D: Disk> Rig<'_, '_, D> {
     /// The bound is judged at each of those reads, ahead of the reading: a reading that the driver has not
     /// published at a read below [`PAGE_BOUND_US`] behind its request is written as one that did not return,
     /// one that the call across the bound published among them, since a service call can last as long as the
-    /// device takes. A reading the driver publishes under another sequence number than the next answers
+    /// device takes. Where that call also latched the loss of the driver's device, the reason keeps the
+    /// timeout and states behind it the failure the driver published for the request. A reading the driver
+    /// publishes under another sequence number than the next answers
     /// another request than this one and is written as out of sequence: the case's own command can then
     /// still be outstanding. From either reading on the case asks no page: each later reading is written as
     /// not asked, and ahead of each later `open` reading stands the line of one look, made by one service
@@ -1488,11 +1490,20 @@ impl<D: Disk> Rig<'_, '_, D> {
             let now_us = clock();
             if now_us.saturating_sub(asked_us) >= PAGE_BOUND_US {
                 pages.silent = Some(before);
+                // The call across the bound can be the one in which the driver latched the loss of its device
+                // and published its failure for this request: the reason then holds that failure behind the
+                // timeout, which the bound still judges first.
+                let failed = pages.handle.latest();
+                let failed = failed.filter(|reading| reading.sequence > before && self.disk.lost());
+                let failed = failed.and_then(|reading| reading.outcome.err());
+                let failed = failed.map_or_else(String::new, |failure| {
+                    format!(", and {}", unread(failure).1)
+                });
                 return pageless(
                     at,
                     "unanswered",
                     &format!(
-                        "the reading asked at {asked_us} did not return inside {PAGE_BOUND_US} microseconds"
+                        "the reading asked at {asked_us} did not return inside {PAGE_BOUND_US} microseconds{failed}"
                     ),
                 );
             }
