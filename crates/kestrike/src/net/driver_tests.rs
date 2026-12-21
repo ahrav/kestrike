@@ -221,7 +221,7 @@ fn scene_with(
     scene_sized(seed, key_function, published, SIZES, body);
 }
 
-/// What a scene is built with beside the fixtures' own values: the client's batch, which is the receive pool's reserve too, the client's request slots, which are its one peer's share of its request table, the table's entries, the PUTs the owner lets the driver's principal run at once, the client's bootstrap resends for each opening or accepted CHALLENGE, whether an [`Uploader`] stands beside the driver, the driver's two byte limits, and the most body bytes the owner's store takes.
+/// What a scene is built with beside the fixtures' own values: the client's batch, which is the receive pool's reserve too, the client's request slots, which are its one peer's share of its request table and admit no more requests at once than the session's slot cap of four, the entries of the driver's table, the PUTs the owner lets the driver's principal run at once, the client's bootstrap resends for each opening or accepted CHALLENGE, whether an [`Uploader`] stands beside the driver, the driver's two byte limits, and the most body bytes the owner's store takes.
 #[derive(Debug, Clone, Copy)]
 struct Sizes {
     batch: u32,

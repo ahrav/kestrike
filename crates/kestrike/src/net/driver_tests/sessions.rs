@@ -3292,19 +3292,17 @@ fn starts_in_flight(scene: &Scene<'_, '_>) -> usize {
 }
 
 /// What [`a_get_behind_two_the_owner_left_in_flight`] reads of its third get and of the opening.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug)]
 struct Dark {
-    /// The client's request slots that held no request when the link went dark.
-    free: u32,
     /// Whether the turn of the third get's submit admitted it.
     admitted: bool,
     /// The engine's refusals in that turn: for a request slot, then for receive room.
     refused: (u64, u64),
-    /// Rounds from the round whose turn took the owner's last datagram to the round whose turn sent the opening's HELLO.
-    rounds_behind: u64,
+    /// Rounds from the round whose turn took the owner's last datagram to the round whose turn sent the opening's HELLO; `None` where no HELLO left in the rounds the scene waited.
+    rounds_behind: Option<u64>,
 }
 
-/// Two gets of a four-fragment object in flight when the owner falls silent, and a third get submitted behind the owner's last datagram, under a client of `request_slots` request slots. The link carries the two STARTs toward the driver in one round; the next round's turn takes them, and the link then drops every frame from the owner, so that turn took the owner's last datagram. Premises, each asserted here: the fixtures' client runs the shipped ladder of 693 ms; both gets are pending when the link goes dark, and each stands behind its START, since the first retry of each in the dark is an ACK; and the link delivers no datagram toward the driver behind the cut. The two gets heard the owner behind their admission, so their endings show no silence. The third get accepts no datagram, and its ending by its ladder is the first to show silence: the driver opens in that turn, and the HELLO leaves in the next round. Returns what the scene read of the third get's admission and of the opening, which leaves within three ladders of the owner's last datagram.
+/// Two gets of a four-fragment object in flight when the owner falls silent, and a third get submitted behind the owner's last datagram, under a client of `request_slots` request slots. The link carries the two STARTs toward the driver in one round; the next round's turn takes them, and the link then drops every frame from the owner, so that turn took the owner's last datagram. Premises, each asserted here: the fixtures' client runs the shipped ladder of 693 ms; both gets are pending when the link goes dark, with no HELLO sent beside the first session's, and each stands behind its START, since the first retry of each in the dark is an ACK; and the link delivers no datagram toward the driver behind the cut. The two gets heard the owner behind their admission, so their endings show no silence. The third get accepts no datagram, and its ending by its ladder is the first to show silence: the driver opens in that turn, and the HELLO leaves in the next round. Returns what the scene read of the third get's admission and of the opening, which it awaits for three ladders of rounds behind the two gets' first retry; behind an opening the owner is heard again, the second session opens and the driver drains.
 fn a_get_behind_two_the_owner_left_in_flight(request_slots: u32) -> Dark {
     let stored = payload(4 * FRAGMENT, 62);
     let sizes = Sizes {
@@ -3342,10 +3340,11 @@ fn a_get_behind_two_the_owner_left_in_flight(request_slots: u32) -> Dark {
                 (
                     in_flight.map(|get| scene.take(get)),
                     census.active,
-                    census.draining
+                    census.draining,
+                    scene.hellos.len()
                 ),
-                ([Taken::Pending, Taken::Pending], 2, 0),
-                "premise: both gets are in flight when the link goes dark"
+                ([Taken::Pending, Taken::Pending], 2, 0, 1),
+                "premise: both gets are in flight when the link goes dark, and no HELLO left beside the first session's"
             );
             let refusals = scene.driver.counters().refusals;
             let submitted_us = scene.now();
@@ -3365,28 +3364,28 @@ fn a_get_behind_two_the_owner_left_in_flight(request_slots: u32) -> Dark {
                 scene.round();
                 scene.hellos.get(1).copied()
             });
-            let opened_us = opened_us
-                .expect("an opening leaves within three ladders of the owner's last datagram");
             assert_eq!(
                 arrivals(&scene).0,
                 delivered,
                 "premise: the link delivered no datagram toward the driver behind the owner's last"
             );
             read = Some(Dark {
-                free: request_slots - census.active,
                 admitted,
                 refused: (
                     refused.request_pressure - refusals.request_pressure,
                     refused.receive_pressure - refusals.receive_pressure,
                 ),
-                rounds_behind: (opened_us - last_us) / ROUND_US,
+                rounds_behind: opened_us.map(|opened_us| (opened_us - last_us) / ROUND_US),
             });
-            join_owner(&scene);
-            scene.open(2);
-            for get in in_flight.into_iter().chain([third]) {
-                scene.end(get, 2_000);
+            // With no opening the case fails on the reading, and no READY comes for the scene to end by.
+            if opened_us.is_some() {
+                join_owner(&scene);
+                scene.open(2);
+                for get in in_flight.into_iter().chain([third]) {
+                    scene.end(get, 2_000);
+                }
+                scene.drain();
             }
-            scene.drain();
         },
     );
     read.expect("the scene ran")
@@ -3397,14 +3396,14 @@ fn a_get_behind_two_the_owner_left_in_flight(request_slots: u32) -> Dark {
 fn with_a_slot_free_the_driver_opens_one_ladder_behind_the_owners_last_datagram() {
     let dark = a_get_behind_two_the_owner_left_in_flight(SIZES.request_slots);
     assert_eq!(
-        (dark.free, dark.admitted, dark.refused),
-        (2, true, (0, 0)),
-        "premise: a request slot is free, and the turn of the third get's submit admits it, refused neither for a slot nor for receive room: {dark:?}"
+        (dark.admitted, dark.refused),
+        (true, (0, 0)),
+        "premise: a request slot is free, so the turn of the third get's submit admits it, refused neither for a slot nor for receive room: {dark:?}"
     );
     let ladder = ladder_us() / ROUND_US;
     assert!(
-        (ladder..2 * ladder).contains(&dark.rounds_behind),
-        "with a slot free the opening left {} rounds behind the owner's last datagram, against a ladder of {ladder} rounds",
+        (dark.rounds_behind).is_some_and(|rounds| (ladder..2 * ladder).contains(&rounds)),
+        "with a slot free the opening left {:?} rounds behind the owner's last datagram, against a ladder of {ladder} rounds",
         dark.rounds_behind
     );
 }
@@ -3414,14 +3413,14 @@ fn with_a_slot_free_the_driver_opens_one_ladder_behind_the_owners_last_datagram(
 fn at_the_slot_cap_the_driver_opens_two_ladders_behind_the_owners_last_datagram() {
     let dark = a_get_behind_two_the_owner_left_in_flight(2);
     assert_eq!(
-        (dark.free, dark.admitted, dark.refused),
-        (0, false, (1, 0)),
-        "premise: a get holds each request slot, and the third get waits unadmitted, refused for a slot: {dark:?}"
+        (dark.admitted, dark.refused),
+        (false, (1, 0)),
+        "premise: the two gets hold both request slots, so the third get waits unadmitted, refused for a slot: {dark:?}"
     );
     let ladder = ladder_us() / ROUND_US;
     assert!(
-        (2 * ladder..3 * ladder).contains(&dark.rounds_behind),
-        "at the slot cap the opening left {} rounds behind the owner's last datagram, against a ladder of {ladder} rounds",
+        (dark.rounds_behind).is_some_and(|rounds| (2 * ladder..3 * ladder).contains(&rounds)),
+        "at the slot cap the opening left {:?} rounds behind the owner's last datagram, against a ladder of {ladder} rounds",
         dark.rounds_behind
     );
 }
