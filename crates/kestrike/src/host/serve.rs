@@ -409,18 +409,19 @@ where
         withheld: None,
         verdict: None,
     };
-    let held_exit = matches!(unbrought.exit, Exit::Held { .. });
-    if held_exit {
-        match contain(|| verdict(&mut unbrought)) {
-            Ok(decided) => unbrought.verdict = decided,
-            Err(_) => {
-                unbrought.exit = Exit::Rerun(Rerun::Unwound);
-                return Box::new(unbrought);
-            }
+    // Only a hold has a verdict to take, a clock line to write or a final status to build.
+    if !matches!(unbrought.exit, Exit::Held { .. }) {
+        return Box::new(unbrought);
+    }
+    match contain(|| verdict(&mut unbrought)) {
+        Ok(decided) => unbrought.verdict = decided,
+        Err(_) => {
+            unbrought.exit = Exit::Rerun(Rerun::Unwound);
+            return Box::new(unbrought);
         }
     }
     let falls_back = unbrought.verdict() == Some(Verdict::Drop);
-    let load = held_exit.then(|| unbrought.refused_load()).flatten();
+    let load = unbrought.refused_load();
     if let (Exit::Held { recovery: target }, Custody::Owner(owner)) =
         (&unbrought.exit, &unbrought.custody)
         && let OpenReason::Clocked(refusal, reason) = owner.open_reason()
