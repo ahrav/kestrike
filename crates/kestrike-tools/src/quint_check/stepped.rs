@@ -75,7 +75,7 @@ impl Stepped {
 /// more: the states on a path of as many actions as the bound admits, its first state among
 /// them, which is no count of the states the search visits. The lane refuses a passing check
 /// that reached another depth than its case declares. The bound is the setting the case
-/// itself holds, written in digits alone: a case that takes its family's default bound, or
+/// itself holds, written in ASCII digits alone: a case that takes its family's default bound, or
 /// that spells its bound with a sign, a space or an underscore, is not pinned.
 fn pinned(f: &CaseFields) -> bool {
     let bound = f
