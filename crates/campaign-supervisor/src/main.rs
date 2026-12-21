@@ -7,6 +7,13 @@
 //! one JSON line naming the archive's canonical path and the `build`, `executable`,
 //! `platform` and `toolchain` values a run manifest pins.
 //!
+//! `campaign sim manifest --archive DIR --profile NAME --campaign NAME`,
+//! with optional `--run N`, `--attempts N` and `--set KEY=COUNT`, prints the
+//! manifest of that run on standard output and writes nothing else: the
+//! manifest `admit` freezes for the same words, which `sim run` and `sim
+//! session` take. It runs the archived worker's listing and needs no state
+//! directory and no cgroup. A refusal is one line on standard error.
+//!
 //! `campaign sim run --archive DIR --manifest PATH` and `campaign sim
 //! inspect BUNDLE --archive DIR`, each with optional `--artifacts DIR`,
 //! `--run-id ID` and `--watchdog SECONDS`, run the archived worker as
@@ -79,6 +86,11 @@ fn admission_probe(args: &[OsString]) -> Sim {
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 fn sim(args: &[OsString]) -> Sim {
     use launcher::{Command, launcher_args, say};
+    if let Some((command, words)) = args.split_first()
+        && command == "manifest"
+    {
+        return launcher::manifest(words);
+    }
     match launcher_args(args) {
         Some(Command::Archive { output, cargo }) => launcher::archive(&output, &cargo),
         Some(Command::Launch(input, options)) => {
@@ -127,6 +139,7 @@ mod launcher {
     use super::warn;
 
     pub(super) const USAGE: &str = "usage: campaign sim archive --output DIR [--cargo PATH]
+       campaign sim manifest --archive DIR --profile NAME --campaign NAME [--run N] [--attempts N] [--set KEY=COUNT]
        campaign sim run --archive DIR --manifest PATH [--artifacts DIR] [--run-id ID] [--watchdog SECONDS]
        campaign sim inspect BUNDLE --archive DIR [--artifacts DIR] [--run-id ID] [--watchdog SECONDS]
        campaign sim capabilities --archive DIR [--artifacts DIR] [--run-id ID] [--watchdog SECONDS]
@@ -167,6 +180,24 @@ mod launcher {
             Err(error) => {
                 warn(&format!("campaign sim archive: {error}"));
                 error.exit()
+            }
+        }
+    }
+
+    /// Prints the manifest [`campaign_supervisor::campaign::manifest`]
+    /// derives for `words`; a refusal is one line on standard error.
+    pub(super) fn manifest(words: &[OsString]) -> Sim {
+        match campaign_supervisor::campaign::manifest(words) {
+            Ok(manifest) => {
+                let _ = write!(std::io::stdout(), "{manifest}");
+                Sim::Counts
+            }
+            Err(error) => {
+                warn(&format!("campaign sim manifest: {error}"));
+                match error {
+                    campaign_supervisor::campaign::Error::Rejected(_) => Sim::Rejected,
+                    _ => Sim::Incomplete,
+                }
             }
         }
     }

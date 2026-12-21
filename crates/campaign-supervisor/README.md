@@ -11,6 +11,8 @@ hands its suspects to the supervised path, where each listed suspect runs
 as a supervised job that records a bundle and, when it fails, a finding
 for triage. [`campaign fuzz`](#fuzz-the-archived-worker) runs the worker's
 fuzz target under libFuzzer from a corpus that stays on disk.
+[One run of one seed](#run-one-seed) needs no delegated cgroup and no
+state directory, and is the first result on a host that has neither.
 
 `campaign` runs on 64-bit Linux only.
 
@@ -100,6 +102,63 @@ long runs, start a separate `tmux` server (`tmux -L dst`) or a new `screen`
 session from this shell. Then `dispatch` runs inside the scope and inherits
 `CAMPAIGN_CGROUP_ROOT`. A plain `tmux` call joins an already running server,
 which is outside the scope.
+
+## Run one seed
+
+One run of one profile needs the kernel, the `/proc` and the directories
+of [the host requirements](#host-requirements) and no delegated cgroup: a
+host with no systemd user manager, such as a container, runs it, where
+`sweep`, `confirm`, `fuzz`, `admit` and `dispatch` are refused.
+
+```sh
+cargo build --locked --release -p campaign-supervisor
+export PATH="$PWD/target/release:$PATH"
+ARCHIVE=/data/dst/archive-1 # must not exist yet
+SIM=/data/dst/sim           # run artifacts of sim commands
+
+CARGO_PROFILE_DEV_OPT_LEVEL=3 campaign sim archive --output "$ARCHIVE"
+campaign sim manifest --archive "$ARCHIVE" --profile cluster-swarm \
+  --campaign "$(hostname)" --run 1 > run-1.manifest
+campaign sim run --archive "$ARCHIVE" --manifest run-1.manifest --artifacts "$SIM"
+```
+
+`sim archive` prints nothing while Cargo builds the worker and then one
+JSON line with the archive's pins.
+
+`sim manifest` prints the manifest of run 1 of the profile in the named
+campaign and writes nothing else. It is the manifest `admit` freezes for
+the same `--campaign`, `--profile` and `--run`, and the one a sweep under
+that `--campaign` runs as run 1 of the profile, so the run below is that
+run. It takes `--attempts` and `--set KEY=COUNT` as `admit` does, and it
+lists a `control` profile's run as any other. Write no manifest by hand
+from the worker's listing: a count's value is its `--set` word, or else
+the supervisor's default raised to the profile's `held` value, and a
+manifest with other counts is accepted and runs another run.
+
+`sim run` prints one JSON line. Its `artifact` is the run's directory,
+and its `class` and the exit status are those of
+[the `sim` table](#exit-codes): a run that passes prints
+`"class":"counts"` and exits 0. The directory holds the run's `manifest`,
+its `bundle` and the worker's summary, `run.stdout`, whose `topology` and
+`coverage` lines give the owners and keys the seed drew and the counts
+of what the run published, hit, missed and refused. When the worker
+refuses the manifest, its reason stands in `run.stderr` there.
+
+```sh
+RUN=$SIM/local-...          # the `artifact` of the line `sim run` printed
+campaign sim replay --from-run "$RUN" --artifacts "$SIM"
+env -i LD_LIBRARY_PATH="$ARCHIVE/lib" "$ARCHIVE/worker" \
+  --narrate "$RUN/bundle" --output run-1.narrative --events
+```
+
+`sim replay --from-run` runs the directory's manifest again in a new
+process and compares the two runs: a run that passed and replays alike
+prints `"class":"counts"` again, with the same digest, and exits 0. The
+worker's `--narrate` form writes the run's turns and events as text into
+a new file. For another seed of the campaign, name another `--run`. For
+one exact seed, as
+[the replay of a control run](../../docs/agents/simulation.md#replay-a-control-run)
+takes it, change the manifest's `root` line alone.
 
 ## Explore seeds with a sweep
 
@@ -2245,10 +2304,10 @@ records and probes subtract from both, as step 3 states.
 
 | Code | Meaning |
 | --- | --- |
-| 0 | the result counts; for `sim archive`, the archive is published and verified |
+| 0 | the result counts; for `sim archive`, the archive is published and verified; for `sim manifest`, the manifest is printed |
 | 1 | the run completed with a result that earns no credit |
 | 2 | refused arguments or inputs |
 | 3 | the archive build failed; for `sim archive`, this includes a workspace root that holds no `Cargo.lock` |
-| 4 | the run ended without a complete result; for `sim archive`, the archive earns no use |
+| 4 | the run ended without a complete result; for `sim archive`, the archive earns no use; for `sim manifest`, the archive failed its check or its worker printed no listing |
 | 5 | a signal stopped the run |
 | 6 | the run outlived its watchdog |

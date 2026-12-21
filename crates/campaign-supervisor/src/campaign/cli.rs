@@ -118,6 +118,13 @@ impl Args {
                 "--verdict",
             ],
             "sweep-status" => &["--root"],
+            "manifest" => &[
+                "--archive",
+                "--campaign",
+                "--profile",
+                "--run",
+                "--attempts",
+            ],
             "fuzz" => &[
                 "--root",
                 "--archive",
@@ -170,7 +177,12 @@ impl Args {
             let key = pair[0]
                 .to_str()
                 .ok_or_else(|| Error::Rejected("option must be ASCII".into()))?;
-            if key == "--set" && matches!(command, "admit" | "calibrate" | "configure" | "sweep") {
+            if key == "--set"
+                && matches!(
+                    command,
+                    "admit" | "calibrate" | "configure" | "sweep" | "manifest"
+                )
+            {
                 parsed.settings.push(
                     pair[1]
                         .to_str()
@@ -904,6 +916,31 @@ fn value(command: &str, args: &[OsString]) -> Result<serde_json::Value, Error> {
             Ok(serde_json::json!({"config": super::configure(&store, config)?}))
         }
     }
+}
+
+/// The manifest `campaign sim manifest` prints for `args`: the manifest of
+/// the run that `--campaign`, `--profile`, `--run`, `--attempts` and each
+/// `--set KEY=COUNT` name, read as `admit` reads them, under the archive
+/// `--archive` names. `sim run` and `sim session` take it as their
+/// `--manifest`. The call needs no state directory and no cgroup.
+///
+/// # Errors
+///
+/// [`Error::Rejected`] for arguments `admit` refuses in a request, and what
+/// the archive's check, its worker's listing and the listing's bounds
+/// return for the run.
+pub fn manifest(args: &[OsString]) -> Result<String, Error> {
+    let args = Args::parse("manifest", args)?;
+    let request = Request {
+        profile: text(args.string("--profile")?)?,
+        campaign: text(args.string("--campaign")?)?,
+        run: args.number("--run", 0)?,
+        attempts: args.number("--attempts", super::freeze::ATTEMPTS)?,
+        counts: args.settings(true)?,
+    };
+    request.validate(Purpose::Campaign)?;
+    let archive = rooted(args.required("--archive")?)?;
+    super::seeds::manifest(&archive, &request)
 }
 
 pub fn run(command: &str, args: &[OsString]) -> Supervisor {

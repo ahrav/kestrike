@@ -1926,6 +1926,71 @@ pub(crate) fn capabilities_list_the_verified_worker_contract() {
         ended.reason()
     );
 }
+/// The listing the supervisor's admission cases freeze manifests from:
+/// six count keys behind the pins, and the profile `upload`.
+const ADMISSION: &str = include_str!("../../testdata/admission-listing.txt");
+
+/// `sim manifest` prints the manifest of the run its words name and
+/// nothing else: the listing's keys in the listing's order, the archive's
+/// pins, each count as its `--set` word gives it, and a root that the
+/// same words give again and another run does not. It starts the
+/// worker's listing form alone. A profile the listing lacks is refused
+/// with exit 2 and one line on standard error. A command that printed
+/// another key order, left a `--set` word out, pinned another archive or
+/// drew its root without the run number fails here.
+pub(crate) fn the_manifest_command_prints_the_manifest_of_the_run_its_words_name() {
+    let case = Case::new("manifest-command");
+    case.plan("capabilities.out", ADMISSION);
+    let (archive, pins) = archive();
+    let command = |profile: &str, run: &str| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_campaign"));
+        command
+            .args(["sim", "manifest", "--archive"])
+            .arg(archive)
+            .args(["--profile", profile, "--campaign", "first", "--run", run])
+            .args(["--set", "bytes=96000", "--set", "every=2"])
+            .args(["--set", "pending=3", "--set", "records=2000"])
+            .args(["--set", "ring=5", "--set", "turns=7"])
+            .env(PLAN, &case.dir)
+            .stdin(Stdio::null());
+        output(command)
+    };
+    let printed = |run: &str| {
+        let output = command("upload", run);
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        assert!(output.stderr.is_empty(), "{output:?}");
+        String::from_utf8(output.stdout).expect("the manifest is text")
+    };
+    let root = |manifest: &str| -> u64 {
+        let line = manifest.lines().nth(2).expect("a third line");
+        let value = line.strip_prefix("root = ").expect("the root's line");
+        value.parse().expect("a count")
+    };
+    let first = printed("1");
+    assert!(root(&first) >= 1, "{first}");
+    assert_eq!(
+        first,
+        format!(
+            "version = 2\nprofile = upload\nroot = {}\nexecutable = {}\ntoolchain = {}\nbuild = {}\nplatform = {}\ncpu = unrecorded\nscenario = base\nbytes = 96000\nevery = 2\npending = 3\nrecords = 2000\nring = 5\nturns = 7\n",
+            root(&first),
+            pins.executable.as_str(),
+            pins.toolchain.as_str(),
+            pins.build.as_str(),
+            pins.platform.as_str(),
+        )
+    );
+    assert_eq!(printed("1"), first);
+    assert_ne!(root(&printed("2")), root(&first));
+    assert_eq!(case.calls(), ["capabilities"; 3]);
+    let refused = command("absent", "1");
+    assert_eq!(refused.status.code(), Some(2), "{refused:?}");
+    assert!(refused.stdout.is_empty(), "{refused:?}");
+    let reason = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        reason.starts_with("campaign sim manifest: ") && reason.lines().count() == 1,
+        "{reason}"
+    );
+}
 pub(crate) fn fresh_replay_preserves_the_frozen_failure() {
     let (case, source) = triage_case("reproduced-failure", true);
     let before = fs::read(&source).expect("source");

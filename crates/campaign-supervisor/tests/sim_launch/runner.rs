@@ -214,6 +214,10 @@ const CASES: &[(&str, fn())] = &[
         capabilities_list_the_verified_worker_contract,
     ),
     (
+        "the_manifest_command_prints_the_manifest_of_the_run_its_words_name",
+        the_manifest_command_prints_the_manifest_of_the_run_its_words_name,
+    ),
+    (
         "fresh_replay_preserves_the_frozen_failure",
         fresh_replay_preserves_the_frozen_failure,
     ),

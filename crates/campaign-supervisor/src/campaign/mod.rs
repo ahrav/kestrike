@@ -43,7 +43,7 @@ use crate::store::Name;
 
 pub use admission::Outcome;
 pub(crate) use admission::{admit, admit_campaign};
-pub use cli::run;
+pub use cli::{manifest, run};
 pub use configuration::configure;
 pub use error::Error;
 pub use findings::{dispose, findings};

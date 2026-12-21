@@ -2522,6 +2522,33 @@ fn listed(mut command: crate::sys::Passed, wait: Duration) -> Result<Listing, Er
         .map_err(|error| Error::Held(format!("the worker's listing: {error:?}")))
 }
 
+/// The manifest of `request`'s run under the archive at `archive`: what
+/// [`super::freeze::freeze`] derives from the archive's pins and from the
+/// listing its worker prints. `admit` freezes that manifest for the same
+/// request, and a sweep of `request.campaign` runs it for run
+/// `request.run` of the profile. The worker prints its listing outside
+/// any cgroup, as [`listed`] starts it, so the call needs no delegation,
+/// and it writes nothing.
+///
+/// # Errors
+///
+/// What [`invalid`] makes of an archive that fails to load or to verify,
+/// ahead of the listing; [`Error::Held`] for a listing [`listed`] fails
+/// and for an archive that fails its check behind the listing; and what
+/// [`super::freeze::freeze`] returns for a profile or a count the listing
+/// refuses.
+pub(super) fn manifest(archive: &Path, request: &Request) -> Result<String, Error> {
+    let mut archive = crate::archive::Archive::load(archive).map_err(invalid)?;
+    let pins = archive.pins();
+    let approved = archive.verify().map_err(invalid)?;
+    let listing = listed(approved.carried(), READY_WAIT);
+    approved
+        .finish()
+        .map_err(|error| Error::Held(format!("the archive after the listing: {}", error.0)))?;
+    let (_, manifest) = super::freeze::freeze(&listing?, pins, request)?;
+    Ok(manifest)
+}
+
 /// The rule catalog the archived worker `command` prints for `--rules`,
 /// read as [`listed`] reads the listing: the worker has `wait` to print it
 /// and exit with success, and is killed at the end of that time.
