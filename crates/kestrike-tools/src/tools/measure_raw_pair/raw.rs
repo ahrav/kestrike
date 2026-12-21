@@ -71,7 +71,8 @@
 //!   ahead of each later part whether the unanswered command has ended: one line
 //!   `{"page_look":{"at_us":N,"command":WORD}}`, with `ended` or `not ended`, ahead of the part's open
 //!   reading. The reader holds these lines to their form and their stamps to the case's order, by which a
-//!   reading that returned a page stands outside every part's span. It holds the case's latch as well, by the
+//!   reading that returned a page stands outside every part's span and returned less than
+//!   [`PAGE_BOUND_US`] behind its request. It holds the case's latch as well, by the
 //!   `state` of each failed line and by no word of its reason, and refuses an order of lines the case cannot
 //!   write: behind a reading that is `unanswered` or `out-of-sequence`, a reading that returned a page or
 //!   holds another state than `unasked`, and an open reading with no look ahead of it; a reading that is
@@ -359,6 +360,10 @@ pub struct HeldRead {
 
 /// The most bins a histogram of the volume's statistics page holds.
 pub const PAGE_BINS: usize = 64;
+/// The bound of a reading of the volume's statistics page, in microseconds: the raw volume case's
+/// `PAGE_BOUND_US`. The case writes a reading that the driver has not published at a read of its clock below
+/// this bound behind the request as one that did not return, so a page returned less than it behind.
+pub const PAGE_BOUND_US: u64 = 1_000_000;
 
 /// One reading of the volume's statistics page that returned a page, as its three lines state it: the case's
 /// clock at the request and at the return, the driver's sequence number of the reading, the operations, bytes
@@ -1263,6 +1268,7 @@ impl<R: BufRead> Opened<R> {
     ///
     /// A file that ends there, a first line that is no reading at `at`, in either form, a reading that
     /// returns ahead of its request or holds the sequence number 0, the first the driver gives being 1, a
+    /// reading that returned a page [`PAGE_BOUND_US`] or longer behind its request, a
     /// reading that returned a page behind one that did not return or came out of sequence, a failed line
     /// with no `state` in a file whose earlier failed lines hold one, what [`failed`](Self::failed) refuses,
     /// and a line of bins that is missing or of another form.
@@ -1338,6 +1344,13 @@ impl<R: BufRead> Opened<R> {
         if returned_us < asked_us || sequence == 0 {
             let fault = format!(
                 "the {at} reading of the part {name} returns ahead of its request or holds the sequence number 0"
+            );
+            return Err(self.lines.refused(fault));
+        }
+        let waited_us = returned_us - asked_us;
+        if waited_us >= PAGE_BOUND_US {
+            let fault = format!(
+                "the {at} reading of the part {name} returned {waited_us} microseconds behind its request, and the raw volume case writes a reading that did not return inside {PAGE_BOUND_US} as one that gave no page"
             );
             return Err(self.lines.refused(fault));
         }

@@ -9,9 +9,9 @@ use std::path::Path;
 
 use super::{
     COMMAND_MAX_BYTES, COMMANDS_MAX, Counters, DATA_BYTES, Flight, Grounded, HeldRead,
-    LINE_MAX_BYTES, LOST_US, Look, Opened, PAGE_BINS, Page, Pages, Part, QUEUE, QUEUE_PER_OBJECT,
-    ROWS_PER_SECOND, Raw, Refused, SLOTS, SPAN_GIB_MAX, SPAN_MAX_US, STATELESS, STRIPE_DATAGRAMS,
-    Sample, UNIT_BYTES, Which, queue, storage,
+    LINE_MAX_BYTES, LOST_US, Look, Opened, PAGE_BINS, PAGE_BOUND_US, Page, Pages, Part, QUEUE,
+    QUEUE_PER_OBJECT, ROWS_PER_SECOND, Raw, Refused, SLOTS, SPAN_GIB_MAX, SPAN_MAX_US, STATELESS,
+    STRIPE_DATAGRAMS, Sample, UNIT_BYTES, Which, queue, storage,
 };
 use crate::heap::{asked, limited};
 use crate::measure::bounds::COUNT_MAX;
@@ -2062,6 +2062,12 @@ fn the_reader_s_limits_are_the_raw_cases_declared_limits() {
             ROWS_PER_SECOND,
         ),
         (
+            volume,
+            "const PAGE_BOUND_US: u64 = 1_000_000;",
+            1_000_000,
+            PAGE_BOUND_US,
+        ),
+        (
             wire,
             "const ROWS_PER_SECOND: u64 = 300_000;",
             300_000,
@@ -3319,10 +3325,21 @@ fn a_file_whose_failed_lines_hold_no_state_is_taken_for_its_rows() {
 /// open part's open reading, asked at 994 and returned at 995 ahead of the part's begin at 1,000; in its
 /// close reading at the lines 3,007 to 3,009, asked at 6,021,001 behind the part's end at 6,021,000; or in the
 /// open reading of the part `read-1` at line 3,010, asked at 6,021,004. A line of bins holds 64 bins at the
-/// most, and one of 64 bins of the longest figures stands inside the line bound and is read.
+/// most, and one of 64 bins of the longest figures stands inside the line bound and is read. A page returned
+/// inside the case's bound of a reading, which is strict: the file's last reading, asked at 10,021,041, is
+/// taken where it returned 999,999 microseconds behind and refused where it returned 1,000,000 behind, which
+/// the case writes as a reading that did not return.
 #[test]
 fn a_page_line_is_held_to_its_form_and_its_stamps_to_the_case_s_order() {
     let held = paged(&samples(Which::Volume, 3));
+    let last = page_lines("close", (10_021_041, 10_021_042, 10));
+    let inside = held.replacen(&last, &page_lines("close", (10_021_041, 11_021_040, 10)), 1);
+    let raw = read(Which::Volume, &inside).unwrap();
+    let closed = raw.parts()[4].pages().unwrap().close.as_ref();
+    assert_eq!(closed.map(|page| page.returned_us), Ok(11_021_040));
+    let late = held.replacen(&last, &page_lines("close", (10_021_041, 11_021_041, 10)), 1);
+    let bound = "the close reading of the part write returned 1000000 microseconds behind its request, and the raw volume case writes a reading that did not return inside 1000000 as one that gave no page";
+    assert_eq!(refusal(Which::Volume, &late), (4939, bound.to_owned()));
     let refused = |from: &str, to: &str| {
         assert!(held.contains(from), "{from}");
         refusal(Which::Volume, &held.replacen(from, to, 1))
