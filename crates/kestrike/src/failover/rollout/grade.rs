@@ -324,10 +324,15 @@ pub(crate) fn active(exit: &Exit) -> bool {
     !matches!(exit.status, ExitStatus::Exited | ExitStatus::Resumed(_))
 }
 
+/// The first entry of `report` that shows an exit in progress or an active roll.
+pub(crate) fn exiting_entry(report: &HostReport) -> Option<&VolumeEntry> {
+    (report.entries.iter())
+        .find(|entry| entry.exit.as_ref().is_some_and(active) || entry.roll_active == Some(true))
+}
+
 /// Whether `report` shows an exit in progress or an active roll on any entry.
 pub(crate) fn exiting(report: &HostReport) -> bool {
-    (report.entries.iter())
-        .any(|entry| entry.exit.as_ref().is_some_and(active) || entry.roll_active == Some(true))
+    exiting_entry(report).is_some()
 }
 
 pub(crate) fn target(action: &Action) -> Option<Host> {

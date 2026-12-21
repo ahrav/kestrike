@@ -54,24 +54,27 @@
 //! come to pass the roots' of a volume that was not wiped, which then passes that refusal; runs alone pass
 //! no roots of a higher generation than the new store's.
 //!
-//! HELD-DIRECTORY: [`store_dir`] opens the store directory once, checks the opened directory and returns it as a
+//! HELD-DIRECTORY: [`Hold::take`] retains the store directory descriptor when the open succeeds, as a
 //! [`HeldDir`]. The store client and its watermark log name every record, staging file and the watermark through
-//! that descriptor, so each open, create, rename and directory sync reaches the directory the check admitted. After
+//! one [`HeldDir`], so each open, create, rename and directory sync reaches the directory the check admitted. After
 //! the directory is renamed, or another directory takes its name, the client keeps reading and writing the directory
-//! it opened and opens no entry of the directory under the name. The hold covers the client and its log alone: the
-//! receipt's alias check lists the store by its name.
+//! its [`HeldDir`] refers to.
 //!
 //! The owner lock's exclusion and the sessions' uniqueness hold for a store directory that stays under its name in
 //! the locked state directory from the first open through the last use of a client. A later run finds the store by
 //! that name, so it reads no session or label that a client wrote to a directory renamed away from it, and a
 //! directory moved under another state directory is reached under that directory's lock as well. A volume whose
 //! roots hold a session at or above the next run's refuses that run's bootstrap `StaleSession`.
+//!
+//! `Mappings::write_private` stages each store record in an `O_TMPFILE` file and links it via
+//! `/proc/thread-self/fd`. The store directory's file system must support `O_TMPFILE`, and `/proc/thread-self/fd`
+//! must be accessible.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{DirBuilder, File, OpenOptions, TryLockError};
+use std::fs::{DirBuilder, File, Metadata, OpenOptions, TryLockError};
 use std::io;
 use std::num::{NonZeroU16, NonZeroU32};
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::fs::{DirBuilderExt, FileExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -80,7 +83,10 @@ use sha2::{Digest, Sha256};
 
 #[cfg(any(test, kestrike_lab))]
 use crate::bind::{AUTHORITY_NAME, REFUSAL_PREFIX, UNCONFIRMED_PREFIX, staged_record};
-use crate::bind::{Mappings, NvmeBinding, OwnerLock, Place, Unconfirmed, Unsynced};
+use crate::bind::{
+    Family, KeptStaging, Mappings, NvmeBinding, OwnerLock, Place, Unconfirmed, Unsynced,
+    canonical_number, sweep_at,
+};
 use crate::failover::records::{Ancestry, Host, Namespace, Reach, ShardRecord, VolumeId};
 use crate::failover::single_reach::SingleReachCheck;
 use crate::net::ownership::{Shard, ShardGeneration};
@@ -118,6 +124,77 @@ const SLOT_HEAD: usize = 8 + 4 + 32;
 /// whose page and filesystem block are at most 64 KiB the two slots share no page or block, and a write to one leaves
 /// every byte of the other.
 const SECOND: u64 = (SLOT_HEAD + ITEM_LIMIT).next_multiple_of(64 << 10) as u64;
+
+const RECORD_LIMIT: u64 = SECOND + (SLOT_HEAD + ITEM_LIMIT) as u64;
+
+/// A staged record is a create: one slot at offset 0 holding [`Version::FIRST`], the file ending where that slot
+/// ends. The sweep keeps a file with a second slot or a later version, since either falls outside that format. The
+/// staged file's name supplies the key for [`names_key`].
+const STORE_RECORDS: [Family<'static>; 1] = [Family {
+    names: &|name| key_of(name).is_some(),
+    bound: (SLOT_HEAD + ITEM_LIMIT) as u64,
+    whole: &|stem, file| {
+        let Some(key) = key_of(stem) else {
+            return Ok(false);
+        };
+        let length = file.metadata()?.len();
+        Ok(read_slot(file, 0)?.is_some_and(|item| {
+            item.version == Version::FIRST
+                && length == (SLOT_HEAD + item.value.len()) as u64
+                && names_key(&key, &item.value)
+        }))
+    },
+}];
+
+/// For `Key::Page(..)`, `names_key` validates only that `value` decodes as a `CoveragePage`.
+fn names_key(key: &Key, value: &[u8]) -> bool {
+    use crate::failover::records::{CoveragePage, VolumeRecord};
+    use crate::storage::store::Tracked;
+    fn named<R: Tracked>(key: &Key, value: &[u8]) -> bool {
+        R::decode(value).is_ok_and(|record| record.names(key))
+    }
+    match key {
+        Key::Shard(_) => named::<ShardRecord>(key, value),
+        Key::Page(..) => named::<CoveragePage>(key, value),
+        Key::Volume(_) => named::<VolumeRecord>(key, value),
+        Key::Standbys(_) => named::<crate::failover::standbys::Census>(key, value),
+        Key::Replacement(_) => named::<crate::failover::loss::Receipt>(key, value),
+    }
+}
+
+fn name_of(key: &Key) -> String {
+    match key {
+        Key::Shard(shard) => format!("shard-{}", shard.get()),
+        Key::Volume(volume) => format!("volume-{}", volume.as_str()),
+        Key::Page(shard, page) => format!("page-{}-{page}", shard.get()),
+        Key::Standbys(zone) => format!("standbys-{}", zone.0),
+        Key::Replacement(shard) => format!("replacement-{}", shard.get()),
+    }
+}
+
+fn key_of(name: &[u8]) -> Option<Key> {
+    let rest = |prefix: &str| name.strip_prefix(prefix.as_bytes());
+    let shard = |digits: &[u8]| Shard::new(canonical_number(digits)?);
+    if let Some(digits) = rest("shard-") {
+        return shard(digits).map(Key::Shard);
+    }
+    if let Some(digits) = rest("replacement-") {
+        return shard(digits).map(Key::Replacement);
+    }
+    if let Some(digits) = rest("standbys-") {
+        return canonical_number(digits)
+            .map(|zone| Key::Standbys(crate::failover::standbys::Zone(zone)));
+    }
+    if let Some(id) = rest("volume-") {
+        return VolumeId::new(std::str::from_utf8(id).ok()?).map(Key::Volume);
+    }
+    let page = rest("page-")?;
+    let at = page.iter().position(|&byte| byte == b'-')?;
+    Some(Key::Page(
+        shard(&page[..at])?,
+        canonical_number(&page[at + 1..])?,
+    ))
+}
 
 /// A directory held open by a path descriptor, which every clone shares. [`HeldDir::at`] names an entry through
 /// the descriptor, so the name resolves in the directory that was opened whatever its own name links to later.
@@ -165,6 +242,80 @@ impl HeldDir {
     }
 }
 
+/// What one open of [`STORE_DIR`] through the locked state directory found: the directory, held; `None` where the
+/// name held no entry; or the open's error.
+pub(super) struct Hold(io::Result<Option<HeldDir>>);
+
+impl Hold {
+    pub(super) fn take(lock: &OwnerLock) -> Self {
+        let named = lock.directory().anchored().join(STORE_DIR);
+        Self(match HeldDir::open(&named) {
+            Ok(dir) => Ok(Some(dir)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        })
+    }
+
+    /// The metadata of the held directory, read through its descriptor, or `None` where the hold found no entry.
+    ///
+    /// # Errors
+    ///
+    /// `metadata` reconstructs a stored open error from its OS code when available and from its `ErrorKind`
+    /// otherwise. A descriptor metadata read propagates its own error.
+    pub(super) fn metadata(&self) -> io::Result<Option<Metadata>> {
+        self.read(|dir| dir.0.metadata())
+    }
+
+    /// # Errors
+    ///
+    /// `place` reconstructs a stored open error from its OS code when available and from its `ErrorKind` otherwise.
+    /// For a held directory, `place` propagates errors from [`Place::of`].
+    pub(super) fn place(&self) -> io::Result<Option<Place>> {
+        self.read(|dir| Place::of(&dir.0))
+    }
+
+    fn read<T>(&self, read: impl FnOnce(&HeldDir) -> io::Result<T>) -> io::Result<Option<T>> {
+        match &self.0 {
+            Ok(Some(dir)) => read(dir).map(Some),
+            Ok(None) => Ok(None),
+            Err(error) => Err(match error.raw_os_error() {
+                Some(code) => io::Error::from_raw_os_error(code),
+                None => error.kind().into(),
+            }),
+        }
+    }
+}
+
+/// `Locked` pairs a soak run's owner lock with the result of one open of [`STORE_DIR`] under that lock. The pair
+/// keeps the opened directory alive or records that [`STORE_DIR`] was absent at open time.
+pub struct Locked<'l> {
+    lock: &'l OwnerLock,
+    store: Hold,
+}
+
+impl<'l> Locked<'l> {
+    pub(super) fn under(lock: &'l OwnerLock) -> Self {
+        let store = Hold::take(lock);
+        Self { lock, store }
+    }
+
+    pub(super) fn store(&self) -> &Hold {
+        &self.store
+    }
+
+    pub(super) fn into_store(self) -> Hold {
+        self.store
+    }
+}
+
+impl std::ops::Deref for Locked<'_> {
+    type Target = OwnerLock;
+
+    fn deref(&self) -> &OwnerLock {
+        self.lock
+    }
+}
+
 /// Records in the held directory `dir`, one file per key named by the key. Each file belongs to the user `owner`, has
 /// mode 0600 and exactly one hard link, and holds two slots, at offset zero and at [`SECOND`]. A slot the file ends before or inside, or one whose
 /// version is zero, whose length passes [`ITEM_LIMIT`] or whose digest fails, holds no item; the record is the item
@@ -182,15 +333,15 @@ pub(super) struct LocalStore {
     /// [`LocalStore::read_settled`] then returns an error for the key and `write` returns `Refusal::Unsent`.
     unsynced: BTreeSet<Key>,
     /// DIRECTORY-LOCK: `_locked` holds the store directory lock for the lifetime of `LocalStore`.
-    _locked: Locked,
+    _locked: DirectoryLock,
 }
 
 impl LocalStore {
     /// # Errors
     ///
-    /// [`Locked::of`]'s.
+    /// [`DirectoryLock::of`]'s.
     fn over(dir: HeldDir, owner: u32) -> io::Result<Self> {
-        let locked = Locked::of(&dir)?;
+        let locked = DirectoryLock::of(&dir)?;
         Ok(Self {
             dir,
             owner,
@@ -202,28 +353,18 @@ impl LocalStore {
     }
 
     fn path(&self, key: &Key) -> PathBuf {
-        let name = match key {
-            Key::Shard(shard) => format!("shard-{}", shard.get()),
-            Key::Volume(volume) => format!("volume-{}", volume.as_str()),
-            Key::Page(shard, page) => format!("page-{}-{page}", shard.get()),
-            Key::Standbys(zone) => format!("standbys-{}", zone.0),
-            Key::Replacement(shard) => format!("replacement-{}", shard.get()),
-        };
-        self.dir.at(&name)
+        self.dir.at(&name_of(key))
+    }
+
+    /// DIRECTORY-LOCK: `swept` sweeps the records' staging files while this value holds the directory lock.
+    fn swept(&self) -> Vec<KeptStaging> {
+        sweep_at(self.dir.0.as_fd(), &STORE_RECORDS)
     }
 
     /// The record file at `path`, open for reading and, with `write`, for writing, or `None` when no file is there.
-    /// Opening a final symbolic link fails with `ELOOP`, a FIFO opens without blocking, and an opened file other than
-    /// a regular file of the user `owner` with mode 0600, exactly one hard link and a length of at most [`SECOND`] plus
-    /// the longest slot's bytes fails with `InvalidData`. Any other open error returns unchanged: with `write`, that includes EISDIR for a directory
-    /// and EACCES for a file without write permission, and without `write` a directory returns `InvalidData`.
+    /// `open` returns `ELOOP` when the final component of `path` is a symbolic link.
     fn open(&self, path: &Path, write: bool) -> io::Result<Option<File>> {
-        let file = match OpenOptions::new()
-            .read(true)
-            .write(write)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(path)
-        {
+        let file = match crate::bind::HeldDirectory::regular_at(path, write) {
             Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error),
@@ -240,7 +381,7 @@ impl LocalStore {
     fn admits(&self, path: &Path, file: &File) -> io::Result<()> {
         let meta = file.metadata()?;
         let private = meta.mode() & 0o777 == 0o600 && meta.uid() == self.owner;
-        if !meta.is_file() || !private || meta.len() > SECOND + (SLOT_HEAD + ITEM_LIMIT) as u64 {
+        if !meta.is_file() || !private || meta.len() > RECORD_LIMIT {
             return Err(io::ErrorKind::InvalidData.into());
         }
         match meta.nlink() {
@@ -370,9 +511,9 @@ impl std::fmt::Display for LinkedRecord {
 impl std::error::Error for LinkedRecord {}
 
 /// DIRECTORY-LOCK: `flock` associates the exclusive lock with the store directory's open file description.
-struct Locked(File);
+struct DirectoryLock(File);
 
-impl Locked {
+impl DirectoryLock {
     /// # Errors
     ///
     /// `of` propagates errors from opening [`HeldDir::itself`], reading either file's metadata and `try_lock`. It
@@ -399,7 +540,7 @@ impl Locked {
     }
 }
 
-impl Drop for Locked {
+impl Drop for DirectoryLock {
     fn drop(&mut self) {
         // `flock` ties the lock to the open file description, which a forked child shares until it executes. The
         // explicit unlock releases the lock while such a child still holds the description.
@@ -696,17 +837,7 @@ const SHARD: u32 = 1;
 const HOST: u64 = 1;
 const NAMESPACE: Namespace = Namespace::new(*b"kestrike-soak-v1").expect("nonzero namespace");
 
-/// The store directory `soak-store` of the locked state directory, held open, and the user that owns it. The state
-/// directory must first pass the owner lock's state-directory rule, the one attach applies to the authority files: a
-/// 0700 directory of this user, under ancestors only root or this user can write, with a canonical path outside
-/// `/run` and `/var/run`, whose contents survive a reboot. The state directory is then opened once and that
-/// descriptor must identify the directory held by the owner lock, with a matching device and inode, and be a 0700
-/// directory of this user; the store directory's create, its open and the state
-/// directory's sync go through it. The store directory is created with mode `0o700` when absent and opened once;
-/// the open admits a directory alone, not a symbolic link, and the opened descriptor must be owned by this
-/// process's user with no group or other permission bits. The state directory is synced, so the directory's entry
-/// is durable before any record write.
-fn store_dir(lock: &OwnerLock) -> Result<(HeldDir, u32), String> {
+fn held_dir(lock: &OwnerLock, held: Hold) -> Result<(HeldDir, u32), String> {
     let failed = |error: io::Error| format!("soak store: {error}");
     let rule = "soak store: the state directory must be a 0700 directory of this user under ancestors only root or this user can write, outside /run and /var/run";
     let owner = lock
@@ -728,23 +859,44 @@ fn store_dir(lock: &OwnerLock) -> Result<(HeldDir, u32), String> {
     #[cfg(test)]
     behind(Admission::State);
     let named = lock.directory().anchored().join(STORE_DIR);
-    match DirBuilder::new().mode(0o700).create(&named) {
-        Ok(()) => {}
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-        Err(error) => return Err(failed(error)),
-    }
     let shared = || {
         format!(
             "soak store: {} is not a private directory of this user",
             lock.state_dir().join(STORE_DIR).display()
         )
     };
-    let dir = match HeldDir::open(&named) {
-        Ok(dir) => dir,
-        Err(error) if matches!(error.raw_os_error(), Some(libc::ELOOP | libc::ENOTDIR)) => {
-            return Err(shared());
+    let refused_open = |error: io::Error| match error.raw_os_error() {
+        Some(libc::ELOOP | libc::ENOTDIR) => shared(),
+        _ => failed(error),
+    };
+    let dir = match held.0 {
+        Ok(Some(dir)) => dir,
+        Ok(None) => {
+            match DirBuilder::new().mode(0o700).create(&named) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                    return Err(format!(
+                        "soak store: an entry took {} behind this run's first open of that name",
+                        lock.state_dir().join(STORE_DIR).display()
+                    ));
+                }
+                Err(error) => return Err(failed(error)),
+            }
+            #[cfg(test)]
+            behind(Admission::Made);
+            let dir = HeldDir::open(&named).map_err(refused_open)?;
+            #[cfg(test)]
+            behind(Admission::Opened);
+            let mut entries = std::fs::read_dir(dir.itself()).map_err(failed)?;
+            if entries.next().transpose().map_err(failed)?.is_some() {
+                return Err(format!(
+                    "soak store: {} holds an entry at the open behind its create",
+                    lock.state_dir().join(STORE_DIR).display()
+                ));
+            }
+            dir
         }
-        Err(error) => return Err(failed(error)),
+        Err(error) => return Err(refused_open(error)),
     };
     #[cfg(test)]
     behind(Admission::Store);
@@ -758,6 +910,13 @@ fn store_dir(lock: &OwnerLock) -> Result<(HeldDir, u32), String> {
         return Err(other_mount());
     }
     let meta = dir.0.metadata().map_err(failed)?;
+    // A directory removed behind its open reads as empty and keeps its owner and mode; its link count is 0.
+    if meta.nlink() == 0 {
+        return Err(format!(
+            "soak store: the directory this run holds at {} was removed",
+            lock.state_dir().join(STORE_DIR).display()
+        ));
+    }
     if meta.uid() != owner || meta.mode() & 0o077 != 0 {
         return Err(shared());
     }
@@ -777,7 +936,13 @@ fn store_dir(lock: &OwnerLock) -> Result<(HeldDir, u32), String> {
     Ok((dir, owner))
 }
 
-/// A step of [`store_dir`] behind which a test changes what the directories' names lead to: the owner lock's rule
+/// The caller holds the owner lock.
+#[cfg(any(test, feature = "measure", kestrike_lab))]
+fn store_dir(lock: &OwnerLock) -> Result<(HeldDir, u32), String> {
+    held_dir(lock, Hold::take(lock))
+}
+
+/// A step of [`held_dir`] behind which a test changes what the directories' names lead to: the owner lock's rule
 /// by name, the state directory's open with its check, and the store directory's open ahead of its check.
 #[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -786,6 +951,10 @@ pub(super) enum Admission {
     /// The state directory is open, and the check of its identity, owner and mode comes next.
     Open,
     State,
+    /// `Made` marks the point after `held_dir` creates the store directory and before it opens the directory.
+    Made,
+    /// `Opened` marks the point after `held_dir` opens the store name and before it reads the opened directory.
+    Opened,
     Store,
 }
 
@@ -795,7 +964,6 @@ pub(super) type Change = (Admission, Box<dyn FnOnce()>);
 
 #[cfg(test)]
 thread_local! {
-    /// The change the next [`store_dir`] on this thread makes behind its step.
     pub(super) static BEHIND: std::cell::Cell<Option<Change>> = const { std::cell::Cell::new(None) };
 }
 
@@ -844,6 +1012,10 @@ impl HeldLog {
     /// [`FileLog::new`]'s.
     fn in_dir(dir: &HeldDir) -> io::Result<Self> {
         let log = FileLog::new(dir.at("watermark"))?;
+        let kept = log.swept(dir.0.as_fd());
+        if !kept.is_empty() {
+            return Err(io::Error::other(KeptStaging::joined(&kept)));
+        }
         let _dir = dir.clone();
         Ok(Self { log, _dir })
     }
@@ -886,12 +1058,22 @@ pub(super) fn reach(nvme: &NvmeBinding) -> Reach {
     }
 }
 
-/// `open` obtains the run's session for `nvme.volume` from the store under `lock`. The kind check and the
+/// `open_held` obtains the run's session for `nvme.volume` from the store under `lock`. The kind check and the
 /// recorded identity's serial rule, the driver's checks before its connect, run before the store directory is
 /// created and before any store file is opened. A first run creates the shard record
 /// with the [`reach`] of `nvme`; every run compares the record's reach with it ahead of the bump.
+pub(super) fn open_held(
+    lock: &mut OwnerLock,
+    held: Hold,
+    nvme: &NvmeBinding,
+) -> Result<Opened, String> {
+    opened(lock, held, nvme).map_err(Unopened::text)
+}
+
+#[cfg(test)]
 pub(super) fn open(lock: &mut OwnerLock, nvme: &NvmeBinding) -> Result<Opened, String> {
-    opened(lock, nvme).map_err(Unopened::text)
+    let held = Hold::take(lock);
+    open_held(lock, held, nvme)
 }
 
 fn attachable(nvme: &NvmeBinding) -> Result<VolumeId, String> {
@@ -990,10 +1172,17 @@ impl Unopened {
     }
 }
 
-fn opened(lock: &mut OwnerLock, nvme: &NvmeBinding) -> Result<Opened, Unopened> {
+fn opened(lock: &mut OwnerLock, held: Hold, nvme: &NvmeBinding) -> Result<Opened, Unopened> {
     let volume = attachable(nvme).map_err(Unopened::other)?;
-    let (dir, owner) = store_dir(lock).map_err(Unopened::other)?;
+    let (dir, owner) = held_dir(lock, held).map_err(Unopened::other)?;
     open_typed(dir, owner, &volume, reach(nvme))
+}
+
+/// `reported` writes one line to standard error for each entry that [`LocalStore::swept`] kept.
+fn reported(kept: &[KeptStaging]) {
+    for kept in kept {
+        super::bound::complain(format_args!("kestrike-soak: soak store: {kept}"));
+    }
 }
 
 #[cfg(test)]
@@ -1014,6 +1203,7 @@ fn open_typed(
 }
 
 fn seeded(store: &LocalStore) -> Result<(HeldLog, bool), Unopened> {
+    reported(&store.swept());
     let mut log = HeldLog::in_dir(&store.dir)
         .map_err(|error| Unopened::other(format!("soak watermark: {error}")))?;
     let shard = Shard::new(SHARD).expect("nonzero shard");
@@ -1125,24 +1315,23 @@ fn volume_session(lock: &mut OwnerLock, volume: &str) -> Result<Session, String>
 #[cfg(any(test, feature = "measure"))]
 pub(super) struct Shared(Option<std::sync::Arc<std::sync::Mutex<LocalStore>>>);
 
-/// `SHARED` maps each directory's device and inode to a weak reference to its mutex-protected [`LocalStore`].
+/// `SHARED` maps each directory's [`Place`] to a weak reference to its mutex-protected [`LocalStore`].
 #[cfg(any(test, feature = "measure"))]
 static SHARED: std::sync::Mutex<Vec<SharedEntry>> = std::sync::Mutex::new(Vec::new());
 
 #[cfg(any(test, feature = "measure"))]
-type SharedEntry = ((u64, u64), std::sync::Weak<std::sync::Mutex<LocalStore>>);
+type SharedEntry = (Place, std::sync::Weak<std::sync::Mutex<LocalStore>>);
 
 #[cfg(any(test, feature = "measure"))]
 impl Shared {
-    /// `over` reuses the live store for `dir` when the device and inode match, and otherwise builds one through
-    /// [`LocalStore::over`].
+    /// `over` reuses the live store for `dir` when the mount ID, device and inode match, and otherwise builds one
+    /// through [`LocalStore::over`].
     ///
     /// # Errors
     ///
-    /// `over` propagates the metadata read's error and the errors of [`LocalStore::over`].
+    /// `over` propagates the errors of [`Place::of`] and [`LocalStore::over`].
     fn over(dir: HeldDir, owner: u32) -> io::Result<Self> {
-        let meta = dir.0.metadata()?;
-        let place = (meta.dev(), meta.ino());
+        let place = Place::of(&dir.0)?;
         let mut values = SHARED
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());

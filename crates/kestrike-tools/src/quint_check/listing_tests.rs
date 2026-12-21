@@ -83,7 +83,7 @@ fn top() -> &'static Path {
     Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
 }
 
-const LISTING_SHA256: &str = "cf84d1ca7e3de778c8698ca8a6758e1d86e0e3612c66568f9591460d54aae021";
+const LISTING_SHA256: &str = "bc530e0ff7c241ff528e81e9679516ef4062d5df50a4614861ba0127d6011ae9";
 
 fn recorded_only(listing: Vec<Value>) -> Vec<Value> {
     use crate::quint_check::case_tests::{object, text};
@@ -92,7 +92,9 @@ fn recorded_only(listing: Vec<Value>) -> Vec<Value> {
 }
 
 /// The frozen listing records each case by its name and the SHA-256 of its JSON text, and each
-/// projected join case by its position, its name and its module.
+/// projected join case by its position, its name and its module. A row whose text has another digest
+/// is a directed reach twin, frozen with a null `trace`, or a reach case of the session family, frozen
+/// with a null `after`.
 #[test]
 fn the_listing_holds_the_frozen_listing_row_by_row() {
     use crate::python::hexdigest;
@@ -124,7 +126,7 @@ fn the_listing_holds_the_frozen_listing_row_by_row() {
         })
         .collect();
     assert_eq!(names, recorded);
-    let mut departed = 0;
+    let (mut twins, mut floored) = (0, 0);
     for (case, row) in listing.iter().zip(&digests) {
         let [name, digest] = array(row) else {
             panic!("a digest row has a name and digest");
@@ -133,12 +135,15 @@ fn the_listing_holds_the_frozen_listing_row_by_row() {
         if digest_of(&json::text(case)) == text(digest) {
             continue;
         }
-        let untraced = recorded_tests::untraced_text(case);
-        let frozen = untraced.as_deref().map(digest_of);
+        let (frozen, departed) = match recorded_tests::untraced_text(case) {
+            Some(untraced) => (Some(untraced), &mut twins),
+            None => (recorded_tests::unfloored_text(case), &mut floored),
+        };
+        let frozen = frozen.as_deref().map(digest_of);
         assert_eq!(frozen.as_deref(), Some(text(digest)), "{}", text(name));
-        departed += 1;
+        *departed += 1;
     }
-    assert_eq!(departed, 176);
+    assert_eq!((twins, floored), (176, 29));
     let modules = listing
         .iter()
         .enumerate()
@@ -208,7 +213,9 @@ fn the_operands_select_the_whole_listing_the_fields_or_named_cases() {
 }
 
 /// A listing of named cases holds those cases alone, in the runner's order whatever the order of
-/// the names, each as the frozen listing records it. The list of fields holds the same case with
+/// the names, each with the fields the whole listing gives it: the frozen listing records such a case
+/// with a null `trace` where it is a directed reach twin and a null `after` where it is a reach case of
+/// the session family. The list of fields holds the same case with
 /// empty inputs and a null module. A name that no case holds ends the listing with the unknown
 /// names, sorted and each once.
 #[test]

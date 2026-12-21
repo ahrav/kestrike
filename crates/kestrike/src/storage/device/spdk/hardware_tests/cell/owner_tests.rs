@@ -104,6 +104,26 @@ pub(crate) fn scripted<T>(
     (value, script.expect("the script this call set").reached)
 }
 
+pub(super) fn link_step() -> RecordStep {
+    writer_step("Link")
+}
+
+pub(super) fn writer_step(name: &str) -> RecordStep {
+    static STEPS: std::sync::OnceLock<Vec<RecordStep>> = std::sync::OnceLock::new();
+    let steps = STEPS.get_or_init(|| {
+        let read = std::thread::spawn(|| {
+            let scratch = Scratch::new();
+            let publish = || state::publish(scratch.path(), "record", b"one\n");
+            let (published, reached) = scripted(vec![], Box::new(|_| {}), publish);
+            published.expect("the premise: the publish succeeds");
+            reached.into_iter().map(|(step, _)| step).collect()
+        });
+        read.join().expect("the thread that reads the steps")
+    });
+    let found = steps.iter().find(|step| format!("{step:?}") == name);
+    *found.unwrap_or_else(|| panic!("the record writer takes no step {name}: {steps:?}"))
+}
+
 /// `owned` writes a scope line for `line` using the simulated rig's run, cycle, and `bytes`, then writes `line` to the owner file. Device authorization stays unchanged.
 pub(super) fn owned(dir: &std::path::Path, line: impl AsRef<[u8]>, bytes: u64) {
     let line = line.as_ref();
@@ -1317,15 +1337,35 @@ impl<O: Ops> Ops for Counted<'_, O> {
     }
 }
 
-/// `sample.end_us - sample.start_us` measures elapsed owner polls. The subsequent gets verify that every filled key remains readable after the load.
+fn idle_room<D: crate::storage::Disk>(
+    volume: &RigVolume<'_, '_, D>,
+    values: super::shape::Values,
+) -> u32 {
+    let lent = std::cell::Cell::new(0);
+    super::binding::head_form! {
+        let facts = volume.attach_facts().expect("the simulated device's attach facts");
+        if facts.read_share == crate::storage::device::ReadShare::Lent {
+            lent.set(values.read_commands.saturating_sub(1));
+        }
+    }
+    let kept = u32::from(values.table_depth).checked_sub(values.read_commands);
+    let room = kept.expect("a table deeper than the read share") + lent.get();
+    assert_eq!(volume.write_room(), room, "the write room");
+    room
+}
+
 #[test]
 fn a_closed_load_that_keeps_its_fills_in_start_order_ends_every_fill_within_64_polls() {
+    closed_load(None);
+}
+
+/// `sample.end_us - sample.start_us` measures elapsed owner polls. The subsequent gets verify that every filled key remains readable after the load.
+/// With `Some(facts)`, the rig uses the supplied attach facts. The load must complete 9,000 writes within one poll of the minimum set by the idle volume's write room.
+fn closed_load(facts: Option<fn(u64) -> Option<crate::storage::AttachFacts>>) -> u32 {
     use super::timed::{Bounds, Ends, Mode, Row, Sample, run};
     const FILLS: u64 = 2000;
     const BOUND: u64 = 64;
     const WRITES: u64 = 9000;
-    const ROOM: u32 = 4;
-    const LOAD_POLLS: u64 = WRITES / ROOM as u64 + 1;
     let class = |metadata, body| Class { metadata, body };
     let classes = vec![
         class(48, 8192),
@@ -1364,10 +1404,11 @@ fn a_closed_load_that_keeps_its_fills_in_start_order_ends_every_fill_within_64_p
     let scratch = Scratch::new();
     let arena = tuned.arena(TestPlatform::heap(4096));
     let mut rig = Sim::shaped(&arena, &tuned);
+    rig.facts = facts;
     let storages = Storages::default();
     let (record, tenure) = open(&mut rig, scratch.path(), &tuned, &storages, &mut || Ok(()));
     let mut tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
-    assert_eq!(tenure.volume().write_room(), ROOM, "the write room");
+    let room = idle_room(tenure.volume(), tuned.values());
     let control = rig.control().expect("the simulated device").clone();
     let polls = std::cell::Cell::new(0);
     let ops = Local::new(&mut rig, &mut tenure, SEED, &classes).expect("a reader");
@@ -1417,14 +1458,35 @@ fn a_closed_load_that_keeps_its_fills_in_start_order_ends_every_fill_within_64_p
     ends.sort_unstable();
     let overtaken = ends.windows(2).find(|pair| pair[0].1 > pair[1].1);
     assert_eq!(overtaken, None, "a fill ended behind a later fill");
-    let needed = WRITES / u64::from(ROOM);
+    let needed = WRITES.div_ceil(u64::from(room));
     assert!(
-        (needed..=LOAD_POLLS).contains(&spent),
+        (needed..=needed + 1).contains(&spent),
         "the load took {spent} polls"
     );
     load(Op::Get, Outcome::Hit);
     drop(counted);
     stop(&mut rig, tenure).unwrap();
+    room
+}
+
+super::binding::head_form! {
+    fn kept_share(capacity: u64) -> Option<crate::storage::AttachFacts> {
+        let facts = crate::storage::volume_fixture::facts_for(capacity, BUFFER_BYTES);
+        Some(crate::storage::AttachFacts {
+            read_share: crate::storage::device::ReadShare::Kept,
+            ..facts
+        })
+    }
+
+    /// `ReadShare::Kept` reserves four of the eight command slots for reads, leaving four for fills.
+    #[test]
+    fn a_closed_load_on_a_kept_read_share_holds_its_order_and_its_64_polls_at_four_write_slots() {
+        assert_eq!(
+            closed_load(Some(kept_share)),
+            4,
+            "the room of a kept read share"
+        );
+    }
 }
 
 #[test]
@@ -1440,6 +1502,7 @@ fn a_fill_that_fails_behind_a_pending_fill_ends_alone_and_the_later_fills_end_in
     let storages = Storages::default();
     let (record, tenure) = open(&mut rig, scratch.path(), &wide, &storages, &mut || Ok(()));
     let mut tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
+    let room = idle_room(tenure.volume(), wide.values());
     let control = rig.control().expect("the simulated device").clone();
     let mut ops = Local::new(&mut rig, &mut tenure, SEED, &wide.classes).expect("a reader");
     let keys = [0u64, 2, 1, 3, 5];
@@ -1449,7 +1512,7 @@ fn a_fill_that_fails_behind_a_pending_fill_ends_alone_and_the_later_fills_end_in
     let mut ended = Vec::new();
     ops.step(&mut ended);
     let writes = control.ready(Stage::Execute);
-    assert_eq!((writes.len(), ended.len()), (4, 0), "{ended:?}");
+    assert_eq!((writes.len(), ended.len()), (room as usize, 0), "{ended:?}");
     control.hold(writes[0]);
     control.fault(writes[1], Fault::Status(DeviceStatus::Kernel(-5)));
     ops.step(&mut ended);
@@ -1733,8 +1796,9 @@ fn a_volume_attach_refused_behind_a_started_driver_stops_that_driver() {
 }
 
 #[test]
-fn a_publish_whose_exclusive_create_meets_another_file_at_the_staging_name_leaves_that_file() {
+fn a_publish_that_meets_a_file_planted_at_the_staging_name_as_its_create_begins_leaves_that_file() {
     use std::os::unix::fs::MetadataExt;
+    let start_form = include_str!("binding.rs") == include_str!("binding_start.rs");
     let scratch = Scratch::new();
     let dir = scratch.path();
     state::publish(&scratch.anchored(), "record", b"one\n").unwrap();
@@ -1757,11 +1821,11 @@ fn a_publish_whose_exclusive_create_meets_another_file_at_the_staging_name_leave
         (error.kind(), state::foreign_staging(&error)),
         (std::io::ErrorKind::AlreadyExists, true)
     );
-    assert_eq!(
-        reached.last(),
-        Some(&(RecordStep::Create, None)),
-        "{reached:?}"
-    );
+    let refused_at = match start_form {
+        true => RecordStep::Create,
+        false => link_step(),
+    };
+    assert_eq!(reached.last(), Some(&(refused_at, None)), "{reached:?}");
     assert!(planted.get().is_some(), "the premise: the file was planted");
     assert_eq!(
         (
@@ -1863,6 +1927,31 @@ fn a_retirement_refused_for_another_entry_at_the_owner_file_s_staging_name_publi
 }
 
 #[test]
+fn a_publish_over_a_cut_staging_file_refuses_naming_it_and_keeps_it_and_the_record() {
+    if include_str!("binding.rs") == include_str!("binding_start.rs") {
+        return;
+    }
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    state::publish(&scratch.anchored(), "record", b"one\n").unwrap();
+    std::fs::write(dir.join("record.tmp"), b"a cut publish's file\n").unwrap();
+    let error = state::publish(dir, "record", b"two\n").unwrap_err();
+    assert_eq!(
+        (error.kind(), state::foreign_staging(&error)),
+        (std::io::ErrorKind::AlreadyExists, true)
+    );
+    assert!(error.to_string().contains("\"record.tmp\""), "{error}");
+    assert_eq!(
+        std::fs::read(dir.join("record.tmp")).unwrap(),
+        b"a cut publish's file\n"
+    );
+    assert_eq!(
+        state::read(dir, "record").unwrap().as_deref(),
+        Some("one\n")
+    );
+}
+
+#[test]
 fn a_failed_publish_leaves_no_staged_file() {
     let scratch = Scratch::new();
     let dir = scratch.path();
@@ -1880,8 +1969,8 @@ fn a_failed_publish_leaves_no_staged_file() {
     }
 }
 
-/// Another file takes the staging name as the publish's file sync is reached. The writer refuses before renaming.
-/// `state::publish` preserves the inode and bytes of the file at the staging name.
+/// When another file occupies the staging name at `RecordStep::Link`, `state::publish` returns `AlreadyExists`
+/// before renaming and preserves the inode and bytes of that file.
 #[test]
 fn a_publish_refused_for_another_file_at_the_staging_name_leaves_that_file() {
     use std::os::unix::fs::MetadataExt;
@@ -1892,8 +1981,7 @@ fn a_publish_refused_for_another_file_at_the_staging_name_leaves_that_file() {
         let planted = std::rc::Rc::new(std::cell::Cell::new(None));
         let seen = std::rc::Rc::clone(&planted);
         let observe = Box::new(move |step| {
-            if step == RecordStep::FileSync && seen.get().is_none() {
-                std::fs::remove_file(&staging).unwrap();
+            if step == link_step() && seen.get().is_none() {
                 std::fs::write(&staging, b"another writer's file").unwrap();
                 seen.set(Some(std::fs::metadata(&staging).unwrap().ino()));
             }
@@ -1922,13 +2010,9 @@ fn a_publish_refused_for_another_file_at_the_staging_name_leaves_that_file() {
             state::foreign_staging(&error),
             state::replaced(&error)
         ),
-        (std::io::ErrorKind::InvalidData, true, false)
+        (std::io::ErrorKind::AlreadyExists, true, false)
     );
-    assert_eq!(
-        reached.last(),
-        Some(&(RecordStep::FileSync, None)),
-        "{reached:?}"
-    );
+    assert_eq!(reached.last(), Some(&(link_step(), None)), "{reached:?}");
     assert!(planted.get().is_some(), "the premise: the file was planted");
     assert_eq!(
         left(dir),
@@ -5856,6 +5940,173 @@ fn a_zeroing_refuses_a_store_the_cleanup_would_refuse_ahead_of_every_change() {
     );
     for name in ["watermark", "notes"] {
         assert_eq!(std::fs::read(store.join(name)).unwrap(), b"kept");
+    }
+}
+
+/// `refused_ahead` puts a device prefix of other bytes and, where `owned` is set, an owner file beside the entries a case planted in the state directory of `scratch`, and runs a zeroing over it, by path or, where `held` is set, through the directory the scratch holds. It asserts that the zeroing returns `refusal` with no gate reading, no record step and no driver, and that every entry of the directory, the owner file among them where one stands, and the device's prefix read as they did ahead of it. It then runs the zeroing's cleanup, `remove_store`, over the same directory and asserts the same refusal and the same entries.
+fn refused_ahead(scratch: &Scratch, (held, owned): (bool, bool), refusal: &str, row: &str) {
+    let dir = scratch.path();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    let prefix = shape().prefix().unwrap() as usize;
+    rig.media.borrow_mut()[..prefix].fill(0xA5);
+    if owned {
+        state::publish(&scratch.anchored(), state::OWNER, b"another form\n").unwrap();
+    }
+    let before = standing(dir);
+    let mut calls = 0;
+    let mut gate = || {
+        calls += 1;
+        Ok(())
+    };
+    let (zeroed, marks) = marked(&mut rig, dir, Vec::new(), |rig| match held {
+        true => owner::zero_held(rig, &scratch.anchored(), &shape(), &mut gate),
+        false => owner::zero(rig, dir, &shape(), &mut gate),
+    });
+    let row = format!("{row}, held {held}, an owner file {owned}");
+    assert_eq!(zeroed, Err(Cut::new(refusal)), "{row}");
+    assert_eq!(
+        (calls, marks),
+        (0, Vec::new()),
+        "{row}: no gate call, step or driver"
+    );
+    assert_eq!(
+        standing(dir),
+        before,
+        "{row}: the owner file, both stores' entries and the markers"
+    );
+    let unwritten = |&byte: &u8| byte == 0xA5;
+    assert!(rig.media.borrow()[..prefix].iter().all(unwritten), "{row}");
+    assert_eq!(
+        owner::remove_store(dir),
+        Err(Cut::new(refusal)),
+        "{row}: the cleanup behind the writes refuses the same directory in the same words"
+    );
+    assert_eq!(standing(dir), before, "{row}: behind the cleanup's refusal");
+}
+
+/// The zeroing runs its cleanup's store admission at the kept name ahead of its first gate reading. For each entry that the admission refuses and a case plants with no mount, standing at the kept name, a zeroing by path and one through a held directory return the refusal the cleanup behind the writes would return, and change no entry and no byte of the device. Each entry stands in three directories: beside a live store and an owner file, with no live store, and with no owner file. The cleanup refuses the entry in each of the three, and so does the admission ahead.
+#[test]
+fn a_zeroing_refuses_a_kept_entry_its_cleanup_would_refuse_ahead_of_every_change() {
+    let planted = foreign().into_iter().filter(|(_, _, mounted, _)| !mounted);
+    let mut rows = 0;
+    for (what, plant, _, reason) in planted {
+        for (live, owned) in [(true, true), (false, true), (true, false)] {
+            for held in [false, true] {
+                let scratch = Scratch::new();
+                let dir = scratch.path();
+                if live {
+                    store_at(&dir.join(crate::soak::STORE_DIR), b"the live store");
+                }
+                plant(&dir.join(owner::KEPT));
+                let row = format!("{what}, a live store {live}");
+                refused_ahead(&scratch, (held, owned), reason, &row);
+            }
+        }
+        rows += 1;
+    }
+    assert_eq!(rows, 7, "each entry the admission refuses with no mount");
+}
+
+/// The zeroing runs its cleanup's check of the retirement marker ahead of its first gate reading. Beside a kept store, a live store and a retirement marker that names the kept store, with an owner file and with none, a zeroing by path and one through a held directory return the cleanup's refusal and change no entry and no byte of the device.
+#[test]
+fn a_zeroing_refuses_ahead_of_every_change_while_the_retirement_marker_names_the_kept_store() {
+    let refused = "the retirement marker names the kept soak-store, and the soak-store stands until that removal ends";
+    for (held, owned) in [(false, true), (true, true), (false, false), (true, false)] {
+        let scratch = Scratch::new();
+        let dir = scratch.path();
+        kept_at(dir, b"the kept store");
+        store_at(&dir.join(crate::soak::STORE_DIR), b"the live store");
+        retiring(&scratch.anchored(), &dir.join(owner::KEPT));
+        refused_ahead(
+            &scratch,
+            (held, owned),
+            refused,
+            "a marker that names the kept store",
+        );
+    }
+}
+
+/// The admission ahead refuses what the cleanup refuses and no more. A store at the kept name that no keep marker
+/// names, beside a live store, passes the cleanup and passes ahead: the zeroing runs to its end, retires the owner
+/// file, zeroes the device's prefix and removes the live store, and the store at the kept name keeps its record.
+#[test]
+fn a_zeroing_beside_a_kept_store_that_no_keep_marker_names_runs_to_its_end_and_leaves_that_store() {
+    for held in [false, true] {
+        let scratch = Scratch::new();
+        let dir = scratch.path();
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let mut rig = Sim::new(&arena, shape().bytes);
+        let prefix = shape().prefix().unwrap() as usize;
+        let (store, kept) = (dir.join(crate::soak::STORE_DIR), dir.join(owner::KEPT));
+        store_at(&store, b"the live store");
+        store_at(&kept, b"a store no keep moved aside");
+        rig.media.borrow_mut()[..prefix].fill(0xA5);
+        state::publish(&scratch.anchored(), state::OWNER, b"another form\n").unwrap();
+        let zeroed = match held {
+            true => owner::zero_held(&mut rig, &scratch.anchored(), &shape(), &mut || Ok(())),
+            false => zero(&mut rig, dir, &shape()),
+        };
+        assert_eq!(zeroed, Ok(()), "held {held}");
+        assert_eq!(state::read(dir, state::OWNER).unwrap(), None, "held {held}");
+        assert!(!store.exists(), "held {held}: the live store is removed");
+        let zero = |&byte: &u8| byte == 0;
+        assert!(rig.media.borrow()[..prefix].iter().all(zero), "held {held}");
+        assert_eq!(
+            std::fs::read(kept.join("watermark")).unwrap(),
+            b"a store no keep moved aside",
+            "held {held}"
+        );
+    }
+}
+
+/// The cleanup behind the zeroing's writes runs its admissions anew, on the directory as it then stands. A file
+/// that takes the kept name behind the admission ahead, at the zeroing's first gate reading, is refused by that
+/// cleanup: the zeroing returns the cleanup's refusal behind the owner file's retirement and the device's
+/// writes, and the live store and the file at the kept name stay as they stood.
+#[test]
+fn a_zeroing_s_cleanup_refuses_an_entry_that_took_the_kept_name_behind_the_admission_ahead() {
+    for held in [false, true] {
+        let scratch = Scratch::new();
+        let dir = scratch.path();
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let mut rig = Sim::new(&arena, shape().bytes);
+        let prefix = shape().prefix().unwrap() as usize;
+        let (store, kept) = (dir.join(crate::soak::STORE_DIR), dir.join(owner::KEPT));
+        store_at(&store, b"the live store");
+        rig.media.borrow_mut()[..prefix].fill(0xA5);
+        state::publish(&scratch.anchored(), state::OWNER, b"another form\n").unwrap();
+        let mut calls = 0;
+        let mut gate = || {
+            calls += 1;
+            if calls == 1 {
+                put(&kept, b"foreign").unwrap();
+            }
+            Ok(())
+        };
+        let zeroed = match held {
+            true => owner::zero_held(&mut rig, &scratch.anchored(), &shape(), &mut gate),
+            false => owner::zero(&mut rig, dir, &shape(), &mut gate),
+        };
+        assert_eq!(
+            zeroed,
+            Err(Cut::new("soak-store is no directory")),
+            "held {held}: the cleanup's own admission refuses the entry"
+        );
+        assert!(calls >= 1, "held {held}: the gate was read");
+        assert_eq!(state::read(dir, state::OWNER).unwrap(), None, "held {held}");
+        let zero = |&byte: &u8| byte == 0;
+        assert!(rig.media.borrow()[..prefix].iter().all(zero), "held {held}");
+        assert_eq!(
+            std::fs::read(store.join("watermark")).unwrap(),
+            b"the live store",
+            "held {held}: the live store stays"
+        );
+        assert_eq!(
+            std::fs::read(&kept).unwrap(),
+            b"foreign",
+            "held {held}: the file at the kept name stays"
+        );
     }
 }
 
@@ -11639,6 +11890,135 @@ fn quiet() -> std::sync::MutexGuard<'static, u32> {
 }
 
 mod reach;
+
+/// The 16 KiB `write_join` case fits four checkpoint units per buffer, leaving one unit for the final write.
+#[test]
+fn a_clean_stop_writes_ceil_units_over_the_run_and_the_warm_open_installs_the_same_entries() {
+    super::binding::head_form! {
+        /// The key count yields one count unit and four data units.
+        fn stopped_in_runs(join: u32) -> (Vec<u32>, u32, u64) {
+            use crate::storage::device::sim::Captured;
+            let keys = 3 * crate::failover::records::UNIT_ENTRIES + 7;
+            let text = format!(
+                r#"{{"read_ops":2,"read_commands":4,"read_ahead":0,"buffer_bytes":16384,"table_depth":8,"metadata_commands":1,"write_join":{join}}}"#
+            );
+            let record = super::shape::Record::parse(text.as_bytes()).unwrap();
+            let shape = Shape {
+                keys: keys + 1,
+                record: Some(record),
+                ..shape()
+            };
+            let scratch = Scratch::new();
+            let dir = scratch.path();
+            let arena = shape.arena(TestPlatform::heap(4096));
+            let mut rig = Sim::new(&arena, shape.bytes);
+            zero(&mut rig, dir, &shape).unwrap();
+            let storages = Storages::default();
+            let (first, tenure) = open(&mut rig, dir, &shape, &storages, &mut || Ok(()));
+            assert_eq!(first.open, Opened::Cold, "{first:?}");
+            let mut tenure = tenure.unwrap();
+            let fills: Vec<Request> = (0..keys).map(|key| request(Op::Fill, key)).collect();
+            let acked = drive_with(&mut rig, dir, &mut tenure, (SEED, &shape.classes), &fills);
+            assert!(
+                acked.iter().all(|&outcome| outcome == Outcome::Acked),
+                "{acked:?}"
+            );
+            let run = tenure.volume().checkpoint_run();
+            let control = rig.control().unwrap().clone();
+            control.clear_capture();
+            let file = clean_stop(&mut rig, tenure).unwrap();
+            let prefix = shape.layout().unwrap().units * crate::storage::IO_UNIT as u64;
+            let capture = control.capture();
+            assert!(!capture.overflow);
+            let writes: Vec<u32> = (capture.events.iter())
+                .filter_map(|event| match event {
+                    Captured::Submitted {
+                        operation: Operation::Write,
+                        device,
+                        ..
+                    } if device.start() < prefix => Some(device.byte_len()),
+                    _ => None,
+                })
+                .collect();
+            let units = file.captured.named.units;
+            assert_eq!(writes.iter().sum::<u32>(), units * 4096, "{writes:?}");
+            assert!(writes.iter().all(|&len| len <= run * 4096), "{writes:?}");
+            let storages = Storages::default();
+            let (second, tenure) = open(&mut rig, dir, &shape, &storages, &mut || Ok(()));
+            assert_eq!(second.open, Opened::Warm, "{second:?}");
+            let mut tenure = tenure.unwrap();
+            let installed = tenure.volume().recovery_report().warm.installed;
+            let gets: Vec<Request> = (0..keys).map(|key| request(Op::Get, key)).collect();
+            let hits = drive_with(&mut rig, dir, &mut tenure, (SEED, &shape.classes), &gets);
+            assert!(
+                hits.iter().all(|&outcome| outcome == Outcome::Hit),
+                "{hits:?}"
+            );
+            stop(&mut rig, tenure).unwrap();
+            (writes, units, installed)
+        }
+        let (single, units, installed) = stopped_in_runs(0);
+        assert_eq!(units, 5, "premise: a count unit and four data units");
+        assert_eq!(single, [4096; 5]);
+        let (runs, joined_units, joined_installed) = stopped_in_runs(16384);
+        assert_eq!(runs, [16384, 4096]);
+        assert_eq!((joined_units, joined_installed), (units, installed));
+    }
+}
+
+#[test]
+fn a_clean_stop_cut_inside_a_joined_run_leaves_no_owner_file_and_the_next_open_is_cold() {
+    super::binding::head_form! {
+        use crate::storage::device::sim::Captured;
+        let keys = 3 * crate::failover::records::UNIT_ENTRIES + 7;
+        let text = r#"{"read_ops":2,"read_commands":4,"read_ahead":0,"buffer_bytes":16384,"table_depth":8,"metadata_commands":1,"write_join":16384}"#;
+        let record = super::shape::Record::parse(text.as_bytes()).unwrap();
+        let shape = Shape {
+            keys: keys + 1,
+            record: Some(record),
+            ..shape()
+        };
+        let scratch = Scratch::new();
+        let dir = scratch.path();
+        let arena = shape.arena(TestPlatform::heap(4096));
+        let mut rig = Sim::new(&arena, shape.bytes);
+        zero(&mut rig, dir, &shape).unwrap();
+        let storages = Storages::default();
+        let (first, tenure) = open(&mut rig, dir, &shape, &storages, &mut || Ok(()));
+        assert_eq!(first.open, Opened::Cold, "{first:?}");
+        let mut tenure = tenure.unwrap();
+        let fills: Vec<Request> = (0..keys).map(|key| request(Op::Fill, key)).collect();
+        let acked = drive_with(&mut rig, dir, &mut tenure, (SEED, &shape.classes), &fills);
+        assert!(
+            acked.iter().all(|&outcome| outcome == Outcome::Acked),
+            "{acked:?}"
+        );
+        assert_eq!(tenure.volume().checkpoint_run(), 4, "premise: a run of four units");
+        let control = rig.control().unwrap().clone();
+        control.clear_capture();
+        control.set_halted(true);
+        control.set_quiesce(QuiesceMode::Reset);
+        let cut = clean_stop(&mut rig, tenure).unwrap_err();
+        let prefix = shape.layout().unwrap().units * crate::storage::IO_UNIT as u64;
+        let capture = control.capture();
+        let runs = (capture.events.iter())
+            .filter(|event| matches!(event, Captured::Submitted {
+                operation: Operation::Write,
+                device,
+                ..
+            } if device.start() < prefix && device.byte_len() == 16384))
+            .count();
+        assert_eq!(runs, 1, "premise: the stop's first joined run is submitted");
+        assert_eq!((cut.what.as_str(), cut.unproven), ("checkpoint-unit None", false));
+        assert_eq!(state::read(dir, state::OWNER).unwrap(), None, "a cut run publishes no owner file");
+        assert_eq!(state::read(dir, state::SCOPE).unwrap(), None);
+        control.set_halted(false);
+        let storages = Storages::default();
+        let (second, tenure) = open(&mut rig, dir, &shape, &storages, &mut || Ok(()));
+        assert_eq!(second.open, Opened::Cold, "{second:?}");
+        stop(&mut rig, tenure.unwrap()).unwrap();
+    }
+}
 
 fn turned<'a>(ops: &mut Local<'_, '_, 'a, Sim<'a>>) -> (Outcome, Vec<bool>) {
     let (mut ended, mut found) = (Vec::new(), Vec::new());

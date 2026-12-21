@@ -23,6 +23,30 @@ client endpoint in `crates/kestrike/src/net/client.rs`; the session
 table's caps, send sequences and replay windows are the scope of that crate's
 tests.
 
+A client takes a CHALLENGE that echoes its last bootstrap sequence. A READY
+activates the pending handshake it names where it echoes a sequence from
+that handshake's first CONFIRM through the last one sent: any CONFIRM of the
+handshake, one the client has since repeated among them. The session table
+holds no field for the first CONFIRM's sequence: it reads it as its bootstrap
+count less the handshake's CONFIRM repeats. The model's client keeps that
+sequence as a value of its own, since relabelling by rank keeps the order of
+sequences and not their differences. Every READY that names a client's
+pending handshake answers one of that handshake's CONFIRMs, so the model
+reaches no READY that the handler refuses as stale. No case of the lane
+checks that sentence: it rests on that reading and on one exhaustive search
+for such a READY at two faults, made once with the handler as it stands,
+which found none. A change that makes the handler refuse a READY the model
+reaches changes the states the searches visit, which the pinned counts of
+distinct states record. A change of behavior that leaves it taking every such
+READY, a dropped or widened bound among them, moves no count and no verdict
+of the lane. One case reads the handler's text and not its behavior:
+`mutant-ready-skips-pending` replaces the handler's two lines as they stand
+and is refused where they are not found exactly once, which is a check of
+the case's setup and no coverage of either bound. The cases of
+`crates/kestrike/src/net/client_echo_tests.rs` hold the bounds for the
+session table. `witnessReadyBehindRepeat` is the reach of
+a READY to a CONFIRM since repeated.
+
 The client's retry repeats the pending CONFIRM at most `REPEATS` times and
 then sends a fresh HELLO, which matches `CONFIRM_REPEATS` and the client
 endpoint's fallback. `REPEATS = -1` repeats the CONFIRM without bound, which
@@ -60,7 +84,13 @@ two.
   rank among the values in use, sequences per peer and client nonce and
   epochs per peer. The handlers compare these values only for equality and
   order and create new ones above every value in use, so the relabelled
-  system has the same behaviors and finitely many states.
+  system has the same behaviors and finitely many states. A client's first
+  CONFIRM sequence can leave the values in use while its handshake stands
+  pending. It is relabelled to one more than the count of positive values in
+  use below it, so each positive value in use stands below it, or at or above
+  it, as before: the one comparison the READY handler makes with it. A value
+  in use above it can take its label, so no handler compares it for equality.
+  No other rank changes.
 - A re-key drops every frame in flight, since the new keys refuse frames
   sealed under the old ones.
 - Data frames are checked for the session they name.
@@ -85,10 +115,23 @@ bindings differ from the runner's constants, and records `replay.qnt` as the
 case's instance. `crates/kestrike/src/net/q1_replay_tests.rs` drives the
 implementation through every action a trace records and compares the
 projected owner and client state, the network and each step's verdict with
-the trace's state after every action. Four committed ITF fixtures, a clean
-activation, the pending displacement, a re-key after a CONFIRM repeat and a
+the trace's state after every action. The projection leaves out the model
+client's first CONFIRM sequence, which the session table holds as no field:
+it compares both counts the table reads it from, the bootstrap count as a
+rank and the CONFIRM repeats exactly, and each READY's verdict. A rank gives
+no difference, so those do not determine the model's value: the model's
+lower bound is exercised where a trace delivers a READY behind a repeat,
+which one committed fixture does. Five
+committed ITF fixtures, a clean
+activation, the pending displacement, a re-key after a CONFIRM repeat, a
 reopen whose new handshake the owner activates before its READY reaches the
-client, replay in the workspace lane under plain `cargo test`. The
+client, and a READY that activates the client behind a repeat of its CONFIRM,
+replay in the workspace lane under plain `cargo test`. That last fixture is
+the one replayed trace that delivers a READY behind a repeat; the generated
+traces deliver none at their seeds, and none delivers a READY that the
+session table refuses as stale, since the model reaches none: the cases of
+`crates/kestrike/src/net/client_echo_tests.rs` hold the two ends of the
+range of sequences a READY may echo. The
 `connect-replay` case runs the ignored test in which Quint Connect generates
 50 seeded traces of `replay.qnt`'s `step` and 10 of its `openThenReopen`
 recipe, client c1's handshake without early retries or stability, whose
@@ -106,7 +149,7 @@ reach each one.
 | `typecheck` | `quint typecheck` passes. |
 | `connect-replay` | Quint Connect replays 60 generated traces of `replay.qnt`, 50 of `step` and 10 of the reopen recipe, against `Sessions` with every projected state matching and every model action reached. |
 | `simulation` | 400 seeded simulator traces of 40 steps keep `safety`; trace counts and lengths and each witness's trace count are recorded. |
-| `reach-<witness>` | TLC finds a trace to each witness, checked as the inverted invariant `not(<witness>)`. |
+| `reach-<witness>` | TLC finds a trace to each witness, checked as the inverted invariant `not(<witness>)`, of no fewer states than the witness's shortest trace. |
 | `safety` | Exhaustive TLC check of `safety` at three faults. |
 | `progress` | TLC temporal check of `progress` for the corrected rule. |
 | `broken-progress` | `progress` fails for `REPEATS = -1` with a lasso in which one peer's pending handshake was displaced and whose loop repeats that peer's CONFIRM, which the owner refuses while its pending handshake names another client nonce. |
@@ -119,13 +162,55 @@ reach each one.
 | `mutant-ready-skips-pending` | A client that activates its pending handshake on any READY, at three faults, fails `activationBinds`. |
 | `mutant-step-drops-reboot` | A `step` that never reboots a client completes the exhaustive check of `not(witnessReboot)` without a violation, the outcome that `reach-witnessReboot` refuses. |
 
+A reach case holds the states of its witness's shortest trace, the initial
+state among them, as a floor: the judge refuses a violation's trace of fewer
+states and passes a longer one. `LEAST` of
+`crates/kestrike-tools/src/quint_check/session_cases.rs` holds the 29 counts,
+from 2 states for `witnessReboot` and `witnessRekey` to 12. A witness
+declaration is a line `  val witness<word> =` of the model, the one spelling
+the runner reads, and the family lists no case where a declared witness has
+no count there, a count names no declared witness or a witness is declared
+twice. Each count is the trace of TLC's first violation in a search with one
+worker, which is breadth-first and takes states in the order of their
+distance from the initial state. TLC keeps the states it has seen by
+fingerprint, so a count is a shortest trace up to a fingerprint collision of
+its run:
+
+```sh
+bash scripts/tool.sh quint-check --quint BIN --workers 1 --case reach-<witness> --output DIR
+```
+
+`DIR/results.json` holds the count as the case's `trace` where the run
+passes. A witness new to the model first takes the count 2 in `LEAST`, the
+least the table admits, and a run that the judge refuses under a count that
+stands too high states its own in the refusal, as `holds K states`.
+`crates/kestrike-tools/src/quint_check/session_least_recorded.json` records
+the counts with the model's blob and the constants of their runs, and a case
+of the tools crate fails where either differs from the checkout's: an edit of
+the model or of the family's constants owes the 29 runs again in the same
+change. The lane searches with the registry's eight workers, whose first
+violation need not be a shortest one, so a case holds its count as a floor
+and no exact length, and a lane run passes on any trace of that count or
+more. The judge counts the states of a trace and does not read them: a log of
+enough ordered states that reaches no step of the witness passes it, and a
+log of two states passes the cases of `witnessReboot` and `witnessRekey`. A
+reach case's credit therefore rests on the log being the checker's own for
+the case's inputs, which the judge holds by their digests.
+
 The runner stops a case at 1100 seconds. `safety` alone declares its own
-deadline, 5400 seconds: its search generates 184,286,174 states, 24,353,796
-of them distinct, and took 2,561 seconds with eight workers on a 128-core AMD
-EPYC 9R14 host. On the CI runner, with eight workers under a four-CPU quota,
-the search generated 3.7 and 3.8 million states a minute through its first 18
-minutes in two scheduled runs, against 4.6 million on that host, which puts a
-complete search there near 53 minutes.
+deadline, 5400 seconds: its search generates 193,695,322 states, 25,309,954
+of them distinct, and took 2,611 seconds with eight workers on a 96-vCPU
+Graviton4 (Neoverse V2) host with other runs beside it, under Quint 0.33.0
+and Apalache 0.62.1 with that host's aarch64 builds of Temurin 21.0.12.1 and
+Node.js v24.22.3. A search of 184,286,174 states, of the model whose READY
+handler takes the echo of the client's last sequence alone, took 2,561
+seconds with eight workers on a 128-core AMD EPYC 9R14 host. On the CI
+runner, with eight workers under a four-CPU quota, that search generated 3.7
+and 3.8 million states a minute through its first 18 minutes in two scheduled
+runs, against 4.6 million on that host, which puts a complete search of it
+there near 53 minutes. Scaled by the two counts of states, the present search
+takes near 56 minutes there; no run of the present search on the CI runner
+stands behind that figure.
 
 Run locally with Quint 0.33.0 on `PATH`, Java 21 or later, and Apalache
 0.62.1 under `QUINT_HOME/apalache-dist-0.62.1`:

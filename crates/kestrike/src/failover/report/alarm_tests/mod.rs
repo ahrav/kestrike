@@ -3436,7 +3436,7 @@ fn tagged(tick: u64, tag: u32) -> controls::Step {
     controls::Step::Status(vec![part])
 }
 
-fn at(input: &Input) -> u64 {
+pub(crate) fn at(input: &Input) -> u64 {
     match input {
         Input::Record { at_us, .. } | Input::Tick { at_us } => *at_us,
     }

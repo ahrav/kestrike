@@ -284,7 +284,7 @@ fn a_record_write_under_a_name_that_is_no_single_component_touches_no_staging_en
 fn an_open_that_every_attempt_interrupts_returns_interrupted_once_its_retries_are_spent() {
     use super::held_directory::INTERRUPTED;
     type Open = fn(&HeldDirectory) -> std::io::Result<()>;
-    let opens: [(&str, Open); 8] = [
+    let opens: [(&str, Open); 9] = [
         ("entry", |held| {
             held.entry(OsStr::new("record"), libc::O_RDONLY, 0)
                 .map(drop)
@@ -304,6 +304,7 @@ fn an_open_that_every_attempt_interrupts_returns_interrupted_once_its_retries_ar
         }),
         ("parent", |held| held.parent().map(drop)),
         ("readable", |held| held.readable().map(drop)),
+        ("unnamed", |held| held.unnamed_with(0o600).map(drop)),
         ("names", |held| held.names().map(drop)),
     ];
     let attempts = 9;
@@ -335,6 +336,77 @@ fn an_open_that_every_attempt_interrupts_returns_interrupted_once_its_retries_ar
         seen, expected,
         "(the open, the attempts scripted to end with EINTR, the open's answer, the interrupted attempts it made, \
          whether the created entry stands)"
+    );
+}
+
+#[test]
+fn an_unnamed_file_takes_writes_and_holds_no_name_in_the_held_directory() {
+    use std::io::Write;
+    use std::os::unix::fs::MetadataExt;
+    let dir = scratch("unnamed");
+    let held = HeldDirectory::open(&dir).unwrap();
+    let mut file = held.unnamed_with(0o600).unwrap();
+    let written = file.write_all(b"staged").map_err(|error| error.kind());
+    let own = file.metadata().unwrap();
+    let entries = fs::read_dir(&dir).unwrap().count();
+    let refused = held
+        .entry(OsStr::new("."), libc::O_WRONLY | libc::O_TMPFILE, 0o600)
+        .map(drop)
+        .map_err(|error| error.kind());
+    fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(
+        (written, own.is_file(), own.len(), own.nlink(), entries),
+        (Ok(()), true, 6, 0, 0),
+        "(the write, a regular file, its length, its link count, the directory's entries)"
+    );
+    assert_eq!(
+        refused,
+        Err(ErrorKind::InvalidInput),
+        "an entry name of `.` is refused, so the unnamed open is the method's alone"
+    );
+}
+
+#[test]
+fn a_link_names_an_unnamed_file_in_the_held_directory_once_and_replaces_no_entry() {
+    let dir = scratch("link");
+    let (first, moved) = (dir.join("first"), dir.join("moved"));
+    fs::create_dir(&first).unwrap();
+    let held = HeldDirectory::open(&first).unwrap();
+    fs::rename(&first, &moved).unwrap();
+    fs::create_dir(&first).unwrap();
+    fs::write(moved.join("taken"), b"kept").unwrap();
+    let file = held.unnamed_with(0o600).unwrap();
+    let link = |name: &str| {
+        held.link(&file, OsStr::new(name))
+            .map_err(|error| error.kind())
+    };
+    let made = [
+        link("named"),
+        link("named"),
+        link("taken"),
+        link("a/b"),
+        link(".."),
+    ];
+    let linked = held.links(OsStr::new("named"), &file).ok();
+    let kept = fs::read(moved.join("taken")).unwrap();
+    let entries = [&moved, &first].map(|at| fs::read_dir(at).unwrap().count());
+    fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(
+        made,
+        [
+            Ok(()),
+            Err(ErrorKind::AlreadyExists),
+            Err(ErrorKind::AlreadyExists),
+            Err(ErrorKind::InvalidInput),
+            Err(ErrorKind::InvalidInput),
+        ],
+        "a link at (a free name, the same name again, a taken name, a path of two components, `..`)"
+    );
+    assert_eq!(
+        (linked, kept.as_slice(), entries),
+        (Some(true), &b"kept"[..], [2, 0]),
+        "(the free name links the file, the taken name's bytes, the entries of the held directory and of the \
+         directory that took its path)"
     );
 }
 
@@ -535,5 +607,122 @@ fn a_directory_bound_at_a_second_path_has_two_places_of_one_device_and_inode() {
                 code => panic!("the copy exited {code}"),
             }
         },
+    );
+}
+
+#[test]
+fn a_link_names_an_unnamed_file_at_a_free_name_and_refuses_a_dangling_link_or_a_directory_there() {
+    use std::io::Write;
+    use std::os::unix::fs::MetadataExt;
+    let dir = scratch("unnamed-link");
+    let held = HeldDirectory::open(&dir).unwrap();
+    let mut file = held.unnamed().unwrap();
+    file.write_all(b"the staged record").unwrap();
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 0, "an unnamed file");
+    std::os::unix::fs::symlink("nowhere", dir.join("dangling.tmp")).unwrap();
+    fs::create_dir(dir.join("directory.tmp")).unwrap();
+    let refused = ["dangling.tmp", "directory.tmp"].map(|name| {
+        let linked = held.link(&file, OsStr::new(name));
+        linked.map_err(|error| error.kind())
+    });
+    held.link(&file, OsStr::new("record.tmp")).unwrap();
+    let staged = fs::symlink_metadata(dir.join("record.tmp")).unwrap();
+    let own = file.metadata().unwrap();
+    let kept = (
+        fs::read_link(dir.join("dangling.tmp")).unwrap(),
+        fs::symlink_metadata(dir.join("directory.tmp"))
+            .unwrap()
+            .is_dir(),
+        fs::read(dir.join("record.tmp")).unwrap(),
+    );
+    fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(refused, [Err(ErrorKind::AlreadyExists); 2]);
+    assert_eq!(
+        kept,
+        ("nowhere".into(), true, b"the staged record".to_vec()),
+        "(the link's target, the directory, the linked file's bytes)"
+    );
+    assert_eq!(
+        (staged.dev(), staged.ino(), staged.mode() & 0o777),
+        (own.dev(), own.ino(), 0o600)
+    );
+}
+
+#[test]
+fn a_record_read_opens_only_a_regular_file_for_data_and_keeps_each_reader_s_errors() {
+    use super::mappings::Mappings;
+    let dir = scratch("regular");
+    fs::write(dir.join("record"), b"the record").unwrap();
+    fs::create_dir(dir.join("directory")).unwrap();
+    std::os::unix::fs::symlink("record", dir.join("link")).unwrap();
+    super::fixture::make_fifo(&dir.join("fifo"));
+    drop(std::os::unix::net::UnixListener::bind(dir.join("socket")).unwrap());
+    let held = HeldDirectory::open(&dir).unwrap();
+    let kind = |opened: std::io::Result<fs::File>| {
+        opened
+            .map(drop)
+            .map_err(|error| format!("{:?}", error.kind()))
+    };
+    let mut seen = Vec::new();
+    for (name, write) in [
+        ("record", false),
+        ("record", true),
+        ("absent", false),
+        ("link", false),
+        ("directory", false),
+        ("directory", true),
+        ("fifo", false),
+        ("fifo", true),
+        ("socket", false),
+    ] {
+        let at = dir.join(name);
+        let mut answers = Vec::new();
+        let mut act = || {
+            answers.push(kind(held.regular(OsStr::new(name), write)));
+            answers.push(kind(HeldDirectory::regular_at(&at, write)));
+            if !write {
+                answers.push(
+                    Mappings::read_bytes(&at, 64, |_| true)
+                        .map(drop)
+                        .map_err(|error| format!("{:?}", error.kind())),
+                );
+                answers.push(
+                    Mappings::read_bytes_in(&held, OsStr::new(name), 64, |_| true)
+                        .map(drop)
+                        .map_err(|error| format!("{:?}", error.kind())),
+                );
+            }
+        };
+        let opened = match name {
+            "absent" => {
+                act();
+                false
+            }
+            _ => super::fixture::data_opened(&at, &mut act),
+        };
+        seen.push((name, write, opened && name != "record", answers));
+    }
+    fs::remove_dir_all(&dir).unwrap();
+    let all = |answer: Result<(), &str>, write: bool| {
+        let answer = answer.map_err(str::to_owned);
+        match write {
+            true => vec![answer; 2],
+            false => vec![answer; 4],
+        }
+    };
+    assert_eq!(
+        seen,
+        [
+            ("record", false, false, all(Ok(()), false)),
+            ("record", true, false, all(Ok(()), true)),
+            ("absent", false, false, all(Err("NotFound"), false)),
+            ("link", false, false, all(Err("FilesystemLoop"), false)),
+            ("directory", false, false, all(Err("InvalidData"), false)),
+            ("directory", true, false, all(Err("IsADirectory"), true)),
+            ("fifo", false, false, all(Err("InvalidData"), false)),
+            ("fifo", true, false, all(Err("InvalidData"), true)),
+            ("socket", false, false, all(Err("InvalidData"), false)),
+        ],
+        "(the entry, a write open, a data open of a special file, each reader's answer)"
     );
 }

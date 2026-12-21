@@ -3097,8 +3097,6 @@ fn report_types_appear_only_in_the_allowed_readers() {
     );
 }
 
-/// The sources of `sources`, given by their path under the crate's `src`, outside the status module's files whose
-/// tokens include `StatusReader` or `ReconcilerStatus`.
 fn status_readers(sources: &[(String, String)]) -> Vec<String> {
     let names_status = |text: &str| {
         (text.contains("StatusReader") || text.contains("ReconcilerStatus"))
@@ -3108,7 +3106,11 @@ fn status_readers(sources: &[(String, String)]) -> Vec<String> {
     };
     sources
         .iter()
-        .filter(|(path, text)| !path.starts_with("failover/report/status/") && names_status(text))
+        .filter(|(path, text)| {
+            !test_source(path)
+                && !path.starts_with("crates/kestrike/src/failover/report/status/")
+                && names_status(text)
+        })
         .map(|(path, _)| path.clone())
         .collect()
 }
@@ -3120,19 +3122,23 @@ fn status_readers(sources: &[(String, String)]) -> Vec<String> {
 /// status through an inferred type passes it.
 #[test]
 fn no_production_source_outside_the_status_module_reads_a_status() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut sources = Vec::new();
-    crate::oracle::guard_tests::sources(&root, &root, &mut sources);
-    sources.retain(|(path, _)| !test_source(path));
-    let codec = "failover/report/status/codec.rs";
+    let sources = crate::oracle::guard_tests::workspace();
+    let codec = "crates/kestrike/src/failover/report/status/codec.rs";
     assert!(
         sources
             .iter()
             .any(|(path, text)| path == codec && text.contains("pub struct StatusReader")),
         "the scan reads the file that defines the reader"
     );
-    assert_eq!(status_readers(&sources), Vec::<String>::new());
-    let plant = |text: &str| ("failover/reconcile.rs".to_owned(), text.to_owned());
+    let run = "crates/kestrike-reconciler/src/run.rs";
+    for fleet in [run, "crates/kestrike-aws/src/bin/kestrike-owner/main.rs"] {
+        assert!(
+            sources.iter().any(|(path, _)| path == fleet),
+            "the scan reads {fleet}"
+        );
+    }
+    assert_eq!(status_readers(sources), Vec::<String>::new());
+    let plant = |text: &str| (run.to_owned(), text.to_owned());
     for named in [
         "// a StatusReader in prose",
         "fn count(readers: StatusReaderCount) {}",
@@ -3147,10 +3153,12 @@ fn no_production_source_outside_the_status_module_reads_a_status() {
         "fn zones(reader: &mut StatusReader, bytes: &[u8]) {}",
         "fn zones(status: &ReconcilerStatus) -> usize { status.zones.len() }",
     ] {
+        assert_eq!(status_readers(&[plant(reader)]), [run], "control: {reader}");
+        let elsewhere = "crates/kestrike-aws/src/failover/report/status/codec.rs";
         assert_eq!(
-            status_readers(&[plant(reader)]),
-            ["failover/reconcile.rs"],
-            "control: {reader}"
+            status_readers(&[(elsewhere.to_owned(), reader.to_owned())]),
+            [elsewhere],
+            "control: {reader} under the status module's path in another crate"
         );
     }
 }
