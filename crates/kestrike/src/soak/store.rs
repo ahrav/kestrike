@@ -24,8 +24,8 @@
 //! slot's version, and every later open refuses the record as a regression. The watermark's reload rewrites the
 //! format 2 watermark file in place at every open and relies on atomic sector writes in the same way; a format 3
 //! file it replaces whole instead, through the record writer's rename and directory sync, so a crash leaves the
-//! format 3 file or the format 2 file, each whole, and the reload rewrites no sector of either in place
-//! ([`FileLog`]'s reload states both).
+//! format 3 file or the format 2 file, each whole, where the format 3 file and its name were durable ahead of
+//! the reload, and the reload rewrites no sector of either in place ([`FileLog`]'s reload states both).
 //!
 //! DIRECTORY-LOCK: one store value writes a directory's records at a time, and the directory lock holds that.
 //! [`LocalStore::over`] opens the held directory through its descriptor and takes an exclusive `flock` on that open
@@ -917,11 +917,12 @@ pub(super) struct HeldLog {
 }
 
 impl HeldLog {
-    /// The log of `watermark` in `dir`.
+    /// The log of `watermark` in `dir`, behind the sweep of the log's staging entries in `dir`, which unlinks
+    /// each entry it removes and syncs the directory.
     ///
     /// # Errors
     ///
-    /// [`FileLog::new`]'s.
+    /// [`FileLog::new`]'s, and an error of kind `Other` that lists the entries the sweep kept.
     fn in_dir(dir: &HeldDir) -> io::Result<Self> {
         let log = FileLog::new(dir.at("watermark"))?;
         let kept = log.swept(dir.0.as_fd());
@@ -1609,9 +1610,10 @@ fn reset_order(
 /// The watermark is read by the log's own load, which sweeps no staging entry: the look unlinks nothing,
 /// and a refusal of a staging entry is none of the watermark's file. A watermark does not load, as a refusal
 /// of its own file, where that load returns `InvalidData`, the kind that states what the file is and holds;
-/// the lookup of the user the log runs as returns no such kind. Any other error of the load states nothing
-/// that lasts of the file, so it keeps no plan, and the look goes on as over a watermark that keeps no
-/// refusal of its own.
+/// the lookup of the user the log runs as returns no such kind. Any other error of the load is one the look
+/// cannot tell to last: a failed lookup does not, and an open refused for the file's mode does. Either way it
+/// keeps no plan, and the look goes on to the checks below as over a watermark that keeps no refusal of its
+/// own, so where such an error lasts the look errs toward refusing a plan.
 ///
 /// The watermark's writer stages under one exact name, which the directory resolves, so the look resolves
 /// that name through the held directory as well. Where it resolves to an entry that the listing does not
@@ -1711,16 +1713,21 @@ fn unguarded(
         ));
     }
     let shard = Shard::new(SHARD).expect("nonzero shard");
-    // What the log's own load makes of the watermark's file, with no sweep of the staging entries beside it.
-    let loaded =
-        watermark.map(|_| FileLog::new(store.dir.at("watermark")).and_then(|log| log.load()));
+    // What the log's own load makes of the watermark's file, with no sweep of the staging entries beside it:
+    // whether the watermark it returns holds the absent shard's mark, or the load's error. The decoded marks
+    // end with this statement, so they do not stand beside a staged file's bytes and decode below.
+    let loaded = watermark.map(|_| {
+        FileLog::new(store.dir.at("watermark"))
+            .and_then(|log| log.load())
+            .map(|mark| mark.shard_mark(shard).is_some())
+    });
     // Whether the watermark's own file keeps a refusal to the reset's end: a name of it outside what the
     // plan removes, the absent shard's mark, or a file the load refuses for what it is and holds.
     let kept = loaded.as_ref().is_some_and(|loaded| {
         let linked = std::fs::symlink_metadata(store.dir.at("watermark"));
         linked.is_ok_and(|watermark| watermark.nlink() > 1)
             || match loaded {
-                Ok(mark) => mark.shard_mark(shard).is_some(),
+                Ok(marked) => *marked,
                 Err(error) => error.kind() == io::ErrorKind::InvalidData,
             }
     });
