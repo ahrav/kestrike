@@ -1890,10 +1890,6 @@ fn removal_with_the_suffix_closed(after_write: bool) -> Released {
             |owner, now| {
                 let exit = duties.turn(owner, now);
                 if filled.is_none() {
-                    assert!(
-                        !log_open(storage),
-                        "a record naming no checkpoint leaves the log closed"
-                    );
                     let idle = matches!(duties.capture.as_ref().unwrap().pass, Pass::Idle);
                     assert!(idle, "the FILL lands ahead of the first pass");
                     filled = fill_step(owner, storage, &mut filling, 9);
@@ -1914,6 +1910,10 @@ fn removal_with_the_suffix_closed(after_write: bool) -> Released {
                 };
                 if at && filled == Some(Ok(())) && removed.is_none() {
                     assert_eq!(capture.published, 0, "the removal falls in the first pass");
+                    assert!(
+                        !log_open(storage),
+                        "a record naming no checkpoint leaves the log closed"
+                    );
                     let mut budget = WorkBudget::new(1 << 20);
                     removed = Some(owner.invalidate(&object_key(9), 4, &mut budget).is_ok());
                 }
@@ -2069,23 +2069,25 @@ fn placed_by(duties: &CaptureDuties<'_>, ceiling: bool) -> &'static str {
     }
 }
 
-/// A cold tenure, whose opened record names no checkpoint, owes its first publication from its open: its first
-/// capture pass starts on the turn the open settles, ahead of every FILL. The tenure FILLs from that turn on. Its
-/// first FILL commits unrecorded and releases the pass. The retry, one view period behind the released pass's end,
-/// holds the log required and closed over what the tenure stored by then, and the log refuses each FILL `History`
-/// until the retry's Publish opens it: nine FILLs, the first 3,300 and the last 4,900 microseconds behind the open.
-/// The policy's time ceiling lies behind that whole history, so a first pass that waits for it starts over more
-/// entries than one checkpoint unit holds.
+/// A cold tenure, whose opened record names no checkpoint, owes its first publication from its open and from no
+/// turn ahead of it: its first capture pass starts on the turn the open settles. The tenure FILLs from that turn
+/// on. Its first FILL commits unrecorded and releases the pass. The retry starts no earlier than one view period
+/// behind the released pass's end and holds the log required and closed over what the tenure stored by then. The
+/// log refuses each FILL `History` from the retry's start until the open that runs again behind the retry's
+/// Publish opens it: nine FILLs, the first 3,300 and the last 4,900 microseconds behind the open. The policy's
+/// time ceiling places no pass of this history.
 #[test]
 fn a_cold_tenure_under_fills_starts_its_first_pass_when_its_open_settles() {
-    use super::step_tests::{fill, tick_fills};
+    use super::step_tests::{fill, idle, tick_fills};
     staged_fresh(fresh_store(), |mut stage| {
         let mut duties = capture_duties_under(&stage, policy_every(5_000_000));
         let storage = stage.storage;
         let mut filling: Filling<'_> = None;
         let mut n = 9;
-        let (mut opened_at, mut first) = (None, None);
-        let mut refused = Vec::new();
+        let (mut opened_at, mut early) = (None, false);
+        // Each pass's start with what placed it, each pass's end and each refused FILL, in microseconds behind
+        // the open.
+        let (mut starts, mut ends, mut refused) = (Vec::new(), Vec::new(), Vec::new());
         let recorded = Cell::new(false);
         let (served, _) = stage.serve_until(
             |_, _, stop| {
@@ -2094,15 +2096,17 @@ fn a_cold_tenure_under_fills_starts_its_first_pass_when_its_open_settles() {
                 }
             },
             |owner, now| {
-                let ceiling = duties.capture_due(now) == Some(true);
+                let (ceiling, was_idle) = (duties.capture_due(now) == Some(true), idle(&duties));
                 let exit = duties.turn(owner, now);
                 if opened_at.is_none() && duties.open != Open::Opened {
+                    early |= duties.capture.as_ref().unwrap().publish_due;
                     return exit;
                 }
                 let behind = now - *opened_at.get_or_insert(now);
-                let idle = matches!(duties.capture.as_ref().unwrap().pass, Pass::Idle);
-                if !idle && first.is_none() {
-                    first = Some((placed_by(&duties, ceiling), behind));
+                match (was_idle, idle(&duties)) {
+                    (true, false) => starts.push((placed_by(&duties, ceiling), behind)),
+                    (false, true) => ends.push(behind),
+                    _ => {}
                 }
                 tick_fills(storage, now);
                 match fill(owner, storage, &mut filling, (n, &content(n, n))) {
@@ -2116,8 +2120,9 @@ fn a_cold_tenure_under_fills_starts_its_first_pass_when_its_open_settles() {
             },
         );
         assert_eq!(served.exit, Exit::Stopped);
+        assert!(!early, "no publication is due ahead of the open's settle");
         let span = refused.first().zip(refused.last());
-        let (placed, behind) = first.expect("a capture pass started");
+        let (placed, behind) = starts[0];
         assert_eq!(
             (placed, behind),
             ("the open", 0),
@@ -2125,10 +2130,17 @@ fn a_cold_tenure_under_fills_starts_its_first_pass_when_its_open_settles() {
              open, and the log refused {} FILLs `History`, the first and the last {span:?} microseconds behind it",
             refused.len()
         );
+        let (ended, retried) = (ends[0], starts[1].1);
+        assert!(
+            retried >= ended + VIEW_US && refused[0] >= retried,
+            "the retry starts one view period or more behind the released pass's end, and each refusal follows \
+             that start: the pass ended at {ended}, the retry started at {retried}, refusals at {refused:?}"
+        );
         assert_eq!(
             (refused.len(), span),
             (9, Some((&3_300, &4_900))),
-            "the FILLs the retry's hold refused `History`, the first and the last in microseconds behind the open"
+            "the FILLs refused `History` behind the retry's start, the first and the last in microseconds behind \
+             the open"
         );
     });
 }
@@ -2209,12 +2221,10 @@ fn a_cold_open_with_no_capture_policy_owes_no_publication_and_sets_no_roll_due()
 /// owed.
 #[test]
 fn a_settle_behind_a_committed_first_publish_sets_no_publication_due() {
+    use super::step_tests::idle;
     staged_fresh(fresh_store(), |mut stage| {
         let mut duties = capture_duties_under(&stage, policy_every(10_000_000));
         let storage = stage.storage;
-        let idle = |duties: &CaptureDuties<'_>| {
-            matches!(duties.capture.as_ref().unwrap().pass, Pass::Idle)
-        };
         let (mut reopened_at, mut starts, mut owed) = (None, 0, false);
         let done = Cell::new(false);
         let (served, _) = stage.serve_until(
@@ -2227,7 +2237,7 @@ fn a_settle_behind_a_committed_first_publish_sets_no_publication_due() {
                 let was_idle = idle(&duties);
                 let exit = duties.turn(owner, now);
                 starts += u32::from(was_idle && !idle(&duties));
-                if published(&duties) == 1 && duties.open == Open::Opened {
+                if published(&duties) >= 1 && duties.open == Open::Opened {
                     owed |= duties.capture.as_ref().unwrap().publish_due;
                     done.set(now >= *reopened_at.get_or_insert(now) + 2 * VIEW_US);
                 }
@@ -4034,5 +4044,9 @@ fn the_duty_submits_each_of_its_four_opens_unrefused_under_the_attached_pair() {
             "{opens:?} from {retry_from}"
         );
         assert!(log_open(storage), "the retry opens the log");
+        assert!(
+            !duties.capture.as_ref().unwrap().publish_due,
+            "the third open, which wrote a record that names a checkpoint and left the log closed, owes none"
+        );
     });
 }

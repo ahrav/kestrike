@@ -1260,7 +1260,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                     self.reopen(next);
                 }
                 // A cold tenure owes its first publication from its open: its record names no checkpoint, so its log
-                // stays closed until a Publish commits, and a pass that starts now walks what little the tenure
+                // stays closed until a Publish commits, and a pass that starts now captures what little the tenure
                 // stored. A record that names one, a warm tenure's or one behind a committed Publish, owes nothing.
                 if next == Open::Opened
                     && !named
