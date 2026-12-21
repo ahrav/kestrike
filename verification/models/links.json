@@ -587,7 +587,7 @@
       "model": "tla/Recovery.tla", "kind": "action", "name": "PersistFence",
       "anchors": [
         {"path": "crates/kestrike/src/sim/cut/identity.rs", "quote": "Self::Persistence => \"qualified-persistence\","},
-        {"path": "crates/kestrike/src/storage/volume/metadata.rs", "quote": "pub(super) fn apply_metadata(&mut self, cell: u32, terminal: Terminal<'a>)", "digest": "7e05da0e0103c1f367c59d8a66bc31c1e0a5aa379ff6c35ed604a7639d700211"},
+        {"path": "crates/kestrike/src/storage/volume/metadata.rs", "quote": "pub(super) fn apply_metadata(&mut self, cell: u32, terminal: Terminal<'a>)", "digest": "f41b90b27de80ec5dd9c38d0ebd3079a62cf111ccac531a7d2875a6abf2d729b"},
         {"path": "crates/kestrike/src/storage/device/profile.rs", "quote": "pub fn completion_is_durable(", "digest": "dd391de01715c51688123422f0157a31b5d3ce9f224ff7114b3db5ed899c1238"},
         {"path": "crates/kestrike/src/storage/recovery/persisted.rs", "quote": "pub(crate) fn of(terminal: &Terminal<'_>, recorded: &Recorded, area: &Area) -> Option<Self>", "digest": "728f0fe232599403585b8baae15efd0198d1802f58dac4b43f6a8464d8182af2"}
       ],
@@ -913,7 +913,7 @@
       "anchors": [
         {"path": "crates/kestrike/src/failover/zone_loop/replace.rs", "quote": "fn ahead_of_fence(", "digest": "1cbe6d30211c1e90d9500c565f9d51fd384a61007fcf5fbacc8336a39fb3972e"},
         {"path": "crates/kestrike/src/failover/zone_loop/replace.rs", "quote": "fn barred(", "digest": "9d9fd12af5b2fa4a4914392d89fdca38122ce5968534cbad28d73176488b0729"},
-        {"path": "crates/kestrike/src/failover/zone_loop/replace.rs", "quote": "fn sighting(", "digest": "ea0eed5cec44ee493dfde83cb764eadd457ea921f94e898dab2b054105e2f411"}
+        {"path": "crates/kestrike/src/failover/zone_loop/replace.rs", "quote": "fn sighting(", "digest": "a516bf266b4e3a78499f56e6fdf671232b19c64f2b6b245f9e7c5513b0499ebb"}
       ],
       "note": "`ZoneLoop::ahead_of_fence` serves each wait of the `Replace` step ahead of its fence for the spare's own state or its host's, and reads no witness. `ZoneLoop::barred` writes the barrier where the survey's row, the rows of a listing the survey refused or a sighting of the tick shows an instance the witness binds or an entry whose instance cannot be read: the standing fence's stored witness (`ZoneLoop::fence_sighted`, the model's `Seen`), or, where the loop holds no standing fence or the bar over its stored witness refuses `Conflict`, a witness read for the barrier alone (`ZoneLoop::sighting`, SIGHTED-BARRIER, the model's `Again` for a held fence), which starts no fence and no bound. The barrier on an unreadable entry and on a refused survey's rows is outside the model, a superset of the model's barriers. Behind the loop's own detach the wait raises `Alarm(Fence)` at once (`ZoneLoop::fence_detached`), and a standing fence past its bound over a displaced volume that shows an attachment raises it as well (`ZoneLoop::fence_lingers`); the code's alarm over a fence mark with no fence of this loop is outside the model, a superset of the model's alarms. The model's survey listing of any instance drops the first listing (`Look`), and the barrier behind it is this step's, the listing-to-barrier window as under `Wait`. On a tick whose budgets are spent the step runs only behind a standing fence that is overdue or sighted, and a loop with no fence writes the barrier on such a tick behind the steps (`ZoneLoop::unplanned_barriers`); the model's budget is unbounded. A return of the `Replace` step behind the named spare that writes no barrier in its step is the model's `Bare`, and the tick's post-pass behind it is `Post`."
     },
@@ -952,7 +952,7 @@
     {
       "model": "tla/LossFence.tla", "kind": "action", "name": "Detach",
       "anchors": [
-        {"path": "crates/kestrike/src/failover/zone_loop/replace.rs", "quote": "fn promote(", "digest": "8d5327dbfe0fd84af998acfb70b68e76e0f90dc4af3326701d42e83e53663258"},
+        {"path": "crates/kestrike/src/failover/zone_loop/replace.rs", "quote": "fn promote(", "digest": "50b739aff0011ab180ba6816132d9c2c9f78cb00509f0656455c9fc7f7240813"},
         {"path": "crates/kestrike/src/failover/zone_loop/replace.rs", "quote": "fn bar(", "digest": "9df1129df95be0273bd82bf9d0c8d67e204d38c4503f8f1c04fb207b29d00dc1"},
         {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "pub fn bar_marked(", "digest": "d0735193efb22336676e7c441dfacd648136be8029695609c4e7f2c02c7d784b"}
       ],
@@ -961,7 +961,7 @@
     {
       "model": "tla/LossFence.tla", "kind": "action", "name": "Send",
       "anchors": [
-        {"path": "crates/kestrike/src/failover/zone_loop/replace.rs", "quote": "fn promote(", "digest": "8d5327dbfe0fd84af998acfb70b68e76e0f90dc4af3326701d42e83e53663258"},
+        {"path": "crates/kestrike/src/failover/zone_loop/replace.rs", "quote": "fn promote(", "digest": "50b739aff0011ab180ba6816132d9c2c9f78cb00509f0656455c9fc7f7240813"},
         {"path": "crates/kestrike/src/failover/zone_loop/reclaim.rs", "quote": "pub(super) fn fence_sent(", "digest": "5e7ba0b14acb6fc5d86886d2fd8bc946c0535d26c164d5601813183f0802ea7a"}
       ],
       "note": "Behind the barrier's acknowledged write-backs `ZoneLoop::promote` sends the detach of each due bound instance, each after the first behind a reread of the shard record and the receipt that stops the batch where either moved (`Reconciler::barred_stands`), which `fence_sent` records as the fence's last request, keeps in the loop's memory (`ZoneLoop::fence_detached`, the model's `own` until a restart) and clears the fence's restarted mark. The first step after the request returns raises the origin by the moved-version rule where its fresh witness holds another shard version (`ZoneLoop::fence_read`). The model detaches every listed bound instance in one request and sends one each survey; `fence_turns` spaces repeat requests by the settle period, one survey at the model's settle period of one tick. A hold that latches between the barrier's receipt write-back and the first request of the batch is the barrier-to-request window of `tla/README.md`: the request goes out while the receipt reads held, which `LfNoHeldRequest` reaches; the window lasts from the receipt write-back to the first request, and each later request of the batch rereads both records first and stops the batch where a hold moved the receipt. A fence that an abandon ends between the barrier and the request leaves the request out of the loop's memory, as the loop's next survey drops that fence."
@@ -984,7 +984,7 @@
     {
       "model": "tla/LossFence.tla", "kind": "action", "name": "Flip",
       "anchors": [
-        {"path": "crates/kestrike/src/failover/zone_loop/replace.rs", "quote": "fn promote(", "digest": "8d5327dbfe0fd84af998acfb70b68e76e0f90dc4af3326701d42e83e53663258"},
+        {"path": "crates/kestrike/src/failover/zone_loop/replace.rs", "quote": "fn promote(", "digest": "50b739aff0011ab180ba6816132d9c2c9f78cb00509f0656455c9fc7f7240813"},
         {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "pub fn flip_to(", "digest": "3486a819481ad5c1bd8299188e857a153c1b1a15817dcdaa5decf6690efd39d5"},
         {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "pub(crate) fn fenced_flip(", "digest": "e2a0086d00a71a1488d2cfc0e726609b4071f41e615d62508eec42a06c52fd10"},
         {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "fn flip_over(", "digest": "1cd0f98a12a73719fd4bb97a79d7ac51cad2ae1d66c6167df0ee94d39add44c7"}
@@ -1047,7 +1047,7 @@
     {
       "model": "tla/LossFence.tla", "kind": "action", "name": "End",
       "anchors": [
-        {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "fn end(", "digest": "25c55c160928e486a75519b99ae77da35b630c11cd20e90c91776cc8b77a5e94"}
+        {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "fn end(", "digest": "2ff86d02f86c39c95f8b68e60c26c1fc50a874f17e8fb3ae9eaa25cabb4655c5"}
       ],
       "note": "`Reconciler::end` moves a host's live entry to ended by one exact-version write of the volume record, which keeps the entry's instance bound, and rereads the shard record. The model's end makes the binder's read of the displaced record stale and changes no bound entry. The takeover fence's end of the owner (`Reconciler::end_deposed`, planned by `Zone::fences`) and its release, whose mark is a second write of the displaced record, wait behind the loss fence from the survey that reads the named spare under the pending, unheld receipt or the receipt's fence mark (ONE-FENCE, `plan::flip_awaits`), so the peer writes this step stands for are the ends of `Zone::ends` and `Zone::crowded` and a step planned from a survey ahead of the naming."
     },

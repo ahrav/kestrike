@@ -9,15 +9,17 @@
 use std::collections::HashSet;
 
 use super::admit::CATALOG;
-use super::arguments::taken_as_values;
+use super::arguments::{KEYED, taken_as_values};
 use super::fault::Fault;
 use super::records::records_of;
 use super::row_receipt::absolute;
 use crate::classes::is_word;
 use crate::json::{Object, Text, Value};
 
-/// The forms of a row's judge.
-pub(super) const JUDGE_FORM: &str = "`scripts/tool.sh verify-receipts row --ledger <ledger path> [--project <project path>] --row <row id> --job <lane>` and a selection, `--record <record id>` or `--package <package> --target <target>` with `--test <test id>` once or more, each value a word of `[A-Za-z0-9_./:-]` that the command's reader takes as a value and each test an id of `[A-Za-z0-9_:]` named once; a mutant run takes the target `lib`, the package's library, or the name of one of its integration tests";
+/// The forms of a row's judge. The module's word amends the clause of the verification
+/// contract's specification by which a judge string keeps its form: the judge of a keyed job
+/// holds that one word behind its job, and the judge of any other job holds none.
+pub(super) const JUDGE_FORM: &str = "`scripts/tool.sh verify-receipts row --ledger <ledger path> [--project <project path>] --row <row id> --job <lane>`, then `--module <module>` for a job of `loom`, `genmc`, `kani` and `tlc`, whose records a module keys, and for no other job, and a selection, `--record <record id>` or `--package <package> --target <target>` with `--test <test id>` once or more, each value a word of `[A-Za-z0-9_./:-]` that the command's reader takes as a value and each test an id of `[A-Za-z0-9_:]` named once; a mutant run takes the target `lib`, the package's library, or the name of one of its integration tests";
 /// The words every judge opens with.
 const OPENING: [&str; 3] = ["scripts/tool.sh", "verify-receipts", "row"];
 /// The opening of an `intent.ref` that links a property to a record.
@@ -67,13 +69,15 @@ pub(super) enum Selection<'a> {
 }
 
 /// What a row's judge names. `project` is the project file the judge names, and `None` for the
-/// `project.yaml` beside the ledger.
+/// `project.yaml` beside the ledger. `module` is the module that keys the records of the
+/// judge's job, which the judge of a keyed job names and no other, by [`Judge::unfit`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Judge<'a> {
     pub ledger: &'a str,
     pub project: Option<&'a str>,
     pub row: &'a str,
     pub job: &'a str,
+    pub module: Option<&'a str>,
     pub selection: Selection<'a>,
 }
 
@@ -106,6 +110,7 @@ impl<'a> Judge<'a> {
                 .flat_map(|project| ["--project", *project]),
         );
         words.extend(["--row", self.row, "--job", self.job]);
+        words.extend(self.module.iter().flat_map(|module| ["--module", *module]));
         match &self.selection {
             Selection::Record(record) => words.extend(["--record", *record]),
             Selection::Exact {
@@ -129,7 +134,7 @@ impl<'a> Judge<'a> {
     pub(super) fn whole(&self) -> bool {
         let of = worded;
         let mut values = vec![self.ledger, self.row, self.job];
-        values.extend(self.project);
+        values.extend(self.project.into_iter().chain(self.module));
         let tests = match &self.selection {
             Selection::Record(record) => {
                 values.push(record);
@@ -149,6 +154,27 @@ impl<'a> Judge<'a> {
             }
         };
         tests && values.iter().all(|value| of(value, VALUE_MARKS)) && taken_as_values(&values)
+    }
+
+    /// `unfit` says how the judge's module misfits its job, and `None` where it fits: the
+    /// judge of a job of [`KEYED`] names one module, and the judge of any other job none. For
+    /// a keyed job an empty module, which the command `row` can be given and no judge that
+    /// [`judge_of`] reads holds, names none; for any other job it is a module. `names` words
+    /// the judge as the caller's reader knows it: `its judge names` for a row's, `the
+    /// command's words name` for the command's. The rule stands beside the reader, which
+    /// takes a module behind any job, so that the command and the pointer rule each refuse a
+    /// misfit by the module and the job.
+    pub(super) fn unfit(&self, names: &str) -> Option<String> {
+        let job = self.job;
+        match (KEYED.contains(&job), self.module) {
+            (true, None | Some("")) => Some(format!(
+                "the job {job} takes --module with a value, the module that keys its records, and {names} none"
+            )),
+            (false, Some(module)) => Some(format!(
+                "the job {job} takes no --module, which keys the records of another job, and {names} the module {module:?}"
+            )),
+            _ => None,
+        }
     }
 }
 
@@ -186,7 +212,8 @@ pub(super) fn sampled(row: &Object) -> bool {
 /// `judge_of` reads `written` where it has [`JUDGE_FORM`], its words one space apart, and is
 /// [`Judge::whole`]. It reads word by word and stops at the first that is none of the form's,
 /// so a text of many spaces costs the reader no more than a judge does; an option at the
-/// text's end with no value is none of the form's.
+/// text's end with no value is none of the form's. It takes a module in its one place, behind
+/// the job, for any job: whether the module fits the job is [`Judge::unfit`]'s to say.
 pub(super) fn judge_of(written: &str) -> Option<Judge<'_>> {
     let mut words = written.split(' ').peekable();
     if !OPENING.iter().all(|word| words.next() == Some(*word)) {
@@ -200,7 +227,7 @@ pub(super) fn judge_of(written: &str) -> Option<Judge<'_>> {
         value
     };
     let (ledger, project) = (take("--ledger")?, take("--project"));
-    let (row, job) = (take("--row")?, take("--job")?);
+    let (row, job, module) = (take("--row")?, take("--job")?, take("--module"));
     let selection = match take("--record") {
         Some(record) => Selection::Record(record),
         None => Selection::Exact {
@@ -214,6 +241,7 @@ pub(super) fn judge_of(written: &str) -> Option<Judge<'_>> {
         project,
         row,
         job,
+        module,
         selection,
     };
     (!dangling && words.next().is_none() && judge.whole()).then_some(judge)

@@ -1,7 +1,8 @@
-//! The fence premise's cases without hardware: the steps of `session` over a holder's host double of the attach
-//! gate's reservation double, over one simulated volume's media and one registrant table, which an issuer's host
-//! double shares. The double serves a deposed pair's read or write as before, so the cases that show a refused
+//! The fence premise's cases without hardware: the steps of `session` and `issue` between a holder's and an
+//! issuer's host double of the attach gate's reservation double, over one simulated volume's media and one
+//! registrant table. The double serves a deposed pair's read or write as before, so the cases that show a refused
 //! completion script its status, and what refuses a write behind a fence is shown on the bound volume alone.
+//! The cases here are the writer's; `fencing` holds the cases that need a fence.
 
 use std::cell::{Cell, RefCell};
 use std::io::Write as _;
@@ -30,14 +31,21 @@ use crate::storage::gate_fixture::{
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::{BufferArena, CommandTable, CommandToken, DeviceStatus, EngineBudget};
 
+mod fencing;
+mod restart_form;
+
 const MS: u64 = 1_000_000;
 /// The window and the interval a case's sides run under.
 const PLAN: (u64, u64) = (40 * MS, 5 * MS);
 
 mod bringup;
+mod handoff;
+mod issuing;
 mod refusals;
 mod rounds;
 mod stops;
+mod tapping;
+mod waiting;
 
 /// The cases' clock. A turn takes one millisecond: it runs the case's script with the new time, then lets both
 /// hosts' devices execute and post what they hold.
@@ -173,6 +181,7 @@ impl Rig {
             trials: 1,
             window,
             interval,
+            word: 60_000 * MS,
         };
         let steps = Steps::new(pair(role), limits(), &self.pace);
         let about = ("boot", &[(name, pair(role))][..]);
@@ -330,10 +339,17 @@ fn a_rig_removes_only_the_directory_it_made() {
 
 /// No two writes of one block carry the same bytes: over two runs of one seed on one region, each with its own
 /// nonce and each from the table a cell's clear leaves, every executed write of a block differs from every other,
-/// and each block read back names its own block.
+/// and each block read back names its own block. Two sides of one seed, each in a record directory of its own,
+/// stamp under nonces of their own.
 #[test]
 fn no_two_writes_of_one_block_carry_the_same_bytes() {
     let (rig, [mut holder, _]) = Rig::new();
+    let (elsewhere, _) = Rig::new();
+    assert_ne!(
+        rig.side(2, 1, PLAN).nonce,
+        elsewhere.side(2, 1, PLAN).nonce,
+        "a run's nonce is its own, whatever its seed"
+    );
     let device = &rig.pace.devices[0];
     device.record_attempts();
     for _ in 0..2 {
@@ -397,6 +413,14 @@ fn the_holders_trial_ends_at_its_first_refused_completion_with_every_terminal_co
     let met = writer.met.expect("the abort status deposes");
     assert_eq!((met.in_flight, met.ready), (2, true));
     assert!(writer.tokens().is_empty(), "every terminal is collected");
+    // The trial's ready time is the end of its first success, and of no later one.
+    let ends = writer.writes.iter().filter(|write| !write.in_flight);
+    let ends: Vec<u64> = ends.filter_map(|write| Some(write.end?.0)).collect();
+    assert!(
+        ends.first() < ends.last(),
+        "a success ended behind the first"
+    );
+    assert_eq!(writer.ready, ends.first().copied());
     let flying = writer.writes.iter().filter(|write| write.in_flight);
     let ends: Vec<u64> = flying
         .filter_map(|write| Some(write.end?.0 - met.at))
@@ -427,6 +451,7 @@ fn the_holders_trial_ends_at_its_first_refused_completion_with_every_terminal_co
     assert_eq!(line["region"], json!(UNIT));
     assert_eq!(header["nonce"], json!(format!("{:#018x}", side.nonce)));
     assert_eq!(header["seed"], json!("0x0000000000000009"));
+    assert_eq!(header["word_ns"], json!(60_000 * MS));
     assert!(header["start"]["realtime_ns"].is_string(), "{header}");
     let stated = header["limits"].as_array().map(Vec::len);
     assert_eq!(
@@ -447,6 +472,7 @@ fn the_holders_trial_ends_at_its_first_refused_completion_with_every_terminal_co
         (&line["writes"]["fence_met"], &line["writes"]["depth"]),
         (&met, &json!(2))
     );
+    assert_eq!(line["writes"]["ready"], json!(writer.ready));
     let rows = line["writes"]["rows"].as_array().expect("the writes' rows");
     assert_eq!(rows.len(), writer.writes.len());
     for (row, write) in rows.iter().zip(&writer.writes) {

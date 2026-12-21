@@ -543,32 +543,54 @@ fn a_build_that_reads_volume_formats_2_to_3_is_refused_beside_this_build() {
     }
 }
 
-/// This build seals the reconciler status in schema 2 and reads no other, so its table gives the status that one
-/// version: the gate refuses it beside a build of status schema 1, as the target and as the present build, each
-/// time for the present build, which reads no status the target seals.
-#[test]
-fn a_build_of_status_schema_1_is_refused_beside_this_build() {
-    let current = FormatSet::current();
-    let status = current.versions(Family::Status);
-    assert_eq!((status.reads, status.writes), ((2, 2), (2, 2)));
-    let mut rows = Family::ALL.map(|family| current.versions(family));
-    rows[Family::Status as usize] = Versions::one(1);
-    let before = FormatSet::new(rows).unwrap();
-    assert_eq!(
-        compatible(&before, &current),
-        Err(FormatRefusal::PresentReads(Family::Status)),
-        "this build over a build of status schema 1"
-    );
-    assert_eq!(
-        compatible(&current, &before),
-        Err(FormatRefusal::PresentReads(Family::Status)),
-        "this build rolled back to a build of status schema 1"
-    );
+fn status_schema_lines(source: &str) -> Vec<&str> {
+    (source.lines())
+        .map(|line| line.split("//").next().unwrap_or_default())
+        .filter(|code| code.contains("status::SCHEMA"))
+        .collect()
 }
 
-fn with_recovery(set: FormatSet, versions: Versions) -> FormatSet {
-    let mut rows = Family::ALL.map(|family| set.versions(family));
-    rows[Family::RecoveryBlock.position()] = versions;
+#[test]
+fn the_format_table_s_source_names_no_status_schema() {
+    let source = include_str!("../rollout/formats.rs");
+    assert!(source.contains("pub fn current() -> Self"));
+    assert_eq!(status_schema_lines(source), [""; 0]);
+    let row = "Family::Probe => Versions::one(version(detect::probe::VERSION)),";
+    let bound = "Family::Probe => Versions::one(version(report::status::SCHEMA)),";
+    let planted = source.replacen(row, bound, 1);
+    let reported: Vec<&str> = (status_schema_lines(&planted).into_iter())
+        .map(str::trim)
+        .collect();
+    assert_eq!(reported, [bound]);
+    let comment = "//! A step of `report::status::SCHEMA` changes a row.";
+    assert_eq!(status_schema_lines(comment), [""; 0]);
+}
+
+fn sent(back: bool, present: FormatSet, target: FormatSet) -> TickOutcome {
+    let mut release = release(2, NEW);
+    release.formats = vec![(OLD, present), (NEW, target)];
+    let command = if !back {
+        start(A, release)
+    } else {
+        Command::Rollback {
+            authorization: Authorization {
+                wave: Wave {
+                    zone: ZONE,
+                    color: A,
+                },
+                target: NEW,
+                until_us: u64::MAX,
+            },
+            release,
+        }
+    };
+    tick(&mut gate(), &mut solo(), vec![command])
+}
+
+/// `set` with `versions` as the row of `family`.
+fn with_row(set: FormatSet, family: Family, versions: Versions) -> FormatSet {
+    let mut rows = Family::ALL.map(|at| set.versions(at));
+    rows[family.position()] = versions;
     FormatSet::new(rows).unwrap()
 }
 
@@ -577,8 +599,9 @@ fn a_rollout_onto_a_sealed_writer_and_its_rollback_are_admitted_beside_readers_o
     let current = FormatSet::current();
     let atomic = u32::from(crate::storage::RECOVERY_BLOCK_VERSION);
     let sealed = u32::from(crate::storage::RECOVERY_SEALED_VERSION);
-    let writer = with_recovery(current, Versions::both(atomic, sealed));
-    let peer = with_recovery(current, Versions::one(atomic));
+    let block = Family::RecoveryBlock;
+    let writer = with_row(current, block, Versions::both(atomic, sealed));
+    let peer = with_row(current, block, Versions::one(atomic));
     let (ok, no) = (Decision::Accepted, Decision::Refused(Reason::Incompatible));
     for (what, back, present, target, expected) in [
         ("onto a writer", false, current, writer, ok),
@@ -587,26 +610,7 @@ fn a_rollout_onto_a_sealed_writer_and_its_rollback_are_admitted_beside_readers_o
         ("back from a writer to a peer", true, writer, peer, no),
         ("back from an atomic peer", true, peer, current, ok),
     ] {
-        let mut world = solo();
-        let mut gate = gate();
-        let mut release = release(2, NEW);
-        release.formats = vec![(OLD, present), (NEW, target)];
-        let command = if !back {
-            start(A, release)
-        } else {
-            Command::Rollback {
-                authorization: Authorization {
-                    wave: Wave {
-                        zone: ZONE,
-                        color: A,
-                    },
-                    target: NEW,
-                    until_us: u64::MAX,
-                },
-                release,
-            }
-        };
-        let outcome = tick(&mut gate, &mut world, vec![command]);
+        let outcome = sent(back, present, target);
         assert_eq!(outcome.decisions, [expected], "{what}");
         assert_eq!(
             outcome.admitted.is_empty(),
@@ -623,7 +627,7 @@ fn a_sealed_writer_is_admitted_beside_this_build_and_refused_beside_an_atomic_pe
     let atomic = u32::from(crate::storage::RECOVERY_BLOCK_VERSION);
     let sealed = u32::from(crate::storage::RECOVERY_SEALED_VERSION);
     let unread = Family::RecoveryBlock;
-    let with_recovery = |versions: Versions| with_recovery(current, versions);
+    let with_recovery = |versions: Versions| with_row(current, unread, versions);
     let writer = with_recovery(Versions::both(atomic, sealed));
     let peer = with_recovery(Versions::one(atomic));
     for (what, present, target, expected) in [
@@ -647,6 +651,58 @@ fn a_sealed_writer_is_admitted_beside_this_build_and_refused_beside_an_atomic_pe
         assert_eq!(compatible(&present, &target), expected, "{what}");
     }
     assert_eq!(current.versions(unread).reads, (atomic, sealed));
+}
+
+/// This build is the bridge of the watermark log's formats: it reads formats 2 and 3 and writes format 2. The
+/// comparison admits it, in both directions, beside a build that reads and writes format 2 alone and beside the
+/// writer, which reads both and writes format 3. The control holds the comparison to the row: the writer beside the
+/// build of format 2 alone is refused in both directions, by the side that cannot read format 3.
+#[test]
+fn the_watermark_bridge_is_admitted_beside_format_2_alone_and_beside_the_writer_of_format_3() {
+    let bridge = FormatSet::current();
+    assert_eq!(
+        bridge.versions(Family::Watermark),
+        Versions {
+            reads: (2, 3),
+            writes: (2, 2),
+        },
+        "this build's row"
+    );
+    let unread = Family::Watermark;
+    let alone = with_row(bridge, unread, Versions::one(2));
+    let writer = with_row(
+        bridge,
+        unread,
+        Versions {
+            reads: (2, 3),
+            writes: (3, 3),
+        },
+    );
+    for (what, present, target, expected) in [
+        ("the bridge over format 2 alone", alone, bridge, Ok(())),
+        ("the bridge rolled back", bridge, alone, Ok(())),
+        ("the writer over the bridge", bridge, writer, Ok(())),
+        (
+            "the writer rolled back to the bridge",
+            writer,
+            bridge,
+            Ok(()),
+        ),
+        (
+            "the writer over format 2 alone",
+            alone,
+            writer,
+            Err(FormatRefusal::PresentReads(unread)),
+        ),
+        (
+            "the writer rolled back to format 2 alone",
+            writer,
+            alone,
+            Err(FormatRefusal::TargetReads(unread)),
+        ),
+    ] {
+        assert_eq!(compatible(&present, &target), expected, "{what}");
+    }
 }
 
 #[test]
@@ -706,7 +762,6 @@ fn each_row_of_the_format_table_holds_its_codec_s_version() {
         (Family::Mappings, one(crate::bind::MAPPINGS_VERSION)),
         (Family::Link, one(crate::host::link::VERSION.into())),
         (Family::Report, one(report::SCHEMA.into())),
-        (Family::Status, one(report::status::SCHEMA.into())),
         (Family::Request, one(planned::SCHEMA.into())),
         (Family::Heartbeat, one(detect::beat::VERSION.into())),
         (Family::Probe, one(detect::probe::VERSION.into())),
@@ -718,6 +773,10 @@ fn each_row_of_the_format_table_holds_its_codec_s_version() {
         let reads = match family {
             Family::RecoveryBlock => (range.0, crate::storage::RECOVERY_SEALED_VERSION.into()),
             Family::Receipt => (range.0, crate::failover::loss::RECEIPT_FENCE_VERSION.into()),
+            Family::Watermark => {
+                let (low, high) = crate::storage::store::WATERMARK_READS;
+                (low.into(), high.into())
+            }
             _ => range,
         };
         assert_eq!(

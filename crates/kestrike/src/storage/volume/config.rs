@@ -24,12 +24,16 @@ pub struct VolumeConfig {
     /// Read operations that may be live at once; each holds one table slot per outstanding command, at most `1 + read_ahead`.
     pub read_ops: u32,
     /// Table slots reads may hold at once; attach requires `1 <= read_commands` and `read_commands + metadata_commands + report_commands < depth`, refusing `MetadataCommandsOutOfRange` otherwise, so `depth - read_commands - metadata_commands - report_commands` slots stay for writes whatever the metadata commands claim.
-    /// A read whose command finds every one of them held waits, with no buffer and no table slot, for a tick to submit it.
+    /// [`Volume::read`](super::Volume::read) returns `PoolExhausted` if the response buffer pool is empty. At admission, the read takes a response buffer for its first command. A command that finds the read share full returns any buffer it holds and waits for a later tick or grant. When the retry submits the command, the command takes a response buffer and a table slot. On the `ebs` kind (`ReadShare::Lent`), [`Volume::write_room`](super::Volume::write_room) counts lent read slots toward fill-write capacity.
     pub read_commands: u32,
     /// Commands a read may hold outstanding ahead of its current one, at most [`MAX_READ_AHEAD`](super::MAX_READ_AHEAD): a grant made while its current command is outstanding or verifying submits the next command at once, also while the first command's header is still unverified, so a record larger than one command streams up to `1 + read_ahead` commands at a time from its first command on. Zero reads one command at a time.
     pub read_ahead: u8,
-    /// Table slots reserved for metadata commands; attach requires `metadata_commands >= 1`, `read_commands + metadata_commands + report_commands < depth` and a maintenance pool of at least this many buffers, each at least one metadata block long. The attach bootstrap's root probes and RESET writes hold one command at a time, and a warm bootstrap's named-slot and suffix reads hold up to `metadata_commands`. Fill writes hold each of these slots that no staged or outstanding metadata command claims, and a staged command waits for the writes holding its slot to end.
+    /// Table slots reserved for metadata commands; attach requires `metadata_commands >= 1`, `read_commands + metadata_commands + report_commands < depth` and a maintenance pool of at least this many buffers, each at least one metadata block long. The attach bootstrap's root probes and RESET writes hold one command at a time, and a warm bootstrap's named-slot and suffix reads hold up to `metadata_commands`. New fill writes may take each of these slots that no staged or outstanding metadata command claims. A staged command can submit only while the writes and the outstanding metadata commands together hold fewer slots than the write and metadata shares; the metadata step's submit quota, authority, outstanding-command limit and recovery I/O share, and the table and the device queue, still apply.
     pub metadata_commands: u32,
+    /// `write_join` bounds the bytes of one joined write command; 0 disables joining. Attach requires a nonzero
+    /// value to be a multiple of [`IO_UNIT`](super::super::IO_UNIT) and at most the bytes one write command may
+    /// carry, and returns `WriteJoin` otherwise.
+    pub write_join: u32,
     /// The retry budget of a RESET root write and of a suffix block: the failed results one such write or block may take and still be written again with the same bytes. Its failed result number `metadata_retries + 1` records `MetadataFailed` and closes admission, for every value up to `u32::MAX`; attach requires at least one. A queue that refuses a submit as full spends nothing. While the device stays live, a RESET submit refused for good ends the metadata at once and a suffix block's submit refused for good is one failed result. A submit refused `DeviceLost` or `DeviceGone` marks the volume lost and halts its metadata first: the RESET's outcome stays `Bootstrapping` and the block's count of failed results stays as it was. A checkpoint-unit command runs once with no retry. A failed RESET write is staged again at once and root writes run outside the recovery I/O share, so this count alone bounds the failed writes of one RESET slot, `1 + metadata_retries` of them.
     pub metadata_retries: u32,
     /// The feed whose coverage positions the storage takes and every root records.
@@ -199,6 +203,9 @@ pub enum AttachError {
     VolumeExceedsDevice { raw_bytes: u64, capacity: u64 },
     /// The table and the volume's arrays, with a warm source also its envelope, together exceed the caller's budget.
     Envelope(EngineBudgetExceeded),
+    /// Attach returns `WriteJoin` when `write_join % IO_UNIT != 0` or `write_join > write_max`, where `write_max`
+    /// is the bytes one write command may carry.
+    WriteJoin { write_join: u32, write_max: u32 },
     /// This storage already attached a volume; attach succeeds once per storage.
     AlreadyAttached,
     /// A [`RecoveryLimits`](super::helpers::RecoveryLimits) count is zero, `helpers` exceeds `jobs`, the CPU set is empty, a byte bound holds less than one `unit`-byte metadata block's window charge (`unit` input bytes and `24 * unit` output bytes, the helpers' output factor), or the recovery I/O share's owner part holds less than one `unit`-byte metadata block plus one suffix block, or the share has a zero interval, no owner or more than 128 owners; with a warm source, less than one `unit`-byte slot read's charge or one destination guard's bytes, fewer `jobs` than the reader's windows and destinations, or an owner part below one slot read plus one suffix block. `unit` is the length the refusing check compared against: the metadata block length for the helper counts and byte bounds; the larger of the metadata block and a warm source's slot read for the recovery I/O share, its interval and owner count included; the slot read length for a warm source's window, guard and job bounds; and one `IO_UNIT` when the warm plan's estimate overflows, which no recovery limit fixes. Equal lengths identify no single check, so the caller tests every condition listed here against its limits.
@@ -267,6 +274,7 @@ pub(crate) fn test_volume_on(
         read_commands: 2,
         read_ahead: 0,
         metadata_commands: 1,
+        write_join: 0,
         metadata_retries: 2,
         clock: TEST_CLOCK,
         feed: TEST_FEED,

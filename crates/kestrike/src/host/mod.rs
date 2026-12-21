@@ -26,6 +26,8 @@
 //! [`supervise`] is the supervisor's policy for one volume's incarnations, as a value its caller steps: it decides
 //! each start with its incarnation, the backoff between incarnations, the hand-over of an ended incarnation's
 //! final status and the stop, and holds STARTING-ORDER's supervisor side.
+//! `lab`, which compiles under the lab cfg alone, is the door to the items a lab build of the owner binary
+//! reaches beside the gates' lab constructors.
 //!
 //! Invariants:
 //!
@@ -56,6 +58,16 @@
 //!   `Rerun::RoleChanged` with no second attempt; the others end the process, and its next incarnation derives its
 //!   role again.
 
+// The tests of every module declared below this macro, and of the modules
+// below those, build in the `failover_unit` test target, whose root keeps
+// what `failover_unit_test!` receives; the library's test target, `net_unit`
+// and `storage_unit` drop them. No module of this tree defines a
+// `unit_test!` of its own.
+#[cfg(test)]
+macro_rules! unit_test {
+    ($($test:tt)*) => { $crate::failover_unit_test! { $($test)* } };
+}
+
 pub mod agent;
 pub mod cause;
 pub mod config;
@@ -67,8 +79,12 @@ pub mod gate;
 pub mod incarnation;
 pub mod inputs;
 pub mod keys;
+#[cfg(kestrike_lab)]
+pub mod lab;
 pub mod lane;
 pub mod link;
+#[cfg(any(test, kestrike_lab))]
+mod provision;
 pub mod recover;
 pub mod renewal;
 pub mod serve;
@@ -112,5 +128,7 @@ mod recover_reach_tests;
 mod recover_tests;
 #[cfg(test)]
 mod standby_tests;
+#[cfg(test)]
+mod starting_replay_tests;
 #[cfg(test)]
 mod wait_tests;
