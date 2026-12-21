@@ -46,11 +46,26 @@ impl Pattern {
     }
 }
 
+/// A tenure's shape beside its workload's PUT width, the concurrency the workload's bytes state. The sizing, the storage and the endpoint take the PUT cap from `width` ([`put_cap`]). The shape's own `concurrency` stays the exercise's, which the arena's pools and the read operations follow.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Wide<'s> {
+    pub(crate) shape: &'s Shape,
+    pub(crate) width: u32,
+}
+
+impl std::ops::Deref for Wide<'_> {
+    type Target = Shape;
+
+    fn deref(&self) -> &Shape {
+        self.shape
+    }
+}
+
 /// # Errors
 ///
 /// `sized` returns the first sizing error. Class sizing requires at least one class; each `metadata + body` sum must fit in `usize` and be at most `EXTENT_PAYLOAD`. The sum `pattern.fills + pattern.invalidations` must fit in `u64` and be at most `retired_slots(shape)`. The pool requires `max(shape.keys * EXTENTS, object_slots(shape)) <= CAPTURE_SLOTS`. Other errors include overflow in slot, entry-cap, or layout calculations, a `shape.bytes` off the unit, insufficient payload after the prefix, and a coverage page larger than `ITEM_LIMIT`.
 pub(crate) fn sized(
-    shape: &Shape,
+    shape: &Wide<'_>,
     pattern: Pattern,
     bounds: &SuffixBounds,
 ) -> Result<Sized, String> {
@@ -144,12 +159,12 @@ fn backlog_units(retirements: u64, charge: u64) -> Result<u64, String> {
     Ok(backlog.max(charge.saturating_mul(2)))
 }
 
-/// The PUTs the gated owner's endpoint admits at once for its one principal: the shape's concurrency, and the standard test owner's PUT cap at the least. The storage keeps a fill record, two lease credits, an object slot and a promise of its watermark floor for each.
-pub(crate) fn put_cap(shape: &Shape) -> u32 {
-    (shape.concurrency).max(crate::net::owner_tests::OWNER.put.puts)
+/// The PUTs the gated owner's endpoint admits at once for its one principal: the workload's PUT width, and the standard test owner's PUT cap at the least. The storage keeps a fill record, two lease credits, an object slot and a promise of its watermark floor for each.
+pub(crate) fn put_cap(shape: &Wide<'_>) -> u32 {
+    (shape.width).max(crate::net::owner_tests::OWNER.put.puts)
 }
 
-pub(crate) fn object_slots(shape: &Shape) -> Result<u64, String> {
+pub(crate) fn object_slots(shape: &Wide<'_>) -> Result<u64, String> {
     let (puts, retired) = (u64::from(put_cap(shape)), retired_slots(shape)?);
     (shape.keys.checked_add(puts))
         .and_then(|slots| slots.checked_add(retired))
@@ -160,7 +175,7 @@ pub(crate) fn object_slots(shape: &Shape) -> Result<u64, String> {
 /// `storage` rejects a warm-load guard larger than 64 MiB and sets `recovery.input_bytes` to at least the guard
 /// size.
 pub(crate) fn storage(
-    shape: &Shape,
+    shape: &Wide<'_>,
     pattern: Pattern,
     layout: &Layout,
 ) -> Result<Storage<TestPlatform>, String> {
@@ -249,7 +264,7 @@ pub(crate) fn storage(
 /// `resident` requires the placeable ceiling to hold the watermark's `low_units`, one largest charge for every key
 /// and every PUT the endpoint admits, the retired allowance, and `Cmax - 1` units of fragmentation per object slot.
 fn resident(
-    shape: &Shape,
+    shape: &Wide<'_>,
     validated: &ValidatedConfig,
     (slots, retired): (u64, u64),
 ) -> Result<(), String> {

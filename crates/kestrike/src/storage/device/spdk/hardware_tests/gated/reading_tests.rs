@@ -37,7 +37,7 @@ use super::hold::{
 use super::instant::Instant;
 use super::instants::Given;
 use super::owner::{BOUNDS, Inside, Tenured};
-use super::owner_tests::{Doubled, Run, rig, shape, shard_record, tenured_by};
+use super::owner_tests::{Doubled, Run, rig, shape, shard_record, tenured_by, widened};
 use super::reading::{
     self, Beneath, CLASSES, Driven, Failed, Found, Gate, Judged, Medium, Observed, Open, Owed,
     Prebind, READING, Report, Retained, Road, Settled, Start, UNHELD, UNREAD, UNSTORED, Under,
@@ -3955,7 +3955,7 @@ fn region(layout: &Layout, start: u64) -> Region {
 /// layout the volume's record states behind the tenure is held to it. The fixture's witness counts the
 /// payload pieces by the recorded layout; a piece of a checkpoint slot or of the delta region is none.
 fn interrupted<'a>(setup: &Setup, rig: &mut Sim<'a>) -> (Vec<Judged>, Doubled) {
-    let sized = sizing::sized(&shape(), counted(&acts()), &BOUNDS).unwrap();
+    let sized = sizing::sized(&widened(&shape()), counted(&acts()), &BOUNDS).unwrap();
     let payload = { sized.layout.units } * UNIT;
     rig.media.borrow_mut()[payload as usize..].fill(OLD);
     tenured(&setup.state, 1);
@@ -8445,7 +8445,7 @@ fn entries_of(dir: &Path) -> Vec<String> {
 /// tenure's stop under it, so a tenure that held nothing filled whole.
 fn hung(setup: &Setup, rig: &mut Sim<'_>, instant: Instant, armed: bool) -> Hung {
     let acts = acts();
-    let sized = sizing::sized(&shape(), counted(&acts), &BOUNDS).unwrap();
+    let sized = sizing::sized(&widened(&shape()), counted(&acts), &BOUNDS).unwrap();
     rig.media.borrow_mut()[({ sized.layout.units } * UNIT) as usize..].fill(OLD);
     let before = rig.media.borrow().clone();
     tenured(&setup.state, 1);
@@ -8567,7 +8567,7 @@ fn fact_of(dir: &Path, report: &Report) -> Option<&'static str> {
 /// held to the report's facts.
 #[test]
 fn each_state_holds_its_write_behind_its_trip_record_and_reads_as_its_hold_requires() {
-    let sized = sizing::sized(&shape(), counted(&acts()), &BOUNDS).unwrap();
+    let sized = sizing::sized(&widened(&shape()), counted(&acts()), &BOUNDS).unwrap();
     let digests = |bytes: &[u8]| -> Vec<String> { bytes.chunks(PIECE).map(sha256_of).collect() };
     let [old, new, torn] = CLASSES;
     for instant in Instant::ALL {
@@ -8703,7 +8703,7 @@ fn a_skipped_hold_leaves_no_trip_record_and_reads_check_held_unit() {
     assert_eq!(Trip::standing(dir), Ok(None), "no hold, no trip record");
     // The tenure reached the state its instant names: it stated a write into the payload, the first of
     // which the hold would have taken.
-    let sized = sizing::sized(&shape(), counted(&acts()), &BOUNDS).unwrap();
+    let sized = sizing::sized(&widened(&shape()), counted(&acts()), &BOUNDS).unwrap();
     let payload = |line: &Value| {
         let start = line.get("write").and(line["start"].as_u64());
         start.is_some_and(|start| region(&sized.layout, start) == Region::Payload)

@@ -23,7 +23,7 @@ use super::owner::{
     BOUNDS, Direct, Gated, Inside, Publisher, Recorded, Tenured, admitted, boot_ticks, endpoint,
     receive_buffers, records, tenure,
 };
-use super::sizing::{self, Pattern};
+use super::sizing::{self, Pattern, Wide};
 use crate::bind::FreshRecords;
 use crate::bind::authority_tests::{Setup, owner_records, owner_setup};
 use crate::failover::attachments::InstanceId;
@@ -145,6 +145,14 @@ pub(super) fn shape() -> Shape {
     }
 }
 
+/// `shape` at the PUT width of its own concurrency: a shape a case builds by hand states its workload's concurrency itself.
+pub(super) fn widened(shape: &Shape) -> Wide<'_> {
+    Wide {
+        shape,
+        width: shape.concurrency,
+    }
+}
+
 /// A shape the sizing's layout admits and its storage refuses: half the fixture's bytes hold neither the resident pattern nor the headroom watermark.
 fn starved() -> Shape {
     Shape {
@@ -225,6 +233,8 @@ pub(super) struct Run<'r> {
     pub(super) clock_us: &'r dyn Fn() -> Option<u64>,
     pub(super) publish: &'r Publisher<'r>,
     pub(super) shape: Shape,
+    /// The PUT width the tenure's `Gated` carries; the shape's own concurrency where it is `None`.
+    pub(super) width: Option<u32>,
     pub(super) stop: Option<&'r AtomicBool>,
     pub(super) requested: Option<&'r AtomicBool>,
     /// The live stop the tenure's `Gated` reads; the rig's `requested` flag where it is `None`.
@@ -255,6 +265,7 @@ impl Run<'_> {
             clock_us: &super::super::cell::measure::clock_us,
             publish: &put,
             shape: shape(),
+            width: None,
             stop: None,
             requested: None,
             asked: None,
@@ -289,6 +300,10 @@ where
         }
     };
     let shape = run.shape.clone();
+    let wide = Wide {
+        width: run.width.unwrap_or(shape.concurrency),
+        shape: &shape,
+    };
     let _inline = Flag::set(&crate::storage::INLINE_RECOVERY);
     let tenured = std::thread::scope(|threads| {
         threads.spawn(|| {
@@ -311,7 +326,7 @@ where
                 ordinal: run.ordinal,
                 pair: run.pair,
                 local: run.local.unwrap_or_else(|| owner_records(setup)),
-                shape: &shape,
+                shape: &wide,
                 pattern: run.pattern,
                 seed: SEED,
                 keys: run.keys,
@@ -425,7 +440,7 @@ fn seeded_with(
         host,
         instance: InstanceId::new(&binding.instance).unwrap(),
     };
-    let sized = sizing::sized(&shape(), PATTERN, &BOUNDS).unwrap();
+    let sized = sizing::sized(&widened(&shape()), PATTERN, &BOUNDS).unwrap();
     let (mut shard_record, mut volume_record): (ShardRecord, VolumeRecord) =
         records((shard, &holder, namespace), &sized);
     change(&mut shard_record, &mut volume_record);
@@ -1059,18 +1074,18 @@ fn the_slot_pool_keeps_a_free_slot_beside_every_resident_key_put_and_retired_obj
     let largest = shape().largest().unwrap() as u64;
     let retired = 2 * (largest / crate::storage::IO_UNIT as u64 + 2);
     for keys in [1, shape().keys, 100] {
-        let slots = sizing::object_slots(&keyed(keys)).unwrap();
+        let slots = sizing::object_slots(&widened(&keyed(keys))).unwrap();
         assert!(slots > keys + puts + retired, "{keys} keys: {slots} slots");
     }
 
-    let sized = sizing::sized(&shape(), PATTERN, &BOUNDS).unwrap();
-    assert!(sizing::storage(&shape(), PATTERN, &sized.layout).is_ok());
-    let needed = sizing::object_slots(&shape()).unwrap();
+    let sized = sizing::sized(&widened(&shape()), PATTERN, &BOUNDS).unwrap();
+    assert!(sizing::storage(&widened(&shape()), PATTERN, &sized.layout).is_ok());
+    let needed = sizing::object_slots(&widened(&shape())).unwrap();
     let short = crate::failover::records::Layout {
         entries: u32::try_from(needed - 1).unwrap(),
         ..sized.layout
     };
-    let refused = sizing::storage(&shape(), PATTERN, &short)
+    let refused = sizing::storage(&widened(&shape()), PATTERN, &short)
         .err()
         .unwrap_or_default();
     assert!(refused.contains("the layout's entry cap"), "{refused}");
@@ -1079,21 +1094,23 @@ fn the_slot_pool_keeps_a_free_slot_beside_every_resident_key_put_and_retired_obj
         keys: 128,
         ..shape()
     };
-    let layout = sizing::sized(&wide, PATTERN, &BOUNDS).unwrap().layout;
+    let layout = sizing::sized(&widened(&wide), PATTERN, &BOUNDS)
+        .unwrap()
+        .layout;
     let recorded = u64::from(layout.entries);
     assert!(
-        recorded > sizing::object_slots(&wide).unwrap(),
+        recorded > sizing::object_slots(&widened(&wide)).unwrap(),
         "{layout:?}"
     );
-    let built = sizing::storage(&wide, PATTERN, &layout).unwrap();
+    let built = sizing::storage(&widened(&wide), PATTERN, &layout).unwrap();
     let pool = built.pool_report().unwrap().descriptor.slot_count;
     assert_eq!(pool as u64, recorded, "{layout:?}");
     let packed = Shape {
         keys: 300,
         ..shape()
     };
-    let sized = sizing::sized(&packed, PATTERN, &BOUNDS).unwrap();
-    let refused = sizing::storage(&packed, PATTERN, &sized.layout)
+    let sized = sizing::sized(&widened(&packed), PATTERN, &BOUNDS).unwrap();
+    let refused = sizing::storage(&widened(&packed), PATTERN, &sized.layout)
         .err()
         .unwrap_or_default();
     assert!(refused.contains("the resident pattern"), "{refused}");
@@ -1105,15 +1122,17 @@ fn the_slot_pool_keeps_a_free_slot_beside_every_resident_key_put_and_retired_obj
         fills: retired - 1,
         invalidations: 1,
     };
-    let layout = sizing::sized(&roomy, within, &BOUNDS).unwrap().layout;
-    assert!(sizing::storage(&roomy, within, &layout).is_ok());
+    let layout = sizing::sized(&widened(&roomy), within, &BOUNDS)
+        .unwrap()
+        .layout;
+    assert!(sizing::storage(&widened(&roomy), within, &layout).is_ok());
     let past = Pattern {
         fills: retired,
         ..within
     };
     let refusals = [
-        sizing::sized(&roomy, past, &BOUNDS).map(|_| ()),
-        sizing::storage(&roomy, past, &layout).map(|_| ()),
+        sizing::sized(&widened(&roomy), past, &BOUNDS).map(|_| ()),
+        sizing::storage(&widened(&roomy), past, &layout).map(|_| ()),
     ];
     for refused in refusals {
         let refused = refused.err().unwrap_or_default();
@@ -1128,15 +1147,15 @@ fn the_sizing_admits_one_extent_refuses_more_and_a_seeded_store_refuses_a_larger
         ..shape()
     };
     let extent = crate::storage::EXTENT_PAYLOAD as usize;
-    assert!(sizing::sized(&class(extent - 64), PATTERN, &BOUNDS).is_ok());
-    let refused = sizing::sized(&class(extent - 63), PATTERN, &BOUNDS).unwrap_err();
+    assert!(sizing::sized(&widened(&class(extent - 64)), PATTERN, &BOUNDS).is_ok());
+    let refused = sizing::sized(&widened(&class(extent - 63)), PATTERN, &BOUNDS).unwrap_err();
     assert!(refused.contains("passes one extent's payload"), "{refused}");
-    let sized = sizing::sized(&shape(), PATTERN, &BOUNDS).unwrap();
+    let sized = sizing::sized(&widened(&shape()), PATTERN, &BOUNDS).unwrap();
     let larger = Pattern {
         fills: 100 - PATTERN.invalidations,
         ..PATTERN
     };
-    let more = sizing::sized(&shape(), larger, &BOUNDS).unwrap();
+    let more = sizing::sized(&widened(&shape()), larger, &BOUNDS).unwrap();
     assert!(more.layout.units > sized.layout.units);
     assert!(sizing::carried(&more.layout, &sized.layout).is_ok());
     assert!(sizing::carried(&sized.layout, &more.layout).is_err());
@@ -1144,13 +1163,15 @@ fn the_sizing_admits_one_extent_refuses_more_and_a_seeded_store_refuses_a_larger
         keys: shape().keys + 1,
         ..shape()
     };
-    let other = sizing::sized(&keyed, PATTERN, &BOUNDS).unwrap();
+    let other = sizing::sized(&widened(&keyed), PATTERN, &BOUNDS).unwrap();
     assert!(sizing::carried(&other.layout, &sized.layout).is_err());
     let kept = shape().keys as usize * sizing::INTERVALS;
     let page = crate::storage::page_coverage::page_len(kept);
     assert_eq!(sized.page_cap.get() as usize, page);
     assert_eq!(
-        sizing::sized(&shape(), larger, &BOUNDS).unwrap().page_cap,
+        sizing::sized(&widened(&shape()), larger, &BOUNDS)
+            .unwrap()
+            .page_cap,
         sized.page_cap
     );
 
@@ -1177,6 +1198,43 @@ fn the_sizing_admits_one_extent_refuses_more_and_a_seeded_store_refuses_a_larger
     let cap = std::num::NonZeroU32::new(one_tenure as u32).unwrap();
     seeded_for(&setup, |record| record.page_cap = cap, true);
     refused_with_no_driver(&setup, Run::of(1), "sizing-pages");
+}
+
+/// A recorded layout carries no tenure whose PUT width asks another entry cap. A largest class of 241,059 bytes takes 58 units and two beside them, so the retired slots are 120. With 64 keys the object slots, the keys, the PUT cap, the retired slots and one, pass twice the keys: 187 entries at a width of 2, 193 at 8 and 217 at 32, and the layout of 187 carries neither wider need. With 160 keys twice the keys holds the object slots at each width, so the entry cap stays 320 and the layout laid at a width of 2 carries both.
+#[test]
+fn a_layout_laid_at_a_width_of_two_carries_a_wider_tenure_only_where_twice_the_keys_hold_its_object_slots()
+ {
+    let keyed = |keys| Shape {
+        bytes: 64 << 30,
+        keys,
+        classes: vec![Class {
+            metadata: 48,
+            body: 241_011,
+        }],
+        concurrency: 1,
+        record: None,
+        cpus: None,
+    };
+    let laid = |keys, width| {
+        let shape = keyed(keys);
+        let wide = Wide {
+            shape: &shape,
+            width,
+        };
+        sizing::sized(&wide, PATTERN, &BOUNDS).unwrap().layout
+    };
+    let [two, eight, wide] = [2, 8, 32].map(|width| laid(64, width));
+    assert_eq!((two.entries, eight.entries, wide.entries), (187, 193, 217));
+    assert!(sizing::carried(&two, &two).is_ok());
+    for needed in [&eight, &wide] {
+        let refused = sizing::carried(&two, needed).unwrap_err();
+        assert!(refused.contains("carries no tenure"), "{refused}");
+    }
+    let [two, eight, wide] = [2, 8, 32].map(|width| laid(160, width));
+    assert_eq!((two.entries, eight.entries, wide.entries), (320, 320, 320));
+    for needed in [&eight, &wide] {
+        assert_eq!(sizing::carried(&two, needed), Ok(()));
+    }
 }
 
 #[test]
@@ -2002,7 +2060,7 @@ fn a_tenure_reads_the_retirement_marker_in_its_lock_s_directory_where_another_ta
 fn a_shape_the_storage_refuses_leaves_the_store_empty_and_the_corrected_shape_then_opens_fresh() {
     let setup = owner_setup();
     let idle = starved();
-    assert!(sizing::sized(&idle, PATTERN, &BOUNDS).is_ok());
+    assert!(sizing::sized(&widened(&idle), PATTERN, &BOUNDS).is_ok());
     let run = Run {
         shape: idle,
         ..Run::of(1)
@@ -2021,12 +2079,12 @@ fn a_shape_the_storage_refuses_leaves_the_store_empty_and_the_corrected_shape_th
 #[test]
 fn the_sizing_refuses_a_key_count_past_the_capture_s_slot_bound_ahead_of_every_store_write() {
     let keyed = |keys| Shape { keys, ..shape() };
-    let overhead = sizing::object_slots(&keyed(0)).unwrap();
+    let overhead = sizing::object_slots(&widened(&keyed(0))).unwrap();
     let capture = sizing::CAPTURE_SLOTS as u64;
     let bound = (capture - overhead + 1).min(capture / 2 + 1);
-    let past = sizing::sized(&keyed(bound), PATTERN, &BOUNDS).unwrap_err();
+    let past = sizing::sized(&widened(&keyed(bound)), PATTERN, &BOUNDS).unwrap_err();
     assert!(past.contains("capture's slot bound"), "{past}");
-    let below = sizing::sized(&keyed(bound - 1), PATTERN, &BOUNDS);
+    let below = sizing::sized(&widened(&keyed(bound - 1)), PATTERN, &BOUNDS);
     assert!(
         (below.as_ref().err()).is_none_or(|why| !why.contains("capture")),
         "{below:?}"
@@ -4329,7 +4387,7 @@ fn a_shape_of_one_read_operation_opens_fresh_with_two_puts_beside_one_read_backe
         ..shape()
     };
     let arena = single.arena(TestPlatform::heap(4096));
-    let config = endpoint(&single, &arena);
+    let config = endpoint(&widened(&single), &arena);
     assert_eq!(
         (config.put.puts, config.get_reserve, config.request_slots),
         (2, 1, 3)
@@ -4381,7 +4439,7 @@ fn the_endpoint_at_a_concurrency_of_thirty_two_under_the_product_s_shape_holds_e
     let wide = wide();
     let bytes = ebs.buffer_bytes;
     let arena = arena_of((16, bytes), (33, bytes), 1);
-    let config = endpoint(&wide, &arena);
+    let config = endpoint(&widened(&wide), &arena);
     assert_eq!(
         config,
         crate::net::owner_tests::WIDE_OWNER,
@@ -4449,8 +4507,8 @@ fn the_endpoint_at_a_concurrency_of_thirty_two_under_the_product_s_shape_holds_e
         (wider(put.puts * put.window), wider(receive.data_cap())),
         (128, 128),
     );
-    let sized = sizing::sized(&wide, PATTERN, &BOUNDS).unwrap();
-    let storage = sizing::storage(&wide, PATTERN, &sized.layout).unwrap();
+    let sized = sizing::sized(&widened(&wide), PATTERN, &BOUNDS).unwrap();
+    let storage = sizing::storage(&widened(&wide), PATTERN, &sized.layout).unwrap();
     within(
         "the PUT cap within the fill capacity",
         (wider(put.puts), storage.fill_capacity() as u64),
@@ -4476,7 +4534,7 @@ fn the_endpoint_at_a_concurrency_of_thirty_two_under_the_product_s_shape_holds_e
 
     let cell = wide.arena(TestPlatform::heap(4096));
     let pools = cell.config();
-    let narrow = endpoint(&wide, &cell);
+    let narrow = endpoint(&widened(&wide), &cell);
     assert_eq!(
         (
             pools.pool(PoolKind::ReadResponse).count,
@@ -4499,7 +4557,7 @@ fn a_tenure_at_a_concurrency_of_thirty_two_opens_fresh_over_sixteen_response_and
     let wide = wide();
     let bytes = wide.values().buffer_bytes;
     let arena = arena_of((16, bytes), (33, bytes), 1);
-    let config = endpoint(&wide, &arena);
+    let config = endpoint(&widened(&wide), &arena);
     assert_eq!(
         (config.put.puts, config.request_slots),
         (32, 40),
@@ -6815,7 +6873,7 @@ fn the_planner_the_preflight_checked_is_the_planner_the_tenure_attaches_under() 
     assert_eq!((rig.plans.get(), drivers.get(), rig.sim.stops), (1, 1, 1));
 }
 
-fn arena_of(
+pub(super) fn arena_of(
     (read, read_len): (u32, u32),
     (receive, receive_len): (u32, u32),
     maintenance: u32,
@@ -6850,8 +6908,8 @@ fn arena_of(
 
 #[test]
 fn an_arena_the_attach_would_refuse_for_a_storage_pool_is_refused_bounds_ahead_of_the_store() {
-    let sized = sizing::sized(&shape(), PATTERN, &BOUNDS).unwrap();
-    let storage = sizing::storage(&shape(), PATTERN, &sized.layout).unwrap();
+    let sized = sizing::sized(&widened(&shape()), PATTERN, &BOUNDS).unwrap();
+    let storage = sizing::storage(&widened(&shape()), PATTERN, &sized.layout).unwrap();
     let (fills, chunk) = (storage.fill_records as u32, storage.record.chunk_len());
     let bytes = shape().values().buffer_bytes;
     assert!(bytes.is_multiple_of(chunk) && chunk > IO_UNIT as u32);

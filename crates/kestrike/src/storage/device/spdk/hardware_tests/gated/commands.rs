@@ -15,7 +15,7 @@ use super::super::cell::device::{
 use super::super::cell::exercise::{
     Exercise, USAGE, composing, entered, in_host_time, last_start, started,
 };
-use super::super::cell::inputs::{Base, Reader};
+use super::super::cell::inputs::{Base, Reader, Workload};
 use super::super::cell::measure::{
     Ahead, Left, Reads, Steps, Stopped, Unlocated, Untenured, clock_us, kernel_node,
 };
@@ -29,7 +29,7 @@ use super::instant::{self, Instant};
 use super::instants::{self, Armed, Given};
 use super::owner::{BOUNDS, Direct, Gated, Tenured, boot_ticks, limits};
 use super::reading::{self, Admission, Prebind};
-use super::sizing::{self, Pattern};
+use super::sizing::{self, Pattern, Wide};
 use crate::failover::evidence::Pair;
 use crate::failover::record::Binding;
 use crate::failover::restart::LocalSource;
@@ -519,14 +519,16 @@ pub(crate) fn counted(pattern: &super::super::cell::pattern::Pattern) -> Pattern
     }
 }
 
-/// `carried` returns the tenure's pattern once the sizing and the storage carry it: the workload's acts, and beside
-/// `streaming` the stream's refills that `crash` counts.
+/// `carried` returns the tenure's pattern and its workload's PUT width once the sizing and the storage carry both: the
+/// workload's acts, beside `streaming` the stream's refills that `crash` counts, and the concurrency that the
+/// workload's admitted bytes state. The exercise's shape keeps its own concurrency, and the sizing reads the width
+/// beside it.
 pub(crate) fn carried(
     exercise: &Exercise,
     workload_sha256: &str,
     crash: &Given,
     cpus: Option<Cpus>,
-) -> Result<Pattern, String> {
+) -> Result<(Pattern, u32), String> {
     exercise.supported_under(Composition::Cache { named: None })?;
     let workload = commands::admitted_workload(exercise)?;
     if sha256_of(&workload) != workload_sha256 {
@@ -536,6 +538,10 @@ pub(crate) fn carried(
         ));
     }
     let (acts, shape) = exercise.shaped(&workload, cpus)?;
+    let base = &exercise.base;
+    let width = Workload::parse(&workload)
+        .map(|read| read.plan(&base.run, base.bytes, u64::MAX).shape.concurrency)
+        .map_err(|error| format!("{}: {error}", Reader::name("WORKLOAD")))?;
     if let Some(short) = (shape.classes.iter()).find(|class| class.staged() < VERSION_BYTES) {
         return Err(format!(
             "the sizing: a class of {} bytes; a gated class holds at least {VERSION_BYTES}",
@@ -545,10 +551,14 @@ pub(crate) fn carried(
     let pattern = (crash.refills(&acts))
         .and_then(|refills| counted(&acts).refilling(refills))
         .ok_or("the sizing: the stream's refills pass u64")?;
+    let wide = Wide {
+        shape: &shape,
+        width,
+    };
     let sized =
-        sizing::sized(&shape, pattern, &BOUNDS).map_err(|why| format!("the sizing: {why}"))?;
-    sizing::storage(&shape, pattern, &sized.layout).map_err(|why| format!("the sizing: {why}"))?;
-    Ok(pattern)
+        sizing::sized(&wide, pattern, &BOUNDS).map_err(|why| format!("the sizing: {why}"))?;
+    sizing::storage(&wide, pattern, &sized.layout).map_err(|why| format!("the sizing: {why}"))?;
+    Ok((pattern, width))
 }
 
 fn owner_command(var: Var<'_>) -> i32 {
@@ -874,7 +884,7 @@ pub(super) fn recorded(base: &Base, ordinal: u64, armed: hold::Armed) -> Result<
 /// record over a shape that does not size, pass as they are: the owner's own sizing refuses that tenure.
 pub(super) fn holding(
     mut arming: Arming,
-    shape: &Shape,
+    shape: &Wide<'_>,
     pattern: Pattern,
     park: Box<dyn FnMut()>,
 ) -> Arming {
@@ -894,11 +904,12 @@ fn tenure(
     exercise: &Exercise,
     (ordinal, lock): (u64, OwnerLock),
     (serial, workload_sha256): (&str, &str),
-    (shape, pattern): (&Shape, Pattern),
+    (shape, (pattern, width)): (&Shape, (Pattern, u32)),
     binder: &dyn Owner,
     records: &Records<'_>,
     armed: hold::Armed,
 ) -> bool {
+    let shape = &Wide { shape, width };
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
     let noted = |record: &OpenRecord| open_published(base, ordinal, record, &mut commands::put);
     let hand = Hand {

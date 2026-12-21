@@ -46,7 +46,7 @@ use super::super::cell::shape::Planner;
 use super::super::cell::state;
 use super::ops::{Memory, Wire};
 use super::relay::Relayed;
-use super::sizing::{self, INTERVALS, Pattern, Sized};
+use super::sizing::{self, INTERVALS, Pattern, Sized, Wide};
 use crate::bind::FreshRecords;
 use crate::failover::admission::AdmissionError;
 use crate::failover::attachments::InstanceId;
@@ -275,7 +275,8 @@ pub(crate) struct Gated<'g> {
     pub(crate) ordinal: u64,
     pub(crate) pair: Pair,
     pub(crate) local: FreshRecords<'g>,
-    pub(crate) shape: &'g Shape,
+    /// The exercise's shape beside the PUT width of the tenure's workload, which the sizing, the arena's check and the endpoint read the PUT cap from.
+    pub(crate) shape: &'g Wide<'g>,
     pub(crate) pattern: Pattern,
     pub(crate) seed: u64,
     /// The exercise's key count, which the start's record states beside `seed`.
@@ -1182,7 +1183,7 @@ fn carried(
 const RECEIVE_RESERVE: u32 = 8;
 
 /// The owner's endpoint for a tenure of `shape` over `arena`. Its one principal runs the whole PUT cap, [`sizing::put_cap`]. The request table holds that cap beside the read-backed slots, the lesser of the shape's read operations and the arena's response buffers over one read's, which is the count the owner's start hands its serve core. Both GET reserves are those slots, and the session and serve slots are the table's.
-pub(super) fn endpoint(shape: &Shape, arena: &BufferArena<TestPlatform>) -> OwnerConfig {
+pub(super) fn endpoint(shape: &Wide<'_>, arena: &BufferArena<TestPlatform>) -> OwnerConfig {
     let values = shape.values();
     let response = arena.config().pool(PoolKind::ReadResponse).count;
     let backed = crate::net::read_backed(values.read_ops, response, values.read_ahead);
