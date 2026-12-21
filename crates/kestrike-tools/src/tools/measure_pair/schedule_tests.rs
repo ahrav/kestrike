@@ -1539,9 +1539,11 @@ fn a_gap_of_orders_one_wider_than_the_read_backs_is_refused() {
 #[test]
 fn a_file_whose_first_order_is_not_zero_is_refused() {
     let base = driver();
-    let (first, last) = (rows(&base, "load").start, rows(&base, "saturation").end);
+    let first = rows(&base, "load").start;
     assert_eq!(number(&base[first], 10), 0, "the fixture counts from 0");
-    let rows = (first..last).filter(|at| base[*at].starts_with('['));
-    let moved = rows.fold(base.clone(), |lines, at| counted_on(&lines, at..at + 1, 1));
+    let phases = ["load", "steady", "saturation"].into_iter();
+    let moved = phases.fold(base.clone(), |lines, name| {
+        counted_on(&lines, rows(&lines, name), 1)
+    });
     off_the_count(&moved, first, 1, 0);
 }
