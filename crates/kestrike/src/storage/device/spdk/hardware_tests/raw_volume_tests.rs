@@ -4760,8 +4760,10 @@ fn a_run_ends_at_whichever_reading_finds_the_device_lost() {
 }
 
 /// The sentence by which the rig refuses a page asked at a part's open while a command is outstanding. The
-/// refusal stands ahead of the clock's read and of every call of the driver: the driver's call log is as
-/// long behind it as ahead of it.
+/// refusal stands ahead of the clock's read, of every call of the driver and of the page's request: the
+/// driver's call log is as long behind it as ahead of it, and the driver holds no request to serve. A
+/// request makes no call of the driver, so the helper reads the driver's own request flag through the
+/// handle. That read clears the flag, and it is the helper's last act on the handle.
 fn refused_page(rig: &mut Rig<'_, '_, ScriptedDisk>, pages: &mut Pages) -> &'static str {
     let logged = || SCRIPT.with_borrow(|script| script.handles.len());
     let ahead = logged();
@@ -4773,7 +4775,25 @@ fn refused_page(rig: &mut Rig<'_, '_, ScriptedDisk>, pages: &mut Pages) -> &'sta
         ahead,
         "no call of the driver ahead of the refusal"
     );
+    assert!(
+        !pages.handle.0.take_request(),
+        "no request of the driver ahead of the refusal"
+    );
     *ended.downcast::<&str>().unwrap()
+}
+
+/// PAGE: [`refused_page`] tells a rig that sets the driver's request flag ahead of its refusal. Such a rig
+/// makes no call of the driver and reads no clock, so neither the call log nor the clock shows it. The case
+/// sets the flag through the handle ahead of the refused page, as that rig would, and the helper's read of
+/// the flag ends the case.
+#[test]
+#[should_panic(expected = "no request of the driver ahead of the refusal")]
+fn a_request_set_ahead_of_a_refused_page_ends_the_refused_page_s_case() {
+    let (arena, mut disk) = scripted("page-flag", 256 << 10);
+    let (mut rig, mut pages) = paged_rig(&mut disk, &arena);
+    assert!(rig.start(row(0, 0, 0), false, &stepped()).unwrap());
+    pages.handle.request();
+    refused_page(&mut rig, &mut pages);
 }
 
 /// PAGE: no page is asked with a row's command outstanding. A read is started and a page asked beside it:
