@@ -268,9 +268,11 @@
     "crate": "kestrike",
     "target": "kestrike",
     "tests": [
+      "native::hosted::boundary::calls_tests::a_runtime_stopped_with_no_handle_given_keeps_nothing_behind_its_stop",
       "native::hosted::boundary::calls_tests::a_start_at_another_size_or_version_reads_the_head_words_alone_and_writes_nothing",
       "native::hosted::boundary::calls_tests::a_stop_spends_its_runtime_once_and_the_handle_s_calls_stay_behind_it",
       "native::hosted::boundary::calls_tests::every_refused_argument_of_a_start_calls_no_start_and_writes_nothing",
+      "native::hosted::boundary::calls_tests::the_counters_call_at_another_size_writes_nothing_and_the_own_size_then_reads",
       "native::hosted::boundary::configuration_tests::a_null_pointer_beside_no_count_is_the_empty_list_or_path",
       "storage::device::arena_tests::a_failure_at_every_phase_releases_the_mapping_once",
       "storage::device::nic_tests::a_held_buffer_refuses_a_mutable_view",
