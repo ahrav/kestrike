@@ -13,7 +13,11 @@
 //!
 //! A third case runs the two commands that create a file of a run, `measure-drive dry` and
 //! `measure-pair lines --record`, each in a child whose file mode mask is 000: the samples file
-//! and the record hold no permission bit outside 0644.
+//! and the record hold no permission bit outside 0644. The dry run's standard output is the one
+//! line of the digest of the file it closed, which `measure-pair lines` takes as the file's
+//! stated digest, and a dry run whose standard output takes no byte, the full device, a
+//! descriptor open for reading alone or a file at the child's soft file size limit, exits 1,
+//! as does one whose samples file that limit stops.
 //!
 //! A fourth case starts the command in a scratch working directory with a record of one name:
 //! the record stands in that directory.
@@ -308,6 +312,23 @@ fn words<'a>(words: &[&'a str], paths: &[&'a Path]) -> Vec<&'a OsStr> {
         .collect()
 }
 
+/// The full device, opened for writing with no entry created, no byte cut and no link
+/// followed, and held on the opened descriptor to the character device 1:7, so the child
+/// that takes the descriptor writes to that device and to no entry a path names by then.
+fn full_device() -> fs::File {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
+    let flags = libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY;
+    let mut options = fs::OpenOptions::new();
+    let full = options.write(true).custom_flags(flags).open("/dev/full");
+    let full = full.expect("the full device opens for writing");
+    let status = full.metadata().expect("the descriptor's status reads");
+    assert!(
+        status.file_type().is_char_device() && status.rdev() == libc::makedev(1, 7),
+        "/dev/full is the character device 1:7"
+    );
+    full
+}
+
 /// `measure-drive dry` creates its samples file and `measure-pair lines --record` its record
 /// with the mode 0644 at most: each open asks for that mode, so the file holds no write bit of
 /// the group or of others whatever the mask. Each command runs in a child whose mask is 000,
@@ -315,10 +336,13 @@ fn words<'a>(words: &[&'a str], paths: &[&'a Path]) -> Vec<&'a OsStr> {
 /// dry run come from the binary's own `measure-tape tape` and `measure-drive plan`, and the
 /// record is the one `measure-pair` writes for the dry run's samples file. The case writes the
 /// workload file, the tape and the plan itself, and fails ahead of each where the test
-/// process's soft file size limit is below that file's length.
+/// process's soft file size limit is below that file's length. The mask alone decides the
+/// modes: the case clears the default access list of its scratch directory, which a new file
+/// would take its bits from in the mask's place.
 #[test]
 fn a_samples_file_and_a_record_created_under_a_mask_of_000_hold_no_bit_outside_0644() {
     let scratch = Scratch::within(scratch_root(), "measure-pair");
+    crate::pre_push_checks::row_place::clear_default_list(&scratch.0);
     let at = |name: &str| scratch.0.join(name);
     let (workload, plan, tape) = (at("workload.json"), at("plan.txt"), at("tape.jsonl"));
     let (samples, record, witness) = (at("samples.jsonl"), at("record.json"), at("witness"));
@@ -342,18 +366,155 @@ fn a_samples_file_and_a_record_created_under_a_mask_of_000_hold_no_bit_outside_0
         &["--plan", "--tape", "--samples"],
         &[&plan, &tape, &samples],
     ));
-    unmasked(&witness, &dry);
+    let printed = unmasked(&witness, &dry);
     let held = mode(&samples);
     assert_eq!(held & !0o644, 0, "the samples file's mode {held:o}");
+    // The dry run prints one line and nothing else: the SHA-256 of the bytes it wrote, here by
+    // the tools crate's own SHA-256, another implementation than the library the dry run
+    // hashes its bytes with.
+    let bytes = fs::read(&samples).expect("the samples file reads");
+    let digest = kestrike_tools::measure::sha256::hex(&bytes);
+    assert_eq!(printed, format!("samples_sha256 {digest}\n"));
 
     let mut lines = vec![OsStr::new("measure-pair"), OsStr::new("lines")];
     lines.extend(words(
         &["--workload", "--samples", "--record"],
         &[&workload, &samples, &record],
     ));
+    lines.extend([OsStr::new("--samples-sha256"), OsStr::new(&digest)]);
     unmasked(&witness, &lines);
     let held = mode(&record);
     assert_eq!(held & !0o644, 0, "the record's mode {held:o}");
+
+    // A dry run whose line is not printed whole exits 1: its standard output is the full
+    // device, which takes no byte, handed to the child as the descriptor the case opened and
+    // checked. The samples file it closed stands.
+    let unprinted = at("unprinted.jsonl");
+    let mut full = Command::new(BINARY);
+    full.arg(tree())
+        .args(["measure-drive", "dry"])
+        .args(words(
+            &["--plan", "--tape", "--samples"],
+            &[&plan, &tape, &unprinted],
+        ))
+        .process_group(0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(full_device()))
+        .stderr(Stdio::piped());
+    waitable().unwrap_or_else(|reason| panic!("the run is not started: {reason}"));
+    let output = bounded_started(full.spawn().expect("the run starts"), WITHIN);
+    let notes = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert_eq!(output.status.code(), Some(1), "{notes}");
+    let unwritten = "measure-drive: the line samples_sha256 is not printed whole: ";
+    assert!(notes.starts_with(unwritten), "{notes}");
+    assert_eq!(fs::read(&unprinted).expect("the file stands"), bytes);
+
+    // So does a dry run whose standard output is open for reading alone, whose refusal of a
+    // write the standard library's own handle takes as done. The shell opens the null device
+    // for reading as the child's standard output: a descriptor opened so takes no write,
+    // whatever entry the path names. The samples file the run closed stands.
+    let unwritable = at("unwritable.jsonl");
+    let mut refused = Command::new("/bin/sh");
+    refused
+        .args(["-c", "exec \"$@\" 1< /dev/null", "sh", BINARY])
+        .arg(tree())
+        .args(["measure-drive", "dry"])
+        .args(words(
+            &["--plan", "--tape", "--samples"],
+            &[&plan, &tape, &unwritable],
+        ));
+    let output = bounded(refused, WITHIN);
+    let notes = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert_eq!(output.status.code(), Some(1), "{notes}");
+    assert!(notes.starts_with(unwritten), "{notes}");
+    assert_eq!(fs::read(&unwritable).expect("the file stands"), bytes);
+
+    // The digest is read through the handle the run created the file with, so a mask that
+    // leaves the file no permission bit takes nothing from the line: the run writes the same
+    // bytes and prints their digest.
+    let unread = at("unread.jsonl");
+    let mut masked = Command::new("/bin/sh");
+    masked
+        .args(["-c", "umask 777; exec \"$@\"", "sh", BINARY])
+        .arg(tree())
+        .args(["measure-drive", "dry"])
+        .args(words(
+            &["--plan", "--tape", "--samples"],
+            &[&plan, &tape, &unread],
+        ));
+    let output = bounded(masked, WITHIN);
+    let notes = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert_eq!(output.status.code(), Some(0), "{notes}");
+    assert_eq!(mode(&unread), 0, "the mask leaves the file no bit");
+    let line = String::from_utf8_lossy(&output.stdout).into_owned();
+    assert_eq!(line, format!("samples_sha256 {digest}\n"));
+
+    // A line that a soft file size limit stops exits 1 as well. Standard output is opened for
+    // append on a file already at the child's limit, which the samples file stays under, and
+    // the child starts with SIGXFSZ unblocked at its default action, under which the signal
+    // ends a run that has not caught it. The samples file it closed stands.
+    soft_file_size_at_least(OUTPUT_BYTES);
+    let under = u64::try_from(bytes.len()).expect("a length") < OUTPUT_BYTES;
+    assert!(under, "the samples file stays under the limit");
+    let (limited, printed) = (at("limited.jsonl"), at("printed"));
+    let mut command = Command::new(BINARY);
+    command
+        .arg(tree())
+        .args(["measure-drive", "dry"])
+        .args(words(
+            &["--plan", "--tape", "--samples"],
+            &[&plan, &tape, &limited],
+        ))
+        .process_group(0)
+        .stdin(Stdio::null())
+        .stdout(sized(&printed))
+        .stderr(Stdio::piped());
+    started(&mut command, libc::SIG_DFL, Some(OUTPUT_BYTES));
+    waitable().unwrap_or_else(|reason| panic!("the run is not started: {reason}"));
+    let output = bounded_started(command.spawn().expect("the run starts"), WITHIN);
+    let status = output.status;
+    assert_eq!(status.signal(), None, "a signal ended the run: {status}");
+    let notes = String::from_utf8_lossy(&output.stderr).into_owned();
+    let too_large = format!("{unwritten}File too large (os error 27)\n");
+    assert_eq!((status.code(), notes), (Some(1), too_large));
+    let length = fs::metadata(&printed).expect("the output file's length reads");
+    assert_eq!(length.len(), OUTPUT_BYTES, "no line is written");
+    assert_eq!(fs::read(&limited).expect("the file stands"), bytes);
+
+    // A samples file that a soft file size limit stops exits 1 with no line. The child's limit
+    // is one byte under the length of the file a run writes, its standard output is a pipe,
+    // which no file size limit holds, and SIGXFSZ is at its default action as it starts. The
+    // run names the samples file's write, and the file stands cut at the limit.
+    let whole = u64::try_from(bytes.len()).expect("a length");
+    let cut = at("cut.jsonl");
+    let mut command = Command::new(BINARY);
+    command
+        .arg(tree())
+        .args(["measure-drive", "dry"])
+        .args(words(
+            &["--plan", "--tape", "--samples"],
+            &[&plan, &tape, &cut],
+        ))
+        .process_group(0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    started(&mut command, libc::SIG_DFL, Some(whole - 1));
+    waitable().unwrap_or_else(|reason| panic!("the run is not started: {reason}"));
+    let output = bounded_started(command.spawn().expect("the run starts"), WITHIN);
+    let status = output.status;
+    assert_eq!(status.signal(), None, "a signal ended the run: {status}");
+    let notes = String::from_utf8_lossy(&output.stderr).into_owned();
+    let unwritten = "measure-drive: the samples file is not written whole: ";
+    let too_large = format!("{unwritten}File too large (os error 27)\n");
+    assert_eq!((status.code(), notes), (Some(1), too_large));
+    assert_eq!(output.stdout, b"", "no line is printed");
+    let held = fs::read(&cut).expect("the cut file stands");
+    assert_eq!(
+        held,
+        bytes[..bytes.len() - 1],
+        "the file is cut at the limit"
+    );
 }
 
 /// `printed` runs `kestrike-tools <checkout>` with `words` and returns its standard output. The
