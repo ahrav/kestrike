@@ -800,7 +800,14 @@ impl FileLog {
                 ),
             )
         };
-        let owner = owner()?;
+        let owner = owner().map_err(|error| {
+            io::Error::new(
+                error.kind(),
+                format!(
+                    "it holds marks and the lookup of the log's user at /proc/self failed: {error}"
+                ),
+            )
+        })?;
         let held = crate::bind::HeldDirectory::duplicate(directory)?;
         let file = held.regular(&self.name, true).map_err(refused)?;
         let bytes =

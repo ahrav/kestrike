@@ -1440,6 +1440,41 @@ fn a_failed_lookup_of_the_log_s_user_is_told_from_a_lost_log_and_leaves_the_file
     std::fs::remove_dir_all(&directory).unwrap();
 }
 
+#[test]
+fn a_failed_lookup_of_the_log_s_user_in_the_sweep_keeps_the_marked_stage_and_names_the_lookup() {
+    use std::os::fd::AsFd;
+
+    let directory = crate::scratch::own_dir(&std::env::temp_dir(), "watermark-swept", 0o700);
+    let (path, staged) = (directory.join("mark"), directory.join("mark.tmp"));
+    put(&path, V2);
+    put(&staged, V2);
+    let held = std::fs::File::open(&directory).unwrap();
+    let log = FileLog::new(path.clone()).unwrap();
+    super::OWNER_ERRNO.set(Some(libc::ENOENT));
+    let kept: Vec<String> = log
+        .swept(held.as_fd())
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(super::OWNER_ERRNO.take(), None, "the lookup ran");
+    let stands = [&path, &staged].map(|file| std::fs::read(file).unwrap() == V2);
+    let cleared = log.swept(held.as_fd()).len();
+    let left = (staged.exists(), std::fs::read(&path).unwrap() == V2);
+    std::fs::remove_dir_all(&directory).unwrap();
+    let named = "kept the staging entry \"mark.tmp\": its read failed: it holds marks and the lookup of the log's \
+                 user at /proc/self failed: No such file or directory (os error 2)";
+    assert_eq!(
+        (kept, stands),
+        (vec![named.to_owned()], [true, true]),
+        "(the reports, the log and the stage hold their bytes)"
+    );
+    assert_eq!(
+        (cleared, left),
+        (0, (false, true)),
+        "control: the sweep behind a lookup that passes"
+    );
+}
+
 /// A whole record replaces whatever file its path names at its rename: the look at the record's name that a
 /// converting reload asks of the writer is that reload's alone. A record over a path that another writer's file
 /// took while the record staged its own, and one over a path renamed aside in the same window, return `Ok` and
