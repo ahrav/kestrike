@@ -1132,6 +1132,65 @@ fn a_standby_bound_through_the_directory_to_the_owner_s_instance_takes_no_fence(
     }
 }
 
+/// A bystander's recorded attach pair keeps it eligible for lookup after `EventKind::Detach` or
+/// `EventKind::Force`, and the directory names its instance. When the owner entry binds the bystander's instance,
+/// the nominated fence returns `Alarm(Binding)` for `Step::End`, the owner entry stays live at `seq`, and the
+/// bystander's detach call count stays at zero. When the entry binds the owner's own instance, `Step::End`
+/// advances.
+#[test]
+fn an_owner_instance_a_paired_bystander_holds_through_the_directory_behind_its_marker_takes_no_fence()
+ {
+    use crate::failover::evidence::Pair;
+    use crate::failover::records::{ERA, RecordedPair};
+    for marker in [EventKind::Detach, EventKind::Force] {
+        for shares in [true, false] {
+            let (mut cell, owner) = fenced_cell();
+            let standby = cell.shard(1).standby.unwrap();
+            let third = bystander(&cell);
+            let seq = cell.volume(1).live(owner).unwrap();
+            let bound = match shares {
+                true => instance(third.get()),
+                false => instance(owner.get()),
+            };
+            plant_volume(&cell, 1, |held| {
+                let own = held.events.iter_mut().find(|entry| entry.seq == seq);
+                own.unwrap().instance = Some(bound);
+                let attach = held.push(EventKind::Attach, third, ERA).unwrap();
+                let n = third.get();
+                let pair = Pair {
+                    key: held.attach_key(third).unwrap(),
+                    ..crate::failover::evidence_tests::pair(n as u8, n as u32, n as u32)
+                };
+                (held.pairs).push(RecordedPair {
+                    host: third,
+                    pair,
+                    attach,
+                });
+                held.push(marker, third, ERA).unwrap();
+            });
+            let held = cell.volume(1);
+            assert!(held.live(third).is_none() && held.bound_by_lookup(third));
+            let mut outcomes = Vec::new();
+            for _ in 0..40 {
+                outcomes.extend(nominated_tick(&mut cell, standby, FRESH_US).1);
+            }
+            let ended = outcomes.iter().any(advanced_end(owner));
+            assert_eq!(ended, !shares, "{marker:?}, shares {shares}: {outcomes:?}");
+            if shares {
+                let refused = |outcome: &Outcome| {
+                    matches!(outcome.step, Step::End { host, .. } if host == owner)
+                        && outcome.verdict == Verdict::Alarm(Reason::Binding)
+                };
+                assert!(outcomes.iter().any(refused), "{marker:?}: {outcomes:?}");
+                assert!(!outcomes.iter().any(requested(owner)), "{marker:?}");
+                assert_eq!(detach_calls(&cell, third), 0);
+                assert_eq!(cell.volume(1).live(owner), Some(seq));
+            }
+            cell.clean();
+        }
+    }
+}
+
 #[test]
 fn a_refused_takeover_attempt_starts_no_fence_and_a_running_one_does() {
     use crate::failover::report::RecoveryCheck;

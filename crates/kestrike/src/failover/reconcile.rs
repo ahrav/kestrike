@@ -3792,9 +3792,8 @@ fn shares_instance(held: &VolumeRecord, seq: u32, instance: InstanceId) -> bool 
 }
 
 /// `owner_shares_instance` checks whether detaching `owner`'s recorded instance would also detach another host's
-/// attachment. Another host's attach or paired entry can bind the instance directly ([`shares_instance`]). A live
-/// or paired host can also bind the instance through `peers` when `held.bound_by_lookup(host)` permits lookup and
-/// every row for that host names the instance.
+/// attachment: [`shares_instance`] checks for a shared binding in `held`, and [`lookup_holds`] checks for a host
+/// that holds the instance through `peers`.
 pub(crate) fn owner_shares_instance(held: &VolumeRecord, owner: Host, peers: &[Peer]) -> bool {
     let Some((seq, entry)) = held.latest_entry(owner) else {
         return false;
@@ -3802,18 +3801,21 @@ pub(crate) fn owner_shares_instance(held: &VolumeRecord, owner: Host, peers: &[P
     let Some(instance) = entry.instance else {
         return false;
     };
-    let protected = |host: Host| {
-        let pinned = |(at, _): (u32, &AttachmentEvent)| held.pinned(host, at).is_some();
-        held.live(host).is_some() || held.latest_entry(host).is_some_and(pinned)
-    };
-    let looked_up = |host: Host| {
-        let mut rows = peers.iter().filter(|peer| peer.host == host);
-        rows.all(|peer| peer.instance == instance) && held.bound_by_lookup(host) && protected(host)
-    };
-    let mut named = peers
-        .iter()
-        .filter(|peer| peer.host != owner && peer.instance == instance);
-    shares_instance(held, seq, instance) || named.any(|peer| looked_up(peer.host))
+    shares_instance(held, seq, instance) || lookup_holds(held, peers, owner, instance)
+}
+
+/// Whether a host other than `except` holds `instance` through `peers`, the caller's directory lookup. For a host
+/// that satisfies `VolumeRecord::bound_by_lookup` and is live or satisfies `VolumeRecord::records_pair_of`, a
+/// detach guard treats every instance that host's rows name as held, so it reads an ambiguous lookup as a
+/// binding.
+fn lookup_holds(held: &VolumeRecord, peers: &[Peer], except: Host, instance: InstanceId) -> bool {
+    let protected = |host: Host| held.live(host).is_some() || held.records_pair_of(host);
+    peers.iter().any(|peer| {
+        peer.host != except
+            && peer.instance == instance
+            && held.bound_by_lookup(peer.host)
+            && protected(peer.host)
+    })
 }
 
 /// The latest entry of `host` in `held` with its instance when that entry is gone and binds an instance no attach or

@@ -435,6 +435,86 @@ fn a_deposition_refuses_an_owner_entry_whose_instance_the_standby_s_entry_binds(
     }
 }
 
+fn depositions_under(
+    bound: InstanceId,
+    edit: impl FnOnce(&mut VolumeRecord),
+    peers: &[Peer],
+) -> [Option<ReconcileError>; 2] {
+    let store = world();
+    let owner = shard_now(&store).owner;
+    rewrite_volume(&store, |volume| {
+        edit(volume);
+        let own = volume.events.iter_mut().find(|event| event.host == owner);
+        own.unwrap().instance = Some(bound);
+    });
+    let mut steps = steps(&store);
+    let gate = StandbyGate::qualified();
+    let target = Target::of(&shard_now(&store));
+    let live = steps.deposition(&gate, shard(), target, c_host(), peers);
+    rewrite_volume(&store, |volume| {
+        let own = volume.events.iter_mut().find(|event| event.host == owner);
+        own.unwrap().kind = EventKind::Ended;
+    });
+    assert!(volume_now(&store).pinned(owner, 0).is_some());
+    let ended = steps.deposition(&gate, shard(), target, c_host(), peers);
+    [live.err(), ended.err()]
+}
+
+fn row(host: Host, instance: InstanceId) -> Peer {
+    Peer { host, instance }
+}
+
+/// B's recorded attach pair keeps B eligible for lookup after `EventKind::Detach` or `EventKind::Force`. The
+/// deposition returns `ReconcileError::Conflict` when B's row names the instance a live or ended owner entry
+/// binds, and succeeds when B's row names another instance.
+#[test]
+fn a_deposition_refuses_an_owner_instance_a_paired_host_holds_through_the_lookup_behind_its_marker()
+{
+    use crate::failover::records::RecordedPair;
+    use crate::failover::takeover::tests::b_pair;
+    let held = instance_of(b_host());
+    for marker in [EventKind::Detach, EventKind::Force] {
+        let behind = |volume: &mut VolumeRecord| {
+            let attach = volume.push(EventKind::Attach, b_host(), ERA).unwrap();
+            let pair = b_pair();
+            (volume.pairs).push(RecordedPair {
+                host: b_host(),
+                pair,
+                attach,
+            });
+            volume.push(marker, b_host(), ERA).unwrap();
+            assert!(volume.live(b_host()).is_none() && volume.bound_by_lookup(b_host()));
+        };
+        let shared = depositions_under(held, behind, &[row(b_host(), held)]);
+        assert_eq!(shared, [Some(ReconcileError::Conflict); 2], "{marker:?}");
+        let apart = depositions_under(held, behind, &[row(b_host(), instance_of(d_host()))]);
+        assert_eq!(apart, [None; 2], "{marker:?}");
+    }
+}
+
+/// The deposition returns `ReconcileError::Conflict` in either row order when either C row names the instance a
+/// live or ended owner entry binds. The deposition succeeds when both C rows agree on another instance.
+#[test]
+fn a_deposition_reads_lookup_rows_that_disagree_as_a_hold_of_each_instance_they_name() {
+    let unbound = |volume: &mut VolumeRecord| {
+        let standby = volume
+            .events
+            .iter_mut()
+            .find(|event| event.host == c_host());
+        standby.unwrap().instance = None;
+    };
+    let (held, other) = (instance_of(c_host()), instance_of(d_host()));
+    for rows in [
+        [row(c_host(), held), row(c_host(), other)],
+        [row(c_host(), other), row(c_host(), held)],
+    ] {
+        let shared = depositions_under(held, unbound, &rows);
+        assert_eq!(shared, [Some(ReconcileError::Conflict); 2], "{rows:?}");
+    }
+    let agreed = [row(c_host(), other), row(c_host(), other)];
+    assert_eq!(depositions_under(held, unbound, &agreed), [None; 2]);
+}
+
 #[test]
 fn a_deposition_refuses_another_target_as_stale() {
     let later = |target: Target| {
