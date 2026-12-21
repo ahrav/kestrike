@@ -729,28 +729,37 @@ impl<'s> PortBoard<'s> {
     }
 
     /// The loan's look at its transport's port, behind the transport's reclaim: `valid` says whether the port's link is up and no recovery of it began, and `read` reads the port's counts. A RECOVERY ENDS THE PORT'S COUNTS: the first look that finds the port not valid has the turn write all seven absent, and no later look reads. A valid port is read where this turn asked, and the instant is the clock's ahead of the read's first device call.
+    #[inline]
     fn look(&self, valid: bool, read: impl FnOnce() -> PortCounts) {
-        if self.ended.get() {
-            return;
+        if !self.ended.get() && (!valid || self.asked.get()) {
+            self.write(valid, read);
         }
-        if !valid {
-            self.ended.set(true);
-            self.seen.set(PortRead::default());
-            self.fresh.set(true);
-        } else if self.asked.take() {
-            let read_us = self.shell.lock.now_us();
+    }
+
+    /// A look's write of the seven for its turn's report: the read of a valid port that a turn asked, dated ahead of its first device call, or the end of the counts of a port that is not valid. It stands out of line, so each look that writes nothing, which is all but one a second, makes no call and keeps no register.
+    #[cold]
+    #[inline(never)]
+    fn write(&self, valid: bool, read: impl FnOnce() -> PortCounts) {
+        let seen = if valid {
+            self.asked.set(false);
+            let read_us = Some(self.shell.lock.now_us());
             let counts = read();
-            self.seen.set(PortRead {
-                counts,
-                read_us: Some(read_us),
-            });
-            self.fresh.set(true);
-        }
+            PortRead { counts, read_us }
+        } else {
+            self.ended.set(true);
+            PortRead::default()
+        };
+        self.seen.set(seen);
+        self.fresh.set(true);
     }
 
     /// What this turn's report writes of the port: a read's six counts with its instant, all seven absent, or, as in a turn with no read and no recovery, nothing.
     fn end(&self) -> Option<PortRead> {
-        self.fresh.take().then(|| self.seen.get())
+        if !self.fresh.get() {
+            return None;
+        }
+        self.fresh.set(false);
+        Some(self.seen.get())
     }
 }
 
