@@ -300,8 +300,15 @@ Read each result as follows.
 ```sh
 campaign findings --state "$STATE"
 campaign triage --state "$STATE" --from-run <finding> --step replay
-sim_worker --narrate BUNDLE --output FILE --events
+env -i LD_LIBRARY_PATH="$ARCHIVE/lib" "$ARCHIVE/worker" \
+  --narrate BUNDLE --output FILE --events
 ```
+
+The narrative form is the archived worker's own: no `campaign` command
+starts it, and no program named `sim_worker` is installed. Start the
+worker of the finding's pinned archive as
+[the triage of a fuzz finding](#triage-a-fuzz-finding) starts it, with
+the finding's bundle as BUNDLE and a new file as FILE.
 
 The table lists the results with a fixed reading. Examine any other result
 once, such as a verified `engine` or `truncated` finding, a limit class, or a
