@@ -8743,12 +8743,12 @@ fn a_store_regression_observed_while_covering_withdraws_the_authority_in_that_ca
     });
 }
 
-/// The store shows the held entry's page saturated beside an entry under a fence one below the tenure's session, as
-/// a store that lost the tenure's fence write does, and rejects the entry's page write for its size. The fencing
-/// reads the page again through a client that holds no mark of it and answers the regression ahead of the form
-/// check. The call returns that regression as the withdrawal, leaves the authority withdrawn for the regression with
-/// peer 0's session ended, drops the one held entry before it returns, leaves `acknowledged` empty in that call and
-/// the next, commits no write of the page and keeps the owner's sent count where it was.
+/// The store shows the held entry's page saturated beside an entry under a fence one below the tenure's session, to
+/// model a lost fence write, and rejects the entry's page write for its size. The fencing reads the page again through
+/// a client that holds no mark of it and answers the regression ahead of the form check. The call returns that
+/// regression as the withdrawal, leaves the authority withdrawn for the regression with peer 0's session ended, drops
+/// the one held entry before it returns, leaves `acknowledged` empty in that call and the next, commits no write of
+/// the page, does not withdraw the client that read and keeps the owner's sent count where it was.
 #[test]
 fn a_reread_below_the_tenures_fence_while_covering_withdraws_the_authority_in_that_call() {
     use super::put_tests::scene;
@@ -8794,6 +8794,7 @@ fn a_reread_below_the_tenures_fence_while_covering_withdraws_the_authority_in_th
         for (call, answer) in [("the call", Err(regression)), ("the next call", Ok(()))] {
             let covered = (scene.owner).cover_pending(&mut lane, &mut acknowledged, now);
             assert_eq!(covered, answer, "the answer of {call}");
+            assert!(!lane.withdrawn(), "the regression is the fencing's");
             let report = scene.owner.authority_report();
             assert_eq!(
                 (

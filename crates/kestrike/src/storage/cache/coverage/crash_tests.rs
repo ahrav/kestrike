@@ -1115,9 +1115,9 @@ fn a_page_reply_applies_only_to_the_request_its_fencing_awaits() {
     );
 }
 
-/// A re-read of a fenced page that passes the form check and shows a fence below the tenure's session at a higher
-/// version is a store regression: on a client that holds no mark of the page, the step withdraws with a regression,
-/// adopts nothing and acknowledges nothing.
+/// A re-read of a fenced page that shows a fence below the tenure's session at a higher version is a store
+/// regression: on a client that holds no mark of the page, the step withdraws with a regression, adopts nothing and
+/// acknowledges nothing. The page planted here is valid in every other respect.
 #[test]
 fn a_reread_below_the_tenures_fence_withdraws_as_a_regression() {
     let store = seeded();
@@ -1164,13 +1164,7 @@ fn a_reread_of_a_saturated_page_that_holds_entries_withdraws_as_malformed() {
         entries: super::encode_entries(&[entry(0, 1, 2)]),
     };
     let malformed = Withdraw::Malformed { page: 0 };
-    reread_of_a_planted_page_withdraws(
-        "the tenure's own fence",
-        &record(),
-        None,
-        planted,
-        malformed,
-    );
+    reread_of_a_planted_page_withdraws("own fence", &record(), None, planted, malformed);
 }
 
 /// One fence below the session of the tenure that fences in the re-read cases.
@@ -1188,10 +1182,10 @@ fn regressed() -> Withdraw {
 /// fences both pages under one session, `planted` is written as page 0 by an exact-version write on the store double,
 /// and a coverage write of page 0 runs through a client that holds no mark of the page. Under `limit`, the store's
 /// size limit set behind the plant, the store rejects that write for its size and the re-read is the one ahead of the
-/// saturated write; with none the write fails its condition and re-reads. The write answers `answer`, whole. The
+/// saturated write; with none the write fails its condition and re-reads. The write answers `Err(answer)`, whole. The
 /// page's known value, the stored page and both pages' commit counts are as they were, the fencing answers no
-/// coverage, its held coverage equals that of a fencing which holds the write's own entry alone, and a write on
-/// page 1 returns the same answer, latched.
+/// coverage, its held coverage equals that of a fencing which holds the write's own entry alone, the client that read
+/// is not withdrawn, and a write on page 1 returns the same answer, latched.
 fn reread_of_a_planted_page_withdraws(
     row: &str,
     record: &ShardRecord,
@@ -1225,6 +1219,7 @@ fn reread_of_a_planted_page_withdraws(
         Err(answer),
         "{row}: the re-read of the planted page"
     );
+    assert!(!lane.withdrawn(), "{row}: the answer is the fencing's");
     assert_eq!(fencing.known(0), Some(&known), "{row}");
     assert!(fencing.coverage().is_none(), "{row}: the answer latches");
     let mut held = Fencing::new(record, &earlier(), INTERVALS).unwrap();
@@ -1320,12 +1315,9 @@ fn a_reread_of_a_saturated_page_that_holds_entries_below_the_fence_withdraws_as_
 /// regression one fence below the tenure's session (row two). The saturated write commits under neither row.
 #[test]
 fn a_reread_behind_a_size_rejection_refuses_a_saturated_page_that_holds_entries() {
+    let malformed = Withdraw::Malformed { page: 0 };
     for (row, fence, answer) in [
-        (
-            "the tenure's own fence",
-            earlier().get(),
-            Withdraw::Malformed { page: 0 },
-        ),
+        ("own fence", earlier().get(), malformed),
         ("one fence below", below(), regressed()),
     ] {
         let planted = CoveragePage {
