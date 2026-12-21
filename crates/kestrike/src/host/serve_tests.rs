@@ -2427,11 +2427,12 @@ fn a_held_bring_up_whose_hand_over_fails_returns_the_final_status_unpublished() 
     }
 }
 
-/// The control on the other side of HELD-LOAD: a bring-up that holds with no refused load hands over no final
-/// status. C's recorded pair holds the reservation at the bring-up's first Report, so the authority withdraws with
-/// no flip and the bring-up ends `Exit::Held` with the owner returned; the owner reports no refused load,
-/// `held_load_status` builds nothing for the hold, and the bring-up leaves the link's cell empty and returns no
-/// status as not handed over.
+/// The control on the other side of HELD-LOAD: a bring-up that holds with no refused load over a root that reads
+/// no unsupported version hands over no final status. C's recorded pair holds the reservation at the bring-up's
+/// first Report, so the authority withdraws with no flip and the bring-up ends `Exit::Held` with the owner
+/// returned; the owner reports no refused load, so `held_load_status` builds nothing for the hold, its root is
+/// none of an unsupported version, the one hold with no refused load that hands a status over (EARLY-END), and
+/// the bring-up leaves the link's cell empty and returns no status as not handed over.
 #[test]
 fn a_bring_up_held_with_no_refused_load_hands_over_no_final_status() {
     use crate::failover::report::{RecoveryKind, RecoveryStatus};
