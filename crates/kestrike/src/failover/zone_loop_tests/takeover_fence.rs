@@ -1512,30 +1512,65 @@ fn a_marked_owner_whose_instance_another_entry_binds_takes_no_repeat_detach() {
 #[test]
 fn the_fleet_tick_log_holds_each_alarm_only_step_actuate_reports() {
     use crate::net::takeover_history_tests::fleet::degraded::{Kind, Logged};
+    let behind = |survey: &Survey, outcomes: &[Outcome]| -> Vec<(Kind, u32)> {
+        let rows = outcomes[survey.plan().steps.len()..].iter();
+        let row = |outcome: &Outcome| (Kind::of(&outcome.step), outcome.step.shard().get());
+        rows.map(row).collect()
+    };
     let (mut cell, owner) = fenced_cell();
     let standby = cell.shard(1).standby.unwrap();
+    let shard = cell.shard(1).shard;
     fill(&cell, bystander(&cell));
-    let entry = nomination(&cell, FRESH_US);
-    let survey = cell.survey_of(|number| match number == standby.get() {
-        true => vec![entry],
-        false => Vec::new(),
+    let (survey, outcomes) = nominated_tick(&mut cell, standby, FRESH_US);
+    assert_eq!(survey.plan().capped, [Step::End { shard, host: owner }]);
+    let logged = Logged::of(&survey);
+    assert_eq!(logged.refused, behind(&survey, &outcomes));
+    assert_eq!(logged.refused, [(Kind::End, shard.get())]);
+    cell.clean();
+
+    let (mut cell, deposed) = fenced_cell();
+    let standby = cell.shard(1).standby;
+    cell.lose(deposed.get());
+    run(&mut cell, standby, TICKS, |cell| {
+        marked(&cell.volume(1), deposed)
     });
+    assert!(marked(&cell.volume(1), deposed));
+    cell.drops = false;
+    let successor = take_over(&cell, 1);
+    attachments(&mut cell).push(instance(deposed.get()).as_str().to_owned());
+    let detach = Step::Detach {
+        shard,
+        host: deposed,
+    };
+    let (survey, outcomes) = cell.tick();
+    assert_eq!(survey.plan().relisted, [detach]);
+    assert!(
+        !survey.plan().steps.contains(&detach),
+        "{:?}",
+        survey.plan()
+    );
+    let logged = Logged::of(&survey);
+    assert_eq!(logged.refused, behind(&survey, &outcomes));
+    assert_eq!(logged.refused, [(Kind::Detach, shard.get())]);
+    assert_eq!(logged.steps.len(), survey.plan().steps.len());
+    assert!(!logged.fenced.contains(&(Kind::Detach, shard.get())));
+
+    cell.run_until(TICKS, enrolled);
+    let next = cell.shard(1).standby.expect("the successor's standby");
+    fill(&cell, free_host(&cell, &[deposed]));
+    let (survey, outcomes) = nominated_tick(&mut cell, next, FRESH_US);
     let end = Step::End {
-        shard: cell.shard(1).shard,
-        host: owner,
+        shard,
+        host: successor,
     };
     assert_eq!(survey.plan().capped, [end]);
-    let logged = Logged::of(&survey);
-    let outcomes = cell.actuate(&survey);
-    cell.after_actuate();
-    let behind = &outcomes[survey.plan().steps.len()..];
-    let rows: Vec<(Kind, u32)> = (behind.iter())
-        .map(|outcome| (Kind::of(&outcome.step), outcome.step.shard().get()))
-        .collect();
-    assert_eq!(logged.refused, rows);
-    assert!(
-        rows.contains(&(Kind::End, cell.shard(1).shard.get())),
-        "{rows:?}"
+    assert_eq!(survey.plan().relisted, [detach]);
+    let rows = behind(&survey, &outcomes);
+    assert_eq!(Logged::of(&survey).refused, rows);
+    let ordered = [(Kind::End, shard.get()), (Kind::Detach, shard.get())];
+    assert_eq!(
+        rows, ordered,
+        "the EntryCap row stands ahead of the Fence row"
     );
     cell.clean();
 }
