@@ -369,7 +369,8 @@ fn the_tenure_open_confirms_certifies_and_reserves_before_a_fill_publishes() {
     });
 }
 
-/// R1 on the wire. The stage is a warm tenure restarted over its volume, with a client on one link. The lane holds
+/// A warm tenure answers no INVALIDATE of a resident key and refuses a PUT on the wire until its open ends.
+/// The stage is a warm tenure restarted over its volume, with a client on one link. The lane holds
 /// the completion of the open's View for `HELD` rounds behind the client's READY, as a store that answers late
 /// does, so the tenure serves its session with its log required and closed. In those rounds the client's GET of a
 /// restored object completes, its INVALIDATE of that object's key, sent twice, draws no INVALIDATED, and its PUT of
@@ -459,6 +460,13 @@ fn a_warm_tenures_wire_purge_draws_no_answer_and_its_wire_put_is_refused_until_i
                 let exit = duties.turn(owner, now);
                 if running.get() {
                     duties.lane.inline_mut().release();
+                } else {
+                    let log = storage.with_suffix(|log| (log.required(), log.is_open()));
+                    assert_eq!(
+                        (duties.open, duties.lane.inline_mut().held(), log),
+                        (Open::Viewing, 1, Ok((true, false))),
+                        "the lane holds the View's completion, and the log is required and closed"
+                    );
                 }
                 if !opened.get() && log_open(storage) {
                     opened.set(true);

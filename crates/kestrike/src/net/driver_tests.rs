@@ -3477,16 +3477,20 @@ fn end_noting(
     panic!("the operation ends within {rounds} rounds");
 }
 
-/// Sets whether the owner's log stands required with its admission closed, by the hold that a capture pass in flight lays on a log nothing else required. A warm install leaves a log in the same state, required and unopened, from the tenure's first service to the end of its open: a fill's publication and a resident's removal read the one flag, `SuffixLog::required`.
+/// Sets whether the owner's log stands required with its admission closed, by the hold that a capture pass in flight lays on a log nothing else required, and requires both readings of the log behind the call: required and unopened under the hold, and neither behind its lift, since lifting the hold withdraws the requirement and nothing opens this scene's log. A warm install leaves a log in the held state, required and unopened, from the tenure's first service to the end of its open: a fill's publication and a resident's removal read the one flag, `SuffixLog::required`.
 fn hold_log(scene: &Scene<'_, '_>, held: bool) {
     (scene.storage)
         .with_suffix(|log| log.hold(held))
         .expect("the capture mutex is free between two rounds");
-    let required = scene.storage.with_suffix(|log| log.required());
-    assert_eq!(required, Ok(held), "the log is required while it is held");
+    let read = (scene.storage).with_suffix(|log| (log.required(), log.is_open()));
+    assert_eq!(
+        read,
+        Ok((held, false)),
+        "the log is required while it is held, and nothing opens it"
+    );
 }
 
-/// The owner has no answer for an INVALIDATE whose removal its log cannot record: it drops the frame as declined, and the driver sends an INVALIDATE once. The log stands required and closed for 3 ms, thirty rounds of this link, and is free from then on. The invalidate of a resident key that left inside the 3 ms gets no INVALIDATED in them or behind them and ends `Expired` at its deadline, 17 ms after the owner could have recorded its removal. Until then the key is a hit, and an invalidate of its key and interval that the caller submitted beside it stands unsent; that one leaves in the turn that ends the first, and the owner acknowledges it.
+/// The owner has no answer for an INVALIDATE whose removal its log cannot record: it drops the frame as declined, and the driver sends an INVALIDATE once. The log stands required and closed for 3 ms, thirty rounds of this link, and is free from then on. The invalidate of a resident key that left inside the 3 ms gets no INVALIDATED in them or behind them and ends `Expired` at its deadline, 17 ms after the owner could have removed the key. Until then the key is a hit, and an invalidate of its key and interval that the caller submitted beside it stands unsent; that one leaves in the turn that ends the first, and the owner acknowledges it.
 #[test]
 fn an_invalidate_the_owner_cannot_record_gets_no_answer_and_ends_at_its_deadline() {
     let stored = payload(100, 8);
@@ -3507,7 +3511,7 @@ fn an_invalidate_the_owner_cannot_record_gets_no_answer_and_ends_at_its_deadline
             "the invalidate has no terminal while the log is closed"
         );
         hold_log(&scene, false);
-        // From here the owner would record the removal, and no INVALIDATE reaches it: the key stays a hit.
+        // From here the owner would remove the key, and no INVALIDATE reaches it: the key stays a hit.
         let got = scene.submit(key(1), Request::Get, &[], 10_000);
         let hit = end_noting(&mut scene, got, 100, &mut seen);
         assert_eq!(hit.outcome, Outcome::Complete, "the named key is a hit");
@@ -3532,7 +3536,7 @@ fn an_invalidate_the_owner_cannot_record_gets_no_answer_and_ends_at_its_deadline
         assert_eq!(
             (later.outcome, later.admitted_us),
             (Outcome::Acknowledged, Some(ended.decided_us)),
-            "the invalidate behind it leaves in the turn that ends it, and the free log records its removal"
+            "the invalidate behind it leaves in the turn that ends it, and the owner, its log free, acknowledges it"
         );
         scene.drain();
     });
