@@ -4411,7 +4411,9 @@ const VALUED: [&str; 7] = [
 /// a line that runs no test explains no name and stands for no keeper's run. Behind the
 /// command's `--` an option of [`VALUED`] takes the next word as its value, whatever that word
 /// is: the reader takes no command in which such an option stands directly ahead of a word that
-/// opens with `-`, so it reads no option's value as `--skip` or `--exact`. The command
+/// opens with `-`, so it reads no option's value as `--skip` or `--exact`, and none in which
+/// such an option other than `--skip` stands directly ahead of a word that holds `::`, so it
+/// reads no option's value as a name of the command. The command
 /// selects the library's target by `--lib` or by naming no target, a test target by a `--test`
 /// of its own, and the library's target with every test target of the package by `--tests` or
 /// by `--all-targets`. The reader lists no default targets of a package: on a command that names
@@ -4481,7 +4483,10 @@ fn cargo_test(words: &[Word]) -> Option<CargoTest> {
         return None;
     }
     let valued = |word: &Word| VALUED.contains(&word.text.as_str());
-    let taken = |pair: &[Word]| valued(&pair[0]) && pair[1].text.starts_with('-');
+    let taken = |pair: &[Word]| {
+        let path = pair[0].text != "--skip" && pair[1].text.contains("::");
+        valued(&pair[0]) && (pair[1].text.starts_with('-') || path)
+    };
     if words[names..].windows(2).any(taken) {
         return None;
     }

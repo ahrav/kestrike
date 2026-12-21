@@ -7839,6 +7839,25 @@ fn commanded(words: &str) -> Vec<String> {
         .collect()
 }
 
+/// A name of the keeper `crates/kestrike/src/storage/churn_tests.rs`, which the library's target
+/// keeps. No rule reads whether a test of that name exists.
+const CHURN_CASE: &str = "storage::churn_tests::a_name";
+
+/// `sole_witness` appends to the lane script of a scratch top of its own one step that runs
+/// `cargo test --locked` with `words`, where the registry holds no row of the keeper of
+/// [`CHURN_CASE`], and returns the problems of `storage_unit`'s rule. A name of that keeper among
+/// `words` is then the one name a lane holds of it, so the keeper's problem [`NO_LANE`] shows
+/// where the line answers for no keeper.
+fn sole_witness(words: &str) -> Vec<String> {
+    let scratch = Top::new();
+    scratch.edit("scripts/test-registry.json", |registry| {
+        rows(registry).retain(|row| !field(row, "id").starts_with("storage::churn_tests::"));
+    });
+    let line = format!("step extra deadline 1m cargo test --locked {words}\n");
+    append_to(&scratch.scratch.0.join("scripts/rust-lane.sh"), &line);
+    rule(&scratch, super::storage_unit_cited)
+}
+
 /// A test of `host` that `crates/kestrike/src/host/exit_tests.rs` defines: `failover_unit` builds
 /// it and the library's target does not.
 const HOST_CASE: &str = "host::exit_tests::each_exit_kind_either_parks_or_ends_the_process";
@@ -8207,7 +8226,9 @@ fn a_keeper_s_module_whole_on_a_command_of_the_library_s_target_answers_for_its_
 /// them, a backslash or an open quote at the line's end, which carries the command's words into
 /// the next line, an option of the test executable that takes the next word as its value
 /// directly ahead
-/// of `--skip`, which leaves the name behind it a filter, and a second `--`, behind which
+/// of `--skip`, which leaves the name behind it a filter, such an option other than `--skip`
+/// directly ahead of the path, which is then the option's value and no name, and a second `--`,
+/// behind which
 /// the test executable takes `--skip` and the name as filters. Each of the seven options that
 /// take a value stands in a row of its own. A test of `host` is then refused
 /// as one the library's target does not build, though its command names `failover_unit`, and a
@@ -8284,6 +8305,10 @@ fn a_command_that_the_reader_does_not_take_explains_no_name() {
         valued("--format"),
         valued("--shuffle-seed"),
         valued("-Z"),
+        (
+            format!("-p kestrike --test failover_unit -- --logfile {HOST_CASE}"),
+            vec![placed.clone()],
+        ),
         (
             format!("-p kestrike --test \"$TARGET\" -- --exact {HOST_CASE}"),
             vec![placed.clone()],
@@ -8368,7 +8393,6 @@ fn a_command_that_the_reader_does_not_take_explains_no_name() {
 /// A reader that takes either command leaves no problem where its row expects one.
 #[test]
 fn a_command_that_runs_no_test_explains_no_name_and_answers_for_no_keeper() {
-    const CHURN_CASE: &str = "storage::churn_tests::a_name";
     defined("kestrike/src/storage/gate.rs", GATE_CASE);
     let unread = |name: &str| {
         format!(
@@ -8392,22 +8416,41 @@ fn a_command_that_runs_no_test_explains_no_name_and_answers_for_no_keeper() {
     let found: Vec<_> = commands
         .iter()
         .map(|(command, _, _)| {
-            let scratch = Top::new();
-            scratch.edit("scripts/test-registry.json", |registry| {
-                rows(registry)
-                    .retain(|row| !field(row, "id").starts_with("storage::churn_tests::"));
-            });
-            let line =
-                format!("step extra deadline 1m cargo test --locked {command} {CHURN_CASE}\n");
-            append_to(&scratch.scratch.0.join("scripts/rust-lane.sh"), &line);
             (
                 *command,
                 commanded(&format!("{command} {GATE_CASE}")),
-                rule(&scratch, super::storage_unit_cited),
+                sole_witness(&format!("{command} {CHURN_CASE}")),
             )
         })
         .collect();
     assert_eq!(found, commands);
+}
+
+/// Behind the command's `--`, an option of the test executable that takes a value takes the next
+/// word as that value, so a path in that place is no name that the command selects. The reader
+/// takes no command in which such an option other than `--skip` stands directly ahead of a word
+/// that holds `::`. With the registry's rows of the keeper of [`CHURN_CASE`] gone, that name as
+/// the value of `--logfile` is refused as a path that no command explains and leaves the keeper
+/// its problem that no lane names a test of it, where the same name as a filter of the command
+/// answers for the keeper and leaves no problem.
+#[test]
+fn the_value_of_an_option_of_the_test_executable_answers_for_no_keeper() {
+    let unread = format!(
+        "scripts/rust-lane.sh names {CHURN_CASE} outside a Cargo test command and a declaration that this check reads"
+    );
+    let unnamed = format!("the module storage::churn_tests:: of storage{NO_LANE}");
+    let rows = [
+        (format!("-p kestrike --lib -- {CHURN_CASE}"), vec![]),
+        (
+            format!("-p kestrike --lib -- --logfile {CHURN_CASE}"),
+            vec![unnamed, unread],
+        ),
+    ];
+    let found: Vec<_> = rows
+        .iter()
+        .map(|(words, _)| (words.clone(), sole_witness(words)))
+        .collect();
+    assert_eq!(found, rows);
 }
 
 /// The readers take a declared name with the targets of the command that runs it, from their
