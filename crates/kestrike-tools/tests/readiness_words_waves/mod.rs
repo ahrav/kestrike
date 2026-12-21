@@ -162,7 +162,14 @@ const READ: [(&str, &str, &str, &[&str]); 27] = [
         "RB-rollback",
         FAMILIES,
         "families",
-        &["source", "pattern", "document", "region", "separator"],
+        &[
+            "source",
+            "pattern",
+            "all",
+            "document",
+            "region",
+            "separator",
+        ],
     ),
     (
         "RB-rollback",
@@ -750,6 +757,35 @@ fn a_committed_control_plane_runbook_names_both_persons_of_each_two_person_step(
     );
 }
 
+fn label(variant: &str) -> String {
+    let mut label = String::new();
+    for letter in variant.chars() {
+        if letter.is_ascii_uppercase() && !label.is_empty() {
+            label.push(' ');
+        }
+        label.push(letter.to_ascii_lowercase());
+    }
+    label
+}
+
+fn family_differences(variants: &[&str], listed: &str, separator: &str) -> Vec<String> {
+    let labels: Vec<String> = variants.iter().map(|variant| label(variant)).collect();
+    let names: Vec<&str> = listed.split(separator).collect();
+    let mut differences = Vec::new();
+    for label in &labels {
+        let times = names.iter().filter(|name| **name == label).count();
+        if times != 1 {
+            differences.push(format!("{label} stands {times} times"));
+        }
+    }
+    for name in &names {
+        if !labels.iter().any(|label| label == name) {
+            differences.push(format!("{name} names no family"));
+        }
+    }
+    differences
+}
+
 #[test]
 fn a_committed_runbook_names_every_format_family_and_blocks_a_read_of_the_sealed_status() {
     let row = words("RB-rollback", FAMILIES, "families");
@@ -764,10 +800,43 @@ fn a_committed_runbook_names_every_format_family_and_blocks_a_read_of_the_sealed
         .unwrap_or_else(|| panic!("{source}: the pattern {pattern} holds no group 1"));
     let count =
         python::decimal(digits.as_str()).unwrap_or_else(|error| panic!("{source}: {error}"));
+    let all = region_text(&code, at(&row, "all"), source);
+    let variants: Vec<&str> = (all.split(','))
+        .map(str::trim)
+        .filter(|variant| !variant.is_empty())
+        .map(|variant| {
+            variant
+                .strip_prefix("Self::")
+                .unwrap_or_else(|| panic!("{source}: {variant} is no variant of the list"))
+        })
+        .collect();
+    assert_eq!(Integer::from(variants.len()), count, "{source}: {all}");
     let path = string(at(&row, "document"));
     let families = region_text(&read(path), at(&row, "region"), path);
-    let names = families.split(mark(at(&row, "separator"))).count();
-    assert_eq!(Integer::from(names), count, "{path}: {families}");
+    let separator = mark(at(&row, "separator"));
+    assert_eq!(
+        family_differences(&variants, &families, separator),
+        [""; 0],
+        "{path}: {families}"
+    );
+    let (first, last) = (label(variants[0]), label(variants[variants.len() - 1]));
+    let retired = families.replace(&last, "status");
+    assert_ne!(retired, families);
+    assert_eq!(
+        family_differences(&variants, &retired, separator),
+        [
+            format!("{last} stands 0 times"),
+            "status names no family".to_owned()
+        ]
+    );
+    let doubled = families.replace(&last, &first);
+    assert_eq!(
+        family_differences(&variants, &doubled, separator),
+        [
+            format!("{first} stands 2 times"),
+            format!("{last} stands 0 times")
+        ]
+    );
 }
 
 #[test]

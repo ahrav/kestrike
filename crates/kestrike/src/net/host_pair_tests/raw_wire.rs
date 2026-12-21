@@ -210,6 +210,15 @@
 //! stands the SHA-256 of the tape file's bytes as the pinger read them, whole, before any section is cut: a
 //! row carries its class and no key, so the plan's digest binds the sizes and the spans and the tape's binds
 //! the keys, and a reader that builds the workload's tape tells a file made under a tape of other keys.
+//! Between the datagrams and the plan's digest the `facts` state two patch sets of the native install, each
+//! a constant of the binding crate's library that this executable was built with, read from no file at the
+//! run: `install_patches`, the digest on the `Patches` line of the build record of the install the executable
+//! linked, or `null` where that install gave none, and `commit_patches`, the digest of the patch set in the
+//! commit the executable was built from. The tool `measure-raw-pair` refuses a file that lacks either member,
+//! states `null` for the first or states two digests that differ: it prints no line of record from a writer
+//! that linked an install of another patch set than its commit's. The two digests are those of the pinger's
+//! executable alone: the responder, which serves every exchange, states no patch set, and nothing in this file
+//! holds the responder's build to the pinger's.
 //!
 //! The parts `open`, `hit-1`, `hit`, `fill-1` and `fill` follow the header, each opened by
 //! `{"part":NAME,"depth":D,"begin_us":N}` and closed by `{"part":NAME,"end_us":N}` around its rows
@@ -1547,6 +1556,14 @@ fn reserved(plan: &Plan, tape: &Tape) -> Result<Vec<Stamp>, String> {
     Ok(stamps)
 }
 
+/// The two patch sets of the native install as the header's `facts` state them ahead of `plan_sha256`:
+/// `install_patches`, the digest `installed` or `null` for an install that gave none, and `commit_patches`,
+/// the digest `committed`.
+fn patch_sets(installed: Option<&str>, committed: &str) -> String {
+    let installed = installed.map_or_else(|| "null".to_owned(), |digest| format!("\"{digest}\""));
+    format!("\"install_patches\":{installed},\"commit_patches\":\"{committed}\"")
+}
+
 /// Runs the five parts in the file's order from `end`, each part's rows in the storage of `rows`, and writes
 /// the samples file to `out`, each part's rows behind the part. `out` is flushed behind the header and behind
 /// each part, ahead of the next part's begin.
@@ -1570,9 +1587,10 @@ fn run<'a, D: Datagrams<'a>>(
         .map(|total| datagrams(*total).to_string())
         .collect();
     let header = format!(
-        "{{\"raw\":\"wire\",{},\"built_from\":\"{commit}\",\"facts\":{{\"data_datagrams\":[{}],\"plan_sha256\":\"{}\",\"tape_sha256\":\"{}\"}}}}",
+        "{{\"raw\":\"wire\",{},\"built_from\":\"{commit}\",\"facts\":{{\"data_datagrams\":[{}],{},\"plan_sha256\":\"{}\",\"tape_sha256\":\"{}\"}}}}",
         tape.members,
         counts.join(","),
+        patch_sets(spdk_sys::INSTALL_PATCHES, spdk_sys::COMMIT_PATCHES),
         plan.sha256,
         tape.sha256
     );
