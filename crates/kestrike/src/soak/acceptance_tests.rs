@@ -207,7 +207,7 @@ fn reserving(
         &setup.lock,
         registration,
         provenance,
-        Named::of(&nvme).unwrap(),
+        (Named::of(&nvme).unwrap(), None),
         limits().unwrap(),
         out,
         reserve,
@@ -283,7 +283,15 @@ fn attaching<'l>(
         claim: &mut claim,
     };
     let (host, lock) = (setup.host(), &setup.lock);
-    attach::<Scripted>(host, lock, registration, provenance, nvme, limits, within)
+    attach::<Scripted>(
+        host,
+        lock,
+        registration,
+        provenance,
+        nvme,
+        limits,
+        (within, None),
+    )
 }
 
 /// The final flush follows `AllocQpair` and precedes `Disconnect`.
@@ -945,7 +953,7 @@ fn a_refused_unregistration_behind_a_refusal_ends_the_step_with_its_error_and_ke
                     &setup.lock,
                     registration,
                     provenance,
-                    Named::of(mappings.nvme.as_ref().unwrap()).unwrap(),
+                    (Named::of(mappings.nvme.as_ref().unwrap()).unwrap(), None),
                     limits().unwrap(),
                     out,
                     reserved,
@@ -1420,7 +1428,7 @@ fn stepped(
         lock,
         registration,
         provenance,
-        device,
+        (device, None),
         limits().unwrap(),
         out,
         reserved,
@@ -1775,7 +1783,7 @@ fn a_failed_stop_after_a_failed_print_reports_the_output_error_then_the_stop_err
                 &setup.lock,
                 registration,
                 provenance,
-                Named::of(mappings.nvme.as_ref().unwrap()).unwrap(),
+                (Named::of(mappings.nvme.as_ref().unwrap()).unwrap(), None),
                 limits().unwrap(),
                 &mut Closed,
                 reserved,
@@ -1836,7 +1844,7 @@ fn a_refused_attach_that_keeps_its_controller_parks_the_step_before_it_prints() 
                     &setup.lock,
                     registration,
                     provenance,
-                    Named::of(mappings.nvme.as_ref().unwrap()).unwrap(),
+                    (Named::of(mappings.nvme.as_ref().unwrap()).unwrap(), None),
                     limits().unwrap(),
                     &mut Shared(out),
                     reserved,
@@ -2659,7 +2667,7 @@ fn apart_live(
             &setup.lock,
             registration,
             provenance,
-            Named::of(mappings.nvme.as_ref().unwrap()).unwrap(),
+            (Named::of(mappings.nvme.as_ref().unwrap()).unwrap(), None),
             limits().unwrap(),
             &mut Shared(out),
             arming(armed, containing),
@@ -2856,7 +2864,7 @@ fn a_phase_that_returns_at_its_deadline_is_contained_and_the_step_judges_nothing
                     &setup.lock,
                     registration,
                     provenance,
-                    Named::of(mappings.nvme.as_ref().unwrap()).unwrap(),
+                    (Named::of(mappings.nvme.as_ref().unwrap()).unwrap(), None),
                     limits().unwrap(),
                     &mut out,
                     arming(deadlines.clone(), supervisor.clone()),
@@ -2913,7 +2921,7 @@ fn a_step_that_ends_inside_its_deadlines_releases_the_device_lock() {
                     &setup.lock,
                     registration,
                     provenance,
-                    Named::of(mappings.nvme.as_ref().unwrap()).unwrap(),
+                    (Named::of(mappings.nvme.as_ref().unwrap()).unwrap(), None),
                     limits().unwrap(),
                     &mut Vec::new(),
                     arming(deadlines.clone(), supervisor.clone()),
@@ -3028,7 +3036,7 @@ fn an_attach_due_ahead_of_the_device_lock_parks_the_owner_with_no_lock_and_no_na
                         provenance,
                         nvme,
                         limits,
-                        within,
+                        (within, None),
                     ));
                 });
                 let locks = located
@@ -3121,7 +3129,7 @@ fn a_worker_that_cannot_start_refuses_the_step_ahead_of_its_first_native_call() 
                     &setup.lock,
                     registration,
                     provenance,
-                    Named::of(mappings.nvme.as_ref().unwrap()).unwrap(),
+                    (Named::of(mappings.nvme.as_ref().unwrap()).unwrap(), None),
                     limits().unwrap(),
                     &mut out,
                     refusing(nth + 1, deadlines.clone(), supervisor.clone()),
@@ -3199,7 +3207,7 @@ fn a_refused_detach_at_the_teardown_s_deadline_is_contained_and_one_inside_it_is
                     &setup.lock,
                     registration,
                     provenance,
-                    Named::of(mappings.nvme.as_ref().unwrap()).unwrap(),
+                    (Named::of(mappings.nvme.as_ref().unwrap()).unwrap(), None),
                     limits().unwrap(),
                     &mut Vec::new(),
                     arming(deadlines.clone(), supervisor.clone()),
@@ -3259,7 +3267,7 @@ fn a_refused_unregistration_at_the_teardown_s_deadline_is_contained_and_one_insi
                     &setup.lock,
                     registration,
                     provenance,
-                    Named::of(mappings.nvme.as_ref().unwrap()).unwrap(),
+                    (Named::of(mappings.nvme.as_ref().unwrap()).unwrap(), None),
                     limits().unwrap(),
                     &mut Vec::new(),
                     arming(deadlines.clone(), supervisor.clone()),
@@ -3878,7 +3886,7 @@ fn a_write_that_blocks_ends_as_an_output_error_at_the_bound_and_the_driver_still
                 &setup.lock,
                 registration,
                 provenance,
-                Named::of(mappings.nvme.as_ref().unwrap()).unwrap(),
+                (Named::of(mappings.nvme.as_ref().unwrap()).unwrap(), None),
                 limits().unwrap(),
                 &mut out,
                 reserved,
@@ -4067,7 +4075,7 @@ fn a_native_call_s_write_past_the_file_size_limit_fails_on_the_mode_s_owner_thre
                     &setup.lock,
                     registration,
                     provenance,
-                    Named::of(mappings.nvme.as_ref().unwrap()).unwrap(),
+                    (Named::of(mappings.nvme.as_ref().unwrap()).unwrap(), None),
                     limits().unwrap(),
                     &mut Vec::new(),
                     reserved,
@@ -4172,6 +4180,72 @@ impl std::io::Write for Partial {
     fn flush(&mut self) -> std::io::Result<()> {
         Ok(())
     }
+}
+
+/// The step's claim stands ahead of its environment, whose initialization is given the recorded address. Another
+/// device took that address: the claim refuses under the device lock with the pair the host read, the step's
+/// refusal is printed as a refused attach's is, and the step ends refused with no native call, so no environment
+/// was initialized and nothing connected; the device lock is free behind it. With the recorded pair at the
+/// address the claim is taken, prints nothing, and holds the device lock for the step's attach.
+#[test]
+fn the_step_s_claim_ends_the_step_refused_ahead_of_its_environment_where_another_device_took_the_address()
+ {
+    use super::acceptance::claimed;
+    use crate::storage::device::DeviceClaim;
+    const BDF: &str = "0000:5c:1f.4";
+    child(
+        "the_step_s_claim_ends_the_step_refused_ahead_of_its_environment_where_another_device_took_the_address",
+        || {
+            let setup = recorded_attach(0, Live::Recorded, BDF);
+            let Recorded {
+                instance,
+                boot,
+                nvme,
+            } = recorded(setup.host(), &setup.lock).unwrap();
+            let provenance = Provenance {
+                instance: &instance,
+                boot: &boot,
+            };
+            let device = Named::of(&nvme).unwrap();
+            let stamp = |device: u16| {
+                let file = setup.host().pci(BDF).join("device");
+                std::fs::write(file, format!("{device:#06x}\n")).unwrap();
+            };
+            stamp(0x0011);
+            let mut out = Watched::default();
+            let ended = claimed(setup.host(), provenance, device, &mut out).err();
+            assert_eq!(ended, Some(Ok(Judged::Refused)));
+            let (text, at_flush) = out.flushed.expect("the refusal was printed and flushed");
+            assert!(
+                text.ends_with(
+                    "verdict=refused reason=SpdkAttachError::Identity part=pci read=1d0f:0011\n"
+                ),
+                "{text}"
+            );
+            assert!(
+                at_flush.is_empty() && calls().is_empty(),
+                "the refusal precedes every native call: {:?}",
+                calls()
+            );
+            let locks = setup.host().under_root(Path::new(DEVICE_LOCKS));
+            assert!(
+                DeviceLock::acquire(&locks, BDF).is_ok(),
+                "the refusal released the device lock"
+            );
+            stamp(nvme.pci.1);
+            let mut out = Watched::default();
+            let claim = claimed(setup.host(), provenance, device, &mut out);
+            assert!(claim.is_ok(), "the recorded pair is claimed");
+            assert!(out.bytes.is_empty(), "a claim that is taken prints nothing");
+            assert!(
+                matches!(
+                    DeviceClaim::acquire(setup.host(), &nvme),
+                    Err(SpdkAttachError::DeviceLock(_))
+                ),
+                "the step holds the device lock for its attach"
+            );
+        },
+    );
 }
 
 #[test]
