@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 78 |
+| Revision | 79 |
 | Status | DRAFT |
 | Outcome | The operator knows which check holds the shard, the hold ends by the event the code names for it, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume retained. For a host that serves below the record's tenure, the stale process stops serving or the procedure ends at its blocked stop; for a host that suspects itself, the reach of the suspicion is read and the network repair is escalated. For a tenure withdrawn on an unverified registrant, the poll's judgment is watched to one of its three ends, or the wait is escalated at its timeout. For a tenure withdrawn with no flip request and no hold, the operator knows how the tenure ended: a retirement request, a later tenure, the next incarnation's restart, or a stop, which only a planned transfer brings: its commit, or a stop request that finds it outstanding. For a lost owner whose standby cannot gather a quorum, the operator knows the premise the loop read, and the return of the standby's probers is escalated. For a held owner whose volume's stored format this build refuses, the refusal and its reach are read; a volume another build formatted (`foreign-format`) on a shard of shared reach whose root version step M1 read, other than `0x8005`, is retired to the spare through [RB-retirement](RB-retirement.md) exit B under step M1's rollback check; a `foreign-format` entry whose root version reads `0x8005`, this build's sealed encoding, or cannot be read is held and escalated, and every other refusal is escalated, with the volume retained and unchanged. For a held single-reach open that ends `other-device`, `blank-device` or `format-mismatch`, the operator retains both root slots (on an atomic area the whole root area, the device's first 32,768 bytes) and the shard record and escalates to `{escalation_owner}` with the owner entry and the shard record item, and for `format-mismatch` also with the device's persistence unit where read and the last serving build's `build.digest`. Reading the record's label and a root's format ID waits for their commands (`TBD - BLOCKS EXECUTION`), as [the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one) states. |
 | Applies to / excludes | A restart or takeover that refused and holds or parks, a tenure withdrawn on an unverified registrant, a lost owner whose standby cannot gather a quorum, a tenure withdrawn with no flip request and no hold under a foreign registrant label or under an attachment listing that reads `foreign` or `duplicate`, a shard the reconciler reads blocked, a stopped takeover, a held owner on a live host, a held owner whose volume's stored format this build refuses, an owner that stalls while its health bit reads true, a host that serves below the record's tenure and a host that suspects itself. Excludes a device hold or an impaired volume ([RB-hold-device](RB-hold-device.md)), a retirement request ([RB-retirement](RB-retirement.md)) and a write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). It also applies to a held single-reach open whose owner entry reads `entries.metadata` `other-device` or `blank-device` ([the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one)). No alarm row reads the label; at `E > 0` a held owner entry at the record's tenure on a fresh owner report classes its shard blocked, so `shard-blocked` can ticket it through step 1. |
@@ -888,9 +888,10 @@ alarm row names). `metadata-unsupported` (ticket, this slug) fires on an entry t
 classes it `recovering` or `withdrawn`, which `shard-blocked` does not count; a hold on the entry, or a survey
 state of the shard such as an impaired volume, can still class it `blocked`, and step 1 then routes it by that
 state first. `owner-ended-fault` (ticket, this slug) fires on an owner entry that reads
-`entries.ended` `fault`; step 3 sends both here. No code of this tree publishes the entry of a bring-up that
-parked, held or faulted, as the list below states, so neither row fires on such a bring-up's own entry in a
-deployment until a build seals it. The label `fault` reaches one more entry: the next incarnation carries its
+`entries.ended` `fault`; step 3 sends both here. On this tree the host code builds a final status with an entry
+for a bring-up that held or faulted at the ends the list below states, and for none that parked, and the
+supervisor that hands such a status to a host agent ships on no tree, so neither row fires on such a bring-up's
+own entry in a deployment until a build seals it. The label `fault` reaches one more entry: the next incarnation carries its
 predecessor's exit label on every status, the serving duties publish it
 and the host agent seals it. `owner-ended-fault` reads the label and no phase, so where a starter runs a
 successor behind a faulted incarnation, the row fires on the first report that carries the successor's entry.
@@ -901,8 +902,8 @@ again, and that second ticket reports the same fault. The entry of a second succ
 the report behind the first successor's last continues the run and raises nothing more, so a later
 `entries.tenure` under the label on the reports of an open ticket is a second fault that the row did not
 ticket. A ticket of the row on a serving entry reports a fault that a rerun cured, and step M1's Deviation ends
-it where the entry reads `serving`; it is no alarm for a bring-up that keeps faulting, whose own entry no code
-of this tree publishes.
+it where the entry reads `serving`; it is no alarm for a bring-up that keeps faulting, whose own entry no
+deployment of this tree seals.
 The section rests on the root encoding `VERSION` of `storage/recovery/block.rs` (`0x8004` on
 this tree), on the sealed root's encoding `SECTORED` beside it (`0x8005`), and on the root area of `failover/records.rs` (`ROOT_UNITS`, `MAX_ROOT_UNIT`): a build that changes
 any of them changes what step M1 reads.
@@ -1994,8 +1995,10 @@ row fires on three consecutive reports of an entry that
 reads `entries.recovery.kind` `fresh`, `entries.recovery.outcome` `refused` and `entries.recovery.next` `stop`,
 so a refusal that a rerun cures inside three reports raises nothing; the three is an assumed number of the alarm
 catalog. A report that reads the next attempt in flight, outcome `running`, or that omits the entry ends the run
-of three, and the row counts again from the next refused report. The row reads the entry the report contract carries, and no code of this tree publishes that entry yet: a
-fresh acquisition that refuses and reruns publishes nothing behind its `Starting` status, so the row fires in no
+of three, and the row counts again from the next refused report. The row reads the entry the report contract carries. A
+fresh acquisition that refuses with no retirement request and reruns hands that entry to its host as its final
+status, in phase `starting` with `entries.ended` `rerun` (`fresh_rerun_status` in `host/recover.rs`), and the
+supervisor that hands it to a host agent ships on no tree, so the row fires in no
 deployment until a build seals the entry. A refusal whose store result is unknown reads
 `entries.recovery.store` `unknown` beside these labels, and `unknown-recovery-write` pages on its first report:
 [RB-unknown-write](RB-unknown-write.md) comes first for that entry, and this section follows it.
