@@ -1,7 +1,7 @@
 //! Only the writer process holds a writable descriptor for the staged executable.
 
 use std::io::{self, Read, Write};
-use std::os::unix::process::CommandExt;
+use std::os::fd::AsRawFd;
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
@@ -117,11 +117,12 @@ pub(crate) fn install_with(
         .stdin(input)
         .stdout(Stdio::null())
         .stderr(log.try_clone()?);
-    let dir = stage.directory().try_clone()?;
-    // SAFETY: the child inherits the directory fd and fchdir is async-signal-safe.
-    unsafe {
-        command.pre_exec(move || rustix::process::fchdir(&dir).map_err(Into::into));
-    }
+    // The writer starts in the staging directory through the descriptor that holds it open: the
+    // child reads `/proc/self/fd/<n>` in its own table, a copy of this process's, so it enters
+    // the staged directory even where that directory's name has moved. A working directory is a
+    // file action of `posix_spawn`; a hook between fork and exec makes the standard library
+    // fork, and a fork copies the page tables of the whole test process.
+    command.current_dir(format!("/proc/self/fd/{}", stage.directory().as_raw_fd()));
     let mut child = Writer(Some(command.spawn()?));
     drop(command);
     started(child.running())?;

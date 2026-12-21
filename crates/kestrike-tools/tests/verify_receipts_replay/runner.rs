@@ -355,11 +355,24 @@ pub(super) fn snapshot(root: &Path) -> Tree {
 
 /// `git` runs `git -C <top> <words>` under [`AUTHOR`] and the caller's `PATH` alone and returns
 /// its standard output, so a commit's id is a function of the files it holds.
+///
+/// Where the caller has a `PATH`, the command removes every other inherited variable by name and
+/// leaves `PATH` as it stands: a command that clears its environment or sets `PATH` makes the
+/// standard library start a bare name through `fork`, whose cost grows with the resident memory
+/// of the test process, and one that leaves `PATH` alone starts it through `posix_spawn`.
 pub(super) fn git(top: &Path, words: &[&str]) -> Result<Vec<u8>, String> {
-    let search = std::env::var_os("PATH").unwrap_or_else(|| SEARCH.into());
     let mut git = Command::new("git");
     git.arg("-C").arg(top).args(words);
-    git.env_clear().env("PATH", &search).envs(AUTHOR);
+    if std::env::var_os("PATH").is_some() {
+        for (name, _) in std::env::vars_os() {
+            if name != "PATH" {
+                git.env_remove(name);
+            }
+        }
+    } else {
+        git.env_clear().env("PATH", SEARCH);
+    }
+    git.envs(AUTHOR);
     let run = git
         .stdin(Stdio::null())
         .output()

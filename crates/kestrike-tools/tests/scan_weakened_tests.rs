@@ -267,8 +267,15 @@ impl Repo {
         command
     }
 
+    /// `git` starts the `git` that the repository's environment gives by its path, which the
+    /// standard library starts through `posix_spawn`.
     fn git(&self, args: &[&str]) -> String {
-        let output = self.command("git").args(args).output().expect("git starts");
+        let git = crate::scratch_support::searched("git", &self.env);
+        let output = self
+            .command(git.to_str().expect("git's path is UTF-8"))
+            .args(args)
+            .output()
+            .expect("git starts");
         assert!(
             output.status.success(),
             "git {args:?}: {}",

@@ -140,9 +140,10 @@ pub fn chmod(path: &Path, mode: u32) {
 }
 
 /// `git_in` runs the host's Git with `args` in `dir`, with exactly the environment `env`, and returns
-/// its standard output; a Git that fails or prints no UTF-8 fails the case.
+/// its standard output; a Git that fails or prints no UTF-8 fails the case. It starts the `git`
+/// that `env` gives by its path, which the standard library starts through `posix_spawn`.
 pub fn git_in(dir: &Path, env: &[(OsString, OsString)], args: &[&str]) -> String {
-    let output = Command::new("git")
+    let output = Command::new(crate::scratch_support::searched("git", env))
         .arg("-C")
         .arg(dir)
         .args(args)

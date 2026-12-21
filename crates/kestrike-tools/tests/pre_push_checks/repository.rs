@@ -121,8 +121,11 @@ impl Repository {
     }
 
     /// `git` runs `git args`, fails the row unless it passes, and returns its trimmed standard output.
+    /// It starts the `git` that the repository's environment gives by its path, which the standard
+    /// library starts through `posix_spawn`.
     pub fn git(&self, args: &[&str]) -> String {
-        let output = self.command("git").args(args).output().expect("git starts");
+        let git = crate::scratch_support::searched("git", &self.env);
+        let output = self.command(git).args(args).output().expect("git starts");
         assert!(
             output.status.success(),
             "git {args:?}: {}",

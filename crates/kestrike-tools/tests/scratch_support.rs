@@ -599,6 +599,28 @@ pub fn executable_on(program: &str, path: &std::ffi::OsStr) -> PathBuf {
     std::path::absolute(&found).expect("the program's path is made absolute")
 }
 
+/// `searched` is the file that `execvp` starts for the bare name `program` in a child whose
+/// environment is `env`: [`executable_on`] over the last `PATH` of `env`, or over `/bin:/usr/bin`,
+/// the C library's search, where `env` holds none. Each entry of that `PATH` must be absolute,
+/// since a relative entry reads against the child's directory and this search against the test
+/// process's.
+///
+/// A helper that starts one program again and again starts the returned path in the name's place:
+/// the standard library starts a bare name under a replaced `PATH` through `fork`, whose cost grows
+/// with the resident memory of the test process, and a path through `posix_spawn`.
+///
+/// `searched` panics where [`executable_on`] does.
+pub fn searched(program: &str, env: &[(std::ffi::OsString, std::ffi::OsString)]) -> PathBuf {
+    let path = env
+        .iter()
+        .rev()
+        .find(|(name, _)| name == "PATH")
+        .map_or(std::ffi::OsStr::new("/bin:/usr/bin"), |(_, value)| {
+            value.as_os_str()
+        });
+    executable_on(program, path)
+}
+
 /// `runnable` holds for a path that this process may execute, judged by its effective user and
 /// groups.
 pub fn runnable(path: &Path) -> bool {

@@ -727,9 +727,26 @@ impl Fixture {
         command
     }
 
+    /// `git_command` prepares `git` with the fixture's environment, directory and umask, as
+    /// [`Fixture::command`] does, and with no hook between fork and exec: `/bin/sh` sets the umask
+    /// and replaces itself with the `git` that its `PATH`, the fixture's, gives. The standard
+    /// library starts the shell through `posix_spawn`; it starts a command that carries a hook
+    /// through `fork`, whose cost grows with the resident memory of the test process.
+    fn git_command(&self) -> Command {
+        let mut command = Command::new("/bin/sh");
+        command
+            .arg("-c")
+            .arg(format!("umask {:03o} && exec git \"$@\"", self.umask))
+            .arg("sh")
+            .env_clear()
+            .envs(self.env.iter().cloned())
+            .current_dir(&self.repo);
+        command
+    }
+
     /// `git` runs `git args`, fails the case unless it passes, and returns its trimmed standard output.
     pub fn git(&self, args: &[&str]) -> String {
-        let stdout = git_passes(&|| self.command("git"), args);
+        let stdout = git_passes(&|| self.git_command(), args);
         String::from_utf8(stdout)
             .expect("git writes UTF-8")
             .trim()
