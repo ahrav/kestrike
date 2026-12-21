@@ -4,7 +4,7 @@
 //! target includes `fixture`'s file by path, and with it every module that file declares.
 
 use std::fs::{self, File};
-use std::io::Read;
+use std::io::{ErrorKind, Read};
 use std::os::unix::fs::symlink;
 use std::path::PathBuf;
 
@@ -13,13 +13,12 @@ use crate::fixture::Scratch;
 /// The file each case writes into a directory the fixture must leave.
 const MARKER: &str = "marker";
 
-/// The counts the collision case covers. The case reaches the path of a fixture that counts while one test
-/// process takes fewer fixtures than this.
+/// The counts the collision case covers. A fixture that names its directory by a count of the process's
+/// fixtures from zero takes a planted path while the process takes at most this many fixtures.
 const COUNTS: u32 = 256;
 
-/// The directories a case made at paths of its choosing, each with its marker. The drop removes each marker
-/// and then its directory by name, so it removes what the case made and no entry another party put beside the
-/// marker.
+/// The directories a case made at paths of its choosing, each with its marker. The drop removes by name the
+/// marker at each path and then the directory where it is empty, and no other entry.
 struct Planted(Vec<PathBuf>);
 
 impl Drop for Planted {
@@ -35,7 +34,8 @@ impl Drop for Planted {
 /// at one. The case makes a directory with a marker at every such path for the counts below [`COUNTS`], then
 /// takes a fixture of that name: the fixture's directory is none of them and every marker stands. A fixture
 /// that formed its path from those three and cleared the path ahead of the creation takes one of the
-/// directories and removes its marker.
+/// directories and removes its marker. The case shows the property for the entries at those paths; a name the
+/// allocator itself draws and finds taken is the allocator's to pass over.
 ///
 /// The name ends in 64 random bits, so two processes of one process id that share the temporary directory make
 /// their directories at different paths.
@@ -96,24 +96,30 @@ fn two_live_fixtures_of_one_name_are_two_directories() {
     );
 }
 
-/// A drop leaves a directory that took the fixture's path. The case moves the acquired directory aside, makes
-/// another directory with a marker at its path and drops the fixture: the marker stands. A drop that removes
-/// the tree at the path, whichever directory stands there, removes the marker.
+/// A drop leaves a directory that took the fixture's path, and leaves the acquired directory where it was
+/// moved. The case writes a marker into the acquired directory, moves it aside, makes another directory with
+/// a marker at its path and drops the fixture: both markers stand. A drop that removes the tree at the path,
+/// whichever directory stands there, removes the replacement's marker. The acquired directory stays alive
+/// aside until the fixture has dropped, so the replacement cannot take its inode number.
 #[test]
 fn a_drop_leaves_a_directory_that_replaced_the_acquired_one() {
     let aside = Scratch::new("replaced-aside");
     let scratch = Scratch::new("replaced");
     let path = scratch.path().to_owned();
-    fs::rename(&path, aside.path().join("acquired")).unwrap();
+    fs::write(path.join(MARKER), b"").unwrap();
+    let moved = aside.path().join("acquired");
+    fs::rename(&path, &moved).unwrap();
     fs::create_dir(&path).unwrap();
     let _replacement = Planted(vec![path.clone()]);
     let marker = path.join(MARKER);
     fs::write(&marker, b"").unwrap();
     drop(scratch);
-    assert!(
-        marker.is_file(),
-        "the drop removed {}, in a directory the fixture never acquired",
-        marker.display()
+    assert_eq!(
+        (marker.is_file(), moved.join(MARKER).is_file()),
+        (true, true),
+        "left: whether the marker stands in the directory at {}, which the fixture never acquired, and \
+         whether the one in the acquired directory moved aside does",
+        path.display()
     );
 }
 
@@ -142,7 +148,9 @@ fn a_drop_leaves_a_link_at_its_path_to_the_acquired_directory() {
 
 /// A drop removes the acquired directory with the files, directories and links below it, and removes a link as
 /// a link: the directory outside the fixture that the link names keeps its marker. A drop that removes nothing
-/// leaves the fixture's directory, and a removal that follows the link removes the outside marker.
+/// leaves the fixture's directory, and a removal that follows the link removes the outside marker. The link
+/// names the outside directory by its absolute path, and the case reads the marker through the link ahead of
+/// the drop.
 #[test]
 fn a_drop_removes_the_acquired_tree_and_follows_no_link_out_of_it() {
     let outside = Scratch::new("dropped-outside");
@@ -152,12 +160,19 @@ fn a_drop_removes_the_acquired_tree_and_follows_no_link_out_of_it() {
     let path = scratch.path().to_owned();
     fs::create_dir_all(path.join("nested/below")).unwrap();
     fs::write(path.join("nested/below/file"), b"").unwrap();
-    symlink(outside.path(), path.join("nested/link")).unwrap();
+    let link = path.join("nested/link");
+    symlink(fs::canonicalize(outside.path()).unwrap(), &link).unwrap();
+    assert!(link.join(MARKER).is_file(), "the link reaches the marker");
     drop(scratch);
     assert_eq!(
-        (fs::symlink_metadata(&path).is_ok(), marker.is_file()),
-        (false, true),
-        "left: whether {} stands behind the drop, and whether the marker outside it does",
+        (
+            fs::symlink_metadata(&path)
+                .map(drop)
+                .map_err(|error| error.kind()),
+            marker.is_file()
+        ),
+        (Err(ErrorKind::NotFound), true),
+        "left: what a read of {} gives behind the drop, and whether the marker outside it stands",
         path.display()
     );
 }
