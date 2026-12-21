@@ -849,7 +849,7 @@ fn a_peer_list_error_names_the_peer_list_and_a_client_list_error_the_clients() {
     }
 }
 
-/// A refusal's one line says what corrects it beside the field it opens with: a bound between two fields names the other field, a bound a constant holds states the number, and a kind that carries what its check read prints it. The start's own line ends with the configuration's whole line, and a refused start is handed on as any error. Each expected word is the guide's: the paths of `Config`, 64 INVALIDATED frames, 65,536 request slots, a window of 4,096, a fragment of 8,192 bytes, 8 source ports under the last port number, 65,535. The budget's row needs 30 + 90 bytes. A text that prints a kind's name alone, the other constant, the last charge for the bytes needed, or the start's kind for the configuration's line fails here.
+/// A refusal's one line says what corrects it beside the field it opens with: a bound between two fields names the other field, a bound a constant holds states the number, and a kind that carries what its check read prints it. The start's own line ends with the configuration's whole line, and a refused start is handed on as any error. The expected words are the guide's: the paths of `Config`, 64 INVALIDATED frames, 65,536 request slots, a window of 4,096, a fragment of 8,192 bytes, 2 CONFIRM repeats, and 8 source ports, none above the largest port number, 65,535. The fetch ladder's two low ends are the engine's constants by name, as the guide names them. The budget's row needs 30 + 90 bytes. A text that prints a kind's name alone, another constant, the last charge for the bytes needed, or the start's kind for the configuration's line fails here.
 #[test]
 fn a_refusal_s_line_names_the_other_field_of_its_bound_or_states_the_owner_s_number() {
     let exceeded = EngineBudgetExceeded {
@@ -858,8 +858,12 @@ fn a_refusal_s_line_names_the_other_field_of_its_bound_or_states_the_owner_s_num
         requested: 90,
     };
     let part = "entries";
-    let rows: [(ConfigError, &[&str]); 13] = [
-        (ConfigError::Batch, &["64"]),
+    let ports = ["8 consecutive", "65535"];
+    let ladder = |found, low_end: String| [format!("{found} "), low_end];
+    let retry = FetchLadderError::RetryUs { found: 7 };
+    let attempts = FetchLadderError::Attempts { found: 1 };
+    let rows: Vec<(ConfigError, Vec<String>)> = [
+        (ConfigError::Batch, &["64"][..]),
         (
             ConfigError::Endpoint(EndpointConfigError::Batch),
             &["dataplane.reserve"],
@@ -873,6 +877,7 @@ fn a_refusal_s_line_names_the_other_field_of_its_bound_or_states_the_owner_s_num
             &["clients.caps.slots", "65536"],
         ),
         (ConfigError::Caps, &["65536", "4096"]),
+        (ConfigError::BootstrapAttempts, &["2 CONFIRM repeats"]),
         (
             ConfigError::BackoffCeiling,
             &["clients.bootstrap_attempts", "clients.bootstrap_retry_us"],
@@ -884,19 +889,29 @@ fn a_refusal_s_line_names_the_other_field_of_its_bound_or_states_the_owner_s_num
         (ConfigError::Entries, &["clients.caps.slots"]),
         (ConfigError::Principal, &["clients.principal"]),
         (ConfigError::Sources, &["8192 bytes"]),
-        (ConfigError::Port, &["8 consecutive", "65535"]),
-        (
-            ConfigError::FetchLadder(FetchLadderError::RetryUs { found: 7 }),
-            &["7 microseconds"],
-        ),
+        (ConfigError::Port, &ports),
+        (ConfigError::PeerPort, &ports),
         (
             ConfigError::EngineBytes { exceeded, part },
             &["120 bytes", "limit is 100", "`entries`"],
         ),
-    ];
+    ]
+    .into_iter()
+    .map(|(error, words)| (error, words.iter().map(|word| (*word).to_owned()).collect()))
+    .chain([
+        (
+            ConfigError::FetchLadder(retry),
+            ladder(7, format!("low end of {}", FetchConfig::MIN_RETRY_US)).into(),
+        ),
+        (
+            ConfigError::FetchLadder(attempts),
+            ladder(1, format!("low end of {}", FetchConfig::MIN_ATTEMPTS)).into(),
+        ),
+    ])
+    .collect();
     for (error, words) in rows {
         let line = error.to_string();
-        for word in words {
+        for word in &words {
             assert!(line.contains(word), "{error:?} lacks {word:?}: {line}");
         }
         let start: Box<dyn std::error::Error + Send + Sync> = Box::new(StartError::Config(error));

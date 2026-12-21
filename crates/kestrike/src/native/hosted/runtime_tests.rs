@@ -1157,6 +1157,26 @@ fn the_silent_transport_holds_the_reserve_to_the_ring_of_the_port_it_stands_in_f
             short(&refused),
             "the premise: the ring passes the reserve: {refused:?}"
         );
+        // The start's line of that refusal names the stage, holds the cause with the ring it read, and ends on how the release ended: run to its end, or held with the stage it is held at.
+        let (stage, cause) = refused.expect_err("the refusal the premise holds");
+        let line =
+            |release| StartError::stage(stage, cause.clone(), release, Vec::new()).to_string();
+        let ran = line(Ok(ReleaseReport::default()));
+        assert!(
+            ran.starts_with("the stage Driver refused: ") && ran.contains("ring: 16"),
+            "{ran}"
+        );
+        assert!(ran.ends_with("; the release ran to its end"), "{ran}");
+        let held = line(Err(bringup::Held {
+            stage: ReleaseStage::PortStop,
+            cause: bringup::Cause::Unproven,
+            ran: Vec::new(),
+        }));
+        assert!(held.contains("ring: 16"), "{held}");
+        assert!(
+            held.ends_with("; the release is held at PortStop: Unproven"),
+            "{held}"
+        );
         let mut silent = Silent::beside(&end);
         let refused = serve(
             &charged,

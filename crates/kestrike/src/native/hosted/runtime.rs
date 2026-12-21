@@ -135,7 +135,7 @@ impl StartError {
     }
 }
 
-/// The refusal as one line for a service's log. A refused configuration reads as its own text, which opens with its field; a refused stage reads as the stage, its cause and how the release behind it ended, the fact that says whether the process still holds what the start acquired.
+/// The refusal as one line for a service's log. A refused configuration reads as that it was refused ahead of any native step, then the configuration's own line, which opens with its field; a refused stage reads as the stage, its cause and how the release behind it ended, the fact that says whether the process still holds what the start acquired. A stage's line leaves out the stages' times and the stages the release ran, which the refusal's own fields hold.
 impl std::fmt::Display for StartError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -152,7 +152,7 @@ impl std::fmt::Display for StartError {
     }
 }
 
-/// A refused start is an error with no source: its text holds the refused configuration's own, so a service that prints the one line loses nothing.
+/// A refused start is an error with no source: its text holds a refused configuration's whole line, so a service that prints the one line loses nothing of that refusal.
 impl std::error::Error for StartError {}
 
 /// What a stop left.

@@ -32,8 +32,8 @@ use crate::net::driver::{
 use crate::net::ownership::Shard;
 use crate::net::{
     CONFIRM_REPEATS, ClientConfig, ClientRequest, EndpointConfig, EndpointConfigError,
-    FRAGMENT_LEN, FetchConfig, FetchLadderError, MAX_REQUEST_SLOTS, MAX_SLOT_CAP, MAX_WINDOW,
-    PacketPoolError, ValidEndpointConfig,
+    FRAGMENT_LEN, FRAME_OVERHEAD, FetchConfig, FetchLadderError, MAX_DATAGRAM, MAX_REQUEST_SLOTS,
+    MAX_SLOT_CAP, MAX_WINDOW, PacketPoolError, ValidEndpointConfig,
 };
 use crate::storage::{
     BufferConfig, BufferConfigError, EngineBudget, EngineBudgetExceeded, HugepageSize, NodeMask,
@@ -332,7 +332,7 @@ impl std::fmt::Display for ConfigError {
             Self::Port => write!(f, "the last of the {SOURCE_PORTS} consecutive source ports that start at this host's base port is no port number: it lies above {}", u16::MAX),
             Self::PeerPort => write!(f, "the last of the {SOURCE_PORTS} consecutive source ports that start at a peer's base port is no port number: it lies above {}", u16::MAX),
             Self::HugepageDir => f.write_str("the hugepage directory is a relative path, or its bytes are no UTF-8 or hold a NUL byte; it is an absolute path in UTF-8"),
-            Self::DataplaneBatch => f.write_str("the burst cannot size its retained state for this batch, the peers and the `ReadResponse` buffers of dataplane.pools"),
+            Self::DataplaneBatch => f.write_str("the burst cannot size its retained state for this batch, the peers of dataplane.peers and the `ReadResponse` buffers of dataplane.pools"),
             Self::Mappings(refusal) => f.write_str(refusal),
             Self::Clients => f.write_str("the list does not hold exactly one client, the one of the runtime's one peer in dataplane.peers"),
             Self::Peers => f.write_str("the list does not hold exactly one peer, the one owner endpoint of the runtime's one client in clients"),
@@ -342,6 +342,7 @@ impl std::fmt::Display for ConfigError {
             Self::Endpoint(Endpoint::Batch) => f.write_str("the client's batch is zero or above the reserve, dataplane.reserve"),
             Self::Endpoint(Endpoint::Receive(PacketPoolError::Reserve)) => f.write_str("the reserve is not below the count of the `PacketReceive` pool in dataplane.pools"),
             Self::Endpoint(Endpoint::RequestSlots) => write!(f, "the client's request slots, clients.caps.slots, are zero or above {MAX_REQUEST_SLOTS}"),
+            Self::Endpoint(Endpoint::ReceiveRoom { data_room }) => write!(f, "a `PacketReceive` buffer's data room of {data_room} bytes is shorter than one frame: a datagram of {MAX_DATAGRAM} bytes behind {FRAME_OVERHEAD} bytes of headers"),
             Self::Endpoint(error) => write!(f, "the engine's endpoint validator refused the shape the client and the dataplane give: {error:?}"),
             Self::Caps => write!(f, "a session cap lies outside the engine's range: slots in 1..={MAX_SLOT_CAP} and window in 1..={MAX_WINDOW}"),
             Self::FetchLadder(FetchLadderError::RetryUs { found }) => write!(f, "a retry time of {found} microseconds is below the engine's low end of {}", FetchConfig::MIN_RETRY_US),
@@ -355,7 +356,7 @@ impl std::fmt::Display for ConfigError {
             Self::EntryRoom => f.write_str("metadata_cap and body_cap are both zero, so an entry's buffer would hold no byte; one byte or more in either limit corrects it"),
             Self::Entries => f.write_str("fewer entries than the client's request slots, clients.caps.slots"),
             Self::EntryBytes(_) => f.write_str("the entries' bytes cannot be counted: entries × (metadata_cap + body_cap), the entries' fixed bytes or their sum overflow"),
-            Self::EngineBytes { exceeded, part } => write!(f, "the start's charges need {} bytes and the limit is {}; the first part past the limit is `{part}`", exceeded.used.saturating_add(exceeded.requested), exceeded.limit),
+            Self::EngineBytes { exceeded, part } => write!(f, "the start's charges through `{part}` need {} bytes and the limit is {}; `{part}` is the first part past the limit", exceeded.used.saturating_add(exceeded.requested), exceeded.limit),
         }
     }
 }

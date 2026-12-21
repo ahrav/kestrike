@@ -3258,7 +3258,7 @@ fn a_served_start_sends_and_receives_nothing_from_ready_to_its_end_record() {
 /// that give the arena no valid configuration read the arena's stage, as
 /// the bring-up names an invalid arena, with no stage called either. Each
 /// such start says the configuration's own line of its refusal, which opens
-/// with the refused field of `Config` and not with the refusal's kind.
+/// with the refused field of `Config`.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -3279,7 +3279,7 @@ fn words_the_hosted_configuration_refuses_end_a_start_ahead_of_every_stage() {
             "two peers",
             Box::new(peers),
             "unstarted",
-            "the start failed: the configuration was refused ahead of any native step: dataplane.peers: ",
+            "the start failed: the configuration was refused ahead of any native step: dataplane.peers: the list does not hold exactly one peer",
         ),
         (
             "a shard number of zero",
@@ -3310,7 +3310,7 @@ fn words_the_hosted_configuration_refuses_end_a_start_ahead_of_every_stage() {
             "a budget of one byte, which the one entry's debit passes",
             Box::new(|state| start_with("serve", state, ROUTED, &[("--engine-bytes", "1")])),
             "unstarted",
-            "native step: dataplane.engine_bytes: ",
+            "and the limit is 1; `entries` is the first part past the limit",
         ),
         (
             "no read-response pool",

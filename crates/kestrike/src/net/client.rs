@@ -323,7 +323,6 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
         {
             return Err(ClientError::Caps);
         }
-        // What the three bounds of the receive pool read, kept for the refusal: a caller prints them, and the ring is the transport's own.
         let (data_cap, reserve) = (memory.receive.data_cap(), memory.receive.control_reserve());
         let (ring, data_room) = (transport.rx_ring(), memory.receive.report().data_room);
         let (boxes, batch) = (config.fetch.boxes, config.batch);
