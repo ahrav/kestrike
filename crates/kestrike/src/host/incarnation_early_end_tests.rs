@@ -7,7 +7,7 @@
 use super::*;
 use crate::failover::report::{
     Health, Members, Metadata, RecordedRole, Recovery as Part, RecoveryCheck, RecoveryNext,
-    RecoveryOutcome, RecoveryRefusal, RefusedLoad, StoreClass, VolumeEntry,
+    RecoveryOutcome, RecoveryRefusal, StoreClass, VolumeEntry,
 };
 use crate::failover::single_reach::SingleReachCheck;
 use crate::host::Inbound;
@@ -158,7 +158,8 @@ fn a_fresh_refusal_that_reruns_hands_over_the_entry_of_its_refusal() {
 /// A bring-up that ends on a setup fault hands its host the entry of that fault. The storage is closed, so the
 /// volume's attach refuses and the bring-up ends ahead of its first turn. The sealed entry reads the role
 /// `owner`, no tenure, the phase `starting` and the label `fault`, with no recovery part, since the end reads no
-/// clock, and every other field absent; the owned role stays missing in the producer gauge.
+/// clock, and every other field absent; the owned role stays missing in the producer gauge. Where the agent's
+/// caller holds the cell across every try, the same status returns unpublished to the incarnation's caller.
 #[test]
 fn a_setup_fault_of_the_bring_up_hands_over_an_entry_with_no_recovery_part() {
     let world = World::warm(false);
@@ -178,6 +179,21 @@ fn a_setup_fault_of_the_bring_up_hands_over_an_entry_with_no_recovery_part() {
     assert_eq!(sealed.entries, [entry]);
     assert_eq!(last, final_of(entry, None));
     assert_eq!(sealed.missing, MISSING, "the entry credits no owned role");
+
+    let world = World::warm(false);
+    let link: &'static Link = Box::leak(Box::default());
+    let drive = Drive {
+        closed: true,
+        connecting: Box::new(move || std::mem::forget(link.status.hold())),
+        ..Drive::plain()
+    };
+    let ending = incarnation(&world, link, drive).ending;
+    let ending = ending.expect("a restart role runs its sequence");
+    assert_eq!(
+        ending.unpublished.as_deref(),
+        Some(&final_of(entry, None)),
+        "a cell that refuses every try"
+    );
 }
 
 /// A setup fault behind a standby's takeover hands over the same entry, and that entry takes the wait's entry
@@ -317,7 +333,7 @@ fn a_hold_short_of_live_over_an_unsupported_root_hands_over_the_entry_of_that_ho
 }
 
 /// A fresh first acquisition that refuses with a request to retire hands over no final status: its park
-/// publishes a parked status with no entry, as it did, so the report holds no entry of the volume. The connect
+/// publishes a parked status with no entry, so the report holds no entry of the volume. The connect
 /// refuses here, and the acquisition retires behind its bump.
 #[test]
 fn a_fresh_refusal_that_asks_to_retire_seals_no_entry() {
@@ -568,6 +584,11 @@ fn the_final_status_of_a_fresh_refusal_is_built_for_its_two_reruns_alone() {
             running(RecoveryKind::Fresh),
         ),
         (
+            "a refusal whose end unwound",
+            Exit::Rerun(Rerun::Unwound),
+            fresh_refusal(fresh::Check::Records(unread), None),
+        ),
+        (
             "a role read that failed",
             Exit::Rerun(Rerun::Records),
             RecoveryStatus::NO_ATTEMPT,
@@ -584,12 +605,12 @@ fn the_final_status_of_a_fresh_refusal_is_built_for_its_two_reruns_alone() {
 }
 
 /// The builders of a bring-up's two early ends each build for their own end alone. A setup fault's status is
-/// built for a fault and for no other exit a start-up ends with. A hold's status is built for a hold with no
-/// refused load over a root of an unsupported version, under the phase the duties' publication states for the
+/// built for a fault and for no other exit a start-up ends with. A hold's status is built for a hold
+/// over a root of an unsupported version, under the phase the duties' publication states for the
 /// rise's authority state (`recovering` ahead of the boundary and behind it, `withdrawn`, `closing`), with the
 /// tenure's `(g, owner, E)` as its target and the recovery part dated at the reading it is given. It is not
-/// built under an authority that serves, which no rise short of `Live` reads, for a root of another outcome, for
-/// a hold over a refused load, whose status is the held load's, or for another exit over the same root.
+/// built under an authority that serves, which no rise short of `Live` reads, for a root of another outcome, a
+/// refused load's among them, or for another exit over the same root.
 #[test]
 fn the_final_status_of_a_bring_up_s_early_end_is_built_for_its_own_end_alone() {
     let fixed = inputs();
@@ -609,8 +630,8 @@ fn the_final_status_of_a_bring_up_s_early_end_is_built_for_its_own_end_alone() {
         slot: Slot::A,
         version: 0x8003,
     };
-    let build = |exit: &Exit, load, state, metadata| {
-        unsupported_status(key, (exit, load), (state, metadata), completed, 7)
+    let build = |exit: &Exit, state, metadata| {
+        unsupported_status(key, exit, (state, metadata), completed, 7)
     };
     let phases = [
         (State::PreBoundary, Phase::Recovering),
@@ -631,10 +652,10 @@ fn the_final_status_of_a_bring_up_s_early_end_is_built_for_its_own_end_alone() {
             recovery: part,
             ..early(phase, Label::Held)
         };
-        let status = build(&held, None, state, unsupported);
+        let status = build(&held, state, unsupported);
         assert_eq!(status, Some(final_of(entry, Some(at))), "{state:?}");
     }
-    let serving = build(&held, None, State::Serving, unsupported);
+    let serving = build(&held, State::Serving, unsupported);
     assert_eq!(serving, None, "an authority that serves");
     let foreign = MetadataOutcome::ForeignFormat {
         slot: Slot::A,
@@ -647,17 +668,9 @@ fn the_final_status_of_a_bring_up_s_early_end_is_built_for_its_own_end_alone() {
         MetadataOutcome::Bootstrapping,
     ];
     for metadata in others {
-        let status = build(&held, None, State::Recovering, metadata);
+        let status = build(&held, State::Recovering, metadata);
         assert_eq!(status, None, "{metadata:?}");
     }
-    let load = RefusedLoad {
-        refusal: LoadRefusal::StaleWrite,
-        cause: Some(LoadCause::Saved),
-        retention: None,
-        served: 0,
-    };
-    let refused = build(&held, Some(load), State::Recovering, unsupported);
-    assert_eq!(refused, None, "a hold over a refused load");
-    let retiring = build(&Exit::Retire(at), None, State::Recovering, unsupported);
+    let retiring = build(&Exit::Retire(at), State::Recovering, unsupported);
     assert_eq!(retiring, None, "a request to retire");
 }

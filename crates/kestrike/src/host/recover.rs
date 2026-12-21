@@ -40,11 +40,9 @@
 //!   of `Live` over a root of an unsupported version ([`unsupported_status`], which `serve::ended_short` hands
 //!   over). Such a status names no tenure, and its entry names none and holds the role `Owner` beside the fields its
 //!   end observed (NO-INVENTED-VALUES). Its phase is never `Held`, which a reader of the report takes for a device
-//!   hold and classes blocked, and never `Parked`, which states a process that still runs ([`Status::parked`]). The
-//!   agent seals the entry in the reports due within [`STALE_US`] of the status's receipt and ahead of its
-//!   successor's `Starting` status, and credits no owned role for it. An unwind of the custody's release behind a
-//!   hand-over of [`bring_up`](super::serve::bring_up) ends the run [`Rerun::Unwound`] and leaves the handed status
-//!   its label, as for a held load.
+//!   hold and classes blocked, and never `Parked`, which states a process that still runs ([`Status::parked`]). What
+//!   the agent seals of it and credits for it is the agent's rule (REPORT-PER-PERIOD in [`agent`](super::agent)),
+//!   and the label it keeps where the custody's release unwinds behind its hand-over is `incarnation::settle`'s.
 
 use super::agent::STALE_US;
 use super::cause::Cause;
@@ -1253,20 +1251,21 @@ pub(super) fn setup_fault_status(key: (&Holder, Shard, Run), exit: &Exit) -> Opt
 }
 
 /// The final status of an incarnation whose bring-up held short of `Live` over a root of an unsupported version
-/// (EARLY-END): `exit` is [`Exit::Held`], `load` is `None` and `metadata` is [`MetadataOutcome::Unsupported`]. The
+/// (EARLY-END): `exit` is [`Exit::Held`] and `metadata` is [`MetadataOutcome::Unsupported`], an outcome under which
+/// the owner reports no refused load. The
 /// status has the phase the serving duties' publication states for `state`, the owner's authority state
 /// (`Recovering` for an authority that stands, `Withdrawn` or `Closing`), the exit label `held` and `target` the
 /// `(g, owner, E)` of the tenure the incarnation's own sequence acquired. Its entry holds the role `Owner`, metadata
-/// `unsupported` and the recovery part `recovery` reads at `now_us`. `None` for every other end: another exit, a
-/// refused load, whose final status [`held_load_status`] builds, every other metadata outcome, and an authority
-/// that serves, which no rise that held short of `Live` reads.
+/// `unsupported` and the recovery part `recovery` reads at `now_us`. `None` for every other end: another exit,
+/// every other metadata outcome, a refused load's `Unloadable` among them, whose final status [`held_load_status`]
+/// builds, and an authority that serves, which no rise that held short of `Live` reads.
 ///
 /// The label `held` reads the process held to the agent's host-health rule from the hand-over on. Without this
 /// status the first status to read so is the `Starting` status of the volume's next incarnation, which carries
 /// the label of this exit.
 pub(super) fn unsupported_status(
     key: (&Holder, Shard, Run),
-    (exit, load): (&Exit, Option<RefusedLoad>),
+    exit: &Exit,
     (state, metadata): (State, MetadataOutcome),
     recovery: RecoveryStatus,
     now_us: u64,
@@ -1280,8 +1279,7 @@ pub(super) fn unsupported_status(
         State::Closed => Phase::Closing,
         State::Serving => return None,
     };
-    let unsupported = matches!(metadata, MetadataOutcome::Unsupported { .. });
-    (load.is_none() && unsupported).then(|| {
+    matches!(metadata, MetadataOutcome::Unsupported { .. }).then(|| {
         let observed = (Some(Metadata::Unsupported), recovery.recovery(now_us));
         early_end(key, (phase, exit), Some(target), observed)
     })

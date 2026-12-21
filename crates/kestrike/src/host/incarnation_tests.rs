@@ -4904,7 +4904,7 @@ fn started_under<R: HoldSource + HoldRecords>(
     }
 }
 
-/// An end that carries no held status reads the turn clock at its start alone: the reading that dates a held
+/// An end that hands no final status over reads the turn clock at its start alone: the reading that dates a final
 /// status is taken for an end that hands one over, and for no other. A fresh acquisition whose connect refuses
 /// ends with a request to retire and one reading. A restart whose connect refuses ends held ahead of its bump,
 /// with no status to hand over, and takes one reading too: a clock that fails at a second one has nothing to

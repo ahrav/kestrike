@@ -5045,7 +5045,8 @@ fn labels(report: &crate::failover::report::HostReport) -> Vec<(Option<Phase>, O
 /// in the producer-missing gauge: the agent seals an entry that names no tenure under each phase but `Standby`,
 /// and credits its owned role only under `Parked`, whose process still runs, and `Held`. A final entry of phase
 /// `Starting`, `Recovering`, `Withdrawn` or `Closing` is sealed with its phase and exit label and leaves the
-/// role missing; with that rule removed each of those rows reads the role produced.
+/// role missing, and so does one of phase `Serving`, which no end builds; with that rule removed each of those
+/// rows reads the role produced.
 #[test]
 fn an_owned_role_whose_one_entry_is_an_early_end_s_reads_missing() {
     let rows = [
@@ -5054,6 +5055,7 @@ fn an_owned_role_whose_one_entry_is_an_early_end_s_reads_missing() {
         (Phase::Recovering, Ended::Held, 1),
         (Phase::Withdrawn, Ended::Held, 1),
         (Phase::Closing, Ended::Held, 1),
+        (Phase::Serving, Ended::Stopped, 1),
         (Phase::Parked, Ended::Retire, 0),
         (Phase::Held, Ended::Held, 0),
     ];

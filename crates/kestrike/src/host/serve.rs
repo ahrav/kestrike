@@ -31,7 +31,7 @@
 //!   in [`Unbrought::unpublished`].
 //! - EARLY-END: two more ends of a bring-up hand a final status over to the incarnation's status cell, with the
 //!   report entry of what the incarnation observed, as `recover` states them: a setup fault, which [`bring_up`]
-//!   hands over where its setup returns ([`setup_fault_status`]), and a hold short of `Live` with no refused load
+//!   hands over where its setup returns ([`setup_fault_status`]), and a hold short of `Live`
 //!   over a root of an unsupported version, which `ended_short` hands over ([`unsupported_status`]). A hand-over
 //!   that failed on every try comes back in [`Unbrought::unpublished`]. Every other end of a bring-up publishes
 //!   nothing.
@@ -432,12 +432,13 @@ where
     }
     let key = (&held.holder, held.shard, held.run);
     let last = held_load_status(key, (&unbrought.exit, load), held.recovery, at).or_else(|| {
-        // A hold with no refused load: the owner in custody states its authority and its root's outcome (EARLY-END).
+        // Where no held load's status is built, the owner in custody states its authority and its root's outcome
+        // (EARLY-END).
         let Custody::Owner(owner) = &unbrought.custody else {
             return None;
         };
         let risen = (owner.authority_state(), owner.volume_metadata_outcome());
-        unsupported_status(key, (&unbrought.exit, load), risen, held.recovery, at)
+        unsupported_status(key, &unbrought.exit, risen, held.recovery, at)
     });
     if falls_back {
         unbrought.withheld = last.map(Box::new);
