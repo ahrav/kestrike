@@ -9,6 +9,7 @@
 pub const NAME: &str = "tracker-references";
 
 mod rule;
+mod seeds;
 mod tree;
 
 use std::ffi::{OsStr, OsString};

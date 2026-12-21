@@ -1,6 +1,6 @@
 //! The rule of the tool `tracker-references`: which text names a tracker item or a code review.
 //!
-//! [`found`] reads one file's bytes line by line and returns each line that holds a reference with
+//! [`found`] reads one file's bytes and returns each line that holds a reference with
 //! the fragments that make it one. A reference is `#` before a number; a number behind the word
 //! issue, ticket, pull request, PR or merge request, with white space, `#` or, for every word but
 //! issue, a colon between them; the word `blotter` before issue, pull request or PR;
@@ -12,13 +12,21 @@
 //! tokens that are no reference by what stands around them. [`exempt`] names the
 //! paths the rule leaves unread, [`known`] the paths whose `issue` member passes, and [`listing`]
 //! the recorded disassembly whose `#` tokens pass.
+//!
+//! [`found`] reads a line only where a seed of [`seeds`](super::seeds) stands in it or the line in
+//! front of it ends in a piece of a reference, and [`references`] runs the patterns that read a
+//! whole line only over the line's seeded stretches. Each match of such a pattern stands inside
+//! one of those stretches, so a line that is read gives the fragments the patterns return over
+//! the whole of it.
 
 use std::ffi::OsStr;
+use std::ops::Range;
 use std::os::unix::ffi::OsStrExt;
 use std::sync::LazyLock;
 
 use regex::Regex;
 
+use super::seeds::{Lines, stretches};
 use crate::chaos_contract::values::under;
 use crate::text::Text;
 
@@ -85,12 +93,6 @@ fn regex(pattern: &str) -> Regex {
     Regex::new(pattern).unwrap_or_else(|error| panic!("{pattern}: {error}"))
 }
 
-/// A line that matches none of these holds no reference of its own.
-static CANDIDATE: LazyLock<regex::bytes::Regex> = LazyLock::new(|| {
-    let pattern =
-        r"(?i-u)#[0-9]|issue|pull|prs?\b|ticket|merge request|blotter|github\.com|reports?\s*$";
-    regex::bytes::Regex::new(pattern).unwrap_or_else(|error| panic!("{pattern}: {error}"))
-});
 static BARE: LazyLock<Regex> = LazyLock::new(|| regex("#[0-9]+"));
 static WORDED: LazyLock<Regex> = LazyLock::new(|| {
     regex(&format!(
@@ -333,20 +335,34 @@ fn anchored(before: &str, after: &str) -> bool {
         && next.next().is_some_and(is_word)
 }
 
-/// `bare` appends each `#N` of `line` that is a reference. A token starts behind a character that
+/// `tokens` returns where `pattern` matches in `stretches` of `line`, in the line's order.
+fn tokens<'l>(
+    pattern: &'l Regex,
+    line: &'l str,
+    stretches: &'l [Range<usize>],
+) -> impl Iterator<Item = Range<usize>> + 'l {
+    stretches.iter().flat_map(move |stretch| {
+        pattern
+            .find_iter(&line[stretch.clone()])
+            .map(move |token| stretch.start + token.start()..stretch.start + token.end())
+    })
+}
+
+/// `bare` appends each `#N` in `stretches` of `line` that is a reference. A token starts behind a
+/// character that
 /// is no word character and none of `&`, `$`, `#` and `/`, or behind an escaped tab or line feed;
 /// `&amp;` in front of it makes it a character reference. It ends in front of a character that is
 /// no word character, and a single lowercase letter behind three digits or more counts as part of
 /// it. These are no token: a version or an address (`#10.0.1.5`), the tail of a character
 /// reference inside a word (`[#91;x`), the length of a positional parameter (`${#1}`), the
 /// fragment of a Markdown link to a numbered heading, and a colour value of an SVG file.
-fn bare(path: &[u8], line: &str, last: &Tail, found: &mut Vec<String>) {
+fn bare(path: &[u8], line: &str, stretches: &[Range<usize>], last: &Tail, found: &mut Vec<String>) {
     if listing(path) {
         return;
     }
     let svg = path.ends_with(b".svg");
-    for token in BARE.find_iter(line) {
-        let (before, mut after) = (&line[..token.start()], &line[token.end()..]);
+    for token in tokens(&BARE, line, stretches) {
+        let (before, mut after) = (&line[..token.start], &line[token.end..]);
         let escaped = before.ends_with("\\n") || before.ends_with("\\t");
         let previous = before.chars().next_back();
         if !escaped
@@ -355,16 +371,16 @@ fn bare(path: &[u8], line: &str, last: &Tail, found: &mut Vec<String>) {
         {
             continue;
         }
-        if (svg && colour(line, token.start()))
+        if (svg && colour(line, token.start))
             || (before.ends_with("${") && after.starts_with('}'))
             || anchored(before, after)
         {
             continue;
         }
-        let digits = &token.as_str()[1..];
+        let digits = &line[token.start + 1..token.end];
         let mut next = after.chars();
         let (first, second) = (next.next(), next.next());
-        let mut text = token.as_str().to_owned();
+        let mut text = line[token.clone()].to_owned();
         match first {
             Some('.') if second.is_some_and(|c| c.is_ascii_digit()) => continue,
             Some(';')
@@ -437,40 +453,54 @@ fn split(path: &[u8], last: &Tail, line: &str, found: &mut Vec<String>) {
 /// `references` returns the fragments of `line` that are references, with `last` the end of the
 /// line in front of it in the same file.
 fn references(path: &[u8], last: &Tail, line: &str) -> Vec<String> {
+    read(path, last, line, &stretches(line))
+}
+
+/// `read` returns the fragments that `stretches` of `line` hold, and the fragment that `last`'s
+/// end and the line's start make. Over the one stretch of the whole line it returns every
+/// fragment of the line.
+fn read(path: &[u8], last: &Tail, line: &str, stretches: &[Range<usize>]) -> Vec<String> {
     let mut found = Vec::new();
-    bare(path, line, last, &mut found);
+    bare(path, line, stretches, last, &mut found);
+    let pieces = || stretches.iter().map(|stretch| &line[stretch.clone()]);
     for pattern in [&WORDED, &COLONED, &BLOTTER] {
-        found.extend(pattern.captures_iter(line).map(|m| m[1].to_owned()));
+        for piece in pieces() {
+            found.extend(pattern.captures_iter(piece).map(|m| m[1].to_owned()));
+        }
     }
     // A package id ends in a version: `path#0.1.0` is no reference.
     let versioned = |after: &str| {
         let mut next = after.chars();
         next.next() == Some('.') && next.next().is_some_and(|c| c.is_ascii_digit())
     };
-    for token in REPOSITORY.find_iter(line) {
-        let (before, after) = (&line[..token.start()], &line[token.end()..]);
+    for token in tokens(&REPOSITORY, line, stretches) {
+        let (before, after) = (&line[..token.start], &line[token.end..]);
         let previous = before.chars().next_back();
-        let sign = token.as_str().rfind('#').unwrap_or(0);
-        let fragment = anchored(&line[..token.start() + sign], after);
+        let text = &line[token.clone()];
+        let sign = text.rfind('#').unwrap_or(0);
+        let fragment = anchored(&line[..token.start + sign], after);
         if !previous.is_some_and(|c| is_word(c) || "/.-".contains(c))
             && !versioned(after)
             && !fragment
         {
-            found.push(token.as_str().to_owned());
+            found.push(text.to_owned());
         }
     }
-    for token in PROJECT.find_iter(line) {
-        let previous = line[..token.start()].chars().next_back();
-        let sign = token.as_str().rfind('#').unwrap_or(0);
-        let fragment = anchored(&line[..token.start() + sign], &line[token.end()..]);
-        if previous != Some('/') && !versioned(&line[token.end()..]) && !fragment {
-            found.push(token.as_str().to_owned());
+    for token in tokens(&PROJECT, line, stretches) {
+        let previous = line[..token.start].chars().next_back();
+        let text = &line[token.clone()];
+        let sign = text.rfind('#').unwrap_or(0);
+        let fragment = anchored(&line[..token.start + sign], &line[token.end..]);
+        if previous != Some('/') && !versioned(&line[token.end..]) && !fragment {
+            found.push(text.to_owned());
         }
     }
-    found.extend(LINK.find_iter(line).map(|m| m.as_str().to_owned()));
-    for member in MEMBER.captures_iter(line) {
-        if !(member[2].eq_ignore_ascii_case("issue") && known(path)) {
-            found.push(member[1].to_owned());
+    found.extend(tokens(&LINK, line, stretches).map(|token| line[token].to_owned()));
+    for piece in pieces() {
+        for member in MEMBER.captures_iter(piece) {
+            if !(member[2].eq_ignore_ascii_case("issue") && known(path)) {
+                found.push(member[1].to_owned());
+            }
         }
     }
     split(path, last, line, &mut found);
@@ -486,13 +516,24 @@ pub fn found(path: &[u8], bytes: &[u8]) -> Vec<(usize, Vec<String>)> {
         return Vec::new();
     }
     let mut lines = Vec::new();
+    let mut unread = Lines::new(bytes);
     let mut last = Tail::default();
-    for (at, raw) in bytes.split(|&byte| byte == b'\n').enumerate() {
-        let raw = raw.strip_suffix(b"\r").unwrap_or(raw);
-        if !last.carries() && !CANDIDATE.is_match(raw) {
+    // The number, from 0, of the line behind the last one read.
+    let mut behind = 0;
+    loop {
+        let next = if last.carries() {
+            unread.line()
+        } else {
+            unread.seeded()
+        };
+        let Some((at, raw)) = next else {
+            return lines;
+        };
+        if at != behind {
             last = Tail::default();
-            continue;
         }
+        behind = at + 1;
+        let raw = raw.strip_suffix(b"\r").unwrap_or(raw);
         let line = String::from_utf8_lossy(raw);
         let fragments = references(path, &last, &line);
         if !fragments.is_empty() {
@@ -500,7 +541,6 @@ pub fn found(path: &[u8], bytes: &[u8]) -> Vec<(usize, Vec<String>)> {
         }
         last = ending(&line);
     }
-    lines
 }
 
 /// `binary` holds for bytes with a NUL among their first [`SNIFFED`], the rule by which Git reads

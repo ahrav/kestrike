@@ -1,6 +1,6 @@
 //! Cases of the rule. Each reference is built here from its pieces, so this file holds none.
 
-use super::{exempt, found, known, listing};
+use super::{Tail, exempt, found, known, listing, read, stretches};
 use crate::text::Text;
 
 /// A `#` in front of `number`.
@@ -359,4 +359,109 @@ fn a_fragment_is_the_reference_alone() {
         hash(31)
     );
     assert_eq!(found(&link), [(1, vec![format!("kestrike{}", hash(31))])]);
+}
+
+/// The parts of a made unit: what stands in front of a tracker word, the word, what joins it to
+/// a number, the number or the second word, and what stands behind. The parts hold each byte a
+/// pattern reads between a word and its number and bytes that no pattern reads.
+struct Parts {
+    leads: Vec<String>,
+    words: Vec<String>,
+    joints: Vec<String>,
+    numbers: Vec<String>,
+    trails: Vec<String>,
+}
+
+fn parts() -> Parts {
+    fn owned(parts: &[&str]) -> Vec<String> {
+        parts.iter().map(|&part| part.to_owned()).collect()
+    }
+    let mut words: Vec<String> = [
+        ("iss", "ue"),
+        ("Iss", "ues"),
+        ("pull req", "uest"),
+        ("pull-req", "uests"),
+        ("pull_req", "uest"),
+        ("P", "R"),
+        ("pr", "s"),
+        ("tic", "ket"),
+        ("merge req", "uest"),
+        ("blot", "ter"),
+        ("kest", "rike"),
+        ("github.com/owner/name/iss", "ues"),
+        ("github.com/owner/name/pu", "ll"),
+        ("i\u{17f}\u{17f}", "ue"),
+        ("tic\u{212a}", "et"),
+        ("Rep", "ort"),
+        ("owner/na", "me"),
+        ("a_b.c-d", "/e"),
+    ]
+    .iter()
+    .map(|(head, tail)| word(head, tail))
+    .collect();
+    words.push(String::new());
+    let mut numbers = owned(&["12", "1193", "1446c", "0", "7.5", "x"]);
+    numbers.extend([12, 1193].map(hash));
+    numbers.extend([word("iss", "ue"), word("P", "Rs")]);
+    Parts {
+        leads: owned(&[
+            "", " ", "(", ",", "\"", "'", "\\n", "\\t", "x", "/", "see ", "- ", "\u{e9}", "[",
+        ]),
+        words,
+        joints: owned(&[
+            "", " ", "  ", "\t", "#", " #", "# ", ":", ": ", " : ", ":#", "=", " = ", "\":",
+            "\": ", "\\\": ", "\": \"#", "-", "_", "/", ".", ",", ";", "(", "\u{a0}", "\u{2028}",
+        ]),
+        numbers,
+        trails: owned(&[
+            "", " ", ",", ")", ".", ";", "a", "_", "-", "/x", "\"", " and ", "\u{e9}", "]", "|",
+        ]),
+    }
+}
+
+/// Each fragment of a line stands inside one seeded stretch of the line: over made lines, the
+/// patterns read over the line's stretches return the fragments they return read over the whole
+/// line, in the same order. A stretch cut at a byte a pattern reads, such as `"`, `:` or `-`, a
+/// seed that leaves out a word of a pattern, and a stretch dropped for a word written with a
+/// letter outside ASCII, which a pattern that ignores case reads, each lose a fragment here.
+#[test]
+fn the_seeded_stretches_of_a_line_hold_each_fragment_of_the_line() {
+    let parts = parts();
+    let mut state: u64 = 7;
+    let mut below = |bound: usize| {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        usize::try_from(state >> 33).expect("31 bits") % bound
+    };
+    let (mut holding, mut cut) = (0, 0);
+    for _ in 0..20_000 {
+        let mut line = String::new();
+        for _ in 0..1 + below(3) {
+            for part in [
+                &parts.leads,
+                &parts.words,
+                &parts.joints,
+                &parts.numbers,
+                &parts.trails,
+            ] {
+                line.push_str(&part[below(part.len())]);
+            }
+        }
+        let whole = 0..line.len();
+        let last = Tail::default();
+        let expected = read(b"src/a.rs", &last, &line, &[whole]);
+        let stretches = stretches(&line);
+        assert_eq!(
+            read(b"src/a.rs", &last, &line, &stretches),
+            expected,
+            "{line:?}"
+        );
+        holding += usize::from(!expected.is_empty());
+        cut += usize::from(stretches.len() > 1);
+    }
+    assert!(
+        holding > 5000 && cut > 2000,
+        "{holding} lines hold a fragment, {cut} are cut"
+    );
 }
