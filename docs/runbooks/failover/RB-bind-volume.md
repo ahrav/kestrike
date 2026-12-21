@@ -6,8 +6,8 @@
 | Revision | 28 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
-| Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host, a hardware lane's host included. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). Excludes a bind of kind `nvme` or `hdd`, which takes those options, the ENI's own conditions, which the tool's help text states, and a release. |
-| Entry conditions | `{bind_state_dir}` stands on a file system that takes `O_TMPFILE`, with procfs mounted at `/proc`: the tool stages each record of the directory in a file with no name and links it at the record's staging name once it is synced, and where the file system refuses `O_TMPFILE` the bind refuses with a text that names it. Each acquisition of the directory's owner lock removes a whole or empty staging file of the directory's records, and the tool prints one line `kestrike-bind: owner lock: kept the staging entry "<name>" in <directory>: <cause>; see RB-bind-volume step 3` for each other entry it finds at a staging name or under another spelling of one: another ASCII case of the name, periods behind it, or bytes outside ASCII in or behind its `.tmp` ending. An entry at a record's own staging name refuses each write of that record until an operator moves it aside as step 3's Deviation states. An entry under another spelling is kept and reported, and refuses no write in a directory that matches names byte for byte. A record that an earlier build published under the staging name of one of the directory's records (`mappings.tmp`, `authority.tmp`, `authority-refused-<digest>.tmp` or `authority-unconfirmed-<digest>.tmp`, each spelled exactly so, with `<digest>` as 64 lowercase hexadecimal digits) is removed as a staging file where it is a regular file of the tool's user with one name that is empty or whole, and that removal prints no line. Move such a file to a name that ends in `.legacy`, such as `mappings.legacy`, before an upgraded process first takes the directory's owner lock: a bind or a release over the directory, a `kestrike-client` start whose `--mappings` names the directory's mappings file or whose `--state` is the directory, a `kestrike-client check` whose `--state` is the directory, a `kestrike-soak` run whose mappings file stands in the directory, a case of the hardware lane or a `kestrike-measure` command whose state directory is the directory, and a lab build's `kestrike-owner init` or `reset` whose configuration names the directory as its `state` each take it, and each sweeps the directory first. `{bind_state_dir}` stands on XFS or on ext4 with its journal, on a mount that replays the journal. `findmnt -no SOURCE,FSTYPE,OPTIONS --target {bind_state_dir}` prints one line that holds the file system's device, its type and its mount options: the type reads `xfs` or `ext4`, and the options hold neither `norecovery` nor `noload`. For ext4, `dumpe2fs -h <device>`, with the device that line names, prints a line `Filesystem features:` that holds `has_journal`. The record writer's crash claim covers those two file systems alone, as the entry of 2026-12-17 on the record staging scheme in `docs/DECISIONS.md` states, and rests on the journal: a mount with `norecovery` or `noload` replays no journal and is outside the claim. The tool also admits a state directory on another local file system and under those mount options, whose records carry no claim across a power cut. Where the state directory stands on another file system, where the options hold `norecovery` or `noload`, or where an ext4 file system's features hold no `has_journal`, the procedure stops here. The volume is attached to `{bind_host}`, its controller is on the kernel's `nvme` driver, and every service that opens the volume's namespace on that host is stopped and stays stopped until step 3 returns. For an owner's attach behind the bind, the volume, which this runbook binds under kind `ebs`, is a Multi-Attach io2 volume. The bind does not judge the volume type, and step 1 reads the volume's type and its Multi-Attach setting ahead of the bind: where its read prints anything but `io2` and `True`, or nothing, the procedure stops there. The owner's attach refuses a controller that reports bit 0 of CTRATT (support for a 128-bit host identifier) clear with `ExtendedReportUnsupported`, since that kind's ownership rests on NVMe reservations and its attach requires the extended form of the Reservation Report, which a controller offers where that bit is set. So the attach refuses a gp3 volume and an io2 volume without Multi-Attach, which the requirement takes to report that bit clear. A host prepared for a fault-injection profile whose attachment is `single` (`scripts/fis-profiles.json`) has a volume with Multi-Attach disabled: that volume is no Multi-Attach io2 volume, and step 1 stops there. A host bound by this runbook holds a volume with Multi-Attach enabled, and the target of a `single` profile is a volume without it: select no `single` profile on such a host (`docs/agents/ci.md`, under Hardware and FIS). |
+| Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host, a hardware lane's host included. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). Excludes a bind of kind `nvme` or `hdd`, which takes those options, the ENI's own conditions, which the tool's help text states, and a release, whose procedure this runbook does not hold. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its reads, its move and its sync alone, and none of step 1, step 2 or the bind of this runbook. |
+| Entry conditions | `{bind_state_dir}` stands on a file system that takes `O_TMPFILE`, with procfs mounted at `/proc`: the tool stages each record of the directory in a file with no name and links it at the record's staging name once it is synced, and where the file system refuses `O_TMPFILE` the bind refuses with a text that names it. Each acquisition of the directory's owner lock removes a whole or empty staging file of the directory's records, and the tool prints one line `kestrike-bind: owner lock: kept the staging entry "<name>" in <directory>: <cause>; see RB-bind-volume step 3` for each other entry it finds at a staging name or under another spelling of one: another ASCII case of the name, periods behind it, or bytes outside ASCII in or behind its `.tmp` ending. An entry at a record's own staging name refuses each write of that record until an operator moves it aside as step 3's Deviation states. An entry under another spelling is kept and reported, and refuses no write in a directory that matches names byte for byte. A record that an earlier build published under the staging name of one of the directory's records (`mappings.tmp`, `authority.tmp`, `authority-refused-<digest>.tmp` or `authority-unconfirmed-<digest>.tmp`, each spelled exactly so, with `<digest>` as 64 lowercase hexadecimal digits) is removed as a staging file where it is a regular file of the tool's user with one name that is empty or whole, and that removal prints no line. Move such a file to an unused name that ends in `.legacy`, such as `mappings.tmp.legacy` for `mappings.tmp`, before an upgraded process first takes the directory's owner lock: a bind or a release over the directory, a `kestrike-client` start whose `--mappings` names the directory's mappings file or whose `--state` is the directory, a `kestrike-client check` whose `--state` is the directory, a `kestrike-soak` run whose mappings file stands in the directory, a case of the hardware lane or a `kestrike-measure` command whose state directory is the directory, and a lab build's `kestrike-owner init` or `reset` whose configuration names the directory as its `state` each take it, and each sweeps the directory first. Make that move with each of those processes stopped and every unit that starts one disabled, so that a boot starts none, by the sequence of step 3's item on a kept staging entry. With `dir='{bind_state_dir}'` and `name` set to the file's name, each value as one shell-quoted word, and `kept="$dir/$name.legacy"`: `LC_ALL=C stat -c '%F %u %h %s %d %i' -- "$dir/$name"` and `sha256sum < "$dir/$name"` print the file's line and its digest; `LC_ALL=C stat -- "$kept"` prints an error that ends `No such file or directory`, and where it prints an entry's status that item names the next name to take; `mv -nT -- "$dir/$name" "$kept"` makes the move; `LC_ALL=C stat -- "$dir/$name"` then prints that error, and the first two reads, made on `"$kept"`, print the line and the digest they printed ahead of the move; and `sync -- "$dir"` exits 0. The move stands across a power cut only behind that sync of the directory: until it has returned 0, a power cut can put the record back under its staging name, where the first upgraded acquire removes it. Where a read prints anything else than stated, where the `mv` or the `sync` prints an error or exits with another status than 0, where one of them does not return within `{bind_wait}`, or where the sequence was interrupted ahead of the sync's return, stop: move nothing further, start none of those processes, keep those units disabled, and escalate to `{escalation_owner}` with the reads and the outputs. `{bind_state_dir}` stands on XFS or on ext4 with its journal, on a mount that replays the journal and, on ext4, keeps its write barriers on. `findmnt --nofsroot -no SOURCE,FSTYPE,OPTIONS,MAJ:MIN --target {bind_state_dir}` prints one line that holds the file system's device, its type, its mount options and the mount's device number: the type reads `xfs` or `ext4`, and the options hold none of `norecovery`, `noload`, `nobarrier` and `barrier=0`. For ext4 that line shows no option that the superblock's defaults set, so three more reads follow. `dumpe2fs -h <device>`, with the device that line names, prints a line `Filesystem features:` that holds `has_journal`. `lsblk -dno KNAME,MAJ:MIN <device>`, with the same device, prints one line: the device's name in the kernel, as `nvme1n1p1` or `dm-0`, and the device number that the first read printed for the mount. `cat /proc/fs/ext4/<kernel name>/options`, with that name, prints the options the mount has in force, one a line, those of the defaults among them: it holds the line `barrier` and none of the lines `nobarrier`, `barrier=0`, `norecovery` and `noload`. The record writer's crash claim covers those two file systems alone, as the entry of 2026-12-17 on the record staging scheme in `docs/DECISIONS.md` states, and rests on the journal: a mount with `norecovery` or `noload` replays no journal and is outside the claim. A mount with `nobarrier` or `barrier=0` commits its journal with no flush of the device's write cache: where that cache is volatile, a power cut can lose or reorder the writes the claim rests on, and a journal that is present and replayed does not prevent that, so this runbook takes every such mount as outside the claim, whatever its device. The tool also admits a state directory on another local file system and under those mount options, whose records carry no claim across a power cut. Where the state directory stands on another file system, where the options of either read hold `norecovery`, `noload`, `nobarrier` or `barrier=0`, where an ext4 file system's features hold no `has_journal`, where its options file holds no line `barrier`, or where one of these reads fails, prints an error or prints another form than stated, as where `lsblk` prints another device number than the mount's or `/proc/fs/ext4` holds no entry of that name, the procedure stops here: a read with no answer shows nothing about the mount. The volume is attached to `{bind_host}`, its controller is on the kernel's `nvme` driver, and every service that opens the volume's namespace on that host is stopped and stays stopped until step 3 returns. For an owner's attach behind the bind, the volume, which this runbook binds under kind `ebs`, is a Multi-Attach io2 volume. The bind does not judge the volume type, and step 1 reads the volume's type and its Multi-Attach setting ahead of the bind: where its read prints anything but `io2` and `True`, or nothing, the procedure stops there. The owner's attach refuses a controller that reports bit 0 of CTRATT (support for a 128-bit host identifier) clear with `ExtendedReportUnsupported`, since that kind's ownership rests on NVMe reservations and its attach requires the extended form of the Reservation Report, which a controller offers where that bit is set. So the attach refuses a gp3 volume and an io2 volume without Multi-Attach, which the requirement takes to report that bit clear. A host prepared for a fault-injection profile whose attachment is `single` (`scripts/fis-profiles.json`) has a volume with Multi-Attach disabled: that volume is no Multi-Attach io2 volume, and step 1 stops there. A host bound by this runbook holds a volume with Multi-Attach enabled, and the target of a `single` profile is a volume without it: select no `single` profile on such a host (`docs/agents/ci.md`, under Hardware and FIS). |
 | Global abort | Step 2 prints a line behind its two headings. Step 2's script exits with another status than 0. A process that opens the namespace starts, or is started, between step 2 and the return of step 3. |
 | Required access | Root on `{bind_host}` with every capability, in the host's PID namespace and user namespace, and with the host's own `/proc` and `/sys`: the mount table of the shell names `/proc` once and as procfs with no `hidepid`, names `/sys` once and as sysfs, and names no mount at or inside a process's directory or the `block`, `class` or `devices` tree of `/sys` (steps 1, 2 and 3). The script of step 2 tests `CAP_SYS_PTRACE` and one of `CAP_SYS_ADMIN` and `CAP_CHECKPOINT_RESTORE`, and any other capability the kernel asks for shows as an error line of a scan; `{wc_manifest}`, `{bind_state_dir}` and each other owner's `{other_state_dir}` (step 3); `{ec2_read_role}`, through the profile `{ec2_read_profile}`, for step 1's read of the volume's type and its Multi-Attach setting, which runs where the operator holds that profile. |
 | Decision authority | `{oncall}` |
@@ -15,7 +15,7 @@
 | Execution ownership | `{oncall}` executes, and makes step 2's read right before step 3. |
 | Verification | Step 2's last read, made right before the bind, printed no line behind its two headings and exited 0; the tool printed `bound` and exited 0; the controller's `driver` link names `vfio-pci`. |
 | Escalation | `{escalation_owner}` |
-| Entry points | A planned action: a bind of a volume. |
+| Entry points | A planned action: a bind of a volume. A line that ends `see RB-bind-volume step 3`, printed by `kestrike-bind` for a bind or a release, by `kestrike-soak` or by `kestrike-client`: it opens the item on a kept staging entry in step 3's Deviation, which asks a release, a `kestrike-soak` run and a client for no other step of this runbook. |
 | Evidence | Step 1's read of the volume as run, with its line, step 1's controller and namespace, each read of step 2 with its time, output and exit status, the tool's output and exit status, in `{evidence_store}`. |
 
 ## The precondition
@@ -156,6 +156,11 @@ before v6.15. No stable branch was read for a backport of that lock. No run has 
 No bind has been made by this runbook, and nobody other than its author has executed it. What stands behind its
 statements, and what does not:
 
+- The state directory's file system (Entry conditions): the repository records 0 runs of the `findmnt` read, of
+  the `dumpe2fs` read, of the `lsblk` read and of the read of `/proc/fs/ext4/<kernel name>/options` on the state
+  directory of a bound volume, and 0 runs on an ext4 mount with its barriers off, with no replay of its journal
+  or with a superblock whose defaults set either. No run recorded here shows what the options file holds on such
+  a mount.
 - The volume type (Entry conditions): that the owner's attach refuses a controller that reports bit 0 of CTRATT
   clear is the attach's code, which scripted cases of the storage tests hold. The repository records 0 attaches
   and 0 device captures of a gp3 volume, an io2 volume without Multi-Attach or a Multi-Attach io2 volume: no
@@ -313,6 +318,19 @@ statements, and what does not:
   of the volume was `0`, and over the record of an ENI alone all four were `0`. Over such a file `cat -v`
   printed a carriage return as `^M` and an escape character as `^[`. The counts and the `cat -v` ran 0
   times on a record that a bind wrote and 0 times as root, and no release has run behind a compare.
+- The kept staging entry (step 3's Deviation) and the upgrade's move (Entry conditions): the repository records
+  0 runs of the sequence, the reads ahead of the move, `mv -nT`, the reads behind it and the `sync` of the
+  directory, on the state directory of a bound volume, on a `soak-store` or on a client's state directory, and 0
+  runs across a power cut. The cases of the kept line hold the line that `kestrike-bind`, `kestrike-soak` and
+  `kestrike-client` print, and make none of the operator's reads, the move or the sync. That no staging sweep
+  removes an entry under a name that ends in `.legacy`, and that no open of `kestrike-bind` or `kestrike-client`
+  refuses for one, is a reading of the staging-name match (`staged_record`) and of the sweep that acts on its
+  matches alone (`swept`), with no case. That a `kestrike-soak` run's receipt check follows a link at every name
+  of `soak-store` and under the two prefixes is a reading of the check's code (`Locked::open_receipt`); 0 such
+  refusals were read on a host. The order of a kept line and the tool's last line is the code of the tool's
+  `ended`, which cases beside it hold; 0 kept lines were read on a host. No run recorded here shows the
+  processes that the Entry conditions name taking the directory's owner lock, or the lines and exit statuses
+  that step 3's item gives for `kestrike-soak` and `kestrike-client`, on a host.
 
 ### Step 1: Read the volume's type and name the controller and the namespace
 
@@ -871,42 +889,89 @@ What the read does not see:
     available and the bind's refusal.
   - A line
     `kestrike-bind: owner lock: kept the staging entry "<name>" in <directory>: <cause>; see RB-bind-volume step 3`
-    on standard error, one for each entry, ahead of the tool's last line, or behind that line where one pipe
-    carries standard output and standard error: the owner lock's sweep found an entry at a staging name of one
-    of the directory's records and left it there (Entry conditions). The line names
-    the entry's directory, here `{bind_state_dir}`. Behind `bound` and exit 0 the bind stands, and the entry
-    refuses the next write of the record whose staging name it holds: take it through this item before an
-    owner or a client starts over the directory. Behind
+    on standard error, one for each entry: the owner lock's sweep found an entry at a staging name of one of the
+    directory's records and left it there (Entry conditions). The line names the entry's directory, here
+    `{bind_state_dir}`. The tool writes these lines to standard error ahead of a refusal's line, which follows
+    them on that stream, and ahead of its write of `bound` or `released` to standard output; where one pipe
+    carries standard output and standard error, it writes `bound` or `released` first and these lines behind it,
+    and a refusal's line still follows them. That is the order of the tool's writes and no more: two separate
+    streams show no order between them, and each write waits a bounded time for its stream, so a stream that
+    stalls can show fewer lines than the tool wrote. A kept line reports what the sweep found and decides
+    nothing about the run. The tool's last line and its exit status do: wherever this runbook names a run that
+    printed `bound` or `released` and exited 0, or a refusal's line, a run that printed kept lines beside it is
+    such a run. Behind each of those outcomes the entry goes through the reads, the move and the sync below.
+    Behind `bound` and exit 0 the bind stands and no second bind follows; the entry refuses the next write of
+    the record whose staging name it holds, so take it through this item before an owner or a client starts over
+    the directory. Behind
     `kestrike-bind: mappings failed: the staging name "mappings.tmp" holds an entry this write did not make`,
-    with the device's state behind it, the tool wrote no record and no driver attribute, and the state it
-    prints names the controller's driver as step 1's line read it; where it names another driver, escalate to
-    `{escalation_owner}` with the output. In both cases read the entry itself, with a read that follows no
-    link: `LC_ALL=C stat -c '%F %u %h %s' {bind_state_dir}/<name>`. Then move the entry, whatever its type, to
-    a name that ends in `.legacy` in the same directory:
-    `mv -n -- {bind_state_dir}/<name> {bind_state_dir}/<name>.legacy`, and read that
-    `stat {bind_state_dir}/<name>` now prints `No such file or directory`. A name that ends in `.legacy` is no
-    staging name: no open of `kestrike-bind`, `kestrike-soak` or `kestrike-client` refuses for an entry under
-    such a name, and no staging sweep removes one. A lab build's `reset` removes each regular file of
-    `soak-store` and each regular file of the state directory whose name opens with `authority-refused-` or
-    `authority-unconfirmed-`, a `.legacy` file among them, and removes nothing where such an entry is no
-    regular file. Put the tool's lines, the read and, for a regular file,
-    `sha256sum {bind_state_dir}/<name>.legacy` in `{evidence_store}`; the entry's bytes stay in the directory.
-    Behind a refused bind, run step 2 and this step again. Where the cause reads
-    `bytes its record's proof refuses` or `<n> bytes, past its record's bound` and the read printed
-    `regular file`, the number of the user the binary runs as (`0` for `kestrike-bind`), `1` and a size, the
-    entry is a file of that user with one name, which a write cut by a power loss under an earlier build
-    leaves. Every other cause or read (a file of another user or of two names, a symbolic link, a directory, a
-    FIFO, a socket, a special file, another spelling of a staging name) is an entry that no write of the tool
-    leaves: send the evidence to `{escalation_owner}` as well, and go on. `kestrike-soak` prints the same line
-    behind `kestrike-soak: owner lock:` for an entry of `{bind_state_dir}`, and behind
+    with the device's state behind it, the tool wrote no record and no driver attribute, and the state it prints
+    names the controller's driver as step 1's line read it; where it names another driver, escalate to
+    `{escalation_owner}` with the output. Where it names that driver, and once the reads behind the move and the
+    sync below have passed for `mappings.tmp`, run step 2 and this step again. Behind any other refusal's line,
+    take the entry through this item and then follow the item of that line, to escalation where that item sends
+    it: the kept line is no cause of that refusal and no reason to run the bind again. Behind `released` and
+    exit 0 the release stands and no second release follows. Behind a refused release, take the entry through
+    this item and then follow the Rollback for the line the release printed, which states the refusals behind
+    which the release is run again with the same arguments: the kept line is none of them. A release, a
+    `kestrike-soak` run, a client and a bind that this runbook excludes take from this item its reads, its move
+    and its sync alone, and none of step 1, step 2 or the bind. Take each kept entry through this sequence with
+    the binary ended. Until the sequence's sync has returned 0, start no process that takes the directory's
+    owner lock (Entry conditions), a bind and a release among them, and keep every unit that starts one
+    disabled, so that a boot starts none. Set `dir='{bind_state_dir}'` and `name='<name>'`, the name between the
+    kept line's quotation marks, each value as one shell-quoted word, and `kept="$dir/$name.legacy"`. First read
+    the entry itself, with a read that follows no link: `LC_ALL=C stat -c '%F %u %h %s %d %i' -- "$dir/$name"`
+    prints one line, the entry's type, its user, its count of names, its size, its device number and its inode
+    number. Where that line starts with `symbolic link` and the entry stands in `soak-store`, or its name opens
+    with `authority-refused-` or `authority-unconfirmed-`, read in any ASCII case and past bytes outside ASCII,
+    make no move: a `kestrike-soak` run's receipt check follows a link at every name of `soak-store` and at each
+    such name of the state directory, a name that ends in `.legacy` among them, and refuses the run where the
+    link's target cannot be read, whatever the cause (a missing target, a loop of links, a refused search), so a
+    move to a `.legacy` name leaves that refusal standing. Leave the link where it stands, start none of those
+    processes, and escalate to `{escalation_owner}`, on whose word the link is moved out of the directory, with
+    the tool's lines and the read. For every other entry go on. Where the type reads `regular file`,
+    `sha256sum < "$dir/$name"` prints the file's digest. Then read that the name the entry moves to is unused:
+    `LC_ALL=C stat -- "$kept"` prints an error that ends `No such file or directory`. Where it prints an entry's
+    status, as behind an earlier pass of this item for the same staging name, leave that entry as it stands and
+    set `kept="$dir/$name.2.legacy"`, or the first of `.3.legacy`, `.4.legacy` and so on for which the read
+    prints that error. Then move the entry, whatever its type, inside its directory:
+    `mv -nT -- "$dir/$name" "$kept"`. With `-n` and `-T` the move replaces no entry and enters no directory, and
+    no link to one, that stands at the second name, and `mv` can exit 0 with nothing moved, so its exit status
+    does not show the move. The reads behind it do: `LC_ALL=C stat -- "$dir/$name"` prints an error that ends
+    `No such file or directory`, `LC_ALL=C stat -c '%F %u %h %s %d %i' -- "$kept"` prints the line the first
+    read printed, with the same device and inode numbers, and for a regular file `sha256sum < "$kept"` prints
+    the line that read printed ahead of the move. Then sync the directory that holds both names:
+    `sync -- "$dir"` exits 0. The move stands across a power cut only behind that sync: until it has returned 0,
+    a power cut can put the entry back under its staging name. Where a read prints anything else than stated,
+    where the `mv` or the `sync` prints an error or exits with another status than 0, where one of them does not
+    return within `{bind_wait}`, or where the sequence was interrupted ahead of the sync's return, stop: move
+    and remove nothing further, leave each entry where it stands, start none of those processes, keep those
+    units disabled, and escalate to `{escalation_owner}` with the tool's lines, the reads and the outputs. A
+    name that ends in `.legacy` is no staging name: no staging sweep removes an entry under such a name, and no
+    open of `kestrike-bind` or `kestrike-client` refuses for one. The move clears the staging name and shows
+    nothing more: it does not show that a later run of `kestrike-soak` passes its receipt check or starts. A lab
+    build's `reset` removes each regular file of `soak-store` and each regular file of the state directory whose
+    name opens with `authority-refused-` or `authority-unconfirmed-`, a `.legacy` file among them, and removes
+    nothing where such an entry is no regular file. Put the tool's lines, each read with its output and the exit
+    statuses of the `mv` and the `sync` in `{evidence_store}`; the entry's bytes stay in the directory. Where
+    the cause reads `bytes its record's proof refuses` or `<n> bytes, past its record's bound` and the first
+    read's line starts with `regular file`, the number of the user the binary runs as (`0` for `kestrike-bind`)
+    and `1`, the entry is a file of that user with one name, which a write cut by a power loss under an earlier
+    build leaves. Every other cause or read (a file of another user or of two names, a symbolic link, a
+    directory, a FIFO, a socket, a special file, another spelling of a staging name) is an entry that no write
+    of the tool leaves: send the evidence to `{escalation_owner}` as well, and go on. `kestrike-soak` prints the
+    same line behind `kestrike-soak: owner lock:` for an entry of `{bind_state_dir}`, and behind
     `kestrike-soak: soak store:` and `kestrike-soak: soak watermark:` for an entry of
     `{bind_state_dir}/soak-store`, the directory of its store; it ends at exit 2 behind the watermark's line,
     and behind `kestrike-soak: soak store: Unknown` where the entry holds the staging name of a record the run
     creates. `kestrike-client` prints the line behind `kestrike-client: the state directory:` for `ready.tmp`
-    and `end.tmp` of its `--state` directory and ends at exit 1. The same read and the same move apply in the
-    directory the line names, with the binary ended, and the same command is then started again. Put nothing
-    at the name `watermark`: a `watermark` that is missing behind the move, or a second refusal, goes to
-    `{escalation_owner}`.
+    and `end.tmp` of its `--state` directory and ends at exit 1. The same sequence applies with the binary ended
+    and with `dir` set to the directory the line names, `{bind_state_dir}/soak-store` or the client's `--state`
+    directory where the line names it, so that the sync is of the directory that holds both names. The same
+    command is started again only behind one of those three ends, each a refusal for the kept entry, and only
+    once the reads behind the move and the sync have passed. A run that ended on any other line is not started
+    again on this item's word: that line goes by the procedure of the service the binary belongs to, or to
+    `{escalation_owner}` where none names it. Put nothing at the name `watermark`: a `watermark` that is missing
+    behind the move, or a second refusal, goes to `{escalation_owner}`.
   - Any other refusal, or a failed driver step, which prints the device's state: escalate to
     `{escalation_owner}` with the output.
   - Behind a bind that printed `bound`, an owner's attach that refuses with `ExtendedReportUnsupported`: the
@@ -961,5 +1026,7 @@ What the read does not see:
   holds the line of the park: the stop is unproven. The lock can be free by then, and the device is not
   contained. Run no release and no bind, start no client on `{bind_host}`, leave a process that still
   runs as it is, and escalate to `{escalation_owner}` for the host's containment, with the unit's journal
-  and the reads above.
+  and the reads above. A release that prints a kept staging entry's line beside its last line stands, or
+  is refused, by that last line as this field reads it: the entry goes through the Deviation's item on a
+  kept staging entry, and the kept line is no reason to run the release again.
 - **Evidence:** the tool's output and exit status, and the `driver` link read after it.
