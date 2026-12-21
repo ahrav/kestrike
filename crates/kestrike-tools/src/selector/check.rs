@@ -2641,11 +2641,12 @@ impl Routing {
 struct Built {
     /// The module of the innermost tree that holds the name.
     module: &'static str,
-    /// True where a keeper that the ordinary build compiles keeps the name in the library's
-    /// target.
-    kept: bool,
-    /// True where the library's target builds the name: where `kept` is true and, for a filter,
-    /// where such a keeper keeps a test below it.
+    /// The name by which a keeper that the ordinary build compiles keeps it in the library's
+    /// target: the name itself or, for a filter that is such a keeper's module whole, the name
+    /// closed with `::`.
+    kept: Option<Text>,
+    /// True where the library's target builds the name: where `kept` holds a name and, for a
+    /// filter, where such a keeper keeps a test below it.
     library: bool,
     /// The dedicated targets that build the name or, for a filter, a test below it.
     targets: Vec<&'static str>,
@@ -3225,16 +3226,20 @@ impl Split {
     }
 
     /// `built` returns the targets that build `name` in a lane outside Loom: a test of this tree,
-    /// or, where `exact` is false, a filter, which selects each test whose name it opens. The
+    /// or, where `exact` is false, a filter, which this check reads as selecting each test whose
+    /// name it opens; the test executable selects each test whose name holds it. The
     /// innermost tree that holds the name answers, from its own lists. The library's target builds
     /// what a keeper of the ordinary build keeps, and for a filter what such a keeper keeps below
     /// it; a keeper that the Loom build alone compiles builds in no target of such a lane. The
     /// tree's own target builds each test of a tree of commands and, of any other tree, each test
     /// that no keeper keeps. For a filter, the target of each inner tree below it builds a test as
-    /// well. A filter that is a keeper's module whole, without the closing `::`, is judged for
-    /// the tree's own target as that module's filter. Any other filter that ends inside a
+    /// well. A filter that is a keeper's module whole, without the closing `::`, is judged as
+    /// that module's filter. Any other filter that ends inside a
     /// module's name is judged by its text: the lists name no module that a target builds, so the
-    /// tree's own target counts as building a test below it.
+    /// tree's own target counts as building a test below it. For the same reason a filter above
+    /// a keeper counts as built by the tree's own target, also where each test below it is the
+    /// keeper's, and a name one segment below a file of commands counts as a command of that
+    /// file, also where it is a module that the file declares.
     fn built(&self, name: &Text, exact: bool) -> Built {
         let holds = |tree: &&&Split| name.starts_with(&tree.prefixes().module);
         if let Some(tree) = self.inner.iter().find(holds) {
@@ -3247,12 +3252,13 @@ impl Split {
             library: keepers.map(|(_, prefix)| Text::from(*prefix)).collect(),
             ..self.prefixes()
         };
-        let kept = ordinary.kept(name);
         let above = |keeper: &Text| !exact && keeper.starts_with(name);
         let module = text!(name, "::");
         let whole = !exact && every.library.contains(&module);
+        let judged = if whole { &module } else { name };
+        let kept = ordinary.kept(judged).then(|| judged.clone());
         let mut targets = Vec::new();
-        if self.commands || every.builds(if whole { &module } else { name }) {
+        if self.commands || every.builds(judged) {
             targets.push(self.target);
         }
         if !exact {
@@ -3262,8 +3268,8 @@ impl Split {
         }
         Built {
             module: self.module,
+            library: kept.is_some() || ordinary.library.iter().any(above),
             kept,
-            library: kept || ordinary.library.iter().any(above),
             targets,
         }
     }
@@ -4194,17 +4200,21 @@ fn shell_scan(line: &str) -> (usize, Option<char>) {
 struct Word {
     /// The word's bytes in the code, its quotes and backslashes among them.
     range: Range<usize>,
-    /// The word with its quotes and backslashes taken off.
+    /// The word as Bash hands it on, with its quotes and backslashes taken off. Inside double
+    /// quotes a backslash stays where it stands ahead of another character than `$`, a backquote,
+    /// `"` and `\`, as Bash keeps it there.
     text: String,
     /// Each character that makes the word more than text: `$` and a backquote outside single
-    /// quotes, one of `;&|<>()` outside quotes, and a quote or a backslash that the line leaves
-    /// open.
+    /// quotes, one of `;&|<>()` outside quotes, one of `{}*?[~` outside quotes, which can open a
+    /// brace, pathname or tilde expansion, and a quote or a backslash that the line leaves open.
+    /// The reader follows no expansion, so it marks each such character, also in a word that
+    /// Bash would leave as it stands.
     shell: String,
 }
 
 /// `shell_words` splits `code`, the code of one line of a shell script, at each blank that stands
-/// outside quotes and behind no backslash. It reads quotes and backslashes as [`shell_scan`] does
-/// and judges the line alone.
+/// outside quotes and behind no backslash. It ends a word where [`shell_scan`] reads the same
+/// quotes and backslashes, and judges the line alone.
 fn shell_words(code: &str) -> Vec<Word> {
     let mut words = Vec::new();
     let mut open: Option<Word> = None;
@@ -4223,6 +4233,9 @@ fn shell_words(code: &str) -> Vec<Word> {
         match (quote, character) {
             _ if escaped => {
                 escaped = false;
+                if quote == Some('"') && !"$`\"\\".contains(character) {
+                    word.text.push('\\');
+                }
                 word.text.push(character);
             }
             (Some(closing), _) if character == closing => quote = None,
@@ -4230,8 +4243,8 @@ fn shell_words(code: &str) -> Vec<Word> {
             (_, '\\') => escaped = true,
             (None, '\'' | '"') => quote = Some(character),
             _ => {
-                let operator = quote.is_none() && ";&|<>()".contains(character);
-                if operator || "$`".contains(character) {
+                let unquoted = quote.is_none() && ";&|<>(){}*?[~".contains(character);
+                if unquoted || "$`".contains(character) {
                     word.shell.push(character);
                 }
                 word.text.push(character);
@@ -4276,14 +4289,16 @@ struct ScriptName {
     /// The file that holds the path, below the checkout's top.
     file: &'static str,
     name: Text,
-    /// True where the command takes the name as a test's whole name, under `--exact`. A name that
-    /// is not exact is a filter, which selects each test whose name it opens.
+    /// True where the name is read as a test's whole name: its command takes it under `--exact`,
+    /// or its row of [`DECLARED`] says so. A name that is not exact is a filter, which this check
+    /// reads as selecting each test whose name it opens.
     exact: bool,
     reach: Reach,
 }
 
 /// A row of [`DECLARED`]: the declaration's name, the test targets that its command selects beside
-/// the library's target, and whether the command takes the names under `--exact`.
+/// the library's target, and whether each name is a test's whole name, one that the command takes
+/// under `--exact` or one whose own line the step requires of a run's output.
 type Declared = (&'static str, &'static [&'static str], bool);
 
 /// `DECLARED` is the table of the lane script's declarations whose names the reader takes. The
@@ -4316,8 +4331,12 @@ const REPLAY: &str = "REPLAY_TEST";
 /// code, with the offset at which those words end. A declaration opens with the row's name and
 /// `=` or `+=` as the line's first word. A value that opens with `(` is a list, which runs to the
 /// first word that holds `)` outside quotes, on that line or a later one; `open` carries a list
-/// that its line leaves open to the next line. Any other value ends with the first word.
+/// that its line leaves open to the next line. Any other value ends with the first word. A word
+/// that holds one of `;&|<>` outside quotes glues a further command to the declaration, and the
+/// reader cuts no word: it takes no declaration from such a first word of a plain value and ends
+/// a list ahead of such a closing word, so each path of that word stands in no declaration.
 fn declared(code: &str, words: &[Word], open: &mut Option<Declared>) -> Option<(Declared, usize)> {
+    let glued = |word: &Word| word.shell.contains([';', '&', '|', '<', '>']);
     let row = match open.take() {
         Some(row) => row,
         None => {
@@ -4329,7 +4348,7 @@ fn declared(code: &str, words: &[Word], open: &mut Option<Declared>) -> Option<(
                 Some((*row, value))
             })?;
             if !value.starts_with('(') {
-                return Some((row, first.range.end));
+                return (!glued(first)).then_some((row, first.range.end));
             }
             row
         }
@@ -4338,7 +4357,12 @@ fn declared(code: &str, words: &[Word], open: &mut Option<Declared>) -> Option<(
     if closing.is_none() {
         *open = Some(row);
     }
-    Some((row, closing.map_or(code.len(), |word| word.range.end)))
+    let end = match closing {
+        None => code.len(),
+        Some(word) if glued(word) => word.range.start,
+        Some(word) => word.range.end,
+    };
+    Some((row, end))
 }
 
 /// `CargoTest` is a Cargo test command that [`cargo_test`] read. `names` is the index of the
@@ -4605,7 +4629,8 @@ struct Placed {
 /// nothing. A name of the kernel package is placed where a selected target builds it by
 /// [`Split::built`], and it is refused where none does.
 /// - Placed in the library's target, a name that a keeper keeps joins `outside`, where it answers
-///   for its keeper; a filter above the keepers joins nothing.
+///   for its keeper, a filter that is a keeper's module whole joins it closed with `::`, and a
+///   filter above the keepers joins nothing.
 /// - Refused on a command that selects the library's target, the name joins `outside`, and the
 ///   rule of its tree refuses it as a placement in that target.
 /// - Refused on a command that does not select the library's target, the name is a problem of
@@ -4615,6 +4640,10 @@ struct Placed {
 /// target. Where that target builds no test at or below it, the rule of its tree refuses it;
 /// where the target builds one, nothing shows that the line's command selects the target, and the
 /// name is a problem of `shapes`.
+///
+/// A name that ends in `::` where its command takes a test's whole name is a problem of `shapes`
+/// ahead of every other judgment: no test's name ends so, and the trees' lists would read it by
+/// its module's prefix.
 fn place(script: ScriptName, outside: &mut BTreeSet<Text>, shapes: &mut Vec<Text>) {
     let (selected, tests, read) = match script.reach {
         Reach::Elsewhere => return,
@@ -4622,6 +4651,15 @@ fn place(script: ScriptName, outside: &mut BTreeSet<Text>, shapes: &mut Vec<Text
         Reach::Unread => (true, Vec::new(), false),
     };
     let name = script.name;
+    if script.exact && name.ends_with(&Text::from("::")) {
+        shapes.push(text!(
+            script.file,
+            " names the filter ",
+            name,
+            " where its command takes a test's whole name"
+        ));
+        return;
+    }
     let tree = if name.starts_with(&HOST.prefixes().module) {
         &HOST
     } else {
@@ -4639,8 +4677,8 @@ fn place(script: ScriptName, outside: &mut BTreeSet<Text>, shapes: &mut Vec<Text
                 name,
                 " outside a Cargo test command and a declaration that this check reads"
             ));
-        } else if held.kept {
-            outside.insert(name);
+        } else if let Some(kept) = held.kept {
+            outside.insert(kept);
         }
     } else if selected && !dedicated {
         outside.insert(name);
