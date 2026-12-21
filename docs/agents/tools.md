@@ -1932,7 +1932,9 @@ one list it reads is the rule's own source file in the tree it judges. A tree fa
 The rule reads a Rust source by a reader of its own in `rule.rs`, which finds the comments, the char
 literals and the string literals of the text: the build script compiles the rule with the standard
 library alone, as [Where the rule runs](#where-the-rule-runs) states, so the crate's reader of Rust
-text is out of its reach. A Rust source that does not hold the word `python` is read no further.
+text is out of its reach. A Rust source is read no further where it spells the name in no place a
+form holds it: directly behind a `/`, or directly behind a literal's quote in a source that names
+`Command`.
 
 The rule reads text, and these pass it. Each stays the reviewer's, as
 [the review policy](../../REVIEW.md) states:

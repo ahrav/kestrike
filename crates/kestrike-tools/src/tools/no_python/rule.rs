@@ -9,6 +9,7 @@
 //! paths, no count.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::BufRead;
 
 /// The endings of a Python file's name, compared in any ASCII case.
 pub const ENDINGS: [&str; 4] = [".py", ".pyi", ".pyw", ".ipynb"];
@@ -286,22 +287,43 @@ fn executes(line: &[u8]) -> bool {
     false
 }
 
-/// `worded` tells whether `held` holds the bytes `python`. A source that is UTF-8 is searched for
-/// each `y`, which the standard library finds a word at a time; any other source counts as
-/// holding them.
-fn worded(held: &[u8]) -> bool {
-    let Ok(text) = std::str::from_utf8(held) else {
-        return true;
-    };
-    let mut from = 0;
-    while let Some(found) = text[from..].find('y') {
-        let at = from + found;
-        if at > 0 && held[at - 1..].starts_with(b"python") {
+/// `found` tells whether `take` holds for the offset of some `byte` of `held`, tried in order. It
+/// finds each `byte` through the standard library's search of a reader, which the C library
+/// serves many bytes at a step.
+fn found(held: &[u8], byte: u8, mut take: impl FnMut(usize) -> bool) -> bool {
+    let mut rest = held;
+    while let Ok(1..) = rest.skip_until(byte) {
+        let at = held.len() - rest.len() - 1;
+        if held[at] == byte && take(at) {
             return true;
         }
-        from = at + 1;
     }
     false
+}
+
+/// `spells` tells where `held` spells the interpreter's name as a form of [`launches`] holds it:
+/// `python` and its version directly behind a `"`, the first of the pair, or directly behind a
+/// `/`, the second, with a quote mark, a backslash, white space or the end of `held` behind the
+/// version.
+fn spells(held: &[u8]) -> (bool, bool) {
+    let (mut alone, mut path) = (false, false);
+    found(held, b'y', |at| {
+        let name = at
+            .checked_sub(1)
+            .and_then(|from| held[from..].strip_prefix(b"python"));
+        let ends = name.is_some_and(|rest| {
+            let quote = |byte: &u8| matches!(byte, b'"' | b'\'' | b'\\');
+            let behind = rest.get(version(rest));
+            behind.is_none_or(|byte| quote(byte) || byte.is_ascii_whitespace())
+        });
+        match at.checked_sub(2).map(|before| held[before]) {
+            Some(b'"') if ends => alone = true,
+            Some(b'/') if ends => path = true,
+            _ => {}
+        }
+        alone && path
+    });
+    (alone, path)
 }
 
 /// `launches` returns each line of the Rust source `held` that names a Python interpreter as a
@@ -317,23 +339,27 @@ fn worded(held: &[u8]) -> bool {
 /// - the opening of a string literal that spells a script's text, its first line opening with
 ///   `#!` and a word, in which the word behind an `exec` is such an absolute path.
 ///
-/// A comment and a char literal hold no form, and a literal counts by the bytes [`spelled`] gives
-/// for it. The function reads one source by its text, so these pass it: a name the source spells
-/// in pieces or builds at run time, a constant of another source, a program that a function
-/// looks up on the `PATH`, a start behind another program or through a function other than
-/// `Command::new`, an `exec` of the bare name, which the `PATH` resolves, and a script's text
-/// with no `#!` line.
+/// A comment and a char literal hold no form. A literal of the first two forms counts by the
+/// bytes the source spells between its quotes, and a script's text by the bytes [`spelled`]
+/// gives for it. The function reads one source by its text, so these pass it: a name the source
+/// spells in pieces, with an escape or builds at run time, a constant of another source, a
+/// program that a function looks up on the `PATH`, a start behind another program or through a
+/// function other than `Command::new`, an `exec` of the bare name, which the `PATH` resolves,
+/// and a script's text with no `#!` line.
 pub fn launches(held: &[u8]) -> Vec<&[u8]> {
-    // Each form spells the name in a literal, so a source without the word holds none, and the
-    // search spares each build the cutting of every other source.
-    if !worded(held) {
+    // The first form and its constant spell the bare name behind a literal's quote in a source
+    // that names `Command`, and every other form spells the name behind a `/`. A source with
+    // neither holds no form, which spares each build the cutting of nearly every source.
+    let (alone, path) = spells(held);
+    let starts = || found(held, b'C', |at| held[at..].starts_with(b"Command"));
+    if !(path || alone && starts()) {
         return Vec::new();
     }
     let pieces = pieces(held);
     let at = |index: usize| pieces.get(index).map(|(_, piece)| *piece);
     let mark = |index: usize, byte: u8| at(index) == Some(Piece::Mark(byte));
     let text = |index: usize| match at(index) {
-        Some(Piece::Text(text, escapes)) => Some(spelled(text, escapes)),
+        Some(Piece::Text(text, _)) => Some(text),
         _ => None,
     };
     let mut constants = BTreeSet::new();
@@ -388,7 +414,7 @@ pub fn launches(held: &[u8]) -> Vec<&[u8]> {
             .unwrap_or(index + 5);
         let started = match at(given) {
             Some(Piece::Word(constant)) => constants.contains(constant),
-            _ => text(given).is_some_and(|path| program(&path)),
+            _ => text(given).is_some_and(program),
         };
         if started && mark(given + 1, b')') {
             named.insert(pieces[given].0);
