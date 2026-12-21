@@ -7,12 +7,12 @@ pub(super) const LOSS_FENCE_ACTIONS: &[&str] = &["Look", "Witness", "Ahead", "Ba
                       "Send", "Foreign", "Keep", "Flip", "Land", "Restart", "BRead", "BWrite", "BBack", "BSend",
                       "BLand", "Hold", "Relist", "SpareLost", "Abandon", "Tick", "Leave"];
 #[rustfmt::skip]
-pub(super) const LOSS_FENCE_LIVE_ACTIONS: &[&str] = &["Look", "Witness", "Wait", "Bar", "Listed", "Detach", "Send", "Keep", "Flip", "Land", "Restart",
-                           "Elapse", "End", "Hold", "Relist", "Evidence", "SpareLost", "Abandon", "Tick",
-                           "Leave"];
+pub(super) const LOSS_FENCE_LIVE_ACTIONS: &[&str] = &["Look", "Witness", "Wait", "Ahead", "Bare", "Post", "Bar", "Listed", "Detach",
+                           "Send", "Keep", "Flip", "Land", "Restart", "Elapse", "Age", "End", "Hold", "Relist",
+                           "Evidence", "SpareLost", "Abandon", "Tick", "Leave"];
 #[rustfmt::skip]
 pub(super) const LOSS_FENCE_LIVE: &[(&str, &str)] = &[("Loops", "{1}"), ("Settle", "0"), ("MaxTime", "0"), ("Binders", "0"),
-                         ("Ends", "1"), ("Turns", "1"), ("Aheads", "0"), ("Alarms", "1"), ("Floor", "0")];
+                         ("Ends", "1"), ("Turns", "1"), ("Aheads", "1"), ("Alarms", "1"), ("Floor", "0")];
 #[rustfmt::skip]
 pub(super) const LOSS_FENCE_TURNING: &[(&str, &str)] = &[("Turns", "1")];
 #[rustfmt::skip]
@@ -110,6 +110,11 @@ pub(super) fn cases() -> Vec<Case> {
                     mutation: mutation("    /\\ held' = [m \\in Loops |-> held[m] \\/ m = l]\n", "    /\\ held' = held\n"),
                     expected: "Error: Temporal property AlarmAtBound was violated.".to_owned(),
                     ..loss_fence("wait-without-restage", &live, Some(&[])) });
+    all.push(Case { spec: "FairSpec".to_owned(), liveness: true, invariant: Some("TypeOK".to_owned()),
+                    extra: "PROPERTY AlarmAtBound\n".to_owned(),
+                    mutation: mutation("StageAlarm(l) == spast[l]", "StageAlarm(l) == FALSE"),
+                    expected: "Error: Temporal property AlarmAtBound was violated.".to_owned(),
+                    ..loss_fence("ahead-without-stage-alarm", &live, Some(&[])) });
     all
 }
 

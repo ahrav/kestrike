@@ -94,6 +94,7 @@ VARIABLES
     sent,      \* each loop sent a detach in its last survey
     due,       \* each fence owes the barrier behind a stamped return
     past,      \* each fence's bound has passed since its start
+    spast,     \* each loop's loss-stage bound has passed since the stage's start
     dmax,      \* ghost: the last detach any loop sent, or None
     pkOn,      \* each loop's shard commit is in flight
     pkCur,     \* that commit's condition, the witness's shard read, is current
@@ -113,7 +114,7 @@ binder == << bph, bcur, bdcur >>
 ghosts == << alarmed, heldSend, fwith, early >>
 loop == << pc, done, held, cur, rcur, went, origin, kept, sent, due, past, dmax, own, lst >>
 commits == << pkOn, pkCur, pkEarly >>
-next == << slost, abandoned, pkAt, pkLost, flipAt, flipLost >>
+next == << slost, abandoned, pkAt, pkLost, flipAt, flipLost, spast >>
 vars == << store, world, binder, ghosts, loop, commits, next >>
 
 TypeOK ==
@@ -134,6 +135,7 @@ TypeOK ==
     /\ origin \in [Loops -> None..(MaxTime + Floor)] /\ kept \in [Loops -> Times]
     /\ sent \in [Loops -> BOOLEAN] /\ due \in [Loops -> BOOLEAN]
     /\ past \in [Loops -> BOOLEAN] /\ dmax \in Times /\ own \in [Loops -> BOOLEAN]
+    /\ spast \in [Loops -> BOOLEAN]
     /\ lst \in [Loops -> SUBSET Hosts]
     /\ pkOn \in [Loops -> BOOLEAN] /\ pkCur \in [Loops -> BOOLEAN]
     /\ pkEarly \in [Loops -> BOOLEAN]
@@ -160,6 +162,7 @@ Init ==
     /\ origin = [l \in Loops |-> None] /\ kept = [l \in Loops |-> None]
     /\ sent = [l \in Loops |-> FALSE] /\ due = [l \in Loops |-> FALSE]
     /\ past = [l \in Loops |-> FALSE] /\ dmax = None /\ own = [l \in Loops |-> FALSE]
+    /\ spast = [l \in Loops |-> FALSE]
     /\ lst = [l \in Loops |-> {}]
     /\ pkOn = [l \in Loops |-> FALSE] /\ pkCur = [l \in Loops |-> FALSE]
     /\ pkEarly = [l \in Loops |-> FALSE]
@@ -201,6 +204,11 @@ Ended(l, alarm) ==
     /\ alarmed' = (alarmed \/ (alarm /\ past[l]))
 
 Settled(l) == kept[l] # None /\ now >= kept[l] + Settle
+
+\* The loss stage's bound has passed for loop `l` (FENCE-STAGE,
+\* `ZoneLoop::stage_past`): a wait ahead of the fence and a return behind
+\* the named spare raise Fence, whether or not the loop holds a fence.
+StageAlarm(l) == spast[l]
 
 Stamped(l) == IF sent[l] THEN Max(origin[l], now) ELSE origin[l]
 
@@ -332,15 +340,16 @@ Wait(l) ==
 \* `Seen` hold writes the barrier, over the fence the loop holds or over a
 \* witness read for it alone where it holds none (`ZoneLoop::barred`,
 \* SIGHTED-BARRIER), and the step takes no fence. Behind the loop's own
-\* detach the wait raises Fence at once, and an overdue fence over a listed
-\* attachment raises it as well.
+\* detach the wait raises Fence at once, an overdue fence over a listed
+\* attachment raises it as well, and past the loss stage's bound the wait
+\* raises it whether or not the loop holds a fence (`StageAlarm`).
 Ahead(l) ==
     /\ Aheads = 1 /\ pc[l] = "look" /\ (confirmed \/ own[l]) /\ ~slost[l]
     /\ IF Seen(l) \cap lst[l] # {} /\ ~Refused(l)
        THEN /\ Sight(l)
             /\ origin' = [origin EXCEPT ![l] = IF Raised(l) THEN Max(origin[l], now + Floor) ELSE origin[l]]
        ELSE UNCHANGED << cur, pkCur, bcur, rcur, went, due, origin >>
-    /\ Waited(l, own[l] \/ (lst[l] # {} /\ past[l]))
+    /\ Waited(l, own[l] \/ (lst[l] # {} /\ past[l]) \/ StageAlarm(l))
     /\ UNCHANGED << store, now, att, leaving, relisted, relists, restarts, confirmed >>
     /\ UNCHANGED << bph, bdcur, heldSend, fwith, early >>
     /\ UNCHANGED << held, kept, sent, past, dmax, own, pkOn, pkEarly, next >>
@@ -349,11 +358,13 @@ Ahead(l) ==
 \* the step (a layout refusal, a retired spare, the era's conflict, the
 \* spare's own listing short of its host's instance, a planned host that
 \* moved): the shard stays out of the tick's barriers, and the step takes no
-\* fence.
+\* fence. Past the loss stage's bound the return raises Fence
+\* (`StageAlarm`), whether or not the loop holds a fence.
 Bare(l) ==
     /\ Aheads = 1 /\ pc[l] = "look" /\ (confirmed \/ own[l]) /\ ~slost[l]
     /\ pc' = [pc EXCEPT ![l] = "post"]
-    /\ UNCHANGED << store, world, binder, ghosts, commits, next >>
+    /\ alarmed' = (alarmed \/ StageAlarm(l))
+    /\ UNCHANGED << store, world, binder, heldSend, fwith, early, commits, next >>
     /\ UNCHANGED << done, held, cur, rcur, went, origin, kept, sent, due, past, dmax, own, lst >>
 
 \* The tick's post-pass behind its steps: a shard no step of the tick barred
@@ -493,7 +504,7 @@ Flip(l) ==
        ELSE /\ UNCHANGED << bdcur, commits, pkAt, pkLost >>
             /\ Ended(l, TRUE)
     /\ UNCHANGED << store, world, bph, bcur, heldSend, fwith, early >>
-    /\ UNCHANGED << slost, abandoned, flipAt, flipLost >>
+    /\ UNCHANGED << slost, abandoned, flipAt, flipLost, spast >>
     /\ UNCHANGED << cur, rcur, went, origin, kept, sent, due, past, dmax, own >>
 
 \* The store applies a shard commit in flight (`Client::flip`): it commits
@@ -511,7 +522,7 @@ Land(l) ==
        ELSE UNCHANGED << flipped, fwith, early, cur, pkCur, bcur, flipAt, flipLost >>
     /\ UNCHANGED << rheld, dent, ends, world, bph, bdcur, alarmed, heldSend >>
     /\ UNCHANGED << pc, done, held, rcur, went, origin, kept, sent, due, past, dmax, own, lst, pkEarly >>
-    /\ UNCHANGED << slost, abandoned, pkAt, pkLost >>
+    /\ UNCHANGED << slost, abandoned, pkAt, pkLost, spast >>
 
 \* `Reconciler::record_standby` of a peer: its reads of the displaced
 \* record and of the shard record, which still names the displaced volume.
@@ -594,8 +605,8 @@ Evidence ==
     /\ UNCHANGED << binder, ghosts, loop, commits, next >>
 
 \* A loop restarts between two surveys at which it owes no stamp and no
-\* barrier, and keeps no fence and no detach in memory; a commit it sent
-\* stays in flight.
+\* barrier, and keeps no fence, no detach and no count of the loss stage in
+\* memory; a commit it sent stays in flight.
 Restart(l) ==
     /\ restarts < MaxRestarts /\ pc[l] = "idle" /\ ~sent[l] /\ ~due[l]
     /\ restarts' = restarts + 1
@@ -604,8 +615,10 @@ Restart(l) ==
     /\ kept' = [kept EXCEPT ![l] = None]
     /\ past' = [past EXCEPT ![l] = FALSE]
     /\ own' = [own EXCEPT ![l] = FALSE]
+    /\ spast' = [spast EXCEPT ![l] = FALSE]
     /\ UNCHANGED << store, now, att, leaving, relisted, seen, relists, confirmed >>
-    /\ UNCHANGED << binder, ghosts, pc, done, cur, rcur, went, sent, due, dmax, lst, commits, next >>
+    /\ UNCHANGED << binder, ghosts, pc, done, cur, rcur, went, sent, due, dmax, lst, commits >>
+    /\ UNCHANGED << slost, abandoned, pkAt, pkLost, flipAt, flipLost >>
 
 \* The bound of `FENCE_PERIODS` settle periods passes for a held fence.
 Elapse(l) ==
@@ -614,6 +627,16 @@ Elapse(l) ==
     /\ UNCHANGED << store, world, binder, ghosts, commits, next >>
     /\ UNCHANGED << pc, done, held, cur, rcur, went, origin, kept, sent, due, dmax, own, lst >>
 
+\* The loss stage's bound, `FENCE_PERIODS` settle periods from the loop's
+\* first survey of the stage, passes for loop `l` while the stage stands,
+\* whether or not the loop holds a fence (`ZoneLoop::keep_stages`,
+\* `ZoneLoop::stage_past`).
+Age(l) ==
+    /\ Alarms = 1 /\ ~spast[l] /\ ~flipped /\ ~rheld
+    /\ spast' = [spast EXCEPT ![l] = TRUE]
+    /\ UNCHANGED << store, world, binder, ghosts, loop, commits >>
+    /\ UNCHANGED << slost, abandoned, pkAt, pkLost, flipAt, flipLost >>
+
 \* The survey of a loop reads the named spare's attaching host lost
 \* (`HostEvidence::Lost`), apart from what the other loops read; the next
 \* attempt's spare stands on a live host.
@@ -621,7 +644,7 @@ SpareLost(l) ==
     /\ Abandons = 1 /\ abandoned < Abandons /\ pc[l] = "idle" /\ ~slost[l] /\ ~flipped
     /\ slost' = [slost EXCEPT ![l] = TRUE]
     /\ UNCHANGED << store, world, binder, ghosts, loop, commits >>
-    /\ UNCHANGED << abandoned, pkAt, pkLost, flipAt, flipLost >>
+    /\ UNCHANGED << abandoned, pkAt, pkLost, flipAt, flipLost, spast >>
 
 \* The loops whose fence the abandon keeps across the attempt: none.
 Carried(l) == {}
@@ -635,8 +658,9 @@ Writer(l) == IF l \in Carried(l) THEN l ELSE None
 \* the shard record and the receipt back, and writes the receipt's next
 \* attempt. Every read of either record turns stale, a commit in flight
 \* among them, and every fence of the earlier attempt ends with its first
-\* listing, its origin, its bound and its loop's memory of a detach: the
-\* next attempt asks the loss evidence again and takes a fence of its own.
+\* listing, its origin, its bound and its loop's memory of a detach, and
+\* every loop's count of the loss stage starts again: the next attempt asks
+\* the loss evidence again and takes a fence of its own.
 \* Its spare is named on a live host. A held receipt or a committed flip
 \* refuses the abandon, which writes nothing.
 Abandon(l) ==
@@ -654,6 +678,7 @@ Abandon(l) ==
             /\ due' = [m \in Loops |-> m \in Carried(l) /\ due[m]]
             /\ past' = [m \in Loops |-> m \in Carried(l) /\ past[m]]
             /\ slost' = [m \in Loops |-> FALSE]
+            /\ spast' = [m \in Loops |-> FALSE]
             /\ abandoned' = abandoned + 1
             /\ Ended(l, FALSE)
             /\ UNCHANGED << store, world, bph, bdcur, heldSend, fwith, early, went, dmax >>
@@ -674,7 +699,7 @@ Tick ==
 Next ==
     \/ \E l \in Loops : Look(l) \/ Witness(l) \/ Wait(l) \/ Ahead(l) \/ Bare(l) \/ Post(l) \/ Bar(l)
                        \/ Listed(l) \/ Detach(l) \/ Send(l) \/ Foreign(l) \/ Keep(l) \/ Flip(l)
-                       \/ Land(l) \/ Restart(l) \/ Elapse(l) \/ SpareLost(l) \/ Abandon(l)
+                       \/ Land(l) \/ Restart(l) \/ Elapse(l) \/ Age(l) \/ SpareLost(l) \/ Abandon(l)
     \/ BRead \/ BWrite \/ BBack \/ BSend \/ BLand \/ End
     \/ Hold \/ Relist \/ Evidence \/ Tick
     \/ \E h \in Hosts : Leave(h)
@@ -687,12 +712,12 @@ Survey(l) == Witness(l) \/ Wait(l) \/ Ahead(l) \/ Bare(l) \/ Post(l) \/ Bar(l) \
              \/ Detach(l) \/ Send(l) \/ Foreign(l) \/ Keep(l) \/ Flip(l) \/ Abandon(l)
 
 \* Weak fairness for the start and the rest of every loop's survey, for the
-\* bound and the clock, and for the standby's attach request and its
-\* effect; the loss evidence, the provider, the store's commits, holds and
-\* restarts take no fairness.
+\* fence's bound, the loss stage's bound and the clock, and for the
+\* standby's attach request and its effect; the loss evidence, the
+\* provider, the store's commits, holds and restarts take no fairness.
 FairSpec ==
     /\ Spec
-    /\ \A l \in Loops : WF_vars(Look(l)) /\ WF_vars(Survey(l)) /\ WF_vars(Elapse(l))
+    /\ \A l \in Loops : WF_vars(Look(l)) /\ WF_vars(Survey(l)) /\ WF_vars(Elapse(l)) /\ WF_vars(Age(l))
     /\ WF_vars(Tick) /\ WF_vars(BSend) /\ WF_vars(BLand)
 
 -----------------------------------------------------------------------------

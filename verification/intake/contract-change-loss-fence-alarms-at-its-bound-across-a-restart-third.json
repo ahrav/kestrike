@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-loss-fence-alarms-at-its-bound-across-a-restart-third",
+  "kind": "contract-change",
+  "changed": "The invariant of loss-fence-alarms-at-its-bound-across-a-restart drops the bound Aheads = 0 from its LIMITS: the property holds with steps ahead of the fence (Aheads = 1), since past the loss stage's bound, which counts from the loop's first survey of the stage whether or not the loop holds a fence, a wait ahead of the fence and a return behind the named spare that writes no barrier raise Fence. Its fairness adds the loss stage's bound, its transition adds the steps ahead of the fence, and its controls add ahead-without-stage-alarm. The LIMITS state that the model's return behind the named spare stands for the code's returns that wait there, which raise Fence in the wait's place, and for its returns that raise another alarm, which keep it, and that a restart or an abandon starts the count of the stage again.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "loss-fence-alarms-at-its-bound-across-a-restart",
+    "reason": "The model gives the step Age, the loss stage's bound passing for a loop under weak fairness and reset by its restart and by an abandon, and the alarm StageAlarm to Ahead and Bare, as the code's FENCE-STAGE (ZoneLoop::keep_stages, ZoneLoop::stage_past, ZoneLoop::ahead_of_fence and ZoneLoop::stage_bound) does. loss-fence-live now runs with Aheads = 1 and passes AlarmAtBound under FairSpec at the settings LOSS_FENCE_LIVE, its coverage holding Ahead, Bare, Post and Age; the control ahead-without-stage-alarm sets StageAlarm to FALSE at the same settings and fails AlarmAtBound by a lasso whose cycle is Look, Bare and Post, a loop returning behind the named spare at every survey; wait-without-restage still fails it with the steps ahead of the fence enabled, and LfNoRestartedAlarm still reaches its Wait."
+  }
+}

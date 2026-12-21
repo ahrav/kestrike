@@ -1002,11 +1002,14 @@ witness read for the barrier alone where the loop holds no fence (`Seen`);
 `Ahead` is a wait of the step ahead of its fence for the spare's state or
 its host's (`ZoneLoop::ahead_of_fence`), on the evidence the step admits or
 the evidence the loop's own detach keeps, which writes the same barrier,
-takes no fence and raises `Fence` at once behind the loop's own detach; a
+takes no fence and raises `Fence` at once behind the loop's own detach and,
+whether or not the loop holds a fence, past the loss stage's bound
+(`StageAlarm`, `ZoneLoop::stage_past`); a
 hold that refuses either barrier leaves the hold's barrier to the tick's
 post-pass (`Post`, `ZoneLoop::held_barriers`); `Bare` is a return of the
 step behind the named spare that writes no barrier, whose barrier the
-tick's post-pass writes (`Post`, `ZoneLoop::unplanned_barriers`). Behind
+tick's post-pass writes (`Post`, `ZoneLoop::unplanned_barriers`), and which
+raises `Fence` past the loss stage's bound (`ZoneLoop::stage_bound`). Behind
 `Witness`, `Bar` writes the barrier owed behind a stamped return; `Listed`
 lists the volume fresh and, where an instance the witness binds shows,
 leaves the barrier to `Detach`, which writes it (the shard record and then
@@ -1032,11 +1035,15 @@ write. A loop whose survey reads the named spare's attaching host lost
 retirement and the receipt's next attempt write the shard record and the
 receipt, every read of either turns stale, a commit in flight among them,
 every fence of the earlier attempt ends with its first listing, its origin,
-its bound and its loop's memory of a detach, and the next attempt's spare
+its bound and its loop's memory of a detach, every loop's count of the loss
+stage starts again, and the next attempt's spare
 stands on a live host behind a fence of its own. A held receipt or a
 committed flip refuses the abandon. The environment's steps are `Hold`, `Relist`, `Leave` (a requested
 detach takes effect), `Evidence` (the loss evidence turns), `Restart`,
-`SpareLost`, `Elapse` (a fence's bound passes) and `Tick`, which advances the survey clock
+`SpareLost`, `Elapse` (a fence's bound passes), `Age` (a loop's loss-stage
+bound passes, `FENCE_PERIODS` settle periods from its first survey of the
+stage, whether or not it holds a fence; `ZoneLoop::keep_stages`) and `Tick`,
+which advances the survey clock
 once every loop has surveyed in the tick.
 
 | Invariant | Guarantee |
@@ -1055,7 +1062,7 @@ takes no unconfirmed wait, and a restart ends it.
 `AlarmAtBound` is the liveness property: while the fence's stage stands in
 the store, a loop raises `Fence`, or the stage ends by the flip or a hold.
 `FairSpec` gives weak fairness to the start and the rest of every loop's
-survey, to `Elapse`, `Tick`, `BSend` and `BLand`; the loss evidence, the
+survey, to `Elapse`, `Age`, `Tick`, `BSend` and `BLand`; the loss evidence, the
 provider, the store's commits, holds and restarts take none, so the
 property holds while the loss evidence turns at every survey and a commit
 stays parked for good.
@@ -1070,7 +1077,7 @@ entry. `loss-fence-turning` checks the same bounds with the loss evidence
 turning (`LOSS_FENCE_TURNING`), the configuration under which the model's
 earlier origin on a moved read, that survey's time, violates
 `FlipBehindDetaches` in 21 states. The liveness pair and `LfNoRestartedAlarm` take one loop at a settle
-period and a floor of zero ticks, with no binder and no wait ahead of the fence, the loss evidence turning, the bound
+period and a floor of zero ticks, with no binder, a step that can wait or return ahead of the fence, the loss evidence turning, the bounds
 passing and a peer's end (`LOSS_FENCE_LIVE` in
 `crates/kestrike-tools/src/tla_check/loss_fence.rs`). The clock stays at its
 last tick, and surveys go on there.
@@ -1135,18 +1142,18 @@ The model abstracts these things, and each bounds what a pass shows:
     the held receipt behind the displaced write (`unheld`, line 3208), a
     commit parked at an earlier shard read fails its condition, and each
     later survey of the shard waits `Held`
-    (`crates/kestrike/src/failover/zone_loop/replace.rs` line 456). No flip
+    (`crates/kestrike/src/failover/zone_loop/replace.rs` line 487). No flip
     commits behind the hold, so the displaced owner stays the shard's one
     owner, no successor holds state the request could remove, and no
     generation moves past the displaced volume.
   - The receipt's next reread. Ahead of each later request of the batch the
     step rereads the shard record and the receipt at the barrier's versions
     (`Reconciler::barred_stands`, reconcile.rs line 1963, called at
-    replace.rs line 1258). The hold moved the receipt, so the reread refuses
+    replace.rs line 1364). The hold moved the receipt, so the reread refuses
     `Conflict` and the batch stops behind its first request.
   - The request itself. It is one graceful detach call (`Attacher::detach`,
     `crates/kestrike/src/failover/zone_loop/sources.rs` line 131, sent at
-    replace.rs line 1267; a `DetachVolume` with no force,
+    replace.rs line 1373; a `DetachVolume` with no force,
     `crates/kestrike-aws/src/ec2/actions.rs` line 467), and `fence_sent`
     (`crates/kestrike/src/failover/zone_loop/reclaim.rs` line 1113) writes
     the loop's memory alone. The shard record still names the displaced
@@ -1272,34 +1279,39 @@ The model abstracts these things, and each bounds what a pass shows:
   a wait whose barrier the hold refused (`Post`), and the one the code also
   writes behind a survey that reads the receipt held at its start is outside
   the model, a superset of its barriers.
-- The alarm ahead of the fence. `AlarmAtBound` holds with no step ahead of
-  the fence (`Aheads = 0`). In the code a wait ahead of the fence raises
-  `Fence` at the fence's bound only where its loop holds the standing fence
-  and the survey's listing of the displaced volume, or a listing of the
-  tick, shows an attachment, or the survey reads no listing of it
-  (`ZoneLoop::ahead_of_fence`,
-  `crates/kestrike/src/failover/zone_loop/replace.rs` line 676, over
-  `ZoneLoop::fence_lingers`,
-  `crates/kestrike/src/failover/zone_loop/reclaim.rs` line 1267, and the
-  bound `Fencing::overdue`, line 161), and at once behind the loop's own
-  detach (`ZoneLoop::fence_detached`, line 1213). Three steps raise it at
-  no bound: a wait over a clean listing; a wait of a loop that holds no
-  fence, for which no bound counts and `fence_detached` reads the receipt's
-  fence mark alone (line 1220), a mark the receipt format this build writes
-  does not hold (`RECEIPT_WRITE_MAX`,
-  `crates/kestrike/src/failover/loss.rs` line 379); and a return behind the
-  named spare that writes no barrier (`Bare`, such as the `Wait(Moved)` of
-  PLANNED-HOST, replace.rs line 623). The stage stands with no `Fence` for
-  as long as the step returns so, each survey's verdict naming the step's
-  own reason. With `Aheads = 1` the
-  model shows both: an `Ahead` of a loop whose fence passed its bound
-  raises `Fence` over the relisted owner's listing, and `AlarmAtBound`
-  fails by a lasso in which a loop whose fence passed its bound returns
-  behind the named spare at every survey with the relisted owner attached
-  (`Bare`, `Post`), or a loop that holds no fence waits ahead of it at every
-  survey.
+- The alarm ahead of the fence. `AlarmAtBound` holds with steps ahead of
+  the fence (`Aheads = 1`). In the code every wait ahead of the fence and
+  every return behind the created spare that writes no barrier raises
+  `Fence` once the loss stage has stood the fence's bound (FENCE-STAGE,
+  `ZoneLoop::stage_past`, `crates/kestrike/src/failover/zone_loop/replace.rs`
+  line 740): the wait through `ZoneLoop::ahead_of_fence` (line 782) and the
+  return through `ZoneLoop::stage_bound` (line 753), such as the
+  `Wait(Moved)` of PLANNED-HOST (line 662). The stage's start is the loop's
+  own memory (`ZoneLoop::keep_stages`, line 709): the survey of its create
+  that recorded the spare, or else its first survey that read the pending,
+  unheld receipt recording the attempt's spare as created, whether or not
+  the loop holds a fence, over a clean listing as well. The model gives
+  `Ahead` and `Bare` that alarm (`StageAlarm`) and the bound's passage the
+  step `Age`, under weak fairness; a restart resets the restarted loop's
+  count and an abandon every loop's, as in the code a restarted loop counts
+  from its first survey and the next attempt's stage from its own spare, so
+  each postpones the alarm by at most one bound. The code keeps the alarms
+  that stood before: a wait ahead of the fence raises `Fence` at once
+  behind the loop's own detach (`ZoneLoop::fence_detached`,
+  `crates/kestrike/src/failover/zone_loop/reclaim.rs` line 1213) and at the
+  fence's bound where its loop holds the standing fence and a listing shows
+  an attachment or reads none (`ZoneLoop::fence_lingers`, line 1267, over
+  `Fencing::overdue`, line 161). A return behind the spare that raises
+  another alarm (`Step`, `Foreign`, `Spare`) keeps that alarm, and the
+  model's `Bare` raises `Fence` in its place: the model's alarm stands for
+  both. The `Unconfirmed` wait keeps the bound of the fence it restages
+  (`Wait`). `ahead-without-stage-alarm` sets `StageAlarm` to `FALSE` and
+  fails `AlarmAtBound` by a lasso whose cycle is `Look`, `Bare` and `Post`,
+  a loop that returns behind the named spare at every survey.
 - On a tick whose budgets are spent the code's `Replace` step runs only
-  behind a standing fence that is overdue or sighted, and the tick's
+  behind a standing fence that is overdue or sighted, or past the loss
+  stage's bound where the loop holds no standing fence of the attempt, and
+  the tick's
   post-pass writes the barrier for each shard no step barred
   (`ZoneLoop::unplanned_barriers`); the model's budget is unbounded, and its
   post-pass follows `Bare` and a wait whose barrier a hold refused. The
@@ -1347,7 +1359,10 @@ The model abstracts these things, and each bounds what a pass shows:
   entry.
 - The bound of `FENCE_PERIODS` settle periods is the step `Elapse`, apart from
   the settle clock, and the `Fence` alarm stands for every overdue step that
-  neither settles nor flips.
+  neither settles nor flips. The loss stage's bound is the step `Age`, apart
+  from the settle clock as well; the model's stage stands from its start,
+  where the code's counts from the survey of the spare's create or the
+  loop's first survey of the stage.
 - The abandon is one step: the spare's retirement, the receipt's next attempt
   and that attempt's create, attach record, attach request and naming on a
   live host, which the code takes over several surveys, and the loss
@@ -1363,14 +1378,15 @@ abstraction, in one row of
 [the model links registry](../verification/models/links.json), under
 `bash scripts/tool.sh model-links check`, which
 [the Lifecycle section](#put-fill-and-read-lifecycle) describes with the limit
-of what a pass shows. Twenty-one actions are anchored: `Look` to
+of what a pass shows. Twenty-two actions are anchored: `Look` to
 `Fencing::stamp` and `ZoneLoop::replace`; `Witness` to
 `Reconciler::witness`, `Reconciler::displacement`, `ZoneLoop::fence_read`,
 `ZoneLoop::fence` and `Fencing::renewed`; `Wait` to
 `ZoneLoop::unconfirmed`, `fence_restaged`, `ZoneLoop::barred`,
 `ZoneLoop::sighting_bar` and `fence_overdue`; `Ahead` to
-`ZoneLoop::ahead_of_fence`, `ZoneLoop::barred` and `ZoneLoop::sighting`;
-`Bare` to `ZoneLoop::replace`; `Post` to `ZoneLoop::unplanned_barriers`
+`ZoneLoop::ahead_of_fence`, `ZoneLoop::barred`, `ZoneLoop::sighting` and
+`ZoneLoop::stage_past`; `Bare` to `ZoneLoop::replace` and
+`ZoneLoop::stage_bound`; `Post` to `ZoneLoop::unplanned_barriers`
 and `ZoneLoop::held_barriers`; `Bar` to `fence_bar_due`, `ZoneLoop::bar`,
 `Reconciler::bar` and `Reconciler::bar_marked`; `Listed` to
 `ZoneLoop::fence`; `Detach` to `ZoneLoop::promote`, `ZoneLoop::bar` and
@@ -1378,7 +1394,8 @@ and `ZoneLoop::held_barriers`; `Bar` to `fence_bar_due`, `ZoneLoop::bar`,
 `Foreign` and `Keep` to `ZoneLoop::fence`, `Keep` also to
 `fence_requested`; `Flip` to `ZoneLoop::promote`, `Reconciler::flip_to`,
 `Reconciler::fenced_flip` and the displaced write of `flip_over`; `Land` to
-`Client::flip`; `Elapse` to `Fencing::overdue`; `BRead`, `BWrite` and
+`Client::flip`; `Elapse` to `Fencing::overdue`; `Age` to
+`ZoneLoop::keep_stages` and `ZoneLoop::stage_past`; `BRead`, `BWrite` and
 `BBack` to `Reconciler::record_standby`; `BSend` to `ZoneLoop::attach` and
 `Reconciler::spare_pending`; `End` to `Reconciler::end`; and `Abandon` to
 `spare_host_lost`, `ZoneLoop::abandon` and `Reconciler::abandon`. The other
@@ -1386,13 +1403,13 @@ eight are abstractions, each with its reason in its row. The
 [unreached span report](#unreached-spans) leaves this model out.
 
 `loss-fence` is the positive case and covers every action but `Wait`,
-`Elapse`, `End` and `Evidence`, which its configuration disables;
+`Elapse`, `Age`, `End` and `Evidence`, which its configuration disables;
 `loss-fence-turning` checks `Safety` with the evidence turning and covers
 `Wait` and `Evidence` beside the actions `loss-fence` covers;
 `loss-fence-live` checks `AlarmAtBound` under `FairSpec` with `-lncheck
 final` and no symmetry, checks `TypeOK` alone and is held to the actions
-`LOSS_FENCE_LIVE_ACTIONS` names, every action but `Foreign`, `Ahead`,
-`Bare`, `Post` and the binder's five. The witnesses in
+`LOSS_FENCE_LIVE_ACTIONS` names, every action but `Foreign` and the
+binder's five. The witnesses in
 [LossFenceMC.tla](LossFenceMC.tla) reach a flip that commits (last step
 `Land`), a binder that committed ahead of the witness and a flip behind it
 (`Land`) and, as violated action properties, a commit that lands while the
@@ -1425,6 +1442,7 @@ named invariant alone:
 | `origin-at-the-moved-survey` | under the turning evidence, a moved shard read raises the origin to that survey alone | `FlipBehindDetaches` | `Land` |
 | `wait-without-barrier` | under the turning evidence, the unconfirmed wait writes no barrier over a bound instance its survey listed | `FlipUnreachable` | `Land` |
 | `wait-without-restage` | the unconfirmed wait restages no fence | `AlarmAtBound` (temporal) | none: a lasso |
+| `ahead-without-stage-alarm` | a wait ahead of the fence and a return behind the named spare raise no `Fence` past the loss stage's bound (`StageAlarm` reads `FALSE`) | `AlarmAtBound` (temporal) | none: a lasso |
 
 Under the members as restated, a listing's window ends at the barrier step
 behind it whether that step writes or not, so each control that removes a
@@ -1453,7 +1471,9 @@ the moved survey alone the other loop then flips a tick short, and with no
 barrier in the unconfirmed wait a parked commit lands after the wait listed the relisted
 owner. With
 no restage, a loop restarted while the loss evidence keeps turning holds no
-fence and raises no `Fence`. Where the abandon keeps its own loop's fence,
+fence and raises no `Fence`. With no alarm at the loss stage's bound, a loop
+returns behind the named spare at every survey, its fence's own bound past
+and its commit parked, and raises no `Fence`. Where the abandon keeps its own loop's fence,
 its writes read as that loop's own, so a peer's barrier and detach between
 that loop's witness and its abandon leave its first listing in place and its
 flip on the next attempt lands a tick short. Where the abandon writes neither
@@ -1461,7 +1481,7 @@ record, a commit the earlier attempt parked lands on the next attempt; and a
 flip that goes out while its loop reads the spare's host lost lands on that
 spare.
 
-The twenty-seven cases run in the `pr` tier. With 28 workers on a 32-vCPU
+The twenty-eight cases run in the `pr` tier. With 28 workers on a 32-vCPU
 aarch64 host and coverage on, `loss-fence` takes about 720 seconds
 (126,693,677 distinct states), `loss-fence-turning` about 1,530
 (279,578,756), and each other case under 90 seconds.
