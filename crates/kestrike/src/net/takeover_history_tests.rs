@@ -282,8 +282,8 @@ enum Event {
     /// the first one's `Publish`. The test records it from the reading it queued for that tenure; no report,
     /// counter or stored pair of the product feeds it.
     Untrusted { n: u8 },
-    /// [`Surfaced::reserve`] appends this placeholder at a GET's first surfaced byte, and [`Surfaced::take`]
-    /// replaces it with the read the judges evaluate.
+    /// [`Surfaced::reserve`] appends this placeholder at a GET's first surfaced byte. [`Surfaced::take`] replaces
+    /// it with the read of a GET that ends `Incomplete`, and it stays in place for every other outcome.
     Surfaced,
 }
 
@@ -2648,7 +2648,8 @@ impl<'w> Serving<'w> {
     /// Records the outcome of a GET of object `n`, with the route's high-water now and whether the client admitted
     /// the response: a complete read as a hit of the label of `labels` whose bytes it returned, or of the first when
     /// it returned none of them; a failed header check as an unreadable hit of the first label; a miss; any other
-    /// outcome as a refusal. `record` classifies an `Incomplete` read whose client surfaced bytes as a read cut short,
+    /// outcome as a refusal. `record` classifies an `Incomplete` read whose client surfaced bytes as [`Answer::Cut`]
+    /// when `CUT_ENDS` holds its status and as [`Answer::Failed`] otherwise,
     /// under the label in `labels` whose content begins with the surfaced bytes, or the first when none does.
     /// Given `surfaced`, such a read takes the row `surfaced` reserved, with the high-water and the admission
     /// `surfaced` holds. Returns whether the read completed.
