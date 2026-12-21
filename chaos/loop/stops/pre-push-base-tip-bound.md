@@ -1,4 +1,4 @@
-# Stop: the pre-push tool's further bound changes two frozen files, and the fifteen runs of record go stale
+# Stop: the pre-push tool's further bound changes three frozen files, and the fifteen runs of record go stale
 
 Receipts of record on `main`, read at `2b411013037919efb4a5b1d3e2f3e6cbaad3ecc6` on
 2026-12-21. Request: name the run and receipt pairs a session may retire, fifteen pairs
@@ -6,11 +6,13 @@ with 34 receipts, for one make of those runs under new run ids behind the sittin
 approves the change's diff. The session that implements the change
 `pre-push-base-tip-bound` wrote this note ahead of the commit that holds the change, as
 step 1 of "When the receipts of record are made again" of `docs/agents/chaos.md` asks.
-The tip that holds this note holds no line of the change.
+The tip that holds this note holds no line of the change. The session extended the list below
+from two files to three, with `hook/mod.rs`, in a second commit that holds the note alone, once
+the change's review asked that the module's comment state where the two new reads start.
 
 ## The change
 
-Two files that `frozen_paths` of `chaos/project.yaml` lists change, both in the hook's
+Three files that `frozen_paths` of `chaos/project.yaml` lists change, all in the hook's
 directory:
 
 - `crates/kestrike-tools/src/hook/reads.rs`, in `sent_commits` and in new functions
@@ -27,13 +29,17 @@ directory:
   its bounds and answers whole in its closed form, and the tip counts only where this
   clone holds it as a commit. An absent, an ambiguous, a stale and an unverified base give
   no bound, and the line is refused with the sentence it has today.
-- `crates/kestrike-tools/src/hook/plan.rs`, in `Plan` and `Plan::line`. The plan keeps the
-  push's location, which the hook hands the tool as Git's second argument, and `line`
-  hands `sent_commits` the remote's name, that location and the line's destination ref.
+- `crates/kestrike-tools/src/hook/plan.rs`, in `Plan`, a new method `Plan::at` and
+  `Plan::line`. The plan keeps the push's location, which the hook hands the tool as Git's
+  second argument and the tool hands the plan through `at`, and `line` hands `sent_commits`
+  the remote's name, that location and the line's destination ref.
+- `crates/kestrike-tools/src/hook/mod.rs`, in one sentence of the module's comment alone: every
+  Git read of the clone starts in the push's environment, and the two bounded reads of a line's
+  further bound start in the tool's own. No code of the file changes.
 
 Where the sitting's diff also carries the one doc comment of
 `crates/kestrike-tools/src/fixtures/quint.rs` that states the limit of the fixtures'
-launch, that file is a third frozen path of the same digest and the same make; whether it
+launch, that file is a fourth frozen path of the same digest and the same make; whether it
 does is settled ahead of the exact diff, and the pull request says which.
 
 Outside the frozen paths the change edits `.githooks/pre-push`, which hands the tool the
@@ -48,7 +54,7 @@ until the make.
 
 ## What the change makes stale
 
-The build script's `CHAOS_FILES` names both files, and each chaos judge's and the
+The build script's `CHAOS_FILES` names the three files, and each chaos judge's and the
 harness's build digest covers them, so on a tree that holds the change every run receipt
 reads `stale-receipt`: the 34 receipts of the fifteen runs.
 
