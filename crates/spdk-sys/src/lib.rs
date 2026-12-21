@@ -214,7 +214,9 @@ pub const PINS: &str = env!("SPDK_SYS_PINS");
 /// under its prefix, which `native/install.sh build` writes with the digest
 /// of the patches it applied, 64 lowercase hexadecimal digits. `None` where
 /// the build found no usable record: no record under the install's prefix,
-/// as a manual build into a new prefix leaves it; a record of more than
+/// as a manual build into a new prefix leaves it; a record whose file
+/// resolves, through a link at `share`, at `share/spdk-sys` or at
+/// `build.txt`, outside the resolved prefix; a record of more than
 /// 1 MiB or without the one line of that form; a record whose `Archive: `
 /// lines are other than the ones the lane that started the build measured
 /// of the linked archives; an install whose printed
