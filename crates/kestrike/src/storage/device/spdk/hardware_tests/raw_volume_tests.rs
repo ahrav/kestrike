@@ -20,7 +20,7 @@ use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::{
     AttachFacts, BufferArena, CommandToken, CompletionSink, DeviceGeometry, DeviceRange, Disk,
     DmaRange, IdentifyRaw, IdentifySnapshot, PoolKind, QuiesceStatus, RefusalReason, SpdkDisk,
-    StatisticsFailure, SubmitRefusal,
+    StatisticsFailure, StatisticsHandle, SubmitRefusal,
 };
 
 /// The plan `measure-raw-pair plan` prints for the fixture workload, byte for byte.
@@ -1164,8 +1164,31 @@ fn page_bytes(
 /// The page the scripted volume of the cases answers each page command with: eleven counters that differ from
 /// each other, the queue length 1,111 last, two bins in the reads' histogram and one in the writes'.
 fn fixture_page() -> [u8; 4096] {
-    let counters = [101, 202, 303, 404, 505, 606, 707, 808, 909, 1010, 1111];
+    numbered_page(1)
+}
+
+/// The page of a run's reading `sequence` in the cases that tell one reading from another: [`fixture_page`]
+/// with `100 + sequence` read operations, so no two readings of a run hold one page.
+fn numbered_page(sequence: u64) -> [u8; 4096] {
+    let reads = 100 + sequence;
+    let counters = [reads, 202, 303, 404, 505, 606, 707, 808, 909, 1010, 1111];
     page_bytes(counters, &[(0, 128, 5), (128, 256, 7)], &[(256, 512, 9)])
+}
+
+/// `clock` as a clock that has the scripted volume answer each page command with a page of its reading's own:
+/// at each read it scripts [`numbered_page`] of the number the driver publishes next through `handle`, its
+/// statistics handle. The made pages so differ between a part's open and its close, and a reading written
+/// with another reading's page, or under another's stamps, is not the one a case expects.
+fn numbering(handle: StatisticsHandle, clock: impl Fn() -> u64) -> impl Fn() -> u64 {
+    let scripted = Cell::new(0);
+    move || {
+        let next = handle.latest().map_or(0, |reading| reading.sequence) + 1;
+        if scripted.replace(next) != next {
+            let page = Box::new(numbered_page(next));
+            SCRIPT.with_borrow_mut(|script| script.page = Some(page));
+        }
+        clock()
+    }
 }
 
 /// What a reading that returned [`fixture_page`] writes behind its clocks and its sequence number, byte for
@@ -3738,6 +3761,60 @@ fn readings(text: &str) -> Vec<serde_json::Value> {
         .collect()
 }
 
+/// Holds the pair of readings around each part of `text`, the samples text of a run whose clock was
+/// [`numbering`], and returns each part's six stamps: its open reading's request and return, its begin and
+/// end, and its close reading's request and return. In the file's order reading `n` is three lines under the
+/// driver's sequence number `n` with [`numbered_page`] `n`, reads and writes apart, its two histograms and no
+/// queue length; a part's open reading stands ahead of its opening line and its close reading behind its
+/// closing line; and the six stamps rise.
+fn paired(text: &str) -> Vec<[u64; 6]> {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut around = Vec::new();
+    for (place, part) in parts(text).iter().enumerate() {
+        let opening = format!("{{\"part\":\"{}\",\"depth\"", part.name);
+        let opening = lines.iter().position(|line| line.starts_with(&opening));
+        let opening = opening.unwrap();
+        let mut stamps = Vec::new();
+        let places = [
+            ("open", opening - 3),
+            ("close", opening + part.rows.len() + 2),
+        ];
+        for (at, (word, first)) in places.into_iter().enumerate() {
+            let page: serde_json::Value = serde_json::from_str(lines[first]).unwrap();
+            let asked_us = page["asked_us"].as_u64().unwrap();
+            let returned_us = page["returned_us"].as_u64().unwrap();
+            let sequence = 2 * place + at + 1;
+            let reads = format!("\"ops\":{}", 100 + sequence);
+            let counters = format!(
+                "{{\"page\":\"{word}\",\"asked_us\":{asked_us},\"returned_us\":{returned_us},\"sequence\":{sequence},{}",
+                PAGE_COUNTERS.replacen("\"ops\":101", &reads, 1)
+            );
+            assert_eq!(
+                lines[first..first + 3],
+                [counters.as_str(), PAGE_BINS[0], PAGE_BINS[1]],
+                "the {word} reading of the part {}",
+                part.name
+            );
+            stamps.extend([asked_us, returned_us]);
+        }
+        let six = [
+            stamps[0],
+            stamps[1],
+            part.begin_us,
+            part.end_us,
+            stamps[2],
+            stamps[3],
+        ];
+        assert!(
+            six.is_sorted_by(|before, behind| before < behind),
+            "the stamps around the part {}",
+            part.name
+        );
+        around.push(six);
+    }
+    around
+}
+
 /// HELD over a whole run. The header's `facts` name the held read by the byte its block starts at, the span's
 /// end, between the commands of the longest object and the plan's digest, and are the default run's beside
 /// that. The line of the held read's counts stands behind the open part's closing line and its close reading
@@ -4164,9 +4241,11 @@ fn asked() -> usize {
     log.iter().filter(|call| **call == Call::LogPage).count()
 }
 
-/// PAGE over the default run. Each of the five parts holds its two readings: the three lines of the open
+/// PAGE over the default run. Each of the five parts holds its two readings, as [`paired`] holds them: the
+/// three lines of the open
 /// reading stand ahead of its opening line and those of the close reading behind its closing line, each with
-/// [`fixture_page`]'s counters, reads and writes apart, its two histograms and no queue length, under the
+/// the page of its own reading, which differs from every other reading's, reads and writes apart, its two
+/// histograms and no queue length, under the
 /// driver's sequence numbers 1 to 10 in the file's order. Read `n` of the clock returns `n` milliseconds, and
 /// the clock notes at each read the length of the driver's call log, by which the case counts the page calls
 /// the driver had taken at a stamp: a reading is one submit and one
@@ -4177,57 +4256,23 @@ fn asked() -> usize {
 fn a_run_reads_the_statistics_page_around_each_part_with_no_command_outstanding() {
     let (arena, mut disk) = scripted("paged", 256 << 10);
     let seen = RefCell::new(Vec::new());
-    let clock = logging(&seen);
+    let clock = numbering(disk.statistics(), logging(&seen));
     let mut out = Vec::new();
     ran((&mut disk, &arena), &plan(), 300_000, &clock, &mut out).unwrap();
     let text = String::from_utf8(out).unwrap();
-    let lines: Vec<&str> = text.lines().collect();
     let written = parts(&text);
     let named: Vec<_> = written.iter().map(|part| part.name.as_str()).collect();
     assert_eq!(named, ["open", "read-1", "read", "write-1", "write"]);
     let (log, seen) = (calls(), seen.borrow());
     let stood = |stamp_us: u64| page_calls(&log[..seen[(stamp_us / 1000) as usize]]);
-    for (place, part) in written.iter().enumerate() {
-        let opening = format!("{{\"part\":\"{}\",\"depth\"", part.name);
-        let opening = lines.iter().position(|line| line.starts_with(&opening));
-        let opening = opening.unwrap();
-        let mut stamps = Vec::new();
-        let places = [
-            ("open", opening - 3),
-            ("close", opening + part.rows.len() + 2),
-        ];
-        for (at, (word, first)) in places.into_iter().enumerate() {
-            let page: serde_json::Value = serde_json::from_str(lines[first]).unwrap();
-            let asked_us = page["asked_us"].as_u64().unwrap();
-            let returned_us = page["returned_us"].as_u64().unwrap();
-            let sequence = 2 * place + at + 1;
-            let counters = format!(
-                "{{\"page\":\"{word}\",\"asked_us\":{asked_us},\"returned_us\":{returned_us},\"sequence\":{sequence},{PAGE_COUNTERS}"
-            );
-            assert_eq!(
-                lines[first..first + 3],
-                [counters.as_str(), PAGE_BINS[0], PAGE_BINS[1]],
-                "the {word} reading of the part {}",
-                part.name
-            );
-            stamps.extend([asked_us, returned_us]);
-        }
-        let around = [
-            stamps[0],
-            stamps[1],
-            part.begin_us,
-            part.end_us,
-            stamps[2],
-            stamps[3],
-        ];
-        assert!(around.is_sorted_by(|before, behind| before < behind));
+    for (place, around) in paired(&text).into_iter().enumerate() {
         let before = 4 * place;
         let counted = [0, 2, 2, 2, 2, 4].map(|calls| before + calls);
         assert_eq!(
             around.map(stood),
             counted,
             "the page calls at the stamps around the part {}",
-            part.name
+            written[place].name
         );
     }
     let submits = |until: usize| log[..until].iter().filter(|call| **call == Call::Submit);
