@@ -22,7 +22,11 @@
 //! Beside is read from requests and not from commands: a row is in flight from its start to its end, also
 //! between two of its commands, so a large read counts as holding the volume through its whole span. The held
 //! read of a run that held one is no row: it stands in no form, and the first sentence of such a file says
-//! that the forms are of the rows alone. The
+//! that the forms are of the rows alone. So it is with a page command of the case: where the part began
+//! behind a reading of the statistics page that did not return or came out of sequence, or behind a look that
+//! read `not ended`, as the reader's `unanswered` states it of the part, that command may have stood
+//! unanswered beside the part's rows, and the first sentence says that the part may hold a command the rows
+//! do not show. The
 //! figures are an observation. They enter no `MEASURE` line and no record, and nothing compares them with
 //! another file's.
 //!
@@ -65,7 +69,9 @@ fn figure(value: Option<u64>) -> String {
 /// whose classes hold the body sizes `bodies`: one that says what the figures are, and one for each body size
 /// in the order of each size's first class. `held` says that the file's run held one read in flight through
 /// the part: that read is no row and stands in no form, so the first sentence then says that the forms are of
-/// the rows alone and that none of them says the volume was idle.
+/// the rows alone and that none of them says the volume was idle. Where the part's readings state it as
+/// `unanswered`, begun while a page command of the case could still be outstanding, the first sentence says
+/// the same of that command.
 ///
 /// # Panics
 ///
@@ -113,6 +119,13 @@ pub fn notes(bodies: &[u64], open: &Part, held: bool) -> Vec<String> {
         what.push_str(
             "; the run held one read in flight through the part, which is no row and stands in no form, so \
              each form is of the rows alone and none says that the volume was idle",
+        );
+    }
+    if open.pages().is_some_and(|pages| pages.unanswered) {
+        what.push_str(
+            "; the part began behind a reading of the statistics page that did not return or came out of \
+             sequence, so one page command may have stood unanswered beside its rows, which is no row and \
+             stands in no form: each form is of the rows alone and none says that the volume was idle",
         );
     }
     let mut notes = vec![what];

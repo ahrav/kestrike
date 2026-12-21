@@ -2845,6 +2845,7 @@ fn a_volume_s_file_holds_both_readings_at_every_part_or_a_page_line_at_none() {
             open: page_read((begin_us - 6, begin_us - 5, first)),
             close: page_read((end_us + 1, end_us + 2, first + 1)),
             look: None,
+            unanswered: false,
         };
         assert_eq!(part.pages(), Some(&pages), "the part {}", part.name());
         assert_eq!(part.samples(), unpaged.samples());
@@ -3016,6 +3017,9 @@ fn a_reading_that_gave_no_page_holds_its_reason_and_a_look_its_place() {
             open,
             close: unasked.clone(),
             look,
+            // The open part began behind the reading that did not return, and `read-1` behind a look that
+            // read `not ended`: a page command may stand beside the rows of those two parts alone.
+            unanswered: place < 2,
         };
         assert_eq!(part.pages(), Some(&pages), "the part {}", part.name());
     }
@@ -3285,6 +3289,7 @@ fn a_file_whose_failed_lines_hold_no_state_is_taken_for_its_rows() {
         open: Err(STATELESS.to_owned()),
         close: Err(STATELESS.to_owned()),
         look: None,
+        unanswered: false,
     };
     for (stated, rows) in [(&quiet, &late), (&failed, &plain)] {
         let bare = read(Which::Volume, rows).unwrap();

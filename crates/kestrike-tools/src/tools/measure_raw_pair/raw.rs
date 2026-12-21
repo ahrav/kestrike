@@ -405,12 +405,16 @@ pub struct Look {
 
 /// The readings of the volume's statistics page around one part: the one ahead of its begin, the one behind
 /// its last completion and, behind a reading that did not return or came out of sequence, the look ahead of
-/// the first.
+/// the first. `unanswered` says that the part began while a page command of the case could still be
+/// outstanding: behind a reading that did not return or came out of sequence, the part's own open reading
+/// among them, with no look since that read `ended`. Such a part may hold that one command beside its rows,
+/// which no row shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pages {
     pub open: Page,
     pub close: Page,
     pub look: Option<Look>,
+    pub unanswered: bool,
 }
 
 /// An accepted file: its header as written and its parts in the file's order, the order of [`Which::parts`]:
@@ -1017,6 +1021,7 @@ impl<R: BufRead> Opened<R> {
                     open: unread(),
                     close: unread(),
                     look: None,
+                    unanswered: false,
                 });
             }
         }
@@ -1106,6 +1111,8 @@ impl<R: BufRead> Opened<R> {
             true => Some(self.paged(name, "open")?),
             false => None,
         };
+        // The latch at the part's begin: set, and by no look read as ended.
+        let unanswered = self.latch.silent && !self.latch.ended;
         let begin_us = self.opening(name, depth, after_us)?;
         // A reading's request and its return, each with the line of the reading's counters.
         let stamped = |read: &Option<(usize, Page)>, stamp: fn(&Counters) -> u64| {
@@ -1167,7 +1174,12 @@ impl<R: BufRead> Opened<R> {
             return Err(self.lines.refused(mix));
         }
         let pages = opened.zip(closed);
-        let pages = pages.map(|((_, open), (_, close))| Pages { open, close, look });
+        let pages = pages.map(|((_, open), (_, close))| Pages {
+            open,
+            close,
+            look,
+            unanswered,
+        });
         Ok(Part {
             name,
             depth,

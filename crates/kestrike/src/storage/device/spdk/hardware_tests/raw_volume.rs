@@ -97,9 +97,11 @@
 //!   abandoning it. A part that began while the page command stood unanswered may hold that one command beside
 //!   its rows, which no row shows.
 //! - GONE: a data command that the driver refuses for a lost device ends the run with that refusal where no
-//!   other command is outstanding, as a reading that finds the device lost does: the driver queued nothing
+//!   other data command is outstanding, as a reading that finds the device lost does: the driver queued nothing
 //!   for the refused command, its queue entry goes back to the free ones, and with every entry free no
-//!   command's memory is the device's to reach. So a device lost between two parts, behind a boundary that
+//!   command's memory is the device's to reach. The refusal says "no data command": the page command of a
+//!   reading that did not return or came out of sequence may still be outstanding then, and it holds no
+//!   queue entry and no buffer of the arena. So a device lost between two parts, behind a boundary that
 //!   makes no call of the driver, ends the run at the next part's first submit and reaches the stop and the
 //!   teardown. The rig judges this by its queue entries and not by its count of rows: a split row is counted
 //!   only behind its submits, and the held read is marked as outstanding only behind its accepted submit. A
@@ -1590,13 +1592,15 @@ fn patch_sets(installed: Option<&str>, committed: &str) -> String {
 }
 
 /// GONE: the sentence of a run that ends in `place`, the prefill or a part, at a data command the driver
-/// refused for a lost device with no command outstanding, with the driver's code where it gave one.
+/// refused for a lost device with no data command outstanding, with the driver's code where it gave one. A
+/// page command may still be outstanding where a reading did not return or came out of sequence, so the
+/// sentence speaks of the data commands alone.
 fn gone(place: &str, refusal: SubmitRefusal) -> String {
     let code = refusal
         .code
         .map_or_else(String::new, |code| format!(" with the code {code}"));
     format!(
-        "the driver's device is lost in {place}: the driver refused a command as gone{code}, with no command outstanding"
+        "the driver's device is lost in {place}: the driver refused a command as gone{code}, with no data command outstanding"
     )
 }
 

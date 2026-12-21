@@ -4707,7 +4707,7 @@ fn a_device_lost_behind_a_quiet_boundary_ends_the_run_at_the_next_part_s_first_s
     };
     let ended = ran((&mut disk, &arena), &plan(), 300_000, &clock, &mut out);
     let refusal = "the driver's device is lost in the part read-1: the driver refused a command as gone \
-                   with the code 6, with no command outstanding";
+                   with the code 6, with no data command outstanding";
     assert_eq!(ended, Err(refusal.to_owned()));
     let text = String::from_utf8(out.text).unwrap();
     let named: Vec<_> = parts(&text).into_iter().map(|part| part.name).collect();
