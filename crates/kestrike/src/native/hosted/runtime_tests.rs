@@ -399,7 +399,7 @@ const PAUSE: Duration = Duration::from_secs(2);
 /// The wait of a request whose deadline falls inside that pause: one second, in microseconds.
 const WAIT_US: u64 = 1_000_000;
 
-/// The runtime's clock at the two ends of the pause that `told` reports, once the pause is over. The pause began ahead of `deadline_us` and ended behind it; `answered`, the completion its turn decided, was published ahead of the pause, so the reclaim ran behind that turn's publication; and the caller's wait returned at `returned_us`, ahead of its deadline, so the pause held no lock that a wait takes.
+/// The runtime's clock at the two ends of the pause that `told` reports, once the pause is over. The pause began ahead of `deadline_us` and ended behind it; `answered`, the completion its turn decided, was published ahead of the pause, so the reclaim ran behind that turn's publication; and the caller's wait returned at `returned_us`, ahead of its deadline, which a pause that holds the table's lock when the wait takes it does not allow.
 fn paused_behind(
     told: &mpsc::Receiver<(u64, u64)>,
     answered: &Completion,
@@ -2931,7 +2931,7 @@ fn an_invalidate_whose_post_the_device_may_have_taken_reaches_the_owner_once() {
 
 /// AN ANSWER COMES AHEAD OF THE PORT'S RECOVERY, for a put: the client takes a put's PUT RESULT in the turn whose reclaim then holds the polling thread for two seconds, and the put's caller, whose wait is one second, reads `Published` inside that second, published ahead of the pause. A get with the same deadline that the turn did not decide, every reply of its owner withheld, gets no outcome while the pause lasts: read behind the pause it is `Expired`, decided behind it. No result is counted late.
 ///
-/// The case rejects a turn whose poll runs the port's recovery ahead of the turn's publication: the put's caller then reads the table's `Expired` at its deadline, and the `Published` that the turn publishes behind the pause is dropped and counted late. It rejects a reclaim made under the table's lock as well, behind which the caller's wait returns only once the pause is over.
+/// The case rejects a turn whose poll runs the port's recovery ahead of the turn's publication: the put's caller then reads the table's `Expired` at its deadline, and the `Published` that the turn publishes behind the pause is dropped and counted late. It rejects a reclaim that holds the table's lock when the caller's wait takes it as well: that wait then returns only once the pause is over. The count case's take rejects a lock held in the reclaim on every schedule.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -2973,7 +2973,7 @@ fn a_put_answered_in_the_turn_that_recovers_the_port_reads_published_through_its
 
 /// AN ANSWER COMES AHEAD OF THE PORT'S RECOVERY, for a get: the client takes a get's COMPLETE in the turn whose reclaim then holds the polling thread for two seconds, and the get's caller, whose wait is one second, reads `Complete` with the object's bytes inside that second, published ahead of the pause. No result is counted late.
 ///
-/// The case rejects a turn whose poll runs the port's recovery ahead of the turn's publication: the caller then reads the table's `Expired` at its deadline, and the hit that the turn publishes behind the pause is dropped and counted late. It rejects a reclaim made under the table's lock as well, as the put's case does.
+/// The case rejects a turn whose poll runs the port's recovery ahead of the turn's publication: the caller then reads the table's `Expired` at its deadline, and the hit that the turn publishes behind the pause is dropped and counted late. It rejects a reclaim that holds the table's lock when the caller's wait takes it as well, as the put's case does.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -3024,16 +3024,16 @@ fn each_turn_makes_one_reclaim_behind_its_publication_and_outside_the_table_s_lo
     let (tell, told) = mpsc::channel();
     let taker = handle.clone();
     gate.arm(Kind::Error, move || {
-        // The take runs on a thread of its own, and the reclaim waits for it inside a bound: a reclaim that held the table's lock fails the case and does not hang it.
+        // The take runs on a thread of its own, and the reclaim waits for it inside a bound: a reclaim that held the table's lock fails the case and does not hang it. The thread's handle goes to the case, which joins it.
         let (took, taken) = mpsc::channel();
-        thread::spawn(move || {
+        let taking = thread::spawn(move || {
             let read = match taker.take(ticket) {
                 Taken::Done(completion) => Some(completion.outcome()),
                 Taken::Pending | Taken::Gone => None,
             };
             let _ = took.send(read);
         });
-        let _ = tell.send(taken.recv_timeout(PROMPT / 2).ok().flatten());
+        let _ = tell.send((taken.recv_timeout(PROMPT / 2), taking));
     });
     let turns = gate.passes.load(Ordering::SeqCst);
     for turn in 1..=16 {
@@ -3047,11 +3047,13 @@ fn each_turn_makes_one_reclaim_behind_its_publication_and_outside_the_table_s_lo
             "the reclaims and the turns behind step {turn}"
         );
     }
-    let read = (told.try_recv()).expect("the owner's answer came in within sixteen turns");
+    let (read, taking) =
+        (told.try_recv()).expect("the owner's answer came in within sixteen turns");
+    taking.join().expect("the take's thread ends");
     assert_eq!(
         read,
-        Some(Outcome::Missing),
-        "the reclaim of the deciding turn found the completion that turn published"
+        Ok(Some(Outcome::Missing)),
+        "the take inside the deciding turn's reclaim, of the completion that turn published"
     );
     assert_eq!(runtime.refused_reports(), 0);
     gate.open();
