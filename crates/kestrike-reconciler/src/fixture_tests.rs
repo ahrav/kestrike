@@ -3,9 +3,9 @@
 //! The cases stand at the library's root, so they compile into the library's test target alone: the `service`
 //! target includes `fixture`'s file by path, and with it every module that file declares.
 
-use std::fs::{self, File};
+use std::fs::{self, DirBuilder, File};
 use std::io::{ErrorKind, Read};
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{DirBuilderExt, symlink};
 use std::path::PathBuf;
 
 use crate::fixture::Scratch;
@@ -20,6 +20,17 @@ const COUNTS: u32 = 256;
 /// The directories a case made at paths of its choosing, each with its marker. The drop removes by name the
 /// marker at each path and then the directory where it is empty, and no other entry.
 struct Planted(Vec<PathBuf>);
+
+impl Planted {
+    /// Makes the directory `path`, mode 0700, and its marker, each by an exclusive create: a taken name fails
+    /// the case and changes nothing.
+    fn plant(&mut self, path: PathBuf) {
+        DirBuilder::new().mode(0o700).create(&path).unwrap();
+        let marker = path.join(MARKER);
+        self.0.push(path);
+        File::create_new(marker).unwrap();
+    }
+}
 
 impl Drop for Planted {
     fn drop(&mut self) {
@@ -49,13 +60,10 @@ fn a_fixture_takes_no_path_an_entry_holds_and_leaves_each_such_entry() {
     let name = format!("taken-{:016x}", u64::from_ne_bytes(random));
     let mut planted = Planted(Vec::new());
     for count in 0..COUNTS {
-        let entry = std::env::temp_dir().join(format!(
+        planted.plant(std::env::temp_dir().join(format!(
             "kestrike-reconciler-{name}-{}-{count}",
             std::process::id()
-        ));
-        fs::create_dir(&entry).unwrap();
-        planted.0.push(entry.clone());
-        fs::write(entry.join(MARKER), b"").unwrap();
+        )));
     }
     let scratch = Scratch::new(&name);
     let taken: Vec<&PathBuf> = planted
@@ -109,10 +117,9 @@ fn a_drop_leaves_a_directory_that_replaced_the_acquired_one() {
     fs::write(path.join(MARKER), b"").unwrap();
     let moved = aside.path().join("acquired");
     fs::rename(&path, &moved).unwrap();
-    fs::create_dir(&path).unwrap();
-    let _replacement = Planted(vec![path.clone()]);
+    let mut replacement = Planted(Vec::new());
+    replacement.plant(path.clone());
     let marker = path.join(MARKER);
-    fs::write(&marker, b"").unwrap();
     drop(scratch);
     assert_eq!(
         (marker.is_file(), moved.join(MARKER).is_file()),
