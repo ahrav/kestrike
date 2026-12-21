@@ -1000,7 +1000,10 @@ fn waits_through_the_handle() {
 /// answers: the listener reads the call's first argument, the kind of the id, from the thread's
 /// record in the process file system, and lets the call run. Behind both calls the row reads
 /// the second leader by its number, with [`leader`], and the listener must read that one call as
-/// a call by a process's number.
+/// a call by a process's number. The record is the row thread's alone, while the filter also
+/// reports the `waitid` calls of each thread and process that the thread starts: the listener
+/// reads such a call as the row thread's own where that thread stands in a `waitid` call within
+/// the budget of [`waited`], and tells no kind for it otherwise.
 fn waits_name_the_handle() {
     let record = fs::read_link("/proc/thread-self").expect("the row's thread has a record");
     let record = Path::new("/proc").join(record).join("syscall");
@@ -1013,9 +1016,12 @@ fn waits_name_the_handle() {
             let call = fs::read_to_string(&record).unwrap_or_default();
             let mut words = call.split_whitespace();
             let number = words.next().and_then(|number| number.parse().ok());
+            if number != Some(libc::SYS_waitid) {
+                return false;
+            }
             let first = words.next().and_then(|first| first.strip_prefix("0x"));
             kind = first.and_then(|first| libc::idtype_t::from_str_radix(first, 16).ok());
-            number == Some(libc::SYS_waitid)
+            true
         });
         let _ = tell.send(kind);
         continued()
