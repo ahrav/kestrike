@@ -434,7 +434,7 @@ pub enum MappingsError {
 }
 
 /// The cause a record write carries when the entry it checked is another file than the one it wrote, or than the
-/// one its caller read. The write
+/// one its caller read, or, behind the publication of a write with a file read, no entry. The write
 /// reports it as the payload of its `io::Error`, so a caller tells these refusals from every other error of the
 /// same kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -463,6 +463,12 @@ pub(crate) enum Unconfirmed {
     /// write of this form refuses while it stands. Only [`Mappings::write_kept_over`] returns it, in an error
     /// of kind `NotFound`.
     DisplacedUncleared(io::ErrorKind),
+    /// Behind its publication, the write's look at the record's name found no entry: the name was unlinked
+    /// or renamed aside behind the exchange, and the written file stands under no name the write knows. The
+    /// look's error stands in the place a directory sync's error precedes, so a write whose directory sync
+    /// failed as well returns the sync's error. Only [`Mappings::write_kept_over`] returns it, in an error of
+    /// kind `NotFound`; every other write returns the look's own `NotFound`, with no cause.
+    Absent,
 }
 
 impl Unconfirmed {
@@ -475,7 +481,7 @@ impl Unconfirmed {
         let kind = match self {
             Self::Staging => io::ErrorKind::InvalidData,
             Self::Installed => io::ErrorKind::Other,
-            Self::Displaced | Self::DisplacedUncleared(_) => io::ErrorKind::NotFound,
+            Self::Displaced | Self::DisplacedUncleared(_) | Self::Absent => io::ErrorKind::NotFound,
         };
         io::Error::new(kind, self)
     }
@@ -487,6 +493,7 @@ impl std::fmt::Display for Unconfirmed {
             Self::Staging => "the staging name links another file than the one written",
             Self::Installed => "the record's name links another file than the one written",
             Self::Displaced => "the record's name links another file than the one read, or none",
+            Self::Absent => "the record's name links no entry behind the write's publication",
             Self::DisplacedUncleared(failed) => {
                 return write!(
                     f,
@@ -1081,6 +1088,8 @@ impl Mappings {
     ///   the entry it displaced may stand at the displaced name.
     /// - The error of the unlink of step 4, other than `NotFound`, with a text: the record's name links the
     ///   written file, and the file read stands at the displaced name.
+    /// - An error of kind `NotFound` that carries [`Unconfirmed::Absent`] where the look at the record's name
+    ///   behind the publication finds no entry. A directory sync that failed returns ahead of it.
     pub(crate) fn write_kept_over(path: &Path, bytes: &[u8], read: &File) -> io::Result<File> {
         Self::kept(path, bytes, true, Some(read))
     }
@@ -1094,6 +1103,14 @@ impl Mappings {
         let directory = HeldDirectory::open(parent)?;
         let file = Self::installed_in(&directory, name, bytes, private, read)?;
         let installed = directory.links(name, &file);
+        // Behind the publication of a write with a file read, a record's name that links nothing is a lost
+        // record, and the look's `NotFound` carries that cause.
+        let installed = match installed {
+            Err(absent) if read.is_some() && absent.kind() == io::ErrorKind::NotFound => {
+                Err(Unconfirmed::Absent.error())
+            }
+            installed => installed,
+        };
         let synced = Self::synced(step(RecordStep::DirectoryOpen, move || {
             directory.readable()
         }));

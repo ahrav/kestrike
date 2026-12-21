@@ -978,7 +978,9 @@ impl WatermarkLog for FileLog {
     /// `NotFound` that the writer gives for its own staging entry or its directory, with the format 3 file in
     /// place, or for a swap back that failed, returns as kind `Other`; a path that names another file than the
     /// one written, which the writer's own
-    /// look behind its publication finds, returns as `NotFound`. Each keeps the cause the writer attached, and every
+    /// look behind its publication finds, returns as `NotFound`, and so does a path that names nothing at that
+    /// look, with the writer's `Absent`: the log is lost, and a directory sync that failed returns ahead of
+    /// it. Each keeps the cause the writer attached, and every
     /// other error of the record returns as the writer gave it. A failed lookup of the user the log runs as, ahead
     /// of the open, states nothing of the log: with either kind it returns as kind `Other`, the lookup's error its
     /// cause.
@@ -1086,11 +1088,16 @@ fn written(path: &Path, mark: &Watermark, slots: usize, read: Option<&File>) -> 
 /// file than the one read, at the record's exchange or ahead of it, or than the one written, behind it, is such
 /// a state and
 /// returns as `NotFound`. Any other `InvalidData` or `NotFound` of the record is the writer's refusal over its
-/// own staging entry or its directory, with the read file in place, and returns as kind `Other`.
+/// own staging entry or its directory, with the read file in place, and returns as kind `Other`. A path that
+/// names nothing behind the record's publication is a lost log: the writer's `Absent` returns as it is, kind
+/// `NotFound`.
 fn unconverted(error: io::Error) -> io::Error {
     use crate::bind::Unconfirmed;
     let kind = match (Unconfirmed::of(&error), error.kind()) {
-        (Some(Unconfirmed::Displaced | Unconfirmed::DisplacedUncleared(_)), _) => return error,
+        (
+            Some(Unconfirmed::Displaced | Unconfirmed::DisplacedUncleared(_) | Unconfirmed::Absent),
+            _,
+        ) => return error,
         (Some(Unconfirmed::Installed), _) => io::ErrorKind::NotFound,
         (_, io::ErrorKind::InvalidData | io::ErrorKind::NotFound) => io::ErrorKind::Other,
         _ => return error,

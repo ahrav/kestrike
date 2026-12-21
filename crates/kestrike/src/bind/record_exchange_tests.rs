@@ -212,7 +212,8 @@ fn ran(row: &Row<'_>) -> Seen {
 /// leave the file read at the record's name and make no rename over it: the steps end at the refused call.
 /// A cleanup that fails turns `Displaced` into `DisplacedUncleared` and leaves the written file at the
 /// displaced name. A look at the displaced entry that fails swaps the names back. A swap back that fails, and
-/// an unlink of the file read that fails, say in their text what the two names link. No row leaves an entry
+/// an unlink of the file read that fails, say in their text what the two names link. A record's name that
+/// links nothing behind the publication refuses `NotFound` with `Absent`. No row leaves an entry
 /// at the staging name.
 #[test]
 fn the_exchanging_write_replaces_the_file_read_alone_and_each_refusal_leaves_the_names_its_text_says()
@@ -424,6 +425,17 @@ fn the_exchanging_write_replaces_the_file_read_alone_and_each_refusal_leaves_the
             Some((Probe, 0, replace)),
             Some((ErrorKind::Other, Some(Unconfirmed::Installed), "")),
             (stood, nothing),
+            PUBLISHED,
+        ),
+        row(
+            "the record's name unlinked behind the exchange",
+            Some((Unlink, 0, remove)),
+            Some((
+                ErrorKind::NotFound,
+                Some(Unconfirmed::Absent),
+                "the record's name links no entry behind the write's publication",
+            )),
+            (nothing, nothing),
             PUBLISHED,
         ),
     ];

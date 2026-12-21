@@ -1384,6 +1384,128 @@ fn a_crash_at_each_step_of_the_converting_record_leaves_the_image_the_writer_nam
     std::fs::remove_dir_all(&directory).unwrap();
 }
 
+/// A log whose name is unlinked behind its record's publication is told as a lost log. With the path removed
+/// behind the writer's exchange, ahead of its look at the name it published at, the converting reload returns
+/// `NotFound` with the writer's `Absent`, and the path stays absent. The controls stand in the same table.
+/// Another log's file renamed over the path at that point refuses `NotFound` with `Installed`, the refusal
+/// of a mismatch. A staging entry removed behind the writer's link returns kind `Other` with no cause of the
+/// writer's, and a directory open that finds no entry returns kind `Other` with the unconfirmed sync as its
+/// cause: each states nothing of the log, and a file stands at the path. A directory sync that fails behind
+/// the removal of the path returns the sync's error, ahead of the lost log's cause.
+#[test]
+fn a_path_unlinked_behind_the_record_s_publication_is_a_lost_log_and_a_failed_sync_comes_first() {
+    use std::io::ErrorKind::{NotFound, Other};
+
+    use crate::bind::record_step::{RecordStep, SCRIPT, Script, Scripted};
+    use crate::bind::{LINKED, Unconfirmed, Unsynced};
+
+    #[derive(Clone, Copy, PartialEq)]
+    enum Act {
+        Unlinked,
+        Replaced,
+        Kept,
+    }
+    let directory = crate::scratch::own_dir(&std::env::temp_dir(), "watermark-absent", 0o700);
+    let [path, staged, displaced, other] =
+        ["mark", "mark.tmp", "mark.displaced", "other"].map(|name| directory.join(name));
+    let (theirs, bytes) = another_log();
+    let failed = std::io::Error::from_raw_os_error(libc::EIO).kind();
+    // Each row: what another party does to the path behind the exchange; the step that fails, with its
+    // errno; whether the staging entry is removed behind its link; the reload's kind, its cause of the
+    // writer's and whether it carries an unconfirmed sync; and what the path holds behind it.
+    let rows = [
+        (
+            "the path unlinked",
+            Act::Unlinked,
+            None,
+            false,
+            (NotFound, Some(Unconfirmed::Absent), false),
+            "nothing",
+        ),
+        (
+            "the path replaced",
+            Act::Replaced,
+            None,
+            false,
+            (NotFound, Some(Unconfirmed::Installed), false),
+            "theirs",
+        ),
+        (
+            "the staging entry removed",
+            Act::Kept,
+            None,
+            true,
+            (Other, None, false),
+            "format 3",
+        ),
+        (
+            "the directory's open finds no entry",
+            Act::Kept,
+            Some((RecordStep::DirectoryOpen, libc::ENOENT)),
+            false,
+            (Other, None, true),
+            "format 2",
+        ),
+        (
+            "the path unlinked and the directory's sync fails",
+            Act::Unlinked,
+            Some((RecordStep::DirectorySync, libc::EIO)),
+            false,
+            (failed, None, true),
+            "nothing",
+        ),
+    ];
+    for (row, act, fails, unstaged, answer, left) in rows {
+        put(&path, V3);
+        FileLog::new(other.clone())
+            .unwrap()
+            .record(&theirs)
+            .unwrap();
+        if unstaged {
+            let sibling = staged.clone();
+            LINKED.set(Some(Box::new(move || {
+                std::fs::remove_file(&sibling).unwrap()
+            })));
+        }
+        let (at, from, mut done) = (path.clone(), other.clone(), false);
+        SCRIPT.set(Some(Script {
+            outcomes: (fails.iter())
+                .map(|(step, errno)| (*step, Scripted::Errno(*errno)))
+                .collect(),
+            reached: Vec::new(),
+            observe: Box::new(move |step| {
+                if step == RecordStep::Unlink && !done {
+                    match act {
+                        Act::Unlinked => std::fs::remove_file(&at).unwrap(),
+                        Act::Replaced => std::fs::rename(&from, &at).unwrap(),
+                        Act::Kept => {}
+                    }
+                    done = true;
+                }
+            }),
+        }));
+        let refused = FileLog::new(path.clone()).unwrap().reload();
+        let unreached = SCRIPT.take().unwrap().outcomes.len();
+        assert_eq!(unreached, 0, "{row}: the record reached the failing step");
+        assert!(LINKED.take().is_none(), "{row}: the record linked its file");
+        let refused = refused.map(drop).map_err(|error| {
+            let unsynced = Unsynced::of(&error);
+            (error.kind(), Unconfirmed::of(&error), unsynced)
+        });
+        assert_eq!(refused, Err(answer), "{row}");
+        let names = (held(&path, &bytes), staged.exists(), displaced.exists());
+        assert_eq!(
+            names,
+            (left, false, false),
+            "{row}: the path, the staging name, the displaced name"
+        );
+        for name in [&path, &other] {
+            std::fs::remove_file(name).ok();
+        }
+    }
+    std::fs::remove_dir_all(&directory).unwrap();
+}
+
 /// The sweep of a log's open leaves the log's displaced name alone. Beside a log that loads, a whole watermark
 /// file of the log's user with mode 0600 and one link stands under `mark.displaced` behind
 /// [`FileLog::swept`], one that holds marks and one that holds none: its bytes and its inode are as they
