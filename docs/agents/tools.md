@@ -389,7 +389,8 @@ case makes; some cases also ask `git` about the checkout itself and write no tra
 `crates/kestrike-tools/tests/mutants_diff/functions.rs` list its tracked files.
 Where a tool sends Python text of its own to python3
 (`crates/kestrike-tools/src/measurement_frame/declarations.rs`, and no other without
-a ruling), no case runs that text under an interpreter. Each command that a case of its test file,
+a ruling), no case runs that text under an interpreter, and the built tool sends it to none: the
+sources it makes name no Python command, so it refuses an anchor whose path ends in `.py`. Each command that a case of its test file,
 `crates/kestrike-tools/src/measurement_frame/declarations_tests.rs`, starts in the place of `python3` is
 a POSIX `sh` stand-in or the link to `/usr/bin/cat` named above, and one case holds the text to the
 digest that its recorded replies name. Of the cases of the test files that follow, none
@@ -474,8 +475,8 @@ a role that ends the process's first thread while a second thread waits; it star
 `crates/kestrike-tools/tests/readiness.rs`,
 `the_launcher_s_check_of_the_checkout_exits_0_with_an_empty_standard_error`, starts the tool `readiness`
 on the checkout itself as `bash scripts/tool.sh readiness check`: the launcher builds into the checkout's
-`target`, and the tool's `check` starts Cargo for the source lister, the `python3` of the host's `PATH`
-for a Python source's declarations, and Git. It is the one case that runs the whole check over the
+`target`, and the tool's `check` starts Cargo for the source lister and Git, and no Python
+interpreter. It is the one case that runs the whole check over the
 committed catalog and record, and `docs/DECISIONS.md` holds its ruling. The cases of
 `crates/kestrike-tools/tests/plants_due.rs` start `bash scripts/rust-lane.sh plants-due` in a Git
 checkout of their own: the rule under test is the tool `plants-due`, which the lane script's
@@ -1949,8 +1950,10 @@ The rule reads text, and these pass it. Each stays the reviewer's, as
   `exec` of the bare name in a script's text, which the `PATH` resolves, and a script's text with no
   `#!` line. The tool `measurement-frame` holds one such start: `python_declarations` of
   `crates/kestrike-tools/src/measurement_frame/declarations.rs` starts the path a lookup gives for the
-  name `Sources` holds, for an anchor whose path ends in `.py`. No tree the rule passes holds a file
-  of that ending;
+  name `Sources` holds, for an anchor whose path ends in `.py`. The built tool ends that start at
+  once: the `Sources` it makes name no Python command, and it refuses such an anchor with
+  `source <path> is a Python file, and this check reads Rust sources alone`. Only a case that plants
+  a stand-in with `with_python` reaches the walker;
 - a start of Python in a file outside the classes above, as a source in another language than Rust;
 - a new helper written in shell that starts no Python, at the hooks and in the build: the rule on a
   tree fails no file for being a shell file, and

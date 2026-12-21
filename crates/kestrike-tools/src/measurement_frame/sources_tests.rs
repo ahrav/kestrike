@@ -751,3 +751,46 @@ fn a_given_target_that_encodes_to_no_path_is_a_problem_of_the_read() {
     let found = resolve(&mut sources, &source, false, None, Some(&inside));
     assert_eq!(found.expect("a target that encodes resolves"), None);
 }
+
+/// The built tool makes its sources with `checkout_sources`, which names no Python command. An
+/// anchor on a Python file is refused there with one fixed sentence, and the stand-in named
+/// `python3` that leads the given `PATH` is not started. A tool that still looked `python3` up
+/// on that `PATH` would start the stand-in, take its reply and find the anchor valid.
+#[test]
+fn the_built_tool_s_sources_refuse_a_python_anchor_and_start_no_interpreter() {
+    let scratch = Scratch::new("sources");
+    let (root, bin) = (scratch.0.join("root"), scratch.0.join("bin"));
+    for directory in [&root, &bin] {
+        fs::create_dir(directory).expect("a directory of the case is made");
+    }
+    fs::write(root.join("tool.py"), "def real():\n    pass\n").expect("the source is written");
+    let log = scratch.0.join("started.log");
+    crate::fixtures::tests::script(
+        &bin.join("python3"),
+        &format!(
+            "#!/bin/sh\necho python3 >> {}\n/usr/bin/cat > /dev/null\nprintf 'declared\\ndef real\\n'\n",
+            crate::measurement_frame::test_support::shell_word(&log)
+        ),
+    );
+    let mut given = environ();
+    crate::environ::set(&mut given, "PATH", bin.into_os_string());
+    let mut sources =
+        crate::measurement_frame::checkout_sources(&root, given).expect("the top resolves");
+    for producer in [false, true] {
+        let found = resolve(
+            &mut sources,
+            &anchor("tool.py", "def real"),
+            producer,
+            None,
+            None,
+        );
+        assert_eq!(
+            found.expect("the refusal is no fault"),
+            Some(Text::from(
+                "source tool.py is a Python file, and this check reads Rust sources alone"
+            )),
+            "producer {producer}"
+        );
+    }
+    assert_eq!(starts(&log), Vec::<String>::new());
+}
