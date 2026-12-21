@@ -442,24 +442,25 @@ mod clock_probe {
         (lines, u8::from(!passes))
     }
 
-    /// Opens one input of the word for reading and without waiting for another process. `flags` are the flags of
-    /// each open the function tries, in order, each beside `O_NONBLOCK`, under which the open of a FIFO with no
-    /// writer returns at once. The input is `None` where every open fails, as for an absent file.
-    ///
     /// A FIFO is refused, by the kind of the opened descriptor and never by the path's, with a sentence that names
     /// the input as `named`: an owner's open of that path waits for a writer, and the reader's positioned reads
     /// take no pipe. Every other kind is admitted. An admitted descriptor is set to wait again, so the reads the
     /// reader makes through it are the reads an owner's reader makes.
-    fn admitted(path: &Path, named: &str, flags: &[libc::c_int]) -> Result<Option<File>, String> {
-        let open = |flags: &libc::c_int| {
+    fn admitted(
+        path: &Path,
+        named: &str,
+        first: libc::c_int,
+        fallback: Option<libc::c_int>,
+    ) -> Result<io::Result<File>, String> {
+        let open = |flags: libc::c_int| {
             OpenOptions::new()
                 .read(true)
                 .custom_flags(flags | libc::O_NONBLOCK)
                 .open(path)
-                .ok()
         };
-        let Some(file) = flags.iter().find_map(open) else {
-            return Ok(None);
+        let file = match open(first).or_else(|error| fallback.map_or(Err(error), open)) {
+            Ok(file) => file,
+            Err(error) => return Ok(Err(error)),
         };
         let kind = match file.metadata() {
             Ok(meta) => meta.file_type(),
@@ -485,7 +486,7 @@ mod clock_probe {
             let error = io::Error::last_os_error();
             return Err(format!("the {named} {path:?} is not set to wait: {error}"));
         }
-        Ok(Some(file))
+        Ok(Ok(file))
     }
 
     /// The reader of a run with `words`, over the two inputs as [`admitted`] opens them, with the value of the
@@ -494,9 +495,21 @@ mod clock_probe {
     /// that refuses its construction. The segment's first open suppresses access-time updates, as the reader's
     /// own open does; where that open fails, as for a caller that neither owns the file nor holds `CAP_FOWNER`,
     /// the second opens without it.
-    pub(super) fn reader(words: &Words) -> Result<(SegmentV2, &'static str), String> {
-        let segment = admitted(&words.segment, "segment", &[libc::O_NOATIME, 0])?;
-        let marker = admitted(&words.marker, "marker device", &[0])?;
+    pub(super) fn reader(words: &Words) -> Result<(SegmentV2, &'static str, Vec<String>), String> {
+        let mut unopened = Vec::new();
+        // For each input that fails to open, `reader` appends a diagnostic to `unopened`: the input's name, its
+        // path and the error of the last open tried.
+        let mut input = |path: &Path, named: &str, first, fallback| {
+            admitted(path, named, first, fallback).map(|opened| {
+                opened
+                    .map_err(|error| {
+                        unopened.push(format!("the {named} {path:?} did not open: {error}"));
+                    })
+                    .ok()
+            })
+        };
+        let segment = input(&words.segment, "segment", libc::O_NOATIME, Some(0))?;
+        let marker = input(&words.marker, "marker device", 0, None)?;
         let inputs = match (segment.is_some(), marker.is_some()) {
             (true, true) => "both-opened",
             (false, true) => "segment-unopened",
@@ -510,7 +523,7 @@ mod clock_probe {
             words.read_attempts,
             words.bracket_limit_ns,
         )
-        .map(|reader| (reader, inputs))
+        .map(|reader| (reader, inputs, unopened))
         .map_err(|error| format!("the reader refuses its construction: {error:?}"))
     }
 
@@ -527,8 +540,11 @@ mod clock_probe {
             return ExitCode::from(2);
         }
         // A diagnostic that cannot be written changes no exit status.
-        let refused = |sentence: String| {
+        let diagnosed = |sentence: &str| {
             let _ = writeln!(io::stderr(), "kestrike-inspect: clock-probe: {sentence}");
+        };
+        let refused = |sentence: String| {
+            diagnosed(&sentence);
             ExitCode::from(2)
         };
         let words = match words(args) {
@@ -537,10 +553,11 @@ mod clock_probe {
         };
         // The link of this process, the one whose clocks the reader samples, read once ahead of every reading.
         let time_ns = time_ns(Path::new("/proc/self/ns"));
-        let (reader, inputs) = match reader(&words) {
+        let (reader, inputs, unopened) = match reader(&words) {
             Ok(standing) => standing,
             Err(sentence) => return refused(sentence),
         };
+        unopened.iter().for_each(|sentence| diagnosed(sentence));
         // The report goes out through a duplicate of standard output. The process's own handle reports a write that
         // fails with a bad descriptor as done, as on a descriptor open for reading alone; a write through the
         // duplicate returns its error.
@@ -1328,7 +1345,7 @@ mod clock_probe_tests {
             );
             let words = words(settings.split(' ').map(OsString::from))
                 .unwrap_or_else(|refusal| panic!("{refusal}"));
-            let (reader, inputs) = reader(&words).unwrap_or_else(|refusal| panic!("{refusal}"));
+            let (reader, inputs, _) = reader(&words).unwrap_or_else(|refusal| panic!("{refusal}"));
             let clock = Cell::new(Duration::ZERO);
             let pauses = RefCell::new(Vec::new());
             let out = RefCell::new(Vec::new());
@@ -1377,7 +1394,7 @@ mod clock_probe_tests {
         let settings = "--segment /dev/null --marker /dev/null --scale utc-smeared --read-attempts 1 --bracket-limit-ns 1000000 --max-uncertainty-ns 6 --wait-ms 0";
         let words = words(settings.split(' ').map(OsString::from))
             .unwrap_or_else(|refusal| panic!("{refusal}"));
-        let (reader, inputs) = reader(&words).unwrap_or_else(|refusal| panic!("{refusal}"));
+        let (reader, inputs, _) = reader(&words).unwrap_or_else(|refusal| panic!("{refusal}"));
         let mut out = Vec::new();
         reported(
             &words,
@@ -1597,7 +1614,8 @@ mod clock_probe_tests {
                 );
                 let words = words(settings.split(' ').map(OsString::from))
                     .unwrap_or_else(|refusal| panic!("{refusal}"));
-                let (reader, inputs) = reader(&words).unwrap_or_else(|refusal| panic!("{refusal}"));
+                let (reader, inputs, _) =
+                    reader(&words).unwrap_or_else(|refusal| panic!("{refusal}"));
                 let mut out = Vec::new();
                 let status = reported(
                     &words,
@@ -1624,6 +1642,37 @@ mod clock_probe_tests {
                 );
                 assert_eq!(status, 1, "{settings} on {arch}");
             }
+        }
+    }
+
+    #[test]
+    fn an_input_that_does_not_open_is_named_with_its_path_and_the_error_of_its_open() {
+        let (under, absent) = ("/dev/null/absent", "/proc/self/absent");
+        let segment = |path: &str, errno| {
+            let error = io::Error::from_raw_os_error(errno);
+            format!("the segment {path:?} did not open: {error}")
+        };
+        let marker = |path: &str, errno| {
+            let error = io::Error::from_raw_os_error(errno);
+            format!("the marker device {path:?} did not open: {error}")
+        };
+        for (paths, sentences) in [
+            (("/dev/null", "/dev/null"), vec![]),
+            ((under, "/dev/null"), vec![segment(under, libc::ENOTDIR)]),
+            (("/dev/null", absent), vec![marker(absent, libc::ENOENT)]),
+            (
+                (absent, under),
+                vec![segment(absent, libc::ENOENT), marker(under, libc::ENOTDIR)],
+            ),
+        ] {
+            let settings = format!(
+                "--segment {} --marker {} --scale utc-smeared --read-attempts 1 --bracket-limit-ns 1000000 --max-uncertainty-ns 6 --wait-ms 0",
+                paths.0, paths.1
+            );
+            let words = words(settings.split(' ').map(OsString::from))
+                .unwrap_or_else(|refusal| panic!("{refusal}"));
+            let (_, _, unopened) = reader(&words).unwrap_or_else(|refusal| panic!("{refusal}"));
+            assert_eq!(unopened, sentences, "{settings}");
         }
     }
 
@@ -1729,7 +1778,7 @@ mod clock_probe_tests {
                     .chain(settings.split(' ').map(OsString::from)),
             )
             .unwrap_or_else(|refusal| panic!("{refusal}"));
-            let (reader, inputs) = reader(&words).unwrap_or_else(|refusal| panic!("{refusal}"));
+            let (reader, inputs, _) = reader(&words).unwrap_or_else(|refusal| panic!("{refusal}"));
             std::fs::write(&segment, fresh_segment(monotonic_ns())).unwrap();
             let mut out = Vec::new();
             let status = reported(

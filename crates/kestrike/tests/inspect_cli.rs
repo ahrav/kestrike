@@ -431,7 +431,18 @@ mod clock_probe {
         let stdout = String::from_utf8(output.stdout.clone()).unwrap();
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert_eq!(status(output), Some(ended), "{stdout}{stderr}");
-        assert_eq!(stderr, "", "a run that reports writes no diagnostic");
+        let unopened = |named: &str, path: &Path| {
+            fs::File::open(path).err().map_or_else(String::new, |error| {
+                format!(
+                    "kestrike-inspect: clock-probe: the {named} {path:?} did not open: {error}\n"
+                )
+            })
+        };
+        assert_eq!(
+            stderr,
+            unopened("segment", paths.0) + &unopened("marker device", paths.1),
+            "a run that reports names each input the case cannot open and writes no other diagnostic"
+        );
         let lines: Vec<&str> = stdout.lines().collect();
         let [first, read_1, read_2, read_3] = lines[..] else {
             panic!("the report holds four lines: {stdout}");
@@ -499,6 +510,56 @@ mod clock_probe {
                 untrusted("Missing"),
             ]
         );
+    }
+
+    #[test]
+    fn an_input_that_does_not_open_is_named_on_standard_error_with_the_error_of_its_open() {
+        let (fixture, whole) = (Fixture::new("unopened"), segment());
+        let (segment, marker) = (fixture.segment(), fixture.marker());
+        let under = marker.join("shm0");
+        let named = |named: &str, path: &Path, errno: i32| {
+            format!(
+                "kestrike-inspect: clock-probe: the {named} {path:?} did not open: {}\n",
+                std::io::Error::from_raw_os_error(errno)
+            )
+        };
+        let run = |segment: &Path| {
+            let mut args: Vec<&OsStr> = vec![
+                "clock-probe".as_ref(),
+                "--segment".as_ref(),
+                segment.as_os_str(),
+                "--marker".as_ref(),
+                marker.as_os_str(),
+            ];
+            args.extend(settings());
+            let output = launched(&fixture, |command| {
+                command.args(&args);
+            });
+            let reads = reads_at((segment, &marker), &output, 1, "wait-ms=0");
+            (String::from_utf8(output.stderr).unwrap(), reads)
+        };
+        let neither = [
+            "read=1 unreadable".to_owned(),
+            "read=2 unreadable".to_owned(),
+            untrusted("Missing"),
+        ];
+        let absent = named("segment", &segment, libc::ENOENT);
+        let no_device = named("marker device", &marker, libc::ENOENT);
+        assert_eq!(run(&segment), (absent.clone() + &no_device, neither));
+        fs::write(&marker, device(MARKER)).unwrap();
+        let no_snapshot = [
+            "read=1 unreadable".to_owned(),
+            "read=2 unjudged".to_owned(),
+            untrusted("Missing"),
+        ];
+        assert_eq!(run(&segment), (absent, no_snapshot.clone()));
+        assert_eq!(
+            run(&under),
+            (named("segment", &under, libc::ENOTDIR), no_snapshot)
+        );
+        fs::write(&segment, whole).unwrap();
+        let (stderr, _) = run(&segment);
+        assert_eq!(stderr, "", "two inputs that open are named in no sentence");
     }
 
     /// A whole segment with an equal marker, written before the program starts, passes reads 1 and 2 and every
