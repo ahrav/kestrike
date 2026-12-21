@@ -7,7 +7,7 @@ use std::process::Command;
 use super::command;
 use crate::fis_support::{member, value};
 use crate::pre_push_checks::push::{finished, top};
-use crate::weaken_orderings::Scratch;
+use crate::weaken_orderings::scratch;
 use kestrike_tools::json::{self, Value};
 
 const GEN: &str = "crates/spdk-sys/src/generated";
@@ -128,7 +128,7 @@ fn the_committed_asan_measurement_supports_the_lane_scripts_deadlines() {
 
 #[test]
 fn the_committed_qemu_measurement_moves_with_the_pending_job() {
-    let dir = Scratch::new("envelope-guest");
+    let dir = scratch("envelope-guest");
     let path = top().join("verification/qemu/measurement.json");
     let measured = match fs::read_to_string(&path) {
         Ok(text) => Some(value(&text)),

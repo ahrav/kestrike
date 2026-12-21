@@ -218,7 +218,7 @@
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::failover::attachments::{ControlPlane, InstanceId, Mismatch, Peer, Unlisted, check};
+use crate::failover::attachments::{ControlPlane, InstanceId, Mismatch, Unlisted, check};
 use crate::failover::loss::{Health, Phase, Provider, Request};
 use crate::failover::reconcile::{
     Binding, ReconcileError, StandbyGate, belongs, bindings_hold, nameable, reservable,
@@ -238,7 +238,7 @@ use crate::failover::zone_loop::observe::{
     Observation, ShardRecords, ShardView, ZoneView, active_in, debtor,
 };
 use crate::failover::zone_loop::plan::{
-    Step, Survey, complete_loss, created, displaced, drained, hold_due, listed_layout,
+    Plan, Step, Survey, complete_loss, created, displaced, drained, hold_due, listed_layout,
     next_generation, pending, unissuable,
 };
 use crate::failover::zone_loop::replace::{self, Owed, Rejected, Replaced};
@@ -860,6 +860,23 @@ impl Tick<'_> {
     }
 }
 
+impl Plan {
+    /// Each pair identifies an alarm-only step and the reason [`ZoneLoop::actuate`] reports for that occurrence:
+    /// `Plan::refused` with `Binding`, then `Plan::capped` with `EntryCap`, then `Plan::relisted` with `Fence`,
+    /// each list in its own order. A step in two lists yields one pair for each. `ZoneLoop::actuate` returns one
+    /// outcome per pair, in iterator order, after the outcomes for `Plan::steps`. Alarm-only pairs affect reporting
+    /// only.
+    pub(crate) fn alarm_only(&self) -> impl Iterator<Item = (Step, Reason)> + '_ {
+        let lists = [
+            (&self.refused, Reason::Binding),
+            (&self.capped, Reason::EntryCap),
+            (&self.relisted, Reason::Fence),
+        ];
+        (lists.into_iter())
+            .flat_map(|(steps, reason)| steps.iter().map(move |&step| (step, reason)))
+    }
+}
+
 impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// Runs `survey`'s plan at `now_us`, the loop's elapsed clock, and returns each step's outcome in plan order,
     /// followed by an `Alarm(Binding)` for each step in `Plan::refused`, an `Alarm(EntryCap)` for each `End` in
@@ -1032,36 +1049,14 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             self.unissued.remove(&shard);
         }
         self.deploy(survey, now_us, effects);
-        // END-BINDS: an `End` the plan refused reports alone. It names the host of a stuck entry whose end has no
-        // instance to bind; no step ran for it, so it took no write and stops no step of its shard.
-        let refused = survey.plan().refused.iter().map(|&step| Outcome {
+        let alarms = survey.plan().alarm_only().map(|(step, reason)| Outcome {
             step,
-            verdict: Verdict::Alarm(Reason::Binding),
+            verdict: Verdict::Alarm(reason),
             reply: None,
             reclaim: None,
             replaced: None,
         });
-        let capped = survey.plan().capped.iter().map(|&step| Outcome {
-            step,
-            verdict: Verdict::Alarm(Reason::EntryCap),
-            reply: None,
-            reclaim: None,
-            replaced: None,
-        });
-        let relisted = survey.plan().relisted.iter().map(|&step| Outcome {
-            step,
-            verdict: Verdict::Alarm(Reason::Fence),
-            reply: None,
-            reclaim: None,
-            replaced: None,
-        });
-        Ok(outcomes
-            .into_iter()
-            .flatten()
-            .chain(refused)
-            .chain(capped)
-            .chain(relisted)
-            .collect())
+        Ok(outcomes.into_iter().flatten().chain(alarms).collect())
     }
 
     /// Feeds a `Reconciler` step's error to the status's events and returns its verdict.
@@ -1895,12 +1890,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             Ok(false) => return (Verdict::Wait(Reason::OwnerNotReady), false),
             Err(error) => return (self.failed(error.into()), false),
         }
-        let unbound: Vec<Peer> = (view.directory.zone_hosts())
-            .map(|entry| Peer {
-                host: entry.host,
-                instance: entry.instance,
-            })
-            .collect();
+        let unbound = view.directory.peers();
         let binding = Binding {
             instance: entry.instance,
             unbound: &unbound,

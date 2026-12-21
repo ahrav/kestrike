@@ -353,15 +353,19 @@ const ZONE_LOST: &[&str] = &[
 ///
 /// A restart whose bump's reply is unknown holds, and its host's reports carry the held entry with that store outcome
 /// (`unknown-recovery-write`). A lost volume reads lost on the zone's status (`volume-lost`), and its owner's
-/// restart over the lost device holds at a device check, which the held entry carries (`hold-device`); the flip to the
-/// replacement waits for the lost volume's detach to settle, and the shard has no live owner for longer than six
-/// statuses (`shard-silent`). In the lone loss, the takeover refreshes the fence, so the flip waits one settle period
-/// after the takeover, and the new owner first reports live one report period after the flip; a loss while
-/// another volume of the zone reads impaired holds the replacement until the operator releases it
-/// (`replacement-held`), with the shard blocked meanwhile and without a live owner (`shard-blocked`,
-/// `shard-silent`). A report that reaches the zone loop with its tag altered counts as a refused tag on the zone's
-/// status (`report-forged`). A volume listed attached to an instance no host runs makes its owner read its listing
-/// foreign (`enumeration-foreign`) and withdraw with a flip request, and the shard blocked on it.
+/// restart over the lost device holds at a device check, which the held entry carries (`hold-device`). The lost
+/// volume's shard reads `Cold` while its replacement is pending or held, and `Silent` behind the flip to the
+/// replacement until its owner's cold start reports. The flip waits for the lost volume's detach to settle, and the
+/// length of that silent run follows where the flip's round lands in the hosts' report period: a scenario's set
+/// holds `shard-silent` where the run reaches the row's window of six statuses, and lacks it where the run ends
+/// under the window, as it does by one status where a replacement cell's crash follows the landed last write of
+/// its step. In the lone loss, the takeover refreshes the fence, so the flip waits one settle period after the
+/// takeover, and the new owner first reports live one report period after the flip. A loss while another volume of
+/// the zone reads impaired holds the replacement until the operator
+/// releases it (`replacement-held`), with the shard blocked meanwhile (`shard-blocked`). A report that reaches the
+/// zone loop with its tag altered counts as a refused tag on the zone's status (`report-forged`). A volume listed
+/// attached to an instance no host runs makes its owner read its listing foreign (`enumeration-foreign`) and
+/// withdraw with a flip request, and the shard blocked on it.
 ///
 /// The attach-closed layout's three lost hosts and the zone scenarios' lost zone raise the zone host hold, which
 /// stands while their shards' fresh-host needs wait (`fresh-held-zone-host`).
@@ -467,6 +471,7 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
         | EarlierFormat { .. }
         | StandbyAcrossFlip
         | SupervisedKill
+        | ImpairedReread
         | ColdFallback { .. } => {
             return Expected::NotJudged;
         }

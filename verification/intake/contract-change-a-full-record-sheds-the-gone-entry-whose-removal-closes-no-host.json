@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-a-full-record-sheds-the-gone-entry-whose-removal-closes-no-host",
+  "kind": "contract-change",
+  "changed": "The invariants of two obligation records state the order in which a standby attach at the event cap sheds a gone entry, as Reconciler::record_standby in failover/reconcile.rs sheds it through VolumeRecord::preferred_shed in failover/records.rs. standby-attach-binds-instance: of the gone entries a complete listing of the tick does not show and removable_gone yields for the attaching host, the write sheds the lowest-numbered one whose removal closes no host; a gone entry directly behind its host's takeover-fence mark leaves only where every such entry stands behind one, and the attaching host's own gone entry behind its own mark closes no host, since the same write appends that host's attach behind the mark. A record whose only candidates stand behind other hosts' marks sheds the lowest-numbered of them and leaves that host's bare mark, which closes it. zone-loop-enrollment-actuation: the zone loop's attach sheds the entry record_standby sheds, in place of the oldest unlisted gone entry the record stated. The other clauses of both records are as before.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "standby-attach-binds-instance",
+    "reason": "The invariant of standby-attach-binds-instance states the order in \"the write sheds the lowest-numbered one whose removal closes no host\" and the sentence behind it, and zone-loop-enrollment-actuation in \"the gone entry record_standby sheds\". failover::reconcile_tests::a_full_record_sheds_an_unmarked_gone_entry_ahead_of_one_behind_its_host_s_mark asserts that record_standby on a full record sheds an unmarked gone entry above a marked host's, keeps that host open, and sheds the marked entry, leaving the host closed by its bare mark, where the listing shows the unmarked instance; failover::reconcile_tests::a_standby_attach_at_the_cap_sheds_its_own_gone_entry_behind_its_mark_ahead_of_another_host_s asserts that the attaching host's own marked gone entry leaves ahead of a lower-numbered one of another marked host, and that a third host's attach sheds the lower-numbered marked entry."
+  }
+}

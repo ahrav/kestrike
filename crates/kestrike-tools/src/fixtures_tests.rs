@@ -100,6 +100,7 @@ fn each_writer_has_its_style_and_its_limit_for_one_quint_run() {
         (tools::detect_witness_fixtures::MODEL, KEPT, Some(60)),
         (tools::extent_fixtures::MODEL, Style::Record, Some(60)),
         (tools::pool_fixtures::MODEL, Style::Record, Some(60)),
+        (tools::starting_fixtures::MODEL, Style::Record, Some(60)),
         (tools::visit_fixtures::MODEL, Style::Record, Some(120)),
         (tools::creation_fixtures::MODEL, Style::Format, Some(120)),
         (tools::capture_fixtures::MODEL, Style::Record, Some(60)),
@@ -417,7 +418,7 @@ fn a_bare_quint_name_passes_over_overlong_path_entries_that_another_start_refuse
         };
         let serial = || run(name, &[], &directory, stdout.clone(), limit);
         let pooled =
-            || crate::fixtures::quint::run_with_limit(name, &[], &directory, stdout.clone(), limit);
+            || crate::fixtures::pooled::started(name, &[], &directory, stdout.clone(), limit);
         type Started<'a> = &'a dyn Fn() -> Result<(), Failure>;
         let starts: [(&str, Started<'_>); 2] = [
             ("the serial start", &serial),

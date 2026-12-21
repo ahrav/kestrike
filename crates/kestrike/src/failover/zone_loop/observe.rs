@@ -67,7 +67,7 @@ use crate::failover::zone_loop::directory::{
 };
 use crate::failover::zone_loop::evidence::{
     HostEvidence, HostRule, LISTING_GAP_TICKS, ListedVolumeState, ViewRun, VolumeCondition,
-    VolumeJudgement, answers_no_probe, loss_run, tick_evidence,
+    VolumeJudgement, VolumeMemory, answers_no_probe, loss_run, tick_evidence,
 };
 use crate::failover::zone_loop::sources::{
     InstanceSource, ListedVolume, ReportSource, Unreachable, VolumeSource,
@@ -415,7 +415,11 @@ fn entries(listed: &[ListedVolume]) -> Vec<(VolumeId, Vec<String>)> {
     listed.iter().map(|row| (row.volume, entry(row))).collect()
 }
 
-fn one_form(listed: &[ListedVolume]) -> bool {
+/// Whether `listed` names each volume in one form: every row of a volume holds the condition, the attachment
+/// entries in any order, the capacity and the stated layout of the volume's first row. A listing that names a
+/// volume in two forms counts as no listing: [`volume_read`] reads it as `Unlisted`. The zone loop's modules
+/// alone see this test; a reader of one listing outside the loop applies it through [`volume_read`].
+pub(super) fn one_form(listed: &[ListedVolume]) -> bool {
     let mut forms = BTreeMap::new();
     listed.iter().all(|row| {
         let mut attachments: Vec<&str> = row.attachments.iter().map(String::as_str).collect();
@@ -426,6 +430,57 @@ fn one_form(listed: &[ListedVolume]) -> bool {
             None => forms.insert(row.volume, form).is_none(),
         }
     })
+}
+
+/// One volume read: feeds `memory` the listing `listed` as observation `tick` at loop time `now_us` and returns
+/// the rows the memory took. A failed listing and a listing that names a volume in two forms (`one_form`) read
+/// `Unlisted`, and `memory` is fed `Unlisted` for both, so it holds no health for the observation.
+///
+/// Each call of [`ZoneLoop::observe`] that admits its directory makes this read once, also where the numbered
+/// tick has not advanced, and [`Completeness::volumes`] is whether it returned rows; a call that refuses its
+/// directory makes no read and feeds its memory `Unlisted` itself. A caller that judges one listing outside the
+/// loop makes the same read on a memory of its own, so its read is complete exactly where the loop's is on that
+/// listing, and a volume's health is what the loop's memory holds behind the same observations.
+///
+/// # Errors
+///
+/// `Unlisted` for a failed listing, for a listing that names a volume in two forms, and where
+/// `VolumeMemory::observe` refuses the rows.
+pub fn volume_read(
+    memory: &mut VolumeMemory,
+    listed: Result<Vec<ListedVolume>, Unlisted>,
+    tick: u64,
+    now_us: u64,
+) -> Result<Vec<ListedVolume>, Unlisted> {
+    rows_read(memory, listed, tick, now_us).map_err(|(unlisted, _)| unlisted)
+}
+
+/// [`volume_read`], whose refusal also returns the rows the listing returned: those of a listing that names a
+/// volume in two forms or whose conditions `VolumeMemory::observe` refuses, and none for a failed listing. The
+/// loop keeps such rows as the survey's sightings ([`ZoneView::sighted`]).
+fn rows_read(
+    memory: &mut VolumeMemory,
+    listed: Result<Vec<ListedVolume>, Unlisted>,
+    tick: u64,
+    now_us: u64,
+) -> Result<Vec<ListedVolume>, (Unlisted, Vec<ListedVolume>)> {
+    let (rows, refused) = match listed {
+        Ok(rows) if one_form(&rows) => (rows, None),
+        Ok(rows) => (rows, Some(Unlisted)),
+        Err(unlisted) => (Vec::new(), Some(unlisted)),
+    };
+    let observed = match refused {
+        None => {
+            let conditions: Vec<(VolumeId, VolumeCondition)> =
+                rows.iter().map(|v| (v.volume, v.condition)).collect();
+            memory.observe(Ok(&conditions), tick, now_us)
+        }
+        Some(unlisted) => memory.observe(Err(unlisted), tick, now_us),
+    };
+    match (refused, observed) {
+        (None, Ok(())) => Ok(rows),
+        (Some(unlisted), _) | (None, Err(unlisted)) => Err((unlisted, rows)),
+    }
 }
 
 impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
@@ -509,28 +564,18 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 sighted
             }
         };
-        let volumes = match volumes {
-            Ok(listed) if !one_form(&listed) => {
-                sighted = entries(&listed);
-                Err(Unlisted)
+        let volumes = match rows_read(&mut self.volumes, volumes, tick, now_us) {
+            Ok(listed) => {
+                let unavailable: BTreeSet<VolumeId> = self.volumes.unavailable(tick).collect();
+                self.uncounted.retain(|volume| unavailable.contains(volume));
+                Ok(listed)
             }
-            volumes => volumes,
-        };
-        let conditions: Result<Vec<(_, VolumeCondition)>, Unlisted> = (volumes.as_ref())
-            .map(|listed| listed.iter().map(|v| (v.volume, v.condition)).collect())
-            .map_err(|&unlisted| unlisted);
-        let conditions = conditions.as_deref().map_err(|&unlisted| unlisted);
-        let usable = self.volumes.observe(conditions, tick, now_us);
-        if usable.is_ok() {
-            let unavailable: BTreeSet<VolumeId> = self.volumes.unavailable(tick).collect();
-            self.uncounted.retain(|volume| unavailable.contains(volume));
-        }
-        let volumes = match (volumes, usable) {
-            (Ok(listed), Err(unlisted)) => {
-                sighted = entries(&listed);
+            Err((unlisted, refused)) => {
+                if !refused.is_empty() {
+                    sighted = entries(&refused);
+                }
                 Err(unlisted)
             }
-            (volumes, usable) => volumes.and_then(|listed| usable.map(|()| listed)),
         };
         if volumes.is_err() {
             self.unlisted();

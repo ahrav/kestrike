@@ -6,7 +6,7 @@ use std::fs;
 use kestrike_tools::json::{self, Value};
 
 use super::{Host, aggregated, download, profile, put, read_json, sha256, with};
-use crate::genmc_declaration::{Scratch, member, string, text};
+use crate::genmc_declaration::{Stage, member, string, text};
 
 const LANE: &str = "genmc pr";
 const EVENT: &str = "workflow_dispatch";
@@ -19,7 +19,7 @@ fn unbound(reason: &Value) -> bool {
 /// `unbound-input` once the first case's exit file reads `7`.
 #[test]
 fn a_genmc_lane_is_judged_again_without_its_toolchain_or_its_evidence_path() {
-    let scratch = Scratch::new("verify-toolchain");
+    let scratch = Stage::new("verify-toolchain");
     let (host, lanes) = (
         Host::new(scratch.path().join("host")),
         scratch.path().join("lanes"),
@@ -40,7 +40,7 @@ fn a_genmc_lane_is_judged_again_without_its_toolchain_or_its_evidence_path() {
 /// derived report, and the imported receipt differs from the derived receipt.
 #[test]
 fn a_crediting_receipt_whose_digests_match_refusing_raw_evidence_is_refused_by_the_judgment() {
-    let scratch = Scratch::new("verify-raw");
+    let scratch = Stage::new("verify-raw");
     let (host, lanes) = (
         Host::new(scratch.path().join("host")),
         scratch.path().join("lanes"),

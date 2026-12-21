@@ -204,7 +204,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::failover::attachments::{ControlPlane, InstanceId, Peer, Unlisted, check};
+use crate::failover::attachments::{ControlPlane, InstanceId, Unlisted, check};
 use crate::failover::loss::{
     CreateError, Decision, FenceMark, Health, ListedLayout, Phase, Provider, Receipt, Request,
     SettleError, decide,
@@ -768,12 +768,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         if !created || sighted(tick, volume).next().is_none() {
             return Ok(None);
         }
-        let peers: Vec<Peer> = (tick.view.directory.zone_hosts())
-            .map(|entry| Peer {
-                host: entry.host,
-                instance: entry.instance,
-            })
-            .collect();
+        let peers = tick.view.directory.peers();
         let witness =
             match (self.reconciler).witness(gate, shard, Target::of(record), spare, &peers) {
                 Ok(witness) if witness.volume() == volume => witness,
@@ -1205,12 +1200,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 None,
             );
         }
-        let peers: Vec<Peer> = (tick.view.directory.zone_hosts())
-            .map(|entry| Peer {
-                host: entry.host,
-                instance: entry.instance,
-            })
-            .collect();
+        let peers = tick.view.directory.peers();
         let mut witness = match (self.reconciler).witness(gate, shard, target, spare, &peers) {
             Ok(witness) if witness.volume() == displaced => witness,
             Ok(_) => return (Verdict::Wait(Reason::Moved), None),
