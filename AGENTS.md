@@ -31,7 +31,11 @@ block device.
   consumes, or alters the test harness itself, and state that reason before
   running it. Every other change, a merge that touches many files included,
   runs the selected modules' tests and leaves the full run to CI. For
-  multi-file changes, run `cargo check --workspace` after each file edit.
+  multi-file changes, run `cargo check -p <crate>` on the package you are
+  editing while you work, and run `cargo check --workspace` at each coherent
+  checkpoint: before you ask for review, before integration, and immediately
+  after a change to an interface, a type, a config, a build script or a
+  dependency that other crates or modules consume.
 - Prefix the `cargo check`, `cargo clippy` and `cargo test` commands of the
   rule above with
   `CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only`,
@@ -555,6 +559,10 @@ names, read `docs/agents/tools.md`.
 
 Before you read, change or validate a file under `chaos/`, or report what a
 chaos campaign on the simulated Kestrike shows, read `docs/agents/chaos.md`.
+
+Before you link the hosted client into a service, or change a file under
+`crates/kestrike/src/native/hosted/` or `crates/kestrike/src/net/driver/`,
+read `docs/agents/hosted-client.md`.
 
 ## Agent skills
 

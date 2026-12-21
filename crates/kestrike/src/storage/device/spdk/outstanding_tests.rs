@@ -995,6 +995,17 @@ pub(crate) fn scripted_device_commanded() -> bool {
     })
 }
 
+/// Scripts the next read of the scripted controller's registers: enabled and ready, with CSTS.CFS set where
+/// `fatal`. A read with nothing scripted reads a disabled controller.
+pub(crate) fn scripted_registers(fatal: bool) {
+    /// CSTS.CFS, the controller's fatal status.
+    const CSTS_CFS: u32 = 1 << 1;
+    let (en, rdy) = super::disk_tests::ready_masks();
+    assert_eq!(rdy & CSTS_CFS, 0, "the ready mask is another bit");
+    let csts = rdy | if fatal { CSTS_CFS } else { 0 };
+    SCRIPT.with_borrow_mut(|script| script.registers.push_back((en, csts)));
+}
+
 pub(crate) fn scripted_attached(address: &str) -> bool {
     super::disk::attached().contains(address)
 }
