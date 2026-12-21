@@ -9,7 +9,7 @@
 //! - NO LOCK ACROSS A TURN OR A STOP: a turn takes the table's lock for its first section and its last, and calls the driver between them; the stop ends the requests behind the thread's join.
 //! - A TURN'S COUNTERS STAND AHEAD OF ITS TERMINALS: a turn records the engine's counters as it left them before it publishes what the driver decided, so a caller that holds a completion the driver decided reads counters that hold its turn, and never counters of a turn before it. A terminal the table wrote itself, in a turn's first section, at a take or a wait at the deadline, or at the stop, stands behind no such record.
 //! - THE TRANSPORT IS ON LOAN: the body keeps the transport by a mutable borrow, [`OnLoan`], and the driver's transport is a shared borrow of that loan, so the port returns to the bring-up's ordered release whatever the driver's construction answers and whatever the driver holds when the runtime stops. The driver has no closing call and needs none: it is dropped, and the body hands the port back.
-//! - AN ANSWER COMES AHEAD OF THE PORT'S RECOVERY: the port's burst recovers in place inside its reclaim, which each poll of the driver asks for last. The loan notes that a poll asked and calls nothing, and the body's loop makes the reclaim once a turn, whatever the count of polls that asked, behind the turn's publication and outside the table's lock, ahead of the thread's wait and so of the next turn's sends. So a request that a turn decided reads its own outcome through its wait whatever time that turn's recovery then takes, and one the turn did not decide waits for a turn behind the recovery. The turn that finds admission closed calls no driver, so the loop ends with no reclaim owed, and the port's ordered release asks for none.
+//! - AN ANSWER COMES AHEAD OF THE PORT'S RECOVERY: the port's burst recovers in place inside its reclaim, which each poll of the driver asks for last. The loan records that a poll asked, and the body's loop makes the reclaim once a turn, whatever the count of polls that asked, behind the turn's publication and outside the table's lock, ahead of the thread's wait and so of the next turn's sends. So a request that a turn decided reads its own outcome through its wait whatever time that turn's recovery then takes, and one the turn did not decide waits for a turn behind the recovery. The loop makes its last reclaim behind the last turn that called the driver, since the turn that finds admission closed returns ahead of the driver's call; a frame the device still holds then is settled where the burst hands its port back to the ordered release.
 //! - A SEND REPORTS WHAT THE DEVICE MAY HOLD: the port's burst sets aside the first frame of a post its device may have taken and reports the prefix ahead of it. The loan, [`OnLoan`], reports that frame to the driver as taken, so the engine offers it no second time: an invalidate offered again goes out under a new request number, and the owner could apply one ticket's purge twice. The request behind such a frame waits for the owner's reply and ends at its deadline where the device never sent the frame.
 //! - THE PUBLIC START LENDS THE PORT: which transport the driver is lent is a member of the polling thread's rig, [`Wire`], visible in this crate alone. [`start`] builds the one rig whose wire is the port, and no field of [`Config`] and no public call selects another. The other wire, [`Silent`], sends and receives nothing: the client program's rig lends it, since the program proves a host's lifecycle and is to open no session on an owner, and so do the cases over the scripted stages.
 //! - A START AWAITS NO SESSION: [`start`] returns once the bring-up lent the transport and the driver stands over it. A stage that refuses returns behind the thread's join, with the release's outcome.
@@ -647,11 +647,11 @@ impl<P: Platform> CallerStage<P> for Timed {
 
 /// A transport on loan to the driver. The driver's client takes its transport by value and drops it where its construction refuses, and the bring-up's release needs the port back whatever that construction answers, so the polling thread lends the transport and keeps it: the body keeps the loan, and the driver's transport is a shared borrow of it, which reaches the transport for one call at a time.
 ///
-/// AN ANSWER COMES AHEAD OF THE PORT'S RECOVERY: a reclaim that a poll of the driver asks for is noted and not made. The body makes it through [`reclaim_owed`](Self::reclaim_owed), behind the turn's publication.
+/// AN ANSWER COMES AHEAD OF THE PORT'S RECOVERY: the loan records a reclaim that a poll of the driver asks for, and the body makes it through [`reclaim_owed`](Self::reclaim_owed), behind the turn's publication.
 ///
 /// A SEND REPORTS WHAT THE DEVICE MAY HOLD: where the transport's send set aside, as one its device may have taken, the frame behind the prefix it reports, the loan reports that frame to the driver as taken. Such a frame is not the driver's to send again: the engine reads a frame no send took as one to offer again, and for an invalidate under a new request number, so the owner could apply one ticket's purge twice. The request behind a frame reported so waits for the owner's reply, and ends at its deadline where the device never sent it.
 pub(crate) struct OnLoan<'t, D> {
-    /// The transport, borrowed for one call at a time: by the driver's polls inside a turn, and by the body between two turns.
+    /// The transport, borrowed for one call at a time: by the driver's calls, at its build and inside a turn, and by the body between two turns.
     transport: RefCell<&'t mut D>,
     /// Whether the send that just returned its prefix set aside the frame behind it.
     set_aside: fn(&D) -> bool,
@@ -674,7 +674,7 @@ impl<'t, D> OnLoan<'t, D> {
         Self::new(transport, |_| false)
     }
 
-    /// Makes the transport's reclaim where a poll of the driver asked for it since the last call, once whatever the count of polls that asked, and makes none where none asked. The body calls it between two turns, where no call of the driver borrows the transport.
+    /// Makes one reclaim of the transport where a poll of the driver asked for it since the last call, whatever the count of polls that asked, and returns at once where none asked. The body calls it between two turns, where no call of the driver borrows the transport.
     pub(crate) fn reclaim_owed<'a>(&self)
     where
         D: Datagrams<'a>,
@@ -707,7 +707,7 @@ impl<'a, D: Datagrams<'a>> Datagrams<'a> for &OnLoan<'_, D> {
         self.transport.borrow().rx_ring()
     }
 
-    /// AN ANSWER COMES AHEAD OF THE PORT'S RECOVERY: notes that a poll asked and calls nothing.
+    /// AN ANSWER COMES AHEAD OF THE PORT'S RECOVERY: records that a poll asked, for the body's [`OnLoan::reclaim_owed`] to make the reclaim.
     fn reclaim(&mut self) {
         self.owed.set(true);
     }
