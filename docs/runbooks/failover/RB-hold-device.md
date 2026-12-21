@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 44 |
+| Revision | 45 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -133,11 +133,13 @@ the device acceptance record, so no hold stands on that record's refusal.
   records expect there, escalate to `{escalation_owner}` with the output. Where the mappings file is a format 4
   record, whose entry carries no mark, the claim holds the pair alone, and the mode writes one line to standard
   error behind its claim and ahead of its environment, which reads
-  `kestrike-soak: device claim: the mappings record holds no mark of the bound instance; the claim holds the PCI pair at the recorded address alone, and another volume of that pair that took the address is refused only behind the connect`.
+  `kestrike-soak: device claim: the mappings record holds no mark of the bound instance; the claim holds the PCI pair at the recorded address alone, and another volume of that pair that took the address is refused only behind the connect; release the binding and bind again to record the mark`.
   The pair names a
   controller model, so on such a record another volume of that model that took the address is connected and
-  reset before the serial's check refuses it. Every bind of this build writes a format 4 record, so the line
-  stands on every binding this build made and a second bind by this build does not remove it. Where a volume
+  reset before the serial's check refuses it. A bind of a controller writes a format 5 record, so the line
+  stands only on a record that a bind by an earlier build wrote, and it ends with the way out: release the
+  binding and bind again ([RB-bind-volume](RB-bind-volume.md)), behind which the record names the instance
+  and the mode writes no such line. Where a volume
   may have been detached and another attached at the recorded address since the bind, release the binding and
   bind again before the mode runs, so that the record names the volume that stands there. Under a pending stop request
   a refused claim ends as the stopped step ends, with the stop's error on standard error, no device line and

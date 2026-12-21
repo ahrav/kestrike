@@ -4306,6 +4306,10 @@ fn the_step_s_claim_ends_the_step_refused_ahead_of_its_environment_where_another
                 "one line of the program's own"
             );
             assert!(
+                PAIR_ALONE.ends_with("; release the binding and bind again to record the mark"),
+                "the line ends with the way out"
+            );
+            assert!(
                 matches!(
                     DeviceClaim::acquire(setup.host(), &nvme),
                     Err(SpdkAttachError::DeviceLock(_))

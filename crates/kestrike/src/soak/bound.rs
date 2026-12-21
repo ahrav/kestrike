@@ -616,11 +616,12 @@ pub(super) type StoreOpened = (NvmeBinding, Reach, Opened, Option<DeviceClaim>);
 
 /// What an operator program of this crate says once on standard error where its device claim was taken over an
 /// entry that carries no mark of the instance its bind bound ([`DeviceClaim::holds_instance`]): the claim then
-/// holds the PCI pair alone, which names a controller model.
+/// holds the PCI pair alone, which names a controller model. Such an entry is the record of a bind by a build
+/// that recorded no mark, and the line ends with the way out: a bind by this build records one.
 pub(super) const PAIR_ALONE: &str = "kestrike-soak: device claim: the mappings record holds no mark of the bound \
                                      instance; the claim holds the PCI pair at the recorded address alone, and \
                                      another volume of that pair that took the address is refused only behind \
-                                     the connect";
+                                     the connect; release the binding and bind again to record the mark";
 
 /// The run's device claim, ahead of its environment: the claim the store's open took, or for a shared reach,
 /// whose open takes none, the claim of `nvme` taken now. Under the claim's device lock the function at the
