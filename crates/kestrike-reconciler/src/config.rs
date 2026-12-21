@@ -22,6 +22,7 @@ use serde::Deserialize;
 
 use crate::directory::{self, DirectoryError, LayoutFile, Object};
 use crate::file::{self, Access, FileError};
+use crate::refused;
 
 pub const FORMAT: u32 = 1;
 pub const LIMIT: u64 = 64 << 10;
@@ -66,15 +67,17 @@ pub enum ConfigError {
     /// its name.
     Syntax(String),
     Format(u32),
-    /// The named field's value is outside its type.
-    Value(&'static str),
+    /// The named field's value is outside its type; the second text states what the loader accepts there.
+    Value(&'static str, &'static str),
     Directory(DirectoryError),
     /// The directory lists another zone than the configuration.
     DirectoryZone {
         config: Zone,
         directory: Zone,
     },
-    Zone(ConfigRefusal),
+    /// The check of `ZoneConfig::validate` that failed, with its sentence (`refused::zone`): what the check
+    /// compared, by the fields of the configuration file.
+    Zone(ConfigRefusal, String),
     StatusKey(FileError),
     /// The status key file holds something other than 64 lowercase hexadecimal digits and an optional newline.
     StatusKeyDigits,
@@ -88,14 +91,21 @@ impl fmt::Display for ConfigError {
             Self::Format(format) => {
                 write!(f, "configuration file: format {format}, expected {FORMAT}")
             }
-            Self::Value(field) => write!(f, "configuration field {field:?}: invalid value"),
+            Self::Value(field, accepted) => {
+                write!(
+                    f,
+                    "configuration field {field:?}: invalid value: expected {accepted}"
+                )
+            }
             Self::Directory(error) => write!(f, "directory file: {error}"),
             Self::DirectoryZone { config, directory } => write!(
                 f,
                 "directory file: zone {}, the configuration's zone is {}",
                 directory.0, config.0
             ),
-            Self::Zone(refusal) => write!(f, "zone configuration refused: {refusal:?}"),
+            Self::Zone(refusal, compared) => {
+                write!(f, "zone configuration refused: {refusal:?}: {compared}")
+            }
             Self::StatusKey(error) => write!(f, "status key file: {error}"),
             Self::StatusKeyDigits => {
                 f.write_str("status key file: expected 64 lowercase hexadecimal digits")
@@ -182,6 +192,18 @@ macro_rules! config_file {
                     };
                 }
             }
+
+            /// The name of each optional field the file does not state, which keeps its default.
+            fn defaulted(&self) -> Vec<&'static str> {
+                let mut names = Vec::new();
+                $(if self.$field.is_none() {
+                    names.push(stringify!($field));
+                })+
+                if self.host_hold.is_none() {
+                    names.push("host_hold");
+                }
+                names
+            }
         }
     };
 }
@@ -255,15 +277,22 @@ pub fn load(path: &Path) -> Result<Service, ConfigError> {
     let config = |service| kestrike_aws::Config::new(service, &parsed.region);
     let (Some(dynamodb), Some(ec2)) = (config(kestrike_aws::DYNAMODB), config(kestrike_aws::EC2))
     else {
-        return Err(ConfigError::Value("region"));
+        return Err(ConfigError::Value(
+            "region",
+            "an AWS region name of 1 to 32 lowercase ASCII letters, digits and hyphens, such as us-east-1",
+        ));
     };
     if !table_name(&parsed.table) {
-        return Err(ConfigError::Value("table"));
+        return Err(ConfigError::Value(
+            "table",
+            "a DynamoDB table name of 3 to 255 ASCII letters, digits, `_`, `-` and `.`",
+        ));
     }
     if !parsed.state.is_absolute() {
-        return Err(ConfigError::Value("state"));
+        return Err(ConfigError::Value("state", "an absolute path"));
     }
-    let writer = Host::new(parsed.writer).ok_or(ConfigError::Value("writer"))?;
+    let writer =
+        Host::new(parsed.writer).ok_or(ConfigError::Value("writer", "a host number above 0"))?;
     let directory = directory::read(&parsed.directory).map_err(ConfigError::Directory)?;
     let zone = Zone(parsed.zone);
     if directory.zone() != zone {
@@ -297,7 +326,13 @@ pub fn load(path: &Path) -> Result<Service, ConfigError> {
     if parsed.debt_max_us.is_none() {
         config.debt_max_us = debt_max_default(config.detach_settle_us);
     }
-    let bounds = config.validate().map_err(ConfigError::Zone)?;
+    let judged = config.clone();
+    let bounds = config.validate().map_err(|refusal| {
+        ConfigError::Zone(
+            refusal,
+            refused::zone(refusal, &judged, &parsed.defaulted()),
+        )
+    })?;
     let status_key = status_key(&parsed.status_key)?;
     let service = Service {
         state: parsed.state,
@@ -309,7 +344,11 @@ pub fn load(path: &Path) -> Result<Service, ConfigError> {
         status_key,
         bounds,
     };
-    crate::aws::listings(&service).ok_or(ConfigError::Value("name"))?;
+    crate::aws::listings(&service).ok_or(ConfigError::Value(
+        "name",
+        "the value of `region`, a region name that ends in a digit, and behind it a zone's suffix, as us-east-1a \
+         behind us-east-1",
+    ))?;
     Ok(service)
 }
 

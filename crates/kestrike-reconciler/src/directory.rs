@@ -6,7 +6,8 @@
 //!
 //! NO-KEY-TEXT: a [`DirectoryError`] carries no text copied from the file. A parse error names its line and column
 //! and, for a missing or repeated field, the field's name from this module's schema; a value error names the field
-//! and the host or shard number.
+//! and the host or shard number; a refused listing names its check, the schema's members and the host or shard
+//! number the check found.
 
 use std::fmt;
 use std::path::Path;
@@ -24,6 +25,7 @@ use kestrike::net::ownership::Shard;
 use serde::Deserialize;
 
 use crate::file::{self, Access, FileError};
+use crate::refused;
 
 pub const FORMAT: u32 = 2;
 pub const LIMIT: u64 = 4 << 20;
@@ -48,7 +50,9 @@ impl fmt::Display for DirectoryError {
             Self::Syntax(error) => write!(f, "{error}"),
             Self::Format(format) => write!(f, "format {format}, expected {FORMAT}"),
             Self::Value(value) => f.write_str(value),
-            Self::Refused(refusal) => write!(f, "refused: {refusal:?}"),
+            Self::Refused(refusal) => {
+                write!(f, "refused: {refusal:?}: {}", refused::directory(refusal))
+            }
         }
     }
 }

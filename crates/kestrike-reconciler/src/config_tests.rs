@@ -91,7 +91,7 @@ fn an_absent_debt_bound_is_the_larger_of_its_default_and_three_settle_times() {
     assert!(
         matches!(
             load(&past),
-            Err(ConfigError::Zone(ConfigRefusal::FenceBound))
+            Err(ConfigError::Zone(ConfigRefusal::FenceBound, _))
         ),
         "{:?}",
         load(&past).err()
@@ -110,9 +110,18 @@ fn a_debt_bound_the_file_gives_is_validated_as_given() {
     let service = load(&given(DEBT_MAX_US + 1)).unwrap();
     assert_eq!(service.bounds.config().debt_max_us, DEBT_MAX_US + 1);
     for (bound_us, refusal) in [
-        (DEBT_MAX_US, "zone configuration refused: DebtMax"),
-        (DEBT_MAX_US - 1, "zone configuration refused: DebtMax"),
-        (0, "zone configuration refused: Zero(DebtMaxUs)"),
+        (
+            DEBT_MAX_US,
+            "zone configuration refused: DebtMax: debt_max_us 900000000 is not above detach_settle_us 900000000",
+        ),
+        (
+            DEBT_MAX_US - 1,
+            "zone configuration refused: DebtMax: debt_max_us 899999999 is not above detach_settle_us 900000000",
+        ),
+        (
+            0,
+            "zone configuration refused: Zero(DebtMaxUs): debt_max_us is 0",
+        ),
     ] {
         let error = load(&given(bound_us)).err().map(|error| error.to_string());
         assert_eq!(error.as_deref(), Some(refusal), "{bound_us}");
@@ -447,44 +456,65 @@ fn the_first_failed_zone_check_is_the_one_named() {
         config["loss_ticks"] = json!(1);
     });
     assert!(
-        matches!(error, ConfigError::Zone(ConfigRefusal::Zero(Field::TickUs))),
+        matches!(
+            error,
+            ConfigError::Zone(ConfigRefusal::Zero(Field::TickUs), _)
+        ),
         "{error:?}"
     );
     assert_eq!(
         error.to_string(),
-        "zone configuration refused: Zero(TickUs)"
+        "zone configuration refused: Zero(TickUs): tick_us is 0"
     );
     let loss = refusal(&scratch, |config| config["loss_ticks"] = json!(1));
     assert!(
-        matches!(loss, ConfigError::Zone(ConfigRefusal::LossTicks)),
+        matches!(loss, ConfigError::Zone(ConfigRefusal::LossTicks, _)),
         "{loss:?}"
     );
     let debt = refusal(&scratch, |config| {
         config["debt_max_us"] = json!(300_000_000_u64);
     });
     assert!(
-        matches!(debt, ConfigError::Zone(ConfigRefusal::DebtMax)),
+        matches!(debt, ConfigError::Zone(ConfigRefusal::DebtMax, _)),
         "{debt:?}"
     );
 }
 
+/// Each refused value of the service's own names its field and, behind the words every such line opens with,
+/// what the loader accepts there. A zone name is judged against the region, so its line names `region` as well:
+/// a region written as a zone's name is refused at `name`, and that line is the one place that says so.
 #[test]
 fn service_values_outside_their_types_are_refused_by_field() {
     let scratch = Scratch::new("values");
-    for (field, value) in [
-        ("region", json!("US_EAST_1")),
-        ("table", json!("t")),
-        ("state", json!("relative/state")),
-        ("writer", json!(0)),
+    let region = "an AWS region name of 1 to 32 lowercase ASCII letters, digits and hyphens, such as us-east-1";
+    let zone = "the value of `region`, a region name that ends in a digit, and behind it a zone's suffix, as \
+                us-east-1a behind us-east-1";
+    for (field, value, accepted) in [
+        ("region", json!("US_EAST_1"), region),
+        (
+            "table",
+            json!("t"),
+            "a DynamoDB table name of 3 to 255 ASCII letters, digits, `_`, `-` and `.`",
+        ),
+        ("state", json!("relative/state"), "an absolute path"),
+        ("writer", json!(0), "a host number above 0"),
+        ("name", json!("eu-west-1a"), zone),
     ] {
         let error = refusal(&scratch, |config| config[field] = value);
         assert!(
-            matches!(error, ConfigError::Value(named) if named == field),
+            matches!(error, ConfigError::Value(named, _) if named == field),
             "{field}: {error:?}"
         );
+        assert_eq!(
+            error.to_string(),
+            format!("configuration field {field:?}: invalid value: expected {accepted}"),
+        );
     }
-    let name = refusal(&scratch, |config| config["name"] = json!("eu-west-1a"));
-    assert!(matches!(name, ConfigError::Value("name")), "{name:?}");
+    let misplaced = refusal(&scratch, |config| config["region"] = json!("us-east-1a"));
+    assert_eq!(
+        misplaced.to_string(),
+        format!("configuration field \"name\": invalid value: expected {zone}"),
+    );
 }
 
 /// A file of a later format reports its format, ahead of the fields the earlier shape does not know.
@@ -537,10 +567,99 @@ fn a_directory_readable_by_others_is_refused() {
     );
 }
 
+/// A refused listing prints its check's name and, behind it, the members of the file and the host or shard number
+/// the check found: the lines are written by hand from the rule each `DirectoryRefusal` states. A count at a
+/// bound loads, and the count behind it is refused.
 #[test]
 fn a_directory_refusal_names_the_listing_check() {
     let scratch = Scratch::new("refused-directory");
     let path = scratch.config(|_| {});
+    let key = |digits: &str| json!(digits.repeat(32));
+    let shards = |count: u32| {
+        let layout = json!({ "units": 64, "slots": 3, "slot_units": 3, "entries": 64 });
+        let listed = (1..=count).map(|shard| json!({ "shard": shard, "layout": layout }));
+        serde_json::Value::Array(listed.collect())
+    };
+    let pair = "`report_keys` or `request_keys`";
+    let refused: [(Edit<'_>, String); 11] = [
+        (
+            Box::new(|d| d["host_roles_max"] = json!(0)),
+            "RolesMax: host_roles_max is 0 or above 128".into(),
+        ),
+        (
+            Box::new(|d| d["host_roles_max"] = json!(129)),
+            "RolesMax: host_roles_max is 0 or above 128".into(),
+        ),
+        (
+            Box::new(|d| d["hosts"][1]["host"] = json!(11)),
+            "DuplicateHost(Host(11)): `hosts` lists host 11 twice".into(),
+        ),
+        (
+            Box::new(|d| d["hosts"][1]["instance"] = d["hosts"][0]["instance"].clone()),
+            "DuplicateInstance(Host(12)): the instance of host 12 is the instance of another entry of `hosts` too"
+                .into(),
+        ),
+        (
+            Box::new(|d| d["shards"][1]["shard"] = json!(1)),
+            "DuplicateShard(Shard(1)): `shards` lists shard 1 twice".into(),
+        ),
+        (
+            Box::new(|d| d["shards"][1]["layout"]["slot_units"] = json!(2)),
+            "Layout(Shard(2), SlotUnits { recorded: 2, required: 3 }): the layout of shard 2: slot_units 2 is not \
+             3, which is 1 + entries / 41, rounded up"
+                .into(),
+        ),
+        (
+            Box::new(|d| drop(d["report_keys"].as_array_mut().unwrap().pop())),
+            "MissingKey(Host(12)): host 12 has no entry in `report_keys` or none in `request_keys`; a host that \
+             `hosts` or either list names has one in each"
+                .into(),
+        ),
+        (
+            Box::new(|d| d["report_keys"][1]["host"] = json!(11)),
+            format!("DuplicateKey(Host(11)): {pair} holds two entries of host 11"),
+        ),
+        (
+            Box::new(|d| d["request_keys"][0]["key"] = d["report_keys"][0]["key"].clone()),
+            format!(
+                "SharedKey(Host(11)): a key of host 11 repeats the key of an earlier entry of {pair}; no two keys \
+                 of the file are equal"
+            ),
+        ),
+        (
+            Box::new(|d| {
+                for (list, digits) in [("report_keys", "13"), ("request_keys", "a3")] {
+                    let keys = d[list].as_array_mut().unwrap();
+                    keys.push(json!({ "host": 13, "key": key(digits) }));
+                }
+            }),
+            "UnlistedKey(Host(13)): `report_keys` and `request_keys` hold a key of host 13, which `hosts` does \
+             not list"
+                .into(),
+        ),
+        (
+            Box::new(|d| d["shards"] = shards(4097)),
+            "TooMany: more than 4096 entries of `hosts`, more than 8192 of `report_keys` and `request_keys` \
+             together, or more than 4096 of `shards`"
+                .into(),
+        ),
+    ];
+    for (edit, line) in refused {
+        scratch.directory(|directory| edit(directory));
+        assert_eq!(
+            load(&path).err().unwrap().to_string(),
+            format!("directory file: refused: {line}")
+        );
+    }
+    let admitted: [Edit<'_>; 2] = [
+        Box::new(|d| d["host_roles_max"] = json!(128)),
+        Box::new(|d| d["shards"] = shards(4096)),
+    ];
+    for edit in admitted {
+        scratch.directory(|directory| edit(directory));
+        let loaded = load(&path).err();
+        assert!(loaded.is_none(), "{loaded:?}");
+    }
     scratch.directory(|directory| directory["hosts"][1]["host"] = json!(11));
     let error = load(&path).err().unwrap();
     assert!(
@@ -623,7 +742,7 @@ fn a_load_names_the_first_failed_check_in_the_order_of_its_files() {
         "a key file must belong to this process's user and grant no group or other permission";
     let named = |path: &std::path::Path| load(path).err().unwrap().to_string();
     let path = scratch.config(|config| config["name"] = json!("eu-west-1a"));
-    assert_eq!(named(&path), "configuration field \"name\": invalid value");
+    assert!(named(&path).starts_with("configuration field \"name\": invalid value: "));
     widen("status.key", 0o640);
     assert_eq!(named(&path), format!("status key file: {shared}"));
     scratch.directory(|directory| directory["zone_hold"] = json!(true));
@@ -633,7 +752,10 @@ fn a_load_names_the_first_failed_check_in_the_order_of_its_files() {
         config["tick_us"] = json!(0);
     });
     widen("status.key", 0o640);
-    assert_eq!(named(&path), "zone configuration refused: Zero(TickUs)");
+    assert_eq!(
+        named(&path),
+        "zone configuration refused: Zero(TickUs): tick_us is 0"
+    );
     widen("directory.json", 0o640);
     assert_eq!(named(&path), format!("directory file: {shared}"));
     scratch.config(|config| {
@@ -643,7 +765,7 @@ fn a_load_names_the_first_failed_check_in_the_order_of_its_files() {
     });
     widen("status.key", 0o640);
     widen("directory.json", 0o640);
-    assert_eq!(named(&path), "configuration field \"table\": invalid value");
+    assert!(named(&path).starts_with("configuration field \"table\": invalid value: "));
 }
 
 /// The loaded replacement layout is the file's, field by field: a layout whose four fields differ from each other
@@ -663,4 +785,310 @@ fn the_loaded_replacement_layout_is_the_one_the_file_states_field_by_field() {
         "entries": entries,
     });
     assert_eq!(loaded, stated);
+}
+
+/// Sets the member `path` names in `config`, its parts joined by `.`, to `value`.
+fn set(config: &mut serde_json::Value, path: &str, value: serde_json::Value) {
+    let mut member = config;
+    for part in path.split('.') {
+        member = &mut member[part];
+    }
+    *member = value;
+}
+
+/// A refused check of the zone's values prints, behind its name, what it compared: each value under the name of
+/// its field in the file, and a value the file leaves to its default marked as one. Each row changes one field
+/// of the fixture. Its line is written by hand from the rule the check's documentation states, the fixture's
+/// values and the owner defaults. Its last value is the nearest one on the other side of the rule, which loads:
+/// a sentence whose word for the relation differs from the check's, `above` for `at or above`, fails its row.
+/// A row with no such value states a sum or a product past `u64`, or the rule of a name.
+#[test]
+fn a_refused_zone_check_states_the_values_it_compared_under_the_file_s_names() {
+    let scratch = Scratch::new("zone-sentences");
+    let unstated = "(default, the file states none)";
+    let target = format!("standby_target_us 600000000 {unstated}");
+    let hold = |numerator: u32, denominator: u32| json!({ "numerator": numerator, "denominator": denominator });
+    let rows: Vec<(&str, serde_json::Value, String, Option<serde_json::Value>)> = vec![
+        ("host_hold", hold(0, 4), "Zero(HostHold): host_hold has a numerator or a denominator of 0".into(), Some(hold(1, 4))),
+        ("population_cap", json!(0), "Zero(PopulationCap): population_cap is 0".into(), Some(json!(1))),
+        ("owner.retry_max", json!(0), "Bounds(Zero(RetryMax)): owner.retry_max is 0".into(), Some(json!(1))),
+        (
+            "owner.window",
+            json!(35),
+            "Bounds(WindowTooShort { window: 35, needed_above: 35 }): owner.window 35 is not above 35, \
+             owner.report_period 20 + owner.report_deadline 10 + owner.clock_error 5"
+                .into(),
+            Some(json!(36)),
+        ),
+        (
+            "owner.report_period",
+            json!(u64::MAX),
+            "Bounds(Overflow): owner.report_period 18446744073709551615 + owner.report_deadline 10 + \
+             owner.clock_error 5 is above 18446744073709551615"
+                .into(),
+            None,
+        ),
+        ("owner.registrant_max", json!(2), "PairCap: owner.registrant_max 2 is below 3".into(), Some(json!(3))),
+        (
+            "replacement.slots",
+            json!(2),
+            "Layout(TooFewSlots { slots: 2 }): replacement.slots 2 is below 3".into(),
+            Some(json!(3)),
+        ),
+        (
+            "replacement.slot_units",
+            json!(2),
+            "Layout(SlotUnits { recorded: 2, required: 3 }): replacement.slot_units 2 is not 3, which is 1 + \
+             replacement.entries / 41, rounded up"
+                .into(),
+            Some(json!(3)),
+        ),
+        (
+            "replacement.units",
+            json!(17),
+            "Layout(BelowFloor { units: 17, floor: 18 }): replacement.units 17 is below 18, 9 + replacement.slots \
+             × replacement.slot_units"
+                .into(),
+            None,
+        ),
+        (
+            "replacement.units",
+            json!(18),
+            "Layout(NoDeltaBlock { units: 18 }): replacement.units 18 is 9 + replacement.slots × \
+             replacement.slot_units, which leaves no unit behind the checkpoint slots"
+                .into(),
+            Some(json!(19)),
+        ),
+        ("fresh_periods", json!(1), "FreshPeriods: fresh_periods 1 is below 2".into(), Some(json!(2))),
+        (
+            "silent_periods",
+            json!(3),
+            format!("SilentPeriods: silent_periods 3 is not above fresh_periods 3 {unstated}"),
+            Some(json!(4)),
+        ),
+        ("loss_ticks", json!(1), "LossTicks: loss_ticks 1 is below 2".into(), Some(json!(2))),
+        (
+            "report_period_us",
+            json!(9_999_999),
+            format!("Tick: tick_us 10000000 {unstated} is above report_period_us 9999999"),
+            Some(json!(10_000_000)),
+        ),
+        (
+            "tick_us",
+            json!(10_000_001),
+            "Tick: tick_us 10000001 is above report_period_us 10000000".into(),
+            Some(json!(10_000_000)),
+        ),
+        (
+            "stopped_dwell_us",
+            json!(600_000_000),
+            format!("Dwell(StoppedDwellUs): stopped_dwell_us 600000000 is not below {target}"),
+            Some(json!(599_999_999)),
+        ),
+        (
+            "impaired_dwell_us",
+            json!(600_000_000),
+            format!("Dwell(ImpairedDwellUs): impaired_dwell_us 600000000 is not below {target}"),
+            Some(json!(599_999_999)),
+        ),
+        (
+            "standby_target_us",
+            json!(300_000_000),
+            format!(
+                "Dwell(StoppedDwellUs): stopped_dwell_us 300000000 {unstated} is not below standby_target_us 300000000"
+            ),
+            Some(json!(300_000_001)),
+        ),
+        (
+            "absent_ticks",
+            json!(61),
+            format!(
+                "Dwell(AbsentTicks): (absent_ticks 61 - 1) × tick_us 10000000 {unstated} is 600000000, which is not \
+                 below {target}"
+            ),
+            Some(json!(60)),
+        ),
+        (
+            "loss_ticks",
+            json!(61),
+            format!(
+                "Dwell(LossTicks): (loss_ticks 61 - 1) × tick_us 10000000 {unstated} is 600000000, which is not \
+                 below {target}"
+            ),
+            Some(json!(60)),
+        ),
+        (
+            "attach_stuck_us",
+            json!(30_000_000),
+            format!("AttachStuck: attach_stuck_us 30000000 is not above attach_settle_us 30000000 {unstated}"),
+            Some(json!(30_000_001)),
+        ),
+        (
+            "attach_settle_us",
+            json!(900_000_000),
+            format!("AttachStuck: attach_stuck_us 900000000 {unstated} is not above attach_settle_us 900000000"),
+            Some(json!(899_999_999)),
+        ),
+        (
+            "detach_settle_us",
+            json!(120_000_000),
+            "DetachSettle: detach_settle_us 120000000 is not above 120000000".into(),
+            Some(json!(120_000_001)),
+        ),
+        (
+            "detach_settle_us",
+            json!(6_148_914_691_236_517_206_u64),
+            "FenceBound: detach_settle_us 6148914691236517206 × 3 is above 18446744073709551615".into(),
+            Some(json!(6_148_914_691_236_517_205_u64)),
+        ),
+        (
+            "debt_max_us",
+            json!(300_000_000),
+            format!("DebtMax: debt_max_us 300000000 is not above detach_settle_us 300000000 {unstated}"),
+            Some(json!(300_000_001)),
+        ),
+        (
+            "create_backoff_max_us",
+            json!(59_999_999),
+            format!("Backoff: create_backoff_max_us 59999999 is below create_backoff_us 60000000 {unstated}"),
+            Some(json!(60_000_000)),
+        ),
+        (
+            "create_attempts_max",
+            json!(u32::MAX),
+            "CreateAttempts: create_attempts_max 4294967295 is above 4294967294".into(),
+            Some(json!(u32::MAX - 1)),
+        ),
+        ("host_hold", hold(1, 1), "HostHold: host_hold 1/1 is not below 1".into(), Some(hold(1, 2))),
+        (
+            "population_cap",
+            json!(4097),
+            "PopulationCap: population_cap 4097 is above 4096".into(),
+            Some(json!(4096)),
+        ),
+        (
+            "calls_per_tick",
+            json!(4),
+            format!("Calls: calls_per_tick 4 is not above enroll_inflight_max 4 {unstated}"),
+            Some(json!(5)),
+        ),
+        (
+            "enroll_inflight_max",
+            json!(8),
+            format!("Calls: calls_per_tick 8 {unstated} is not above enroll_inflight_max 8"),
+            Some(json!(7)),
+        ),
+        (
+            "report_period_us",
+            json!(1_u64 << 62),
+            format!(
+                "Overflow: report_period_us 4611686018427387904 × silent_periods 6 {unstated} is above \
+                 18446744073709551615"
+            ),
+            None,
+        ),
+        (
+            "report_period_us",
+            json!(1_u64 << 63),
+            format!(
+                "Overflow: report_period_us 9223372036854775808 × fresh_periods 3 {unstated} is above \
+                 18446744073709551615"
+            ),
+            None,
+        ),
+        (
+            "report_period_us",
+            json!(100_000_000),
+            format!(
+                "Silence: report_period_us 100000000 × silent_periods 6 {unstated} is 600000000, which is not below \
+                 {target}"
+            ),
+            Some(json!(99_999_999)),
+        ),
+        (
+            "name",
+            json!("US-EAST-1A"),
+            "Name: name is empty, is longer than 63 bytes or holds a byte other than a lowercase ASCII letter, a \
+             digit or `-`"
+                .into(),
+            None,
+        ),
+    ];
+    for (field, refused, line, admitted) in rows {
+        let error = refusal(&scratch, |config| set(config, field, refused.clone()));
+        assert_eq!(
+            error.to_string(),
+            format!("zone configuration refused: {line}"),
+            "{field} = {refused}"
+        );
+        if let Some(admitted) = admitted {
+            let path = scratch.config(|config| set(config, field, admitted.clone()));
+            let loaded = load(&path).err();
+            assert!(loaded.is_none(), "{field} = {admitted}: {loaded:?}");
+        }
+    }
+}
+
+/// A zero is refused under the name the file gives its field. The check's name is that name in the form of a
+/// Rust variant, so each line is derived here from the field's name alone: a field printed under another field's
+/// name fails.
+#[test]
+fn a_zero_is_refused_under_the_name_the_file_gives_its_field() {
+    let scratch = Scratch::new("zero-names");
+    let fields = [
+        "report_period_us",
+        "tick_us",
+        "fresh_periods",
+        "silent_periods",
+        "stopped_dwell_us",
+        "impaired_dwell_us",
+        "absent_ticks",
+        "loss_ticks",
+        "attach_settle_us",
+        "attach_stuck_us",
+        "detach_settle_us",
+        "debt_max_us",
+        "enroll_stuck_us",
+        "create_settle_us",
+        "standby_target_us",
+        "replacements_inflight_max",
+        "create_attempts_max",
+        "create_backoff_us",
+        "create_backoff_max_us",
+        "enroll_inflight_max",
+        "attach_starts_per_window",
+        "attach_window_us",
+        "standbys_per_host_max",
+        "population_cap",
+        "writes_per_tick",
+        "calls_per_tick",
+    ];
+    for field in fields {
+        let check: String = field
+            .split('_')
+            .flat_map(|word| {
+                let (first, rest) = word.split_at(1);
+                [first.to_ascii_uppercase(), rest.to_owned()]
+            })
+            .collect();
+        let error = refusal(&scratch, |config| config[field] = json!(0));
+        assert_eq!(
+            error.to_string(),
+            format!("zone configuration refused: Zero({check}): {field} is 0")
+        );
+    }
+}
+
+/// A file that states no `population_cap` takes the directory's shard count, so a directory that lists no shard
+/// is refused at the cap. The line says which file holds the cause: no field of the configuration does.
+#[test]
+fn a_directory_without_shards_is_named_at_the_cap_the_file_does_not_state() {
+    let scratch = Scratch::new("no-shards");
+    let path = scratch.config(|_| {});
+    scratch.directory(|directory| directory["shards"] = json!([]));
+    assert_eq!(
+        load(&path).err().unwrap().to_string(),
+        "zone configuration refused: Zero(PopulationCap): population_cap is 0: the file states none, so it is the \
+         directory file's shard count, and its `shards` is empty"
+    );
 }

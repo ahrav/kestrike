@@ -96,6 +96,29 @@ or to the service's user and that neither its group nor others may write.
 The checks read the opened file; protect the directories above it so that
 only root or the service's user can replace an entry.
 
+A refused value prints what the check read, behind the words that name the
+check:
+
+- `configuration field "<field>": invalid value: expected ...` states what
+  the loader accepts for `state`, `region`, `table`, `writer` or `name`. A
+  zone name is judged against the region, so the line of `name` names
+  `region` as well, and a `region` written as a zone's name is refused
+  there.
+- `zone configuration refused: <check>: ...` states, behind the check's
+  name in `ConfigRefusal`, each value the check compared under the name of
+  its field in the file, as
+  `zone configuration refused: Tick: tick_us 10000000 (default, the file states none) is above report_period_us 5000000`.
+  `(default, the file states none)` marks a value the file leaves to its
+  default: the check that failed can rest on a field the file does not
+  hold. An absent `population_cap` is marked as the directory file's shard
+  count.
+- `directory file: refused: <check>: ...` states, behind the check's name
+  in `DirectoryRefusal`, the members of the directory file and the host or
+  shard number the check found.
+
+The sentence restates the one check that failed, over the values in force.
+It does not say which of two compared values is the wrong one.
+
 ### Tick timing
 
 The loop reads `CLOCK_BOOTTIME`, which counts the time the host spends
@@ -220,9 +243,10 @@ owner default the constant of the same name states, an absent
 `population_cap` is the directory's shard count when the service starts,
 and an absent `debt_max_us` is the larger of its owner default, 900 s, and
 three times the `detach_settle_us` in force. The service refuses to start
-on a `debt_max_us` of zero, with
+on a `debt_max_us` of zero, with a line that opens
 `zone configuration refused: Zero(DebtMaxUs)`, and on one at or below
-`detach_settle_us`, with `zone configuration refused: DebtMax`.
+`detach_settle_us`, with one that opens
+`zone configuration refused: DebtMax`.
 The file takes no `controller` field and refuses one as an unknown field.
 `ZoneConfig::controller` states whether a deploy controller serves the
 loop. The service opens no deploy phase, so its loop runs with
@@ -243,7 +267,7 @@ the service a deploy controller adds the field to the file.
 and 4): the attach and detach requests leave one call of a tick to a volume
 replacement that the survey reads able to send one, and the calls that
 remain cover the enrollments in flight; the service refuses to start otherwise, with
-`zone configuration refused: Calls`.
+a line that opens `zone configuration refused: Calls`.
 The service reads the configuration file and the status key file once, at
 its start: a change to either takes effect at the next start. A directory
 change the loop admits applies at the next tick, a shard it adds included,
@@ -265,7 +289,8 @@ report keys alone, is refused by its format. Its
 `zone_loop::directory` apply. An error about the file quotes none of its
 text: a parse error names the line and column, and for a missing or repeated
 field its name, so an unknown field is refused by its line and column; a
-value error names the field and its host or shard number.
+value error names the field and its host or shard number, and a refused
+listing its check, the file's members and the host or shard number.
 
 Replace the file whole: write a new file with mode 0600, owned by the
 service's user, and rename it over the old one, so no reader sees it half

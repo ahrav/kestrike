@@ -399,7 +399,7 @@ mod init {
         };
         let original = inputs();
         let line = format!(
-            "kestrike-reconciler: {}: zone configuration refused: Zero(TickUs)\n",
+            "kestrike-reconciler: {}: zone configuration refused: Zero(TickUs): tick_us is 0\n",
             config.display()
         );
         for name in ["init", "run", "verdict"] {
