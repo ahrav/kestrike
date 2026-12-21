@@ -40,7 +40,13 @@
 //! prefix alone. Under either, the digest is handed on only where the
 //! library directory resolves, through links, to the `lib` of the resolved
 //! prefix and each linked archive to a file under it, as does each archive
-//! in that directory of a library the link takes by a bare name. The prefix
+//! in that directory of a library the link takes by a bare name. The link
+//! searches that directory at every link, and the script reads it at its
+//! run alone: the build names each such archive that stands as a rerun
+//! input and keeps, for each that does not, a link to its place in a
+//! directory of its own that it names, so an archive that appears there
+//! behind a build reruns the script at the next build, which holds it to
+//! the prefix's `lib` as the others. The prefix
 //! is resolved once, ahead of the record's read: the record's file is
 //! resolved under it, with each link followed, and read only where the
 //! resolved file stands under the resolved prefix, the archives are staged
@@ -92,6 +98,8 @@ use std::io::{self, Read as _};
 use std::iter;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::thread;
+use std::time::{Duration, SystemTime};
 
 #[path = "native/metadata.rs"]
 mod metadata;
@@ -116,6 +124,9 @@ const PATCHES: &str = "native/patches";
 /// The linker searches `OUT_DIR/archives` for the plan's checked archives.
 const COPIES: &str = "archives";
 const STAGED: &str = "archives.staged";
+/// The directory under `OUT_DIR` that holds, for each library the link takes by a bare name whose
+/// archive does not stand in the library directory, a link to that archive's place: [`watch`].
+const CANDIDATES: &str = "candidates";
 
 struct Archive {
     copy: PathBuf,
@@ -123,6 +134,7 @@ struct Archive {
 }
 
 fn main() {
+    let started = SystemTime::now();
     println!("cargo::rerun-if-env-changed=SPDK_PKG_CONFIG_PATH");
     println!("cargo::rerun-if-env-changed=SPDK_SYS_BINDINGS_ONLY");
     println!("cargo::rerun-if-env-changed=SPDK_SYS_ARCHIVES");
@@ -331,6 +343,8 @@ fn main() {
         println!("cargo::rustc-link-lib=dylib={lib}");
         let _ = writeln!(recorded, "system {lib}");
     }
+    watch(&libdir, &plan.system, &out, started)
+        .unwrap_or_else(|e| fail(&format!("watching {} for archives: {e}", libdir.display())));
     if install.lineage.is_none() {
         println!(
             "cargo::warning={} records no lineage from a controlled native build",
@@ -364,6 +378,47 @@ fn main() {
 
 fn copy_file(archive: &str) -> String {
     format!("lib{}.a", metadata::checked_name(archive))
+}
+
+/// Names to Cargo what reruns the script for an archive in `libdir` of a library of `system`, which
+/// the link takes by a bare name: the library directory is a search path of the link, which finds
+/// such an archive there ahead of the system's directories at every link, and the check of the
+/// prefix's own archives reads it at the script's run alone. An archive that resolves to a file is
+/// named itself. For one that does not, a link to its place stands in [`CANDIDATES`], a directory
+/// of the script's own, which is named in its place: Cargo reruns the script at every build for a
+/// named path that is missing, and in a named directory it passes over a link while that leads
+/// nowhere and takes the link's own time once it leads to a file. That time is later than
+/// `started`, the script's start, and the directory's own time, which the making of its links
+/// moved, is set to the epoch's start. So a warm build reruns no script while no such archive
+/// appears, and one that appears reruns it at the next build, whatever its own time, where the
+/// check reads it. One that stands and is exchanged for a file of an older time reruns no script.
+fn watch(libdir: &Path, system: &[String], out: &Path, started: SystemTime) -> io::Result<()> {
+    let watched = out.join(CANDIDATES);
+    match fs::remove_dir_all(&watched) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    fs::create_dir(&watched)?;
+    for name in system {
+        let file = format!("lib{name}.a");
+        let candidate = libdir.join(&file);
+        if fs::metadata(&candidate).is_ok() {
+            println!("cargo::rerun-if-changed={}", candidate.display());
+            continue;
+        }
+        let link = watched.join(&file);
+        std::os::unix::fs::symlink(&candidate, &link)?;
+        // The file system stamps a link with the time of its last clock tick: a link made within
+        // the tick of the script's start is made again behind it.
+        while fs::symlink_metadata(&link)?.modified()? <= started {
+            thread::sleep(Duration::from_millis(1));
+            fs::remove_file(&link)?;
+            std::os::unix::fs::symlink(&candidate, &link)?;
+        }
+    }
+    fs::File::open(&watched)?.set_modified(SystemTime::UNIX_EPOCH)?;
+    println!("cargo::rerun-if-changed={}", watched.display());
+    Ok(())
 }
 
 /// The digest of the patch set the build reads, by the rule of the word `patches` of the tool
