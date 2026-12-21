@@ -144,11 +144,13 @@ fn backlog_units(retirements: u64, charge: u64) -> Result<u64, String> {
     Ok(backlog.max(charge.saturating_mul(2)))
 }
 
+/// The PUTs the gated owner's endpoint admits at once for its one principal: the shape's concurrency, and the standard test owner's PUT cap at the least. The storage keeps a fill record, two lease credits, an object slot and a promise of its watermark floor for each.
+pub(crate) fn put_cap(shape: &Shape) -> u32 {
+    (shape.concurrency).max(crate::net::owner_tests::OWNER.put.puts)
+}
+
 pub(crate) fn object_slots(shape: &Shape) -> Result<u64, String> {
-    let (puts, retired) = (
-        u64::from(crate::net::owner_tests::OWNER.put.puts),
-        retired_slots(shape)?,
-    );
+    let (puts, retired) = (u64::from(put_cap(shape)), retired_slots(shape)?);
     (shape.keys.checked_add(puts))
         .and_then(|slots| slots.checked_add(retired))
         .and_then(|slots| slots.checked_add(1))
@@ -207,16 +209,17 @@ pub(crate) fn storage(
                 .max()
                 .unwrap_or(0),
         ),
-        lease_limit: 2 * shape.concurrency as usize + 16,
+        lease_limit: 2 * put_cap(shape) as usize + 16,
         object_rights: (shape.concurrency as usize + 1).max(8),
         reader_limit: 2,
         volume,
     };
     let retirements = retirements(shape, pattern)?;
-    let (validated, backlog) = watermarked(&mut config, (retirements, record_units))?;
+    let (validated, backlog) =
+        watermarked(&mut config, (retirements, record_units), put_cap(shape))?;
     resident(shape, &validated, (slots as u64, backlog))?;
     let limits = [slots; SHARDS];
-    let fills = [shape.concurrency.max(1) as usize; SHARDS];
+    let fills = [put_cap(shape) as usize; SHARDS];
     let index = IndexConfig {
         shards: ShardLimits::Explicit(&limits),
         load: Ratio {
@@ -251,7 +254,7 @@ fn resident(
     (slots, retired): (u64, u64),
 ) -> Result<(), String> {
     let refused = |error| format!("storage config: {error:?}");
-    let puts = crate::net::owner_tests::OWNER.put.puts;
+    let puts = put_cap(shape);
     let low = validated.structural_floor(puts).map_err(refused)?;
     let charge = (validated.structural_floor(1).map_err(refused)?)
         .saturating_sub(validated.structural_floor(0).map_err(refused)?);
@@ -275,6 +278,7 @@ fn resident(
 fn watermarked(
     config: &mut StorageConfig,
     (retirements, class_units): (u64, u64),
+    puts: u32,
 ) -> Result<(ValidatedConfig, u64), String> {
     let refused = |error| format!("storage config: {error:?}");
     config.volume.maintenance = None;
@@ -289,7 +293,6 @@ fn watermarked(
         })
     };
     config.volume.maintenance = marks(bare.placeable_ceiling());
-    let puts = crate::net::owner_tests::OWNER.put.puts;
     let floor = (config.validate().map_err(refused)?)
         .structural_floor(puts)
         .map_err(refused)?;

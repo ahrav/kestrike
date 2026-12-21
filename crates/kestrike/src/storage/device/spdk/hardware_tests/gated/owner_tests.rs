@@ -20,8 +20,8 @@ use super::super::cell::owner::{CellRig, FORM, MARKED, Opened, Refused, Shape};
 use super::super::cell::sim::Sim;
 use super::super::cell::state;
 use super::owner::{
-    BOUNDS, Direct, Gated, Inside, Publisher, Recorded, Tenured, admitted, boot_ticks, records,
-    tenure,
+    BOUNDS, Direct, Gated, Inside, Publisher, Recorded, Tenured, admitted, boot_ticks, endpoint,
+    receive_buffers, records, tenure,
 };
 use super::sizing::{self, Pattern};
 use crate::bind::FreshRecords;
@@ -142,6 +142,14 @@ pub(super) fn shape() -> Shape {
         concurrency: 4,
         record: None,
         cpus: None,
+    }
+}
+
+/// A shape the sizing's layout admits and its storage refuses: half the fixture's bytes hold neither the resident pattern nor the headroom watermark.
+fn starved() -> Shape {
+    Shape {
+        bytes: shape().bytes / 2,
+        ..shape()
     }
 }
 
@@ -749,10 +757,7 @@ fn a_shard_record_of_another_volume_beside_the_bound_volume_s_record_ends_retire
     let setup = owner_setup();
     seeded_for(&setup, |record| record.active = elsewhere, true);
     let run = Run {
-        shape: Shape {
-            concurrency: 1 << 20,
-            ..shape()
-        },
+        shape: starved(),
         ..Run::of(1)
     };
     refused_with_no_driver(&setup, run, "Exit::Retired");
@@ -772,10 +777,7 @@ fn a_shard_record_of_another_host_is_refused_waits_and_a_fixture_draw_follows_a_
     seeded_for(&setup, elsewhere, true);
     refused_with_no_driver(&setup, Run::of(1), "Recovery::Waits");
     let run = Run {
-        shape: Shape {
-            concurrency: 1 << 20,
-            ..shape()
-        },
+        shape: starved(),
         ..Run::of(2)
     };
     refused_with_no_driver(&setup, run, "Recovery::Waits");
@@ -1998,10 +2000,7 @@ fn a_tenure_reads_the_retirement_marker_in_its_lock_s_directory_where_another_ta
 #[test]
 fn a_shape_the_storage_refuses_leaves_the_store_empty_and_the_corrected_shape_then_opens_fresh() {
     let setup = owner_setup();
-    let idle = Shape {
-        concurrency: 1 << 20,
-        ..shape()
-    };
+    let idle = starved();
     assert!(sizing::sized(&idle, PATTERN, &BOUNDS).is_ok());
     let run = Run {
         shape: idle,
@@ -4311,8 +4310,9 @@ fn the_start_record_names_the_first_publish_ahead_of_the_one_accepted_open_recor
     assert_eq!(opens, 1, "{order:?}");
 }
 
+/// A shape record of one read operation opens fresh: the endpoint's table holds the two PUTs of its cap beside the one slot a read backs, with both GET reserves at that slot.
 #[test]
-fn a_shape_whose_get_reserves_leave_no_slot_for_a_put_is_refused_ahead_of_the_store() {
+fn a_shape_of_one_read_operation_opens_fresh_with_two_puts_beside_one_read_backed_slot() {
     let members = serde_json::json!({
         "read_ops": 1,
         "read_commands": 4,
@@ -4327,14 +4327,155 @@ fn a_shape_whose_get_reserves_leave_no_slot_for_a_put_is_refused_ahead_of_the_st
         record: Some(record.unwrap()),
         ..shape()
     };
+    let arena = single.arena(TestPlatform::heap(4096));
+    let config = endpoint(&single, &arena);
+    assert_eq!(
+        (config.put.puts, config.get_reserve, config.request_slots),
+        (2, 1, 3)
+    );
     let setup = owner_setup();
+    let (mut rig, _) = rig(&arena);
     let run = Run {
         shape: single,
         ..Run::of(1)
     };
-    let tenured = refused_with_no_driver(&setup, run, "sizing-pattern");
-    let reason = tenured.reason.as_deref().unwrap_or_default();
-    assert!(reason.contains("no request slot for a PUT"), "{tenured:?}");
+    let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, run);
+    assert_eq!(
+        (tenured.open, tenured.code.as_str(), &tenured.ended),
+        (Opened::Cold, "opened fresh", &None),
+        "{tenured:?}"
+    );
+}
+
+/// Requires `left <= right` with the two sides reading `stated`, so each check names both of its sides.
+fn within(what: &str, (left, right): (u64, u64), stated: (u64, u64)) {
+    assert_eq!((left, right), stated, "{what}");
+    assert!(left <= right, "{what}: {left} <= {right}");
+}
+
+/// The endpoint at the workload's width: a concurrency of 32 under the product's attach shape, over an arena of 16 response buffers and 33 receive-write buffers. Each start check of the owner holds on the endpoint's values, the storage the sizing builds and the receive pool, with both sides stated. Under the cell's own pools for that shape the read-backed count is 6 and the receive-write buffers stand below the fill records and one, the bound the tenure's `bounds` refusal reads.
+#[test]
+fn the_endpoint_at_a_concurrency_of_thirty_two_under_the_product_s_shape_holds_each_start_check() {
+    let ebs = crate::storage::AttachShape::EBS;
+    let members = serde_json::json!({
+        "read_ops": ebs.read_ops,
+        "read_commands": ebs.read_commands,
+        "read_ahead": ebs.read_ahead,
+        "buffer_bytes": ebs.buffer_bytes,
+        "table_depth": ebs.table_depth,
+        "metadata_commands": ebs.metadata_commands,
+    });
+    let record = super::super::cell::shape::Record::parse(members.to_string().as_bytes());
+    let wide = Shape {
+        bytes: 4 * shape().bytes,
+        concurrency: 32,
+        record: Some(record.unwrap()),
+        ..shape()
+    };
+    let bytes = ebs.buffer_bytes;
+    let arena = arena_of((16, bytes), (33, bytes), 1);
+    let config = endpoint(&wide, &arena);
+    let (slots, share, put) = (config.request_slots, config.peer_requests, config.put);
+    let (reserve, peer_reserve) = (config.get_reserve, config.peer_get_reserve);
+    let wider = |value: u32| u64::from(value);
+    within(
+        "one peer's share within the table",
+        (wider(share), wider(slots)),
+        (40, 40),
+    );
+    within(
+        "one peer's PUT share within the PUT cap",
+        (wider(put.peer_puts), wider(put.puts)),
+        (32, 32),
+    );
+    within(
+        "the PUT cap within the table",
+        (wider(put.puts), wider(slots)),
+        (32, 40),
+    );
+    within(
+        "the PUT cap within the table less its GET reserve",
+        (wider(put.puts), wider(slots - reserve)),
+        (32, 32),
+    );
+    within(
+        "the peer's PUT share within its share less its GET reserve",
+        (wider(put.peer_puts), wider(share - peer_reserve)),
+        (32, 32),
+    );
+    within(
+        "one run waiter at the least",
+        (1, wider(put.run_waiters)),
+        (1, 32),
+    );
+    within(
+        "the run waiters within the PUT cap",
+        (wider(put.run_waiters), wider(put.puts)),
+        (32, 32),
+    );
+    within(
+        "the session slots within the serve slots",
+        (wider(config.caps.slots), wider(config.serve.slots)),
+        (40, 40),
+    );
+    let response = arena.config().pool(PoolKind::ReadResponse).count;
+    within(
+        "the slots past the PUT cap within the read operations",
+        (wider(slots - put.puts), wider(ebs.read_ops)),
+        (8, 8),
+    );
+    within(
+        "two response buffers for each slot past the PUT cap",
+        (wider(2 * (slots - put.puts)), wider(response)),
+        (16, 16),
+    );
+
+    let packets = crate::net::owner_tests::packet_arena(receive_buffers(&config), 16_384);
+    let receive = crate::net::PacketPool::new(&packets, PoolKind::PacketReceive, 8).unwrap();
+    within(
+        "each PUT's window within the receive pool's data capacity",
+        (wider(put.puts * put.window), wider(receive.data_cap())),
+        (128, 128),
+    );
+    let sized = sizing::sized(&wide, PATTERN, &BOUNDS).unwrap();
+    let storage = sizing::storage(&wide, PATTERN, &sized.layout).unwrap();
+    within(
+        "the PUT cap within the fill capacity",
+        (wider(put.puts), storage.fill_capacity() as u64),
+        (32, 32),
+    );
+    let terms = storage.floor_terms().expect("a live storage");
+    let marks = terms.marks.expect("a watermarked volume");
+    let floor = terms.floor(put.puts).expect("a floor within the ceiling");
+    let stated = terms.reserve_units + 32 * terms.record_units + marks.retired_units;
+    within(
+        "the floor of 32 promises within the low mark",
+        (floor, marks.low_units),
+        (stated, stated),
+    );
+    let held = arena.config().pool(PoolKind::ReceiveWrite).count;
+    within(
+        "the fill records and one within the receive-write buffers",
+        (storage.fill_capacity() as u64 + 1, wider(held)),
+        (33, 33),
+    );
+
+    let cell = wide.arena(TestPlatform::heap(4096));
+    let pools = cell.config();
+    let narrow = endpoint(&wide, &cell);
+    assert_eq!(
+        (
+            pools.pool(PoolKind::ReadResponse).count,
+            narrow.get_reserve,
+            narrow.request_slots
+        ),
+        (12, 6, 38),
+        "the cell's 12 response buffers back 6 slots"
+    );
+    assert!(
+        pools.pool(PoolKind::ReceiveWrite).count == 24 && 24 < storage.fill_capacity() + 1,
+        "the cell's 24 receive-write buffers stand below the 33 the fills need"
+    );
 }
 
 #[test]

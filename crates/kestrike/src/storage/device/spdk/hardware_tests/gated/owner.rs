@@ -1118,14 +1118,6 @@ where
         );
         return Err(Ending::named("bounds")(why));
     }
-    let read_ops = gated.shape.values().read_ops;
-    let put = endpoint(u32::MAX, read_ops).put;
-    if put.puts == 0 || put.peer_puts == 0 {
-        let why = format!(
-            "read_ops {read_ops}: the endpoint's GET reserves leave no request slot for a PUT"
-        );
-        return Err(Ending::named("sizing-pattern")(why));
-    }
     let (planner, arena) = (rig.planner(), rig.arena());
     carried((&planner, arena), limits, gated.shape).map_err(Ending::named("bounds"))?;
     Ok(Checked {
@@ -1186,20 +1178,33 @@ fn carried(
     Ok(())
 }
 
-fn fill_capacity(storage: &Storage<TestPlatform>) -> u32 {
-    u32::try_from(storage.fill_capacity()).unwrap_or(u32::MAX)
+/// The control buffers the owner's receive pool keeps from data use.
+const RECEIVE_RESERVE: u32 = 8;
+
+/// The owner's endpoint for a tenure of `shape` over `arena`. Its one principal runs the whole PUT cap, [`sizing::put_cap`]. The request table holds that cap beside the read-backed slots, the lesser of the shape's read operations and the arena's response buffers over one read's, which is the count the owner's start hands its serve core. Both GET reserves are those slots, and the session and serve slots are the table's.
+pub(super) fn endpoint(shape: &Shape, arena: &BufferArena<TestPlatform>) -> OwnerConfig {
+    let values = shape.values();
+    let per_read = crate::net::BUFFERS_PER_READ + u32::from(values.read_ahead);
+    let response = arena.config().pool(PoolKind::ReadResponse).count;
+    let backed = values.read_ops.min(response / per_read);
+    let puts = sizing::put_cap(shape);
+    let slots = puts.saturating_add(backed);
+    let mut config = crate::net::owner_tests::OWNER;
+    (config.request_slots, config.peer_requests) = (slots, slots);
+    (config.get_reserve, config.peer_get_reserve) = (backed, backed);
+    (config.caps.slots, config.serve.slots) = (slots, slots);
+    (
+        config.put.puts,
+        config.put.peer_puts,
+        config.put.run_waiters,
+    ) = (puts, puts, puts);
+    config
 }
 
-fn endpoint(fills: u32, read_ops: u32) -> OwnerConfig {
-    let mut config = crate::net::owner_tests::OWNER;
-    config.request_slots = config.request_slots.min(read_ops).max(1);
-    config.peer_requests = config.peer_requests.min(config.request_slots);
-    let room = config.request_slots.saturating_sub(config.get_reserve);
-    config.put.puts = config.put.puts.min(fills).min(room);
-    let peer_room = config.peer_requests.saturating_sub(config.peer_get_reserve);
-    config.put.peer_puts = config.put.peer_puts.min(config.put.puts).min(peer_room);
-    config.put.run_waiters = config.put.run_waiters.min(config.put.puts);
-    config
+/// The buffers of the owner's receive pool under `config`: [`RECEIVE_RESERVE`] control buffers and a data buffer for each fragment of each PUT's window, 24 at the least.
+pub(super) fn receive_buffers(config: &OwnerConfig) -> u32 {
+    let windows = config.put.puts.saturating_mul(config.put.window);
+    windows.max(24).saturating_add(RECEIVE_RESERVE)
 }
 
 fn opened<'a, R, W>(
@@ -1235,9 +1240,6 @@ where
         (STORE_DEADLINE_US, LISTING_DEADLINE_US),
     )
     .map_err(|error| bounded(&error))?;
-    let packets = crate::net::owner_tests::packet_arena(32, 16_384);
-    let receive = PacketPool::new(&packets, PoolKind::PacketReceive, 8)
-        .map_err(|error| Ending::named("packets")(format!("{error:?}")))?;
     let sized = sizing::sized(gated.shape, gated.pattern, &BOUNDS)
         .map_err(Ending::named("sizing-pattern"))?;
     if crate::storage::contain(gated.ticks_ns)
@@ -1258,6 +1260,11 @@ where
         storage,
         sized_on,
     } = prepared(&gated, scope, &sized, (bounds, limits, arena))?;
+    // The pool is built behind the sizing: for a role that owns, its checks held the PUT cap to the arena's receive-write buffers, so the pool's bytes follow a cap the rig carries.
+    let config = endpoint(gated.shape, arena);
+    let packets = crate::net::owner_tests::packet_arena(receive_buffers(&config), 16_384);
+    let receive = PacketPool::new(&packets, PoolKind::PacketReceive, RECEIVE_RESERVE)
+        .map_err(|error| Ending::named("packets")(format!("{error:?}")))?;
     inside.laid(&sized_on.1);
     PREPARED.with(|hook| {
         if let Some(hook) = hook.borrow_mut().as_mut() {
@@ -1383,7 +1390,7 @@ where
         }
     };
     let endpoint = Endpoint {
-        config: endpoint(fill_capacity(storage), gated.shape.values().read_ops),
+        config,
         keys: Keys {
             principals,
             entries: &entries[..1],
