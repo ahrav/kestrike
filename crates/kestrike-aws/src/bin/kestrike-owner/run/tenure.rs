@@ -21,9 +21,9 @@
 //!   install's own reads (INSTALL-ONCE and INSTALL-REVALIDATES of the withheld attach), the fence of every
 //!   coverage page at its step 9 (`Fencing::fenced`), which keeps a page's saturation and refuses one that
 //!   is gone, went back or passes its cap, and the bring-up's check of the attach shape against the
-//!   device. Nothing on that road holds the volume record's layout to the plan's ahead of the write: a
-//!   layout the plan does not hold is refused behind it, at the attach, and the takeover's tenure then ends
-//!   held.
+//!   device. Nothing on that road holds the volume record's layout to the plan's: where the two differ, the
+//!   takeover's write is made, and what stands behind it is the bring-up's attach and the volume's own read of
+//!   its stored format.
 //! - WAIT-AS-STAGED: a role read that names this host standby waits inside the incarnation function, and
 //!   the controller the stage attached stays as the bring-up left it through that wait: attached, its
 //!   medium withheld, the handle in the stage's place. This file gives the wait its clock, its window, the
