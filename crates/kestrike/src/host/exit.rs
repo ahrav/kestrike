@@ -45,7 +45,7 @@ pub enum Exit {
     /// A sequence refused with neither a flip request nor a hold, or with a hold that recurs on every rerun: a
     /// suffix-only record, a named checkpoint the volume's layout cannot hold, nobody holding the reservation
     /// beside recorded registrants, or a coverage page that fails
-    /// the fencing checks (malformed entries, a record that does not decode, no record, or a fence that is no
+    /// the fencing checks (a malformed page, a record that does not decode, no record, or a newer fence that is no
     /// activated session), and a `C_page` below the encoded empty page. The process parks until its role changes.
     /// A takeover that stopped ends no incarnation: its standby stays in the wait. A restart's refusal of its
     /// host-local record parks the same way, except an unreadable record, which reruns as [`Rerun::Records`], and a
