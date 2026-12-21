@@ -3966,6 +3966,15 @@ fn shardless(name: &str) -> (PathBuf, Held) {
     (state, lock)
 }
 
+/// Each entry of `dir` in name order with its bytes, or with none for an entry that takes no open for reading.
+fn contents(dir: &Path) -> Vec<(String, Option<Vec<u8>>)> {
+    let read = |name: String| {
+        let bytes = fs::read(dir.join(&name)).ok();
+        (name, bytes)
+    };
+    names(dir).into_iter().map(read).collect()
+}
+
 /// A reset with a stop set behind its first removal: the first removal passes and the second fails. Returns
 /// how the reset ended and whether it reached a removal.
 fn reset_stopped_behind_its_first_removal(lock: &mut Held) -> (Result<usize, String>, bool) {
@@ -3989,9 +3998,9 @@ fn reset_stopped_behind_its_first_removal(lock: &mut Held) -> (Result<usize, Str
 /// refuses with `refusal`, and with `both` the gated client's open does too. The reset's order would remove
 /// that entry ahead of the local records, so a reset stopped behind its first removal would leave a store the
 /// open takes for a first run beside a local record. The reset refuses the plan instead: it reaches no
-/// removal, every entry of both directories stands, its line names the entry, and the open that refused
-/// before still refuses, writing nothing. With the entry removed by hand, as the line says, the reset
-/// completes and the next run is a first run.
+/// removal, every entry of both directories stands, each entry of the store directory with the bytes it
+/// held, its line names the entry, and the open that refused before still refuses, writing nothing. With
+/// the entry removed by hand, as the line says, the reset completes and the next run is a first run.
 fn plan_refused(
     name: &str,
     plant: impl FnOnce(&Path, &Path) -> PathBuf,
@@ -4004,8 +4013,10 @@ fn plan_refused(
     let before = volume_session(&mut lock, "vol-0a").unwrap_err();
     assert!(before.contains(refusal), "before the reset: {before}");
     let stood = [names(&store), names(&state)];
+    let held = contents(&store);
     let (ended, removal) = reset_stopped_behind_its_first_removal(&mut lock);
     let stands = [names(&store), names(&state)];
+    let kept = contents(&store);
     let refused = match volume_session(&mut lock, "vol-0a") {
         Err(refused) => refused,
         Ok(session) => panic!(
@@ -4027,6 +4038,10 @@ fn plan_refused(
     );
     assert!(!removal, "the refused plan reached no removal");
     assert_eq!(stands, stood, "every entry stands");
+    assert!(
+        kept == held,
+        "the refused reset left an entry of the store directory with other bytes"
+    );
     assert_eq!([names(&store), names(&state)], stood, "no open writes");
     fs::remove_file(planted).unwrap();
     let left = names(&store).len() + names(&state).len() - ["bind.lock", STORE_DIR].len();
@@ -4313,23 +4328,41 @@ fn a_reset_over_a_store_with_no_shard_record_refuses_a_plan_that_removes_a_stagi
 /// removed. The open over the shard record's entry creates the first page ahead of its refused create of
 /// the shard, so that page stands beside the entry when the reset looks. A staging entry the sweep removes
 /// guards nothing: over an empty one of the shard record and a whole staged first page, with no page
-/// standing, the reset completes.
+/// standing, the reset completes. The link count is the sweep's: an empty staging entry of the shard record
+/// that has a second name is one the sweep keeps, where it removes the empty one of one name, so the reset
+/// refuses the plan over it. An entry that takes no open for reading is one the look counts as kept: the
+/// third row is a cut entry of the shard record at mode 0000, which the sweep keeps too; a user that opens
+/// a file whatever its mode reads the entry in both, and it is kept for its bytes. The first page's staging
+/// entry guards the create of the page alone: a cut one beside a complete empty first page is kept by the
+/// sweep and refuses no open, which takes the store, so the reset goes on over it.
 #[test]
 fn a_reset_refuses_a_plan_that_removes_a_kept_staging_entry_of_a_record_the_first_run_creates() {
     let rows = [
-        ("reset-plan-shard-stage", "shard-1.tmp"),
-        ("reset-plan-page-stage", "page-1-0.tmp"),
+        ("reset-plan-shard-stage", "shard-1.tmp", 0o600),
+        ("reset-plan-page-stage", "page-1-0.tmp", 0o600),
+        ("reset-plan-closed-stage", "shard-1.tmp", 0o000),
     ];
-    for (name, record) in rows {
+    for (name, record, mode) in rows {
         let cut = |state: &Path, store: &Path| {
             fs::write(state.join("authority"), b"a local record").unwrap();
             let staging = store.join(record);
             staged(&staging, b"a cut record");
+            fs::set_permissions(&staging, fs::Permissions::from_mode(mode)).unwrap();
             staging
         };
         let entry = format!("the staging entry {record:?} of a record its first run creates");
         plan_refused(name, cut, &entry, ("soak store: Unknown", false));
     }
+    let linked = |state: &Path, store: &Path| {
+        fs::write(state.join("authority"), b"a local record").unwrap();
+        let staging = store.join("shard-1.tmp");
+        staged(&staging, b"");
+        fs::hard_link(&staging, store.join("second")).unwrap();
+        staging
+    };
+    let entry = "the staging entry \"shard-1.tmp\" of a record its first run creates";
+    let unknown = ("soak store: Unknown", false);
+    plan_refused("reset-plan-linked-stage", linked, entry, unknown);
     let (state, mut lock) = shardless("reset-plan-empty-stage");
     let store = state.join(STORE_DIR);
     fs::write(state.join("authority"), b"a local record").unwrap();
@@ -4340,6 +4373,33 @@ fn a_reset_refuses_a_plan_that_removes_a_kept_staging_entry_of_a_record_the_firs
         ended,
         Ok(4),
         "the reset goes on over entries the sweep removes"
+    );
+    assert_eq!(names(&store), [""; 0]);
+    drop(lock);
+    remove(&state);
+    // A page that stands beside a cut staging entry of its own: the open takes the image, and the reset
+    // over its twin goes on.
+    let beside_a_page = |name: &str| {
+        let (state, lock) = shardless(name);
+        let store = state.join(STORE_DIR);
+        plant_first_page(&store, &empty_first_page(), 0o600);
+        staged(&store.join("page-1-0.tmp"), b"a cut record");
+        (state, lock, store)
+    };
+    let (state, mut lock, store) = beside_a_page("reset-plan-page-stands-open");
+    let taken = volume_session(&mut lock, "vol-0a").unwrap();
+    assert_eq!(taken.epoch().get(), 2, "the open takes the image");
+    let kept = store.join("page-1-0.tmp");
+    assert!(kept.exists(), "the sweep of that open kept the entry");
+    drop(lock);
+    remove(&state);
+    let (state, mut lock, store) = beside_a_page("reset-plan-page-stands");
+    fs::write(state.join("authority"), b"a local record").unwrap();
+    let ended = emptied(&mut lock, &[]);
+    assert_eq!(
+        ended,
+        Ok(4),
+        "the reset goes on over a kept staging entry of a page that stands"
     );
     assert_eq!(names(&store), [""; 0]);
     drop(lock);
@@ -4497,7 +4557,9 @@ fn the_reset_s_look_judges_a_staging_entry_of_the_watermark_as_the_sweep_of_an_o
 /// alone. The reset reaches no removal and every entry stands. Where the staging name links nothing the entry
 /// under the other spelling guards nothing, and the reset completes. The watermark is an unmarked one of
 /// format 3, whose next open converts it through the staging name. No open is run: on this directory the
-/// open finds no entry under the staging name, so the case holds the look and not the open's refusal.
+/// open finds no entry under the staging name, so the case holds the look and not the open's refusal. A
+/// second image holds the look to the name and the file together: the entry listed under the exact staging
+/// name is exchanged, as the look is reached, for a file the listing holds under another name.
 #[test]
 fn a_reset_refuses_a_plan_where_the_watermark_s_staging_name_resolves_to_no_entry_listed_under_it()
 {
@@ -4547,6 +4609,50 @@ fn a_reset_refuses_a_plan_where_the_watermark_s_staging_name_resolves_to_no_entr
     assert!(!removal(&reached), "the failed look reached no removal");
     assert_eq!([names(&store), names(&state)], stood, "every entry stands");
     assert_eq!(emptied(&mut lock, &[]), Ok(3), "the reset completes");
+    assert_eq!(names(&store), [""; 0]);
+    // The look tells the entry the staging name resolves to by its name and its file together. The listing
+    // here holds the exact staging name over an empty file, which the sweep of an open removes, and a cut
+    // staged watermark under a name that is no staging name. As the look is reached that entry is renamed
+    // over the staging name, so the name resolves to a file that the listing holds under another name
+    // alone and that the sweep of the next open keeps. The reset refuses the plan, where a look that told
+    // the entry by its name alone or by its file alone would pass it. With no rename the staging name
+    // resolves to the file listed under it, and the reset completes.
+    let image = || {
+        staged(&store.join("watermark"), &unmarked_format_3());
+        fs::write(state.join("authority"), b"a local record").unwrap();
+        staged(&store.join("watermark.tmp"), b"");
+        staged(&store.join("spare"), b"a cut watermark");
+    };
+    image();
+    let (other, exact) = (store.join("spare"), store.join("watermark.tmp"));
+    let mut looks = 0;
+    let observe = move |step| {
+        looks += usize::from(step == RecordStep::Probe);
+        if step == RecordStep::Probe && looks == 3 {
+            fs::rename(&other, &exact).unwrap();
+        }
+    };
+    let (ended, reached) = scripted_run(&[], observe, || emptied(&mut lock, &[]));
+    let ended = ended.unwrap_err();
+    assert!(
+        ended.contains("the staging name \"watermark.tmp\" of the watermark resolves to an entry that the store directory lists under no such name")
+            && ended.contains("so nothing is removed"),
+        "{ended}"
+    );
+    assert!(!removal(&reached), "the refused plan reached no removal");
+    assert_eq!(names(&store), ["watermark", "watermark.tmp"]);
+    let renamed = fs::read(store.join("watermark.tmp")).unwrap();
+    assert_eq!(
+        renamed, b"a cut watermark",
+        "the entry the name resolves to"
+    );
+    assert!(state.join("authority").exists(), "the local record stands");
+    for name in ["watermark", "watermark.tmp"] {
+        fs::remove_file(store.join(name)).unwrap();
+    }
+    fs::remove_file(state.join("authority")).unwrap();
+    image();
+    assert_eq!(emptied(&mut lock, &[]), Ok(4), "the reset completes");
     assert_eq!(names(&store), [""; 0]);
     drop(lock);
     remove(&state);
