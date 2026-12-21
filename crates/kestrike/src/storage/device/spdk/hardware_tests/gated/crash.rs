@@ -118,7 +118,7 @@ use super::super::cell::state;
 use super::super::cell::tools::{Clock, Printed};
 use super::super::cell::units::{Live, Stopped, Systemd, Units, ended};
 use super::commands::usage;
-use super::instants::{self, Armed, Given, Instant, Record, recorded};
+use super::instants::{self, Armed, Given, Instant, Record};
 
 /// The period at which a command reads the state directory for the owner's record.
 const WATCH: Duration = Duration::from_millis(10);
@@ -1009,6 +1009,51 @@ pub(crate) struct Reused {
     pub(crate) covered: u64,
 }
 
+impl Reused {
+    /// `read` returns the reuse record of start `ordinal` in `exercise`'s state directory, held as
+    /// [`instants::recorded`] holds a record of the cycle, and `None` where no entry stands at that name. Its
+    /// bound follows the exercise's count of keys: a pass lists each key it read, and each key that missed a
+    /// second time, so beside [`state::TEXT_LIMIT`] the bound holds two lists of `exercise.keys` keys, each key
+    /// below that count with a comma behind it. A pass reads the filled keys of a ledger of the exercise's
+    /// pattern alone, so `reusing` publishes no record that this reader refuses for its length.
+    ///
+    /// # Errors
+    ///
+    /// `read` returns an error that names the record and none of its text: for an entry it cannot read, one
+    /// longer than the bound among them, for text that is no JSON object, for a record of another form, run,
+    /// cycle or ordinal, for one that lacks a member or holds one outside the type, and for text that is
+    /// another than [`instants::line`]'s rendering of the record read.
+    pub(super) fn read(exercise: &Exercise, ordinal: u64) -> Result<Option<Self>, String> {
+        let (base, name) = (&exercise.base, record_name("reuse", ordinal));
+        let key = exercise.keys.to_string().len() + 1;
+        let keys = usize::try_from(exercise.keys).unwrap_or(usize::MAX);
+        let limit = state::TEXT_LIMIT.saturating_add(keys.saturating_mul(2 * key));
+        let unread = |kind: std::io::ErrorKind| format!("{name}: {kind:?}");
+        let read = state::read_bounded(&base.state, &name, limit);
+        let Some(bytes) = read.map_err(|error| unread(error.kind()))? else {
+            return Ok(None);
+        };
+        let text = String::from_utf8(bytes).ok();
+        let text = text.filter(|text| text.len() <= limit);
+        let text = text.ok_or_else(|| unread(std::io::ErrorKind::InvalidData))?;
+        let unformed = || format!("{name} is no record");
+        let value: Value = serde_json::from_str(&text).map_err(|_| unformed())?;
+        let own = value["form"].as_u64() == Some(FORM)
+            && value["ordinal"].as_u64() == Some(ordinal)
+            && value["run"].as_str() == Some(&base.run)
+            && value["cycle"].as_u64() == Some(base.cycle);
+        if !own {
+            return Err(format!("{name} is of another form, run, cycle or ordinal"));
+        }
+        let record: Self = serde_json::from_value(value)
+            .map_err(|_| format!("{name} holds other members than its kind's"))?;
+        if instants::line(&record) != text {
+            return Err(unformed());
+        }
+        Ok(Some(record))
+    }
+}
+
 /// `stated` returns the number of ranges the owner reports as covered.
 ///
 /// # Errors
@@ -1241,7 +1286,7 @@ pub(crate) fn reusing<C: Call>(
         ranges: interrupted.as_ref().map_or(0, Interrupted::ranges),
         covered: 0,
     };
-    let standing: Option<Reused> = match recorded(dir, "reuse", last, base) {
+    let standing: Option<Reused> = match Reused::read(exercise, last) {
         Ok(standing) => standing,
         Err(why) => return usage(&why),
     };
@@ -2019,7 +2064,7 @@ fn changed(held: &Held<'_>, pattern: &Pattern, last: u64) -> Result<Carried, Str
     // not read.
     let met = |recovery: u64| -> Result<Carried, String> {
         let name = record_name("reuse", recovery);
-        let reused: Option<Reused> = recorded(dir, "reuse", recovery, base)?;
+        let reused: Option<Reused> = Reused::read(held.exercise, recovery)?;
         let Some(reused) = reused else {
             return Err(format!(
                 "{name} left its name behind the listing of the reuse records"
@@ -2533,7 +2578,7 @@ fn judged(
         // session, as [`accepted_opens`] lists them: a record at a judged start whose open is no such open is
         // no record of a `reuse` of the cycle, and is passed over ahead of its read.
         let reused: Option<Reused> = match accepted && opening.session.is_some() {
-            true => recorded(dir, "reuse", last, base)?,
+            true => Reused::read(exercise, last)?,
             false => None,
         };
         let ledger = held.ledger()?;
