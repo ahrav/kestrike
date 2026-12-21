@@ -186,7 +186,8 @@ mod on_files {
     };
     use crate::tools::measure_raw_pair::derive::tests::{lost, printed};
     use crate::tools::measure_raw_pair::raw::tests::{
-        COMMIT, PATCHES, WORKLOAD, held_open, plan_text, samples, samples_at, tape_sha256, workload,
+        COMMIT, PATCHES, WORKLOAD, armed, held_open, plan_text, samples, samples_at, tape_sha256,
+        workload,
     };
     use crate::tools::measure_raw_pair::raw::{
         Opened, QUEUE, QUEUE_PER_OBJECT, SPAN_GIB_MAX, Which,
@@ -240,10 +241,14 @@ mod on_files {
     }
 
     /// `plan` writes the workload's plan, and `lines` the seven lines of the fixture files with one note for each
-    /// file's rows that count for no measure and, with
+    /// file's rows that count for no measure, behind them the arrival's form of the volume's open part, and, with
     /// `--record`, the record for the path it names: the record is made only where the run asks for it. A record
     /// is created at a path that holds no entry alone, and one that is not created ends at status 1, a path under
-    /// no directory among the causes.
+    /// no directory among the causes. The arrival's form is one sentence on what it is and one for each of the
+    /// fixture's four body sizes, in the classes' order: the counts of a size's four forms are its class's reads
+    /// of the tape, 472, 577, 690 and 472, none of which ended otherwise; the tape's first row is a read of the
+    /// second class, which lasts 2,000 microseconds from its intended send and 1,998 from its start, and is the
+    /// one read with no predecessor; and each fixture row starts 2 microseconds behind its intended send.
     #[test]
     fn a_run_writes_the_plan_or_the_seven_lines_with_their_notes_and_the_record() {
         let (scratch, paths) = planted("raw-pair-written");
@@ -261,10 +266,28 @@ mod on_files {
             printed(),
             "the seven lines the derivation's case computes by hand"
         );
-        assert_eq!((notes.len(), record), (3, None));
+        assert_eq!((notes.len(), record), (8, None));
         assert!(notes[0].starts_with("volume: ") && notes[1].starts_with("wire: "));
+        assert!(notes[2].starts_with("arrival: the volume's open part by body size, "));
+        let sizes = [(8192, 472), (15743, 577), (241_011, 690), (8076, 472)];
+        for (note, (body, reads)) in notes[3..].iter().zip(sizes) {
+            let figures = note.strip_prefix(&format!("arrival: {body} bytes: "));
+            let figures = figures.unwrap_or_else(|| panic!("{note}"));
+            let counted: usize = figures
+                .split("; ")
+                .filter_map(|form| form.split_once(" hits, median "))
+                .map(|(form, _)| form.rsplit_once(' ').unwrap().1.parse::<usize>().unwrap())
+                .sum();
+            assert_eq!(counted, reads, "{note}");
+            let first = match body {
+                15743 => "first or with an unknown predecessor 1 hits, median 1998 us; ",
+                _ => "first or with an unknown predecessor 0 hits, median none; ",
+            };
+            let tail = "; ended otherwise 0; lag of a start behind its intended time, median 2 us, p99 2 us, greatest 2 us";
+            assert!(figures.contains(first) && figures.ends_with(tail), "{note}");
+        }
         let named = format!("reference: the commit {COMMIT} with the patch set {PATCHES}");
-        assert_eq!(notes[2], named, "the run states its reference last");
+        assert_eq!(notes[7], named, "the run states its reference last");
         let output = judged(&workload(), &paths[1], &paths[2], &reference(), true).unwrap();
         assert_eq!((&output.lines, &output.notes), (&text, &notes));
         let unasked = judged(&workload(), &paths[1], &paths[2], &reference(), false).unwrap();
@@ -414,7 +437,7 @@ mod on_files {
         assert_eq!(run(&fresh, &mut out, false), (0, notes.clone()));
         assert_eq!(out, printed());
         assert_eq!(fs::read_to_string(&fresh).unwrap(), held);
-        assert_eq!(notes.lines().count(), 3);
+        assert_eq!(notes.lines().count(), 8);
         assert!(!notes.contains("MEASURE"), "no line on standard error");
         let occupied = scratch.0.join("occupied.json");
         fs::write(&occupied, "an entry\n").unwrap();
@@ -426,7 +449,7 @@ mod on_files {
             err.starts_with(&notes) && err[notes.len()..].starts_with(&sentence),
             "{err}"
         );
-        assert_eq!(err.lines().count(), 4);
+        assert_eq!(err.lines().count(), 9);
         assert_eq!(fs::read_to_string(&occupied).unwrap(), "an entry\n");
         let unwritten = scratch.0.join("unwritten.json");
         let mut out = String::new();
@@ -654,8 +677,10 @@ mod on_files {
         let opening = "{\"part\":\"hit\",\"depth\":4,\"begin_us\":";
         let at = text.lines().position(|line| line.starts_with(opening));
         let at = at.expect("the part's opening line");
-        let begin = text.lines().nth(at).and_then(|line| line.rsplit_once(':'));
-        let begin = begin.expect("the part's begin").1.trim_end_matches('}');
+        let line = text.lines().nth(at).expect("the part's opening line");
+        let (begin, _) = line[opening.len()..]
+            .split_once(',')
+            .expect("the part's counters");
         let rewritten = |(index, line): (usize, &str)| match index.checked_sub(at + 1) {
             Some(row) if row < rows => {
                 let rest = line.splitn(3, ',').nth(2).expect("a row's end");
@@ -749,10 +774,31 @@ mod on_files {
         );
     }
 
+    /// The arrival's first sentence names a held read. A volume's file of a run that held a read gives the
+    /// fixture's rows under its arm's header and the line of its held reads, so its sentences by body size are
+    /// the default run's word for word, and its first sentence is the default run's with the clause that the
+    /// held read is no row, that each form is of the rows alone and that none says the volume was idle. The
+    /// default run's first sentence holds no such clause.
+    #[test]
+    fn the_arrival_s_first_sentence_names_the_held_read_of_a_run_that_held_one() {
+        let (scratch, mut paths) = planted("raw-pair-held-arrival");
+        let plain = judged(&workload(), &paths[1], &paths[2], &reference(), false).unwrap();
+        paths[1] = scratch.0.join("held.samples");
+        fs::write(&paths[1], armed(Some((7, 2)), false)).unwrap();
+        let held = judged(&workload(), &paths[1], &paths[2], &reference(), false).unwrap();
+        // The held run's first note names its arm, ahead of the two notes on the files' rows.
+        assert_eq!((plain.notes.len(), held.notes.len()), (8, 9));
+        assert!(!plain.notes[2].contains("held"));
+        let clause = "; the run held one read in flight through the part, which is no row and stands in no \
+                      form, so each form is of the rows alone and none says that the volume was idle";
+        assert_eq!(held.notes[3], format!("{}{clause}", plain.notes[2]));
+        assert_eq!(held.notes[4..], plain.notes[3..]);
+    }
+
     /// A run whose wire's file holds no counting hit of the first class, where the volume's holds 472 counting
     /// reads of it, ends at status 0 with four lines on standard output: the three hit quantiles of the mix are
     /// not printed, and standard error names each with the class, the operations and both counts ahead of the
-    /// two sentences on the files' rows.
+    /// two sentences on the files' rows and the five of the arrival's form.
     #[test]
     fn a_run_leaves_out_the_lines_of_a_class_with_no_transport_and_names_it() {
         let (scratch, mut paths) = planted("raw-pair-bare");
@@ -777,7 +823,12 @@ mod on_files {
             sentences[..3],
             ["p50", "p90", "p99"].map(|row| format!("measure-raw-pair: hit-latency-{row}: {bare}"))
         );
-        assert_eq!(sentences.len(), 6);
+        assert_eq!(sentences.len(), 11);
+        assert!(
+            sentences[5..10]
+                .iter()
+                .all(|sentence| sentence.starts_with("measure-raw-pair: arrival: "))
+        );
     }
 
     /// Two files that were run by the plan the workload prints give the seven lines and the record. A file
