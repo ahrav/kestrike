@@ -29,7 +29,7 @@ use fixture::Scratch;
 use kestrike::failover::attachments::Unlisted;
 use kestrike::failover::records::{Host, Namespace, Reach, Record, ShardRecord, VolumeId};
 use kestrike::failover::report::Members;
-use kestrike::failover::report::status::{CLASSES, StatusKey, StatusReader, StoreAlarm};
+use kestrike::failover::report::status::{CLASSES, SCHEMA, StatusKey, StatusReader, StoreAlarm};
 use kestrike::failover::standbys::Zone;
 use kestrike::failover::zone_loop::evidence::{
     Instance, ListedVolumeState, VolumeCondition, VolumeMemory, VolumeStatus,
@@ -634,6 +634,33 @@ mod runs {
         }
     }
 
+    #[test]
+    fn a_run_prints_the_schema_it_seals_once_ahead_of_its_first_status_line() {
+        let scratch = Scratch::new("schema-line");
+        let mut child = spawn(&scratch, "steady");
+        await_pause(&scratch, &mut child);
+        child.signal(libc::SIGTERM);
+        assert_eq!(exit_code(&mut child), Some(0));
+        let stdout = fs::read_to_string(scratch.path().join("stdout")).unwrap();
+        let printed: Vec<&str> = (stdout.lines())
+            .filter_map(|line| line.split_once("status_schema="))
+            .map(|(_, schema)| schema)
+            .collect();
+        assert_eq!(printed, [SCHEMA.to_string()], "{stdout}");
+        let at = |mark: &str| stdout.find(mark).unwrap();
+        assert!(at("status_schema=") < at("tick="), "{stdout}");
+        let state = scratch.path().join("state");
+        for sealed in [
+            scratch.path().join("sealed-1"),
+            scratch.path().join("sealed-2"),
+            state.join("status.sealed"),
+        ] {
+            let bytes = fs::read(&sealed).unwrap();
+            assert_eq!(bytes[..4], *b"RSTS", "{}", sealed.display());
+            assert_eq!(bytes[4..6], SCHEMA.to_be_bytes(), "{}", sealed.display());
+        }
+    }
+
     /// Each of the three ticks printed one status line and published a document and a sealed status that the
     /// status reader accepts in sequence, whose zone part counts the document's shards, classes, blockers, sources,
     /// census and warm-up hold. Each document's `overran` holds when its duration passes the 50 ms `tick_us`, and the
@@ -997,7 +1024,7 @@ mod runs {
         assert_eq!(exit_code(&mut first), Some(3));
         let watermark = scratch.path().join("state").join("watermark");
         let raised = fs::read(&watermark).unwrap();
-        assert_ne!(raised, Watermark::default().encode());
+        assert_ne!(raised, Watermark::default().encode().unwrap());
         let init = command("init", &scratch.path().join("config.json"));
         assert_eq!(init.status.code(), Some(4), "{}", stderr(&init));
         assert_eq!(fs::read(&watermark).unwrap(), raised);
@@ -1074,7 +1101,7 @@ mod runs {
         let (exit, calls) = calls(&scratch);
         assert_eq!(exit, json!("State(Linked)"));
         assert!(calls.is_empty(), "{calls:?}");
-        let recorded = Watermark::default().encode();
+        let recorded = Watermark::default().encode().unwrap();
         for name in ["state/watermark", "second-name"] {
             assert_eq!(
                 fs::read(scratch.path().join(name)).unwrap(),
@@ -1103,7 +1130,7 @@ mod runs {
         let (exit, calls) = calls(&scratch);
         assert_eq!(exit, json!("Withdrawn(Log)"));
         assert_eq!(calls.first().map(String::as_str), Some("DescribeTable"));
-        let recorded = Watermark::default().encode();
+        let recorded = Watermark::default().encode().unwrap();
         for name in ["state/watermark", "second-name"] {
             assert_eq!(
                 fs::read(scratch.path().join(name)).unwrap(),
@@ -1269,6 +1296,13 @@ mod runs {
         let (exit, calls) = calls(&scratch);
         assert_eq!(exit, json!("Stopped"));
         assert_eq!(calls, ["DescribeTable"]);
+        let stdout = fs::read_to_string(scratch.path().join("stdout")).unwrap();
+        assert!(!stdout.contains("tick="), "{stdout}");
+        assert!(
+            !scratch.path().join("state").join("status.sealed").exists(),
+            "the run sealed no status"
+        );
+        assert!(!stdout.contains("status_schema="), "{stdout}");
     }
 }
 
