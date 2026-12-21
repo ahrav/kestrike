@@ -82,6 +82,8 @@ mod native;
 #[cfg(test)]
 mod notice_tests;
 #[cfg(test)]
+mod outside_split_tests;
+#[cfg(test)]
 mod outstanding_tests;
 #[cfg(test)]
 mod reach_tests;
@@ -126,6 +128,8 @@ pub use limits::LimitsError;
 #[cfg(test)]
 pub(super) use limits::MAX_COMMAND;
 pub(crate) use native::{Native, Spdk};
+#[cfg(test)]
+pub(crate) use outside_split_tests::scripted_split_over;
 #[cfg(test)]
 pub(crate) use outstanding_tests::{
     scripted_attached, scripted_connect_host_id, scripted_device_commanded, scripted_silent,

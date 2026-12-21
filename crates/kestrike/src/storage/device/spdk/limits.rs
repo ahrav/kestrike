@@ -65,12 +65,45 @@ pub enum LimitsError {
     Depth,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// When `SPLIT_AT_GRANT` is true, [`NamespaceFacts::limits`] uses [`MAX_COMMAND`] bytes even when the
+    /// namespace grants fewer, and [`children`] returns upper bounds on tracker and request counts for that command.
+    pub(crate) static SPLIT_AT_GRANT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// [`children`] returns upper bounds on tracker and request counts, respectively, for one command of `transfer`
+/// bytes on a namespace whose largest transfer is `grant` bytes and whose boundary is `boundary` bytes, zero for
+/// none.
+///
+/// SPDK cuts a command at each boundary it crosses, into at most `ceil(transfer / boundary) + 1` pieces, and cuts
+/// a piece, or a command that crosses no boundary, into runs of at most `grant` bytes when it is longer than
+/// `grant`. Each run that reaches the device holds a tracker and a request. A command that SPDK cuts holds one
+/// more request, and so does each piece cut into runs. The pieces' lengths sum to `transfer`, so their runs number
+/// at most `ceil(transfer / grant) + pieces - 1`.
+pub(crate) fn children(transfer: u32, grant: u32, boundary: u64) -> (u32, u32) {
+    let narrowed = |count: u64| u32::try_from(count).unwrap_or(u32::MAX);
+    let runs = u64::from(transfer).div_ceil(u64::from(grant.max(1)));
+    if boundary == 0 {
+        let requests = if runs > 1 { runs + 1 } else { 1 };
+        return (narrowed(runs), narrowed(requests));
+    }
+    let pieces = u64::from(transfer).div_ceil(boundary) + 1;
+    let longest = u64::from(transfer).min(boundary);
+    let trackers = runs + pieces - 1;
+    let requests = if longest > u64::from(grant) {
+        (1 + pieces).saturating_add(trackers)
+    } else {
+        1 + pieces
+    };
+    (narrowed(trackers), narrowed(requests))
+}
+
 impl NamespaceFacts {
     /// Derives the limits for `requested` outstanding commands.
     ///
-    /// A command splits into at most `ceil(transfer / boundary) + 1` child
-    /// requests when the namespace reports a boundary, each holding a tracker,
-    /// plus its parent request; the depth is capped so every accepted command
+    /// [`NamespaceFacts::limits`] uses the per-command upper bounds from [`children`] to cap depth, so every
+    /// accepted command
     /// fits the PCIe qpair's trackers and the request pool. The qpair keeps
     /// [`completion_cap`] entries as completion headroom, so it has that many
     /// fewer trackers than entries.
@@ -99,19 +132,19 @@ impl NamespaceFacts {
         if self.max_transfer == 0 || !self.max_transfer.is_multiple_of(self.sector_size) {
             return Err(LimitsError::Transfer(self.max_transfer));
         }
-        let transfer = self.max_transfer.min(MAX_COMMAND) / unit * unit;
-        if transfer == 0 {
+        let cut = self.max_transfer.min(MAX_COMMAND) / unit * unit;
+        if cut == 0 {
             return Err(LimitsError::Transfer(self.max_transfer));
         }
-        let (trackers_per, requests_per) =
-            match u64::from(self.boundary) * u64::from(self.sector_size) {
-                0 => (1, 1),
-                bytes => {
-                    let children =
-                        u32::try_from(u64::from(transfer).div_ceil(bytes) + 1).unwrap_or(u32::MAX);
-                    (children, children.saturating_add(1))
-                }
-            };
+        #[cfg(test)]
+        let transfer = match SPLIT_AT_GRANT.with(std::cell::Cell::get) {
+            true => MAX_COMMAND,
+            false => cut,
+        };
+        #[cfg(not(test))]
+        let transfer = cut;
+        let boundary = u64::from(self.boundary) * u64::from(self.sector_size);
+        let (trackers_per, requests_per) = children(transfer, self.max_transfer, boundary);
         let trackers =
             self.max_queue_size - completion_cap(self.max_queue_size).min(self.max_queue_size);
         let depth = requested.min(trackers / trackers_per);

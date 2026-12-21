@@ -2235,3 +2235,6 @@ fn a_shared_mapping_reaches_the_receipt_s_callback_ahead_of_its_store_and_of_a_m
     assert!(ended.unwrap_err().starts_with("mappings: "));
     assert_eq!(store_files(&setup.state), before);
 }
+
+#[path = "outside_split_tests.rs"]
+mod outside_split_tests;
