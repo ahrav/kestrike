@@ -723,6 +723,9 @@ fn checked(case: &Case, log: &str, code: &Integer, bound: Option<&str>) -> Facts
             let header = python::repr(&Value::String(header.into()));
             refuse! { Mismatch, name, "the violation's trace holds the state header {header}, whose label is no state number" }
         }
+        if read.states.contains_key(&Integer::from(0u64)) {
+            refuse! { Mismatch, name, "the violation's trace holds a state 0, and TLC numbers a trace's states from 1" }
+        }
         trace = Some(read);
     }
     if f.lasso {

@@ -2181,3 +2181,41 @@ fn an_invariant_s_violation_whose_trace_holds_a_back_edge_is_refused() {
     let looped = format!("{FIRST}{second}{back}{COUNTS}");
     assert_eq!(traced(&stray(false), &looped), length(2));
 }
+
+#[test]
+fn a_state_numbered_0_is_refused_where_the_labels_go_unread() {
+    let zero = "State 0: <step>\n/\\ x = 9\n\n";
+    let second = "State 2: <step>\n/\\ x = 1\n\n";
+    let refused = |name: &str| {
+        Err(Refused::Mismatch(format!(
+            "{name}: the violation's trace holds a state 0, and TLC numbers a trace's states from 1"
+        )))
+    };
+    let temporal = stray(false);
+    assert_eq!(
+        traced(&temporal, &format!("{FIRST}{second}{COUNTS}")),
+        length(2)
+    );
+    for states in [
+        format!("{zero}{FIRST}{second}{COUNTS}"),
+        format!("{FIRST}{second}{zero}{COUNTS}"),
+        format!("{FIRST}{second}State 00: <step>\n/\\ x = 9\n\n{COUNTS}"),
+    ] {
+        assert_eq!(traced(&temporal, &states), refused("stray"), "{states}");
+    }
+    let row = recorded_row("a_lasso_is_one_loop", BACK_EDGE);
+    let log = text(get(row, "log"));
+    let first = "State 1: ";
+    assert_eq!(log.matches(first).count(), 1);
+    let ahead = log.replace(first, &format!("{zero}{first}"));
+    assert_eq!(
+        rejudged(row, &ahead).map(|facts| facts.get("lasso").cloned()),
+        refused("broken-progress")
+    );
+    let labelled = "stray: the violation's trace holds 3 states labelled ['0', '1', '2'], not states 1 \
+                    to N in order";
+    assert_eq!(
+        traced(&stray(true), &format!("{zero}{FIRST}{second}{COUNTS}")),
+        Err(Refused::Mismatch(labelled.into()))
+    );
+}
