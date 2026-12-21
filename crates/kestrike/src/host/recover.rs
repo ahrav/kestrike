@@ -42,7 +42,8 @@
 //!   end observed (NO-INVENTED-VALUES). Its phase is never `Held`, which a reader of the report takes for a device
 //!   hold and classes blocked, and never `Parked`, which states a process that still runs ([`Status::parked`]). What
 //!   the agent seals of it and credits for it is the agent's rule (REPORT-PER-PERIOD in [`agent`](super::agent)),
-//!   and the label it keeps where the custody's release unwinds behind its hand-over is `incarnation::settle`'s.
+//!   and the label it keeps where the custody's release unwinds behind its hand-over is stated with
+//!   `Announce::ended` in `incarnation`.
 
 use super::agent::STALE_US;
 use super::cause::Cause;

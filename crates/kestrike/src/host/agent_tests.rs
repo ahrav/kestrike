@@ -5047,7 +5047,8 @@ fn labels(report: &crate::failover::report::HostReport) -> Vec<(Option<Phase>, O
 /// `Starting`, `Recovering`, `Withdrawn` or `Closing` is sealed with its phase and exit label and leaves the
 /// role missing, and so does one of phase `Serving`, which no end builds; with that rule removed each of those
 /// rows reads the role produced. The agent latches none of these statuses, where it latches a held restart's:
-/// the report sealed past the freshness bound of a row's status holds no entry.
+/// the report sealed past the freshness bound of a row's status holds no entry, also where the status names a
+/// target the synced record supports, as a latch asks.
 #[test]
 fn an_owned_role_whose_one_entry_is_an_early_end_s_reads_missing() {
     let rows = [
@@ -5071,7 +5072,12 @@ fn an_owned_role_whose_one_entry_is_an_early_end_s_reads_missing() {
             report.host.producer_missing, expected,
             "{phase:?} {ended:?}"
         );
-        let mut agent = synced(&[record(1, OWN, Some(11))], &[untenured(phase, ended)]);
+        let listed = record(1, OWN, Some(11));
+        let aimed = Status {
+            target: Some(Target::of(&listed)),
+            ..untenured(phase, ended)
+        };
+        let mut agent = synced(&[listed], &[aimed]);
         let late = sealed_entries(&mut agent, 10 * STALE_US, &[], None);
         assert!(late.is_empty(), "{phase:?}: {late:?}");
     }
