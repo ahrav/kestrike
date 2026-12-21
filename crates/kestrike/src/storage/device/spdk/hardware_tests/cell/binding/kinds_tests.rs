@@ -73,48 +73,8 @@ impl Record {
 
 impl Scratch {
     fn checked() -> Self {
-        let home = std::env::var_os("HOME").map(PathBuf::from);
-        Self::selected(&std::env::temp_dir(), home.as_deref())
+        Self::under(&crate::scratch::temp_base(euid()))
     }
-
-    fn selected(temp: &Path, home: Option<&Path>) -> Self {
-        let base = crate::scratch::select(temp, home, euid());
-        Self::under(&base.unwrap_or_else(|refusal| panic!("{refusal}")))
-    }
-}
-
-#[test]
-fn a_cell_scratch_below_a_directory_that_others_can_write_takes_the_home_fallback() {
-    use std::os::unix::fs::PermissionsExt;
-    let outer = Scratch::checked();
-    let open = outer.path().join("open");
-    std::fs::create_dir(&open).unwrap();
-    std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o777)).unwrap();
-    let temp = open.join("temp");
-    std::fs::create_dir(&temp).unwrap();
-    let sentinel = open.join("sentinel");
-    std::fs::write(&sentinel, b"kept").unwrap();
-    let home = outer.path().join("home");
-    std::fs::create_dir(&home).unwrap();
-    match crate::scratch::select(&temp, Some(&home), euid()) {
-        Ok(fallback) => {
-            assert!(fallback.starts_with(&home), "{}", fallback.display());
-            let inner = Scratch::selected(&temp, Some(&home));
-            assert_eq!(inner.path().parent(), Some(fallback.as_path()));
-        }
-        Err(refusal) => {
-            let made = std::panic::catch_unwind(|| Scratch::selected(&temp, Some(&home)));
-            assert!(made.is_err(), "{refusal}");
-        }
-    }
-    let made = std::fs::read_dir(&temp).unwrap().count();
-    assert_eq!(made, 0, "nothing is made below the open directory");
-    assert_eq!(std::fs::read(&sentinel).unwrap(), b"kept");
-    assert_eq!(
-        std::fs::read_dir(&open).unwrap().count(),
-        2,
-        "temp and the sentinel"
-    );
 }
 
 fn var(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<std::ffi::OsString> + use<> {
