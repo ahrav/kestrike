@@ -32,7 +32,7 @@ use std::path::{Path, PathBuf};
 
 use super::raw::{Opened, Which};
 use super::schedule::{self, Schedule};
-use super::{NAME, derive, plan, record};
+use super::{NAME, arrival, derive, plan, record};
 use crate::measure::workload::Workload;
 use crate::measure::{input, sha256};
 
@@ -108,8 +108,11 @@ of the transport, ended otherwise; a sentence on standard error names, for each 
 otherwise and the count read. A throughput line is the smaller of the volume's and the wire's
 body bytes a second at depth concurrency, with low and high the least and greatest of ten equal parts: the
 file whose part counts fewer bytes gives all three figures, and the volume's where both count the same. A
-rate and its ten parts are taken over a rate part's first saturation_s, the span in which the raw cases
-hold the part at its depth: a row that ends at or behind that span's end counts for no rate. The bound on a
+rate and its ten parts are taken over a rate part's first saturation_s, the span in which the turns begin
+on which the raw cases
+start the part's rows: the volume's case and the wire's in a part of fills hold the part at its depth there,
+and a part of hits of the wire has at most its depth in flight, and the depth again on the first turn on
+which no receipt waits. A row that ends at or behind that span's end counts for no rate. The bound on a
 throughput line holds by record size for each raw rate part a throughput row reads, the volume's and the
 wire's at depth concurrency: where a record size of positive weight has no row that started inside that
 span, or more than one in a thousand of the rows of one record size that started inside it ended otherwise,
@@ -133,6 +136,24 @@ slot time than the bound allows, or where a part at depth concurrency holds no
 counting row that ends inside its saturation_s: no line is printed for it, and one sentence on standard
 error names the cause. Exit 0 says that each line with a value is written whole, and not that seven lines
 are.
+Behind those sentences lines states on standard error the arrival's form of the volume's open part, one
+sentence that says what the figures are and one for each body size of the workload, the classes of one
+body size taken together. The part's rows are walked in the order they started, each against the greatest
+end of the rows before it: a read arrived beside a request in flight where it starts below that end, behind
+a gap shorter than 250 microseconds with none in flight where it starts fewer than 250 microseconds at or
+behind it, idle behind 250 microseconds or more with none in flight from there on, and first or with an
+unknown predecessor where no row stands before it. Every row is a request in the walk, a write and a row
+that did not end ok among them, and beside is read from requests and not from commands, so a large read
+counts as holding between two of its commands. The held read of a run that held one is no row and stands in
+no form: for such a file the first sentence says that each form is of the rows alone and that none says the
+volume was idle. For each form the sentence gives the count of the reads that
+ended ok and the nearest-rank median of their end less their start in microseconds, then the idle share of
+the arrivals whose form is known as a decimal rounded down to a thousandth, the count of the reads that
+ended otherwise, and the lag of a start behind its intended time at its median, its 99th percentile and its
+greatest value over the reads of either outcome; the record's lag_us also takes the writes and can stand
+above that greatest value. A figure that no row gives reads none. The figures are an observation: they
+enter no line and no record, and nothing compares them with another file's. They are ranked in lists of 16
+bytes for each read of the part, which can hold up to twice their rows while they grow.
 lines reads no verdict of a raw case: it judges the two files it is given, and a samples file holds no mark
 of whether its case passed. A raw case writes its samples file under the path it is given with the suffix
 .pending and gives the file that path as its last act, behind every check of its verdict, by a link that
@@ -188,6 +209,18 @@ population alone, so fill-latency-p99 and fill-throughput print no line for it. 
 it holds the header as written and, in the open part of a run that held a read, the held reads by outcome
 under held_read. No line carries a mark of the arm, so for such a file the first sentence on standard error
 names it. A file that states neither is the default run's.
+A volume's file holds the raw volume case's two readings of the volume's statistics page at every part, the
+open reading's lines ahead of the part's opening line and the close reading's behind its closing line, or a
+page line at none, as a file written ahead of those readings does: lines refuses a file that holds a page
+line at some parts alone. A reading that returned a page is three lines: its counters, reads and writes
+apart, with the case's clock at the request and at the return and the driver's sequence number of the
+reading, and the bins of each of the page's two histograms, 64 at the most. A reading that gave no page is
+one line with its reason in words. Behind a reading that did not return or came out of sequence the case
+asks no further page, and
+one line ahead of each later part's open reading states its look at whether the unanswered page command had
+ended. lines holds these lines to their form, their stamps to the case's order, by which a reading that
+returned a page stands outside every part's span, and a look to its place, and compares no two readings.
+The wire's file holds no page line.
 --record FILE creates FILE, which holds no entry, with the mode 0644 at most, so that no group and no other
 account is given write on it whatever the umask, and with one JSON object: both headers and, for each part and
 each operation of the part, the counts by outcome, the median, p90 and p99 in microseconds and the rate of
@@ -197,7 +230,12 @@ counts, the median, p90 and p99 of each class, of the device and of the transpor
 are the ones the latency lines add; and for either file's open part, under lag_us, the largest start of a
 row behind its intended send in microseconds, the device's and the transport's apart; and for each rate
 part of the wire, under lost_share, the share of its slot time that its lost exchanges held, a number of
-three decimals rounded up. The record holds no
+three decimals rounded up; and for each part of the volume, under page_open and page_close, its two
+readings of the statistics page as the file's page lines state them, the stamps, the sequence number, the
+counters and the bins of one that returned a page and failed with the reason in words of one that gave
+none, which a file that holds no page line states of every reading, and under page_look the case's look
+where the part holds one. The record holds the readings as the case took them: no difference of two, no
+queue length and no age of a page. The record holds no
 line's low and high, and none of the counts by record size that the bound on a throughput line reads: a
 line that a bound withholds is named with its counts or its slot times on standard error alone. FILE is
 synced ahead of the
@@ -337,8 +375,9 @@ fn samples(path: &Path) -> io::Result<File> {
 }
 
 /// Reads the volume's and the wire's samples files against `workload` and against `reference`, and derives
-/// the output, with the record where `record` asks for it. The output's last note states the reference, and
-/// so does the record's last member.
+/// the output, with the record where `record` asks for it. The sentences of the two files end with the
+/// arrival's form of the volume's open part, which stands in no line and no record. The output's last note
+/// states the reference, and so does the record's last member.
 ///
 /// # Errors
 ///
@@ -399,6 +438,11 @@ pub fn judged(
     drop(schedule);
     let verdict = derive::derive(workload, &device, &transport);
     let mut notes = verdict.notes().to_vec();
+    notes.extend(arrival::notes(
+        workload.object_bytes(),
+        device.open(),
+        device.held_read().is_some(),
+    ));
     notes.push(format!(
         "reference: the commit {commit} with the patch set {patches}"
     ));

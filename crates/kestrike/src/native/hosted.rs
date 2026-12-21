@@ -269,7 +269,7 @@ pub(super) mod runtime;
 mod runtime_tests;
 mod trust;
 
-pub use config::{Config, ConfigError, Dataplane, PrincipalKey};
+pub use config::{Config, ConfigError, Dataplane, PrincipalKey, Slot};
 pub use handle::{
     Completion, Counters, Handle, Lent, Outcome, Refusal, Refused, Submitted, Taken, Ticket,
 };
@@ -280,7 +280,7 @@ use runtime::{Observer, Rig, Wire};
 use trust::{client_inventory, outside_proc, owned, private, trust};
 
 /// The usage line of every refused command line.
-pub(crate) const USAGE: &str = "usage: kestrike-client serve|start-fail --state <dir> --mappings <bind dir>/mappings --peer <IPv4>:<port> --pool <kind>:<count>x<bytes>... --page 2M|1G --node <n> --reserve <buffers> --descriptors <count> --batch <datagrams> --port <UDP port> --hugepage-dir <dir> --engine-bytes <bytes> --recovery-ms <n> --teardown-ms <n> --no-iommu allowed|refused\n       kestrike-client stop --state <dir> -- <words>\n       kestrike-client check --state <dir>\n       --state and --mappings take absolute paths that read no entry of a proc file system; <bind dir> is the directory kestrike-bind wrote; <kind> is packet-receive, packet-header, read-response, receive-write, maintenance or reservation; --batch takes at most 65535";
+pub(crate) const USAGE: &str = "usage: kestrike-client serve|start-fail --state <dir> --mappings <bind dir>/mappings --peer <IPv4>:<port> --shard <number> --pool <kind>:<count>x<bytes>... --page 2M|1G --node <n> --reserve <buffers> --descriptors <count> --batch <datagrams> --port <UDP port> --hugepage-dir <dir> --engine-bytes <bytes> --recovery-ms <n> --teardown-ms <n> --no-iommu allowed|refused\n       kestrike-client stop --state <dir> -- <words>\n       kestrike-client check --state <dir>\n       --state and --mappings take absolute paths that read no entry of a proc file system; <bind dir> is the directory kestrike-bind wrote; <kind> is packet-receive, packet-header, read-response, receive-write, maintenance or reservation; --batch takes at most 65535";
 
 /// The refusal of a first word that names no step.
 const STEPS: &str = "the first word is serve, stop, start-fail or check";
@@ -369,10 +369,11 @@ const BACKOFF_CEILING_US: u64 = (CONFIRM_REPEATS as u64 + 2) * RETRY_US;
 const SILENCE_FLOOR_US: u64 = RETRY_US;
 
 /// The words a start takes.
-pub(crate) const START_WORDS: [&str; 15] = [
+pub(crate) const START_WORDS: [&str; 16] = [
     "--state",
     "--mappings",
     "--peer",
+    "--shard",
     "--pool",
     "--page",
     "--node",
@@ -441,14 +442,18 @@ pub(crate) enum Step {
 }
 
 /// What a start's words give: the client's state directory, the mappings
-/// file, every field of the dataplane's configuration and the engine
-/// budget's limit.
+/// file, the shard its one slot declares, every field of the dataplane's
+/// configuration and the engine budget's limit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Start {
     pub state: PathBuf,
     /// The `mappings` file of the directory `kestrike-bind` wrote.
     pub mappings: PathBuf,
     pub peers: Vec<(Ipv4Addr, u16)>,
+    /// The shard number the client's one slot declares. The words' grammar
+    /// takes any number; the configuration's checks refuse zero, which is no
+    /// shard number.
+    pub shard: u32,
     pub pools: Vec<PoolSpec>,
     pub page: HugepageSize,
     pub nodes: NodeMask,
@@ -511,7 +516,8 @@ impl Start {
     /// The hosted client's configuration of these words, with the program's
     /// own values for what the words do not give: its principal, key and
     /// epoch, one engine client of one request slot and a batch of one, whose
-    /// fetch ladder is the engine's two defaults by name, a table of that one
+    /// fetch ladder is the engine's two defaults by name, one slot that holds
+    /// that client's endpoint under the words' shard number, a table of that one
     /// entry with a metadata cap of zero and a body cap of one byte, [`TURN`]
     /// as the period of the polling thread's idle turns, and the program's
     /// own session policy. The words' budget is the limit of the start's one
@@ -559,6 +565,10 @@ impl Start {
             key: PrincipalKey::from_bytes(KEY),
             key_epoch: KEY_EPOCH,
             clients: vec![client],
+            slots: vec![Slot {
+                shard: self.shard,
+                endpoints: vec![0],
+            }],
             entries: SLOTS,
             metadata_cap: 0,
             body_cap: 1,
@@ -690,6 +700,7 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Step, St
             state: words.path("--state")?,
             mappings,
             peers: words.each("--peer", peer)?,
+            shard: words.parsed("--shard", number)?,
             pools: words.each("--pool", pool)?,
             page: words.parsed("--page", |size| match size {
                 "2M" => Some(HugepageSize::TwoMiB),

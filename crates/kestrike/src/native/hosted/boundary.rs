@@ -131,8 +131,8 @@ mod verification {
 
 pub use abi::{
     ABSENT, Client, Config, CountersRecord, HandleToken, LIST_CAP, OK, PANICKED, PATH_CAP, PRESENT,
-    Peer, Pool, REFUSED, RuntimeToken, START_CONFIG_RECORD, START_STARTED, StartResult, StopReport,
-    VERSION, no_iommu, no_iommu_of, outcome, page, page_of, pool_kind, pool_kind_of, presence,
-    release_stage, start_error,
+    Peer, Pool, REFUSED, RuntimeToken, START_CONFIG_RECORD, START_STARTED, Slot, StartResult,
+    StopReport, VERSION, no_iommu, no_iommu_of, outcome, page, page_of, pool_kind, pool_kind_of,
+    presence, release_stage, start_error,
 };
 pub use calls::{Guarded, counters, guarded, handle, now_us, start, stop, version};
