@@ -568,7 +568,8 @@ fn the_reload_of_a_format_3_file_leaves_a_whole_format_2_file_of_the_source_s_sl
     let marks = reloaded.iter().flat_map(|mark| mark.marks.values());
     let kept = marks.filter(|mark| mark.seen.0.is_some()).count();
     assert_eq!(kept, 0, "the reload keeps no presence of a format 3 file");
-    // The handle opened ahead of the reload still holds the format 3 file, which the record's rename left with
+    // The handle opened ahead of the reload still holds the format 3 file, which the record's publication left
+    // with
     // no name: the reload wrote nothing into it.
     let held = file.metadata().unwrap();
     let untouched = (held.modified().unwrap() == past, held.len());
@@ -612,7 +613,8 @@ fn the_reload_of_a_format_3_file_leaves_a_whole_format_2_file_of_the_source_s_sl
 
 /// The file a reload records over a format 3 file reads mode 0600 under a umask that takes the owner's write bit
 /// from the mode a create asks for, so the next load and reload admit it, and so does the file of a whole record.
-/// Each record's staging file reads that mode where the record's rename finds it, so a stop behind the rename
+/// Each record's staging file reads that mode where the record's rename step finds it, so a stop behind the
+/// publication
 /// leaves a file at the path that the next load admits.
 /// The case runs in a child of its own, since a umask is the whole process's.
 #[test]
@@ -733,7 +735,8 @@ fn a_converting_reload_whose_record_s_change_of_mode_does_not_take_is_refused_wi
 
 /// A record and a converting reload read the file their writer returns once, ahead of keeping it: its mode and
 /// its own link count, behind its publication. A staged file that gains a second name, and one whose mode
-/// changes, between the writer's link of the staging name and its rename is published by the rename, and the
+/// changes, between the writer's link of the staging name and its publication is published as the change left
+/// it, and the
 /// call returns `PermissionDenied` with no cause of the writer's. The new file stands at the path as the change
 /// left it, a file the log's own reload refuses. The next record replaces it and succeeds. The count read is
 /// the new file's: a record over a file that has a second name succeeds and leaves that name its file.
@@ -1728,19 +1731,23 @@ fn a_table_of_one_slot_past_the_most_is_refused_in_either_format() {
     assert!(taken < 1 << 20, "format 3: {taken} bytes");
 }
 
-/// A crash inside the reload's record leaves one whole file under the path: before the writer's rename the
-/// format 3 file the reload read, with the staged format 2 file beside it, and behind the rename the format 2
+/// A crash inside the reload's record leaves one whole file under the path: ahead of the writer's publication
+/// the format 3 file the reload read, with the staged format 2 file beside it, and behind the publication the
+/// format 2
 /// file. Each loads the marks, and behind the sweep of an open a reload over each leaves the format 2 file and no
 /// staged sibling. Beside a staged file that is empty or another log's, the sweep of an open takes the staged
 /// file away and the reload then leaves the format 2 file and no staged sibling. Beside a staged file that does
 /// not decode, the sweep keeps it, the reload is refused `AlreadyExists` with both files as they stand, and the
 /// format 3 file still loads the marks. Both openers of a log, the soak store's and the reconciler's state
 /// directory's, sweep ahead of any reload and refuse the open on an entry the sweep keeps, so neither reaches
-/// that refused reload. A record that fails at a step ahead of its rename returns that step's error with the
-/// format 3 file in place; one whose directory sync fails behind the rename returns the unconfirmed sync with
+/// that refused reload. A record that fails at a step ahead of the end of its publication returns that step's
+/// error with the
+/// format 3 file in place; one whose directory sync fails behind the publication returns the unconfirmed sync
+/// with
 /// the format 2 file in place, and the next reload returns the marks.
 ///
-/// The images are what a running process reads under the two names at the record's rename and at its directory
+/// The images are what a running process reads under the two names at the record's rename step, which moves
+/// the staged file ahead of the exchange, and at its directory
 /// open, and each failure is an error given to a step ahead of its call: the case kills no process, cuts no
 /// power and replays no block. Until the directory sync returns, a power loss can still leave the first image,
 /// the format 3 file with a staged sibling, which the case loads as well; and both images hold the marks the
@@ -1844,13 +1851,17 @@ fn a_crash_or_a_failure_inside_the_reload_s_record_leaves_a_whole_file_that_load
         std::fs::remove_file(&staged).unwrap();
     }
 
-    // Each step with whether the record's rename ran ahead of it.
+    // Each step with whether the record's publication ran ahead of it. A record that fails at its exchange, or
+    // at its look at the entry the exchange displaced, leaves the format 3 file at the path, with nothing at
+    // the staging name or at the displaced name.
     let steps = [
         (RecordStep::Create, false),
         (RecordStep::Write, false),
         (RecordStep::FileSync, false),
         (RecordStep::Link, false),
         (RecordStep::Rename, false),
+        (RecordStep::Exchange, false),
+        (RecordStep::Probe, false),
         (RecordStep::DirectoryOpen, true),
         (RecordStep::DirectorySync, true),
     ];
@@ -1864,7 +1875,8 @@ fn a_crash_or_a_failure_inside_the_reload_s_record_leaves_a_whole_file_that_load
         }));
         let failed = FileLog::new(path.clone()).unwrap().reload();
         SCRIPT.set(None);
-        // A step ahead of the rename fails with its own error, and the directory's with the unconfirmed sync.
+        // A step ahead of the publication's end fails with its own error, and the directory's with the
+        // unconfirmed sync.
         let failed = failed.map_err(|error| {
             let unsynced = crate::bind::Unsynced::of(&error);
             (unsynced, error.raw_os_error())
@@ -1872,8 +1884,16 @@ fn a_crash_or_a_failure_inside_the_reload_s_record_leaves_a_whole_file_that_load
         let error = (renamed, (!renamed).then_some(libc::EIO));
         assert_eq!(failed, Err(error), "{step:?}");
         let file = if renamed { V2 } else { V3 };
-        let left = (std::fs::read(&path).unwrap() == file, staged.exists());
-        assert_eq!(left, (true, false), "{step:?}: one whole file stands");
+        let left = (
+            std::fs::read(&path).unwrap() == file,
+            staged.exists(),
+            directory.join("mark.displaced").exists(),
+        );
+        assert_eq!(
+            left,
+            (true, false, false),
+            "{step:?}: one whole file stands"
+        );
         let next = FileLog::new(path.clone()).unwrap().reload().map_err(kind);
         assert_eq!(next.as_ref(), Ok(&expected), "{step:?}: the next reload");
     }
@@ -1885,8 +1905,10 @@ fn a_crash_or_a_failure_inside_the_reload_s_record_leaves_a_whole_file_that_load
 /// writer's look at that name, the record makes no rename: the reload returns an error of kind `Other` that
 /// keeps the writer's cause, or, where the writer attached none, the operating system's error of the refused
 /// call as its cause; the format 3 file stands, and behind the opener's sweep of the staging name the next
-/// reload returns the marks. A file that takes the staging name between the writer's look at it and the rename
-/// is installed by the rename; the writer's look behind the rename finds it, and the reload returns `NotFound`,
+/// reload returns the marks. A file that takes the staging name between the writer's look at it and the
+/// record's move of the staged file is moved to the displaced name and exchanged into the path; the writer
+/// finds the entry it displaced to be the file the reload read and unlinks it, its look behind the publication
+/// finds the path naming another file than the one it wrote, and the reload returns `NotFound`,
 /// as it does where its own look at the path finds another file.
 #[test]
 fn a_refusal_of_the_reload_s_record_over_its_staging_entry_is_told_from_a_refusal_of_the_log() {
@@ -2240,7 +2262,7 @@ fn a_record_replaces_whatever_file_its_path_names_at_its_rename() {
     std::fs::remove_dir_all(&directory).unwrap();
 }
 
-/// The record of a converting reload renames, in the directory the writer opens, only where the record's name
+/// The record of a converting reload publishes, in the directory the writer opens, only where the record's name
 /// there links the file the reload read. With the log's directory replaced behind the reload's read by one that
 /// holds another log's file under the name, or none, the record is refused `NotFound`: the other directory keeps
 /// its file, bytes and inode, and gains no entry, and the file read stands where its directory went. With the
@@ -2322,7 +2344,7 @@ fn a_converting_reload_s_record_is_refused_in_a_directory_whose_entry_is_not_the
 /// ahead of the record's rename: a file renamed aside stays under its new name with nothing put at the path, and
 /// a file another writer renamed over the path stays in place. That holds where the path changes ahead of the
 /// staged file's create and where it changes behind the staged file's write, at its sync: the writer looks at
-/// the name behind that sync. A file renamed over the path behind the writer's look at the name it renamed onto
+/// the name behind that sync. A file renamed over the path behind the writer's look at the name it published at
 /// refuses the reload `NotFound` as well, since a later load of the path reads that file. The control reloads
 /// and leaves the format 2 file.
 ///
