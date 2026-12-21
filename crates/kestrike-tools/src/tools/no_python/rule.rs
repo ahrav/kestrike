@@ -331,7 +331,8 @@ fn spells(held: &[u8]) -> (bool, bool) {
 /// one [`starts`] reads, `python` alone or with a version, and such a line holds one of three
 /// forms:
 ///
-/// - the one argument of a `Command::new`, behind any `&`: a string literal that spells the name,
+/// - the one argument of a `Command::new`, behind any `&` and with or without a comma behind it:
+///   a string literal that spells the name,
 ///   alone or as the last part of a path, or a constant or static of this source whose value is
 ///   such a literal;
 /// - the value of a constant or static: a string literal that spells an absolute path whose last
@@ -416,7 +417,9 @@ pub fn launches(held: &[u8]) -> Vec<&[u8]> {
             Some(Piece::Word(constant)) => constants.contains(constant),
             _ => text(given).is_some_and(program),
         };
-        if started && mark(given + 1, b')') {
+        // A comma may stand behind the one argument, as rustfmt writes a call it breaks.
+        let closes = given + 1 + usize::from(mark(given + 1, b','));
+        if started && mark(closes, b')') {
             named.insert(pieces[given].0);
         }
     }

@@ -659,6 +659,20 @@ fn a_start_names_the_interpreter_by_a_literal_or_by_a_constant_of_its_source() {
     // One line with two forms is one finding.
     let twice = "const P: &str = \"/usr/bin/python3\"; fn run() { Command::new(P); }";
     assert_eq!(launched(twice), [twice]);
+    // A comma behind the one argument, as rustfmt writes a call it breaks, ends no form. A reader
+    // that asks for the closing parenthesis directly behind the argument passes all three.
+    let broken = "fn run() {\n    let child = Command::new(\n        \"/usr/local/bin/python3\",\n    )\n    \
+                  .spawn();\n}\n";
+    assert_eq!(launched(broken), ["        \"/usr/local/bin/python3\","]);
+    assert_eq!(
+        launched("fn run() {\n    Command::new(\"python3\",);\n}\n"),
+        ["    Command::new(\"python3\",);"]
+    );
+    let listed = "const NAME: &str = \"python3\";\n\nfn run() {\n    Command::new(&NAME, );\n}\n";
+    assert_eq!(launched(listed), ["    Command::new(&NAME, );"]);
+    // A second argument is no comma behind the one argument: the call is another function's.
+    let two = "fn run() {\n    Command::new(\"python3\", \"-c\");\n}\n";
+    assert_eq!(launched(two), [] as [&str; 0]);
 }
 
 #[test]
