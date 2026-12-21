@@ -5851,7 +5851,11 @@ fn a_stop_request_set_inside_the_bring_up_s_last_reading_ends_it_short_of_live()
 /// The agent of the host that owns `world`'s volume, sealing a report a status period at most, with the
 /// placement its turns sync over.
 fn agent_of(world: &World) -> (Agent, [(Host, Partition); 4]) {
-    let own = shard_now(&world.store).owner;
+    agent_at(shard_now(&world.store).owner)
+}
+
+/// The agent of host `own`, as [`agent_of`] builds it for the host that a world's shard record names owner.
+fn agent_at(own: Host) -> (Agent, [(Host, Partition); 4]) {
     let peers = [c_host(), host(21), host(22)];
     let agent = Agent::new(
         &HostGate::qualified(),
@@ -5926,13 +5930,17 @@ fn a_park_with_no_served_tenure_reads_silent_to_the_agent_past_the_restart_grace
 /// names another shard, while the shard record still names this host owner and that volume active, parks on a
 /// parked status with the label `retired` and no tenure, target or entry, so the agent reads the process neither
 /// silent nor held, seals no entry of it and reads no flip request. The agent syncs two records here, the
-/// offending shard's and a second shard's that names the same owner with a standby on another host, and turns in
+/// offending shard's and a second shard's that names this host owner with a standby on another host, and turns in
 /// each call of `park`, half a restart grace apart, over the status the link's cell holds and the status the
 /// second shard's process sends in that turn. While the second process serves, the host reads healthy past the
-/// grace. The park hides no silence and no hold of that process: the host reads unhealthy once its last status
+/// grace, under a shard record at `E = 0` and under one past it, where a standby can stand designated. The park
+/// hides no silence and no hold of that process: the host reads unhealthy once its last status
 /// is older than the grace, and in the turn it reports `Held`. Every other retired role still publishes nothing
-/// behind its `Starting` status and reads silent past the grace: a retired volume that the shard record names
-/// active, and another shard's name under a shard record that names another owner or another active volume.
+/// behind its `Starting` status. A retired volume that the shard record names active, and another shard's name
+/// on a volume the shard record does not name active, read silent past the grace. Under a shard record that names
+/// another owner the park publishes nothing either, and this host reads healthy: the agent is this host's in
+/// every row, and the process of a shard whose record names another host owner is no owner's process here
+/// (HOST-HEALTH), so its silence is none of this host's.
 #[test]
 fn a_park_behind_another_shard_s_name_on_the_owned_active_volume_keeps_the_host_healthy_while_holds_and_silence_count()
  {
@@ -5960,6 +5968,11 @@ fn a_park_behind_another_shard_s_name_on_the_owned_active_volume_keeps_the_host_
         active: VolumeId::new("vol-0c").unwrap(),
         ..owned
     };
+    // The same owner past `E = 0`, where a standby can stand designated.
+    let later = ShardRecord {
+        attempts: 4,
+        ..owned
+    };
     let (serves, holds) = (Some(Phase::Serving), Some(Phase::Held));
     // What the second process sends in each of the four turns, and the health bit behind each turn. The first
     // status of a process reaches the agent in the first turn, and the fourth turn is the first whose time is
@@ -5971,10 +5984,11 @@ fn a_park_behind_another_shard_s_name_on_the_owned_active_volume_keeps_the_host_
     // The shard record, the volume record, the second process, whether the park publishes, and the bit.
     let rows = [
         (owned, &stamped, serving, true, healthy),
+        (later, &stamped, serving, true, healthy),
         (owned, &stamped, falls_silent, true, silent_at_last),
         (owned, &stamped, then_holds, true, held_at_third),
         (owned, &retired, serving, false, silent_at_last),
-        (elsewhere, &stamped, serving, false, silent_at_last),
+        (elsewhere, &stamped, serving, false, healthy),
         (unnamed, &stamped, serving, false, silent_at_last),
     ];
     for (at, (record, volume, sends, publishes, healthy)) in rows.into_iter().enumerate() {
@@ -5983,8 +5997,10 @@ fn a_park_behind_another_shard_s_name_on_the_owned_active_volume_keeps_the_host_
             ..World::fresh()
         };
         let link: &'static Link = Box::leak(Box::default());
-        let (mut agent, placement) = agent_of(&world);
-        let second = record_of(another.get(), record.owner.get(), Some(c_host().get()));
+        // The agent is this host's, which runs the incarnation, whatever owner the row's record names, and the
+        // second shard's record names this host owner, so the bit read is this host's.
+        let (mut agent, placement) = agent_at(holder.host);
+        let second = record_of(another.get(), holder.host.get(), Some(c_host().get()));
         let read = Rc::new(RefCell::new(Vec::new()));
         let (reading, mut now, mut sends) = (Rc::clone(&read), 0, sends.into_iter());
         let mut turn = move || {
