@@ -2972,3 +2972,6 @@ fn on_an_atomic_area_a_withdrawal_that_wins_ahead_of_the_refusal_keeps_the_check
         "premise: a withdrawal landed ahead of the refusal's publication"
     );
 }
+
+#[path = "outside_starts_tests.rs"]
+mod outside_starts_tests;
