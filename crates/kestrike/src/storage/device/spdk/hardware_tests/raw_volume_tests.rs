@@ -5248,7 +5248,10 @@ fn a_device_lost_beside_an_outstanding_page_command_ends_the_run_at_the_next_par
 /// PAGE: a page of 64 bins of the longest figures in each histogram, with every counter and both stamps at
 /// the last value 64 bits hold, gives no line above 4,096 bytes, the longest line the tool's reader takes. A
 /// line of bins is its name, 64 bins of two bounds of 20 digits and a count of 10, and 63 commas: 3,543 bytes
-/// for the reads and 3,544 for the writes.
+/// for the reads and 3,544 for the writes. The reading takes three reads of the clock, its request's and one
+/// behind each of its two service calls, of which the second publishes the page. Every read returns one
+/// stamp, so no read crosses the bound, and the clock ends the case at a fourth read: a page that is not
+/// published fails the case there.
 #[test]
 fn a_page_of_the_longest_figures_fits_the_reader_s_line() {
     let (arena, mut disk) = scripted("longest", 256 << 10);
@@ -5256,7 +5259,13 @@ fn a_page_of_the_longest_figures_fits_the_reader_s_line() {
     let longest = page_bytes([u64::MAX; 11], &bins, &bins);
     SCRIPT.with_borrow_mut(|script| script.page = Some(Box::new(longest)));
     let (mut rig, mut pages) = paged_rig(&mut disk, &arena);
-    let lines = rig.page(&mut pages, "close", &|| u64::MAX);
+    let reads = Cell::new(0);
+    let clock = || {
+        let read = reads.replace(reads.get() + 1);
+        assert!(read < 3, "the clock is read a fourth time for one reading");
+        u64::MAX
+    };
+    let lines = rig.page(&mut pages, "close", &clock);
     let lengths: Vec<usize> = lines.lines().map(str::len).collect();
     assert_eq!(lengths[1..], [3543, 3544]);
     assert!(lengths.iter().all(|length| *length <= 4096));
