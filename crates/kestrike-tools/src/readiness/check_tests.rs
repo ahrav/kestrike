@@ -1381,7 +1381,7 @@ fn a_check_starts_the_stand_ins_alone() {
         .map(|line| word(Some(line), "a declaration"))
         .collect();
     let shim = module_stand_ins(&shims, &declared);
-    fs::copy(&shim.python, shims.join("python3")).expect("python3 is copied");
+    fs::hard_link(&shim.python, shims.join("python3")).expect("python3 is a second name");
     let mut environ = tracked_tree::environ();
     let host = std::env::var_os("PATH").expect("the test run has a PATH");
     script(
