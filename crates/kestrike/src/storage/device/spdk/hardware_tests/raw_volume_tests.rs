@@ -5030,6 +5030,34 @@ fn a_reading_that_does_not_return_is_followed_by_a_look_at_each_later_part() {
     assert_eq!(asked(), 1, "none behind the one that did not return");
 }
 
+/// The line of a part's close reading that the case did not ask, byte for byte.
+const UNASKED_CLOSE: &str = r#"{"page":"close","state":"unasked","failed":"no page is asked behind a reading that did not return or came out of sequence"}"#;
+
+/// The samples file of a run of the fixture's plan, at a transfer of 256 KiB, that ended behind its open
+/// part, byte for byte: the header, the one line `opened` of the part's open reading, the part's own lines
+/// with the stamps and the rows that [`parts`] reads of `text`, and the one line `closed` of its close
+/// reading. A case compares its unfiltered file with it, so a line more, of the part the run ended in or of
+/// any other, a line less or a reading's line of other bytes fails the case.
+fn open_part_alone(text: &str, (opened, closed): (&str, &str)) -> String {
+    let read = parts(text);
+    let open = read.first().expect("the file holds its open part");
+    let mut alone = header(256 << 10, 1, PLAN_SHA256, TAPE_SHA256);
+    let begin_us = open.begin_us;
+    alone.push_str(&format!(
+        "\n{opened}\n{{\"part\":\"open\",\"depth\":0,\"begin_us\":{begin_us}}}\n"
+    ));
+    for (intended_us, start_us, end_us, op, class, outcome) in &open.rows {
+        alone.push_str(&format!(
+            "[{intended_us},{start_us},{end_us},\"{op}\",{class},\"{outcome}\"]\n"
+        ));
+    }
+    let end_us = open.end_us;
+    alone.push_str(&format!(
+        "{{\"part\":\"open\",\"end_us\":{end_us}}}\n{closed}\n"
+    ));
+    alone
+}
+
 /// GONE: a device lost between two parts, behind a boundary at which no call of the driver fails, ends the run
 /// with a refusal at the next part's first submit. The open part's open reading is published by the service
 /// call whose clock read stands at the reading's bound, so it is written as one that did not return and the
@@ -5068,11 +5096,14 @@ fn a_device_lost_behind_a_quiet_boundary_ends_the_run_at_the_next_part_s_first_s
                    with the code 6, with no data command outstanding";
     assert_eq!(ended, Err(refusal.to_owned()));
     let text = String::from_utf8(out.text).unwrap();
-    let named: Vec<_> = parts(&text).into_iter().map(|part| part.name).collect();
-    assert_eq!(named, ["open"]);
-    // The file holds no line of `read-1`, its look among them: it ends with the open part's close reading.
-    let tail = text.lines().last().unwrap();
-    assert!(!text.contains("page_look") && tail.starts_with("{\"page\":\"close\","));
+    // The file holds no line of `read-1`, its look among them: unfiltered, it is the header and the open
+    // part between its two readings, byte for byte. The open reading was asked three reads of the clock and
+    // one bound ahead of the part's begin.
+    let asked_us = parts(&text)[0].begin_us - PAGE_BOUND_US - 3000;
+    let opened = format!(
+        "{{\"page\":\"open\",\"state\":\"unanswered\",\"failed\":\"the reading asked at {asked_us} did not return inside 1000000 microseconds\"}}"
+    );
+    assert_eq!(text, open_part_alone(&text, (&opened, UNASKED_CLOSE)));
     let reasons: Vec<_> = readings(&text)
         .iter()
         .map(|page| page["failed"].as_str().unwrap().to_owned())
@@ -5133,11 +5164,10 @@ fn a_device_lost_behind_a_reading_out_of_sequence_ends_the_run_at_the_next_part_
                    with the code 6, with no data command outstanding";
     assert_eq!(ended, Err(refusal.to_owned()));
     let text = String::from_utf8(out.text).unwrap();
-    let named: Vec<_> = parts(&text).into_iter().map(|part| part.name).collect();
-    assert_eq!(named, ["open"]);
-    // The file holds no line of `read-1`, its look among them: it ends with the open part's close reading.
-    let tail = text.lines().last().unwrap();
-    assert!(!text.contains("page_look") && tail.starts_with("{\"page\":\"close\","));
+    // The file holds no line of `read-1`, its look among them: unfiltered, it is the header and the open
+    // part between its two readings, byte for byte.
+    let opened = "{\"page\":\"open\",\"state\":\"out-of-sequence\",\"failed\":\"the reading came out of sequence, as number 2 behind number 0\"}";
+    assert_eq!(text, open_part_alone(&text, (opened, UNASKED_CLOSE)));
     let stated = |page: &serde_json::Value, member: &str| page[member].as_str().unwrap().to_owned();
     let read: Vec<_> = readings(&text)
         .iter()
