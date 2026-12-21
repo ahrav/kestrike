@@ -7,6 +7,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
 use std::ffi::c_void;
 use std::ptr::NonNull;
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
 
 use spdk_sys as sys;
@@ -124,19 +125,21 @@ pub(super) struct Script {
     pub(super) detaching: Option<Box<dyn FnOnce()>>,
     /// The next connect runs the callback once it has recorded its options, before it answers.
     connecting: Option<Box<dyn FnOnce()>>,
+    /// The next call matching the stored `Call` waits on [`Paused`] after `record` logs it.
+    entering: Option<(Call, Paused)>,
     /// Raw NVMe status words for the next completions; an empty queue answers success.
     pub(super) status: VecDeque<u16>,
     /// Accepted log-page commands awaiting an admin poll: callback, argument and payload.
     admin: VecDeque<(sys::spdk_nvme_cmd_cb, *mut c_void, *mut c_void)>,
     /// When `log_page_held` is true, admin polls leave accepted log-page commands queued. A successful detach runs
     /// their callbacks.
-    log_page_held: bool,
+    pub(super) log_page_held: bool,
     /// The page an admin poll copies into each completed log-page command's payload.
-    page: Option<Box<[u8; 4096]>>,
+    pub(super) page: Option<Box<[u8; 4096]>>,
     /// Results for the next log-page submits; an empty queue answers 0.
-    log_page_rc: VecDeque<i32>,
+    pub(super) log_page_rc: VecDeque<i32>,
     /// Raw NVMe status words for the next log-page completions; an empty queue answers success.
-    admin_status: VecDeque<u16>,
+    pub(super) admin_status: VecDeque<u16>,
     /// Results for the next admin polls in place of the completed count.
     pub(super) admin_rc: VecDeque<i32>,
     /// Queued I/O callbacks, oldest first, each admin poll runs with success status; the count persists across polls until a test resets it.
@@ -351,10 +354,67 @@ pub(super) fn namespace_handle(nsid: u32) -> usize {
 
 /// Logs `call` with the address of the controller, namespace or qpair handle it named.
 fn record(call: Call, handle: usize) {
-    SCRIPT.with_borrow_mut(|script| {
+    let paused = SCRIPT.with_borrow_mut(|script| {
         script.calls.push(call);
         script.handles.push(handle);
+        script.entering.take_if(|(at, _)| *at == call)
     });
+    if let Some((_, paused)) = paused {
+        paused.wait();
+    }
+}
+
+const PAUSE: Duration = Duration::from_secs(60);
+
+/// The test's half of a one-shot pause of one scripted native call.
+pub(crate) struct Pause {
+    entered: Receiver<()>,
+    resume: Sender<()>,
+}
+
+/// The script's half of a [`Pause`], which [`Scripted::entering`] installs.
+pub(crate) struct Paused {
+    entered: Sender<()>,
+    resume: Receiver<()>,
+}
+
+pub(crate) fn pause() -> (Pause, Paused) {
+    let (entering, entered) = channel();
+    let (resuming, resume) = channel();
+    let pause = Pause {
+        entered,
+        resume: resuming,
+    };
+    let paused = Paused {
+        entered: entering,
+        resume,
+    };
+    (pause, paused)
+}
+
+impl Pause {
+    pub(crate) fn entered(&self) {
+        self.entered
+            .recv_timeout(PAUSE)
+            .expect("the selected scripted call entered its pause");
+    }
+
+    pub(crate) fn resume(self) {
+        self.resume
+            .send(())
+            .expect("the paused call waits for its resume");
+    }
+}
+
+impl Paused {
+    fn wait(self) {
+        self.entered
+            .send(())
+            .expect("the test holds the pause of this call");
+        self.resume
+            .recv_timeout(PAUSE)
+            .expect("the test resumed the paused call");
+    }
 }
 
 /// Logs `answer` for the call recorded last and returns it.
@@ -522,6 +582,12 @@ impl Scripted {
     pub(crate) fn on_admin_poll(hook: Box<dyn FnOnce()>) {
         SCRIPT.with_borrow_mut(|script| script.polling = Some(hook));
     }
+
+    /// After logging, this thread's next call matching `call` signals entry and waits on `paused` for the test
+    /// to resume it.
+    pub(crate) fn entering(call: Call, paused: Paused) {
+        SCRIPT.with_borrow_mut(|script| script.entering = Some((call, paused)));
+    }
 }
 
 // SAFETY: accepted submits queue their callback; completion polls, admin
@@ -550,6 +616,8 @@ impl Scripted {
 // `Script::polling` callback of an admin poll, which runs after the driver's
 // last use of each pointer an earlier Identify read returned. Methods treat
 // controller, namespace and qpair pointers as opaque handles.
+// `Scripted::entering` blocks the calling thread on `paused` until the test
+// resumes the call.
 unsafe impl Native for Scripted {
     unsafe fn connect_options(opts: &mut sys::spdk_nvme_ctrlr_opts, exhid: Option<[u8; 16]>) {
         record(Call::ConnectOptions, 0);
