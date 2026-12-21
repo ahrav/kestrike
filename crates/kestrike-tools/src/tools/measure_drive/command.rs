@@ -71,19 +71,30 @@ Behind a run that closed, dry syncs the data of the samples file it created, rea
 from its start through the handle it holds, whatever entry the path of --samples names by then,
 closes it and then
 prints one line on standard output and nothing else there: samples_sha256, a space and the
-SHA-256 of the file's bytes in 64 lowercase hexadecimal digits, the value that measure-pair
-lines takes as --samples-sha256. A run that ends otherwise prints no such line.
+SHA-256 of the bytes the driver wrote into the file, in 64 lowercase hexadecimal digits, the value
+that measure-pair lines takes as --samples-sha256. The driver's writer counts and hashes the bytes
+the file accepts, and the read, which ends one byte past that count, holds the file to them: a
+file that holds other bytes at that read, more or fewer among them, is not read for its digest,
+which is exit 1 with no line. The handle guards against a replaced path, and the comparison
+against an edit in place ahead of the read. The line promises nothing of the file behind that
+read: it is a receipt of the driver's bytes for the file a reader opens only where no other
+writer holds the samples file from that read on. A run that ends otherwise prints no such line.
 A workload file and a plan are read up to 1 MiB and a tape up to 4 GiB.
 Exit 0 where the plan is printed, or the samples file closed and its line is printed. Exit 1
 where the driver stopped ahead of the closing line or the samples file did not take every byte,
 with the samples file left as the driver wrote it, where the file is not synced, read for its
 digest and closed, or where the plan or the line samples_sha256 is not printed whole: a write of
 it fails, or, where standard output is a regular file, the sync of that file's data behind the
-write, or the close behind that. Exit 2 for a
+write, or the close behind that. A print that fails can leave part or all of the plan or of the
+line samples_sha256 on standard output, so a consumer reads the line behind exit status 0 alone.
+Exit 2 for a
 usage fault, an input that is
 refused or unread, a samples file that is not created (an entry at the path of --samples, or a
 directory of that path that takes no new file), a target other than 64-bit Linux on x86-64 or
 aarch64, and a SIGXFSZ that cannot be caught, with standard output empty and no file created.
+Where SIGXFSZ cannot be caught the command blocks it for the one line it writes on standard
+error; where the block fails as well, that line is written under the action SIGXFSZ had at the
+command's start.
 The command catches SIGXFSZ, so a write that a soft file size limit stops returns its error: a
 samples file, a plan or a line samples_sha256 at the limit is exit 1.";
 
@@ -311,9 +322,14 @@ pub(crate) fn printed(
 
 /// `run` first catches SIGXFSZ for the process, as `measure-pair` does, so a write that a soft
 /// file size limit stops, of the samples file or of standard output where that is a file,
-/// returns an error in place of ending the run by the signal. Where the handler cannot be
+/// returns an error in place of ending the run by the signal. The handler stays installed for
+/// the process behind the return, a usage fault among the returns: a caller that keeps a
+/// handler of its own for SIGXFSZ starts the tool in a child. Where the handler cannot be
 /// installed, `run` blocks SIGXFSZ in the calling thread, writes one line on standard error and
-/// returns 2 ahead of every read.
+/// returns 2 ahead of every read. With the signal blocked, that line's write returns its error
+/// where standard error is a file at its soft file size limit, and the run still returns 2;
+/// where the block fails as well, the line is written under the action SIGXFSZ had at the
+/// tool's start.
 pub fn run(_top: &Path, args: &[OsString]) -> u8 {
     let mut err = io::stderr();
     if let Err(error) = catch_file_size_signal() {

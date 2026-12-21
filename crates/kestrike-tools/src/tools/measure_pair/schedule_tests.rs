@@ -536,8 +536,10 @@ fn each_point_of_the_driver_s_schedule_refuses_the_file_that_differs_in_it() {
         cases.push((lines, whole(COUNTS)));
     }
     let desk = Desk::new();
-    // A row started behind the start of the row after it crowds no slot: without the
-    // comparison of the starts each of the two files is taken.
+    // A row started behind the start of the row after it crowds no slot, so the refusal of a
+    // loop that holds more requests in flight than the concurrency does not stand ahead of
+    // the refusal of the starts. The check holds which of the two refusals comes first for
+    // each of the two files, and not that the files otherwise pass.
     for at in [load.start + 4, saturation.start + 4] {
         let add = if at < load.end { 11 } else { 2_501 };
         let later = started_later(&base, at, add);

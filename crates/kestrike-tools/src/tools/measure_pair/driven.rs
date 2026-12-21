@@ -7,9 +7,11 @@
 //! ...},"zero_unix_us":Z,"patches":P,"debug_assertions":B}`. Every stamp of the file is on the
 //! driver's sample clock, which reads
 //! 0 as the driver starts, and `zero_unix_us` is the client's wall clock read in the call
-//! directly behind the reading that is that clock's 0, in microseconds since the Unix epoch: it
-//! places an event of another host among the requests to within the gap between the two
-//! readings. No
+//! directly behind the reading that is that clock's 0, in microseconds since the Unix epoch:
+//! the client's wall clock at its sample clock's zero, to within the gap between the two
+//! readings. It places an event that is stamped on the client's wall clock among the requests.
+//! It bounds no other host's clock: a reader that places another host's event bounds that
+//! host's offset from the client's clock, and its drift, apart. No
 //! figure reads it, and the reader holds it to a whole number alone. `RUN` is the name of the run,
 //! a text, which no figure reads either: the record of `--record` names it and the members as
 //! the header states them. `debug_assertions` is
