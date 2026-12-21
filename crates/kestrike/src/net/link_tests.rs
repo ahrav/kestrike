@@ -533,13 +533,30 @@ fn a_swapped_delivery_pair_is_no_replay() {
     assert!(!first.replayed_by(&swapped));
 }
 
-/// The delivery log holds the manifest's captures; a delivery past them
-/// sets its overflow flag, and an overflowed log replays nothing, itself
-/// included.
+/// The delivery log holds the manifest's captures, also on a link told to
+/// keep more; a delivery past them sets its overflow flag, and an
+/// overflowed log replays nothing, itself included. A link told to keep
+/// fewer holds that many and overflows on the next delivery.
 #[test]
 fn an_overflowed_delivery_log_fails_the_comparison() {
-    let (mut near, mut far, net) = network(16, 8384, 0, [Faults::default(); 2]);
     let pool = test_pool(8, 1).unwrap();
+    let (mut near, mut far, net) = network(16, 8384, 0, [Faults::default(); 2]);
+    net.borrow_mut().keep_deliveries(2);
+    for (turn, kept, past) in [
+        (0u64, vec![0], false),
+        (1, vec![0, 1], false),
+        (2, vec![0, 1], true),
+    ] {
+        net.borrow_mut().advance(turn);
+        assert_eq!(near.send(&[plain(&turn.to_le_bytes())]), Ok(1));
+        drain_with_pool(&mut far, &pool);
+        let net = net.borrow();
+        let (deliveries, overflow) = net.deliveries();
+        let logged: Vec<u64> = deliveries.iter().map(|delivery| delivery.ordinal).collect();
+        assert_eq!((logged, overflow), (kept, past), "turn {turn}");
+    }
+    let (mut near, mut far, net) = network(16, 8384, 0, [Faults::default(); 2]);
+    net.borrow_mut().keep_deliveries(usize::MAX);
     for turn in 0..=super::rules::MANIFEST.captures as u64 {
         net.borrow_mut().advance(turn);
         assert_eq!(near.send(&[plain(&turn.to_le_bytes())]), Ok(1));

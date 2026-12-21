@@ -353,11 +353,12 @@ pub(crate) struct Net<'a> {
     /// Messages the link carried, the next one's ordinal.
     carried: u64,
     /// Every datagram that reached its receiving end, delivered, truncated
-    /// or missed at an empty ring, in order, at most the manifest's
-    /// captures; a datagram a kill or a clear drops in flight never reaches
-    /// it.
+    /// or missed at an empty ring, in order, at most `deliveries_kept`; a
+    /// datagram a kill or a clear drops in flight never reaches it.
     deliveries: Vec<Delivery>,
-    /// A delivery past the manifest's captures was left unlogged.
+    /// The most deliveries the log holds, at most the manifest's captures.
+    deliveries_kept: usize,
+    /// A delivery past `deliveries_kept` was left unlogged.
     deliveries_overflow: bool,
     /// The next send fails with no origin the harness can name.
     unattributed: bool,
@@ -449,6 +450,14 @@ impl<'a> Net<'a> {
         self.limits = limits;
     }
 
+    /// Holds the delivery log at `kept` deliveries, or at the manifest's
+    /// captures when `kept` passes them. A delivery past the bound is
+    /// neither hashed nor logged and marks the log incomplete, so a world
+    /// that reads no delivery log keeps none with a bound of zero.
+    pub(crate) fn keep_deliveries(&mut self, kept: usize) {
+        self.deliveries_kept = kept.min(MANIFEST.captures);
+    }
+
     /// Replaces the rule chain every later send runs.
     pub(crate) fn set_rules(&mut self, rules: Chain) {
         self.rules = rules;
@@ -478,14 +487,14 @@ impl<'a> Net<'a> {
         &self.damaged
     }
 
-    /// The ordered delivery log, and whether a delivery past the
-    /// manifest's captures went unlogged, which leaves the log incomplete.
+    /// The ordered delivery log, and whether a delivery past the log's
+    /// bound went unlogged, which leaves the log incomplete.
     pub(crate) fn deliveries(&self) -> (&[Delivery], bool) {
         (&self.deliveries, self.deliveries_overflow)
     }
 
     fn log(&mut self, toward: usize, ordinal: u64, bytes: (&[u8], usize), landed: Landed) {
-        if self.deliveries.len() < MANIFEST.captures {
+        if self.deliveries.len() < self.deliveries_kept {
             self.deliveries
                 .push(Delivery::of(toward, ordinal, bytes, landed));
         } else {
@@ -1078,6 +1087,7 @@ pub(crate) fn network_later<'a>(
         draw_error: None,
         carried: 0,
         deliveries: Vec::new(),
+        deliveries_kept: MANIFEST.captures,
         deliveries_overflow: false,
         unattributed: false,
     }));

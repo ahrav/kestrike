@@ -3805,8 +3805,12 @@ fn nest<'c>(
             let mut known = Registry::new(registry);
             // The object every scene's owner publishes before the run.
             known.register(key(1), Label(1), 0, payload(1000, 1));
+            // The cluster world reads no delivery log, so its links keep
+            // none and hash no delivered datagram for one.
             for net in &scene.nets {
-                net.borrow_mut().set_limits(link);
+                let mut net = net.borrow_mut();
+                net.set_limits(link);
+                net.keep_deliveries(0);
             }
             let start = scene.turn * LINK_TURN_US;
             let part = Part {
