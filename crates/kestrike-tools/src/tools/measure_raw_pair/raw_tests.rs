@@ -2780,16 +2780,16 @@ pub(crate) fn page_read((asked_us, returned_us, sequence): (u64, u64, u64)) -> P
     })
 }
 
-/// The begin or the end of the part whose opening or closing line is `line`.
+/// The begin or the end of the part whose opening or closing line is `line`: the number of the line's member
+/// `begin_us` or `end_us`, up to the comma or the brace that ends it, whatever member stands behind it.
 fn part_stamp(line: &str) -> u64 {
-    let stamp = line
-        .rsplit_once(':')
-        .expect("a part's line ends with its stamp");
-    let stamp = stamp
-        .1
-        .strip_suffix('}')
-        .expect("a part's line is an object");
-    stamp.parse().expect("a stamp is a number")
+    let named = ["\"begin_us\":", "\"end_us\":"];
+    let (_, stamp) = named
+        .iter()
+        .find_map(|name| line.split_once(name))
+        .expect("a part's line names its stamp");
+    let end = stamp.find([',', '}']).expect("a part's line is an object");
+    stamp[..end].parse().expect("a stamp is a number")
 }
 
 /// A volume's file `text` with both readings of the statistics page at every part, as the raw volume case
