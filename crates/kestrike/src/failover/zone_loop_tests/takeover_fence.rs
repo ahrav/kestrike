@@ -1058,14 +1058,18 @@ fn a_kept_listing_that_shows_the_only_shed_s_instance_is_taken_again_once_a_list
     assert!(!marked(&cell.volume(1), owner), "a mark over a listed shed");
     attachments(&mut cell).retain(|id| id != bound.as_str());
     let removed = cell.now_us;
-    run(&mut cell, standby, TICKS, |cell| {
+    let seen = run(&mut cell, standby, TICKS, |cell| {
         marked(&cell.volume(1), owner)
     });
     assert!(
         marked(&cell.volume(1), owner),
         "no mark within {TICKS} ticks"
     );
-    let mark = cell.now_us;
+    let mark = seen.last().unwrap().0;
+    assert!(
+        mark >= removed + settle,
+        "the mark at {mark}, a settle time {settle} after the removal at {removed} at the earliest"
+    );
     assert!(
         mark <= removed + 2 * settle + 3 * tick,
         "the mark at {mark}, the shed's instance gone from the listing at {removed}"
