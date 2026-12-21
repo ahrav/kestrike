@@ -35,6 +35,9 @@ static const kestrike_pool pools[3] = {
 static const uint32_t nodes[1] = { 0 };
 /* The one owner: 10.0.2.7, base port 9000. */
 static const kestrike_peer peers[1] = { { { 10, 0, 2, 7 }, 9000 } };
+/* The one slot: shard 1, served by the one client, the first of `clients`. */
+static const uint32_t endpoints[1] = { 0 };
+static const kestrike_slot slots[1] = { { endpoints, 1, 1 } };
 /* A path is its bytes with no terminator: the length leaves the NUL out. */
 static const char hugepage_dir[] = "/dev/hugepages";
 static const char mappings[] = "/nonexistent/kestrike/mappings";
@@ -89,6 +92,8 @@ int main(void)
 	config.peers_count = 1;
 	config.clients = &client;
 	config.clients_count = 1;
+	config.slots = slots;
+	config.slots_count = 1;
 	config.hugepage_dir = (const uint8_t *)hugepage_dir;
 	config.hugepage_dir_len = (uint32_t)(sizeof hugepage_dir - 1);
 	config.mappings = (const uint8_t *)mappings;
