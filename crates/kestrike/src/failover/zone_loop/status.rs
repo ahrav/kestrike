@@ -177,7 +177,6 @@ pub enum Blocker {
     CensusFull,
     /// The zone has zero live, active non-owner hosts, or `Zone::opens` refuses every live candidate for a new
     /// attach, including the census slot's own host.
-    /// A deposed owner becomes eligible for standby selection only after its report shows that its tenure has ended.
     NoEligibleHost,
     AttachClosed,
     /// Every remaining candidate lacks recovery or attachment headroom.
