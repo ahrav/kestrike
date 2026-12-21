@@ -6,7 +6,7 @@
 //! its case fails under: one check of `zone_loop::reclaim` removed for the owner's entry.
 
 use crate::failover::attachments::InstanceId;
-use crate::failover::records::{EventKind, Host, VolumeId};
+use crate::failover::records::{ERA, EventKind, Host, VolumeId};
 use crate::failover::zone_loop::actuate::{Outcome, Reason, Verdict};
 use crate::failover::zone_loop::plan::{Step, Survey};
 use crate::failover::zone_loop::reclaim::Sent;
@@ -14,7 +14,7 @@ use crate::failover::zone_loop::reclaim::Sent;
 use super::actuate::{Cell, plant_volume};
 use super::directory::instance;
 use super::takeover_fence::{
-    FRESH_US, TICKS, detach_calls, fenced_cell, marked, nominated_tick, nomination, run,
+    FRESH_US, TICKS, detach_calls, fenced_cell, free_host, marked, nominated_tick, nomination, run,
 };
 use super::world::Event;
 
@@ -408,4 +408,119 @@ fn an_owners_end_with_its_directory_instance_bound_by_another_entry_alarms_bindi
         (ended, cell.volume(1).live(owner)),
         (Some(Verdict::Alarm(Reason::Binding)), Some(seq))
     );
+}
+
+fn first_detach(fence: &mut Fence) {
+    let (standby, owner) = (fence.standby, fence.owner);
+    run(&mut fence.cell, Some(standby), TICKS, |cell| {
+        detach_calls(cell, owner) > 0
+    });
+    assert_eq!(
+        detach_calls(&fence.cell, owner),
+        1,
+        "the clean round asks the detach"
+    );
+}
+
+/// An unbound instance that appears in the detach step's listing after the survey triggers `Alarm(Foreign)` and
+/// blocks the owner's first detach until a clean round.
+#[test]
+fn an_instance_no_entry_binds_in_the_detach_steps_own_listing_holds_the_owners_first_detach() {
+    let (mut fence, survey) = detach_planned();
+    let (volume, owner) = (fence.volume, fence.owner);
+    fence.cell.fixture.world.attach(volume, unrecorded());
+    let outcomes = fence.cell.actuate(&survey);
+    fence.cell.after_actuate();
+    assert_eq!(
+        (fence.detach(&outcomes), detach_calls(&fence.cell, owner)),
+        (Some(Verdict::Alarm(Reason::Foreign)), 0)
+    );
+    fence.cell.fixture.world.detach(volume, unrecorded());
+    first_detach(&mut fence);
+}
+
+/// An unbound instance in the survey's listing that detaches before the step's own read triggers
+/// `Alarm(Foreign)` and blocks the owner's first detach until a clean round.
+#[test]
+fn an_instance_no_entry_binds_in_the_survey_s_listing_holds_the_owners_first_detach() {
+    let (mut fence, _) = detach_planned();
+    let (volume, owner) = (fence.volume, fence.owner);
+    fence.cell.fixture.world.attach(volume, unrecorded());
+    let survey = fence.survey();
+    let planned = survey.plan().steps.iter();
+    assert!(
+        planned.clone().any(|step| detaches(step, owner)),
+        "{survey:?}"
+    );
+    fence.cell.fixture.world.detach(volume, unrecorded());
+    let outcomes = fence.cell.actuate(&survey);
+    fence.cell.after_actuate();
+    assert_eq!(
+        (fence.detach(&outcomes), detach_calls(&fence.cell, owner)),
+        (Some(Verdict::Alarm(Reason::Foreign)), 0)
+    );
+    first_detach(&mut fence);
+}
+
+/// An unbound instance in an earlier listing of the same call, read by another host's reclaim `Detach`, triggers
+/// `Alarm(Foreign)` and blocks the owner's first detach until a clean round.
+#[test]
+fn an_instance_no_entry_binds_in_an_earlier_listing_of_the_call_holds_the_owners_first_detach() {
+    let (mut fence, _) = detach_planned();
+    let (volume, owner) = (fence.volume, fence.owner);
+    let third = free_host(&fence.cell, &[]);
+    let bound = instance(third.get());
+    plant_volume(&fence.cell, 1, |held| {
+        let seq = held.push(EventKind::Attach, third, ERA).unwrap();
+        let entry = held.events.iter_mut().find(|entry| entry.seq == seq);
+        let entry = entry.unwrap();
+        (entry.kind, entry.instance) = (EventKind::Ended, Some(bound));
+    });
+    fence.cell.fixture.world.attach(volume, bound);
+    let survey = fence.survey();
+    let plans = |host: Host| survey.plan().steps.iter().any(|step| detaches(step, host));
+    assert!(plans(third) && plans(owner), "{:?}", survey.plan().steps);
+    let own = instance(owner.get()).as_str().to_owned();
+    let earlier = [own.as_str(), bound.as_str(), unrecorded().as_str()].map(str::to_owned);
+    let scripted = [earlier.to_vec(), vec![own]];
+    fence
+        .cell
+        .fixture
+        .world
+        .faults
+        .listings
+        .insert(volume, scripted.into());
+    let outcomes = fence.cell.actuate(&survey);
+    fence.cell.after_actuate();
+    assert_eq!(
+        detach_calls(&fence.cell, third),
+        1,
+        "the other host's detach"
+    );
+    assert_eq!(
+        (fence.detach(&outcomes), detach_calls(&fence.cell, owner)),
+        (Some(Verdict::Alarm(Reason::Foreign)), 0)
+    );
+    first_detach(&mut fence);
+}
+
+/// With a standing mark, the step requests the owner's repeat detach and raises `Alarm(Fence)` while the listing
+/// holds an unbound instance.
+#[test]
+fn a_marked_owners_instance_listed_beside_an_instance_no_entry_binds_is_detached_again() {
+    let mut fence = Fence::until(|cell, owner| marked(&cell.volume(1), owner));
+    let (volume, owner) = (fence.volume, fence.owner);
+    let calls = detach_calls(&fence.cell, owner);
+    fence
+        .cell
+        .fixture
+        .world
+        .attach(volume, instance(owner.get()));
+    fence.cell.fixture.world.attach(volume, unrecorded());
+    let outcomes = fence.round();
+    assert_eq!(
+        (fence.detach(&outcomes), detach_calls(&fence.cell, owner)),
+        (Some(Verdict::Alarm(Reason::Fence)), calls + 1)
+    );
+    assert!(fence.marked(), "the mark stands");
 }
