@@ -1017,7 +1017,8 @@ file under such a name, as a staging name.
   attempts and the suspend-bracket limit the owner passes to `SegmentV2::open`; `--max-uncertainty-ns`, the maximum
   uncertainty of the owner's clock contract; and `--wait-ms`, the bound the Timeout names; the last five have no
   default. The word runs as the user the owner's process runs under: it opens the segment and the marker device
-  for reading and opens nothing else, constructs its own reader by `SegmentV2::open`, takes its `read` and writes
+  for reading, each without waiting for another process, reads beside them the `ns` directory of its own process
+  alone, constructs its own reader over the two opened files by `SegmentV2::from_files`, takes its `read` and writes
   no file; the access under which an operator starts it as that user is the Required access row's. It runs in
   the time namespace of the clock daemon and of the owner's process, since the reader compares the daemon's
   monotonic stamps with its own clock. The probe reads the link `ns/time` of its own process, the one that
@@ -1044,8 +1045,14 @@ file under such a name, as a staging name.
   `width=inside` and a waited time no greater than the bound, where the bound is above zero. It exits 0 where
   the three pass and, at `--wait-ms 0`, where reads 1 and 2 pass and its one reading prints `trust=trusted` with
   `width=inside`: an exit status of 0 at `--wait-ms 0` passes reads 1 and 2 alone, and read 3 stays blocked as
-  the Timeout has it. It exits 1 for every other reading, and 2 for a command line it refuses
+  the Timeout has it. It exits 1 for every other reading, and 2 for a command line it refuses, an input that
+  opens as a pipe
   or a reader that refuses its construction, with no line on standard output, and for a report it cannot write.
+  A path of the segment or of the marker device that opens as a pipe is refused at once, by the kind of the
+  opened descriptor and ahead of the first line, with one sentence on standard error that names the input, since
+  an owner's open of that path would wait for a writer: the operator records the read of that input as blocked
+  with the refusal's line, read 1 for the segment and read 2 for the marker device, and the run's other reads
+  as blocked with it, since the run reports none.
   The text of the module `clock_probe` in `crates/kestrike/src/bin/kestrike-inspect.rs` states these lines and statuses.
   Where the owner reader's own fresh trusted reading behind its construction cannot be observed, read 3 reads
   blocked and not passed. Read 3 passes

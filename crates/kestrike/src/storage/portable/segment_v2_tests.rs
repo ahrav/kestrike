@@ -1337,6 +1337,77 @@ fn one_changed_byte_of_a_trusted_body_reads_untrusted_by_that_byte_s_cause() {
     }
 }
 
+/// A reader over files its caller opened reads as the one that opens the same two paths: with neither file, with the segment alone, with the marker device alone and with both, the first reading's cause and the inputs' answer are equal. A file the caller does not hand over stays absent though its path holds one: over a whole segment and no marker device the pair did not open and the marker reads unreadable.
+#[test]
+fn a_reader_over_files_its_caller_opened_reads_as_one_that_opens_them() {
+    use super::clock::PhysicalClock;
+    use super::segment_v2::{MarkerRead, SegmentV2, SegmentV2Inputs};
+    use std::fs::File;
+
+    let dir = scratch_dir("segment-v2-files");
+    let (segment, marker) = (dir.join("shm0"), dir.join("vmclock0"));
+    // A snapshot written before every reader's construction and not yet void, whatever the host's uptime.
+    let whole = Fields {
+        as_of: 0,
+        void_after: (u64::MAX / NANOS_PER_SECOND) * NANOS_PER_SECOND,
+        ..SYNCED
+    };
+    let mut device = [0; MARKER_LEN];
+    device[..4].copy_from_slice(&0x4B4C_4356_u32.to_le_bytes());
+    device[16..].copy_from_slice(&MARKER.to_le_bytes());
+    let read = |mut reader: SegmentV2| (cause(reader.read()), reader.inputs());
+    let over = |segment: Option<File>, marker: Option<File>| {
+        read(
+            SegmentV2::from_files(segment, marker, ClockScale::UtcSmeared, 3, 100_000_000)
+                .expect("a reader on an admitted target"),
+        )
+    };
+    let mut found = Vec::new();
+    for (with_segment, with_marker) in [(false, false), (true, false), (false, true), (true, true)]
+    {
+        let _ = std::fs::remove_file(&segment);
+        let _ = std::fs::remove_file(&marker);
+        if with_segment {
+            std::fs::write(&segment, image(whole)).unwrap();
+        }
+        if with_marker {
+            std::fs::write(&marker, device).unwrap();
+        }
+        let by_path = read(
+            SegmentV2::open(&segment, &marker, ClockScale::UtcSmeared, 3, 100_000_000)
+                .expect("a reader on an admitted target"),
+        );
+        assert_eq!(
+            over(File::open(&segment).ok(), File::open(&marker).ok()),
+            by_path,
+            "segment {with_segment}, marker {with_marker}"
+        );
+        found.push(by_path.0);
+    }
+    let alone = over(File::open(&segment).ok(), None);
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(
+        found,
+        [
+            Some(Untrusted::Missing),
+            Some(Untrusted::MarkerUnavailable),
+            Some(Untrusted::Missing),
+            Some(Untrusted::NoWriterUpdate),
+        ]
+    );
+    assert_eq!(
+        alone,
+        (
+            Some(Untrusted::MarkerUnavailable),
+            SegmentV2Inputs {
+                opened: false,
+                snapshot: true,
+                marker: MarkerRead::Unreadable,
+            }
+        )
+    );
+}
+
 /// The production reader answers for its two files beside a reading, and judges the marker device as the reading's verdict does. With neither file nothing opened and no snapshot stands. Over a whole segment, an absent device, a device one byte short and a device with another magic number read `MarkerUnavailable` and unreadable, another marker reads `MarkerMismatch` and mismatch, in its lowest bit and in its highest alike, and the snapshot's marker reads equal behind a reading whose marker check passed. With the marker device alone the pair did not open, and its marker reads unjudged.
 #[test]
 fn the_production_reader_s_inputs_say_whether_both_files_opened_and_what_they_gave() {

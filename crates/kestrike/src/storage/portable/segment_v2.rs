@@ -456,15 +456,31 @@ impl SegmentV2 {
         read_attempts: u32,
         bracket_limit_ns: u64,
     ) -> Result<Self, SegmentV2Error> {
-        let host = LinuxHost {
-            segment: OpenOptions::new()
+        Self::from_files(
+            OpenOptions::new()
                 .read(true)
                 .custom_flags(libc::O_NOATIME)
                 .open(segment)
                 .or_else(|_| File::open(segment))
                 .ok(),
-            marker: File::open(marker).ok(),
-        };
+            File::open(marker).ok(),
+            scale,
+            read_attempts,
+            bracket_limit_ns,
+        )
+    }
+
+    /// Constructs the reader over a segment and a marker device that its caller opened for reading, and takes the first suspend bracket. A file the caller gives as `None` stays absent for the reader's life, as one [`Self::open`] could not open does. The reader reads each file by positioned reads through the descriptor it is given and opens no path.
+    ///
+    /// `scale`, `read_attempts` and `bracket_limit_ns` are [`Self::open`]'s.
+    pub fn from_files(
+        segment: Option<File>,
+        marker: Option<File>,
+        scale: ClockScale,
+        read_attempts: u32,
+        bracket_limit_ns: u64,
+    ) -> Result<Self, SegmentV2Error> {
+        let host = LinuxHost { segment, marker };
         Reader::new(host, scale, read_attempts, bracket_limit_ns).map(Self)
     }
 

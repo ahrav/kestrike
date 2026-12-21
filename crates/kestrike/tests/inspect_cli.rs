@@ -930,6 +930,228 @@ mod clock_probe {
         assert_eq!(report.lines().count(), 4, "{report}");
     }
 
+    /// Makes a FIFO at `path`, which no process opens for writing.
+    fn fifo(path: &Path) {
+        let c_path = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+        // SAFETY: `c_path` is a NUL-terminated string that outlives the call.
+        let made = unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) };
+        assert_eq!(made, 0, "{}", std::io::Error::last_os_error());
+    }
+
+    /// The probe's command on the fixture's two paths with [`SETTINGS`], in the fixture's directory.
+    fn on_the_fixture(fixture: &Fixture) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_kestrike-inspect"));
+        command
+            .env_clear()
+            .current_dir(&fixture.0)
+            .arg("clock-probe")
+            .arg("--segment")
+            .arg(fixture.segment())
+            .arg("--marker")
+            .arg(fixture.marker())
+            .args(SETTINGS);
+        command
+    }
+
+    /// Starts `command` and waits for its end under a limit of ten seconds: a child that still runs then is
+    /// killed and the case fails, so an open that waits for a pipe's writer fails its case and does not hold the
+    /// suite. The run is not held to the directory's listing, which reads each entry's bytes and would wait at a
+    /// pipe itself. The error is that of a child that did not start.
+    fn ended(mut command: Command) -> std::io::Result<Output> {
+        use std::process::Stdio;
+        use std::time::{Duration, Instant};
+
+        let mut child = command
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while child.try_wait().unwrap().is_none() {
+            if Instant::now() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("the probe waited at a pipe: {command:?}");
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        child.wait_with_output()
+    }
+
+    /// The refusal of a pipe at `path`, the input the word names as `named`: status 2, one sentence on standard
+    /// error that names the input, and nothing on standard output.
+    fn refused_as_a_pipe(output: &Output, named: &str, path: &Path) {
+        assert_eq!(status(output), Some(2), "{output:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr),
+            format!(
+                "kestrike-inspect: clock-probe: the {named} {path:?} opens as a pipe, which the probe does not read\n"
+            )
+        );
+        assert_eq!(output.stdout, b"", "a refused run reports nothing");
+    }
+
+    /// A pipe at an input's path is refused at once, by status 2 and a sentence that names the input, ahead of
+    /// the first line: at the segment's path beside a marker device that stands, at both paths, where the
+    /// segment's is the one named, and at the marker device's path beside a whole segment. No pipe has a writer,
+    /// so an open that waited for one would hold the child to the time limit. A marker device that is a device
+    /// is no pipe and is read as before: over `/dev/null`, which opens and gives no marker, the run reports
+    /// read 2 unreadable beside a readable segment.
+    #[test]
+    fn a_pipe_at_the_segment_s_path_or_the_marker_s_is_refused_at_once() {
+        let fixture = Fixture::new("pipe");
+        let (segment_path, marker_path) = (fixture.segment(), fixture.marker());
+        let run = || ended(on_the_fixture(&fixture)).unwrap();
+        fifo(&segment_path);
+        fs::write(&marker_path, device(MARKER)).unwrap();
+        refused_as_a_pipe(&run(), "segment", &segment_path);
+        fs::remove_file(&marker_path).unwrap();
+        fifo(&marker_path);
+        refused_as_a_pipe(&run(), "segment", &segment_path);
+        fs::remove_file(&segment_path).unwrap();
+        fs::write(&segment_path, segment()).unwrap();
+        refused_as_a_pipe(&run(), "marker device", &marker_path);
+        let null = Path::new("/dev/null");
+        let mut command = Command::new(env!("CARGO_BIN_EXE_kestrike-inspect"));
+        command
+            .env_clear()
+            .current_dir(&fixture.0)
+            .arg("clock-probe")
+            .arg("--segment")
+            .arg(&segment_path)
+            .arg("--marker")
+            .arg(null)
+            .args(SETTINGS);
+        assert_eq!(
+            reads_at((&segment_path, null), &ended(command).unwrap(), 1, "0"),
+            [
+                "read=1 readable".to_owned(),
+                "read=2 unreadable".to_owned(),
+                untrusted("MarkerUnavailable"),
+            ]
+        );
+    }
+
+    /// Installs, for the calling process and the program it becomes, a seccomp filter that fails each `openat`
+    /// whose flags hold `O_NOATIME` with EPERM, as the kernel fails that open for a caller that neither owns the
+    /// file nor holds `CAP_FOWNER`, and admits every other call. It then holds the premise that an open of
+    /// `owned`, a file of the caller's own, with `O_NOATIME` fails so. The function allocates nothing and calls
+    /// `prctl`, `open` and `close` alone, so a child may call it between `fork` and `exec`.
+    fn without_noatime(owned: &std::ffi::CStr) -> std::io::Result<()> {
+        let insn = |code: u32, jt: u8, jf: u8, k: u32| libc::sock_filter {
+            code: code as u16,
+            jt,
+            jf,
+            k,
+        };
+        // The filter's data holds the call's number at offset 0 and its arguments from offset 16, eight bytes
+        // each: the flags of `openat` are its third argument, whose low word stands at offset 32.
+        let mut filter = [
+            insn(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 0, 0),
+            insn(
+                libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K,
+                0,
+                3,
+                libc::SYS_openat as u32,
+            ),
+            insn(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 0, 32),
+            insn(
+                libc::BPF_JMP | libc::BPF_JSET | libc::BPF_K,
+                0,
+                1,
+                libc::O_NOATIME as u32,
+            ),
+            insn(
+                libc::BPF_RET | libc::BPF_K,
+                0,
+                0,
+                libc::SECCOMP_RET_ERRNO | libc::EPERM as u32,
+            ),
+            insn(libc::BPF_RET | libc::BPF_K, 0, 0, libc::SECCOMP_RET_ALLOW),
+        ];
+        let program = libc::sock_fprog {
+            len: filter.len() as u16,
+            filter: filter.as_mut_ptr(),
+        };
+        let unheld = || std::io::Error::from_raw_os_error(libc::ENOTSUP);
+        // SAFETY: `program` points at `filter`, which outlives both calls of `prctl`; `owned` is a NUL-terminated
+        // string; and a descriptor the open returns is closed at once and owned by nothing else.
+        unsafe {
+            let filtered = libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) == 0
+                && libc::prctl(
+                    libc::PR_SET_SECCOMP,
+                    libc::SECCOMP_MODE_FILTER,
+                    &raw const program,
+                ) == 0;
+            if !filtered {
+                return Err(std::io::Error::last_os_error());
+            }
+            let fd = libc::open(
+                owned.as_ptr(),
+                libc::O_RDONLY | libc::O_NOATIME | libc::O_CLOEXEC,
+            );
+            if fd >= 0 {
+                libc::close(fd);
+                return Err(unheld());
+            }
+        }
+        match std::io::Error::last_os_error().raw_os_error() {
+            Some(libc::EPERM) => Ok(()),
+            _ => Err(unheld()),
+        }
+    }
+
+    /// The segment's second open, the one without `O_NOATIME` that serves a caller that does not own the file,
+    /// is held to the same refusal. The child runs under a seccomp filter that fails every open with `O_NOATIME`,
+    /// so each segment it opens is opened by the second open: over a whole segment and its marker the run
+    /// reports as it does without the filter, and a pipe at the segment's path is refused at once. A second open
+    /// that waited for a writer would hold the child at the pipe to the time limit. Where the filter cannot be
+    /// installed, or an open of the case's own file with `O_NOATIME` does not fail under it, the case holds
+    /// nothing, and it fails where `KESTRIKE_REQUIRE_BODY` is set, as a case whose body cannot run does.
+    #[test]
+    fn a_pipe_at_the_segment_s_fallback_open_is_refused_at_once() {
+        use std::os::unix::process::CommandExt;
+
+        let fixture = Fixture::new("pipe-fallback");
+        fs::write(fixture.segment(), segment()).unwrap();
+        fs::write(fixture.marker(), device(MARKER)).unwrap();
+        let owned = std::ffi::CString::new(fixture.marker().as_os_str().as_bytes()).unwrap();
+        let filtered = || {
+            let mut command = on_the_fixture(&fixture);
+            let owned = owned.clone();
+            // SAFETY: the closure runs in the child between `fork` and `exec`, where `without_noatime`
+            // allocates nothing and calls `prctl`, `open` and `close` alone.
+            unsafe {
+                command.pre_exec(move || without_noatime(&owned));
+            }
+            ended(command)
+        };
+        let whole = match filtered() {
+            Ok(whole) => whole,
+            Err(error) => {
+                let reason = format!(
+                    "the child's filter is not installed, or does not fail an open with O_NOATIME: {error}"
+                );
+                assert!(
+                    std::env::var_os("KESTRIKE_REQUIRE_BODY").is_none(),
+                    "not run where KESTRIKE_REQUIRE_BODY requires the case's body: {reason}"
+                );
+                eprintln!("not run: {reason}");
+                return;
+            }
+        };
+        assert_eq!(
+            reads(&fixture, &whole, 1),
+            [
+                "read=1 readable".to_owned(),
+                "read=2 equal".to_owned(),
+                untrusted("NoWriterUpdate"),
+            ]
+        );
+        fs::remove_file(fixture.segment()).unwrap();
+        fifo(&fixture.segment());
+        refused_as_a_pipe(&filtered().unwrap(), "segment", &fixture.segment());
+    }
+
     /// `clock-probe` is a command word as the first argument alone, and by its whole text alone. Behind another
     /// argument it is the image scan's unknown argument and ends 2 with the scan's usage. So is a first argument
     /// that only starts with the word, one that differs from it by a character or by a letter's case, and the

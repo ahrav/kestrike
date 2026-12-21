@@ -492,9 +492,9 @@ or, for an arrival with no ticket, at the place the Deviation names for such an 
   the words and the access RB-activation step 12 names. For the third read it opens the segment and the marker
   device behind its own start, waits for a snapshot whose `as_of` lies at or after its reader's first clock
   bracket, and compares the reading's width with the contract's maximum uncertainty; it opens both files for
-  reading, reads the host's clocks, and takes the contract's maximum uncertainty and the scale, the read attempts
+  reading, each without waiting for another process, reads the host's clocks, and takes the contract's maximum uncertainty and the scale, the read attempts
   and the suspend-bracket limit the cache's reader takes as its words, with no more access than the cache's
-  process holds, and it constructs a reader by `SegmentV2::open` and takes its `read`. It prints a first line with
+  process holds, and it constructs a reader over the two opened files by `SegmentV2::from_files` and takes its `read`. It prints a first line with
   the paths and the settings it took and one line for each read, and writes no file; the text of the module
   `clock_probe` in `crates/kestrike/src/bin/kestrike-inspect.rs` states its lines and its exit statuses. The probe runs
   in the time namespace of the clock daemon and of the cache's process, shown by the links that
@@ -506,7 +506,11 @@ or, for an arrival with no ticket, at the place the Deviation names for such an 
   that cannot be read, the probe's `time-ns=unreadable` among them, and a run that is not shown to share the
   namespace, reads each read blocked; an absent `ns/time` entry counts as one time namespace only where the
   process's `ns` directory lists another namespace entry and no `time`, as RB-activation step 12 has it, and
-  an `ns` directory that is missing, cannot be listed or lists no namespace entry reads each read blocked. A read whose paths,
+  an `ns` directory that is missing, cannot be listed or lists no namespace entry reads each read blocked. Where
+  the segment's path or the marker device's opens as a pipe, the probe refuses the run at once, with status 2,
+  one sentence on standard error that names the input and no line on standard output: the operator records the
+  read of that input as blocked with the refusal's line, read 1 for the segment and read 2 for the marker
+  device, and the run's other reads as blocked with it, and this step goes on. A read whose paths,
   settings or access cannot be shown to match the owner's reads blocked, and a blocked
   read, or one that reaches the Timeout's bound, is recorded as it stands and holds up no escalation. Record the
   fields the inconsistency rule reads before the clock's candidates: the entry's `entries.load_refusal` and
