@@ -36,7 +36,8 @@
 //! designation steps of a standby in [`reconcile`](super::reconcile). The census reservation of `reconcile` and
 //! the restart's volume read ahead of its lineage preempt ask `reconcile::foreign` of the record they read. The
 //! steps of `reconcile` that end an attach entry, give the witness of its detach and mark it gone ask
-//! `reconcile::nameable` of it, and the zone loop plans none of them over a survey that shows the name.
+//! `reconcile::nameable` of it, as the zone loop's attach step does ahead of its request to the provider. Over a
+//! survey that shows the name the zone loop plans none of these steps and no step of the shard's enrollment.
 //!
 //! The rule conditions no write and no device command. A sequence's compare-and-swap and its bump are conditioned
 //! on the shard record's version, and a Register and a preempt on no record, so a name that lands behind a

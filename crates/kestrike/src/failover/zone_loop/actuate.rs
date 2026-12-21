@@ -340,7 +340,7 @@ pub enum Reason {
 }
 
 /// A step's verdict. `Wait(Unknown)`, `Wait(Moved)` and every `Alarm` of a step other than a `Replace` stop the
-/// steps of the shard that follow it in plan order and run later in this tick. The `Alarm` of an `End` the plan
+/// steps of the shard that follow it in plan order and run later in this tick. The verdict of a line the plan
 /// refused (`Plan::refused`) is no step's and stops none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verdict {
@@ -848,7 +848,8 @@ impl Tick<'_> {
 
 impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// Runs `survey`'s plan at `now_us`, the loop's elapsed clock, and returns each step's outcome in plan order,
-    /// and behind them an `Alarm(Binding)` for each `End` the plan refused (`Plan::refused`).
+    /// and behind them the line of each step the plan refused (`Plan::refused`): `Alarm(Binding)` for an `End`, and
+    /// the conflict's verdict for a step of an enrollment over a volume whose record names another shard.
     ///
     /// # Errors
     ///
@@ -1009,13 +1010,23 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         self.deploy(survey, now_us, effects);
         // END-BINDS: an `End` the plan refused reports alone. It names the host of a stuck entry whose end has no
         // instance to bind; no step ran for it, so it took no write and stops no step of its shard.
-        let refused = survey.plan().refused.iter().map(|&step| Outcome {
-            step,
-            verdict: Verdict::Alarm(Reason::Binding),
-            reply: None,
-            reclaim: None,
-            replaced: None,
-        });
+        // HOLD-UNDER-NAMED-SHARD: a step of an enrollment the plan refused over a volume whose record names
+        // another shard reports the conflict that `reserve` and `designate` return for such a volume. No step
+        // ran for it either, so it took no write, no call and no unit.
+        let mut refused = Vec::with_capacity(survey.plan().refused.len());
+        for &step in &survey.plan().refused {
+            let verdict = match step {
+                Step::End { .. } => Verdict::Alarm(Reason::Binding),
+                _ => self.failed(ReconcileError::Conflict),
+            };
+            refused.push(Outcome {
+                step,
+                verdict,
+                reply: None,
+                reclaim: None,
+                replaced: None,
+            });
+        }
         Ok(outcomes.into_iter().flatten().chain(refused).collect())
     }
 
