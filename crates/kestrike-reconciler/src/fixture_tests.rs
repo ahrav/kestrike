@@ -5,13 +5,18 @@
 
 use std::fs::{self, DirBuilder, File};
 use std::io::{ErrorKind, Read};
-use std::os::unix::fs::{DirBuilderExt, symlink};
-use std::path::PathBuf;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
+use std::panic::{UnwindSafe, catch_unwind};
+use std::path::{Path, PathBuf};
+use std::process::Command;
 
-use crate::fixture::Scratch;
+use crate::fixture::{Scratch, held};
 
 /// The file each case writes into a directory the fixture must leave.
 const MARKER: &str = "marker";
+
+/// Set for the process that runs [`masked_child`] under a umask that masks the owner's write bit.
+const MASKED: &str = "KESTRIKE_RECONCILER_FIXTURE_MASKED";
 
 /// The counts the collision case covers. A fixture that names its directory by a count of the process's
 /// fixtures from zero takes a planted path while the process takes at most this many fixtures.
@@ -39,6 +44,21 @@ impl Drop for Planted {
             let _ = fs::remove_dir(entry);
         }
     }
+}
+
+/// The text `call` panics with, and the empty text where it panics with none. A call that returns fails the
+/// case.
+fn panic_of(call: impl FnOnce() + UnwindSafe) -> String {
+    let payload = catch_unwind(call).expect_err("the call panics");
+    payload
+        .downcast_ref::<String>()
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// The permission bits of the entry at `path`.
+fn mode(path: &Path) -> u32 {
+    fs::symlink_metadata(path).unwrap().permissions().mode() & 0o7777
 }
 
 /// A fixture takes none of the paths its name, the process id and a count form, and leaves an entry that stands
@@ -182,4 +202,101 @@ fn a_drop_removes_the_acquired_tree_and_follows_no_link_out_of_it() {
         "left: what a read of {} gives behind the drop, and whether the marker outside it stands",
         path.display()
     );
+}
+
+/// A drop leaves a directory made again at the fixture's path. The case removes the fixture's directory, makes
+/// a directory with a marker at its path and drops the fixture: the marker stands. The fixture holds the
+/// removed directory open, so its inode stays taken and the new directory has another number. A fixture that
+/// keeps a copy of the two numbers removes the new directory where the file system hands it the freed inode
+/// number.
+#[test]
+fn a_drop_leaves_a_directory_made_again_at_its_path() {
+    let scratch = Scratch::new("again");
+    let path = scratch.path().to_owned();
+    fs::remove_dir(&path).unwrap();
+    let mut again = Planted(Vec::new());
+    again.plant(path.clone());
+    drop(scratch);
+    assert!(
+        path.join(MARKER).is_file(),
+        "the drop removed the marker of {}, a directory made behind the fixture's own",
+        path.display()
+    );
+}
+
+/// The fixture's open refuses what is not the directory the allocator made: a link to a directory, and a
+/// directory that holds an entry. Either stands at a fixture's path only where a party replaced the directory
+/// between its creation and the open, and an open that takes one hands the fixture a directory its call never
+/// made. The open of an empty directory returns it with mode 0700.
+#[test]
+fn the_open_refuses_a_link_and_a_directory_that_holds_an_entry() {
+    let scratch = Scratch::new("opened");
+    let (empty, link, full) = (
+        scratch.path().join("empty"),
+        scratch.path().join("link"),
+        scratch.path().join("full"),
+    );
+    DirBuilder::new().mode(0o750).create(&empty).unwrap();
+    symlink("empty", &link).unwrap();
+    fs::create_dir(&full).unwrap();
+    File::create_new(full.join(MARKER)).unwrap();
+    drop(held(&empty));
+    assert_eq!(mode(&empty), 0o700);
+    let refused = |path: &Path| panic_of(|| drop(held(path)));
+    assert_eq!(
+        (refused(&link), refused(&full)),
+        (
+            format!(
+                "{} is no directory of the opened one's device and inode numbers",
+                link.display()
+            ),
+            format!("{} holds an entry", full.display())
+        )
+    );
+}
+
+/// A fixture's directory has mode 0700 and takes a file under a umask that masks the owner's write bit. A umask
+/// is the process's, and the cases of one process share it, so the case runs [`masked_child`] in a process of
+/// this test binary that a shell starts behind `umask 0200`. A fixture that leaves its directory's mode to the
+/// umask makes a directory its owner cannot write, and the child's read of the mode and its write fail.
+#[test]
+fn a_fixture_is_mode_0700_under_a_umask_that_masks_the_owner_s_write_bit() {
+    let output = Command::new("sh")
+        .args(["-c", "umask 0200 && exec \"$0\" \"$@\""])
+        .arg(std::env::current_exe().unwrap())
+        .args([
+            "fixture_tests::masked_child",
+            "--exact",
+            "--nocapture",
+            "--test-threads",
+            "1",
+        ])
+        .env(MASKED, "1")
+        .output()
+        .unwrap();
+    let printed = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && printed.contains("test result: ok. 1 passed"),
+        "{printed}{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// The child of the case above. Under [`MASKED`] it takes a fixture, reads that a directory it makes inside
+/// lacks the owner's write bit, so the umask is the one the parent asked for, reads the fixture's mode and
+/// writes a file into the fixture. With no [`MASKED`] it does nothing.
+#[test]
+fn masked_child() {
+    if std::env::var_os(MASKED).is_none() {
+        return;
+    }
+    let scratch = Scratch::new("masked");
+    let plain = scratch.path().join("plain");
+    fs::create_dir(&plain).unwrap();
+    assert_eq!(
+        (mode(&plain) & 0o200, mode(scratch.path())),
+        (0, 0o700),
+        "left: the owner's write bit of a directory made under the umask, and the fixture's mode"
+    );
+    scratch.write("input", "text");
 }
