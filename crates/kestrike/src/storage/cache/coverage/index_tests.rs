@@ -1,5 +1,9 @@
 //! Indexed page writes produce the same page values and acknowledgments as writes that scan the whole page. When
 //! the index lookup returns `Err(Unindexed)`, the write scans the whole page.
+//!
+//! The same histories are also judged by what the store holds ([`Judgment`]): each entry of a batch whose own reply
+//! ended `Cover::Done` is blocked by the stored pages, by the fencing's coverage and by a successor that fenced
+//! every page, and no committed page value lies below the value it replaced.
 
 use std::collections::HashMap;
 use std::num::NonZeroU32;
@@ -11,12 +15,12 @@ use super::super::super::store::{Client, ITEM_LIMIT, Key, Read};
 use super::super::super::store_tests::{page, record, seeded, shard};
 use super::tests::{interval, key_among};
 use super::{
-    Cover, Entry, Fencing, INDEX_PLANT, IndexPlant, Interval, KeyHash, KeyIndex, LOOKUPS, Limits,
-    Next, Op, PageReply, PageRequest, Progress, Unindexed, Withdraw, decode_entries,
-    encode_entries, home_slot, merged, page_len, page_of,
+    Cover, Coverage, Entry, FenceRefused, Fencing, INDEX_PLANT, IndexPlant, Interval, KeyHash,
+    KeyIndex, LOOKUPS, Limits, Next, Op, PageReply, PageRequest, Progress, SHRINKS, Unindexed,
+    Withdraw, decode_entries, encode_entries, home_slot, merged, page_len, page_of,
 };
-use crate::failover::records::{CoveragePage, ShardRecord};
-use crate::storage::session_at;
+use crate::failover::records::{CoveragePage, Record, ShardRecord};
+use crate::storage::{CacheVersion, session_at};
 
 const SEEDS: [u64; 5] = [
     0x243F_6A88_85A3_08D3,
@@ -77,6 +81,16 @@ struct History {
     intervals: usize,
     page_cap: u32,
     steps: Vec<Step>,
+}
+
+impl History {
+    /// The shard record a tenure of the history fences under: [`record`] with the history's page cap.
+    fn record(&self) -> ShardRecord {
+        ShardRecord {
+            page_cap: NonZeroU32::new(self.page_cap).unwrap(),
+            ..record()
+        }
+    }
 }
 
 type Trace = Vec<String>;
@@ -168,6 +182,8 @@ struct Replay {
     trace: Trace,
     armed: Option<Arm>,
     reread_fault: bool,
+    /// The entries of the current step's batches whose own reply ended `Cover::Done`.
+    done: Vec<Entry>,
 }
 
 impl Replay {
@@ -181,15 +197,26 @@ impl Replay {
         request.run(&mut self.client)
     }
 
-    fn finish(&mut self, mut request: PageRequest) {
-        loop {
-            let reply = self.run(request);
-            let result = self.fencing.cover_end(reply);
-            self.trace.push(outcome(&result));
-            match result {
-                Ok(Cover::Next(next)) => request = next,
-                _ => return,
+    /// Applies `reply`, the reply to a request of `batch`, traces its outcome and returns the request the step
+    /// continues with. The batch's entries enter `done` only where its own reply ends `Cover::Done`.
+    fn end(&mut self, reply: PageReply, batch: &[Entry]) -> Option<PageRequest> {
+        let result = self.fencing.cover_end(reply);
+        self.trace.push(outcome(&result));
+        match result {
+            Ok(Cover::Next(next)) => Some(next),
+            Ok(Cover::Done) => {
+                self.done.extend_from_slice(batch);
+                None
             }
+            _ => None,
+        }
+    }
+
+    fn finish(&mut self, request: PageRequest, batch: &[Entry]) {
+        let mut next = Some(request);
+        while let Some(request) = next {
+            let reply = self.run(request);
+            next = self.end(reply, batch);
         }
     }
 
@@ -211,21 +238,37 @@ impl Replay {
     }
 }
 
+/// The entries of one step's batches whose own reply ended `Cover::Done`, with the pages as the store held them
+/// behind that step. `Cover::Done` is the acknowledged commit of a page write; a replay delivers no acknowledgment
+/// to a client.
+struct Acknowledged {
+    entries: Vec<Entry>,
+    stored: Vec<CoveragePage>,
+}
+
 struct Replayed {
     trace: Trace,
     lookups: Vec<Result<(), Unindexed>>,
     saturated: usize,
+    /// The store and the fencing as the last step left them.
+    store: Shared,
+    fencing: Fencing,
+    /// One element for each step that acknowledged entries, in step order.
+    acknowledged: Vec<Acknowledged>,
+}
+
+/// The value of each page as `store` holds it, in page order.
+fn stored_pages(store: &Shared) -> Vec<CoveragePage> {
+    (0..record().pages.get())
+        .map(|at| page(store, at))
+        .collect()
 }
 
 fn replay(history: &History, plant: IndexPlant) -> Replayed {
     let planted = Planted::new(plant);
     let store = seeded();
     let mut client = Client::open(store.clone(), MemLog::default()).unwrap();
-    let fenced_record = ShardRecord {
-        page_cap: NonZeroU32::new(history.page_cap).unwrap(),
-        ..record()
-    };
-    let fencing = fenced(&mut client, &fenced_record, history.intervals);
+    let fencing = fenced(&mut client, &history.record(), history.intervals);
     let limits = Limits {
         intervals: history.intervals,
         page_bytes: history.page_cap as usize,
@@ -237,29 +280,27 @@ fn replay(history: &History, plant: IndexPlant) -> Replayed {
         trace: Trace::new(),
         armed: None,
         reread_fault: false,
+        done: Vec::new(),
     };
     let mut saturated = 0;
+    let mut acknowledged = Vec::new();
     for step in &history.steps {
         match step {
             Step::Write(entries) => {
                 if let Some(request) = replay.begun(entries) {
-                    replay.finish(request);
+                    replay.finish(request, entries);
                 }
             }
             Step::Raced(first, second) => {
-                let first = replay.begun(first);
-                let second = replay.begun(second);
-                let first = first.map(|request| replay.run(request));
-                if let Some(second) = second {
-                    let reply = replay.run(second);
-                    if let Some(first) = first {
-                        let result = replay.fencing.cover_end(first);
-                        replay.trace.push(outcome(&result));
+                let (early, late) = (replay.begun(first), replay.begun(second));
+                let early = early.map(|request| replay.run(request));
+                if let Some(late) = late {
+                    let reply = replay.run(late);
+                    if let Some(early) = early {
+                        replay.end(early, first);
                     }
-                    let result = replay.fencing.cover_end(reply);
-                    replay.trace.push(outcome(&result));
-                    if let Ok(Cover::Next(next)) = result {
-                        replay.finish(next);
+                    if let Some(next) = replay.end(reply, second) {
+                        replay.finish(next, second);
                     }
                 }
             }
@@ -291,11 +332,19 @@ fn replay(history: &History, plant: IndexPlant) -> Replayed {
                 .push(format!("page {at}: {stored:?} known {known:?}"));
         }
         replay.trace.push(format!("{:?}", replay.fencing.partial()));
+        let entries = std::mem::take(&mut replay.done);
+        if !entries.is_empty() {
+            let stored = stored_pages(&store);
+            acknowledged.push(Acknowledged { entries, stored });
+        }
     }
     Replayed {
         trace: replay.trace,
         lookups: planted.lookups(),
         saturated,
+        store,
+        fencing: replay.fencing,
+        acknowledged,
     }
 }
 
@@ -392,6 +441,228 @@ fn an_index_one_write_stale_under_the_current_version_fails_the_property() {
         }
     }
     assert!(failed > 0 && caught > 0, "{failed} failed, {caught} caught");
+}
+
+/// What the stored pages, the fencing's coverage and a successor's fence hold of the entries that replays
+/// acknowledged, summed over the replays read. An entry is lost to a coverage when the coverage leaves a version of
+/// its interval uncovered. The entries acknowledged are those of each batch whose own reply ended `Cover::Done`: a
+/// raced batch whose reply ended `Unpaired` and a foreign writer's entry are not among them, whether or not their
+/// writes committed.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Judgment {
+    acknowledged: usize,
+    /// Acknowledged entries lost to the exact blocked set of the stored pages behind their own step.
+    lost_at_once: usize,
+    /// Acknowledged entries lost to the exact blocked set of the stored pages behind the last step.
+    lost_at_end: usize,
+    /// Acknowledged entries lost to the fencing's own coverage behind the last step.
+    lost_in_memory: usize,
+    /// Acknowledged entries lost to the coverage of a successor that fenced every page.
+    lost_at_successor: usize,
+    /// Committed page values below the value they replaced.
+    shrunk: usize,
+    /// Committed page values that hold more intervals of one key than the tenure's interval bound, read as at least 1.
+    past_bound: usize,
+    /// Committed page values that encode past the page cap.
+    past_cap: usize,
+    /// Replays that committed a page value past the interval bound.
+    histories_past_bound: usize,
+    /// Successors whose fence was refused.
+    refused: usize,
+    /// Successors that left a page unfenced behind their passes, which observe nothing.
+    unresolved: usize,
+}
+
+/// The count of `entries` that `coverage` leaves a version of uncovered.
+fn lost(coverage: &Coverage, entries: &[Entry]) -> usize {
+    let covered = |(key, interval): &Entry| {
+        (interval.low().0..=interval.high().0)
+            .all(|version| coverage.covers(key, CacheVersion(version)))
+    };
+    entries.iter().filter(|entry| !covered(entry)).count()
+}
+
+/// Every committed value of page `at` in `store`, oldest first: the created page, the tenure's fence and each write
+/// that committed, with an acknowledged reply or without one, a raced batch's and a foreign writer's among them.
+fn committed(store: &Shared, at: u16) -> Vec<CoveragePage> {
+    let store = store.0.borrow();
+    (store.versions(&Key::Page(shard(), at)).iter())
+        .map(|item| CoveragePage::decode(&item.value).expect("a committed page decodes"))
+        .collect()
+}
+
+/// The most intervals `value` holds of one key.
+fn most_intervals(value: &CoveragePage) -> usize {
+    let entries = decode_entries(&value.entries).expect("a committed page's entries decode");
+    let mut keys: Vec<[u8; 32]> = entries.into_iter().map(|(key, _)| key).collect();
+    keys.sort_unstable();
+    (keys.chunk_by(|a, b| a == b).map(<[_]>::len).max()).unwrap_or(0)
+}
+
+/// Whether `value`, a committed value of page `at`, lies below `was`, the value it replaced: a lower fence, a
+/// dropped saturation, or a version that `was` blocked outside the exact blocked set of `value`.
+fn below(at: u16, value: &CoveragePage, was: &CoveragePage) -> bool {
+    let pages = record().pages;
+    let mut alone = vec![CoveragePage::default(); usize::from(pages.get())];
+    alone[usize::from(at)] = value.clone();
+    let blocked = decode_entries(&was.entries).expect("a committed page's entries decode");
+    value.fence < was.fence
+        || (was.saturated && !value.saturated)
+        || lost(&Coverage::of_pages(pages, &alone), &blocked) > 0
+}
+
+/// The fence of a successor over the pages `store` holds: the next attempt of the tenure's generation, under
+/// `history`'s interval bound and page cap, through a client of its own, in the four passes the tenure's fence takes.
+fn successor(store: &Shared, history: &History) -> Result<Fencing, FenceRefused> {
+    // A lowered size limit is a fault of the history's steps. Under it the store rejects the fence write of a page
+    // it holds above the limit, a refusal that says nothing of what the page blocks.
+    store.0.borrow_mut().limit = ITEM_LIMIT;
+    let mut client = Client::open(store.clone(), MemLog::default()).unwrap();
+    let (record, session) = (history.record(), session_at(3, 1));
+    Fencing::fenced(&mut client, &record, &session, history.intervals, 4)
+}
+
+impl Judgment {
+    /// Adds what one replay of `history` left in the store, in the fencing's coverage and at a successor that
+    /// fences behind the last step. The stored membership and the successor's fence are two readings: the exact
+    /// blocked set of a stored value does not show that a successor accepts that value.
+    fn read(&mut self, history: &History, replayed: Replayed) {
+        let Replayed {
+            store,
+            fencing,
+            acknowledged,
+            ..
+        } = replayed;
+        let pages = record().pages;
+        for step in &acknowledged {
+            let stored = Coverage::of_pages(pages, &step.stored);
+            self.lost_at_once += lost(&stored, &step.entries);
+        }
+        let entries: Vec<Entry> = (acknowledged.into_iter())
+            .flat_map(|step| step.entries)
+            .collect();
+        self.acknowledged += entries.len();
+        self.lost_at_end += lost(&Coverage::of_pages(pages, &stored_pages(&store)), &entries);
+        self.lost_in_memory += lost(fencing.partial(), &entries);
+        let (bound, cap) = (history.intervals.max(1), history.page_cap as usize);
+        let within_bound = self.past_bound;
+        for at in 0..pages.get() {
+            let values = committed(&store, at);
+            for value in &values {
+                self.past_bound += usize::from(most_intervals(value) > bound);
+                self.past_cap += usize::from(value.encoded_len() > cap);
+            }
+            for pair in values.windows(2) {
+                self.shrunk += usize::from(below(at, &pair[1], &pair[0]));
+            }
+        }
+        self.histories_past_bound += usize::from(self.past_bound > within_bound);
+        match successor(&store, history) {
+            Ok(successor) => {
+                let coverage = (successor.coverage())
+                    .expect("a fencing that fenced every page and did not withdraw answers");
+                self.lost_at_successor += lost(coverage, &entries);
+            }
+            Err(FenceRefused::Unresolved { .. }) => self.unresolved += 1,
+            Err(_) => self.refused += 1,
+        }
+    }
+}
+
+/// The judgment of `cases`, each replayed under `plant`.
+fn judged(cases: std::ops::Range<u64>, plant: IndexPlant) -> Judgment {
+    let mut judgment = Judgment::default();
+    for case in cases {
+        let history = history(case);
+        judgment.read(&history, replay(&history, plant));
+    }
+    judgment
+}
+
+/// Over the 300 histories, with the key index and without it, each acknowledged entry is blocked by the exact
+/// blocked set of the stored pages behind its own step and behind the last step, is covered by the fencing's own
+/// coverage, and is covered by a successor that fenced every page; no committed page value lies below the value it
+/// replaced, none passes the tenure's interval bound or the page cap, and every successor fences. Both runs
+/// acknowledge the same count of entries, above zero.
+#[test]
+fn an_acknowledged_entry_stays_blocked_in_the_stored_pages_the_fencing_and_a_successor() {
+    let used = judged(0..300, IndexPlant::Used);
+    assert!(used.acknowledged > 0, "{used:?}");
+    let nothing_lost = Judgment {
+        acknowledged: used.acknowledged,
+        ..Judgment::default()
+    };
+    assert_eq!(used, nothing_lost, "with the key index");
+    let unused = judged(0..300, IndexPlant::Unused);
+    assert_eq!(unused, nothing_lost, "without the key index");
+}
+
+/// Arms `SHRINKS`, the planted merge that keeps the new entry alone, on the calling thread until the guard drops, a
+/// panic's unwinding included. [`Planted`] does not clear it, and a fleet run on a thread that holds it armed
+/// refuses to start.
+struct Shrinking;
+
+impl Shrinking {
+    fn armed() -> Self {
+        SHRINKS.with(|plant| plant.set(true));
+        Self
+    }
+}
+
+impl Drop for Shrinking {
+    fn drop(&mut self) {
+        SHRINKS.with(|plant| plant.set(false));
+    }
+}
+
+/// The control of the judgment. Under `SHRINKS` a merged write drops what its page blocked, so the judgment reads
+/// acknowledged entries lost in the stored pages behind the last step and at the successor, and committed page
+/// values below the ones they replaced. The fencing's own coverage took each entry before its write and loses
+/// none. A saturated page stays saturated under the plant, so the control asserts the three counts and nothing of
+/// each write.
+#[test]
+fn a_merge_that_keeps_the_new_entry_alone_loses_acknowledged_entries_in_the_stored_pages() {
+    let shrinking = Shrinking::armed();
+    let judgment = judged(0..20, IndexPlant::Used);
+    drop(shrinking);
+    assert!(
+        !SHRINKS.with(std::cell::Cell::get),
+        "the guard cleared the plant"
+    );
+    assert!(
+        judgment.lost_at_end > 0 && judgment.lost_at_successor > 0 && judgment.shrunk > 0,
+        "entries lost in the stored pages and at a successor, under page values below the ones they replaced: \
+         {judgment:?}"
+    );
+    assert_eq!(judgment.lost_in_memory, 0, "{judgment:?}");
+}
+
+/// Under an index one write stale that names the current version and chunk count, which changes the page bytes of
+/// some histories, no acknowledged entry is lost to the stored pages, to the fencing's coverage or to a successor
+/// that fenced, and no committed page value lies below the value it replaced. A refused successor covers nothing
+/// to judge, so the loss at a successor is read over the successors that fenced. The test prints, and does not
+/// assert, the count of histories that committed a page value past the interval bound and the count of successors
+/// refused.
+#[test]
+fn an_index_one_write_stale_under_the_current_version_loses_no_acknowledged_entry() {
+    let judgment = judged(0..100, IndexPlant::Restamped);
+    println!(
+        "histories with a page value past the interval bound: {}, successors refused: {}",
+        judgment.histories_past_bound, judgment.refused
+    );
+    assert!(judgment.acknowledged > 0, "{judgment:?}");
+    let lost = (
+        judgment.lost_at_once,
+        judgment.lost_at_end,
+        judgment.lost_in_memory,
+        judgment.lost_at_successor,
+    );
+    assert_eq!(lost, (0, 0, 0, 0), "{judgment:?}");
+    assert_eq!(
+        (judgment.shrunk, judgment.unresolved),
+        (0, 0),
+        "{judgment:?}"
+    );
 }
 
 fn stored(entries: &[Entry]) -> Read<CoveragePage> {
