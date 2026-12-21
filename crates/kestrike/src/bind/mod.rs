@@ -404,7 +404,11 @@ pub use eni::{Eni, EniError, NetState, is_eni_id};
 pub(crate) use held_directory::{HeldDirectory, Place};
 #[cfg(test)]
 pub(crate) use held_directory::{INTERRUPTED, OPEN_RETRIES, UNREPORTED};
-pub use host::{Fed, Host, Kernel, Started, SysfsKernel, is_cache_volume, is_volume_id};
+#[cfg(test)]
+pub(crate) use host::INSTANCE_MARK;
+pub use host::{
+    Fed, Host, InstanceMark, Kernel, Started, SysfsKernel, is_cache_volume, is_volume_id,
+};
 pub(crate) use host::{STATUS_BYTES, serial_of};
 #[cfg(test)]
 pub(crate) use identity::IDENTITIES;
