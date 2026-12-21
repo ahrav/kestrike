@@ -27,6 +27,30 @@ pub(crate) fn tenure_of(possible: &PossiblyNamed) -> (Shard, u64) {
     possible.tenure
 }
 
+/// [`super::open_suffix`] for a case that reads no count of lost tries, which this call drops.
+pub(crate) fn open_suffix<S: Store, L: WatermarkLog, P: crate::storage::Platform>(
+    client: &mut Client<S, L>,
+    possible: &mut PossiblyNamed,
+    held: (Read<ShardRecord>, Target),
+    log: (&crate::storage::Storage<P>, &[(u64, u64)]),
+    bounds: SuffixBounds,
+) -> Result<(Read<ShardRecord>, bool), WriteRefused> {
+    let lost = &mut LostTries::default();
+    super::open_suffix(client, possible, held, log, bounds, lost)
+}
+
+/// [`super::suffix_step`] for a case that reads no count of lost tries, which this call drops.
+pub(crate) fn suffix_step<S: Store, L: WatermarkLog, P: crate::storage::Platform>(
+    client: &mut Client<S, L>,
+    possible: &mut PossiblyNamed,
+    held: (Read<ShardRecord>, Target),
+    storage: &crate::storage::Storage<P>,
+    bounds: SuffixBounds,
+) -> (Result<Read<ShardRecord>, WriteRefused>, Option<SuffixDue>) {
+    let lost = &mut LostTries::default();
+    super::suffix_step(client, possible, held, storage, bounds, lost)
+}
+
 /// A reader whose decode jobs run inline as each read completes.
 pub(crate) trait Inline {
     fn complete(&mut self, range: DeviceRange, bytes: &[u8]);

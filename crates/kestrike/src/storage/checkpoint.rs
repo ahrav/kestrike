@@ -1019,6 +1019,7 @@ pub fn open_suffix<S: Store, L: WatermarkLog, P: super::Platform>(
     (read, own): (Read<ShardRecord>, Target),
     (storage, ends): (&super::Storage<P>, &[(u64, u64)]),
     bounds: SuffixBounds,
+    _lost: &mut LostTries,
 ) -> Result<(Read<ShardRecord>, bool), WriteRefused> {
     let Some(named) = read.value().checkpoint else {
         return Ok((read, false));
@@ -1103,6 +1104,25 @@ pub struct SuffixDue {
     pub publication: bool,
 }
 
+/// The tries of the capture mutex that a store job of the lane lost, each kind counted apart. A try counts where it
+/// found the mutex held by another taker; a try that found the mutex poisoned or the storage in finalization counts
+/// in no member. A step makes the first four tries and an open the last two, each at most once.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LostTries {
+    /// The step's sample of the log, ahead of every store request of the step.
+    pub sample: u64,
+    /// The step's apply of a continuation's two ends, behind the store's commit of the continuation.
+    pub continuation: u64,
+    /// The step's apply of a certified end, behind the store's commit of it.
+    pub certification: u64,
+    /// The step's apply of a reserved end, behind the store's commit of it.
+    pub extension: u64,
+    /// The open's placement of the log, ahead of the reservation's request.
+    pub placement: u64,
+    /// The open's write of the log, behind the store's commit of the reservation.
+    pub open: u64,
+}
+
 struct Sampled {
     suffix: Suffix,
     extension: Option<u64>,
@@ -1142,6 +1162,7 @@ pub fn suffix_step<S: Store, L: WatermarkLog, P: super::Platform>(
     (read, own): (Read<ShardRecord>, Target),
     storage: &super::Storage<P>,
     bounds: SuffixBounds,
+    _lost: &mut LostTries,
 ) -> (Result<Read<ShardRecord>, WriteRefused>, Option<SuffixDue>) {
     let held = possible.holds(read.value(), own);
     let tenure = possible.tenure;

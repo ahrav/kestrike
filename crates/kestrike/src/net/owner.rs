@@ -383,6 +383,9 @@ pub struct OwnerReport {
     pub maintenance_contended: u64,
     /// `last_certify_stall` holds the last open maintenance call's [`MaintainReport::certify_stall`](crate::storage::MaintainReport::certify_stall).
     pub last_certify_stall: Option<crate::storage::CertifyStall>,
+    /// The tries of the capture mutex that the store lane's jobs lost, each kind apart, summed over the completions
+    /// of the steps and the opens that this owner adopted.
+    pub lane_lost: crate::storage::checkpoint::LostTries,
     /// The longest gap between the starts of two successive turns, in microseconds of the turns' clock.
     pub poll_gap_max_us: u64,
     /// What the turn before the longest gap did.

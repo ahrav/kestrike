@@ -833,7 +833,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                     return Some(Exit::Rerun(Rerun::Withdrawn));
                 }
             }
-            Done::Open { possible, opened } => {
+            Done::Open {
+                possible, opened, ..
+            } => {
                 self.returned(possible);
                 let ended = write_withdrew(owner, &opened, now);
                 self.settle(opened, Open::Opened, now);
@@ -845,6 +847,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 possible,
                 stepped,
                 due,
+                ..
             } => {
                 let ended = write_withdrew(owner, &stepped, now);
                 self.stepped(possible, stepped, due);

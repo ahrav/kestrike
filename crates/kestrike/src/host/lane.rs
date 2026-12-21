@@ -48,8 +48,8 @@ use crate::failover::records::{Host, ShardRecord, VolumeId, VolumeRecord};
 use crate::failover::retire::{Stale, Target};
 use crate::net::ownership::Shard;
 use crate::storage::checkpoint::{
-    self, CaptureEpoch, CutIntact, PossiblyNamed, StagedCheckpoint, SuffixBounds, SuffixDue,
-    WriteRefused,
+    self, CaptureEpoch, CutIntact, LostTries, PossiblyNamed, StagedCheckpoint, SuffixBounds,
+    SuffixDue, WriteRefused,
 };
 use crate::storage::page_coverage::{PageReply, PageRequest};
 use crate::storage::store::{
@@ -184,10 +184,11 @@ pub enum Done {
     /// `Ok(false)` or the capture mutex try fails, that Open returns the read with `false` ahead of every store
     /// request.
     /// An error can follow writes that committed. `false` also follows a storage that returns `None` for its
-    /// block-write verdict.
+    /// block-write verdict. `lost` holds the open's tries of the capture mutex that found it held.
     Open {
         possible: PossiblyNamed,
         opened: Result<(Read<ShardRecord>, bool), WriteRefused>,
+        lost: LostTries,
     },
     Listing {
         plane: Plane,
@@ -199,11 +200,13 @@ pub enum Done {
     },
     /// The step's set, its last committed read or first refusal, and the signals the log raised before its writes.
     /// `due` is `None` if the step fails to acquire the capture mutex on its single try, the storage or opened log
-    /// belongs to a different pair than the set, or the set does not hold the read under `own`.
+    /// belongs to a different pair than the set, or the set does not hold the read under `own`. `lost` holds the
+    /// step's tries of the capture mutex that found it held.
     Step {
         possible: PossiblyNamed,
         stepped: Result<Read<ShardRecord>, WriteRefused>,
         due: Option<SuffixDue>,
+        lost: LostTries,
     },
     /// The Publish's set and stage, and the committed read or the refusal.
     Publish {
@@ -276,14 +279,20 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
             ends,
             bounds,
         } => {
+            let mut lost = LostTries::default();
             let opened = checkpoint::open_suffix(
                 client,
                 &mut possible,
                 (read, own),
                 (storage, &ends),
                 bounds,
+                &mut lost,
             );
-            Done::Open { possible, opened }
+            Done::Open {
+                possible,
+                opened,
+                lost,
+            }
         }
         Job::Listing {
             mut plane,
@@ -306,12 +315,20 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
             own,
             bounds,
         } => {
-            let (stepped, due) =
-                checkpoint::suffix_step(client, &mut possible, (read, own), storage, bounds);
+            let mut lost = LostTries::default();
+            let (stepped, due) = checkpoint::suffix_step(
+                client,
+                &mut possible,
+                (read, own),
+                storage,
+                bounds,
+                &mut lost,
+            );
             Done::Step {
                 possible,
                 stepped,
                 due,
+                lost,
             }
         }
         Job::Publish(publish) => {

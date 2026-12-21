@@ -12,9 +12,9 @@
 //! checks follows it. That load restores the entry, and a read of the entry's key delivers nothing that is not the
 //! entry's own published bytes, also where a fill of another key took its unit.
 
+use super::super::super::checkpoint::tests::{open_suffix, suffix_step};
 use super::super::super::checkpoint::{
-    PossiblyNamed, StagedCheckpoint, SuffixBounds, SuffixDue, SuffixLimits, open_suffix,
-    suffix_step,
+    LostTries, PossiblyNamed, StagedCheckpoint, SuffixBounds, SuffixDue, SuffixLimits,
 };
 use super::super::super::claim_exit_tests::{FREE, RETIRED, conserved_after_service, conserved_at};
 use super::super::super::device::sim::{Fault, SimControl};
@@ -4514,8 +4514,8 @@ fn a_store_step_refused_for_its_pair_leaves_an_unused_logs_packer_as_it_found_it
 }
 
 /// A store step that finds the capture mutex held samples nothing: it returns its read with no store write and no
-/// signal, where the next step over the same log samples it and returns the due handoff. A log that never opened is
-/// sampled, and its step returns the clear signal.
+/// signal and counts the one lost sample, where the next step over the same log samples it and returns the due
+/// handoff. A log that never opened is sampled, and its step returns the clear signal.
 #[test]
 fn a_store_step_that_finds_the_capture_mutex_held_returns_no_signal() {
     let storage = atomic(storage(1));
@@ -4561,11 +4561,24 @@ fn a_store_step_that_finds_the_capture_mutex_held_returns_no_signal() {
     let commits = || records.0.borrow().commit_count(&record);
     let (version, before) = (read.version(), commits());
     let held = storage.pool().capture_lock().unwrap();
-    let (stepped, due) = suffix_step(&mut host, &mut possible, (read, own), &storage, bounds);
+    let mut lost = LostTries::default();
+    let (stepped, due) = super::super::super::checkpoint::suffix_step(
+        &mut host,
+        &mut possible,
+        (read, own),
+        &storage,
+        bounds,
+        &mut lost,
+    );
     drop(held);
     let read = stepped.expect("a step that samples nothing refuses nothing");
     assert_eq!((read.version(), commits()), (version, before));
     assert_eq!(due, None, "a step that sampled nothing returns no signal");
+    let sample = LostTries {
+        sample: 1,
+        ..LostTries::default()
+    };
+    assert_eq!(lost, sample, "the step counts its lost sample alone");
     let (_, due) = suffix_step(&mut host, &mut possible, (read, own), &storage, bounds);
     assert_eq!(
         due,
@@ -5247,3 +5260,6 @@ mod entry_cap;
 
 #[path = "admitted_layout_tests.rs"]
 mod admitted_layout;
+
+#[path = "suffix_lost_try_tests.rs"]
+mod lost_tries;

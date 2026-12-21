@@ -26,7 +26,8 @@ use crate::host::serve::tests::warm_volume_certified;
 use crate::host::{Exit, HostGate, Rerun};
 use crate::net::{Outcome as Fetched, RequestId, SessionState};
 use crate::storage::checkpoint::{
-    PlacementRefusal, ReserveRefusal, StageRefusal, SuffixBounds, SuffixDue, WriteRefused,
+    LostTries, PlacementRefusal, ReserveRefusal, StageRefusal, SuffixBounds, SuffixDue,
+    WriteRefused,
 };
 use crate::storage::device::sim::Media;
 use crate::storage::owner_fixture::{set_clock, try_reserve_at};
@@ -2713,6 +2714,7 @@ fn a_step_over_a_read_the_set_does_not_hold_returns_no_signal_and_sets_no_latch(
                 possible,
                 stepped,
                 due,
+                ..
             }) = duties.lane.poll()
             else {
                 panic!("the step completes")
@@ -2778,5 +2780,62 @@ fn duties_that_store_a_default_signal_for_a_step_that_sampled_none_fail_the_chec
     assert_eq!(
         failure,
         "the stored signal: Some(SuffixDue { handoff: false, publication: false }) with the flags false"
+    );
+}
+
+/// The owner adopts a store job's counts of lost tries with the job's completion. An Open submitted while the
+/// capture mutex is held loses its placement and a Step submitted while it is held loses its sample, and the
+/// owner's report holds each count from the turn that adopts the job's completion. The repeat of the Open and the
+/// Steps that run with the mutex free add nothing.
+#[test]
+fn the_owner_s_report_holds_the_lost_tries_of_each_open_and_step_it_adopted() {
+    let mut seen = vec![LostTries::default()];
+    staged_over(warm_volume_certified(0), |mut stage| {
+        let mut duties = step_duties(&stage, Some(policy_every(NEVER)));
+        let storage = stage.storage;
+        let (mut busy_open, mut busy_step, mut free_steps) = (false, false, 0_u32);
+        let (served, _) = stage.serve_until(
+            |_, _, _| {},
+            |owner, now| {
+                // The inline lane runs a job inside its submit, so a job submitted in a turn that runs under the
+                // capture mutex finds it held: the first Open, and the first Step of the opened tenure.
+                let opening = (duties.open == Open::Confirming && duties.writing)
+                    || (duties.open == Open::Opening && !duties.writing);
+                let hold = match duties.open {
+                    Open::Opened => !busy_step,
+                    _ => opening && !busy_open,
+                };
+                let stepping = duties.stepping;
+                let exit = match hold {
+                    true => (storage.with_suffix(|_| duties.turn(owner, now)))
+                        .expect("the capture mutex"),
+                    false => duties.turn(owner, now),
+                };
+                let stepped = !stepping && duties.stepping;
+                busy_open |= hold && opening;
+                busy_step |= hold && stepped;
+                free_steps += u32::from(!hold && stepped);
+                let lost = owner.report().lane_lost;
+                if seen.last() != Some(&lost) {
+                    seen.push(lost);
+                }
+                // Three Steps with the mutex free follow the one that lost its sample.
+                exit.or((free_steps == 4).then_some(Exit::Stopped))
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+    });
+    let placement = LostTries {
+        placement: 1,
+        ..LostTries::default()
+    };
+    let sample = LostTries {
+        sample: 1,
+        ..placement
+    };
+    assert_eq!(
+        seen,
+        [LostTries::default(), placement, sample],
+        "the report's counts at each turn they changed"
     );
 }
