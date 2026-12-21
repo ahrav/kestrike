@@ -9,8 +9,8 @@
 //! `--record`, which it creates new once the input is taken, ahead of its return, so a second
 //! call with the same words meets the entry and is refused.
 
-use std::ffi::{CStr, CString, OsStr, OsString};
-use std::fs::{self, File, OpenOptions};
+use std::ffi::{CStr, CString, OsString};
+use std::fs::{File, OpenOptions};
 use std::io::{self, Seek, SeekFrom, Write};
 use std::mem::ManuallyDrop;
 use std::os::fd::{AsFd, AsRawFd, FromRawFd};
@@ -192,7 +192,8 @@ path at any point. A link can make its entry and still return an error: where th
 one, the command reads FILE's last name once in the held directory, with no link followed. The
 record's own file there is a record written; another file or no entry is a record not written;
 and where the name does not read, the command says that whether the record is written is
-unknown and exits 1. A FILE that names a directory, by a slash, a . or a .. at its end, is
+unknown and exits 1; so it says where the name is not the record's own and the file it wrote
+holds a link all the same. A FILE that names a directory, by a slash, a . or a .. at its end, is
 refused, and so is a FILE of 4,096 bytes or more, which with its ending NUL passes the system's
 bound for a path, with the system's words for a name too long, also where its directory and its
 last name each fit.
@@ -581,7 +582,7 @@ fn planned(path: &Path, workload: &Workload, run: &str) -> Result<String, String
 /// and inode numbers are held to those of the file, which stays open through the look: the
 /// file itself there is a record written, and another file or no entry is a record not
 /// written, with the link's error. A name that the system takes as no name, one too long,
-/// reads as no entry.
+/// reads as no entry. Where the file holds a link all the same, the outcome is unknown.
 ///
 /// The directory is opened by one direct call of `open` with `O_PATH`, repeated where a signal
 /// interrupts it, so the open asks no permission of the directory itself. The standard
@@ -663,21 +664,27 @@ fn created(
     let Err(error) = link(&file, &held, &to) else {
         return Ok(());
     };
-    let numbers = |status: fs::Metadata| (status.dev(), status.ino());
-    let entry = Path::new(&through(&held)).join(OsStr::from_bytes(name));
-    let stands = fs::symlink_metadata(entry).map(numbers);
+    // SAFETY: zeroed bytes are a `stat`; `fstatat` reads `to`, NUL-terminated, and writes `found`.
+    let (mut found, flag) = (unsafe { std::mem::zeroed() }, libc::AT_SYMLINK_NOFOLLOW);
+    let looked = unsafe { libc::fstatat(held.as_raw_fd(), to.as_ptr(), &mut found, flag) };
+    let look = (looked != 0).then(io::Error::last_os_error);
     // A missing entry and a name that the system takes as no name both read as no entry:
     // a directory holds nothing under a name longer than the system takes.
     let none =
         |look: &io::Error| matches!(look.raw_os_error(), Some(libc::ENOENT | libc::ENAMETOOLONG));
-    match (stands, file.metadata().map(numbers)) {
-        (Ok(stands), Ok(wrote)) if stands == wrote => Ok(()),
-        (Ok(_), Ok(_)) => Err(unwritten(error)),
-        (Err(look), _) if none(&look) => Err(unwritten(error)),
-        (Err(look), _) | (_, Err(look)) => Err(format!(
+    let unknown = |look: io::Error| {
+        format!(
             "{path:?}: whether the record is written is unknown: its link returned an error \
              ({error}), and its name is not held to the file that was written ({look})"
-        )),
+        )
+    };
+    let wrote = file.metadata().map_err(unknown)?;
+    let links = io::Error::other(format!("its link count is {}", wrote.nlink()));
+    match look {
+        None if (found.st_dev, found.st_ino) == (wrote.dev(), wrote.ino()) => Ok(()),
+        Some(look) if !none(&look) => Err(unknown(look)),
+        _ if wrote.nlink() == 0 => Err(unwritten(error)),
+        _ => Err(unknown(links)),
     }
 }
 

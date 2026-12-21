@@ -1693,6 +1693,35 @@ fn a_link_that_returns_an_error_is_held_to_the_name_it_was_to_make() {
     assert_eq!(read(&unread), "{}\n", "the record stands");
 }
 
+/// "Not written" is said only of a file that holds no link. A link that names the file
+/// otherwise than by the record's name and then returns an error leaves no entry at the
+/// record's name, and the file holds one link: the publication says that whether the record
+/// is written is unknown, with the link count, and the file stands under the other name.
+///
+/// The case rejects a publication that reads a missing entry at the record's name as a
+/// record not written whatever the file's link count.
+#[test]
+fn a_link_made_under_another_name_leaves_the_outcome_unknown() {
+    let desk = Desk::new();
+    let (path, other) = (desk.path("record.json"), desk.path("other.json"));
+    let whole = |file: &mut File| file.write_all(b"{}\n");
+    let elsewhere = |file: &File, held: &File, _: &CStr| {
+        linked(file, held, c"other.json")?;
+        Err(io::Error::other("the reply is lost"))
+    };
+    let unknown = created(&path, whole, File::sync_all, elsewhere);
+    let expected = format!(
+        "{path:?}: whether the record is written is unknown: its link returned an error (the \
+         reply is lost), and its name is not held to the file that was written (its link count \
+         is 1)"
+    );
+    assert_eq!(unknown, Err(expected));
+    let entry = fs::symlink_metadata(&path).expect_err("no entry stands at the record's name");
+    assert_eq!(entry.kind(), io::ErrorKind::NotFound, "{entry}");
+    let stands = fs::read_to_string(&other).expect("the file stands under the other name");
+    assert_eq!(stands, "{}\n");
+}
+
 /// The record's directory is held by an open that asks no permission of the directory itself:
 /// a record is published in a directory whose mode gives its owner write and search permission
 /// and no read permission.
