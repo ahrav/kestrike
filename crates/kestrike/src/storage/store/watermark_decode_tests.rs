@@ -353,3 +353,36 @@ fn a_shard_value_outside_its_generation_or_its_attempts_is_refused_at_its_observ
         "control: the same key and version at the greatest generation and attempts"
     );
 }
+
+#[test]
+fn an_odd_table_past_the_least_slots_is_refused_with_length_where_its_marks_reach_half_its_slots() {
+    let (marks, slots) = (41u16, 82);
+    let mut watermark = Watermark::default();
+    for n in 0..marks {
+        let mark = Mark {
+            version: Version::new(3).unwrap(),
+            value: (7, 0),
+            adopted: None,
+            seen: super::Presence::default(),
+        };
+        let entry = Entry::Page(Shard::new(1).unwrap(), n);
+        watermark.marks.insert(entry, mark);
+    }
+    let whole = watermark.encode();
+    assert_eq!(whole.len(), SLOT * (1 + slots));
+    assert_eq!(
+        Watermark::decode(&whole),
+        Ok(watermark),
+        "control: {marks} marks in the {slots} slots of a whole record"
+    );
+    let (_, file) = valid();
+    let mut header = file[..SLOT].to_vec();
+    let count = u32::try_from(slots - 1).unwrap();
+    header[6..HEAD_FIELDS].copy_from_slice(&count.to_be_bytes());
+    let odd = [resealed_header(header), whole[SLOT..SLOT * slots].to_vec()].concat();
+    assert_eq!(
+        Watermark::decode(&odd),
+        Err(CodecError::Length),
+        "{marks} marks in {count} slots: more than half of an odd count"
+    );
+}
