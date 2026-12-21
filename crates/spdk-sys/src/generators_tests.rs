@@ -9,11 +9,12 @@ use std::boxed::Box;
 use std::ffi::{OsStr, OsString, c_int};
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt, symlink};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::string::{String, ToString};
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::vec::Vec;
 use std::{format, fs, io, vec};
@@ -25,19 +26,199 @@ fn crate_dir() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
 }
 
-/// Requests mode 0700 for a new directory `generators-{case}-{pid}-{count}` under `OUT_DIR`,
-/// and retries with a fresh count on `AlreadyExists`.
+/// `scratch` returns a new directory of mode 0700 for `case` below the resolved `OUT_DIR`. The
+/// process's first call passes `OUT_DIR` to [`judgment`] and keeps the result, and every call
+/// panics with a refusal that result holds, so no case makes a directory below a root that the
+/// rule refuses. The output directory is judged once a process: a directory whose owner or mode
+/// changes while the process runs is not judged again.
+///
+/// A case of this crate that takes a tree or a scratch directory therefore runs only where every
+/// directory from `/` to the resolved output directory belongs to the run's user or to root and
+/// is writable by neither its group nor others, sticky or not. Cargo makes the directories from
+/// the target directory down to the output directory under the build's umask, and this helper
+/// changes no mode, so the build must run under a umask that clears 022. A directory above the
+/// target directory is cleared by the host, by the hand step that `docs/agents/ci.md` gives for
+/// the lanes' cache directories, and not by this helper.
 pub(crate) fn scratch(case: &str) -> PathBuf {
+    static JUDGED: OnceLock<Result<PathBuf, String>> = OnceLock::new();
+    made(
+        JUDGED.get_or_init(|| judgment(Path::new(env!("OUT_DIR")))),
+        case,
+    )
+}
+
+/// `scratch_under` is [`scratch`] with `root` in the place of `OUT_DIR` and a judgment of its own
+/// on each call, so a case can hand it a stand-in lineage.
+fn scratch_under(root: &Path, case: &str) -> PathBuf {
+    made(&judgment(root), case)
+}
+
+/// `made` requests mode 0700 for a new directory `generators-{case}-{pid}-{count}` below the root
+/// that `judged` holds, and retries with a fresh count on `AlreadyExists`.
+///
+/// # Panics
+///
+/// `made` panics with the refusal that `judged` holds, ahead of any directory, and where the
+/// directory cannot be made.
+fn made(judged: &Result<PathBuf, String>, case: &str) -> PathBuf {
     static MADE: AtomicU32 = AtomicU32::new(0);
+    let root = match judged {
+        Ok(root) => root,
+        Err(refusal) => panic!("{refusal}"),
+    };
     loop {
         let count = MADE.fetch_add(1, Ordering::Relaxed);
         let name = format!("generators-{case}-{}-{count}", std::process::id());
-        let dir = Path::new(env!("OUT_DIR")).join(name);
+        let dir = root.join(name);
         match fs::DirBuilder::new().mode(0o700).create(&dir) {
             Ok(()) => return dir,
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
             Err(error) => panic!("cannot make {}: {error}", dir.display()),
         }
+    }
+}
+
+/// `shared` holds for a directory of owner `owner` and mode `mode` that [`judgment`] refuses in a
+/// process of real user `user`: one that neither `user` nor root owns, or whose mode gives its
+/// group or others write access. It reads no sticky bit.
+fn shared(owner: u32, mode: u32, user: u32) -> bool {
+    ![user, 0].contains(&owner) || mode & 0o022 != 0
+}
+
+/// `judgment` resolves `root` with every link followed and judges each directory of the resolved
+/// path from `/` down to the root itself, each ahead of the one below it: it refuses the first
+/// for which [`shared`] holds under the process's real user id. Behind the walk it resolves the
+/// resolved root again and refuses a root that now resolves elsewhere. It returns the resolved
+/// root.
+///
+/// The owner of a refused directory, and a writer of one whose sticky bit is clear, can rename a
+/// case's directory and put a program of its own at the path of a stand-in, which a case then
+/// runs ahead of the host's on `PATH`. In a sticky directory of this user or of root a writer
+/// renames its own entries alone; the walk reads the write bits alone and refuses that directory
+/// too.
+///
+/// `judgment` of `crates/kestrike-tools/tests/scratch_support.rs` holds the same rule for the
+/// cases of the tools crate, which read each directory through that crate's library. This crate
+/// has no dependency, so the rule stands here in the standard library's calls and one declared
+/// `getuid`, with the same three limits:
+///
+/// - This user is the real user id. A process whose effective user id differs makes its
+///   directories as the effective user, and the walk refuses a lineage of them.
+/// - An owner id is read as this process sees it. A mount with mapped ids, or one that another
+///   host serves, can report this user's id or root's over a directory of another account, and
+///   the id 0 is the root of the process's user namespace, which need not be the host's.
+/// - The mode bits are read, and no access control list. A POSIX access list on Linux shows its
+///   mask in the group bits, which the walk reads. A list kept in another model passes where the
+///   mode bits pass: an allow entry on macOS, and a list that an NFSv4 server keeps.
+///
+/// # Errors
+///
+/// The text of a refusal opens with `another user owns or can write` and holds the `Debug` form
+/// of a list of the one refused directory. The other texts name a root that does not resolve, a
+/// directory whose status cannot be read, and a resolved root that resolves to another path
+/// behind the walk.
+fn judgment(root: &Path) -> Result<PathBuf, String> {
+    unsafe extern "C" {
+        fn getuid() -> u32;
+    }
+    let unresolved = |error: io::Error| format!("the scratch root {}: {error}", root.display());
+    let resolved = fs::canonicalize(root).map_err(unresolved)?;
+    // SAFETY: `getuid` takes no argument, touches no memory of the caller and always succeeds.
+    let user = unsafe { getuid() };
+    let members: Vec<&Path> = resolved.ancestors().collect();
+    for member in members.into_iter().rev() {
+        let status =
+            fs::metadata(member).map_err(|error| format!("{}: {error}", member.display()))?;
+        if shared(status.uid(), status.mode(), user) {
+            return Err(format!(
+                "another user owns or can write {:?}; build under a target directory of your own",
+                [member]
+            ));
+        }
+    }
+    let again = fs::canonicalize(&resolved).map_err(unresolved)?;
+    if again != resolved {
+        return Err(format!(
+            "the scratch root {} resolves to {} behind its judgment",
+            resolved.display(),
+            again.display()
+        ));
+    }
+    Ok(resolved)
+}
+
+/// The helper takes each root through a link beside the root's holder, so the link's spelling
+/// names neither. A holder that its group can write is refused by its physical path, ahead of a
+/// root of the same mode below it and with no entry made in the root. A sticky holder of mode
+/// 1777, which the install tool's scratch rule admits, is refused the same way. Below a holder
+/// of mode 0700 the helper returns a directory in the resolved root.
+#[test]
+fn a_scratch_root_below_a_directory_that_its_group_can_write_is_refused_ahead_of_any_directory() {
+    let tree = scratch("judged-root");
+    for (name, holder_mode, root_mode, refused) in [
+        ("group", 0o775, 0o775, true),
+        ("sticky", 0o1777, 0o700, true),
+        ("private", 0o700, 0o700, false),
+    ] {
+        let holder = tree.join(name);
+        let root = holder.join("root");
+        fs::create_dir_all(&root).unwrap();
+        for (directory, mode) in [(&root, root_mode), (&holder, holder_mode)] {
+            fs::set_permissions(directory, fs::Permissions::from_mode(mode)).unwrap();
+        }
+        let link = tree.join(format!("{name}-link"));
+        symlink(&root, &link).unwrap();
+        let taken = std::panic::catch_unwind(|| scratch_under(&link, "judged"));
+        let entries = fs::read_dir(&root).unwrap().count();
+        if refused {
+            let Err(refusal) = taken else {
+                panic!("the helper made {taken:?} below the holder of mode {holder_mode:o}");
+            };
+            assert_eq!(
+                refusal.downcast_ref::<String>(),
+                Some(&format!(
+                    "another user owns or can write {:?}; build under a target directory of your \
+                     own",
+                    [&holder]
+                )),
+                "the holder of mode {holder_mode:o}"
+            );
+            assert_eq!(entries, 0, "the refused root holds an entry");
+        } else {
+            let directory = taken.expect("the private lineage is taken");
+            assert_eq!(directory.parent(), Some(root.as_path()));
+            assert!(
+                directory.is_dir() && entries == 1,
+                "{}",
+                directory.display()
+            );
+        }
+    }
+    fs::remove_dir_all(&tree).unwrap();
+}
+
+/// A lineage of the run's own directories shows no directory of another account, so these rows
+/// hold the owner's clause on [`shared`] itself: this user's directories and root's pass, another
+/// account's is shared whatever its mode, and a write bit for the group or for others makes a
+/// directory shared for either owner, sticky or not.
+#[test]
+fn a_directory_is_shared_by_another_owner_or_by_a_group_or_other_write_bit_sticky_or_not() {
+    for (owner, mode, user, refused) in [
+        (7, 0o40755, 7, false),
+        (0, 0o40755, 7, false),
+        (8, 0o40755, 7, true),
+        (7, 0o40755, 0, true),
+        (7, 0o40775, 7, true),
+        (7, 0o40757, 7, true),
+        (0, 0o40775, 7, true),
+        (7, 0o41777, 7, true),
+        (0, 0o41777, 7, true),
+    ] {
+        assert_eq!(
+            shared(owner, mode, user),
+            refused,
+            "owner {owner}, mode {mode:o}, user {user}"
+        );
     }
 }
 
