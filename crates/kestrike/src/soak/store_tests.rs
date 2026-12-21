@@ -4278,6 +4278,59 @@ fn a_reset_over_a_store_with_no_shard_record_refuses_a_plan_that_removes_a_stage
 }
 
 #[test]
+fn a_reset_whose_look_at_the_watermark_fails_refuses_the_plan_with_every_entry_standing() {
+    use crate::bind::record_step::{SCRIPT, Script};
+    let (state, mut lock) = shardless("reset-plan-unread");
+    let store = state.join(STORE_DIR);
+    fs::write(state.join("authority"), b"a local record").unwrap();
+    staged(&store.join("watermark.tmp"), b"a cut watermark");
+    let stood = [names(&store), names(&state)];
+    let mut seen = Vec::new();
+    for fault in [Some(libc::EIO), None] {
+        crate::storage::store::OWNER_ERRNO.set(fault);
+        SCRIPT.set(Some(Script {
+            outcomes: Vec::new(),
+            reached: Vec::new(),
+            observe: Box::new(|_| {}),
+        }));
+        let ended = emptied(&mut lock, &[]).unwrap_err();
+        let script = SCRIPT.take().expect("the script this case set");
+        let unlinked = (script.reached.iter()).any(|(step, _)| *step == RecordStep::Unlink);
+        let looked = crate::storage::store::OWNER_ERRNO.take().is_none();
+        seen.push((
+            looked,
+            unlinked,
+            [names(&store), names(&state)] == stood,
+            ended,
+        ));
+    }
+    drop(lock);
+    remove(&state);
+    let [
+        (looked, unlinked, stands, failed),
+        (_, removal, stood, staged),
+    ] = &seen[..]
+    else {
+        panic!("{seen:?}");
+    };
+    assert!(
+        *looked
+            && failed.contains("the look at the watermark failed")
+            && failed.contains("so nothing is removed"),
+        "the look's load took the fault: {failed}"
+    );
+    assert_eq!(
+        (*unlinked, *stands),
+        (false, true),
+        "(a removal ran, every entry stands)"
+    );
+    assert!(
+        staged.contains("the staging entry \"watermark.tmp\"") && !*removal && *stood,
+        "control: the same store with no fault: {staged}"
+    );
+}
+
+#[test]
 fn a_reset_s_look_at_a_marked_staged_watermark_beside_the_live_log_writes_and_removes_nothing() {
     use crate::bind::record_step::{SCRIPT, Script};
     let marked = include_bytes!("../storage/store/fixtures/watermark-v2.marks");

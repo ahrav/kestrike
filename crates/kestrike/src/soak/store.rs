@@ -1733,17 +1733,27 @@ fn unguarded(
     let shard = Shard::new(SHARD).expect("nonzero shard");
     // Whether the watermark's own file keeps a refusal to the reset's end: a name of it outside what the
     // plan removes, a file that does not load, or the absent shard's mark.
-    let kept = watermark.is_some_and(|_| {
+    let linked = watermark.is_some_and(|_| {
         let linked = std::fs::symlink_metadata(store.dir.at("watermark"));
-        let loaded = FileLog::new(store.dir.at("watermark")).and_then(|log| log.load());
         linked.is_ok_and(|watermark| watermark.nlink() > 1)
-            || match loaded {
-                Ok(mark) => mark.shard_mark(shard).is_some(),
-                Err(error) => error.kind() != io::ErrorKind::NotFound,
-            }
     });
+    let loaded =
+        watermark.map(|_| FileLog::new(store.dir.at("watermark")).and_then(|log| log.load()));
+    let kept = linked
+        || match &loaded {
+            Some(Ok(mark)) => mark.shard_mark(shard).is_some(),
+            Some(Err(error)) => error.kind() == io::ErrorKind::InvalidData,
+            None => false,
+        };
     if kept {
         return Ok(());
+    }
+    if let Some(Err(error)) = &loaded
+        && error.kind() != io::ErrorKind::NotFound
+    {
+        return Err(format!(
+            "soak store: with no shard record the look at the watermark failed, which shows no refusal the watermark keeps ({error}); {stopped}: run the reset again"
+        ));
     }
     let staging = |record: &str| {
         (stored.0.iter()).find(|name| {
