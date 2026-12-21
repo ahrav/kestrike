@@ -226,7 +226,7 @@ const SIZES: Sizes = Sizes {
     owner: OWNER,
 };
 
-/// [`scene_with`] for a scene of `sizes`: the driver's receive pool reserves one batch beside the 24 buffers every scene keeps for data, each direction of the link carries 64 datagrams or two batches, whichever is more, and the owner's request slots for a peer hold its PUTs beside its GET reserve. The widths of `sizes.owner` size both ends: the storage keeps a fill record and an object slot for each PUT of the owner's cap, a read operation record for each request slot past that cap and two read-response buffers for each of those records, the owner's receive pool holds each PUT's window, and the driver's client takes the owner's session caps as its request slots and a source slot for each PUT its principal runs at once. Under [`OWNER`] each of those is the fixtures' own value.
+/// [`scene_with`] for a scene of `sizes`: the driver's receive pool reserves one batch beside the 24 buffers every scene keeps for data, each direction of the link carries 64 datagrams or two batches, whichever is more, and the owner runs under `sizes.owner` as it stands. Its widths size both ends: the storage keeps a fill record and an object slot for each PUT of the owner's cap, a read operation record for each request slot past that cap and two read-response buffers for each of those records, the owner's receive pool holds each PUT's window, and the driver's client takes the owner's session caps as its request slots and a source slot for each PUT its principal runs at once. Under [`OWNER`] each of those is the fixtures' own value.
 fn scene_sized(
     seed: u64,
     key_function: KeyFunction,
@@ -325,16 +325,12 @@ fn scene_of(
     for (key, metadata, bytes) in published {
         publish(&storage, &mut device, key, *metadata, bytes);
     }
-    let owner_config = super::OwnerConfig {
-        peer_requests: (asked.peer_requests).max(asked.put.peer_puts + asked.peer_get_reserve),
-        ..asked
-    };
     let (mut owner, control) = super::put_tests::start_on(
         device,
         &storage,
         &owner_receive,
         owner_ends,
-        (owner_config, &PRINCIPALS[..1 + usize::from(sizes.uploader)]),
+        (asked, &PRINCIPALS[..1 + usize::from(sizes.uploader)]),
         fixed(0xA0),
     )
     .map_err(|(refused, _)| refused)
@@ -2401,6 +2397,7 @@ fn an_undecided_put_is_supplied_no_fragment_in_the_pass_behind_an_unsent_invalid
     };
     let sizes = Sizes {
         owner: super::OwnerConfig {
+            peer_requests: 3,
             put: two_a_peer,
             ..OWNER
         },

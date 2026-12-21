@@ -5,9 +5,14 @@ use super::owner::OwnerConfig;
 use super::owner_tests::{OWNER, PRINCIPALS};
 use super::put_tests::{Scene, request, scene_over, scene_with};
 use super::serve::PressureRefusals;
+use super::session::Caps;
 
-/// Six request slots over the fixture's four read operation records: the PUT cap of two leaves four slots, the read-backed count, and two slots that only a PUT's record holds while four GETs are live. Each peer's share of three keeps both reserves of one.
+/// Six request slots over the fixture's four read operation records: the PUT cap of two leaves four slots, the read-backed count, and two slots that only a PUT's record holds while four GETs are live. Each peer's share of three keeps both reserves of one, and the session slot cap is that share, so a peer's wire slots are 0 to 2.
 const WIDER: OwnerConfig = OwnerConfig {
+    caps: Caps {
+        slots: 3,
+        ..OWNER.caps
+    },
     request_slots: 6,
     peer_requests: 3,
     ..OWNER
@@ -20,7 +25,7 @@ struct Seen {
     accepted: u64,
     /// The statuses of the ERROR frames the owner sent for the fifth GET.
     fifth: Vec<Status>,
-    /// The GET refusals for request pressure, by cause, behind the fifth GET and a GET past its peer's share, and the GETs refused `RequestPressure` by then.
+    /// The GET refusals for request pressure, by cause, behind the fifth GET and a GET on a wire slot a live GET binds, and the GETs refused `RequestPressure` by then.
     pressure: (PressureRefusals, u64),
     /// The live records and the live PUTs behind the two refusals.
     live: (u32, u32),
@@ -49,7 +54,7 @@ fn starts(sent: &[Header]) -> Vec<u64> {
     starts
 }
 
-/// Offers GETs of the published key under [`WIDER`]: three from peer 0 and one from peer 1, which stay live with their reads in flight since no turn ticks the device, then a fifth from peer 1 and one more from peer 0, whose share is full. The device then runs and a PUT BEGIN follows. With `lifted` the owner's GET bound is lifted first.
+/// Offers GETs of the published key under [`WIDER`]: three from peer 0 and one from peer 1, which stay live with their reads in flight since no turn ticks the device, then a fifth from peer 1 and one more from peer 0 under a later generation of a wire slot its live GET binds. The device then runs and a PUT BEGIN follows. With `lifted` the owner's GET bound is lifted first.
 fn past_the_bound(lifted: bool) -> Seen {
     let mut seen = None;
     scene_with(WIDER, &PRINCIPALS, |mut scene: Scene<'_, '_>| {
@@ -61,7 +66,7 @@ fn past_the_bound(lifted: bool) -> Seen {
             volume.reads_submitted + volume.reads_waited
         };
         let reads = accepted(&scene);
-        for (peer, slot) in [(0, 1), (0, 2), (0, 3), (1, 1)] {
+        for (peer, slot) in [(0, 0), (0, 1), (0, 2), (1, 0)] {
             let get = scene.get(peer, request(slot, 1), 1);
             scene.inject(peer, &get);
             scene.polls(2);
@@ -69,12 +74,12 @@ fn past_the_bound(lifted: bool) -> Seen {
         let accepted = accepted(&scene) - reads;
         assert_eq!((scene.live(), scene.owner.live_gets()), (4, 4));
 
-        let fifth = scene.get(1, request(2, 1), 1);
+        let fifth = scene.get(1, request(1, 1), 1);
         scene.inject(1, &fifth);
         scene.polls(2);
-        let fifth = errors(&scene.sent(1), request(2, 1));
-        let shared = scene.get(0, request(0, 1), 1);
-        scene.inject(0, &shared);
+        let fifth = errors(&scene.sent(1), request(1, 1));
+        let busy = scene.get(0, request(0, 2), 1);
+        scene.inject(0, &busy);
         scene.polls(2);
         let serve = scene.owner.serve_report();
         let pressure = (
@@ -85,7 +90,7 @@ fn past_the_bound(lifted: bool) -> Seen {
 
         scene.turns(8);
         let started = [starts(&scene.sent(0)), starts(&scene.sent(1))];
-        let begin = scene.frame(1, Kind::PutBegin, request(3, 1), 7, |_| {});
+        let begin = scene.frame(1, Kind::PutBegin, request(2, 1), 7, |_| {});
         let put_admitted = scene.one(1, &begin).kind == Kind::PutAuthority;
 
         let serve = scene.owner.serve_report();
@@ -125,10 +130,10 @@ fn the_fifth_get_meets_request_pressure_beside_four_backed_gets(seen: &Seen) {
 fn a_get_past_the_read_backed_count_ends_request_pressure_while_put_slots_stand_free() {
     let seen = past_the_bound(false);
     the_fifth_get_meets_request_pressure_beside_four_backed_gets(&seen);
-    // The bound refused the fifth GET alone: the GET past its peer's share kept the share's refusal, which the namespace gives ahead of the bound.
+    // The bound refused the fifth GET alone: the GET on a bound wire slot kept the binding's refusal, which the namespace gives ahead of the bound.
     let causes = PressureRefusals {
-        busy: 0,
-        peer: 1,
+        busy: 1,
+        peer: 0,
         table: 0,
         reads: 1,
     };
@@ -149,7 +154,7 @@ fn a_get_past_the_read_backed_count_ends_request_pressure_while_put_slots_stand_
     let wire = |slot| request(slot, 1);
     assert_eq!(
         seen.started,
-        [vec![wire(1), wire(2), wire(3)], vec![wire(1)]],
+        [vec![wire(0), wire(1), wire(2)], vec![wire(0)]],
         "every admitted GET's read delivered its manifest"
     );
 }
@@ -171,7 +176,7 @@ fn negative_control_a_lifted_get_bound_admits_a_fifth_get_that_ends_read_ops_pre
 #[test]
 fn a_cancelled_get_counts_toward_the_bound_until_its_record_is_released() {
     scene_with(WIDER, &PRINCIPALS, |mut scene: Scene<'_, '_>| {
-        for (peer, slot) in [(0, 1), (0, 2), (0, 3), (1, 1)] {
+        for (peer, slot) in [(0, 0), (0, 1), (0, 2), (1, 0)] {
             let get = scene.get(peer, request(slot, 1), 1);
             scene.inject(peer, &get);
             scene.polls(2);
@@ -227,16 +232,16 @@ fn the_bound_counts_the_response_buffers_where_they_back_fewer_gets_than_the_rea
     let storage = crate::storage::owner_fixture::storage_reading_ahead_by(8, 6);
     scene_over(storage, OWNER, &PRINCIPALS, |mut scene: Scene<'_, '_>| {
         for peer in [0, 1] {
-            let get = scene.get(peer, request(1, 1), 1);
+            let get = scene.get(peer, request(0, 1), 1);
             scene.inject(peer, &get);
             scene.polls(2);
         }
         assert_eq!((scene.live(), scene.owner.live_gets()), (2, 2));
-        let third = scene.get(0, request(2, 1), 1);
+        let third = scene.get(0, request(1, 1), 1);
         scene.inject(0, &third);
         scene.polls(2);
         assert_eq!(
-            errors(&scene.sent(0), request(2, 1)),
+            errors(&scene.sent(0), request(1, 1)),
             [Status::RequestPressure]
         );
         let causes = PressureRefusals {
