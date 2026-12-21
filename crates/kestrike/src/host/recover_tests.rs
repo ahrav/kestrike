@@ -2387,8 +2387,8 @@ fn a_role_that_runs_no_sequence_leaves_the_recovery_status_as_it_found_it() {
 /// retire that names the record's `E = 0`, with the stored record still at `E = 0`; its label reads `retire`, and
 /// its recovery part reads the first row's control. One that acquires its tenure reads the clean twin's. An
 /// acquisition whose record read the store fails ends for a rerun with no request and reads the second row's
-/// control, `next` `stop`; one whose coverage fencing refuses a page cap behind its acknowledged bump parks with no
-/// request and reads the clean twin's, `next` `restart`. Each row fires once on the entry the report contract
+/// control, `next` `stop`; one whose coverage fence refuses a malformed page behind its acknowledged bump parks with
+/// no request and reads the clean twin's, `next` `restart`. Each row fires once on the entry the report contract
 /// carries for its state, built here from those values, since no production code seals that entry: the request's
 /// park publishes its label with no entry, and a refusal that reruns publishes nothing behind `Starting`. The next
 /// incarnation behind a parked one carries the label `retire` on its own entry. The acquisitions here run over
@@ -2397,12 +2397,15 @@ fn a_role_that_runs_no_sequence_leaves_the_recovery_status_as_it_found_it() {
 /// record read failed, which reads `next` `stop`, the first row stays silent beside the label. The second row
 /// counts consecutive reports: a refusal that stands for one report fewer than three raises nothing, and a report
 /// that reads the next attempt in flight, outcome `running`, ends the run, so three more refused reports behind it
-/// fire and two do not.
+/// fire and two do not. An acquisition whose record checks refuse a page cap below the encoded empty page parks
+/// with no request ahead of its bump, at `E = 0` with no restart to name: it reads check `fencing` with `next`
+/// `stop`, so the second row fires on its third consecutive parked report and not on its second.
 #[test]
 fn a_fresh_acquisition_s_refusals_give_the_retirement_parked_fresh_and_fresh_refused_rows() {
-    use crate::failover::records::CreationSource;
+    use crate::failover::records::{CoveragePage, CreationSource};
     use crate::failover::report::alarm_tests::{controls, fired_on_entries, window_of};
     use crate::failover::report::{Ended, Phase, RecordedRole, Recovery as Part, VolumeEntry};
+    use crate::failover::report::{RecoveryOutcome, StoreClass};
     let labels = |part: &Part| (part.kind, part.outcome, part.check, part.next, part.store);
     let plain = || fresh_tests::store(fresh_tests::shard_record(0), fresh_tests::volume_record());
     let clock = Ticking::default();
@@ -2440,14 +2443,44 @@ fn a_fresh_acquisition_s_refusals_give_the_retirement_parked_fresh_and_fresh_ref
         page_cap: std::num::NonZeroU32::new(1).unwrap(),
         ..fresh_tests::shard_record(0)
     };
-    let (ending, behind) = acquires(&fresh_tests::store(capped, fresh_tests::volume_record()));
-    let capped = Exit::Refused(Refusal::Fresh(fresh::Check::Fencing(
-        FencingRefusal::PageCap,
-    )));
+    let narrow = fresh_tests::store(capped, fresh_tests::volume_record());
+    let (ending, ahead) = acquires(&narrow);
+    let capped = Exit::Refused(Refusal::Fresh(fresh::Check::PageCap));
     assert_eq!(
         ending,
         Ending::Exit(capped.clone()),
-        "a page cap behind the bump parks with no request"
+        "a page cap the record checks refuse parks with no request"
+    );
+    assert_eq!(shard_now(&narrow).attempts, 0, "ahead of the bump");
+    let stop_at_the_record_checks = (
+        Some(RecoveryKind::Fresh),
+        Some(RecoveryOutcome::Refused),
+        Some(RecoveryCheck::Fencing),
+        Some(RecoveryNext::Stop),
+        None::<StoreClass>,
+    );
+    assert_eq!(labels(&ahead), stop_at_the_record_checks, "the narrow cap");
+    let fenced = plain();
+    let mut seeder = client(&fenced);
+    let page = seeder.read::<CoveragePage>(Key::Page(shard(), 0)).unwrap();
+    let short = CoveragePage {
+        entries: vec![0; 7],
+        ..page.value().clone()
+    };
+    seeder.replace(&page, short).unwrap();
+    let (ending, behind) = acquires(&fenced);
+    let malformed = Exit::Refused(Refusal::Fresh(fresh::Check::Fence(Withdraw::Malformed {
+        page: 0,
+    })));
+    assert_eq!(
+        ending,
+        Ending::Exit(malformed.clone()),
+        "a malformed page behind the bump parks with no request"
+    );
+    assert_eq!(
+        shard_now(&fenced).attempts,
+        1,
+        "behind the acknowledged bump"
     );
     let refused = controls::fresh_refused();
     assert_eq!(
@@ -2500,8 +2533,15 @@ fn a_fresh_acquisition_s_refusals_give_the_retirement_parked_fresh_and_fresh_ref
     );
     in_flight.push(refused);
     assert_eq!(fired_on_entries("fresh-refused", &in_flight), 1);
-    let bumped = vec![entry(behind, Phase::Parked, &capped); window];
+    let bumped = vec![entry(behind, Phase::Parked, &malformed); window];
     assert_eq!(fired_on_entries("fresh-refused", &bumped), 0);
+    let unbumped = vec![entry(ahead, Phase::Parked, &capped); window];
+    assert_eq!(fired_on_entries("fresh-refused", &unbumped), 1);
+    assert_eq!(
+        fired_on_entries("fresh-refused", &unbumped[..window - 1]),
+        0,
+        "the narrow cap, one report short of the window"
+    );
 }
 
 /// A serving clock whose drop unwinds, as an end with no tenure drops the clock that no authority took and as the
