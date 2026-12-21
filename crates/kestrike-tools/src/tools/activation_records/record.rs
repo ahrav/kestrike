@@ -192,13 +192,14 @@ fn unformed(entry: &Value) -> Option<String> {
 }
 
 /// `taken` reads the member at the place `index` of `steps`, counted from 0. A sentence on the
-/// member names that place and, where the member's `step` reads, the step it names: the checks
-/// name a step by its number, and a place in the list is no step's number.
+/// member names the step it names, where the member's `step` reads, ahead of that place: the
+/// checks name a step by its number, and a place in the list is no step's number. The place
+/// says its base, since an evidence entry is counted from 1.
 fn taken(value: &Value, index: usize) -> Result<Taken, String> {
-    let at = format!("item {index} of `steps`");
+    let at = format!("item {index} of `steps`, counted from 0,");
     let step = object(Some(value), &at)?;
     let named = number(step, &at, "step")?;
-    let at = &format!("{at}, the member of step {named},");
+    let at = &format!("the member of step {named} (item {index} of `steps`, counted from 0)");
     let place = format!("`precondition` of {at}");
     let precondition = object(step.get("precondition"), &place)?;
     let Some(Value::Bool(holds)) = precondition.get("holds") else {

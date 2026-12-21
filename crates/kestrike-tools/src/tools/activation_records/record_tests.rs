@@ -160,10 +160,11 @@ fn a_record_without_a_member_of_its_form_is_unread() {
             );
         }
     }
-    // A member of `steps` is named by its place in the list, counted from 0, and by the step it
-    // names, which is how the checks' lines name it. A member with no `step` to read has its
-    // place alone. Each sentence ends on what stands in the member's place.
-    let place = "item 1 of `steps`, the member of step 2,";
+    // A member of `steps` is named by the step it names, which is how the checks' lines name
+    // it, ahead of its place in the list, which says that it counts from 0. A member with no
+    // `step` to read has its place alone. Each sentence ends on what stands in the member's
+    // place.
+    let place = "the member of step 2 (item 1 of `steps`, counted from 0)";
     let found = read(&without(&["steps", "1"], "prepared_by")).expect_err("prepared_by");
     let absent = format!("{place} holds no text `prepared_by`: it is absent");
     assert_eq!(found, absent);
@@ -174,7 +175,8 @@ fn a_record_without_a_member_of_its_form_is_unread() {
     let holds = format!("`precondition` of {place} holds no true or false `holds`: it is absent");
     assert_eq!(found, holds);
     let found = read(&without(&["steps", "1"], "step")).expect_err("step");
-    let absent = "item 1 of `steps` holds no number `step` from 0 up: it is absent";
+    let absent =
+        "item 1 of `steps`, counted from 0, holds no number `step` from 0 up: it is absent";
     assert_eq!(found, absent);
     // The place is no step's number less one: in a record without its first step's member,
     // the member at place 0 is step 2's.
@@ -187,7 +189,8 @@ fn a_record_without_a_member_of_its_form_is_unread() {
     };
     drop(steps.remove(0));
     let found = read(&json::dump(&record)).expect_err("taken_at");
-    let second = "item 0 of `steps`, the member of step 2, holds no text `taken_at`: it is absent";
+    let second = "the member of step 2 (item 0 of `steps`, counted from 0) holds no text \
+                  `taken_at`: it is absent";
     assert_eq!(found, second);
 }
 

@@ -116,10 +116,10 @@ Exit 2 prints one line on standard error where the record or the runbook gives n
   an integer outside 0 to 2^64 - 1 or of another JSON type than its form. The line names the
   first such member and ends on what stands in its place: that it is absent, blank, a text
   with a lone surrogate, a number outside the range or no integer, or the JSON type it has.
-  It names a member of `steps` by its place in the list, counted from 0,
-  and by the step that member names, as in "item 3 of `steps`, the member of step 4,": the
-  place is no step's number. A member whose `step` gives no number has its place alone. The
-  tree's reservation
+  It names a member of `steps` by the step that member names, as the lines of exit 1 do, and
+  then by its place in the list, as in "the member of step 4 (item 3 of `steps`, counted from
+  0)": the place counts from 0 and is no step's number, where an evidence entry counts
+  from 1. A member whose `step` gives no number has its place alone. The tree's reservation
   is the one the tool answers with a status: behind it the tool copies the texts it keeps, of a
   record of at most 16777216 bytes, and a copy the allocator refuses ends the process;
 - a REV that names no single commit (one with a path behind a colon names a tree or a file), a
