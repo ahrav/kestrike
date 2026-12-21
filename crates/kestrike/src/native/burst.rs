@@ -120,7 +120,7 @@ use super::wire::{ETH_LEN, IPV4_LEN, Refused, RxMeta, UDP_LEN, Wire};
 use crate::net::MAX_PAYLOAD_SLICES;
 use crate::net::{
     DatagramError, Datagrams, FRAME_OVERHEAD, HEADER_LEN, INDEX_AT, KIND_AT, Kind, Outgoing,
-    PacketLease, PacketPool, Payload, PeerId, REQUEST_AT, Received,
+    PacketLease, PacketPool, Payload, PeerId, REQUEST_AT, Received, STRIPE_FRAGMENTS,
 };
 use crate::storage::prefetch;
 use crate::storage::{Buffer, EngineBudget, EngineBudgetExceeded, PacketLayout, SourceRange};
@@ -304,15 +304,6 @@ pub struct BurstReport {
 struct Route {
     headers: [u8; FRAME_OVERHEAD],
 }
-
-/// Consecutive DATA fragments of one request that leave from one source port
-/// before the request moves to the next port: 512 KiB of payload. A path that
-/// bounds the rate of each flow carries a longer request over the host's
-/// source ports in turn, so the request's rate can exceed one flow's bound.
-/// A request of at most one stripe leaves on one flow, in order; a longer one
-/// changes flows once per stripe, so its fragments can pass each other only
-/// where two stripes meet.
-pub(super) const STRIPE_FRAGMENTS: u32 = 64;
 
 /// The offset from the base port of the source port a datagram leaves from,
 /// modulo the host's `ports`: its first frame's wire slot, the high 16 bits of

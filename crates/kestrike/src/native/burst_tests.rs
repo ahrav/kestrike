@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use spdk_sys as sys;
 
-use super::burst::{Burst, BurstError, BurstRefusal, Link, Port, STRIPE_FRAGMENTS};
+use super::burst::{Burst, BurstError, BurstRefusal, Link, Port};
 use super::env::Environment;
 use super::mempool::{OpsState, PacketMempool, Role};
 use super::mock::{self, COUNT, Forged, MockPort, arrive_on, iova, segment_bytes as bytes};
@@ -19,7 +19,7 @@ use super::watchdog::{Rearmable, Shared, State, Supervisor, Timer};
 use super::wire::{Refused, RxMeta, Station, Wire};
 use crate::net::{
     DatagramError, Datagrams, FRAGMENT_LEN, FRAME_OVERHEAD, HEADER_LEN, Header, INDEX_AT, KIND_AT,
-    Kind, Outgoing, PacketLease, PacketPool, Payload, PeerId, Received, encode,
+    Kind, Outgoing, PacketLease, PacketPool, Payload, PeerId, Received, STRIPE_FRAGMENTS, encode,
 };
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::{Buffer, BufferArena, BufferPoolReport, Crc32c, EngineBudget, PoolKind};

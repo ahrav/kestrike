@@ -49,6 +49,16 @@ pub const MAX_PACKED_GETS: usize = 8;
 
 const _: () = assert!(MAX_PACKED_GETS >= 2 && MAX_PACKED_GETS * HEADER_LEN <= MAX_DATAGRAM);
 
+/// Consecutive DATA fragments of one request that share a flow: 512 KiB of payload. A transport whose path
+/// bounds the rate of each flow sends stripe `k` of a request, its fragments from `k * STRIPE_FRAGMENTS` up to
+/// `(k + 1) * STRIPE_FRAGMENTS`, from one source port and the next stripe from the next port, so a longer
+/// request's rate can exceed one flow's bound. The datagrams of one flow keep their order on the path: a
+/// request of at most one stripe arrives in the order it left, and the fragments of a longer one can pass each
+/// other only where two stripes meet. The client's receive core takes a fragment that arrived some places
+/// ahead of a missing one of its stripe as the sign that the missing one is lost, and names it to the owner
+/// without the gap wait.
+pub(crate) const STRIPE_FRAGMENTS: u32 = 64;
+
 /// Bytes of the Ethernet, IPv4 and UDP headers in front of every datagram.
 pub const FRAME_OVERHEAD: usize = 14 + 20 + 8;
 

@@ -9,7 +9,7 @@
 //! - DATA that arrives before a matching START is held without exposure or acknowledgement; START binds the manifest, and a held or later fragment naming another manifest is dropped; [`parse`](super::parse) already matched each fragment's index, offset and length to the manifest it names.
 //! - The receipt base is the count of contiguous fragments received under the bound manifest, and every ACK names it; only fragments below the base are handed to the application, in order.
 //! - Success requires START, every DATA fragment and COMPLETE. An ERROR, a deadline, a cancel or exhausted retries after any fragment was handed out ends the request `Incomplete`; before that, the status decides between miss, pressure and failure. A failed request returns its untaken fragments to their pool when it ends.
-//! - A fragment held above the base means the base's fragment is missing, and the request is in a gap. A gap that outlasts [`GAP_WAIT_US`] queues a gap ACK carrying the receipt mask of the fragments held above the base, and one more after each further [`GAP_ACK_US`], outside the retry count; every other ACK carries an empty mask. Fragments the network reorders within the wait fill their gap before any ACK names it, a lost fragment is named within the wait and filled a round trip later, and the deadline and the retry count bound a gap the owner never fills.
+//! - A fragment held above the base means the base's fragment is missing, and the request is in a gap. A gap that outlasts [`GAP_WAIT_US`] queues a gap ACK carrying the receipt mask of the fragments held above the base, and one more after each further [`GAP_ACK_US`], outside the retry count; every other ACK carries an empty mask. A gap that no ACK named yet also queues that ACK, once, when the highest fragment held lies in the base's stripe at least [`GAP_PASSED`] places above the base, and its wait then runs from that fragment's arrival: a stripe's fragments leave on one flow and keep their order on the path ([`STRIPE_FRAGMENTS`]), so each fragment that mask leaves out below the highest held one left before a fragment that arrived. Fragments the network reorders across two stripes, or fewer than [`GAP_PASSED`] places apart inside one, fill their gap within the wait before any ACK names it; a lost fragment is named when its stripe passes it, or else within the wait, and filled a round trip later; and the deadline and the retry count bound a gap the owner never fills.
 //! - GET retries before START and ACK retries after it run on an interval that starts at `retry_us` and doubles with each retry the count holds, up to [`RETRY_DOUBLINGS`](super::RETRY_DOUBLINGS) times, from a clock that restarts on each retry, on START, on a grant advance and on each DATA fragment the window holds, and a finite count, each GET carrying the request's immutable fingerprint and the remaining duration; the count restarts when START binds the manifest or the receipt base or the grant advances, and pauses while every granted fragment has arrived and awaits the application's release, and a resent fragment below the base queues the ACK again.
 //! - Application releases raise the grant the next ACK carries. The request tracks the owner's burst, the most fragments received beyond the last acknowledged base; a grant-only ACK becomes due when the grant exceeds the advertised one, fragments remain owed and the advertised grant admits at most a burst beyond the highest fragment received, whether the release or the fragment that ran the credit low came last, so an owner at its credit limit learns of released credit at once, while one held by its own buffers reads the grant from its next receipt ACK.
 //! - Each table slot carries its request's timer: the deadline while every granted fragment awaits the application's release, otherwise the earlier of the deadline and the retry; a free slot or a decided request carries none. Every change to a request's progress, retry count, grant, base, manifest or outcome rewrites its timer, so `deadline`, the earliest timer `tick` acts on, is the least timer, and `tick` visits only the slots whose timer has come. `due` holds exactly when the next `poll` sends a frame; a request with a frame to send is marked by the core, or by the release board when the frame carries released credit, so `due` reads only the marked slots. `cancel_all` and `end_session` end every undecided request they cover, and `unsend` puts back a frame the transport refused so it stays due.
@@ -20,7 +20,7 @@ use std::cell::Cell;
 use crate::storage::{EngineBudget, EngineBudgetExceeded};
 
 use super::client_namespace::{ClientRequest, ClientRequests, IdentityPressure};
-use super::datagram::{HEADER_LEN, MAX_PACKED_GETS, PeerId};
+use super::datagram::{HEADER_LEN, MAX_PACKED_GETS, PeerId, STRIPE_FRAGMENTS};
 use super::frame::{Header, Kind, MAX_WINDOW, Status, retry_wait};
 use super::geometry::FRAGMENT_LEN;
 use super::namespace::Operation;
@@ -30,11 +30,14 @@ use super::serve::{Manifest, header, manifest_header};
 use super::session::Admitted;
 use super::slot_index::{Marks, Timers};
 
-/// Microseconds a gap stands before the request names it in a gap ACK: long enough for fragments the network reorders to arrive, so an ACK names only holes that outlasted the reordering, and short against the retry interval.
+/// Microseconds a gap whose base no fragment of its stripe passed stands before the request names it in a gap ACK: long enough for fragments the network reorders to arrive, so that ACK names only holes that outlasted the reordering, and short against the retry interval.
 pub const GAP_WAIT_US: u64 = 500;
 
-/// Microseconds a gap may stand after a gap ACK before the request queues another, so a lost gap ACK or a lost resend costs about this long rather than a retry interval.
+/// Microseconds a gap may stand after a gap ACK that its wait queued before the request queues another, so a lost gap ACK or a lost resend costs about this long rather than a retry interval.
 pub const GAP_ACK_US: u64 = 1_000;
+
+/// Places above a missing base, inside the base's stripe, at which a held fragment names the gap ahead of the wait: the packet threshold of a transport's loss detection (Iyengar and Swett, *QUIC Loss Detection and Congestion Control*, RFC 9002, section 6.1.1), counted within one flow, whose order makes a later fragment's arrival the sign that an earlier one is lost. A flow that delivers a fragment fewer places late names nothing.
+pub const GAP_PASSED: u32 = 3;
 
 /// Timing of the client's retries and its window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -401,8 +404,10 @@ pub struct Fetch {
     attempts: u32,
     /// When the current gap opened, or when its last gap ACK was queued; `None` outside a gap.
     gap_us: Option<u64>,
-    /// A gap ACK went out for the current gap, so the next one waits [`GAP_ACK_US`] rather than [`GAP_WAIT_US`].
+    /// A gap ACK went out for the current gap at its wait's end, so the next one waits [`GAP_ACK_US`] rather than [`GAP_WAIT_US`].
     gap_reported: bool,
+    /// The current gap queued its ACK ahead of the wait, for a base passed in its stripe; a gap queues that ACK once.
+    gap_passed: bool,
     /// The next ACK carries the receipt mask.
     gap_ack_due: bool,
     /// When the caller intended the request to arrive, which precedes its admission when the caller lagged.
@@ -439,8 +444,29 @@ impl Fetch {
         } else if self.gap_us.is_some() {
             self.gap_us = None;
             self.gap_reported = false;
+            self.gap_passed = false;
             self.gap_ack_due = false;
         }
+    }
+
+    /// Whether the base's fragment was passed on its own flow: the highest fragment held lies in the base's stripe, at least [`GAP_PASSED`] places above the base.
+    fn passed(&self) -> bool {
+        self.in_gap() && {
+            let top = self.seen_to - 1;
+            top / STRIPE_FRAGMENTS == self.base / STRIPE_FRAGMENTS && top - self.base >= GAP_PASSED
+        }
+    }
+
+    /// Queues the gap's ACK ahead of the wait at `now_us`, when the base was passed on its flow and no ACK named the gap yet, and restarts the wait there, so the next gap ACK leaves [`GAP_WAIT_US`] later; returns whether it queued the ACK, which the caller counts and marks.
+    fn name_passed(&mut self, now_us: u64) -> bool {
+        if self.gap_passed || self.gap_reported || !self.passed() {
+            return false;
+        }
+        self.gap_passed = true;
+        self.gap_us = Some(now_us);
+        self.ack_due = true;
+        self.gap_ack_due = true;
+        true
     }
 
     /// When the current gap next queues a gap ACK, or `None` outside a gap.
@@ -539,7 +565,7 @@ struct Held<'p> {
 pub struct FetchReport {
     pub get_retries: u64,
     pub ack_retries: u64,
-    /// Gap ACKs queued: one when a gap outlasts the wait, and one per interval it outlasts after that.
+    /// Gap ACKs queued: one when a gap's base is passed in its stripe, one when the gap outlasts the wait, and one per interval it outlasts after that.
     pub gap_acks: u64,
     /// Fragments held after a higher fragment of their request: the network delivered them out of order.
     pub reordered: u64,
@@ -850,6 +876,7 @@ impl<'p> FetchCore<'p> {
                     attempts: 0,
                     gap_us: None,
                     gap_reported: false,
+                    gap_passed: false,
                     gap_ack_due: false,
                     intended_us,
                     admitted_us: Some(now_us),
@@ -926,8 +953,12 @@ impl<'p> FetchCore<'p> {
                 .map_or(fetch.base, |index| index + 1);
         }
         advance(fetch, window, &self.marked, id);
-        // Fragments held before START may stand above a missing base; binding the manifest fixes the base, so the gap opens here.
+        // Fragments held before START may stand above a missing base; binding the manifest fixes the base, so the gap opens here, and the ACK that binds the manifest names a base those fragments passed.
         fetch.track_gap(now_us);
+        if fetch.name_passed(now_us) {
+            self.report.gap_acks += 1;
+            self.marked.set(id.slot());
+        }
         self.retime(id.slot(), fetch);
     }
 
@@ -1036,6 +1067,10 @@ impl<'p> FetchCore<'p> {
             advance(fetch, &self.held[entries(id, window)], &self.marked, id);
         }
         fetch.track_gap(now_us);
+        if fetch.name_passed(now_us) {
+            self.report.gap_acks += 1;
+            self.marked.set(id.slot());
+        }
         self.retime(id.slot(), fetch);
     }
 

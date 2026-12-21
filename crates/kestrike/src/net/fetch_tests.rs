@@ -10,10 +10,10 @@ use crate::storage::seeded::SplitMix64;
 use crate::storage::{Crc32c, EngineBudget};
 
 use super::client_namespace::{ClientRequest, ClientRequests, IdentityPressure};
-use super::datagram::{HEADER_LEN, PeerId};
+use super::datagram::{HEADER_LEN, PeerId, STRIPE_FRAGMENTS};
 use super::fetch::{
     Asked, Decider, FIRST_SEND_BUCKETS, Fetch, FetchConfig, FetchCore, FetchCoreError, FetchLimits,
-    FetchPressure, FragmentLease, GAP_ACK_US, GAP_WAIT_US, Outcome, Releases,
+    FetchPressure, FragmentLease, GAP_ACK_US, GAP_PASSED, GAP_WAIT_US, Outcome, Releases,
 };
 use super::frame::{Header, Kind, Status, encode, parse};
 use super::geometry::FRAGMENT_LEN;
@@ -2693,6 +2693,244 @@ fn a_start_that_drops_every_held_fragment_opens_no_gap() {
     assert_eq!(client.poll(bound_at + GAP_WAIT_US, 4, |_| true), 0);
     assert_eq!(client.report().gap_acks, 0);
     client.check_timers();
+}
+
+/// A request of `count` fragments under a window of 128, bound to its manifest, whose fragments below `base` arrived in order and were taken and released, with every ACK those left sent; returns the client, the request and the START.
+fn received_below<'p>(
+    releases: &'p Releases,
+    pool: &'p PacketPool,
+    session: Admitted,
+    count: u32,
+    base: u32,
+) -> (Fetcher<'p>, RequestId, Header) {
+    let crc = Crc32c::detect();
+    let mut client = client(releases, 4, 128, 128);
+    client.tick(0);
+    let id = client
+        .fetch(session, [7; 32], 0, 1 << 20, 0, 1_000_000)
+        .unwrap();
+    let get = last_sent(&mut client, 0);
+    let start = start_for(&get, u64::from(count) * 8192);
+    client.start(session, &start, 0);
+    for index in 0..base {
+        deliver(&mut client, pool, crc, session, &start, index);
+        drop(client.take(id).expect("the fragments arrive in order"));
+    }
+    while client.poll(0, 4, |_| true) > 0 {}
+    (client, id, start)
+}
+
+/// A session whose window holds two stripes' fragments.
+const TWO_STRIPES: Admitted = Admitted {
+    caps: Caps {
+        slots: 8,
+        window: 128,
+    },
+    ..SESSION
+};
+
+/// The highest fragment held names a missing base once it lies [`GAP_PASSED`] places above it in the base's stripe: two places name nothing, the third queues the gap ACK with the receipt mask at its arrival, and a later fragment of the same gap queues none. The wait restarts at the passing fragment, so the next gap ACK leaves [`GAP_WAIT_US`] after it, not after the gap opened, and the one after that [`GAP_ACK_US`] later.
+#[test]
+fn a_base_passed_on_its_flow_is_named_at_the_passing_fragment() {
+    let crc = Crc32c::detect();
+    let pool = pool8();
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let mut client = client(&releases, 4, 8, 16);
+    client.tick(0);
+    let id = client
+        .fetch(SESSION, [7; 32], 0, 1 << 20, 0, 1_000_000)
+        .unwrap();
+    let get = last_sent(&mut client, 0);
+    let start = start_for(&get, 8 * 8192);
+    client.start(SESSION, &start, 0);
+    deliver(&mut client, &pool, crc, SESSION, &start, 0);
+    let first = last_sent(&mut client, 0);
+    assert_eq!((first.kind, first.index, first.offset), (Kind::Ack, 1, 0));
+    // The gap opens at 10; fragment 3 lies two places above the missing 1.
+    deliver_at(&mut client, &pool, crc, SESSION, &start, 2, 10);
+    deliver_at(&mut client, &pool, crc, SESSION, &start, 3, 20);
+    assert_eq!(
+        client.poll(20, 4, |_| true),
+        0,
+        "two places above the base name nothing"
+    );
+    assert_eq!(client.report().gap_acks, 0);
+    let passed_at = 30;
+    deliver_at(&mut client, &pool, crc, SESSION, &start, 4, passed_at);
+    let passed = last_sent(&mut client, passed_at);
+    assert_eq!(
+        (passed.kind, passed.index, passed.offset),
+        (Kind::Ack, 1, 0b111),
+        "fragment 4 passed the base by GAP_PASSED places"
+    );
+    assert_eq!(GAP_PASSED, 3);
+    assert_eq!(client.report().gap_acks, 1);
+    deliver_at(&mut client, &pool, crc, SESSION, &start, 5, 40);
+    assert_eq!(
+        client.poll(40, 4, |_| true),
+        0,
+        "a gap names its passed base once"
+    );
+    assert_eq!(client.deadline(), Some(passed_at + GAP_WAIT_US));
+    client.tick(passed_at + GAP_WAIT_US - 1);
+    assert_eq!(
+        client.poll(passed_at + GAP_WAIT_US - 1, 4, |_| true),
+        0,
+        "the wait restarted at the passing fragment"
+    );
+    client.tick(passed_at + GAP_WAIT_US);
+    let waited = last_sent(&mut client, passed_at + GAP_WAIT_US);
+    assert_eq!((waited.index, waited.offset), (1, 0b1111));
+    assert_eq!(client.report().gap_acks, 2);
+    let again_at = passed_at + GAP_WAIT_US + GAP_ACK_US;
+    client.tick(again_at - 1);
+    assert_eq!(client.poll(again_at - 1, 4, |_| true), 0);
+    client.tick(again_at);
+    let again = last_sent(&mut client, again_at);
+    assert_eq!((again.index, again.offset), (1, 0b1111));
+    assert_eq!(client.report().gap_acks, 3);
+    assert_eq!(client.report().ack_retries, 0, "a gap ACK spends no retry");
+    deliver_at(&mut client, &pool, crc, SESSION, &start, 1, again_at + 10);
+    let filled = last_sent(&mut client, again_at + 10);
+    assert_eq!((filled.index, filled.offset), (6, 0));
+    // The next gap of the request is named when its own base is passed: fragment 7 lies one place above 6, and nothing is queued.
+    deliver_at(&mut client, &pool, crc, SESSION, &start, 7, again_at + 20);
+    assert_eq!(client.poll(again_at + 20, 4, |_| true), 0);
+    assert_eq!(client.report().gap_acks, 3);
+    while client.take(id).is_some() {}
+    assert_eq!(client.outcome(id), None);
+}
+
+/// The places count from the base to the highest fragment held, whatever lies between: with fragments 1 and 2 missing, fragment 3 lies two places above the base and names nothing, and fragment 4 names the gap with the two fragments held, so a run of lost fragments is named by the first fragment that passed its base.
+#[test]
+fn a_run_of_missing_fragments_is_named_by_the_fragment_that_passed_its_base() {
+    let crc = Crc32c::detect();
+    let pool = pool8();
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let mut client = client(&releases, 4, 8, 16);
+    client.tick(0);
+    client
+        .fetch(SESSION, [7; 32], 0, 1 << 20, 0, 1_000_000)
+        .unwrap();
+    let get = last_sent(&mut client, 0);
+    let start = start_for(&get, 8 * 8192);
+    client.start(SESSION, &start, 0);
+    deliver(&mut client, &pool, crc, SESSION, &start, 0);
+    let first = last_sent(&mut client, 0);
+    assert_eq!((first.kind, first.index, first.offset), (Kind::Ack, 1, 0));
+    deliver_at(&mut client, &pool, crc, SESSION, &start, 3, 10);
+    assert_eq!(client.poll(10, 4, |_| true), 0);
+    deliver_at(&mut client, &pool, crc, SESSION, &start, 4, 20);
+    let passed = last_sent(&mut client, 20);
+    assert_eq!(
+        (passed.kind, passed.index, passed.offset),
+        (Kind::Ack, 1, 0b110),
+        "fragments 3 and 4 held above base 1, the higher three places above it"
+    );
+    assert_eq!(client.report().gap_acks, 1);
+}
+
+/// Each gap is named when a fragment of its base's stripe passes that base: a base [`GAP_PASSED`] places below its stripe's last fragment is named when that fragment arrives, the base's own fragment closes the gap, and the next gap, whose base opens the next stripe, is named again when that stripe's fragment passes it.
+#[test]
+fn each_gap_is_named_when_its_own_stripe_passes_its_base() {
+    let crc = Crc32c::detect();
+    let pool = pool8();
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let base = STRIPE_FRAGMENTS - 1 - GAP_PASSED;
+    let (mut client, id, start) = received_below(&releases, &pool, TWO_STRIPES, 70, base);
+    deliver_at(&mut client, &pool, crc, TWO_STRIPES, &start, base + 1, 10);
+    deliver_at(&mut client, &pool, crc, TWO_STRIPES, &start, base + 2, 10);
+    let mut masks = 0;
+    client.poll(10, 4, |ask| {
+        masks += u64::from(ask.header.offset != 0);
+        true
+    });
+    assert_eq!((masks, client.report().gap_acks), (0, 0));
+    deliver_at(&mut client, &pool, crc, TWO_STRIPES, &start, base + 3, 20);
+    let passed = last_sent(&mut client, 20);
+    assert_eq!(
+        (passed.kind, passed.index, passed.offset),
+        (Kind::Ack, base, 0b111)
+    );
+    assert_eq!(client.report().gap_acks, 1);
+    deliver_at(&mut client, &pool, crc, TWO_STRIPES, &start, base, 30);
+    let filled = last_sent(&mut client, 30);
+    assert_eq!((filled.index, filled.offset), (STRIPE_FRAGMENTS, 0));
+    // The application takes the first stripe's fragments, whose boxes the next gap's fragments need.
+    while client.take(id).is_some() {}
+    for index in STRIPE_FRAGMENTS + 1..=STRIPE_FRAGMENTS + GAP_PASSED {
+        deliver_at(&mut client, &pool, crc, TWO_STRIPES, &start, index, 40);
+    }
+    let next = last_sent(&mut client, 40);
+    assert_eq!(
+        (next.kind, next.index, next.offset),
+        (Kind::Ack, STRIPE_FRAGMENTS, 0b111),
+        "the next gap names its own base"
+    );
+    assert_eq!(client.report().gap_acks, 2);
+}
+
+/// Fragments of the next stripe leave on another flow, which can pass the base's on the path, so they name nothing however far above the base they lie: a base two places below its stripe's end, with that stripe's last fragment and the next stripe's first three held, is named only when the gap outlasts the wait.
+#[test]
+fn fragments_of_the_next_stripe_name_no_base_before_the_wait() {
+    let crc = Crc32c::detect();
+    let pool = pool8();
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let base = STRIPE_FRAGMENTS - 2;
+    let (mut client, _, start) = received_below(&releases, &pool, TWO_STRIPES, 70, base);
+    for index in base + 1..base + 5 {
+        deliver_at(&mut client, &pool, crc, TWO_STRIPES, &start, index, 10);
+    }
+    let mut masks = 0;
+    client.poll(10, 4, |ask| {
+        masks += u64::from(ask.header.offset != 0);
+        true
+    });
+    client.tick(10 + GAP_WAIT_US - 1);
+    client.poll(10 + GAP_WAIT_US - 1, 4, |ask| {
+        masks += u64::from(ask.header.offset != 0);
+        true
+    });
+    assert_eq!(
+        (masks, client.report().gap_acks),
+        (0, 0),
+        "the next stripe's fragments passed nothing on the base's flow"
+    );
+    client.tick(10 + GAP_WAIT_US);
+    let waited = last_sent(&mut client, 10 + GAP_WAIT_US);
+    assert_eq!(
+        (waited.kind, waited.index, waited.offset),
+        (Kind::Ack, base, 0b1111)
+    );
+    assert_eq!(client.report().gap_acks, 1);
+}
+
+/// When START binds fragments held [`GAP_PASSED`] places above a missing base of their stripe, the gap opens at the START and the ACK that binds the manifest names it.
+#[test]
+fn a_start_that_binds_data_that_passed_a_missing_base_names_the_gap() {
+    let crc = Crc32c::detect();
+    let pool = pool8();
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let mut client = client(&releases, 4, 8, 16);
+    client.tick(0);
+    client
+        .fetch(SESSION, [7; 32], 0, 1 << 20, 0, 1_000_000)
+        .unwrap();
+    let get = last_sent(&mut client, 0);
+    let start = start_for(&get, 4 * 8192);
+    for index in 1..4 {
+        deliver(&mut client, &pool, crc, SESSION, &start, index);
+    }
+    assert_eq!(client.report().gap_acks, 0, "no manifest, no gap");
+    let bound_at = 100;
+    client.start(SESSION, &start, bound_at);
+    let bound = last_sent(&mut client, bound_at);
+    assert_eq!(
+        (bound.kind, bound.index, bound.offset),
+        (Kind::Ack, 0, 0b111)
+    );
+    assert_eq!(client.report().gap_acks, 1);
+    assert_eq!(client.deadline(), Some(bound_at + GAP_WAIT_US));
 }
 
 /// Requests admitted one microsecond apart have timers that rise in slot order, so a batch that ends or advances them in slot order removes the least timer at every step. The batch and the deadline read after it scan at most twice the slot count.
