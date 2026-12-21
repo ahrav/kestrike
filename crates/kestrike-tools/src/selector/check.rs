@@ -2295,7 +2295,7 @@ const FAILOVER_LIBRARY: [(&str, &str); 7] = [
     ("tenure_replay_tests.rs", "failover::tenure_replay_tests::"),
 ];
 
-const STORAGE_LIBRARY: [(&str, &str); 35] = [
+const STORAGE_LIBRARY: [(&str, &str); 36] = [
     ("barrier_tests.rs", "storage::barrier_tests::"),
     ("capture_replay_tests.rs", "storage::capture_replay_tests::"),
     ("churn_tests.rs", "storage::churn_tests::"),
@@ -2317,6 +2317,7 @@ const STORAGE_LIBRARY: [(&str, &str); 35] = [
     ),
     ("durable_prefix_model.rs", "storage::durable_prefix_model::"),
     ("escrow_model.rs", "storage::escrow_model::"),
+    ("failed_write_model.rs", "storage::failed_write_model::"),
     ("fill_model.rs", "storage::fill_model::"),
     ("gate.rs", "storage::gate::tests::"),
     ("grace_model.rs", "storage::grace_model::"),
@@ -2371,11 +2372,12 @@ const FAILOVER: Split = Split {
     loom: &[],
 };
 
-const STORAGE_LOOM: [&str; 14] = [
+const STORAGE_LOOM: [&str; 15] = [
     "credit_model.rs",
     "device/spdk/statistics/statistics_model.rs",
     "durable_prefix_model.rs",
     "escrow_model.rs",
+    "failed_write_model.rs",
     "fill_model.rs",
     "grace_model.rs",
     "lookup_model.rs",

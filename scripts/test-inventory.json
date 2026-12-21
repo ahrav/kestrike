@@ -43,6 +43,13 @@
         "storage::escrow_model::promises_placements_and_refunds_conserve_the_escrow"
       ]
     },
+    "failed_write_model": {
+      "target": "kestrike",
+      "tests": [
+        "storage::failed_write_model::a_service_return_at_a_zero_count_reads_the_failed_write_mark_and_holds_the_extent",
+        "storage::failed_write_model::negative_control_a_release_ahead_of_the_mark_frees_the_extent_and_marks_a_free_word"
+      ]
+    },
     "fill_model": {
       "target": "kestrike",
       "tests": [
@@ -4771,6 +4778,7 @@
             "storage::sequence_write_tests::duplicate_first_completions_never_stand_in_for_a_missing_final_write",
             "storage::sequence_write_tests::fills_share_the_write_share_and_a_read_keeps_its_own",
             "storage::sequence_write_tests::outstanding_commands_count_each_partial_segment_across_an_extent_boundary",
+            "storage::sequence_write_tests::service_reports_as_reclaimed_only_the_units_that_rejoin_the_free_set",
             "storage::service_tests::a_distant_park_is_reached_with_every_summary_probe_charged",
             "storage::service_tests::a_distant_sparse_obligation_is_reached_across_capacities_with_every_probe_charged",
             "storage::service_tests::a_fragmented_refusal_keeps_the_accounting_exact_and_a_returned_address_is_reused",

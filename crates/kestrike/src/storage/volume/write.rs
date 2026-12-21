@@ -26,7 +26,7 @@ use super::super::device::{
 };
 use super::super::extent::ExtentLocator;
 use super::super::fill::{self, FillSerial};
-use super::super::lease::{mark_write_failed, release_right, write_failed};
+use super::super::lease::{end_write, record_failed_write, release_right};
 use super::super::os::Platform;
 use super::super::owner::Storage;
 use super::super::record::Crc32c;
@@ -933,7 +933,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         all
     }
 
-    /// Ends one outstanding command of the set in `slot`. A `Written` ending completes `units` when `admit_at_sample` admits the set's token for a fill; every other outcome fails the set, and `Failed` also records a device failure.
+    /// Ends one outstanding command of the set in `slot`. A `Written` ending completes `units` when `admit_at_sample` admits the set's token for a fill; every other outcome fails the set, and `Failed` also records a device failure. A `Device` ending also sets the failed-write mark on the slot word, and the set's last command returns its write right; both go through `end_write`, which writes the mark ahead of the release.
     fn end_member(
         &mut self,
         slot: u32,
@@ -958,7 +958,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             }
             Ending::Device => {
                 record.device_failed = true;
-                mark_write_failed(self.storage, record.id, span_of(first_unit, units));
+                record_failed_write(self.storage, span_of(first_unit, units));
                 false
             }
             Ending::Refused => false,
@@ -966,12 +966,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         record.progress.outstanding_commands -= 1;
         record.progress.outstanding_units -= units;
         self.write_ends += 1;
-        if record.progress.outstanding_commands == 0 {
-            debug_assert!(
-                ending != Ending::Device || write_failed(self.storage, record.id),
-                "a device failure released its write right ahead of its mark"
-            );
-            release_right(self.storage, record.id);
+        let failed = ending == Ending::Device;
+        let last = record.progress.outstanding_commands == 0;
+        if failed || last {
+            end_write(self.storage, record.id, failed, last);
         }
         if written {
             record.progress.completed_units += units;
