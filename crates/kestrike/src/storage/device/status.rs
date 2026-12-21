@@ -48,6 +48,14 @@ impl DeviceStatus {
         )
     }
 
+    /// `reports_error` returns `true` for an NVMe status whose status code or status code type is nonzero and for a negative kernel result.
+    pub fn reports_error(self) -> bool {
+        match self {
+            Self::Nvme(raw) => raw & NVME_STATUS_MASK != 0,
+            Self::Kernel(result) => result < 0,
+        }
+    }
+
     /// Classifies a completion for a command that requested `requested` bytes.
     /// NVMe succeeds only when status code and status code type are both zero, and has no partial success.
     /// A kernel result succeeds only when it equals `requested`; a smaller non-negative result is `Short`; a negative or larger one is `Failed`.
@@ -175,5 +183,29 @@ mod tests {
         for (status, expected) in cases {
             assert_eq!(status.classify(LEN), expected, "{status:?}");
         }
+    }
+
+    #[test]
+    fn a_failed_status_reports_an_error_unless_it_is_a_kernel_count_above_the_request() {
+        for raw in 0..=u16::MAX {
+            let status = DeviceStatus::Nvme(raw);
+            let failed = status.classify(LEN) == Classification::Failed;
+            assert_eq!(status.reports_error(), failed, "{raw:#06x}");
+        }
+        let kernel = [
+            (-5, true),
+            (i32::MIN, true),
+            (0, false),
+            (LEN as i32 - 4096, false),
+            (LEN as i32, false),
+            (LEN as i32 + 1, false),
+            (i32::MAX, false),
+        ];
+        for (result, expected) in kernel {
+            let status = DeviceStatus::Kernel(result);
+            assert_eq!(status.reports_error(), expected, "{status:?}");
+        }
+        let above = DeviceStatus::Kernel(LEN as i32 + 1);
+        assert_eq!(above.classify(LEN), Classification::Failed);
     }
 }

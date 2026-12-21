@@ -1184,6 +1184,82 @@ fn a_final_set_past_the_entry_cap_beside_a_failed_suffix_read_ends_unreadable() 
     );
 }
 
+#[test]
+fn a_completion_count_above_the_request_leaves_a_block_of_a_followed_suffix_unread() {
+    use super::super::super::device::DeviceStatus;
+    use super::super::super::device::sim::Fault;
+    use super::super::super::recovery::delta::Block;
+    use super::super::super::recovery::delta_tests::packed_at;
+    let (store, entries, named, layout, session, _) = checkpointed(3);
+    let mut inserted = inserting(&entries);
+    let insert = inserted(10);
+    let block = Block {
+        shard: shard(),
+        session,
+        lsn: 0,
+    };
+    let first = packed_at(block, [(0, &insert)]);
+    assert_eq!(first.len(), 1, "one block");
+    plant_suffix(&store, &layout, 0, &[first[0].clone()]);
+    let region = layout.units - super::super::super::recovery::delta::blocks(&layout);
+    let at_end = (region + 1) * IO_UNIT as u64;
+    let followed = [
+        Suffix {
+            session,
+            start: 0,
+            certified: 1,
+            end: 2,
+        },
+        Suffix {
+            session: session + 2,
+            start: 2,
+            certified: 2,
+            end: 3,
+        },
+    ];
+    let loaded = |status: DeviceStatus| {
+        let source = naming(named, layout, followed.to_vec());
+        relaunch_sourced(&store, 1, source, |_, volume, control| {
+            let mut faulted = 0;
+            for _ in 0..128 {
+                if !volume.readiness().initializing() {
+                    break;
+                }
+                let issues = slot_submitted(control).into_iter();
+                let fault = Fault::Status(status);
+                faulted += issues
+                    .filter(|&(token, at)| at == at_end && control.try_fault(token, fault).is_ok())
+                    .count();
+                super::tests::tick(volume, control);
+            }
+            let retries = volume.storage.metadata_retries as usize;
+            let warm = volume.recovery_record().warm;
+            (
+                volume.metadata_outcome(),
+                (faulted, 1 + retries),
+                (warm.suffix_tail_unreadable, warm.suffix_unread),
+            )
+        })
+    };
+    let (outcome, (faulted, budget), counts) = loaded(DeviceStatus::Kernel(-5));
+    assert_eq!(
+        (outcome, faulted == budget, counts),
+        (MetadataOutcome::Open, true, (1, 0)),
+        "control: an error status on every issue of the budget places the block in the tail"
+    );
+    let above = DeviceStatus::Kernel(IO_UNIT as i32 + 1);
+    let (outcome, (faulted, _), counts) = loaded(above);
+    assert_eq!(
+        (outcome, faulted, counts),
+        (
+            MetadataOutcome::Unloadable(LoadRefusal::Unreadable),
+            1,
+            (0, 1)
+        ),
+        "a count above the request is issued once and leaves the block unread"
+    );
+}
+
 /// A record naming no checkpoint yields no source. A source whose layout spans more or fewer units than the metadata
 /// prefix refuses `NamedSlot`, since its payload locators count from the end of the layout's units; recovery limits below one read window's charge, below one destination guard's bytes, or with fewer
 /// jobs than the reader's windows and destinations refuse `RecoveryLimits`, each before any command; limits exactly at

@@ -953,10 +953,14 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 Terminal::Failed {
                     buffer,
                     failure: Failure::Device,
+                    status,
                     ..
                 },
                 Target::Slot,
-            ) if command.failures < metadata.retries && metadata.reading.is_some() => {
+            ) if status.reports_error()
+                && command.failures < metadata.retries
+                && metadata.reading.is_some() =>
+            {
                 self.recovery.warm_read_retried();
                 if self.slot_split(recorded.range) {
                     self.metadata.commands[cell] = None;
@@ -972,10 +976,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 Terminal::Failed {
                     buffer,
                     failure: Failure::Device,
+                    status,
                     ..
                 },
                 Target::Slot,
-            ) => {
+            ) if status.reports_error() => {
                 metadata.commands[cell] = None;
                 drop(buffer);
                 self.slot_read(recorded.range, super::warm::Landed::Exhausted);
