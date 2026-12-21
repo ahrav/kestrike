@@ -11,8 +11,8 @@
 //! it asks the host for, the two live cases share one read of the
 //! host, the case of the runbook's routes compares text and runs no shell, and the case of the read at
 //! the stop runs, for each of its two trees, one shell for the scan and then, for each comparison, one
-//! for each read it takes from the runbook: the re-read of the entry, the read of the process's start
-//! and, for a holder that passes both, the read of its unit. The script
+//! for each read it takes from the runbook, in the step's order: the re-read of the entry, the read of
+//! the process's unit and the read of its start. The script
 //! takes no root as an input, so that no option or variable turns a read for a bind away from the host; a
 //! case that reads a tree of its own rewrites `/proc` and `/sys` in the text it runs.
 
@@ -1000,10 +1000,12 @@ fn converted(time: &str, half: &str) -> Option<String> {
 /// the scan by device number printed over the tree `proc`, and on `saved`, the line `date -u` printed
 /// ahead of that scan. It runs the step's re-read of the line's entry over the tree: the descriptor's
 /// for an entry under the process's `task` and the mapping's for one under its `map_files`, by the
-/// entry's path below `proc`. It runs the
-/// step's reads of the process's start and of its unit with functions in the place of `ps` and of
-/// `systemctl`, which answer with the files that `table` holds under the process number they are
-/// given. No program of the tree makes
+/// entry's path below `proc`. Behind it, in the step's order, it runs the
+/// step's reads of the process's unit and of its start with functions in the place of `systemctl`
+/// and of `ps`, which answer with the files that `table` holds under the process number they are
+/// given. Where `table` holds a successor's row for that number, the function in the place of
+/// `systemctl` first puts it in the place of the process's row: the process ends at the unit's read
+/// and its number passes to another. No program of the tree makes
 /// the step's comparison, so this function makes it for such a line, from the step's sentences, which
 /// the word table holds in the runbook. The entry matches where its re-read prints the line's type
 /// and number; a re-read that fails prints neither. The process predates the scan where its row's
@@ -1012,7 +1014,8 @@ fn converted(time: &str, half: &str) -> Option<String> {
 /// step states; a read that fails
 /// prints no row, and a time laid out otherwise, a saved time of another zone among them, gives
 /// no difference. Where either fails, the acts are to leave the process, to keep the bind blocked and
-/// to repeat the step. Where both hold, the unit is read: where the first line of that read names
+/// to repeat the step. Where both hold, the unit's answer, read ahead of the start, is judged: where
+/// the first line of that read names
 /// [`UNIT`] and the first `Active:` line behind it shows
 /// it `active (running)`, the acts are a stop by that unit's procedure
 /// and a repeat, and otherwise to leave the process, to keep the bind blocked and to escalate. The
@@ -1043,12 +1046,14 @@ fn read_at_the_stop(
     let answered = |stated: &str| {
         let text = format!(
             "ps() {{ all=\"$*\"; cat \"{0}/${{all##* -p }}\"; }}\n\
-             systemctl() {{ cat \"{0}/$2.unit\"; }}\n{1}",
+             systemctl() {{ if [ -e \"{0}/$2.next\" ]; then mv \"{0}/$2.next\" \"{0}/$2\"; fi; \
+             cat \"{0}/$2.unit\"; }}\n{1}",
             table.display(),
             stated.replace(PROCESS, &format!(" {pid}"))
         );
         shell(&text, &[], &[]).out
     };
+    let status = answered(&reads.unit);
     let rows = answered(&reads.start);
     let started = rows
         .lines()
@@ -1073,7 +1078,7 @@ fn read_at_the_stop(
     };
     let acts = if printed != pair || !predates {
         vec![Act::Leave, Act::Block, Act::Repeat]
-    } else if named(&answered(&reads.unit)) {
+    } else if named(&status) {
         vec![Act::Stop(UNIT), Act::Repeat]
     } else {
         vec![Act::Leave, Act::Block, Act::Escalate]
@@ -1099,7 +1104,12 @@ fn read_at_the_stop(
 /// hours: noon written `12:00:00 PM` permits the stop of a start two seconds before it and
 /// withholds it from a start one second before it, `01:00:00 PM` permits the stop of a start at
 /// 12:59:58, and midnight written `12:00:00 AM` withholds the stop from the start at 11:59:58 of
-/// that day that noon permits. Under the row that permitted
+/// that day that noon permits. Then the process, under the named unit and with a start in the
+/// month before, ends at the unit's read and its number passes to a successor that started behind
+/// the saved time: the unit's read answers with the named unit running, the start's read, made
+/// behind it, prints the successor's start, and the comparison records the process left, the bind
+/// blocked and a repeat; with the start read ahead of the unit's, the same fixture records a stop.
+/// Under the row that permitted
 /// the stop, written once more ahead of them, four reads then record the process left, the bind
 /// blocked and a repeat: one on a saved
 /// time of another zone, one on a saved time whose second is
@@ -1111,6 +1121,9 @@ fn read_at_the_stop(
 /// the next day, one whose clock lacks its seconds and one, on the day before, whose second is 60.
 /// For each, the re-read prints the line's type
 /// and number and the comparison records the same three acts: the start alone withholds the stop. The
+/// last row gives a start behind the saved time under a service the operator file does not name:
+/// the unit's answer is judged behind the start, so the row records the same three acts and no
+/// escalation. The
 /// tree's entries are links to character nodes of the host, so no read here shows a block device;
 /// the case runs no `ps` and no `systemctl` of the host and stops no process.
 #[test]
@@ -1132,12 +1145,14 @@ fn the_bind_runbook_s_read_at_the_stop_asks_no_stop_of_a_process_it_does_not_sho
         let mut printed = sys(Path::new(&sys_root), &["nvme7n1"]);
         let table = scratch.path().join("ps");
         fs::create_dir(&table).expect("the table of answers is made");
-        let answers = |started: &str, unit: &str, state: &str| {
-            let row = format!(
+        let row = |started: &str| {
+            format!(
                 "    PID USER                      STARTED COMMAND\n    200 root     {started} \
                  /usr/sbin/fill-daemon --volume 7\n"
-            );
-            fs::write(table.join("200"), row).expect("the row is written");
+            )
+        };
+        let answers = |started: &str, unit: &str, state: &str| {
+            fs::write(table.join("200"), row(started)).expect("the row is written");
             let status = format!(
                 "* {unit} - a unit of the case\n     Loaded: loaded\n     Active: {state} since \
                  Tue 2026-12-01 11:00:00 UTC\n"
@@ -1213,6 +1228,15 @@ fn the_bind_runbook_s_read_at_the_stop_asks_no_stop_of_a_process_it_does_not_sho
             );
         }
 
+        answers("Mon Nov 30 23:59:59 2026", UNIT, RUNNING);
+        fs::write(table.join("200.next"), row("Tue Dec  1 12:00:30 2026"))
+            .expect("the successor's row is written");
+        assert_eq!(
+            at_the_stop(saved),
+            recorded(&zero, left()),
+            "{holder:?}, the number passes to a successor at the unit's read"
+        );
+
         answers("Tue Dec  1 11:59:58 2026", UNIT, RUNNING);
         for unread in [
             "Tue Dec  1 13:00:00 CET 2026",
@@ -1232,19 +1256,20 @@ fn the_bind_runbook_s_read_at_the_stop_asks_no_stop_of_a_process_it_does_not_sho
         assert_eq!(at_the_stop(saved), recorded("", left()), "{holder:?}");
 
         holder.place(&task(&proc, "200"), scratch.path());
-        for started in [
-            "Tue Dec  1 11:59:59 2026",
-            "Tue Dec  1 12:00:00 2026",
-            "Tue Dec  1 12:00:01 2026",
-            "Wed Dec  2 00:00:00 2026",
-            "Mon Nov 30 23:59 2026",
-            "Mon Nov 30 23:59:60 2026",
+        for (started, unit) in [
+            ("Tue Dec  1 11:59:59 2026", UNIT),
+            ("Tue Dec  1 12:00:00 2026", UNIT),
+            ("Tue Dec  1 12:00:01 2026", UNIT),
+            ("Wed Dec  2 00:00:00 2026", UNIT),
+            ("Mon Nov 30 23:59 2026", UNIT),
+            ("Mon Nov 30 23:59:60 2026", UNIT),
+            ("Tue Dec  1 12:00:01 2026", "backup.service"),
         ] {
-            answers(started, UNIT, RUNNING);
+            answers(started, unit, RUNNING);
             assert_eq!(
                 at_the_stop(saved),
                 recorded(&zero, left()),
-                "{holder:?}, {started}"
+                "{holder:?}, {started}, {unit}"
             );
         }
     }

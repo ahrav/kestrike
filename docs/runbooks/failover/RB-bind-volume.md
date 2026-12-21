@@ -477,13 +477,13 @@ echo "controller: $ctrl namespace: $ns address: $bdf driver: $(readlink /sys/bus
   For a `maps` line confirmed by the mapping read below, re-read that `map_files` entry against the type
   and number from its confirming read, not the pathname in `maps`. If this read does not give a listed pair,
   follow "Where it cannot" below instead of the retry here.
-  Read `TZ=UTC0 ps -o pid,user,lstart,args -p PID` for the PID immediately after `/proc/`.
+  For the PID immediately after `/proc/`, read `systemctl status PID`, then read `TZ=UTC0 ps -o pid,user,lstart,args -p PID`.
   Compare the start in that PID's row with this run's `date -u` in UTC, converting any AM or PM hour to 24-hour time (12 AM is hour 00, 12 PM is hour 12).
   Require the printed start to be at least two seconds before the recorded pre-scan time.
-  If the entry or that PID's row is missing, either read fails or does not return within `{bind_wait}`, the type or number differs,
+  If the entry or that PID's row is missing, the entry or start read fails or does not return within `{bind_wait}`, the type or number differs,
   the printed times do not show that difference, or their clocks or precision do not allow the comparison,
   leave the process alone and keep the bind blocked: for a confirmed `maps` line follow "Where it cannot" below; otherwise repeat this step from its start.
-  Unless `systemctl status PID` returns within `{bind_wait}`, names on its first line a service unit the operator file names, and shows it `active (running)`,
+  Otherwise, unless that unit read returned within `{bind_wait}`, named on its first line a service unit the operator file names, and showed it `active (running)`,
   leave the process running, keep the bind blocked and escalate to `{escalation_owner}` with the line and the reads.
   The PID alone is not authority to signal a process. Stop that process by the procedure of the service it belongs to
   only where the entry matches, the process predates this scan and you can identify its service, or wait for it to end;
