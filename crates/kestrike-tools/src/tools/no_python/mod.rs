@@ -1,7 +1,8 @@
 //! The tool `no-python` fails a tree that holds Python.
 //!
 //! [`judged`] is the one rule: it fails a tree for each tracked path whose name ends in one of
-//! [`ENDINGS`], for each regular file whose first line names a Python interpreter, and for each
+//! [`ENDINGS`], for each regular file whose first line names a Python interpreter, for each
+//! line of a Rust source that [`launches`] takes, and for each
 //! line that starts one in a file [`scanned`] takes, outside the rows of the port list the tree
 //! holds at [`LEFT_PATH`], which [`LEFT`] is in the tree this crate was built from. Each entry
 //! calls it on its own tree: `--staged` on the index, which the pre-commit hook starts,
@@ -30,7 +31,9 @@ use std::process::Stdio;
 
 pub use left::LEFT;
 pub use range::{chain, gained, ranged};
-pub use rule::{ENDINGS, Finding, bounded, faults, findings, listed, scanned, starts};
+pub use rule::{
+    ENDINGS, Finding, bounded, faults, findings, launches, listed, scanned, source, starts,
+};
 use tree::STALL;
 pub use tree::{
     Entry, FOUND, Held, LEFT_PATH, SETS, STORED, Start, Tree, WHOLE, entered, is_object_id, judged,
@@ -94,6 +97,14 @@ fn help() -> String {
          start a Python interpreter today: a tree passes with exactly the lines of its own\n\
          list, and fails for each other such line and for each line of the list it lacks. A\n\
          tree with no such file has no verdict.\n\n\
+         A tree fails as well for each line of a file whose name ends in .rs that names a Python\n\
+         interpreter as a program to start, whatever the port list holds: a Command::new whose\n\
+         one argument is a string literal that spells python, alone or with a version, by\n\
+         itself or as the last part of a path, or a constant or static of the file whose value\n\
+         is such a literal; a constant or static whose value is a literal that spells an\n\
+         absolute path to such a name; and a literal that spells a script's text, opening with\n\
+         #! and a word, in which the word behind an exec is such an absolute path. A comment\n\
+         passes, and so does a start the file spells in no such form.\n\n\
          With --since, the tool reads the tree of each commit on COMMIT's first-parent chain\n\
          that BASE does not reach, and COMMIT's own tree where BASE reaches it. Such a commit\n\
          also fails for each row of its port list that the list of its first parent lacks,\n\

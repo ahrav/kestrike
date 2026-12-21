@@ -408,3 +408,324 @@ fn the_checkout_s_port_list_reads_as_the_list_the_crate_is_built_with() {
         .collect();
     assert_eq!(read, LEFT);
 }
+
+fn launching(path: &str, line: &str) -> Finding {
+    Finding::Launches(path.as_bytes().to_vec(), line.as_bytes().to_vec())
+}
+
+/// The lines of `source` that the rule takes in a Rust source, as texts.
+fn launched(source: &str) -> Vec<String> {
+    findings(b"crates/a/src/b.rs", Some(source.as_bytes()))
+        .into_iter()
+        .map(|finding| match finding {
+            Finding::Launches(_, line) => String::from_utf8(line).expect("a line is UTF-8"),
+            other => panic!("a Rust source gives a line that starts a program, not {other:?}"),
+        })
+        .collect()
+}
+
+/// Each source is one of the places of the tools crate that started a Python interpreter before
+/// the class stood, as the place was written then, with the lines the class takes in it. The
+/// rule without the class passed each of them.
+#[test]
+fn each_form_that_named_the_interpreter_as_a_program_to_start_is_refused() {
+    let places: [(&str, &str, &[&str]); 9] = [
+        (
+            "crates/kestrike-tools/tests/judge_tlc/replay.rs",
+            r#"    let mut command = match program {
+        Program::Script => {
+            let mut command = Command::new("python3");
+            command
+                .arg("-B")
+                .arg(top.join(SCRIPT))
+                .env("PYTHONDONTWRITEBYTECODE", "1");
+            command
+        }
+"#,
+            &[r#"            let mut command = Command::new("python3");"#],
+        ),
+        (
+            "crates/kestrike-tools/tests/judge_tlc/replay.rs",
+            r#"fn python_release() -> String {
+    let mut command = Command::new("python3");
+    command.arg("--version");
+    let output = bounded(command, WITHIN);
+    String::from_utf8_lossy(&output.stdout).trim().to_owned()
+}
+"#,
+            &[r#"    let mut command = Command::new("python3");"#],
+        ),
+        (
+            "crates/kestrike-tools/tests/peak_rss/recorder.rs",
+            r#"    let version = Command::new("python3")
+        .arg("--version")
+        .output()
+        .expect("python3 starts");
+"#,
+            &[r#"    let version = Command::new("python3")"#],
+        ),
+        (
+            "crates/kestrike-tools/tests/peak_rss/replay.rs",
+            r#"        Arm::Script(path) => {
+            let mut command = Command::new("python3");
+            command.arg("-B").arg(path);
+            (command, path.parent())
+        }
+"#,
+            &[r#"            let mut command = Command::new("python3");"#],
+        ),
+        (
+            "crates/kestrike-tools/tests/scan_barriers/recorder.rs",
+            r#"    let laid = laid(&row, top_files);
+    let mut command = Command::new("python3");
+    command
+        .arg("-B")
+        .arg(laid.top.join(SCRIPT))
+"#,
+            &[r#"    let mut command = Command::new("python3");"#],
+        ),
+        (
+            "crates/kestrike-tools/tests/scan_barriers/recorder.rs",
+            r#"    let mut version = Command::new("python3");
+    version
+        .arg("--version")
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .stdin(Stdio::null());
+"#,
+            &[r#"    let mut version = Command::new("python3");"#],
+        ),
+        (
+            "crates/kestrike-tools/tests/scan_tag_compare/recorder.rs",
+            r#"const PYTHON: &str = "/usr/bin/python3";
+
+        let run = ran(PYTHON, &leading, &row, &top.0);
+"#,
+            &[r#"const PYTHON: &str = "/usr/bin/python3";"#],
+        ),
+        (
+            "crates/kestrike-tools/tests/scan_tag_compare/recorder.rs",
+            r#"const PYTHON: &str = "/usr/bin/python3";
+
+    let version = Command::new(PYTHON)
+        .arg("-V")
+        .output()
+        .expect("the interpreter starts");
+"#,
+            &[
+                r#"const PYTHON: &str = "/usr/bin/python3";"#,
+                r#"    let version = Command::new(PYTHON)"#,
+            ],
+        ),
+        (
+            "crates/kestrike-tools/src/measurement_frame/declarations_tests.rs",
+            r##"    script(
+        &bin.join("python3"),
+        &format!(
+            "#!/bin/sh\n: > {} && cd {} && exec /usr/bin/python3 \"$@\"\n",
+            shell_word(&ran),
+            shell_word(&here)
+        ),
+    );
+"##,
+            &[r##"            "#!/bin/sh\n: > {} && cd {} && exec /usr/bin/python3 \"$@\"\n","##],
+        ),
+    ];
+    for (path, source, lines) in places {
+        let expected: Vec<Finding> = lines.iter().map(|line| launching(path, line)).collect();
+        assert_eq!(
+            findings(path.as_bytes(), Some(source.as_bytes())),
+            expected,
+            "{path}: {source}"
+        );
+    }
+}
+
+/// The class reads one source by its text. Two places of the tools crate named the interpreter
+/// in a form it does not see, and each stands here as it was written: the name held in a field
+/// and started by another function behind a lookup on the `PATH`, and the name given to a
+/// function that looks it up on the host's `PATH` for a script's `exec` of the path it found.
+#[test]
+fn a_name_looked_up_at_run_time_passes_the_class() {
+    let field = r#"            cargo: OsString::from("cargo"),
+            python: OsString::from("python3"),
+
+    let program = located(sources).map_err(|reason| fault(text!("did not run: ", reason)))?;
+    let started = output_within(
+        program.as_os_str(),
+        &ARGS,
+        sources.build(),
+        sources.environ(),
+        Some(content.as_bytes()),
+        limit,
+    )?;
+"#;
+    let looked_up = r##"fn python() -> PathBuf {
+    host_program("python3")
+}
+
+    let python = word(&python());
+    let logged = format!("#!/bin/sh\necho host >> {log}\nexec {python} \"$@\"\n");
+    script(&host.join("python3"), &logged);
+"##;
+    for source in [field, looked_up] {
+        assert_eq!(launched(source), [] as [&str; 0], "{source}");
+    }
+}
+
+#[test]
+fn a_stand_in_on_a_scratch_path_and_a_word_that_starts_nothing_pass_the_class() {
+    for source in [
+        // A case plants a script under the name and starts it by the path it built.
+        r##"    let python = scratch.0.join("python3");
+    script(&python, "#!/bin/sh\necho started >> log\nexit 1\n");
+    let status = Command::new(&python).arg("-I").status();
+"##,
+        r#"    plant(&bin.join("python3"), "python3", &starts);"#,
+        r#"            program: Path::new("python3"),"#,
+        r#"    let started = Command::new(bin.join("python3")).status();"#,
+        // A script's text starts the bare name, which the case's `PATH` resolves.
+        r##"const STUB: &str = "#!/bin/sh\nexec python3 \"chaos/tools/$name\" \"$@\"\n";"##,
+        r##"    script(&path, "#!/bin/sh\nexec /usr/bin/env python3 \"$@\"\n");"##,
+        r##"    script(&path, "#!/bin/sh\necho /usr/bin/python3\n");"##,
+        // No `#!` line opens the text.
+        r#"    let text = "exec /usr/bin/python3 \"$@\"\n";"#,
+        // A word of a recorded command line and a value of an environment.
+        r#"            ["/usr/bin/python3".to_owned(), "tla/check.py".to_owned()],"#,
+        r#"        ("PYTHONEXECUTABLE", "/elsewhere/python3"),"#,
+        r#"    assert_eq!(command[..5], ["python3", "-I", "-B", "-c", "<program>"]);"#,
+        // Another program, a longer name and a name with arguments.
+        r#"    let mut command = Command::new("bash");"#,
+        r#"    let child = Command::new("python3-config").spawn();"#,
+        r#"    let child = Command::new("cpython3").spawn();"#,
+        r#"    let child = Command::new("pythonic").spawn();"#,
+        r#"    let child = Command::new("python3 -c").spawn();"#,
+        r#"    let child = Command::new("PYTHON3").spawn();"#,
+        r#"    let child = Command::new("sh").arg("-c").arg("python3").spawn();"#,
+        // A constant that holds the bare name and is no program of a start.
+        r#"const NAME: &str = "python3";
+    let planted = bin.join(NAME);
+"#,
+        // A constant of another kind of value.
+        r#"const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
+    let child = Command::new(BINARY).spawn();
+"#,
+        r#"const PYTHON: &str = "3.9.25";
+    let child = Command::new(PYTHON).spawn();
+"#,
+    ] {
+        assert_eq!(launched(source), [] as [&str; 0], "{source}");
+    }
+    // The same bytes in a file that is no Rust source, and a Rust source the tree holds as a link.
+    let start = b"    let child = Command::new(\"python3\").spawn();\n";
+    assert_eq!(findings(b"notes/start.txt", Some(start)), []);
+    assert_eq!(findings(b"src/start.rs", None), []);
+}
+
+#[test]
+fn a_start_names_the_interpreter_by_a_literal_or_by_a_constant_of_its_source() {
+    for argument in [
+        r#""python""#,
+        r#""python3""#,
+        r#""python2.7""#,
+        r#""python3.12""#,
+        r#""python3.13t""#,
+        r#""/usr/bin/python3""#,
+        r#""venv/bin/python""#,
+        r#"&"python3""#,
+        r#"r"python3""#,
+        r##"r#"/opt/python/bin/python3.12"#"##,
+    ] {
+        for start in ["Command::new", "std::process::Command::new"] {
+            let line = format!("    let child = {start}({argument}).spawn();");
+            assert_eq!(launched(&format!("fn run() {{\n{line}\n}}\n")), [line]);
+        }
+    }
+    // The start is the finding where the constant holds the bare name, and the constant is one
+    // as well where it holds an absolute path.
+    let named = "static PYTHON: &str = \"python3\";\n\nfn run() {\n    Command::new(PYTHON);\n}\n";
+    assert_eq!(launched(named), ["    Command::new(PYTHON);"]);
+    let ahead = "fn run() {\n    Command::new(&HOST);\n}\n\nconst HOST: &'static str = \
+                 \"/usr/bin/python3.12\";\n";
+    assert_eq!(
+        launched(ahead),
+        [
+            "    Command::new(&HOST);",
+            "const HOST: &'static str = \"/usr/bin/python3.12\";"
+        ]
+    );
+    let alone = "pub(crate) static mut HOST: &[u8] = b\"/opt/python/bin/python3\";\n";
+    assert_eq!(launched(alone), [alone.trim_end()]);
+    // One line with two forms is one finding.
+    let twice = "const P: &str = \"/usr/bin/python3\"; fn run() { Command::new(P); }";
+    assert_eq!(launched(twice), [twice]);
+}
+
+#[test]
+fn a_script_s_text_names_the_interpreter_behind_an_exec_by_its_absolute_path() {
+    for literal in [
+        r##""#!/bin/sh\nexec /usr/bin/python3 \"$@\"\n""##,
+        r##""#!/bin/sh\nexec '/usr/bin/python3.12' -I\n""##,
+        r##""#!/usr/bin/env bash\nset -e\ncd /tmp && exec \"/opt/py/bin/python\"\n""##,
+        "r#\"#!/bin/sh\nexec /usr/bin/python3\n\"#",
+        "\"#!/bin/sh\\n\\\n         exec /usr/bin/python3\\n\"",
+    ] {
+        let line = format!("    script(&path, {literal});");
+        let first = line.lines().next().expect("a first line").to_owned();
+        assert_eq!(launched(&format!("fn plant() {{\n{line}\n}}\n")), [first]);
+    }
+}
+
+/// A reader that took a comment or a literal for code, or lost its place behind a char literal,
+/// a lifetime, an escaped quote, a raw literal or a nested comment, fails one of these.
+#[test]
+fn the_class_reads_code_and_no_comment_and_no_text_that_holds_code() {
+    for source in [
+        "// let child = Command::new(\"python3\");\n",
+        "/// Starts as `Command::new(\"python3\")` did.\nfn run() {}\n",
+        "/* a /* nested */ Command::new(\"python3\") */\nfn run() {}\n",
+        "const TEXT: &str = \"let child = Command::new(\\\"python3\\\");\";\n",
+        "const TEXT: &str = r#\"let child = Command::new(\"python3\");\"#;\n",
+        "const TEXT: &[u8] = b\"Command::new(\\\"python3\\\")\";\n",
+        "/* never closed Command::new(\"python3\")\n",
+        "const TEXT: &str = \"never closed Command::new(\\\"python3\\\")\n",
+    ] {
+        assert_eq!(launched(source), [] as [&str; 0], "{source}");
+    }
+    let start = "    Command::new(\"python3\");";
+    for ahead in [
+        "let quote = '\"';",
+        "let quote = b'\"';",
+        "let escaped = '\\'';",
+        "let slash = '\\\\';",
+        "let wide = '\u{e9}';",
+        "fn held<'a>(text: &'a str) -> &'a str { text }",
+        "let text = \"an \\\" escaped quote\";",
+        "let text = \"a slash \\\\\";",
+        "let text = r#\"a \"quoted\" word\"#;",
+        "let text = r##\"a \"# mark\"##;",
+        "let text = br\"a raw \\\";",
+        "let r#type = 1;",
+        "/* a /* nested */ comment */",
+        "let ratio = 1 / 2; // a comment",
+    ] {
+        let source = format!("fn run() {{\n    {ahead}\n{start}\n}}\n");
+        assert_eq!(launched(&source), [start], "{source}");
+    }
+}
+
+#[test]
+fn a_line_of_rust_source_that_names_the_interpreter_is_a_fault_whatever_the_port_list_holds() {
+    let line = "    let child = Command::new(\"python3\").spawn();";
+    let held = [launching("crates/a/src/b.rs", line)];
+    let fault = format!(
+        "crates/a/src/b.rs: the line of Rust source names a Python interpreter as a program to \
+         start: {line}"
+    );
+    assert_eq!(faults(&held, &[]), [fault.clone()]);
+    let row = format!(
+        "crates/a/src/b.rs: the port list names a line the file does not hold; remove its row \
+         from the list: {line}"
+    );
+    assert_eq!(faults(&held, &[("crates/a/src/b.rs", line)]), [fault, row]);
+}
