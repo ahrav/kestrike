@@ -61,14 +61,16 @@
 //! charge, stands at most the owner's largest bulk charge ahead of the clock; a lent charge enters neither the
 //! bucket nor the report windows, and a refused loan is the window's refusal. The level less the bytes the buckets
 //! hold never passes the largest tolerance of a loan, since a loan leaves the level within it, a charge a bucket
-//! holds adds to both, and the word drains at least as fast as the buckets together. While the host runs at most
-//! `owners` owners and each counts in one pool under one `HostShare`, the charges all owners make in any span of one
-//! interval therefore sum to at most `bytes` plus the owners' capacities plus the largest bulk charge of a borrowing
-//! owner. An owner borrows only while its part holds its capacity plus its largest bulk charge, so that sum stays
-//! within `2 * bytes`. A refund takes the charge back out of the word. A clock reading past `u64::MAX >> 16` ticks
-//! counts and lends nothing. A charge whose ticks pass `u64::MAX` is lent nothing, an owner whose largest bulk
-//! charge takes that many borrows nothing, and a word that reached `u64::MAX` stays there and lends nothing more.
-//! Loans go to whichever owner asks first; the pool divides nothing between two borrowers.
+//! holds adds to both, and the word drains at least as fast as the buckets together. The word holds a reading of the
+//! owners' clock, so the owners of a pool read one clock from one origin, where a bucket alone needs one unit and
+//! rate. While the host runs at most `owners` owners and each counts in one pool under one `HostShare` and that
+//! clock, the charges all owners make in any span of one interval therefore sum to at most `bytes` plus the owners'
+//! capacities plus the largest bulk charge of a borrowing owner. An owner borrows only while its part holds its
+//! capacity plus its largest bulk charge, so that sum stays within `2 * bytes`. A refund takes the charge back out
+//! of the word. A clock reading past `u64::MAX >> 16` ticks counts and lends nothing. A charge whose ticks pass
+//! `u64::MAX` is lent nothing, an owner whose largest bulk charge takes that many borrows nothing, and a word that
+//! reached `u64::MAX` stays there and lends nothing more. Loans go to whichever owner asks first; the pool divides
+//! nothing between two borrowers.
 //!
 //! One `IoShare` exists per owner: its volume's attach builds it and moves it into the volume, and `IoShare` is a
 //! move-only type, so that volume holds the owner's single budget.
