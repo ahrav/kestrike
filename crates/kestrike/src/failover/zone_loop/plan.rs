@@ -1885,17 +1885,17 @@ impl<'a> Zone<'a> {
         let record = &records.record;
         let volume = &records.active;
         let shard = record.shard;
-        let peers = self.view.directory.peers();
+        let peers = &self.peers;
         let mut steps = Vec::new();
         let hosts: BTreeSet<Host> = volume.events.iter().map(|event| event.host).collect();
         for host in hosts.into_iter().filter(|&host| reclaimable(record, host)) {
-            if let Some((_, instance)) = relist_ready(volume, host, &peers) {
+            if let Some((_, instance)) = relist_ready(volume, host, peers) {
                 if self.shows(records, instance) == Some(true) {
                     steps.push(Step::Detach { shard, host });
                 }
                 continue;
             }
-            let Some((_, instance)) = detach_ready(volume, host, &peers) else {
+            let Some((_, instance)) = detach_ready(volume, host, peers) else {
                 continue;
             };
             match self.shows(records, instance) {
