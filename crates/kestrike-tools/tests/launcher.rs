@@ -376,13 +376,14 @@ fn held(handle: Pinned, past: &str) -> Pinned {
 }
 
 /// The status that `waitpid` gives for the `waitid` report `(code, status)`: an exit's code, a
-/// signal's number, with the bit of a dump where one was written, or the stop of a traced child.
+/// signal's number, with the bit of a dump where one was written, or the stop of a traced child,
+/// whose status the report gives whole, with the bits of a trace event above its signal.
 fn status((code, status): (i32, i32)) -> ExitStatus {
     ExitStatus::from_raw(match code {
         libc::CLD_EXITED => (status & 0xff) << 8,
         libc::CLD_KILLED => status,
         libc::CLD_DUMPED => status | 0x80,
-        _ => ((status & 0xff) << 8) | 0x7f,
+        _ => (status << 8) | 0x7f,
     })
 }
 
@@ -1227,7 +1228,9 @@ fn a_member_that_the_signal_function_spares_outlives_the_call() {
 /// and every byte of both streams, and the limit sends no signal: the helper polls the child once the
 /// late writer has closed the streams. The call returns, so no row waits for its limit: the first
 /// row's is [`LIMIT`], and the second row's is the longest `Duration`, which no instant can be moved
-/// ahead by. A leader that a signal ends returns that signal as its status, and no exit code.
+/// ahead by. A leader that a signal ends returns that signal as its status, and no exit code. A
+/// traced child's stop at an exec keeps the event's bits: the helper builds the word that
+/// `waitpid` gives for it, `(SIGTRAP | PTRACE_EVENT_EXEC << 8) << 8 | 0x7f`.
 #[test]
 fn a_call_returns_its_leader_s_status_and_a_late_writer_s_bytes() {
     for limit in [LIMIT, Duration::MAX] {
@@ -1264,6 +1267,12 @@ fn a_call_returns_its_leader_s_status_and_a_late_writer_s_bytes() {
         (output.status.signal(), output.status.code()),
         (Some(libc::SIGKILL), None),
         "the status of a leader that `SIGKILL` ends"
+    );
+    let stop = libc::SIGTRAP | (libc::PTRACE_EVENT_EXEC << 8);
+    assert_eq!(
+        status((libc::CLD_TRAPPED, stop)).into_raw(),
+        0x0004_057f,
+        "the status of a traced child's stop at an exec"
     );
 }
 
