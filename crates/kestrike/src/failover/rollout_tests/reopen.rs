@@ -259,3 +259,56 @@ fn a_gate_that_replaces_an_unhalted_gate_carries_no_release_and_no_row() {
         "the new gate carries no release, so release 1's id names no descriptor on it"
     );
 }
+
+#[test]
+fn a_handed_canary_keeps_the_row_the_reopen_took_and_one_that_differs_refuses_the_first_rebuild() {
+    let mut world = solo();
+    let mut replaced = gate();
+    let canary = tick(&mut replaced, &mut world, vec![rollback(A, u64::MAX)]).admitted;
+    assert_eq!(pairs_of(&canary), [(1, 1)]);
+    world.later(1);
+    let abandon = Command::Abandon { id: canary[0].id };
+    let abandoned = tick(&mut replaced, &mut world, vec![abandon]);
+    assert_eq!(abandoned.decisions, [Decision::Accepted]);
+    world.later(1);
+    world.inputs.store_alarm = true;
+    let halted = tick(&mut replaced, &mut world, Vec::new());
+    assert_eq!(read(&halted), ALARMED);
+    world.inputs.store_alarm = false;
+    let handed = replaced
+        .members()
+        .expect("the abandoned canary is handed on");
+    assert!(handed.canary.is_some_and(|canary| canary.abandoned));
+
+    let mut same = Gate::succeeding(bounds(), &replaced);
+    assert_eq!(
+        same.members(),
+        Some(Members {
+            colors: Vec::new(),
+            ..handed.clone()
+        }),
+        "the new gate holds the abandoned canary's row ahead of its rebuild"
+    );
+    let taken = same.rebuild([], [], [], Some(handed.clone()), world.now_us);
+    assert_eq!(
+        (taken, same.members()),
+        (Ok(()), Some(handed.clone())),
+        "the handed canary repeats the row the gate holds, which stands once"
+    );
+
+    let mut later = handed.clone();
+    if let Some(canary) = later.canary.as_mut() {
+        canary.action.admitted_us += 1;
+    }
+    let mut other = Gate::succeeding(bounds(), &replaced);
+    let refused = other.rebuild([], [], [], Some(later), world.now_us);
+    assert_eq!(
+        (refused, other.rebuilt(), other.halt()),
+        (
+            Err(RebuildError::Conflict(canary[0].id)),
+            false,
+            Some(Reason::StoreRegression)
+        ),
+        "a canary logged under another time than the held row is another action under its identity"
+    );
+}
