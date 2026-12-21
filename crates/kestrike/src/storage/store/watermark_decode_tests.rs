@@ -223,7 +223,8 @@ fn a_page_value_whose_second_word_is_nonzero_is_refused_at_its_observation_and_e
 }
 
 #[test]
-fn a_table_past_the_least_slots_that_no_whole_record_and_no_raise_leaves_is_refused_with_length() {
+fn a_table_of_each_slot_count_and_fill_that_a_record_a_raise_or_a_converting_reload_leaves_decodes()
+{
     let header = |count: usize| {
         let (_, file) = valid();
         let mut header = file[..SLOT].to_vec();
@@ -249,37 +250,32 @@ fn a_table_past_the_least_slots_that_no_whole_record_and_no_raise_leaves_is_refu
         }
         watermark
     };
-    let least = [header(MIN_SLOTS), free(0, MIN_SLOTS)].concat();
-    assert_eq!(Watermark::decode(&least), Ok(Watermark::default()));
-    for count in [MIN_SLOTS + 1, MIN_SLOTS + 2, 2 * MIN_SLOTS, MAX_SLOTS] {
+    for count in [MIN_SLOTS, MIN_SLOTS + 1, MIN_SLOTS + 2, 2 * MIN_SLOTS] {
         let all_free = [header(count), free(0, count)].concat();
         assert_eq!(
             Watermark::decode(&all_free),
-            Err(CodecError::Length),
-            "{count} free slots"
+            Ok(Watermark::default()),
+            "{count} free slots, the table a reload converts from a source that holds no mark"
         );
     }
+    let below = [header(MIN_SLOTS - 1), free(0, MIN_SLOTS - 1)].concat();
+    assert_eq!(
+        Watermark::decode(&below),
+        Err(CodecError::Length),
+        "control: one slot fewer than the least"
+    );
     let (marks, slots) = (40, 80);
     let whole = filled(marks).encode().unwrap();
     assert_eq!(whole.len(), SLOT * (1 + slots));
     assert_eq!(Watermark::decode(&whole), Ok(filled(marks)));
-    let fewer = with_slot(whole.clone(), usize::from(marks) - 1, &[FREE]);
-    assert_eq!(
-        Watermark::decode(&fewer),
-        Err(CodecError::Length),
-        "one mark fewer than half the slots"
-    );
-    let odd = [
-        header(slots + 1),
-        whole[SLOT..].to_vec(),
-        free(slots, slots + 1),
-    ]
-    .concat();
-    assert_eq!(
-        Watermark::decode(&odd),
-        Err(CodecError::Length),
-        "an odd count of slots"
-    );
+    for count in [65, 79, 81, 201] {
+        let converted = filled(marks).encoded(count);
+        assert_eq!(
+            Watermark::decode(&converted),
+            Ok(filled(marks)),
+            "forty marks in key order in {count} slots, a converted table"
+        );
+    }
     let mut raised = filled(marks);
     let next = Mark {
         version: Version::new(3).unwrap(),

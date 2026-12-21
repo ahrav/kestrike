@@ -493,8 +493,6 @@ impl Watermark {
     ///   zeroed or moved slot included. The header's digest is checked before any header field is read.
     /// - `Length` for input shorter than its format's header, a header that declares fewer than `MIN_SLOTS` slots or
     ///   more than `MAX_SLOTS`, or input other than the header's slot count of whole slots.
-    /// - The decoder returns `Length` for a table above `MIN_SLOTS` when its layout falls outside the layouts a
-    ///   whole record or a raise can produce.
     /// - `Magic` for a header of another magic, and `Version` for a format version other than 2 and 3.
     /// - `Flag` for nonzero header padding, a mark after a free slot, a free slot with nonzero bytes, a kind or flag
     ///   byte outside its values, a shard entry with a nonzero page, or nonzero bytes of an absent part; in format
@@ -567,11 +565,6 @@ impl Watermark {
                     indices.insert(entry, index);
                 }
             }
-        }
-        if count > MIN_SLOTS
-            && ((!count.is_multiple_of(2) && count < MAX_SLOTS) || 2 * mark.marks.len() < count)
-        {
-            return Err(CodecError::Length);
         }
         Ok((mark, indices, count))
     }
@@ -750,22 +743,32 @@ struct Table {
 
 impl FileLog {
     /// `directory` must be the directory that holds the log's file. The caller must exclude all log writers during
-    /// the call. The sweep removes a staged watermark containing a mark only if its bytes equal the encoding of
-    /// the watermark they decode to, the log in `directory` passes the same checks as [`load`](WatermarkLog::load),
-    /// and the sweep successfully writes back and syncs the log before it unlinks the stage. Otherwise, the sweep
-    /// retains the staged watermark.
+    /// the call. For a staged watermark containing a mark, the sweep requires format `FORMAT`, slot indices in key
+    /// order and bytes equal to [`Watermark::encoded`] over the stage's slot count. Where that count differs from
+    /// [`Watermark::doubled`], the log in `directory` must hold the same marks in the same slot count. Removal
+    /// requires `beside` to open and decode the log in `directory` before the unlink. Otherwise, the sweep retains
+    /// the staged watermark.
     #[must_use]
     pub fn swept(&self, directory: std::os::fd::BorrowedFd<'_>) -> Vec<crate::bind::KeptStaging> {
         use std::os::unix::ffi::OsStrExt;
         let names = |stem: &[u8]| stem == self.name.as_bytes();
         let whole = |_: &[u8], file: &File| -> io::Result<bool> {
             let bytes = crate::bind::Mappings::read_opened(file, LOAD_LIMIT, |_| true)?;
-            match Watermark::decode(&bytes) {
-                Ok(staged) if staged == Watermark::default() => Ok(true),
-                Ok(staged) if staged.encode().as_ref() != Ok(&bytes) => Ok(false),
-                Ok(_) => self.loads_in(directory).map(|()| true),
-                Err(_) => Ok(false),
+            let Ok((staged, indices, slots, version)) = Watermark::decode_slots(&bytes) else {
+                return Ok(false);
+            };
+            if staged == Watermark::default() {
+                return Ok(true);
             }
+            let ordered = indices.values().copied().eq(0..indices.len());
+            if version != FORMAT || !ordered || staged.encoded(slots) != bytes {
+                return Ok(false);
+            }
+            let (live, held, beside, capacity) = self.beside(directory)?;
+            if slots != staged.doubled() && (beside != staged || capacity != slots) {
+                return Ok(false);
+            }
+            self.written_back(&live, &held).map(|()| true)
         };
         let family = crate::bind::Family {
             names: &names,
@@ -775,7 +778,10 @@ impl FileLog {
         crate::bind::sweep_at(directory, &[family])
     }
 
-    fn loads_in(&self, directory: std::os::fd::BorrowedFd<'_>) -> io::Result<()> {
+    fn beside(
+        &self,
+        directory: std::os::fd::BorrowedFd<'_>,
+    ) -> io::Result<(File, Vec<u8>, Watermark, usize)> {
         let refused = |error: io::Error| {
             io::Error::new(
                 error.kind(),
@@ -791,9 +797,16 @@ impl FileLog {
         let bytes =
             crate::bind::Mappings::read_opened(&file, LOAD_LIMIT, |meta| private(meta, owner))
                 .map_err(refused)?;
-        Watermark::decode(&bytes)
-            .map(drop)
+        let (mark, _, slots, _) = Watermark::decode_slots(&bytes)
             .map_err(|_| refused(io::ErrorKind::InvalidData.into()))?;
+        Ok((file, bytes, mark, slots))
+    }
+
+    fn written_back(&self, file: &File, bytes: &[u8]) -> io::Result<()> {
+        #[cfg(test)]
+        if let Some(change) = DECODED.take() {
+            change();
+        }
         let failed = |step: &'static str| {
             move |error: io::Error| {
                 io::Error::new(
@@ -805,7 +818,7 @@ impl FileLog {
                 )
             }
         };
-        step(RecordStep::Write, || file.write_all_at(&bytes, 0)).map_err(failed("write-back"))?;
+        step(RecordStep::Write, || file.write_all_at(bytes, 0)).map_err(failed("write-back"))?;
         let synced = step(RecordStep::FileSync, || {
             #[cfg(test)]
             if let Ok(meta) = file.metadata() {
