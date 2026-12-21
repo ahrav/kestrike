@@ -104,7 +104,9 @@ fn made() -> Made {
             true => (380 - i, LARGE),
             false => (1001 + (i - 380), 4096),
         };
-        let intended = 3_000_000 + 1000 * i;
+        // Row `i` stands at tape place `i * 247 % 400`, which spreads every run of consecutive
+        // latencies over the tape.
+        let intended = 3_000_000 + 1000 * (i * 247 % 400);
         steady.push(started(
             intended,
             intended + latency - 1,
@@ -188,7 +190,10 @@ fn each_of_the_ten_measures_gives_its_expected_line() {
         r#"MEASURE {"target": "made.hit-latency-p50", "value": 0.200, "low": 0.180, "high": 0.221}"#,
         r#"MEASURE {"target": "made.hit-latency-p90", "value": 0.360, "low": 0.348, "high": 0.372}"#,
         r#"MEASURE {"target": "made.hit-latency-p99", "value": 1.016, "low": 1.012, "high": 1.020}"#,
-        r#"MEASURE {"target": "made.hit-latency-large-p99", "value": 0.377, "low": 0.372, "high": 0.380}"#,
+        // Three of the 380 large hits stand above the point, in batches of 12, 11 and 12 rows:
+        // a design effect of 0.946 leaves 370 of the rows, whose ranks 362 and 370 stand for the
+        // ranks 371 and 380 of all (the case of the bounds on the edges of the effective ranks).
+        r#"MEASURE {"target": "made.hit-latency-large-p99", "value": 0.377, "low": 0.371, "high": 0.380}"#,
         r#"MEASURE {"target": "made.fill-latency-p99", "value": 2.396, "low": 2.392, "high": 2.400}"#,
         r#"MEASURE {"target": "made.hit-throughput", "value": 11000, "low": 10000, "high": 20000}"#,
         r#"MEASURE {"target": "made.fill-throughput", "value": 8388608, "low": 0, "high": 10485760}"#,
@@ -986,32 +991,34 @@ fn hit_latency_large_p99_takes_the_large_class_between_a_smaller_and_a_larger_cl
     ];
     let (three, mut made) = rewritten(&edits);
     assert_eq!(three.large_object_bytes(), LARGE);
+    // The twenty larger hits stand 20 places apart on the tape, so the four above the point of
+    // the 420 hits stand in four batches.
     for i in 0..20 {
-        let (intended, latency) = (3_700_000 + 1000 * i, 5000 + i);
+        let (intended, latency) = (3_000_500 + 20_000 * i, 5000 + i);
         let (start, end) = (intended + latency - 1, intended + latency);
         let larger = started(intended, start, end, "get", 0, 2 * LARGE, "hit");
         made.rows(1).push(larger);
     }
     let samples = Samples::read(made.text().as_bytes()).expect("the made samples read");
     let verdict = judge(&three, &samples).expect("judged");
-    assert_eq!(line_of(&verdict, "hit-latency-large-p99"), (377, 372, 380));
+    assert_eq!(line_of(&verdict, "hit-latency-large-p99"), (377, 371, 380));
     assert_eq!(line_of(&verdict, "hit-latency-p99").0, 5015);
 }
 
 #[test]
-fn a_p99_stratum_of_367_rows_prints_no_line_and_one_of_368_prints_it() {
+fn a_p99_stratum_of_367_rows_prints_no_line_and_one_of_400_prints_it() {
     let with_stratum = |count: u64| {
         let mut made = made();
         made.rows(1).clear();
         for latency in 1..=400 {
-            let intended = 3_000_000 + 1000 * latency;
+            let intended = 3_000_000 + 1000 * (latency * 247 % 400);
             let bytes = if latency <= count { LARGE } else { 4096 };
             let (start, end) = (intended + latency - 1, intended + latency);
             let hit = started(intended, start, end, "get", 0, bytes, "hit");
             made.rows(1).push(hit);
         }
         for latency in 1..=count {
-            let intended = 3_500_000 + 1000 * latency;
+            let intended = 3_500_000 + 1000 * (latency * 247 % 400);
             let (start, end) = (intended + latency - 1, intended + latency);
             let key = 8 + latency;
             let fill = started(intended, start, end, "fill", key, LARGE, "acked");
@@ -1026,20 +1033,70 @@ fn a_p99_stratum_of_367_rows_prints_no_line_and_one_of_368_prints_it() {
     };
     let all = line("hit-latency-p99", "0.396", "0.392", "0.400");
     let strata = ["hit-latency-large-p99", "fill-latency-p99"];
+    // Three of a stratum's 367 rows stand above its point, in three of the 32 batches, each of 12
+    // rows: the squared distances from the batches' shares sum to 3 * (1 - 36/367)^2 +
+    // 12 * (36/367)^2 + 17 * (33/367)^2 = 2.6932, a variance of 0.08688 over the independent
+    // 367/32 * 3/367 * 364/367 = 0.09298, so the rows are worth 367 / 0.9343 * 0.9235 = 362.7.
     let below = with_stratum(367);
     let text = below.text();
     assert!(text.contains(&all), "{text}");
     for name in strata {
         assert!(!text.contains(&format!("\"made.{name}\"")), "{text}");
-        let note = format!("{name}: 367 rows give no upper order rank at 95 percent");
+        let note = format!(
+            "{name}: 367 rows, worth 362 independent rows, give no upper order rank at 95 percent"
+        );
         assert!(noted(&below, &note), "{:?}", below.notes());
     }
-    let at = with_stratum(368);
+    // Four of 400 rows stand above the point, in four batches of 13 rows: the distances sum to
+    // 4 * 0.87^2 + 12 * 0.13^2 + 16 * 0.12^2 = 3.4608, a variance of 0.1116 over the independent
+    // 12.5 * 0.01 * 0.99 = 0.12375. A design effect of 0.902 is below the Student ratio, so all
+    // 400 rows count and a stratum's line is the line of the 400 hits.
+    let at = with_stratum(400);
     let text = at.text();
     assert!(text.contains(&all), "{text}");
     for name in strata {
-        let printed = line(name, "0.365", "0.360", "0.368");
+        let printed = line(name, "0.396", "0.392", "0.400");
         assert!(text.contains(&printed), "{text}");
         assert!(!noted(&at, &format!("{name}:")), "{:?}", at.notes());
     }
+}
+
+/// A steady phase of 1,000 hits whose latencies are 1 to 1,000 microseconds, written in the order
+/// of their latencies; the hit of latency `r` is intended `offset(r)` microseconds into the phase.
+fn ranked_hits(offset: impl Fn(u64) -> u64) -> Made {
+    let mut made = made();
+    made.rows(1).clear();
+    for latency in 1..=1000 {
+        let intended = 3_000_000 + offset(latency);
+        let hit = row(intended, intended + latency, "get", 0, 4096, "hit");
+        made.rows(1).push(hit);
+    }
+    made
+}
+
+#[test]
+fn the_ten_slowest_of_1000_hits_print_a_p99_spread_over_the_tape_and_none_as_one_burst() {
+    // Place `r * 619 % 1000` of 1,000 puts the ten slowest hits, 991 to 1,000, at the places 429,
+    // 48, 667, 286, 905, 524, 143, 762, 381 and 0, in ten of the 32 batches: counts of one and
+    // zero vary less than independent rows' counts, so all 1,000 rows count and take ranks 983
+    // and 997.
+    let place = |latency: u64| latency * 619 % 1000;
+    let spread = ranked_hits(|latency| 900 * place(latency));
+    let verdict = spread.verdict().expect("judged");
+    assert_eq!(line_of(&verdict, "hit-latency-p99"), (990, 983, 997));
+    // The same rows in the same order of the file, with the ten slowest intended ahead of the
+    // others: they stand in the first batch, of 32 rows, which makes the rows worth 91 (the case
+    // `a_burst_at_either_end_of_1000_values_is_worth_91` of the bounds), below the 368 that an
+    // upper rank of a p99 takes.
+    let burst = ranked_hits(|latency| match latency > 990 {
+        true => latency - 991,
+        false => 900 * (1 + place(latency)),
+    });
+    let verdict = burst.verdict().expect("judged");
+    let names: Vec<&str> = verdict.lines().iter().map(|line| line.name()).collect();
+    assert!(!names.contains(&"hit-latency-p99"), "{names:?}");
+    assert!(noted(
+        &verdict,
+        "hit-latency-p99: 1000 rows, worth 91 independent rows, give no upper order rank at 95 percent"
+    ));
 }

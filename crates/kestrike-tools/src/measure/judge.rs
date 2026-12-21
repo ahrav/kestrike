@@ -1,5 +1,10 @@
 //! [`judge`] computes the `MEASURE` lines of a measured run from its workload file and samples
 //! file.
+//!
+//! A latency line's `low` and `high` are the latencies at the order ranks of a 95 percent
+//! interval. The ranks are [`bounds::stretched`]'s for the count of independent rows that
+//! [`bounds::effective`] finds the measure's rows worth in tape order, the order of their
+//! `intended_us`, whatever the order of the file's rows.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -200,11 +205,11 @@ fn judge_within(workload: &Workload, samples: &Samples, cap: u64) -> Result<Verd
         };
         tally.notes.push(note);
     }
-    let latency = |row: &Row| row.end_us() - row.intended_us();
+    let latency = |row: &Row| (row.intended_us(), row.end_us() - row.intended_us());
     let large = workload.large_object_bytes();
     let steady_hits = || hits(steady).map(latency);
     let large_hits = || hits(steady).filter(|row| row.bytes() == large).map(latency);
-    let all = tally.sorted("hit-latency-p50", steady_hits)?;
+    let all = tally.series("hit-latency-p50", steady_hits)?;
     for (name, q) in [
         ("hit-latency-p50", P50),
         ("hit-latency-p90", P90),
@@ -212,9 +217,9 @@ fn judge_within(workload: &Workload, samples: &Samples, cap: u64) -> Result<Verd
     ] {
         tally.quantile(name, q, steady, &all);
     }
-    let large_sorted = tally.sorted("hit-latency-large-p99", large_hits)?;
-    tally.quantile("hit-latency-large-p99", P99, steady, &large_sorted);
-    let fills = tally.sorted("fill-latency-p99", || acked(steady).map(latency))?;
+    let large_series = tally.series("hit-latency-large-p99", large_hits)?;
+    tally.quantile("hit-latency-large-p99", P99, steady, &large_series);
+    let fills = tally.series("fill-latency-p99", || acked(steady).map(latency))?;
     tally.quantile("fill-latency-p99", P99, steady, &fills);
     tally.throughput("hit-throughput", saturation, || hits(saturation))?;
     tally.throughput("fill-throughput", load, || acked(load))?;
@@ -254,6 +259,13 @@ struct Tally {
     notes: Vec<String>,
 }
 
+/// The latencies of one measure's rows: `ordered` in tape order, by `intended_us` and then by
+/// row, and `sorted` by value.
+struct Series {
+    ordered: Vec<u64>,
+    sorted: Vec<u64>,
+}
+
 fn span_end(workload: &Workload, restart: &Phase) -> u128 {
     let command = restart
         .command_us()
@@ -269,18 +281,23 @@ impl Tally {
         }
     }
 
-    fn sorted<I: Iterator<Item = u64>>(
+    /// `values` yields each row's `intended_us` and latency.
+    fn series<I: Iterator<Item = (u64, u64)>>(
         &self,
         name: &'static str,
         values: impl Fn() -> I,
-    ) -> Result<Vec<u64>, Refusal> {
+    ) -> Result<Series, Refusal> {
         self.counted(name, values().count())?;
-        let mut sorted: Vec<u64> = values().collect();
+        let mut timed: Vec<(u64, u64)> = values().collect();
+        timed.sort_by_key(|&(intended, _)| intended);
+        let ordered: Vec<u64> = timed.into_iter().map(|(_, latency)| latency).collect();
+        let mut sorted = ordered.clone();
         sorted.sort_unstable();
-        Ok(sorted)
+        Ok(Series { ordered, sorted })
     }
 
-    fn quantile(&mut self, name: &'static str, q: Quantile, phase: &Phase, sorted: &[u64]) {
+    fn quantile(&mut self, name: &'static str, q: Quantile, phase: &Phase, series: &Series) {
+        let sorted = &series.sorted;
         if sorted.is_empty() {
             let word = phase.name().word();
             self.notes
@@ -288,7 +305,9 @@ impl Tally {
             return;
         }
         let n = sorted.len() as u64;
-        let ranks = bounds::ranks(n, q);
+        let point = sorted[q.nearest_rank(n) as usize - 1];
+        let effective = bounds::effective(&series.ordered, point);
+        let ranks = bounds::stretched(n, effective, q);
         let (low, high) = match (ranks.low(), ranks.high()) {
             (Some(low), Some(high)) => (low, high),
             (low, high) => {
@@ -297,18 +316,21 @@ impl Tally {
                     (None, _) => "lower",
                     _ => "upper",
                 };
+                let worth = match effective == n {
+                    true => String::new(),
+                    false => format!(", worth {effective} independent rows,"),
+                };
                 self.notes.push(format!(
-                    "{name}: {n} rows give no {side} order rank at 95 percent"
+                    "{name}: {n} rows{worth} give no {side} order rank at 95 percent"
                 ));
                 return;
             }
         };
         let at = |rank: u64| u128::from(sorted[rank as usize - 1]);
-        let value = at(q.nearest_rank(n));
         self.lines.push(Line::clamped(
             name,
             Unit::MicrosAsMillis,
-            value,
+            u128::from(point),
             at(low),
             at(high),
         ));

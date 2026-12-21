@@ -1,4 +1,4 @@
-use super::{COUNT_MAX, P50, P90, P99, Quantile, ranks};
+use super::{COUNT_MAX, P50, P90, P99, Quantile, effective, ranks, stretched};
 
 #[derive(Clone)]
 struct Big(Vec<u32>);
@@ -185,4 +185,125 @@ fn the_ranks_equal_exact_rational_sums_at_counts_past_119() {
             assert_eq!((got.low(), got.high()), exact(n, ratio), "n {n} q {q:?}");
         }
     }
+}
+
+/// `n` values in tape order: 1 at each position of `slow` and 0 at the others, so the values
+/// above the point 0 are the slow ones.
+fn tape(n: usize, slow: impl IntoIterator<Item = usize>) -> Vec<u64> {
+    let mut values = vec![0; n];
+    for at in slow {
+        values[at] = 1;
+    }
+    values
+}
+
+#[test]
+fn slow_values_spread_one_a_batch_count_in_full() {
+    // Each of the 32 batches of 100 holds one of the 32 slow values, its share, so the batches'
+    // counts vary by nothing and all 3,200 values count.
+    let spread = tape(3200, (0..32).map(|batch| 100 * batch + 50));
+    assert_eq!(effective(&spread, 0), 3200);
+}
+
+#[test]
+fn one_burst_of_32_slow_values_among_3200_is_worth_91() {
+    // The counts are 32 and thirty-one zeros around a share of 1: their variance is
+    // (31^2 + 31 * 1^2) / 31 = 32. Independent values give a batch's count the variance
+    // 100 * 0.01 * 0.99 = 0.99, so the design effect is 32 / 0.99 = 32.32 and the values are
+    // worth 3200 / 32.32 * 0.9235 = 91.4.
+    for first in [0, 1500, 3168] {
+        let burst = tape(3200, first..first + 32);
+        assert_eq!(effective(&burst, 0), 91, "a burst from {first}");
+    }
+}
+
+#[test]
+fn a_burst_across_two_batches_and_pairs_in_every_other_batch_count_between() {
+    // Sixteen slow values end batch 0 and sixteen begin batch 1: the variance is
+    // (2 * 15^2 + 30 * 1^2) / 31 = 15.48, the design effect 15.48 / 0.99 = 15.64 and the worth
+    // 3200 / 15.64 * 0.9235 = 188.9.
+    assert_eq!(effective(&tape(3200, 84..116), 0), 188);
+    // Two slow values in each even batch: the variance is 32 * 1^2 / 31 = 1.032, the design
+    // effect 1.032 / 0.99 = 1.043 and the worth 3200 / 1.043 * 0.9235 = 2834.2.
+    let pairs = tape(3200, (0..16).flat_map(|pair| [200 * pair, 200 * pair + 1]));
+    assert_eq!(effective(&pairs, 0), 2834);
+}
+
+#[test]
+fn a_burst_at_either_end_of_1000_values_is_worth_91() {
+    // 1,000 values stand in eight batches of 32 and twenty-four of 31, in the order 32, 31, 31,
+    // 31, and ten of them are slow, so a batch of size s has the share s / 100. A burst in the
+    // first batch gives the squared distances (10 - 0.32)^2 + 7 * 0.32^2 + 24 * 0.31^2 = 96.7256,
+    // the variance 96.7256 / 31 = 3.1202 over 31.25 * 0.01 * 0.99 = 0.309375, a design effect of
+    // 10.085 and a worth of 1000 / 10.085 * 0.9235 = 91.6. A burst in the last batch, of 31,
+    // gives (10 - 0.31)^2 + 8 * 0.32^2 + 23 * 0.31^2 = 96.9256, a design effect of 10.106 and a
+    // worth of 91.4.
+    assert_eq!(effective(&tape(1000, 0..10), 0), 91);
+    assert_eq!(effective(&tape(1000, 990..1000), 0), 91);
+}
+
+#[test]
+fn values_that_give_no_ratio_count_in_full() {
+    assert_eq!(
+        effective(&tape(31, 0..10), 0),
+        31,
+        "fewer values than batches"
+    );
+    assert_eq!(
+        effective(&tape(3200, []), 0),
+        3200,
+        "no value above the point"
+    );
+    assert_eq!(
+        effective(&tape(3200, 0..3200), 0),
+        3200,
+        "every value above"
+    );
+    assert_eq!(effective(&[], 0), 0);
+}
+
+#[test]
+fn stretched_ranks_of_every_value_are_the_ranks() {
+    for q in [P50, P90, P99] {
+        for n in [1, 5, 6, 367, 368, 1000] {
+            let (plain, same) = (ranks(n, q), stretched(n, n, q));
+            assert_eq!(
+                (same.low(), same.high()),
+                (plain.low(), plain.high()),
+                "{n}"
+            );
+        }
+    }
+}
+
+#[test]
+fn stretched_ranks_stand_at_the_edges_of_the_effective_ranks_shares() {
+    // The median of 100 values takes ranks 40 and 61. Among 1,000 values worth 100, ten values
+    // stand for one: the lower rank is the first after the 39 * 10 that stand for ranks 1 to 39,
+    // and the upper rank the last of the 61 * 10 that stand for ranks 1 to 61.
+    assert_eq!(exact(100, (1, 2)), (Some(40), Some(61)));
+    let median = stretched(1000, 100, P50);
+    assert_eq!((median.low(), median.high()), (Some(391), Some(610)));
+    // A p99 of 524 values takes ranks 514 and 524: 513 * 1000 / 524 = 979.007 values stand for
+    // ranks 1 to 513, and all 1,000 for ranks 1 to 524.
+    assert_eq!(exact(524, (99, 100)), (Some(514), Some(524)));
+    let tail = stretched(1000, 524, P99);
+    assert_eq!((tail.low(), tail.high()), (Some(980), Some(1000)));
+    // A p99 of 370 values takes ranks 362 and 370: 361 * 380 / 370 = 370.76 of 380 values stand
+    // for ranks 1 to 361, and all 380 for ranks 1 to 370.
+    assert_eq!(exact(370, (99, 100)), (Some(362), Some(370)));
+    let near = stretched(380, 370, P99);
+    assert_eq!((near.low(), near.high()), (Some(371), Some(380)));
+    // A p99 of 91 values has the lower rank 88 and no upper rank: 87 * 1000 / 91 = 956.04.
+    assert_eq!(exact(91, (99, 100)), (Some(88), None));
+    let short = stretched(1000, 91, P99);
+    assert_eq!((short.low(), short.high()), (Some(957), None));
+    let one = stretched(1000, 1, P99);
+    assert_eq!((one.low(), one.high()), (Some(1), None));
+}
+
+#[test]
+#[should_panic(expected = "1001 effective of 1000 values")]
+fn more_effective_values_than_values_panic() {
+    stretched(1000, 1001, P50);
 }
