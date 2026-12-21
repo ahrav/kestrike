@@ -237,13 +237,16 @@ fn only_an_id_of_the_active_namespace_list_is_listed() {
     assert_eq!((stuck, steps), (false, 1), "a step that fails to ascend");
 }
 
-/// The driver's read of the Changed Namespace List spares its namespace only where no entry names it and none
-/// names every namespace. An empty list and a list of other namespaces spare it, one whose bytes read the
-/// namespace's ID in the other byte order among them; its own ID in the first, a middle or the last of the 1,024
-/// entries, the entry that names every namespace, and its ID behind a zero entry do not.
+/// The verdict of the driver's read of the Changed Namespace List for its namespace: spared only where no entry
+/// names it and none names every namespace. An empty list and a list of other namespaces spare it, one whose
+/// bytes read the namespace's ID in the other byte order among them. Its own ID in the first, a middle or the last
+/// of the 1,024 entries, and its ID behind a zero entry, name it. The entry that names every namespace answers
+/// for every namespace, alone and beside the namespace's own ID.
 #[test]
 fn a_changed_namespace_list_spares_a_namespace_it_does_not_name() {
-    use super::checks::list_spares;
+    use super::checks::ListVerdict;
+    /// A row: its name, the list's entries by their place, and the verdict for namespace 5.
+    type Row = (&'static str, &'static [(usize, u32)], ListVerdict);
     let list = |entries: &[(usize, u32)]| {
         let mut list = [0u8; 4096];
         for &(at, id) in entries {
@@ -251,21 +254,34 @@ fn a_changed_namespace_list_spares_a_namespace_it_does_not_name() {
         }
         list
     };
-    assert!(list_spares(&list(&[]), 5), "an empty list");
-    let others: &[(usize, u32)] = &[(0, 2), (1, 9), (2, 0x0500_0000)];
-    assert!(list_spares(&list(others), 5), "other namespaces alone");
-    let named: [(&str, &[(usize, u32)]); 5] = [
-        ("the first entry", &[(0, 5)]),
+    let rows: [Row; 8] = [
+        ("an empty list", &[], ListVerdict::Spared),
+        (
+            "other namespaces alone",
+            &[(0, 2), (1, 9), (2, 0x0500_0000)],
+            ListVerdict::Spared,
+        ),
+        ("the first entry", &[(0, 5)], ListVerdict::Named),
         (
             "an entry among other namespaces'",
             &[(0, 2), (1, 5), (2, 9)],
+            ListVerdict::Named,
         ),
-        ("the last entry", &[(1023, 5)]),
-        ("every namespace", &[(0, u32::MAX)]),
-        ("an entry behind a zero one", &[(0, 2), (2, 5)]),
+        ("the last entry", &[(1023, 5)], ListVerdict::Named),
+        (
+            "an entry behind a zero one",
+            &[(0, 2), (2, 5)],
+            ListVerdict::Named,
+        ),
+        ("every namespace", &[(0, u32::MAX)], ListVerdict::Every),
+        (
+            "every namespace beside the namespace's own ID",
+            &[(0, 5), (1, u32::MAX)],
+            ListVerdict::Every,
+        ),
     ];
-    for (name, entries) in named {
-        assert!(!list_spares(&list(entries), 5), "{name}");
+    for (name, entries, verdict) in rows {
+        assert_eq!(ListVerdict::of(&list(entries), 5), verdict, "{name}");
     }
 }
 

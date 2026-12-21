@@ -42,7 +42,7 @@ use super::super::status::{Classification, ControllerEvent, DeviceStatus};
 use super::admin::AdminRequest;
 use super::certify::{self, disable_proven};
 use super::checks::{
-    IdentityPart, disconnect_outcome, identity_matches, list_spares, namespace_listed,
+    IdentityPart, ListVerdict, disconnect_outcome, identity_matches, namespace_listed,
     recorded_identity, recorded_namespace, refusal_for,
 };
 use super::connect::{Inspected, Within};
@@ -1978,13 +1978,14 @@ impl<N: Native> SpdkDisk<'_, N> {
     /// Publishes the outstanding log-page command's outcome once its callback ran, inside the submit or a later admin
     /// poll. `request` is the request `log_page` names as outstanding. Behind a published statistics page it
     /// submits the driver's read of the Changed Namespace List, and for that read it takes the list's verdict in
-    /// the page's place.
-    fn take_log_page(&mut self, request: NonNull<AdminRequest<PAGE_LEN>>) {
+    /// the page's place and returns it: [`ListVerdict::Open`] while the read's callback has not run. For a
+    /// statistics page it returns `None`.
+    fn take_log_page(&mut self, request: NonNull<AdminRequest<PAGE_LEN>>) -> Option<ListVerdict> {
+        let listing = matches!(self.log_page, LogPage::Listing(_));
         // SAFETY: the request stays allocated while `log_page` names it, and its callback runs only on this thread.
         let Some(status) = (unsafe { (*request.as_ptr()).status }) else {
-            return;
+            return listing.then_some(ListVerdict::Open);
         };
-        let listing = matches!(self.log_page, LogPage::Listing(_));
         self.log_page = LogPage::None;
         // SAFETY: The callback has completed, and the driver exclusively owns the request allocated with `Box`.
         let request = unsafe { Box::from_raw(request.as_ptr()) };
@@ -1994,10 +1995,14 @@ impl<N: Native> SpdkDisk<'_, N> {
         }
         let read = matches!(completed.classify(PAGE_LEN as u32), Classification::Success);
         if listing {
-            if !(read && list_spares(&request.payload, self.nsid)) {
+            let verdict = match read {
+                true => ListVerdict::of(&request.payload, self.nsid),
+                false => ListVerdict::Unread,
+            };
+            if verdict != ListVerdict::Spared {
                 self.failed(ControllerEvent::Reset, None);
             }
-            return;
+            return Some(verdict);
         }
         let outcome = if read {
             parse(&request.payload).map_err(StatisticsFailure::Parse)
@@ -2006,6 +2011,7 @@ impl<N: Native> SpdkDisk<'_, N> {
         };
         self.statistics.publish(outcome);
         self.read_changed_list();
+        None
     }
 
     /// Reads the Changed Namespace List (log page 04h) by a request of the driver's own, behind a statistics
@@ -2026,32 +2032,29 @@ impl<N: Native> SpdkDisk<'_, N> {
     /// controller that clears the bit raises no such notice, so none stands uncleared to mask a later one, and it
     /// need not answer the page: the driver issues no read to it and serves on behind its statistics page. The
     /// running compare holds the bit to the accepted page ([`facts_hold`]).
-    fn read_changed_list(&mut self) {
-        /// The Changed Namespace List's log page identifier, and the namespace ID of a log page that belongs to
-        /// the controller (NVMe base specification 2.0c, section 5.16.1.5).
-        const CHANGED_NAMESPACES: (u8, u32) = (0x04, u32::MAX);
+    ///
+    /// Returns the read's verdict so far, and `None` where no read was issued: the driver left the running state,
+    /// or the controller advertises no notices. While the verdict is [`ListVerdict::Open`] the request is the one
+    /// `log_page` names as [`LogPage::Listing`].
+    fn read_changed_list(&mut self) -> Option<ListVerdict> {
         if self.state != State::Running || !self.facts.identify.raw().namespace_notices() {
-            return;
+            return None;
         }
         let request = NonNull::from(Box::leak(Box::new(AdminRequest::<PAGE_LEN>::new())));
-        // SAFETY: the request was just allocated and stays live.
-        let (payload, len, callback, arg) = unsafe { AdminRequest::command(request) };
-        let ctrlr = self.ctrlr.as_ptr();
-        let (page, nsid) = CHANGED_NAMESPACES;
-        // SAFETY: the controller is attached; the page and the callback argument live in the request, which stays allocated until its callback ran; callbacks the submit runs reach the request and the staging cell, and the driver holds no reference into either.
-        let rc = self.outside_poll(|| unsafe {
-            N::get_log_page(ctrlr, page, nsid, payload, len, callback, arg)
-        });
+        let ctrlr = self.ctrlr;
+        // SAFETY: the controller is attached; the request was just allocated and stays allocated until its callback ran; callbacks the submit runs reach the request and the staging cell, and the driver holds no reference into either.
+        let rc = self.outside_poll(|| unsafe { submit_changed_list::<N>(ctrlr, request) });
         if rc != 0 {
             // SAFETY: SPDK refused the command, so it holds no reference to the request.
             drop(unsafe { Box::from_raw(request.as_ptr()) });
             self.failed(ControllerEvent::Reset, Some(-rc));
-            return;
+            return Some(ListVerdict::Unread);
         }
         self.log_page = LogPage::Listing(request);
-        if self.state == State::Running {
-            self.take_log_page(request);
+        if self.state != State::Running {
+            return Some(ListVerdict::Open);
         }
+        self.take_log_page(request)
     }
 
     fn gone_failure(&self) -> StatisticsFailure {
@@ -2972,26 +2975,73 @@ pub(super) unsafe fn host_id_request<N: Native>(
     if rc != 0 {
         return Err(HostIdFailure::Submit(rc));
     }
+    // SAFETY: the caller's contract, with the command just submitted.
+    match unsafe { admin_wait::<N, 16>(ctrlr, request, timeout) } {
+        Err(polled) => Err(HostIdFailure::Poll(polled)),
+        Ok(None) => Err(HostIdFailure::Timeout),
+        Ok(Some(status)) if DeviceStatus::Nvme(status).classify(16) != Classification::Success => {
+            Err(HostIdFailure::Status(status))
+        }
+        Ok(Some(_)) => Ok(()),
+    }
+}
+
+/// Polls the admin queue until the callback of `request`, an admin command SPDK accepted, ran or `timeout` passed
+/// since this call, and returns the status the callback recorded, or `None` for a command still outstanding. The
+/// wait polls at least once and reads the clock behind each poll.
+///
+/// # Errors
+///
+/// The result of an admin poll that failed. SPDK may still run the request's callback behind it, as behind
+/// `Ok(None)`.
+///
+/// # Safety
+///
+/// `ctrlr` is connected and polled only on this thread. SPDK accepted one command with `request`, which stays
+/// allocated at this address until its callback ran or the controller detached, and the caller holds no
+/// reference into it during this call. No callback SPDK runs inside these polls fails, resets or disconnects
+/// `ctrlr`.
+unsafe fn admin_wait<N: Native, const LEN: usize>(
+    ctrlr: *mut sys::spdk_nvme_ctrlr,
+    request: NonNull<AdminRequest<LEN>>,
+    timeout: Duration,
+) -> Result<Option<u16>, i32> {
     let start = Instant::now();
     loop {
         // SAFETY: the caller's contract.
         let polled = unsafe { N::process_admin_completions(ctrlr) };
         if polled < 0 {
-            return Err(HostIdFailure::Poll(polled));
+            return Err(polled);
         }
         // SAFETY: the callback writes `request` only inside a native call on this thread, and none runs here.
-        if unsafe { (*request.as_ptr()).status.is_some() } || start.elapsed() >= timeout {
-            break;
+        let status = unsafe { (*request.as_ptr()).status };
+        if status.is_some() || start.elapsed() >= timeout {
+            return Ok(status);
         }
     }
-    // SAFETY: as above.
-    match unsafe { (*request.as_ptr()).status } {
-        None => Err(HostIdFailure::Timeout),
-        Some(status) if DeviceStatus::Nvme(status).classify(16) != Classification::Success => {
-            Err(HostIdFailure::Status(status))
-        }
-        Some(_) => Ok(()),
-    }
+}
+
+/// Submits the driver's read of the Changed Namespace List (log page 04h) with `request` and returns SPDK's
+/// result. It is the one submit of that read; the command leaves the Retain Asynchronous Event bit clear, so the
+/// controller clears the notice when it serves the read.
+///
+/// # Safety
+///
+/// `ctrlr` is connected and polled only on this thread. `request` is live and was never submitted, and where
+/// SPDK accepts the command it stays allocated at this address until its callback ran or the controller
+/// detached. The caller holds no reference into it during any native call that can complete the command.
+unsafe fn submit_changed_list<N: Native>(
+    ctrlr: NonNull<sys::spdk_nvme_ctrlr>,
+    request: NonNull<AdminRequest<PAGE_LEN>>,
+) -> i32 {
+    /// The Changed Namespace List's log page identifier, and the namespace ID of a log page that belongs to
+    /// the controller (NVMe base specification 2.0c, section 5.16.1.5).
+    const CHANGED_NAMESPACES: (u8, u32) = (0x04, u32::MAX);
+    // SAFETY: the caller's contract keeps `request` live.
+    let (payload, len, callback, arg) = unsafe { AdminRequest::command(request) };
+    let (page, nsid) = CHANGED_NAMESPACES;
+    // SAFETY: the caller's contract keeps the page and the callback argument allocated until the callback ran.
+    unsafe { N::get_log_page(ctrlr.as_ptr(), page, nsid, payload, len, callback, arg) }
 }
 
 /// Reads the controller's extended host identifier by Get Features into `request` and refuses unless the command

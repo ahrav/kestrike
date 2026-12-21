@@ -198,16 +198,41 @@ pub(crate) fn namespace_listed(nsid: u32, first: u32, mut next: impl FnMut(u32) 
     id == nsid
 }
 
-/// Whether a Changed Namespace List the driver read leaves namespace `nsid` as the driver holds it: no entry of
-/// the list names `nsid`, and none names every namespace. The list holds up to 1,024 namespace IDs of four
-/// little-endian bytes each, zero behind the last, and its first entry is `0xFFFF_FFFF` where more namespaces
-/// changed than it holds (NVMe base specification 2.0c, section 5.16.1.5). Every entry is read, so a list that
-/// is not zero behind its last ID still answers for each ID it holds.
-pub(crate) fn list_spares(list: &[u8; 4096], nsid: u32) -> bool {
-    list.as_chunks::<4>().0.iter().all(|entry| {
-        let named = u32::from_le_bytes(*entry);
-        named != nsid && named != u32::MAX
-    })
+/// What the driver's one read of the Changed Namespace List says of its namespace. The driver reads the list by a
+/// request of its own behind a statistics page, whose admin polls may have served a Namespace Attribute Changed
+/// notice that the library left uncleared. [`Spared`](Self::Spared) alone lets the driver go on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ListVerdict {
+    /// SPDK accepted the read and its completion has not been observed, so the request is still SPDK's to write.
+    Open,
+    /// The read succeeded, and no entry names the namespace and none names every namespace: the read cleared the
+    /// notice, and the controller reports the next change.
+    Spared,
+    /// An entry names the driver's namespace.
+    Named,
+    /// An entry names every namespace: more namespaces changed than the list holds.
+    Every,
+    /// The read gave no list: SPDK refused its submit, or it completed with an error status.
+    Unread,
+}
+
+impl ListVerdict {
+    /// The verdict of `list`, a Changed Namespace List the driver read, for namespace `nsid`: [`Every`](Self::Every)
+    /// where an entry names every namespace, else [`Named`](Self::Named) where one names `nsid`, else
+    /// [`Spared`](Self::Spared). The list holds up to 1,024 namespace IDs of four little-endian bytes each, zero
+    /// behind the last, and its first entry is `0xFFFF_FFFF` where more namespaces changed than it holds (NVMe
+    /// base specification 2.0c, section 5.16.1.5). Every entry is read, so a list that is not zero behind its last
+    /// ID still answers for each ID it holds.
+    pub(crate) fn of(list: &[u8; 4096], nsid: u32) -> Self {
+        let names = |id: u32| list.as_chunks::<4>().0.contains(&id.to_le_bytes());
+        if names(u32::MAX) {
+            Self::Every
+        } else if names(nsid) {
+            Self::Named
+        } else {
+            Self::Spared
+        }
+    }
 }
 
 /// The refusal for a nonzero `spdk_nvme_ns_cmd_*` result, and whether it
