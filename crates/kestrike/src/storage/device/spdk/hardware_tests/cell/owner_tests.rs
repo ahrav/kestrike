@@ -1522,8 +1522,9 @@ super::binding::head_form! {
     /// The crate's rule refuses a directory of mode 0777 at its own level on every host: its group and others can
     /// write it, and it is not sticky. With a home the selection makes the fallback under it, so `selected` makes
     /// its root there, and so does `Scratch::new` in a child whose temporary directory is the refused one; with
-    /// no home the selection refuses, and `selected` panics with that refusal. Throughout, the refused directory
-    /// holds no entry and keeps its pinned modification time, which an entry made there and removed would move.
+    /// no home the selection refuses, and `selected` panics with that refusal, as `Scratch::new` does in a child
+    /// whose home is relative. Throughout, the refused directory holds no entry and keeps its pinned modification
+    /// time, which an entry made there and removed would move.
     #[test]
     fn the_fixture_makes_no_entry_in_a_refused_temporary_directory_and_takes_the_home_fallback_or_panics_with_the_refusal() {
         use std::os::unix::fs::PermissionsExt;
@@ -1532,12 +1533,16 @@ super::binding::head_form! {
             "the_fixture_makes_no_entry_in_a_refused_temporary_directory_and_takes_the_home_fallback_or_panics_with_the_refusal",
         );
         const UNDER: &str = "root under ";
+        const REFUSED: &str = "refused ";
         let canonical_parent =
             |scratch: &Scratch| std::fs::canonicalize(scratch.path().parent().unwrap()).unwrap();
         if crate::exact_child::is_child(ID) {
             crate::exact_child::report(&crate::exact_child::entered(ID));
-            let under = canonical_parent(&Scratch::new());
-            crate::exact_child::report(&format!("{UNDER}{}", under.display()));
+            let told = match std::panic::catch_unwind(|| canonical_parent(&Scratch::new())) {
+                Ok(under) => format!("{UNDER}{}", under.display()),
+                Err(refusal) => format!("{REFUSED}{:?}", refusal.downcast_ref::<String>()),
+            };
+            crate::exact_child::report(&told);
             return;
         }
         let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
@@ -1579,6 +1584,17 @@ super::binding::head_form! {
             told,
             [stood],
             "a child's `Scratch::new` makes its root under the home fallback"
+        );
+        let relative = [("TMPDIR", text), ("HOME", "relative")];
+        let told = super::tools_tests::told_by_a_child_this_process_reaps(ID, &relative);
+        let told: Vec<&str> = told
+            .iter()
+            .filter_map(|line| line.strip_prefix(REFUSED))
+            .collect();
+        assert_eq!(
+            told,
+            [format!("{:?}", Some(&refusal))],
+            "with no absolute home a child's `Scratch::new` panics with the selection's refusal"
         );
         let ended = std::panic::catch_unwind(|| drop(Scratch::selected(&refused, None)));
         let ended = ended.expect_err("with no fallback the fixture panics");
