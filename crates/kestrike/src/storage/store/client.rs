@@ -731,7 +731,10 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     /// A client over `store` whose results are checked against the watermark `log` holds. A host records
     /// [`Watermark::default`] to its log before its first open, and only then. The client takes the watermark from
     /// [`WatermarkLog::reload`], which makes it durable before the client issues a request, so a record whose
-    /// directory sync was unconfirmed, or a raise whose sync did not return, is durable.
+    /// directory sync was unconfirmed, or a raise whose sync did not return, is durable. A sync that reported a
+    /// failed writeback stands outside that, as [`WatermarkLog::reload`] states: behind one, an open that
+    /// succeeds is no proof that the log's bytes and its directory entry reached the device, and a caller that
+    /// saw the failure does not take the next open's success for a repair.
     ///
     /// # Errors
     ///

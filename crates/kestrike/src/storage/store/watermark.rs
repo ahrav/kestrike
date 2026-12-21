@@ -224,6 +224,14 @@ pub trait WatermarkLog {
     /// `reload` makes the loaded watermark durable before returning successfully, including after a record whose
     /// directory sync was unconfirmed or a raise whose sync did not return.
     ///
+    /// That holds where no sync reported a failed writeback. Behind a sync of the log's file or of its directory
+    /// that returned an error, a `reload` that returns successfully is no proof of repair: a file system can
+    /// report a failed writeback once and answer the next sync with success while the bytes or the directory
+    /// entry are still off the device. [`FileLog`]'s reload behind a record whose directory sync failed finds
+    /// the recorded file at the path, in the format this build writes, and writes that file's bytes back and
+    /// syncs it and the directory: it rewrites the file and makes no rename, so it writes no directory entry
+    /// again. A caller that saw a sync fail does not take a later successful reload for the log's repair.
+    ///
     /// The default loads the watermark and records it whole. A log that wraps a [`FileLog`] forwards this call to
     /// it: a load and a record make none of [`FileLog::reload`]'s link and path checks, and they lay the marks of
     /// a file of the other format the build reads out in a table of twice their number, which the marks of a table
