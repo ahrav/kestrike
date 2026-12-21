@@ -1387,8 +1387,8 @@ fn each_recorded_fault_passes_on_beside_its_control() {
     );
     let readme = readme_of(row.args.get("readme")).expect("the row's README is a text");
     let anchored = [
+        Text::from("crates/kestrike/src/config.rs"),
         Text::from("crates/kestrike/src/storage/store/dynamo.rs"),
-        Text::from("scripts/hit-gate.py"),
     ];
     let direct = crate::readiness::source_citations(
         readme,
@@ -2175,7 +2175,7 @@ fn a_listed_source_that_one_reading_alone_cites_is_refused() {
     );
     let planted = planted(row);
     let readme = readme_of(row.args.get("readme")).expect("the row's README is a text");
-    let cited = "The check is `scripts/hit-gate.py`.";
+    let cited = "The check is `crates/kestrike/src/config.rs`.";
     assert_eq!(readme.matches(cited).count(), 1);
     let fenced = |path: &str| {
         let block = format!("`x`<a id=\"t\"></a>\n\n~~~\n{path}\n~~~");
@@ -2189,18 +2189,19 @@ fn a_listed_source_that_one_reading_alone_cites_is_refused() {
             &mut built(&planted.root, &planted.tools),
         )
     };
-    let held = checked(&fenced("scripts/hit-gate.py")).expect("both readings cite the file");
-    assert!(held.contains_key(&Text::from("scripts/hit-gate.py")));
+    let held =
+        checked(&fenced("crates/kestrike/src/config.rs")).expect("both readings cite the file");
+    assert!(held.contains_key(&Text::from("crates/kestrike/src/config.rs")));
     // The first path is cited by the plain reading alone, the second by the reading with fences alone:
     // the `id` of a leading anchor is taken out ahead of the plain reading's match.
     for path in [
-        "scripts/hit-*gate*.py",
-        "<a id=\"scripts/hit-gate.py\"></a>",
+        "crates/kestrike/src/con*fig*.rs",
+        "<a id=\"crates/kestrike/src/config.rs\"></a>",
     ] {
         let refusal = checked(&fenced(path)).expect_err("one reading cites none");
         assert_eq!(
             refusal.sentence().to_string(),
-            "malformed runbook index: the sections list anchors scripts/hit-gate.py for section \
+            "malformed runbook index: the sections list anchors crates/kestrike/src/config.rs for section \
              'runbooks' of docs/runbooks/failover/README.md, which cites no such source",
             "{path}"
         );
@@ -2231,7 +2232,7 @@ fn a_readme_that_both_readings_refuse_is_refused_with_the_first_reading_s_senten
     );
     let planted = planted(row);
     let readme = readme_of(row.args.get("readme")).expect("the row's README is a text");
-    let cited = "The check is `scripts/hit-gate.py`.";
+    let cited = "The check is `crates/kestrike/src/config.rs`.";
     assert_eq!(readme.matches(cited).count(), 1);
     let at = readme[..readme.find(cited).expect("the README holds the line")]
         .matches('\n')
@@ -2257,15 +2258,15 @@ fn a_readme_that_both_readings_refuse_is_refused_with_the_first_reading_s_senten
         at + 4
     );
     let uncited = format!(
-        "malformed runbook index: the sections list anchors scripts/hit-gate.py for section \
+        "malformed runbook index: the sections list anchors crates/kestrike/src/config.rs for section \
          'runbooks' of {README}, which cites no such source"
     );
-    let both = fenced("Step [2]`x`: run hit-gate.py.");
-    let gate = Text::from("scripts/hit-gate.py");
+    let both = fenced("Step [2]`x`: run config.rs.");
+    let gate = Text::from("crates/kestrike/src/config.rs");
     let folder = README.rsplit_once('/').expect("the README has a folder").0;
     let anchored = [
-        Text::from("crates/kestrike/src/storage/store/dynamo.rs"),
         gate.clone(),
+        Text::from("crates/kestrike/src/storage/store/dynamo.rs"),
     ];
     let mut sources = built(&planted.root, &planted.tools);
     let mut readings = |readme: &str| {
@@ -2294,11 +2295,14 @@ fn a_readme_that_both_readings_refuse_is_refused_with_the_first_reading_s_senten
     assert_eq!(with_fences.shared, ["src/config.rs"]);
     assert_eq!(refusal(&inverse), uncited);
     assert_eq!(
-        refusal(&fenced("Step [2]`x`: run scripts/hit-gate.py.")),
+        refusal(&fenced("Step [2]`x`: run crates/kestrike/src/config.rs.")),
         unread
     );
-    assert_eq!(refusal(&fenced("Run scripts/hit-*gate*.py.")), uncited);
-    let passing = fenced("scripts/hit-gate.py\nscripts/hit-*gate*.py");
+    assert_eq!(
+        refusal(&fenced("Run crates/kestrike/src/con*fig*.rs.")),
+        uncited
+    );
+    let passing = fenced("crates/kestrike/src/config.rs\ncrates/kestrike/src/con*fig*.rs");
     let (plain, with_fences) = readings(&passing);
     assert_eq!(lines_of(&plain), BTreeSet::from([at + 3, at + 4]));
     assert_eq!(lines_of(&with_fences), BTreeSet::from([at + 3]));
@@ -2326,10 +2330,10 @@ fn a_readme_that_forms_sections_only_with_a_span_taken_out_is_held_to_their_exte
         "a list that anchors each cited source under its section",
     );
     let planted = planted(row);
-    let path = "scripts/hit-gate.py";
+    let path = "crates/kestrike/src/config.rs";
     let listed = |anchor: &str| {
         json::parse(&format!(
-            "[{{\"anchor\": \"{anchor}\", \"sources\": [{{\"path\": \"{path}\", \"symbol\": \"def read_open\"}}]}}]"
+            "[{{\"anchor\": \"{anchor}\", \"sources\": [{{\"path\": \"{path}\", \"symbol\": \"pub fn open\"}}]}}]"
         ))
         .expect("the list parses")
     };
@@ -2342,8 +2346,8 @@ fn a_readme_that_forms_sections_only_with_a_span_taken_out_is_held_to_their_exte
         )
     };
     let led = "`x`<a id=\"t\"></a>";
-    let fence = format!("~~~\n{path}\nscripts/hit-*gate*.py\n~~~");
-    let lines = format!("{path}\nscripts/hit-*gate*.py");
+    let fence = format!("~~~\n{path}\ncrates/kestrike/src/con*fig*.rs\n~~~");
+    let lines = format!("{path}\ncrates/kestrike/src/con*fig*.rs");
     let unmet = |anchor: &str| {
         format!(
             "malformed runbook index: the sections list anchors {path} for section '{anchor}' of \
@@ -2354,7 +2358,7 @@ fn a_readme_that_forms_sections_only_with_a_span_taken_out_is_held_to_their_exte
     // the path alone, and the two lines outside a fence. Under section A a fence holds the path
     // with emphasis marks and the path as the `id` of a leading anchor, ahead of a bare heading B;
     // then the path's one line in the fence's place.
-    let ided = format!("~~~\nscripts/hit-*gate*.py\n<a id=\"{path}\"></a>\n~~~");
+    let ided = format!("~~~\ncrates/kestrike/src/con*fig*.rs\n<a id=\"{path}\"></a>\n~~~");
     let refusals = [
         ("a", format!("# A\n\n{led}\n\n# B\n\n{fence}\n")),
         ("a", format!("# A\n\n{led}\n\n# B\n\n~~~\n{path}\n~~~\n")),
