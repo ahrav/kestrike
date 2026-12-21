@@ -23,7 +23,7 @@ use crate::storage::portable::scripted::ScriptedClock;
 use crate::storage::store_tests::client;
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::volume_fixture::{MEDIA, TICK, facts_for, pools_with};
-use crate::storage::warm_sim::{storage_changed, storage_filling};
+use crate::storage::warm_sim::{storage_changed, storage_with_fills};
 use crate::storage::{
     AttachShape, BufferArena, Disk, EngineBudget, MetadataOutcome, Operation, Readiness,
     ShapeMember, ShapeRefusal, Storage, TableError,
@@ -68,7 +68,7 @@ fn shaped(config: &mut crate::storage::StorageConfig, shape: AttachShape) {
 
 /// [`storage_of`] sized for an owner of `puts` PUTs, an even count: a fill record for each over its two index shards, the two lease credits each fill holds, and a low mark at the structural floor of `puts` promises.
 fn storage_admitting(shape: AttachShape, puts: u32) -> Storage<TestPlatform> {
-    storage_filling(puts as usize / 2, |config| {
+    storage_with_fills(puts as usize / 2, |config| {
         shaped(config, shape);
         config.lease_limit = 2 * puts as usize;
         let largest = largest_charge(config);
@@ -206,7 +206,7 @@ fn an_attach_under_the_serving_gate_runs_with_the_ebs_bounds() {
         panic!("the start ended {:?}", unbrought.exit);
     };
     assert!(
-        text.starts_with("owner start: Capacity { slots: 9, read_ops: 8"),
+        text.starts_with("owner start: Capacity { slots: 11, puts: 2, read_ops: 8"),
         "{text}"
     );
     let Custody::Volume { volume, .. } = &unbrought.custody else {

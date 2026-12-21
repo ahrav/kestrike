@@ -183,7 +183,7 @@ pub(crate) fn storage_changed(
 }
 
 /// [`storage_changed`] whose two index shards keep `fills` fill records each, where [`storage`]'s keep four.
-pub(crate) fn storage_filling(
+pub(crate) fn storage_with_fills(
     fills: usize,
     change: impl FnOnce(&mut super::super::super::config::StorageConfig),
 ) -> Storage<TestPlatform> {

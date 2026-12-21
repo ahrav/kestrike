@@ -7,7 +7,7 @@
 //!   draining records consume the same peer share. Session replacement, send
 //!   exhaustion and close retire GET work before clearing namespace evidence.
 //!
-//! - GET reserves require positive `get_reserve` and `peer_get_reserve`, with `put.puts <= request_slots - get_reserve` and `put.peer_puts <= peer_requests - peer_get_reserve` validated by checked subtraction at start. PUTs count against both caps from admission until their records release, draining included. While every slot remains usable, a table-pressure refusal of a GET implies at least `get_reserve` live GET records, and a peer-share refusal implies at least `peer_get_reserve` GET records for that peer. Generation exhaustion retires a slot for good, reducing GET headroom by one, and the request census counts retired slots; a relaunch creates a fresh table. The reserves guarantee request-slot headroom alone: a GET admitted inside them still depends on its wire-slot binding, its generation and its lookup and read outcomes. Start provisions a read operation record and response buffers for every request slot the PUT cap leaves, `request_slots - put.puts`, which hold the GET reserve, and the serve core admits a GET only while the live GET records stand below the read-backed count, the lesser of the volume's read operation records and its response buffers over one read's, so every live GET's read has capacity and a GET past that count is refused `RequestPressure` whatever slots PUTs leave free. A PUT's record starts no read and holds neither. Device-write and receive-pool limits apply independently; the PUT caps hold the reserves, and the request table's census counts every live and retired slot.
+//! - GET reserves require positive `get_reserve` and `peer_get_reserve`, with `put.puts <= request_slots - get_reserve` and `put.peer_puts <= peer_requests - peer_get_reserve` validated by checked subtraction at start. PUTs count against both caps from admission until their records release, draining included. While every slot remains usable, a table-pressure refusal of a GET implies at least `get_reserve` live GET records, and a peer-share refusal implies at least `peer_get_reserve` GET records for that peer. Generation exhaustion retires a slot for good, reducing GET headroom by one, and the request census counts retired slots; a relaunch creates a fresh table. The reserves guarantee request-slot headroom alone: a GET admitted inside them still depends on its wire-slot binding, its generation and its lookup and read outcomes. Start provisions a read operation record and response buffers for every request slot the PUT cap leaves, `request_slots - put.puts`, which hold the GET reserve, and the serve core admits a GET only while the live GET records stand below the read-backed count, the lesser of the volume's read operation records and its response buffers over one read's, so every live GET's read has capacity and a GET past that count is refused `RequestPressure` whatever slots PUTs leave free. That count is one count over every peer's GET records: where the table holds more slots than it, the GETs of other peers can hold it whole, and a peer's GET is then refused with slots of its share free. A PUT's record starts no read and holds neither. Device-write and receive-pool limits apply independently; the PUT caps hold the reserves, and the request table's census counts every live and retired slot.
 //! - BOUNDED: [`start`](Owner::start) checks the bundle and charges every key, PUT grant, session, request, PUT, event and receive-window structure once; a refusal returns the whole bundle with the budget unchanged. Each [`poll`](Owner::poll) handles at most one receive batch of `batch` datagrams, one storage tick, `batch` sends, `follow.wake` parked-GET visits and at most one maintenance call funded with `maintain_work` steps, and the hit path allocates nothing. The receive step is the part of a poll that handles its one receive batch. It carries at most `batch * MAX_PACKED_GETS` GET frames, and the poll handles all of them under each datagram's one receive lease, shedding and buffering none. After a call that reports no more work, the maintenance stage rests until a turn's `now_us` reaches [`MAINTAIN_REST_US`] microseconds past that call's, so a caller passes advancing turn times; the events [`MAINTAIN_REST_US`] names end the rest, so the next turn's call sees the change.
 //! - The bundle is coherent: the facade, the registration and the volume serve one storage, the read path admits a [`FragmentGeometry`], every request slot the PUT cap leaves has a read operation record, and the response pool holds two whole buffers, plus one for each command the volume reads ahead, for each of those slots. The integrator dedicates the read-response pool to this owner, which start checks is unborrowed at that moment; under that condition, with the live GET records held to the read-backed count, a request's read is never short of its backing.
 //! - Every received frame is parsed with its datagram's truncation flag, authenticated under its peer's key, and admitted by the session table before any request state reads it. A packed datagram is 2 to [`MAX_PACKED_GETS`] canonical GET frames back to back, each under its own session sequence and tag. The owner takes the packed path for a leased datagram from a configured peer with a clear truncation flag whose length is 2 to [`MAX_PACKED_GETS`] whole 192-byte chunks and whose every chunk's kind byte says GET. That shape test reads the metadata, the length and the kind bytes alone, before any parse, and each chunk then goes as one frame to [`parse`], the check a lone datagram meets. Its frames are handled in byte order in the receiving poll, each to its end before the next, through the lone GET path: parse, the frame's own tag, session admission, the serve core and the read start. A frame that fails a check is dropped alone under the reason a lone datagram of the same bytes gets, and later frames continue. Every other datagram takes the path of a lone datagram, where the parse refuses whole an untruncated datagram from a configured peer whose first kind byte says GET and that holds more than [`MAX_PACKED_GETS`] frames, has a ragged length or has a later chunk of another kind.
@@ -60,7 +60,7 @@ use super::frame::{
     MAX_WINDOW, MacInput, Status, encode, encode_with_body_crc, parse, principal_and_key_epoch,
     raw_sequence, seal,
 };
-use super::geometry::{BUFFERS_PER_READ, FragmentGeometry, GeometryError, GeometryInputs};
+use super::geometry::{FragmentGeometry, GeometryError, GeometryInputs, read_backed};
 use super::namespace::{Operation, Route};
 use super::packet::{PacketLease, PacketPool};
 use super::parked::{Entry, FollowConfig, Parked, ParkedReport, joined_status};
@@ -94,7 +94,7 @@ pub struct OwnerConfig {
     pub peer_requests: u32,
     /// Live PUTs, active and draining, leave at least `get_reserve` request slots available to GETs: `put.puts` must be at most `request_slots - get_reserve`. `get_reserve` must be positive and at most `request_slots`. Each retired request slot reduces this headroom by one.
     pub get_reserve: u32,
-    /// A peer's live PUTs leave at least `peer_get_reserve` slots of its share available to its GETs: `put.peer_puts` must be at most `peer_requests - peer_get_reserve`. `peer_get_reserve` must be positive and at most `peer_requests`. Each reserve bounds its own PUT cap, so `get_reserve` may be below the sum of the peers' reserves, and the peers' GETs share the table as every peer's operations do.
+    /// A peer's live PUTs leave at least `peer_get_reserve` slots of its share available to its GETs: `put.peer_puts` must be at most `peer_requests - peer_get_reserve`. `peer_get_reserve` must be positive and at most `peer_requests`. Each reserve bounds its own PUT cap, so `get_reserve` may be below the sum of the peers' reserves, and the peers' GETs share the table as every peer's operations do. Their GET records share the owner's read-backed count too: in a table wider than that count, a peer's reserved slots admit no GET while other peers' GETs hold it.
     pub peer_get_reserve: u32,
     /// Work steps a maintenance call may spend on the storage; zero leaves maintenance to the caller. A storage configured without maintenance watermarks refuses every call, which the report counts.
     pub maintain_work: usize,
@@ -208,9 +208,10 @@ pub enum OwnerError {
     Caps,
     /// The read path admits no fragment geometry.
     Geometry(GeometryError),
-    /// The request slots no PUT's record holds, `request_slots - put.puts`, need more read operation records, or more response buffers, at two per slot plus one for each command the volume reads ahead, than the volume has. `slots` counts those slots.
+    /// The request slots no PUT's record holds, `slots - puts` of the configuration's `request_slots` and `put.puts`, need more read operation records, or more response buffers, at two per slot plus one for each command the volume reads ahead, than the volume has.
     Capacity {
         slots: u32,
+        puts: u32,
         read_ops: u32,
         buffers: u32,
     },
@@ -1452,11 +1453,11 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             return refuse(OwnerError::Geometry(error), bundle, transport);
         }
         // A PUT's record starts no read, so the slots the PUT cap can never fill are the ones that each need a read's backing; `fits` held the cap to the slots. The count is held to `read_backed`, the GET records the volume's read operation records and response buffers back at once.
-        let per_read = BUFFERS_PER_READ + u32::from(shape.read_ahead);
-        let read_backed = shape.read_ops.min(shape.response_buffers / per_read);
+        let read_backed = read_backed(shape.read_ops, shape.response_buffers, shape.read_ahead);
         if slots - puts > read_backed {
             let error = OwnerError::Capacity {
-                slots: slots - puts,
+                slots,
+                puts,
                 read_ops: shape.read_ops,
                 buffers: shape.response_buffers,
             };

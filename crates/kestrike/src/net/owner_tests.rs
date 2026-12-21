@@ -3405,7 +3405,8 @@ fn incoherent_bundles_and_spans_are_refused_with_the_bundle_returned() {
     assert_eq!(
         refused.error,
         OwnerError::Capacity {
-            slots: 5,
+            slots: 7,
+            puts: 2,
             read_ops: 4,
             buffers: 8
         }

@@ -1184,9 +1184,8 @@ const RECEIVE_RESERVE: u32 = 8;
 /// The owner's endpoint for a tenure of `shape` over `arena`. Its one principal runs the whole PUT cap, [`sizing::put_cap`]. The request table holds that cap beside the read-backed slots, the lesser of the shape's read operations and the arena's response buffers over one read's, which is the count the owner's start hands its serve core. Both GET reserves are those slots, and the session and serve slots are the table's.
 pub(super) fn endpoint(shape: &Shape, arena: &BufferArena<TestPlatform>) -> OwnerConfig {
     let values = shape.values();
-    let per_read = crate::net::BUFFERS_PER_READ + u32::from(values.read_ahead);
     let response = arena.config().pool(PoolKind::ReadResponse).count;
-    let backed = values.read_ops.min(response / per_read);
+    let backed = crate::net::read_backed(values.read_ops, response, values.read_ahead);
     let puts = sizing::put_cap(shape);
     let slots = puts.saturating_add(backed);
     let mut config = crate::net::owner_tests::OWNER;

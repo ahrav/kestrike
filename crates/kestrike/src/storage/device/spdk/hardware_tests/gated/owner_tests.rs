@@ -1054,7 +1054,8 @@ fn an_open_record_that_cannot_be_written_ends_the_tenure_refused_with_the_driver
 #[test]
 fn the_slot_pool_keeps_a_free_slot_beside_every_resident_key_put_and_retired_object() {
     let keyed = |keys| Shape { keys, ..shape() };
-    let puts = u64::from(crate::net::owner_tests::OWNER.put.puts);
+    // The PUTs the fixture's endpoint admits at once: its concurrency of four.
+    let puts = u64::from(shape().concurrency);
     let largest = shape().largest().unwrap() as u64;
     let retired = 2 * (largest / crate::storage::IO_UNIT as u64 + 2);
     for keys in [1, shape().keys, 100] {
@@ -4375,6 +4376,11 @@ fn the_endpoint_at_a_concurrency_of_thirty_two_under_the_product_s_shape_holds_e
     let bytes = ebs.buffer_bytes;
     let arena = arena_of((16, bytes), (33, bytes), 1);
     let config = endpoint(&wide, &arena);
+    assert_eq!(
+        config,
+        crate::net::owner_tests::WIDE_OWNER,
+        "the configuration the serving gate's start case starts over the shape's read operations"
+    );
     let (slots, share, put) = (config.request_slots, config.peer_requests, config.put);
     let (reserve, peer_reserve) = (config.get_reserve, config.peer_get_reserve);
     let wider = |value: u32| u64::from(value);
