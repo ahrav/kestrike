@@ -288,6 +288,9 @@ fn blocks<'l>(
         let edge = python::repr(&Value::String(edge.text.into()));
         refuse! { Mismatch, name, "the violation's trace holds the back edge {edge}, not one of the form 'Back to state <state>'" }
     }
+    if invariant && lines.iter().any(|line| EDGE.is_match(line.text)) {
+        refuse! { Mismatch, name, "the trace of an invariant's violation holds a back edge" }
+    }
     let kept = printed.values();
     let rising = kept.clone().zip(kept.skip(1)).all(|(low, high)| low < high);
     let label = |line: &Line<'l>| {

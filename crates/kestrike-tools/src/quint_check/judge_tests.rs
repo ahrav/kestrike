@@ -1254,11 +1254,13 @@ fn the_last_state_s_text_ends_at_the_first_line_tlc_prints_below_the_trace() {
     let head = "[violation] Found an issue\nError: Invariant q_inv is violated.\n";
     let counts = "4 states generated, 3 distinct states found, 0 states left on queue\n";
     let first = "State 1: <Initial predicate>\n/\\ x = 0\n\n";
+    let back = "Back to state 1: <step>\n";
+    let looped = "stray: the trace of an invariant's violation holds a back edge";
     for below in [
         "Error: The behavior up to this point is:\n",
         "Finished in 01s at (2026-01-01 00:00:00)\n",
         "Finished checking temporal properties in 00s at 2026-01-01 00:00:00\n",
-        "Back to state 1: <step>\n",
+        back,
     ] {
         let judged = |state: &str| {
             let log = format!("{head}{first}State 2: <step>\n{state}{below}{counts}");
@@ -1274,8 +1276,13 @@ fn the_last_state_s_text_ends_at_the_first_line_tlc_prints_below_the_trace() {
         };
         assert_eq!(judged(""), empty("stray"), "{below}");
         assert_eq!(judged("\n"), empty("stray"), "{below}");
-        let held = judged(assigned).unwrap_or_else(|refused| panic!("{below}: {refused:?}"));
-        assert_eq!(held.get("trace"), Some(&two), "{below}");
+        let held = judged(assigned).map(|facts| facts.get("trace").cloned());
+        let wanted = if below == back {
+            Err(Refused::Mismatch(looped.into()))
+        } else {
+            Ok(Some(two.clone()))
+        };
+        assert_eq!(held, wanted, "{below}");
     }
 }
 
@@ -1734,8 +1741,14 @@ fn a_lasso_is_read_for_a_temporal_property_s_violation_alone() {
     );
     let none = Err(Refused::Mismatch(NO_LASSO.into()));
     let invariant = declared(true, Expected::Violation);
+    let violated = log.replace(TEMPORAL, INVARIANT);
+    let looped = "stray: the trace of an invariant's violation holds a back edge";
     assert_eq!(
-        judged(&invariant, &log.replace(TEMPORAL, INVARIANT), 1),
+        judged(&invariant, &violated, 1),
+        Err(Refused::Mismatch(looped.into()))
+    );
+    assert_eq!(
+        judged(&invariant, &violated.replace(BACK_EDGE, ""), 1),
         none
     );
     let (trace, _) = log.split_once(TEMPORAL).unwrap();
@@ -2143,4 +2156,28 @@ fn a_back_edge_closes_a_lasso_only_as_a_whole_line() {
         let under = format!("{FIRST}State 2: <step>\n{line}\n{COUNTS}");
         assert_eq!(traced(&stray(false), &under), empty(2), "{line}");
     }
+}
+
+#[test]
+fn an_invariant_s_violation_whose_trace_holds_a_back_edge_is_refused() {
+    let second = "State 2: <step>\n/\\ x = 1\n";
+    let third = "State 3: <step>\n/\\ x = 2\n";
+    let back = "Back to state 1: <step>\n";
+    let heading = "Error: The behavior up to this point is:\n";
+    let refused = "stray: the trace of an invariant's violation holds a back edge";
+    for states in [
+        format!("{FIRST}{second}{back}{COUNTS}"),
+        format!("{FIRST}{second}{back}{third}{COUNTS}"),
+        format!("{FIRST}{second}{heading}{back}{COUNTS}"),
+        format!("{back}{FIRST}{second}{COUNTS}"),
+        format!("{FIRST}{second}{COUNTS}{back}"),
+    ] {
+        assert_eq!(
+            traced(&stray(true), &states),
+            Err(Refused::Mismatch(refused.into())),
+            "{states}"
+        );
+    }
+    let looped = format!("{FIRST}{second}{back}{COUNTS}");
+    assert_eq!(traced(&stray(false), &looped), length(2));
 }
