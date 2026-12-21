@@ -4648,6 +4648,7 @@
             "storage::checkpoint::tests::delayed_publish_after_confirm",
             "storage::checkpoint::tests::entries_reach_their_shard_in_unit_order_whatever_the_job_order",
             "storage::checkpoint::tests::evict_reuse_during_capture",
+            "storage::checkpoint::tests::lost_tries_add_each_kind_to_its_own_and_saturate",
             "storage::checkpoint::tests::open_suffix_reserves_up_to_the_last_lsn",
             "storage::checkpoint::tests::publish_and_confirm_refuse_a_record_outside_the_sets_tenure",
             "storage::checkpoint::tests::publish_and_confirm_refuse_another_tenure_or_checkpoint_before_any_request",

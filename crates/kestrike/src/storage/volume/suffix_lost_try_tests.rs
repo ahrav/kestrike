@@ -1,8 +1,8 @@
 //! The lane's tries of the capture mutex that a store step and a suffix open lose, over the suffix fixtures of
-//! [`super`]. A try that finds the mutex held is counted once under its kind and changes nothing else of what the
-//! step or the open does: an end the store committed behind such a try stands above the log's until the next
-//! step's try lands, and an open whose try was lost leaves the log closed for its repeat. A try over a free or a
-//! poisoned mutex counts nothing.
+//! [`super`]. A try that finds the mutex held is counted once under its kind, and the step or the open goes on as
+//! it does for any try that fails: behind such a try, an end the store committed stands above the log's until a
+//! later step's try lands, and an open whose try was lost leaves the log closed for its repeat. A try over a free
+//! or a poisoned mutex counts nothing.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -111,6 +111,8 @@ fn stored(read: &Read<ShardRecord>) -> (u64, u64) {
 /// The writes a step applies to the log behind their commits.
 #[derive(Debug, Clone, Copy)]
 enum Applied {
+    /// A certification alone: the head lies outside the margin of the reserved end, so no extension is due.
+    Certified,
     /// A certification and an extension, both due in one step.
     CertifiedAndExtended,
     /// The continuation behind a Publish whose cut reached the reserved end.
@@ -127,6 +129,8 @@ struct Stepped {
     logged: (u64, u64),
     /// The next step's counts, the ends its read records and the log's ends behind it, with the mutex free.
     next: (LostTries, (u64, u64), (u64, u64)),
+    /// The writes of the shard record that the next step committed.
+    rewrites: usize,
 }
 
 /// Runs a step whose applies are `applied` and then a second step. When `hold` is set, the capture mutex is taken
@@ -139,6 +143,7 @@ fn step_behind_a_commit(applied: Applied, hold: bool) -> Stepped {
     let read = host.read::<ShardRecord>(record()).unwrap();
     let own = Own::of(read.value());
     let bounds = match applied {
+        Applied::Certified => bounds(0),
         Applied::CertifiedAndExtended => bounds(21),
         Applied::Continued => bounds(1),
     };
@@ -154,8 +159,9 @@ fn step_behind_a_commit(applied: Applied, hold: bool) -> Stepped {
     .unwrap();
     assert!(opened, "{applied:?}: premise: the log opened");
     match applied {
-        // Head 1 and durable 1 over the reservation [0, 2): the certified end 0 and the reserved end 2 are due.
-        Applied::CertifiedAndExtended => append(storage, 1),
+        // Head 1 and durable 1 over the reservation [0, 2): the certified end 0 is due, and the reserved end 2
+        // where the head lies within the margin of it.
+        Applied::Certified | Applied::CertifiedAndExtended => append(storage, 1),
         // A Publish whose cut reached the reserved end 2 drops the tenure's suffix from the record.
         Applied::Continued => {
             append(storage, 1);
@@ -188,6 +194,8 @@ fn step_behind_a_commit(applied: Applied, hold: bool) -> Stepped {
     drop(held.borrow_mut().take());
     let read = stepped.expect("the store commits each write of the step");
     let (committed, behind) = (stored(&read), logged(storage));
+    let commits = || records.0.borrow().commit_count(&record());
+    let before = commits();
     let mut next = LostTries::default();
     let (stepped, _) = suffix_step(
         &mut lane,
@@ -203,30 +211,38 @@ fn step_behind_a_commit(applied: Applied, hold: bool) -> Stepped {
         stored: committed,
         logged: behind,
         next: (next, stored(&read), logged(storage)),
+        rewrites: commits() - before,
     }
 }
 
 /// Holds a step whose applies were `applied`, run by [`step_behind_a_commit`], to the property of a lost try: the
 /// step counted one lost try for each apply it made and none elsewhere, the store holds the committed ends while
-/// the log holds the ends the step's sample read, and the next step counted nothing and left the log's ends at
-/// the store's.
+/// the log holds the ends the step's sample read, and the next step counted nothing, wrote the store once for
+/// each end the log lacked and left the log's ends at the store's.
 fn lost_then_landed(applied: Applied, hold: bool) {
     let stepped = step_behind_a_commit(applied, hold);
-    let (tried, sampled, committed) = match applied {
+    let (tried, sampled, committed, rewrites) = match applied {
+        Applied::Certified => {
+            let tried = LostTries {
+                certification: 1,
+                ..LostTries::default()
+            };
+            (tried, (0, 2), (1, 2), 1)
+        }
         Applied::CertifiedAndExtended => {
             let tried = LostTries {
                 certification: 1,
                 extension: 1,
                 ..LostTries::default()
             };
-            (tried, (0, 2), (1, 3))
+            (tried, (0, 2), (1, 3), 2)
         }
         Applied::Continued => {
             let tried = LostTries {
                 continuation: 1,
                 ..LostTries::default()
             };
-            (tried, (0, 2), (2, 4))
+            (tried, (0, 2), (2, 4), 2)
         }
     };
     assert_eq!(
@@ -239,18 +255,19 @@ fn lost_then_landed(applied: Applied, hold: bool) {
         "{applied:?}: the store holds the committed ends and the log the ends the sample read"
     );
     assert_eq!(
-        stepped.next,
-        (LostTries::default(), committed, committed),
-        "{applied:?}: the next step loses no try and leaves the log's ends at the store's"
+        (stepped.next, stepped.rewrites),
+        ((LostTries::default(), committed, committed), rewrites),
+        "{applied:?}: the next step loses no try, writes each stale end again and leaves the log's ends at the store's"
     );
 }
 
-/// With the capture mutex held across a step's tries behind the store's commit, the step's completion counts one
-/// lost try for each kind it tried, the certification with the extension or the continuation, and no other; the
-/// log's ends stay where the step's sample read them, below the ends the store committed; and the next step's
-/// tries, with the mutex free, bring the log's ends to the store's.
+/// With the capture mutex held across a step's tries behind the store's commit, the step counts one lost try for
+/// each kind it tried, the certification alone, the certification with the extension, or the continuation, and no
+/// other; the log's ends stay where the step's sample read them, below the ends the store committed; and the next
+/// step's tries, with the mutex free, bring the log's ends to the store's behind a second write of each.
 #[test]
 fn a_step_whose_applies_find_the_capture_mutex_held_counts_each_and_the_next_step_lands_the_ends() {
+    lost_then_landed(Applied::Certified, true);
     lost_then_landed(Applied::CertifiedAndExtended, true);
     lost_then_landed(Applied::Continued, true);
 }

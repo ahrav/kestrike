@@ -2819,7 +2819,9 @@ fn the_owner_s_report_holds_the_lost_tries_of_each_open_and_step_it_adopted() {
                 if seen.last() != Some(&lost) {
                     seen.push(lost);
                 }
-                // Three Steps with the mutex free follow the one that lost its sample.
+                // The serve ends at the fourth Step submitted with the mutex free. A turn adopts a completion
+                // ahead of its submit, so the report read here holds the Step that lost its sample and three
+                // Steps behind it.
                 exit.or((free_steps == 4).then_some(Exit::Stopped))
             },
         );

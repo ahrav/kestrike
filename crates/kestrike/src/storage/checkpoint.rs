@@ -1000,7 +1000,7 @@ pub struct SuffixBounds {
 /// `open_suffix` reuses the last suffix's reservation when its session matches `possible.tenure`'s session.
 /// When the last suffix is absent or belongs to another session, `open_suffix` requests a reservation at [`suffix_start`] only if `SuffixLog::place` places a previously unopened log there (`PlacedBeforeReserved`).
 /// If `storage.with_suffix(|log| log.place(start))` returns `Ok(false)`, or fails because the capture mutex is held or poisoned or the storage is finalizing, `open_suffix` returns `Ok((read, false))` before issuing the reservation request. `read` is the last committed read.
-/// The placement and the write of the log behind the committed reservation are each one try of the capture mutex. A try that finds the mutex held is counted in `lost`, under `placement` or `open`, and reads as a log not placed or not opened: the open takes no second try, and its repeat places or opens the log.
+/// The placement and the write of the log behind the committed reservation are each one try of the capture mutex. A try that finds the mutex held is counted in `lost`, under `placement` or `open`, and reads as a log not placed or not opened: the open takes no second try, and a repeat whose try lands places or opens the log.
 /// The reservation spans up to `bounds.step` blocks through `LSN_LIMIT` inclusive.
 /// On success, `open_suffix` returns the last committed read and a flag that is `true` exactly when this call opened the log.
 /// While `read.value().checkpoint` or `storage.block_write()` is `None`, `open_suffix` returns `read` with `false` ahead of every store request.
@@ -1109,10 +1109,9 @@ pub struct SuffixDue {
 }
 
 /// The tries of the capture mutex that a store job of the lane lost, each kind counted apart. A try counts where it
-/// found the mutex held by another taker; a try that found the mutex poisoned or the storage in finalization counts
-/// in no member. A step makes the first four tries and an open the last two, each at most once: [`suffix_step`] and
-/// [`open_suffix`] raise the member of each try they lose by one, and a lost try changes nothing else of what they
-/// do and return.
+/// found the mutex held by another taker; a call that found the mutex poisoned or the storage in finalization
+/// counts in no member. A step makes the first four tries and an open the last two, each at most once:
+/// [`suffix_step`] and [`open_suffix`] raise the member of each try they lose by one.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct LostTries {
     /// The step's sample of the log, ahead of every store request of the step.
@@ -1167,21 +1166,22 @@ struct Sampled {
 /// tenure's bound writes nothing. Returns the last committed read, or the first [`WriteRefused`] with the earlier
 /// writes committed and the log refusing at its reserved and certified ends, beside the signals the log raised before
 /// the writes, which a refusal does not drop. The step returns the signals only when `possible` holds `read` under
-/// `own`, and `None` for them otherwise. A step whose one try of the capture mutex fails, on a held or poisoned
-/// mutex or a storage in finalization, samples nothing: it writes nothing and returns `read` with `None` for the
-/// signals. A log that never opened, on a storage attached under the set's tenure, is sampled: the step writes nothing
+/// `own`, and `None` for them otherwise. A step whose sample fails its one try of the capture mutex, on a held or
+/// poisoned mutex or a storage in finalization, samples nothing: it writes nothing and returns `read` with `None`
+/// for the signals. A log that never opened, on a storage attached under the set's tenure, is sampled: the step writes nothing
 /// and returns `read` with the log's signals. On a storage attached under another tenure, or over a log opened under
 /// another, the step writes nothing and returns `read` with `None` for the signals, and the log keeps every field it
 /// had, the verdict its packer packs under included: the step sets an unused log's packer to the storage's verdict
 /// only behind that test of the pair.
 ///
-/// The sample and each apply behind a commit are one try of the capture mutex apiece. A try that finds the mutex
-/// held is counted in `lost` under its kind and changes nothing else: the step takes no second try and returns
-/// what it returns for that try, no signal for the sample and the committed read for an apply. A committed end
-/// whose apply lost its try misses the log until a later step's try lands. The log's ends then stand at or below
-/// the store's, so no path admits past what the store records: a stale end costs a fill refused that the store's
-/// record would take, and a publication's signal one step late. No time bounds the wait, since the next step's
-/// try is again one try.
+/// The sample and each apply behind a commit are one try of the capture mutex apiece, and the step takes no
+/// second try. A try that finds the mutex held is counted in `lost` under its kind: a lost sample returns `read`
+/// with `None` for the signals, and behind a lost apply the step goes on and returns as it does behind a landed
+/// one. A committed end whose apply lost its try misses the log until a later step's try lands. The log's ends
+/// then stand at or below the store's, so no path admits past what the store records: a stale end costs a fill or
+/// a logical removal refused that the store's record would take, a publication's signal one step late, and the
+/// later step's write of that end to the store again. No time bounds the wait, since the next step's try is
+/// again one try.
 ///
 /// Behind the test of the pair and ahead of every change of the log and every store request, the step returns
 /// `WriteRefused::Layout` with `None` for the signals where `storage.admits_layout(possible.layout())` is `false`,

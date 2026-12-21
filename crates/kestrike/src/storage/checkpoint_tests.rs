@@ -51,6 +51,51 @@ pub(crate) fn suffix_step<S: Store, L: WatermarkLog, P: crate::storage::Platform
     super::suffix_step(client, possible, held, storage, bounds, lost)
 }
 
+/// `LostTries::add` adds each count to the count of its own kind, and a count at its ceiling stays there.
+#[test]
+fn lost_tries_add_each_kind_to_its_own_and_saturate() {
+    let more = LostTries {
+        sample: 1,
+        continuation: 2,
+        certification: 3,
+        extension: 4,
+        placement: 5,
+        open: 6,
+    };
+    let mut sum = LostTries {
+        sample: 10,
+        continuation: 20,
+        certification: 30,
+        extension: 40,
+        placement: 50,
+        open: 60,
+    };
+    sum.add(more);
+    let added = LostTries {
+        sample: 11,
+        continuation: 22,
+        certification: 33,
+        extension: 44,
+        placement: 55,
+        open: 66,
+    };
+    assert_eq!(sum, added);
+    let mut full = LostTries {
+        open: u64::MAX,
+        ..more
+    };
+    full.add(more);
+    let doubled = LostTries {
+        sample: 2,
+        continuation: 4,
+        certification: 6,
+        extension: 8,
+        placement: 10,
+        open: u64::MAX,
+    };
+    assert_eq!(full, doubled);
+}
+
 /// A reader whose decode jobs run inline as each read completes.
 pub(crate) trait Inline {
     fn complete(&mut self, range: DeviceRange, bytes: &[u8]);
