@@ -6,8 +6,10 @@
 //! library's directory: once linked against the library, which the loader
 //! then maps at program start, and once with no library named, which loads
 //! it through `dlopen`. It then reads the library's dynamic section through
-//! `readelf -d` and its symbol table through `nm`. The control case plants a
+//! `readelf -d`, its soname among the entries, and its symbol table through
+//! `nm`. The control case plants a
 //! defect for the constructors' check, for the dynamic section's check, for
+//! the soname's reading, for
 //! the probe's count of its map and for the helper's reading of Cargo's
 //! artifact messages, and shows that each then fails.
 //!
@@ -77,6 +79,16 @@ fn foreign_entries(dynamic: &str) -> Vec<&str> {
         .collect()
 }
 
+/// The soname that `dynamic`, `readelf -d`'s listing of a shared object,
+/// states: the name between the brackets of its `(SONAME)` line, and none
+/// where the listing holds no such line. A linker that is given the
+/// object's file records this name as the library a program needs, and the
+/// file's own path where the object states none.
+fn soname(dynamic: &str) -> Option<&str> {
+    let line = dynamic.lines().find(|line| line.contains("(SONAME)"))?;
+    line.split_once('[')?.1.trim_end().strip_suffix(']')
+}
+
 /// Checks that `symbols`, `nm`'s listing of an object, defines each of
 /// [`CONSTRUCTORS`] in its text, as a line of an address, a type and that
 /// name alone, and names the first it lacks otherwise.
@@ -100,13 +112,14 @@ fn constructors(symbols: &str) -> Result<(), String> {
 mod library {
     use super::{
         ENA_CONSTRUCTOR, LOADED, SHARED_NATIVE, constructors, foreign_entries, listing, probe,
-        shipped,
+        shipped, soname,
     };
 
     /// The shipped library loads at program start and through `dlopen`,
     /// answers the version call with 1 both times while the process maps no
     /// shared SPDK or DPDK library, holds no text relocation, needs no shared
-    /// SPDK or DPDK library and defines the five constructors. The check of
+    /// SPDK or DPDK library, states its own file name as its soname and
+    /// defines the five constructors. The check of
     /// a probe's output is one comparison with the closed form, ahead of any
     /// other reading of it.
     #[test]
@@ -122,16 +135,20 @@ mod library {
             "readelf listed no needed library, so no dynamic section: {dynamic}"
         );
         assert_eq!(foreign_entries(&dynamic), Vec::<&str>::new());
+        let file = library.file_name().and_then(|name| name.to_str());
+        assert_eq!(soname(&dynamic), file, "the soname in: {dynamic}");
         assert_eq!(constructors(&listing("nm", &[], library)), Ok(()));
     }
 
-    /// Four checks fail on their planted defects. The symbol listing of the
+    /// Five checks fail on their planted defects. The symbol listing of the
     /// shipped library passes the constructors' check, and the same listing
     /// with the ENA constructor's line taken out fails it by that name, also
     /// where a line holds the name with a word behind it. A dynamic section
     /// with a text relocation, as an entry and as a flag, and a needed
     /// shared library of each kind, DPDK and SPDK, gives those four lines as
-    /// foreign and leaves out its needed C library. A probe whose own file
+    /// foreign and leaves out its needed C library. A dynamic section with no
+    /// soname gives none, and one whose soname is another name gives that
+    /// name. A probe whose own file
     /// name opens with either library prefix finds that name in its map and
     /// prints a count other than 0 behind the version call's answer. The
     /// helper's reading of Cargo's artifact messages finds the library in a
@@ -160,6 +177,12 @@ mod library {
         let needed = " 0x0000000000000001 (NEEDED)             Shared library: [libc.so.6]";
         let dynamic = [&foreign[..], &[needed]].concat().join("\n");
         assert_eq!(foreign_entries(&dynamic), foreign);
+        assert_eq!(soname(&dynamic), None);
+        let named = " 0x000000000000000e (SONAME)             Library soname: [libplanted.so]";
+        assert_eq!(
+            soname(&format!("{dynamic}\n{named}")),
+            Some("libplanted.so")
+        );
 
         for opening in SHARED_NATIVE {
             let named = probe(library, &format!("{opening}probe"), &["-lkestrike_c"]);

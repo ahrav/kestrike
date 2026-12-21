@@ -12,7 +12,9 @@
 //! PMD and the ring mempool handlers. The cache crate links the native layer
 //! on 64-bit Linux alone, and the crate is built for that target alone: its
 //! build script links the library with `-z nodelete`, an option of ELF
-//! linkers, so that it stays mapped until its process exits. The crate's
+//! linkers, so that it stays mapped until its process exits, and names the
+//! library's file name as its soname, so that a program linked against the
+//! file records that name and no path. The crate's
 //! test targets hold no case on another target.
 //!
 //! This file holds the exported items alone, one for each call that
