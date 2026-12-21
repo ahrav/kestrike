@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 14 |
+| Revision | 15 |
 | Status | DRAFT |
 | Outcome | Outage: the store answers again and the held work drains with no operator write. Restore: the reconciler stays stopped and the case is escalated with one of two statements. Either the fleet is closed on the restored table: no process that opened `{store_table}` before the restore runs on it, by step R2's evidence or because the name was never rebound. Or the fleet is not shown closed. This runbook has no reopen step. A host owner's failed watermark log: the withdrawal is read and the repair is escalated, and the log is neither deleted nor reset. |
 | Applies to / excludes | A store that fails or times out requests (an outage), and a store table that was restored, recreated or went back (a restore), and a host owner's store client that withdrew because its own watermark log failed. Excludes one shard whose records do not decode (the store guide's entry for `store-unread`), a restart hold on one store error other than `unknown` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)) and a recovery write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
@@ -62,7 +62,8 @@
   reports of one tenure, as step 3 does. A rise of `entries.store.refused` shows refused writes of any kind: a
   write that was not sent shares the counter with a condition that did not hold, a rejected request and a
   denied principal. Check the table's health with the provider:
-  `AWS_IGNORE_CONFIGURED_ENDPOINT_URLS=true command aws dynamodb describe-table --profile {store_read_profile} --region {region} --table-name {store_table}`.
+  `AWS_IGNORE_CONFIGURED_ENDPOINT_URLS=true command aws dynamodb describe-table --profile {store_read_profile} --region {region} --table-name {store_table} --output json`.
+  The command asks for JSON output: the table's health is read only from a reply that is one JSON object with a `Table` object, and an absent output or one of another form is unread.
 - **Expected invariant:** the unit runs and `client` reads `Admitted`: an outage withdraws no client.
 - **Timeout:** none.
 - **Deviation:** by the client that withdrew, or by the unit's state where none did:
@@ -217,7 +218,8 @@ no case behind it (`verification/measurement/acceptance.json`, `reopen`).
   its read time; then `sudo systemctl stop kestrike-reconciler`. Keep `{state_dir}/watermark` as it
   is; do not run `init` on the directory. Read `Table.TableId`, `Table.CreationDateTime` and, where present,
   `Table.RestoreSummary` from the provider's reply:
-  `AWS_IGNORE_CONFIGURED_ENDPOINT_URLS=true command aws dynamodb describe-table --profile {store_read_profile} --region {region} --table-name {store_table}`.
+  `AWS_IGNORE_CONFIGURED_ENDPOINT_URLS=true command aws dynamodb describe-table --profile {store_read_profile} --region {region} --table-name {store_table} --output json`.
+  The command asks for JSON output: a reply is read only where it is one JSON object with a `Table` object, and an absent output or one of another form is unread and names no table.
   Before a planned restore this read names the table the processes opened. On a detected entry it comes after the
   event and names the table the name points at now.
 - **Expected invariant:** each unit reads inactive, and stays stopped until the reopen step; each watermark file
