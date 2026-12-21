@@ -9825,7 +9825,14 @@ fn a_start_armed_with_loss_is_judged_by_its_loss_record_and_the_rule_reads_that_
     let one = |asked: bool, loss: Option<Lost>, ledger: &Ledger| {
         rule(&[behind(asked, loss)], ledger, &[], None).0
     };
-    let (reason, report) = rule(&[behind(true, counted((4, 2)))], &ledger, &[1], None);
+    // The same start beside an answer of an earlier turn, which counted `owed` of its 4 acts as owed: no loss
+    // record counts fewer owed acts than an answer of its owner, so each loss record here counts no fewer.
+    let earlier = |owed: u64, loss: Option<Lost>| {
+        let mut start = behind(true, loss);
+        start.record.as_mut().unwrap().owed = owed;
+        start
+    };
+    let (reason, report) = rule(&[earlier(1, counted((4, 2)))], &ledger, &[1], None);
     assert_eq!(
         reason,
         Ok(json!("check:missed-fill")),
@@ -9836,7 +9843,7 @@ fn a_start_armed_with_loss_is_judged_by_its_loss_record_and_the_rule_reads_that_
         (&json!(2), &json!("warm"), &json!(2)),
         "the count is the loss record's, whatever the owner's record of an ask counts: {report}"
     );
-    let (reason, report) = rule(&[behind(true, counted((4, 1)))], &ledger, &[1], None);
+    let (reason, report) = rule(&[earlier(1, counted((4, 1)))], &ledger, &[1], None);
     assert_eq!(
         (reason, &report["missed_passing"]),
         (Ok(json!("opened warm")), &json!(1)),
@@ -9862,7 +9869,9 @@ fn a_start_armed_with_loss_is_judged_by_its_loss_record_and_the_rule_reads_that_
     let neither = one(false, None, &fills(4)).unwrap_err();
     assert!(neither.contains("left no loss record"), "{neither}");
     assert!(
-        one(true, counted((4, 3)), &fills(3)).is_ok(),
+        rule(&[earlier(3, counted((4, 3)))], &fills(3), &[], None)
+            .0
+            .is_ok(),
         "a ledger one row short of the loss record's acknowledged acts, with each owed act's row, is judged"
     );
     // An answer of two acknowledged acts, each of them owed, beside the loss record that `loss` is.
@@ -10545,22 +10554,39 @@ fn a_cycle_of_a_device_loss_records_it_relays_it_and_is_judged_behind_the_restar
             change(&mut changed);
             state::publish(dir, &name, line(&changed).as_bytes()).unwrap();
         };
+        let answer = Record::read(dir, base, 1).unwrap();
+        let answer = answer.expect("the owner's answer to the fill's ask");
+        let answered = |change: &dyn Fn(&mut Record), miss: Option<u64>| {
+            let mut changed = answer.clone();
+            change(&mut changed);
+            state::publish(dir, &instant, line(&changed).as_bytes()).unwrap();
+            check_with(exercise, miss, 2)
+        };
+        // A loss record that owes no act beside the fill's answer, which counted each act as owed, is a pair
+        // that no owner writes. Beside an answer of an earlier turn that counted none as owed, its count binds.
         rewritten(&|lost| lost.owed = Some(0));
-        let passing = check_with(exercise, Some(key), 2);
+        let lowered = check_with(exercise, Some(key), 2);
+        let passing = answered(&|answer| answer.owed = 0, Some(key));
+        state::publish(dir, &instant, line(&answer).as_bytes()).unwrap();
         let uncounted = |lost: &mut Lost| (lost.owed, lost.journal) = (None, None);
         rewritten(&uncounted);
         let asked = check_with(exercise, Some(key), 2);
         // The loss record states no count: an answer of the owner that counts other acts states none either.
-        let answer = Record::read(dir, base, 1).unwrap();
-        let answer = answer.expect("the owner's answer to the fill's ask");
-        let answered = |change: &dyn Fn(&mut Record)| {
-            let mut changed = answer.clone();
-            change(&mut changed);
-            state::publish(dir, &instant, line(&changed).as_bytes()).unwrap();
-            check_with(exercise, None, 2)
-        };
-        let fewer = answered(&|answer| (answer.acked, answer.owed) = (sent - 1, sent - 1));
-        let other = answered(&|answer| (answer.taken, answer.acked) = (sent + 1, sent + 1));
+        let fewer = answered(
+            &|answer| (answer.acked, answer.owed) = (sent - 1, sent - 1),
+            None,
+        );
+        // An answer that counts one act more as taken, and one that counts one more as acknowledged, than the
+        // loss record of the same session: the wire's counts do not fall inside a tenure.
+        let carried = answered(&|answer| answer.taken = sent + 1, None);
+        rewritten(&|lost| {
+            uncounted(lost);
+            lost.taken = sent + 1;
+        });
+        let other = answered(
+            &|answer| (answer.taken, answer.acked) = (sent + 1, sent + 1),
+            None,
+        );
         state::publish(dir, &instant, line(&answer).as_bytes()).unwrap();
         rewritten(&|lost| lost.session += 1);
         let foreign = check_with(exercise, None, 2);
@@ -10574,7 +10600,9 @@ fn a_cycle_of_a_device_loss_records_it_relays_it_and_is_judged_behind_the_restar
         let changed = check_reading((exercise, &cycle.acts), Standing::Other, || ());
         std::fs::remove_file(dir.join(record_name("armed", 1))).unwrap();
         let unarmed = check_with(exercise, None, 2);
-        let cut = [fewer, other, foreign, worded, unread, absent, unarmed];
+        let cut = [
+            lowered, fewer, carried, other, foreign, worded, unread, absent, unarmed,
+        ];
         (whole, failing, passing, asked, cut, changed)
     });
     assert_eq!(
@@ -10616,7 +10644,8 @@ fn a_cycle_of_a_device_loss_records_it_relays_it_and_is_judged_behind_the_restar
     assert_eq!(
         (passing.0, &passing.1["ok"], &passing.2["missed_passing"]),
         (0, &json!(true), &json!(1)),
-        "the missed-fill rule reads the loss record's owed: with none owed the miss passes"
+        "the missed-fill rule reads the loss record's owed: with none owed, beside an answer of an earlier \
+         turn that counted none, the miss passes"
     );
     assert_eq!(
         (asked.0, verdict(&asked.1), &asked.2["owed"]),
@@ -10624,8 +10653,10 @@ fn a_cycle_of_a_device_loss_records_it_relays_it_and_is_judged_behind_the_restar
         "a loss record that states no count leaves the rule the count of the owner's last answer"
     );
     let whys = [
+        "cell-loss.1 states fewer owed acts than cell-instant.1",
         "states a count of owed acts",
-        "states a count of owed acts",
+        "cell-loss.1 states fewer taken acts than cell-instant.1",
+        "cell-loss.1 states fewer acknowledged acts than cell-instant.1",
         "cell-loss.1 names another session than the open of its start",
         "cell-loss.1 names streaming and no loss",
         "states a count of owed acts",

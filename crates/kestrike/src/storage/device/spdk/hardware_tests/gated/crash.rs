@@ -38,7 +38,9 @@
 //!   verdict as it reads unless `check:missed-fill` fails a verdict that holds. Such a cycle is no result where
 //!   a start below the judged one was armed with `loss` and its owner left no loss record (the judged start, the
 //!   restart, owes none); where a loss record stands beside no armed record of `loss`, beside a clean end record
-//!   of its start or under another session than its start's open; where the judged start was given `loss` and
+//!   of its start or under another session than its start's open; where an interrupted start's loss record
+//!   counts fewer taken, acknowledged or owed acts than its owner's record of the same session, a pair that no
+//!   owner writes; where the judged start was given `loss` and
 //!   the interrupted start it stands behind was not armed with it; where the interrupted start was armed with
 //!   `loss` and neither its loss record nor an answer of its owner that counts every act the loss record
 //!   acknowledges as owed states a count of owed acts; where the rows of a session that was armed with `loss`
@@ -743,7 +745,11 @@ impl Interrupted {
     /// record names another word than the hold's, `streaming` among them, and of a start that stands behind an
     /// earlier start, as [`instants::earlier`] finds one. Only an owner that was armed with a held instant holds,
     /// at that instant's word, its command lodges the armed record ahead of its tenure, and a tenure behind an
-    /// earlier start arms no hold. For the start's loss record it returns the error of [`lost_under`].
+    /// earlier start arms no hold. For the start's loss record it returns the error of [`lost_under`], and an
+    /// error for a loss record that counts fewer taken, acknowledged or owed acts than the owner's record of the
+    /// same start, which stands under the same session: inside one tenure the wire's two counts only rise, and
+    /// an act that an answer counted as owed stays owed, since its journal end is sampled once and the persisted
+    /// prefix does not fall. Such a pair is one that no owner writes.
     ///
     /// A record that names a range, an answer's and a hold's alike, is a claim that the watch of its start was
     /// armed, as a hold's record is: the watch takes the ranges of a fill in flight only while it is armed. So
@@ -823,6 +829,19 @@ impl Interrupted {
             return Err(format!(
                 "{name} names a range and states no fill in flight, whose ranges alone a watch takes"
             ));
+        }
+        if let (Some(loss), Some(record)) = (&loss, &record) {
+            let below = [
+                ("taken", loss.taken < record.taken),
+                ("acknowledged", loss.acked < record.acked),
+                ("owed", loss.owed.is_some_and(|owed| owed < record.owed)),
+            ];
+            if let Some((count, _)) = below.iter().find(|(_, below)| *below) {
+                return Err(format!(
+                    "{} states fewer {count} acts than {name}, its owner's record of the same session",
+                    record_name("loss", ordinal)
+                ));
+            }
         }
         Ok(Some(Self {
             ordinal,
