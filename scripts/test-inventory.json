@@ -3801,6 +3801,7 @@
             "net::takeover_history_tests::fleet::host_tests::the_fast_tier_and_the_scheduled_row_run_every_store_result_cell_once",
             "net::takeover_history_tests::fleet::host_tests::the_fresh_hold_trigger_fires_only_on_h0_s_own_fresh_hold_of_s3_in_its_report",
             "net::takeover_history_tests::fleet::host_tests::the_legal_profile_admits_no_hostile_kind_and_a_hostile_run_names_its_kind",
+            "net::takeover_history_tests::fleet::host_tests::the_limited_share_of_36_kib_passes_the_host_share_check_that_32_kib_fails_and_its_one_owner_part_refuses_a_charge",
             "net::takeover_history_tests::fleet::host_tests::the_nomination_queue_keeps_the_witness_a_link_inbox_keeps",
             "net::takeover_history_tests::fleet::host_tests::the_resend_rule_names_a_waiting_standby_whose_last_witness_and_wait_are_older_than_the_window",
             "net::takeover_history_tests::fleet::host_tests::the_trio_layout_loses_its_largest_partition_of_three_with_every_shard_and_prober_kept_outside",
