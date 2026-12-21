@@ -2125,7 +2125,7 @@ fn an_operation_waits_for_engine_room_and_ends_owner_unavailable_where_admission
     );
 }
 
-/// What `asked` left where it waits for engine room to its deadline: its terminal, and the refusals for room the engine counted in the turns it waited, which the engine counts for a get and not for a put. Under a silent owner four gets hold the engine's four request slots; `asked`, submitted behind them with a deadline five rounds out, is pending and unadmitted behind each of the five turns ahead of that deadline while the four hold their slots, a premise held ahead of the return. The deadline's turn then ends it and offers it no more, and the driver sent no datagram and no PUT BEGIN for it.
+/// What `asked` left where it waits for engine room to its deadline: its terminal, and the refusals for room the engine counted from its submit through the turn of its deadline, which the engine counts for a get and not for a put. Under a silent owner four gets hold the engine's four request slots; `asked`, submitted behind them with a deadline five rounds out, is pending and unadmitted behind each of the five turns ahead of that deadline while the four hold their slots, a premise held ahead of the return. The deadline's turn then ends it, and the driver sent no datagram and no PUT BEGIN for it.
 fn still_waiting_at_its_deadline(asked: Request, bytes: &[u8]) -> (Terminal, u64) {
     let mut ended = None;
     scene(0x29, |mut scene| {
@@ -2153,17 +2153,12 @@ fn still_waiting_at_its_deadline(asked: Request, bytes: &[u8]) -> (Terminal, u64
                 "premise: no engine room"
             );
         }
-        let refusals = refused(&scene) - before;
         scene.round();
         let Taken::Done(terminal) = scene.take(waiting) else {
             panic!("the deadline's turn ends the waiting operation");
         };
         assert_eq!(terminal.decided_us, deadline_us, "the deadline's turn");
-        assert_eq!(
-            refused(&scene) - before,
-            refusals,
-            "no offer at the deadline"
-        );
+        let refusals = refused(&scene) - before;
         let carried = scene.net.borrow().carried() - carried;
         assert_eq!(
             (carried, scene.begins.len()),
@@ -2180,7 +2175,7 @@ fn still_waiting_at_its_deadline(asked: Request, bytes: &[u8]) -> (Terminal, u64
     ended.expect("the scene ran")
 }
 
-/// A get still waiting for engine room at its deadline never starts: it ends `Expired` in its deadline's turn, never admitted, by no endpoint, refused by the engine once a turn and not in the turn of its deadline, and the driver sent no datagram for it ([`still_waiting_at_its_deadline`]). A put that waits so ends `NotStarted`, in the case below.
+/// A get still waiting for engine room at its deadline never starts: it ends `Expired` in its deadline's turn, never admitted, by no endpoint, refused by the engine once in each turn it waited and not in the turn of its deadline, and the driver sent no datagram for it ([`still_waiting_at_its_deadline`]). A put that waits so ends `NotStarted`, in the case below.
 #[test]
 fn a_get_still_waiting_at_its_deadline_never_starts_and_ends_expired() {
     let (terminal, refusals) = still_waiting_at_its_deadline(Request::Get, &[]);
@@ -2194,13 +2189,7 @@ fn a_get_still_waiting_at_its_deadline_never_starts_and_ends_expired() {
 /// A put still waiting for engine room at its deadline ends `NotStarted`: the engine never admitted it, so no send call was offered a frame of it, and its terminal carries no admission and no endpoint ([`still_waiting_at_its_deadline`]).
 #[test]
 fn a_put_still_waiting_at_its_deadline_never_starts_and_ends_not_started() {
-    let sent = payload(20_000, 4);
-    let put = Request::Put {
-        version: CacheVersion(1),
-        metadata_len: 0,
-        body_len: sent.len() as u32,
-        ttl_ms: 60_000,
-    };
+    let (put, sent) = sessions::put_of(20_000, 4);
     let (terminal, _) = still_waiting_at_its_deadline(put, &sent);
     assert_eq!(
         (terminal.outcome, terminal.admitted_us, terminal.endpoint),

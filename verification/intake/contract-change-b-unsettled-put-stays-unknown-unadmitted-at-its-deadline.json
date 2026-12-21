@@ -6,6 +6,6 @@
     "action": "added",
     "place": "obligation",
     "reference": "b-unsettled-put-stays-unknown",
-    "reason": "The invariant states the new clause behind the cancel's: a put the engine never admitted that the turn of its deadline ends reads NotStarted and never Expired. The record already held that NotStarted is said only of a put no send call was offered a frame of, for the cancel alone; the admission is written where the engine's call returned a request, and that call makes no send call, so a put with no admission at its deadline is such a put, and the clause says so for the deadline."
+    "reason": "The invariant states the new clause behind the cancel's: a put the engine never admitted that the turn of its deadline ends reads NotStarted and never Expired. The record already held that NotStarted is said only of a put no send call was offered a frame of, for the cancel alone; a put's admission is written where the engine's put call returned a request, and that call makes no send call, so a put with no admission at its deadline is such a put, and the clause says so for the deadline."
   }
 }

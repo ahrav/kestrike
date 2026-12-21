@@ -46,7 +46,7 @@ pub enum Outcome {
     Unknown = 8,
     /// An operation the driver ended with no send call that reported a frame of it taken: the engine held no session or no route for it, or its key names no slot. It is a refusal at admission and no reading that the owner is dark: an opening in flight or a backoff of the session policy is no refusal by itself, since the engine admits under an earlier session while one serves, and a request an earlier session admitted ends by its own ending. For an invalidate that says less than unsent where a transport reports no datagram taken for a post it may have placed: an INVALIDATE the driver offered before may have reached the owner, and a repeat under a new request field may evict again.
     OwnerUnavailable = 9,
-    /// An operation its deadline ended ahead of any terminal, but for a put the engine never admitted, which its deadline ends `NotStarted`; a put or an invalidate may have applied. An invalidate whose session ended with no later session active by its deadline ends so.
+    /// An operation its deadline ended ahead of any terminal, but for a put the engine never admitted where the driver's turn ends it, which reads `NotStarted`; a put or an invalidate may have applied. An invalidate whose session ended with no later session active by its deadline ends so.
     Expired = 10,
     /// A get or an invalidate the caller cancelled; an invalidate that was sent may have applied.
     Cancelled = 11,
@@ -491,7 +491,7 @@ impl Operation {
         });
     }
 
-    /// One turn's step, after the client's poll. At or after its deadline a pending operation ends: `NotStarted` where it is a put the engine never admitted, and `Expired` otherwise, a put the engine admitted also where no frame of it was yet offered to a send call, since the step reads no engine result at a deadline. Else a cancelled one ends, a put the engine holds through the engine's own cancel; else the engine's request moves forward and its outcome ends it. An ended operation shows the session policy how its engine request ended and retires that request. Returns whether the deadline or the cancel dropped a result the owner had decided, and what the policy is shown.
+    /// One turn's step, after the client's poll. At or after its deadline a pending operation ends: `NotStarted` where it is a put the engine never admitted, and `Expired` otherwise, a put the engine admitted also where no frame of it was yet offered to a send call, since a due operation takes no ending from the engine. Else a cancelled one ends, a put the engine holds through the engine's own cancel; else the engine's request moves forward and its outcome ends it. An ended operation shows the session policy how its engine request ended and retires that request. Returns whether the deadline or the cancel dropped a result the owner had decided, and what the policy is shown.
     pub(super) fn advance<'m, D: Datagrams<'m>>(
         &mut self,
         client: &mut Client<'m, D>,
@@ -508,7 +508,7 @@ impl Operation {
             let settles = settles && !planted(Plant::CancelledPutNotStarted);
             let ending = if due {
                 dropped = self.stop(client);
-                // The admission is written where the engine's call returned a request, and that call makes no send call: a put with no admission has no upload in the engine, so no send call was offered a frame of it.
+                // A put's admission is written where the engine's `put` call returned a request, and that call makes no send call: a put with no admission has no upload in the engine, so no send call was offered a frame of it.
                 let outcome =
                     match self.admission.is_none() && matches!(self.request, Request::Put { .. }) {
                         true => Outcome::NotStarted,
