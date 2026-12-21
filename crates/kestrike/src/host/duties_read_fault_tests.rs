@@ -83,6 +83,7 @@ struct ReadFault {
     bad: Bad,
     second: Option<Bad>,
     times: u64,
+    skip: u64,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -99,6 +100,7 @@ struct Tap {
     reads: Vec<u64>,
     fault: Option<ReadFault>,
     applied: u64,
+    covered: u64,
     overflow: bool,
     defect: Option<Defect>,
     failed: [u64; 2],
@@ -136,9 +138,11 @@ impl Tap {
                 continue;
             }
             self.reads.extend(unit..unit + units);
-            let due = (self.fault)
-                .filter(|fault| (unit..unit + units).contains(&fault.unit))
+            let covering = (self.fault).filter(|fault| (unit..unit + units).contains(&fault.unit));
+            let due = covering
+                .filter(|fault| self.covered >= fault.skip)
                 .filter(|fault| self.applied < fault.times);
+            self.covered += u64::from(covering.is_some());
             let bad = |fault: ReadFault| match self.applied {
                 0 => fault.bad,
                 _ => fault.second.unwrap_or(fault.bad),
@@ -780,6 +784,7 @@ fn base(seed: u64) -> Base {
 #[derive(Debug, Clone, Copy)]
 enum Form {
     Once(Bad),
+    Second(Bad),
     Twice(Bad),
     Each(Bad, Bad),
     Always(Bad),
@@ -788,18 +793,22 @@ enum Form {
 
 impl Form {
     fn fault(self, unit: u64, first: bool) -> Option<ReadFault> {
-        let (bad, second, times) = match self {
-            Form::Once(bad) if first => (bad, None, 1),
-            Form::Twice(bad) if first => (bad, None, 2),
-            Form::Each(bad, second) if first => (bad, Some(second), 2),
-            Form::Always(bad) => (bad, None, u64::MAX),
-            Form::Once(_) | Form::Twice(_) | Form::Each(..) | Form::Rest(_) => return None,
+        let (bad, second, times, skip) = match self {
+            Form::Once(bad) if first => (bad, None, 1, 0),
+            Form::Second(bad) if first => (bad, None, 1, 1),
+            Form::Twice(bad) if first => (bad, None, 2, 0),
+            Form::Each(bad, second) if first => (bad, Some(second), 2, 0),
+            Form::Always(bad) => (bad, None, u64::MAX, 0),
+            Form::Once(_) | Form::Second(_) | Form::Twice(_) | Form::Each(..) | Form::Rest(_) => {
+                return None;
+            }
         };
         Some(ReadFault {
             unit,
             bad,
             second,
             times,
+            skip,
         })
     }
 }

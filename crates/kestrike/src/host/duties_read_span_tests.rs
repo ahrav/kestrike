@@ -88,6 +88,7 @@ fn lie(unit: u64, bad: Bad) -> Option<ReadFault> {
         bad,
         second: None,
         times: 1,
+        skip: 0,
     })
 }
 
@@ -262,6 +263,45 @@ fn one_misread_of_a_journal_read_of_one_two_or_four_blocks_costs_no_record() {
         over_the_tail > 0,
         "a read that lied over the first unwritten block was issued a third time"
     );
+}
+
+#[test]
+fn one_misread_of_the_second_issue_of_the_read_that_holds_the_log_s_end_costs_no_record() {
+    let base = base(1);
+    let held = &base.world.held;
+    for units in READS {
+        for bad in [Bad::Lying, Bad::Other(base.slot[0])] {
+            let mut world = base.world.fork();
+            let lied = (base.unwritten, Form::Second(bad));
+            let incs = with_reads(units, || recover(&mut world, lied, [2, 0]));
+            let what = format!("reads of {units} blocks, {bad:?}");
+            let first = &incs[0];
+            assert_eq!(
+                (first.applied, issues(first, base.unwritten)),
+                (1, 3),
+                "{what}: the second issue lied, and the read is issued a third time"
+            );
+            assert_eq!(first.after.checkpoint, first.before.checkpoint, "{what}");
+            assert!(
+                !matches!(first.opened, Opened::Short(_)),
+                "{what}: a read that lied once holds no incarnation"
+            );
+            assert_eq!(incs.len(), 1, "{what}");
+            let warm = first.ran().warm.as_ref().expect("the tenure's report").warm;
+            assert_eq!(
+                (
+                    warm.suffix_damage,
+                    warm.suffix_unread,
+                    warm.suffix_tails,
+                    warm.reread_tails
+                ),
+                (0, 0, 1, 0),
+                "{what}"
+            );
+            assert_eq!(firing(&first.ran().entries), NONE, "{what}");
+            assert_eq!(tally(first.ran(), held, &base.ever), whole(held), "{what}");
+        }
+    }
 }
 
 #[test]
