@@ -2131,9 +2131,12 @@ fn stood(result: &Value) -> Option<&'static str> {
 /// owed acts are no result, at one row as at more and whether the lacking key hits or misses: a loss
 /// interrupts no fill, so a ledger short of what the loss owed is of a cycle whose fill did not end whole. An
 /// interrupted session that holds rows is no result too where no record states what it owes: its owner left
-/// none, or its loss record states no count and no answer of its owner states it. The report holds `loss`, the
+/// none, or its loss record states no count and no answer of its owner states it. A loss record that counts an
+/// acknowledged act and states no count is no result with no row of its session as well: the reply of that act
+/// may be lost, so the ledger's rows do not bound what the loss owed. The report holds `loss`, the
 /// latest interrupted start's loss record, null where it left none; `open`, the word of the judged start's
-/// open as the standing check's `result` names it; and `owed`, null where no record states that start's count.
+/// open as the standing check's `result` names it; and `owed`, the latest interrupted start's count of owed
+/// acts, null where no record states it.
 ///
 /// A session's rows are placed where they number its record's acknowledged acts, and where they number one
 /// fewer and end inside its fill's rows: a kill can cost the ledger the row of the last acknowledgment and no
@@ -2189,14 +2192,23 @@ pub(super) fn ruled(
     let failing = failing + unserved + u64::from(lost.is_some_and(|key| missed.contains(&key)));
     let unrecorded = interrupted.iter().find(|start| {
         let acted = |line: &Line| Some(line.session) == start.session;
-        start.owed().is_none() && ledger.lines.iter().any(acted)
+        // A loss whose owner acknowledged an act owes an unknown count also where the ledger holds no row of its
+        // session: an acknowledgment whose reply was lost left the ledger no row.
+        let acknowledged = start.lost().is_some_and(|loss| loss.acked > 0);
+        start.owed().is_none() && (acknowledged || ledger.lines.iter().any(acted))
     });
     let unrecorded = unrecorded.map(|start| {
         let ordinal = start.ordinal;
+        let acted = |line: &Line| Some(line.session) == start.session;
         match start.lost() {
-            Some(_) => format!(
+            Some(_) if ledger.lines.iter().any(acted) => format!(
                 "the session of start {ordinal} holds ledger rows, its loss record states no count of \
                  owed acts and no answer of its owner to an ask states it"
+            ),
+            Some(loss) => format!(
+                "the loss record of start {ordinal} counts {} acknowledged acts and states no count of \
+                 owed acts, and no answer of its owner to an ask states it",
+                loss.acked
             ),
             None => format!(
                 "the owner of start {ordinal} acknowledged acts and left no record of what it owes"

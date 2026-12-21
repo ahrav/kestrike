@@ -9955,6 +9955,41 @@ fn a_start_armed_with_loss_is_judged_by_its_loss_record_and_the_rule_reads_that_
         (Ok(json!("check:missed-fill")), &json!(1)),
         "the control: the same missed fill of the older session fails where its loss states the count"
     );
+    // An older loss that acknowledged one act, read no journal and left no answer, over a ledger that holds no
+    // row of its session: the reply of that act may be lost, so what the loss owed is unknown, and no 0.
+    let rowless_older = |owed: Option<u64>| {
+        let mut loss = loss_record(owed);
+        (loss.taken, loss.acked) = (1, 1);
+        let later = Interrupted {
+            ordinal: 2,
+            session: Some(SESSION + 1),
+            armed: None,
+            loss: None,
+            record: None,
+        };
+        let judged_alone = rows_of(&[(Op::Fill, 0, 1, SESSION + 2)]);
+        rule(
+            &[behind(false, Some(loss)), later],
+            &judged_alone,
+            &[],
+            None,
+        )
+        .0
+    };
+    assert_eq!(
+        rowless_older(None),
+        Err(
+            "the loss record of start 1 counts 1 acknowledged acts and states no count of owed acts, and \
+             no answer of its owner to an ask states it"
+                .to_owned()
+        ),
+        "an older loss with an acknowledged act, no count and no row of its session owes no 0 acts"
+    );
+    assert_eq!(
+        rowless_older(Some(0)),
+        Ok(json!("opened warm")),
+        "the control: the same loss with a count of no owed act is judged"
+    );
     // A standing failure of rule 2 stands ahead of the loss's rules: here the loss record states no count.
     let (standing, report) = rule(
         &[behind(false, Some(loss_record(None)))],
