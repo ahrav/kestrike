@@ -369,6 +369,126 @@ fn the_tenure_open_confirms_certifies_and_reserves_before_a_fill_publishes() {
     });
 }
 
+/// R1 on the wire. The stage is a warm tenure restarted over its volume, with a client on one link. The lane holds
+/// the completion of the open's View for `HELD` rounds behind the client's READY, as a store that answers late
+/// does, so the tenure serves its session with its log required and closed. In those rounds the client's GET of a
+/// restored object completes, its INVALIDATE of that object's key, sent twice, draws no INVALIDATED, and its PUT of
+/// another key ends `Failed` under `ObjectPressure`. Then the lane runs and the open ends: the same INVALIDATE,
+/// sent a third time, is acknowledged, and a second PUT publishes.
+#[test]
+fn a_warm_tenures_wire_purge_draws_no_answer_and_its_wire_put_is_refused_until_its_open_ends() {
+    use super::capture::nanos;
+    use crate::net::{SessionState, Status, UploadOutcome};
+    use crate::storage::owner_fixture::set_clock;
+    const HELD: u64 = 200;
+    const PURGED: u8 = 1;
+    let interval = (3_u64, 5_u64);
+    staged_over(warm_volume_certified(0), |mut stage| {
+        let (mut duties, _) = inline_duties(&stage);
+        let storage = stage.storage;
+        let (running, opened) = (Cell::new(false), Cell::new(false));
+        // The client's side, in rounds since its session read active: its GET, its INVALIDATEs and its PUTs.
+        let mut active_at = None;
+        let mut get: Option<(RequestId, Vec<u8>)> = None;
+        let mut hit: Option<(u64, Fetched)> = None;
+        let mut purges: Vec<u64> = Vec::new();
+        let mut answers: Vec<u64> = Vec::new();
+        let mut puts: Vec<(RequestId, bool)> = Vec::new();
+        let mut outcomes: [Option<(u64, UploadOutcome)>; 2] = [None; 2];
+        let (served, _) = stage.serve_until(
+            |rounds, turn, stop| {
+                let now = turn * ROUND_US;
+                if rounds.client.borrow().state() != SessionState::Active {
+                    return;
+                }
+                let since = turn - *active_at.get_or_insert(turn);
+                if get.is_none() && hit.is_none() {
+                    get = Some((rounds.get(PURGED), Vec::new()));
+                }
+                let fetched = (get.as_mut()).and_then(|(id, bytes)| rounds.fetched(*id, bytes));
+                if let Some(outcome) = fetched {
+                    (hit, get) = (Some((since, outcome)), None);
+                }
+                let mut client = rounds.client.borrow_mut();
+                // One INVALIDATE at the READY and one half the hold later; one behind the open.
+                let due = match purges.len() {
+                    0 => true,
+                    1 => since >= HELD / 2,
+                    2 => opened.get(),
+                    _ => false,
+                };
+                if due
+                    && let Ok(request) =
+                        client.invalidate(object_key(PURGED), interval.0, interval.1)
+                {
+                    purges.push(request);
+                }
+                while let Some(invalidated) = client.take_invalidated() {
+                    answers.push(invalidated.request);
+                }
+                // One PUT with the open held, and one behind the open and the first one's end.
+                let next = match puts.len() {
+                    0 => true,
+                    1 => opened.get() && outcomes[0].is_some(),
+                    _ => false,
+                };
+                let key = object_key(200 + puts.len() as u8);
+                if next && let Ok(id) = client.put(key, CacheVersion(0), now, 30_000_000) {
+                    puts.push((id, false));
+                }
+                for (at, (id, prepared)) in puts.iter_mut().enumerate() {
+                    if !*prepared {
+                        *prepared = client.prepare(*id, 0, 0, 60_000).is_ok();
+                    }
+                    if outcomes[at].is_none() {
+                        outcomes[at] = client.put_outcome(*id).map(|outcome| (since, outcome));
+                        // A decided upload gives its request slot back.
+                        let _ = outcomes[at].is_some() && client.retire(*id);
+                    }
+                }
+                if since >= HELD {
+                    running.set(true);
+                }
+                let acknowledged = (purges.get(2)).is_some_and(|third| answers.contains(third));
+                if (acknowledged && outcomes[1].is_some()) || since >= 40 * HELD {
+                    stop.store(true, Ordering::Release);
+                }
+            },
+            |owner, now| {
+                set_clock(storage, &[Some(nanos(now))]);
+                let exit = duties.turn(owner, now);
+                if running.get() {
+                    duties.lane.inline_mut().release();
+                }
+                if !opened.get() && log_open(storage) {
+                    opened.set(true);
+                }
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        assert!(
+            matches!(hit, Some((since, Fetched::Complete)) if since < HELD),
+            "the restored object is a hit while the open is held: {hit:?}"
+        );
+        assert_eq!(purges.len(), 3, "the transport took three INVALIDATEs");
+        assert_eq!(
+            answers,
+            [purges[2]],
+            "only the INVALIDATE behind the open drew an INVALIDATED, of {purges:?}"
+        );
+        let [refused, published] = outcomes;
+        assert!(
+            matches!(refused, Some((since, UploadOutcome::Failed(Status::ObjectPressure))) if since < HELD),
+            "the PUT of the held open is refused as a full index: {refused:?}"
+        );
+        assert!(
+            matches!(published, Some((_, UploadOutcome::Published))),
+            "the PUT behind the open publishes: {published:?}"
+        );
+    });
+}
+
 #[test]
 fn a_held_open_completion_issues_no_store_request_and_gets_are_served() {
     staged(|mut stage| {

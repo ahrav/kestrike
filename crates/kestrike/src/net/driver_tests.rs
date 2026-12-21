@@ -3450,3 +3450,129 @@ fn a_get_parked_behind_a_fill_expires_at_its_own_deadline_first() {
         "the reader's own deadline decided: {terminal:?}"
     );
 }
+
+/// Adds to `seen` the kind and the status of each frame the owner sent toward the driver in the round before, read while the frames stand on the link.
+fn sent_by_the_owner(scene: &Scene<'_, '_>, seen: &mut Vec<(Kind, u16)>) {
+    scene.net.borrow_mut().retain(0, |bytes| {
+        let header = Message::decode(0, 0, 0, bytes).header;
+        seen.extend(header.map(|header| (header.kind, header.status)));
+        true
+    });
+}
+
+/// [`Scene::end`], with every frame the owner sent on the way added to `seen`.
+fn end_noting(
+    scene: &mut Scene<'_, '_>,
+    id: OperationId,
+    rounds: u64,
+    seen: &mut Vec<(Kind, u16)>,
+) -> Terminal {
+    for _ in 0..rounds {
+        scene.round();
+        sent_by_the_owner(scene, seen);
+        if let Taken::Done(terminal) = scene.take(id) {
+            return terminal;
+        }
+    }
+    panic!("the operation ends within {rounds} rounds");
+}
+
+/// Sets whether the owner's log stands required with its admission closed, by the hold that a capture pass in flight lays on a log nothing else required. A warm install leaves a log in the same state, required and unopened, from the tenure's first service to the end of its open: a fill's publication and a resident's removal read the one flag, `SuffixLog::required`.
+fn hold_log(scene: &Scene<'_, '_>, held: bool) {
+    (scene.storage)
+        .with_suffix(|log| log.hold(held))
+        .expect("the capture mutex is free between two rounds");
+    let required = scene.storage.with_suffix(|log| log.required());
+    assert_eq!(required, Ok(held), "the log is required while it is held");
+}
+
+/// The owner has no answer for an INVALIDATE whose removal its log cannot record: it drops the frame as declined, and the driver sends an INVALIDATE once. The log stands required and closed for 3 ms, thirty rounds of this link, and is free from then on. The invalidate of a resident key that left inside the 3 ms gets no INVALIDATED in them or behind them and ends `Expired` at its deadline, 17 ms after the owner could have recorded its removal. Until then the key is a hit, and an invalidate of its key and interval that the caller submitted beside it stands unsent; that one leaves in the turn that ends the first, and the owner acknowledges it.
+#[test]
+fn an_invalidate_the_owner_cannot_record_gets_no_answer_and_ends_at_its_deadline() {
+    let stored = payload(100, 8);
+    scene_with(0x34A, slot_zero, &[(key(1), 0, &stored)], |mut scene| {
+        scene.open(1);
+        hold_log(&scene, true);
+        let asked = Request::Invalidate { low: 0, high: 9 };
+        let deadline_us = scene.now() + 20_000;
+        let first = scene.submit(key(1), asked, &[], 20_000);
+        let behind = scene.submit(key(1), asked, &[], 60_000);
+        let mut seen = Vec::new();
+        for _ in 0..30 {
+            scene.round();
+            sent_by_the_owner(&scene, &mut seen);
+        }
+        assert!(
+            matches!(scene.take(first), Taken::Pending),
+            "the invalidate has no terminal while the log is closed"
+        );
+        hold_log(&scene, false);
+        // From here the owner would record the removal, and no INVALIDATE reaches it: the key stays a hit.
+        let got = scene.submit(key(1), Request::Get, &[], 10_000);
+        let hit = end_noting(&mut scene, got, 100, &mut seen);
+        assert_eq!(hit.outcome, Outcome::Complete, "the named key is a hit");
+        assert!(
+            hit.bytes() == &stored[..],
+            "the hit gives the object's bytes"
+        );
+        let ended = end_noting(&mut scene, first, 300, &mut seen);
+        assert_eq!(
+            (ended.outcome, ended.endpoint, ended.decided_us),
+            (Outcome::Expired, None, deadline_us),
+            "only the deadline ends an invalidate the owner declined"
+        );
+        let answers = (seen.iter())
+            .filter(|(kind, _)| *kind == Kind::Invalidated)
+            .count();
+        assert_eq!(
+            answers, 0,
+            "the owner answered no INVALIDATE up to that turn"
+        );
+        let later = end_noting(&mut scene, behind, 300, &mut seen);
+        assert_eq!(
+            (later.outcome, later.admitted_us),
+            (Outcome::Acknowledged, Some(ended.decided_us)),
+            "the invalidate behind it leaves in the turn that ends it, and the free log records its removal"
+        );
+        scene.drain();
+    });
+}
+
+/// A put admitted while the owner's log stands required and closed is taken whole and refused at its publication. The owner reserves its storage (PUT READY), takes and acknowledges its fragments (PUT ACK) and answers PUT ERROR under `ObjectPressure`, the status of a full index; no frame ahead of that one tells the client of the log. The control: with the log free, a put of the same bytes publishes.
+#[test]
+fn a_put_begun_while_the_log_is_required_and_closed_is_taken_whole_and_refused_as_a_full_index() {
+    let sent = payload(20_000, 4);
+    let put = Request::Put {
+        version: CacheVersion(1),
+        metadata_len: 0,
+        body_len: sent.len() as u32,
+        ttl_ms: 60_000,
+    };
+    scene(0x34B, |mut scene| {
+        scene.open(1);
+        hold_log(&scene, true);
+        let refused = scene.submit(key(2), put, &sent, 80_000);
+        let mut seen = Vec::new();
+        let terminal = end_noting(&mut scene, refused, 700, &mut seen);
+        assert_eq!(
+            (terminal.outcome, terminal.status, terminal.endpoint),
+            (Outcome::Failed, Some(Status::ObjectPressure), Some(0)),
+            "a log that cannot record the publication reads as a full index"
+        );
+        let at = |kind: Kind| seen.iter().position(|(sent, _)| *sent == kind);
+        let (ready, ack, error) = (at(Kind::PutReady), at(Kind::PutAck), at(Kind::PutError));
+        assert!(
+            matches!((ready, ack, error), (Some(ready), Some(ack), Some(error)) if ready < ack && ack < error),
+            "the owner reserved and took the upload ahead of its refusal: {seen:?}"
+        );
+        assert_eq!(
+            error.map(|at| seen[at].1),
+            Some(Status::ObjectPressure as u16),
+            "the refusal on the wire"
+        );
+        hold_log(&scene, false);
+        let published = scene.submit(key(3), put, &sent, 80_000);
+        assert_eq!(scene.end(published, 700).outcome, Outcome::Published);
+        scene.drain();
+    });
+}
