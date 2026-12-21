@@ -9280,7 +9280,11 @@ struct Cell {
 
 impl Cell {
     fn new(open: Opened) -> Self {
-        Self::under(Scratch::new(), open)
+        let quiet = super::binding::apart_or_quiet();
+        Self {
+            _quiet: quiet,
+            ..Self::made(Scratch::new(), open, "vol0simulated")
+        }
     }
 
     fn under(scratch: Scratch, open: Opened) -> Self {

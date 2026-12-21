@@ -17,8 +17,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use super::fixture::{
-    EXPIRED, LIVE, Live, QUIET, REQUIRE_BODY, body_ran, inotify_premise, not_run, output_quiet,
-    quiet_noting, quiet_within, run_body, spawn_quiet, status_quiet, tools_from,
+    EXPIRED, LIVE, Live, QUIET, REQUIRE_BODY, apart_or_quiet, body_ran, inotify_premise, not_run,
+    opened, output_quiet, quiet_noting, quiet_within, run_body, spawn_quiet, status_quiet,
+    tools_from,
 };
 use crate::exact_child::{self, ExactChild, Outcome};
 
@@ -1163,4 +1164,63 @@ fn a_not_run_path_fails_the_case_s_child_where_the_body_is_required() {
         "control: a body that returns with no `not run` path reports its end under \
          {REQUIRE_BODY}: {outcome:?}"
     );
+}
+
+/// A thread that [`apart_or_quiet`] takes apart holds no guard, and the kernel's listing of each
+/// thread's descriptors shows two tables: the pipe the thread opens next stands at its number in
+/// that thread's table and not in the spawning thread's, and the pipe the spawning thread opened
+/// earlier stands in no entry of the new table, which a table copied whole would hold. A thread
+/// that recorded an open keeps the shared table and takes the guard.
+#[test]
+fn a_thread_apart_holds_no_guard_and_shares_no_descriptor_above_2_with_its_spawner() {
+    let entry = |thread: libc::pid_t, at: i32| {
+        fs::read_link(format!("/proc/self/task/{thread}/fd/{at}")).ok()
+    };
+    // SAFETY: `gettid` takes no arguments.
+    let spawner = unsafe { libc::gettid() };
+    let (held, _held_writer) = io::pipe().unwrap();
+    let earlier = entry(spawner, held.as_raw_fd());
+    assert!(
+        earlier.is_some(),
+        "premise: the kernel names the earlier pipe"
+    );
+    let (guarded, own, theirs, copied, control) = thread::scope(|scope| {
+        let apart = scope.spawn(|| {
+            let guard = apart_or_quiet();
+            let (pipe, _writer) = io::pipe().unwrap();
+            // SAFETY: `gettid` takes no arguments.
+            let thread = unsafe { libc::gettid() };
+            let copied = fs::read_dir(format!("/proc/self/task/{thread}/fd"))
+                .unwrap()
+                .any(|entry| fs::read_link(entry.unwrap().path()).ok() == earlier);
+            (
+                guard.is_some(),
+                entry(thread, pipe.as_raw_fd()),
+                entry(spawner, pipe.as_raw_fd()),
+                copied,
+                entry(spawner, held.as_raw_fd()),
+            )
+        });
+        apart.join().unwrap()
+    });
+    let kept = thread::spawn(|| {
+        opened();
+        apart_or_quiet().is_some()
+    });
+    let kept = kept.join().unwrap();
+    assert!(
+        !guarded,
+        "a thread that took a table of its own holds the guard"
+    );
+    assert!(own.is_some(), "premise: the kernel names the later pipe");
+    assert_ne!(
+        theirs, own,
+        "the spawning thread's table holds the later pipe"
+    );
+    assert!(!copied, "the new table holds a copy of the earlier pipe");
+    assert_eq!(
+        control, earlier,
+        "control: the spawning thread's table holds the earlier pipe"
+    );
+    assert!(kept, "a thread that recorded an open takes the guard");
 }

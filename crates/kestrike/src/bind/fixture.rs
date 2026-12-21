@@ -163,6 +163,85 @@ pub(super) struct Fixture {
 /// while it holds it.
 pub(super) static LIVE: (Mutex<u32>, Condvar) = (Mutex::new(0), Condvar::new());
 
+#[cfg(test)]
+thread_local! {
+    /// Whether the thread took a descriptor table of its own through [`apart`].
+    static APART: Cell<bool> = const { Cell::new(false) };
+    /// Whether a fixture of the thread opened a descriptor it holds, as [`opened`] records.
+    static OPENED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// `opened` records that the calling thread holds a descriptor a fixture opened, so a later
+/// [`apart_or_quiet`] on the thread leaves it in the table that holds the descriptor.
+#[cfg(test)]
+pub(crate) fn opened() {
+    OPENED.set(true);
+}
+
+/// `apart` gives the calling thread a descriptor table of its own that holds the three standard
+/// descriptors alone, and returns whether the thread has one. A descriptor the thread opens from
+/// then on stands in that table alone: a child that another thread starts inherits no copy of it,
+/// so a lock file the thread holds open is held through this thread's table alone. The thread,
+/// and each thread it spawns from then on, keeps the table for its life.
+///
+/// `close_range` with `CLOSE_RANGE_UNSHARE` makes the table in one step: it copies the descriptors
+/// below 3 and no other, so the thread never holds a copy of a descriptor another test has open.
+/// The call needs Linux 5.9.
+///
+/// A descriptor above 2 that the thread holds at the call stays in the table the thread leaves and
+/// is absent from the one it takes. A thread on which a fixture recorded an open through
+/// [`opened`] therefore keeps the shared table: `apart` returns false there and changes nothing.
+/// So does the harness's own thread, which runs a case where it spawned no thread for it.
+///
+/// # Panics
+///
+/// The function panics if `close_range` fails.
+#[cfg(test)]
+fn apart() -> bool {
+    if APART.get() {
+        return true;
+    }
+    // SAFETY: `getpid` and `gettid` take no arguments.
+    let leader = unsafe { libc::getpid() == libc::gettid() };
+    if OPENED.get() || leader {
+        return false;
+    }
+    let words = [
+        3,
+        super::Word::from(libc::c_uint::MAX),
+        super::Word::from(libc::CLOSE_RANGE_UNSHARE),
+        0,
+        0,
+        0,
+    ];
+    // SAFETY: `close_range` takes plain integers by value and touches no memory. Under
+    // `CLOSE_RANGE_UNSHARE` it closes no descriptor of the table the thread leaves, and the table
+    // the thread takes holds the descriptors below 3 alone. No fixture recorded an open on this
+    // thread, and its caller's contract is that the thread holds no other descriptor above 2, so
+    // no value of the thread owns or borrows a descriptor the new table lacks.
+    let own = unsafe { super::raw(libc::SYS_close_range, words) };
+    assert_eq!(own, 0, "close_range: {}", io::Error::last_os_error());
+    APART.set(true);
+    true
+}
+
+/// What a fixture that opens lock files and starts no process holds for its life: nothing on a
+/// thread that [`apart`] gave a descriptor table of its own, and the guard of [`spawn_quiet`] on a
+/// thread that keeps the shared table.
+///
+/// The guard keeps every other thread from starting a process while the fixture holds a lock file
+/// open, since a child shares its parent's open file descriptions until it executes. A lock file
+/// in a table of the thread's own is inherited by no other thread's child, so the fixture holds
+/// off no start and waits for none. The caller holds no descriptor above 2 that [`opened`] did not
+/// record, and calls this ahead of its first open.
+#[cfg(test)]
+pub(crate) fn apart_or_quiet() -> Option<MutexGuard<'static, u32>> {
+    if apart() {
+        return None;
+    }
+    Some(spawn_quiet())
+}
+
 /// `unshare(CLONE_FS)` gives the thread that runs `body` a private working directory, so changes
 /// `body` makes to its working directory affect only its thread. After `body` returns normally, the
 /// function checks that the caller's working directory matches its value before `body` ran. A panic

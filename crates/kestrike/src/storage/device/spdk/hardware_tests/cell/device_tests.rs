@@ -154,6 +154,7 @@ impl BuildScratch {
     ///
     /// `made` panics with the directory's path where its open fails or the owner, mode, emptiness or mount check refuses it. A directory that the mount check refuses stays where the cleanup's own mount check refuses it too.
     pub(crate) fn made(base: &Path, prefix: &str) -> Self {
+        super::binding::opened();
         let made = Self::under(base, prefix, &super::owner::mount_root);
         made.unwrap_or_else(|why| panic!("{why}"))
     }

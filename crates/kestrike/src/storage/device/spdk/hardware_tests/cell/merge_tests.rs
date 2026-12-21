@@ -181,7 +181,7 @@ struct Pair {
 
 impl Pair {
     fn golden() -> Self {
-        let quiet = super::binding::spawn_quiet();
+        let quiet = super::binding::apart_or_quiet();
         let units = [Scratch::new(), Scratch::new()];
         let records = [
             planted(&units[0], SAMPLES, "vol0a", 0),
@@ -192,7 +192,7 @@ impl Pair {
             held: [units[0].anchored(), units[1].anchored()],
             units,
             records,
-            quiet: Some(quiet),
+            quiet,
         }
     }
 
@@ -206,7 +206,7 @@ impl Pair {
     fn merged(&self, bound: Option<&str>) -> (i32, Value) {
         let _quiet = match self.quiet {
             Some(_) => None,
-            None => Some(super::binding::spawn_quiet()),
+            None => super::binding::apart_or_quiet(),
         };
         let units = [self.units[0].path(), self.units[1].path()];
         merging(self.run.path(), &units, bound)

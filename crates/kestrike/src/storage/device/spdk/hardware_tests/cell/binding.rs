@@ -916,6 +916,19 @@ pub(crate) fn spawn_quiet() -> MutexGuard<'static, u32> {
     bind::fixture::spawn_quiet()
 }
 
+/// What a fixture that opens lock files and starts no process holds for its life: nothing on a thread that took a
+/// descriptor table of its own, and the spawn guard on a thread that keeps the shared table.
+#[cfg(test)]
+pub(crate) fn apart_or_quiet() -> Option<MutexGuard<'static, u32>> {
+    bind::fixture::apart_or_quiet()
+}
+
+/// Records that the calling thread holds a descriptor a fixture opened.
+#[cfg(test)]
+pub(crate) fn opened() {
+    bind::fixture::opened();
+}
+
 /// The measure command's kinds accept a stated serial or a volume ID as a device serial.
 pub(crate) fn serial_admitted(serial: &str) -> bool {
     bind::is_serial(serial) || bind::is_volume_id(serial)

@@ -128,7 +128,11 @@ struct Cycle {
 
 impl Cycle {
     fn new() -> Self {
-        Self::under(Scratch::new())
+        let quiet = super::binding::apart_or_quiet();
+        Self {
+            _quiet: quiet,
+            ..Self::made(Scratch::new())
+        }
     }
 
     fn under(scratch: Scratch) -> Self {
