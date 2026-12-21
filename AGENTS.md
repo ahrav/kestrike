@@ -9,8 +9,16 @@ block device.
   `docs/agents/design.md`. Search for existing functionality before
   adding types or helpers. Name the safety invariant each protocol change preserves.
 - After Rust changes, run
-  `git ls-files -z --cached --others --exclude-standard '*.rs' | xargs -0 rustfmt && cargo check --workspace && cargo clippy --workspace --all-targets -- -D warnings`,
-  then only the tests for the changed code and `/doc-rigor`. Select tests by
+  `git ls-files -z --cached --others --exclude-standard '*.rs' | xargs -0 -P 0 -n 64 rustfmt --config skip_children=true && cargo check --workspace && cargo clippy --workspace --all-targets -- -D warnings`,
+  then only the tests for the changed code and `/doc-rigor`. `skip_children=true`
+  holds rustfmt to the files of the list: without it rustfmt also formats each
+  module a listed file declares, so a file is formatted once for itself and once
+  more for each file above it in the module tree. With it each file is formatted
+  once, by one of the processes `-P 0` starts, so no two of them write one file;
+  a command that splits the list over processes keeps the option. Under
+  `--check` two processes can print into one another's diff, and
+  `rustfmt --check --config skip_children=true <file>` prints one file's diff
+  whole. Select tests by
   the crate and module touched, for example
   `cargo test -p kestrike --lib -- storage::` and then
   `cargo test -p kestrike --test storage_unit -- storage::` for a change under

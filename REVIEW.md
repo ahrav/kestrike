@@ -91,7 +91,8 @@ not authorize fixes, commits, pushes, or tracker changes.
   readable usage anchors, and the last ungated baseline.
 - For Rust changes, require the format, check, clippy and module-test commands
   `AGENTS.md` lists, and documentation verification; CI runs
-  `cargo test --workspace`. Use `git ls-files -z '*.rs' | xargs -0 rustfmt --check`
+  `cargo test --workspace`. Use
+  `git ls-files -z '*.rs' | xargs -0 -P 0 -n 64 rustfmt --check --config skip_children=true`
   during read-only review.
 - Lane results count as evidence only as
   [the lane evidence rules](docs/agents/ci.md#lane-evidence-and-flaky-tests)
