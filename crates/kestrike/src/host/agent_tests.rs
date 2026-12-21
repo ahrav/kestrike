@@ -5751,8 +5751,9 @@ fn a_heartbeat_behind_a_collided_load_s_final_status_reads_its_incarnation_s_row
 /// through the same syncs, and the host reads unhealthy when the record returns.
 ///
 /// Each latch reads the row of its own volume. With a collided latch on one volume and an unloadable latch on a
-/// second, the same lagging sync leaves the second volume's row and drops the first's: a sync that let any latch
-/// keep every row would keep both, and one that let a collided latch end every latch's keeping would drop both.
+/// second, a lagging sync that finds both rows older than the grace leaves the second volume's row and drops the
+/// first's: a sync that let any latch keep every row would keep both, and one that let a collided latch end every
+/// latch's keeping would drop both.
 #[test]
 fn a_collided_load_s_latch_keeps_no_row_past_the_grace_of_a_role_the_records_stop_listing() {
     let records = [record(1, OWN, Some(11))];
@@ -5812,7 +5813,7 @@ fn a_collided_load_s_latch_keeps_no_row_past_the_grace_of_a_role_the_records_sto
     ];
     let mut agent = synced(&both, &[starting]);
     sealed_entries(&mut agent, REPORT_US, &finals, None);
-    let sealed = sealed_entries(&mut agent, late, &[], Some(&lagging));
+    let sealed = sealed_entries(&mut agent, back, &[], Some(&lagging));
     assert_eq!(sealed.len(), 2, "both latches stand");
     assert_eq!(
         (row_of(&agent, volume), row_of(&agent, other)),
