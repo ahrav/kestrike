@@ -510,12 +510,14 @@ pub unsafe extern "C" fn statx(
 "#;
 
 /// Where `SCRATCH_CHILD` is set, in a child of the case below, this case takes a directory from
-/// [`scratch`] under the label `child`, prints its path and removes it.
+/// [`scratch`] under the label `child`, writes its path to standard error and removes it. On
+/// one test thread the harness writes the case's start line to standard output with no line
+/// feed, so a path on standard output would stand behind it and start no line.
 #[test]
 fn a_scratch_child_takes_a_directory_and_prints_it() {
     if std::env::var_os(SCRATCH_CHILD).is_some() {
         let dir = scratch("child");
-        std::println!("{}", dir.display());
+        std::eprintln!("{}", dir.display());
         fs::remove_dir(&dir).unwrap();
     }
 }
