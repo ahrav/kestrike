@@ -304,13 +304,11 @@
 //! and a journal that holds neither as showing nothing. The
 //! parked process keeps its locks, so a `check` beside it answers
 //! `check:running`. Once that process has ended, a `check` answers by
-//! what it then reads, in the order of its reasons: `check:state` where
-//! the state directory is refused or cannot be locked, `check:count` where
-//! the host's count is unreadable, `check:record` where no whole `end`
-//! record stands, as behind a park that published none or whose attempt
-//! at one failed, `check:first` and `check:unequal` by the record's first
-//! count, and `check:release` only where none of the reasons ahead of it
-//! is the answer. A release held behind the proven stop, at the port's close or
+//! the first of its reasons, listed above, that then holds:
+//! `check:running` while another holder has the lock, `check:record`
+//! where no whole `end` record stands, as behind a park that published
+//! none, and `check:release` only where no reason ahead of it is the
+//! answer. A release held behind the proven stop, at the port's close or
 //! a later stage, and one of a start refused ahead of the port's attach,
 //! end the start at 1 as before.
 //!
