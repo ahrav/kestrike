@@ -11358,7 +11358,7 @@ fn an_announcement_refused_over_an_unread_ready_record_stops_the_driver() {
     let tenure = &source[source.find("\nfn tenure(").unwrap()..];
     let tenure = &tenure[..tenure.find("\n}\n").unwrap()];
     let order = [
-        "let noted = announced(base, ordinal, &record, workload_sha256);",
+        "let noted = announced_row(base, ordinal, row, workload_sha256);",
         "let parting = hand.looked();",
         "let served = tended(&mut rig, tenure, noted.is_ok(), ",
         "|| hand.asked(&parting),",
@@ -12204,7 +12204,7 @@ fn a_refused_announcement_stops_the_driver_and_hands_back_ahead_of_a_stalled_dia
     let tenure = &source[source.find("\nfn tenure(").unwrap()..];
     let tenure = &tenure[..tenure.find("\n}\n").unwrap()];
     let order = [
-        "announced(base, ordinal, &record, workload_sha256)",
+        "announced_row(base, ordinal, row, workload_sha256)",
         "tended(&mut rig, tenure, noted.is_ok(), ",
         "hand.parted(boot, &binding, stopped, (lock, until))",
         "deferred.tell()",
@@ -12878,7 +12878,7 @@ fn the_owner_s_tenure_records_the_digest_its_input_check_hashed() {
     };
     let tenure = body("\nfn tenure(");
     assert!(
-        tenure.contains("announced(base, ordinal, &record, workload_sha256)"),
+        tenure.contains("announced_row(base, ordinal, row, workload_sha256)"),
         "{tenure}"
     );
     let written = tenure.matches("readied(").count() + tenure.matches("ready_name(").count();
@@ -14452,7 +14452,7 @@ fn the_tenure_hands_back_through_its_hand_with_the_admitted_record() {
         &hunk[..hunk.find(to).unwrap()]
     };
     let untaken = hunk("ifletErr(refused)=taken(", "letauthorities=");
-    let unplaced = hunk("letarena=matcharena(", "letguard=");
+    let unplaced = hunk("letarena=matchcell_arena(", "letguard=");
     let relinquished = concat!(
         "matchrelinquished(dir,(ordinal,&boot,hand.early),&refused,unbound(env))",
         "{true=>hand.back(lock,Some(&binding),false),false=>drop(lock),}returnfalse;}",
@@ -19546,7 +19546,7 @@ fn an_owner_reaches_its_hand_back_and_its_end_record_ahead_of_a_stalled_diagnost
     let order = [
         "open(&mut rig, dir, shape, &storages",
         "reported(&mut rig.started);",
-        "announced(base, ordinal, &record, workload_sha256)",
+        "announced_row(base, ordinal, row, workload_sha256)",
         "tended(&mut rig, tenure, noted.is_ok(), ",
         "hand.parted(boot, &binding, stopped, (lock, until))",
         "deferred.tell()",
