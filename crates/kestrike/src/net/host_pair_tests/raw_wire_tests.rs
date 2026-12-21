@@ -5053,7 +5053,9 @@ fn bounds(text: &str) -> Vec<&str> {
 /// notes at a part's begin read and at its end read are equal, so no read of either port and no datagram of
 /// the exchange stands inside a part's clocks, and the bounds around the parts used each read once. At the
 /// clock read ahead of a part's begin read, which is the ask's, the responder's read is made and the pinger's
-/// own is not: the own read stands behind the exchange, next to the begin read. A count is written as it was
+/// own is not: the own read stands behind the exchange, next to the begin read. At the clock read behind a
+/// part's end read, which is the ask's as well, both reads of that bound are made: the pinger's own stands
+/// ahead of the exchange, next to the end read. A count is written as it was
 /// read, whole and at its place: the two bounds of the part `hit` hold counts up to the greatest of 64 bits,
 /// some lower behind the part than ahead of it and some higher, and each line holds its own read's. A read
 /// behind a script's eighth fails the case.
@@ -5115,6 +5117,9 @@ fn a_rate_part_s_lines_hold_both_ports_reads_at_its_bounds_and_its_clocks_hold_n
         assert_eq!(noted(part.begin_us - 1000), asked, "{} is asked", part.name);
         assert_eq!(noted(part.begin_us), ahead, "{} begins", part.name);
         assert_eq!(noted(part.ended()), ahead, "{} ends", part.name);
+        let behind = [7 - used, 7 - used, used + 1, used + 1];
+        let next = noted(part.ended() + 1000);
+        assert_eq!(next, behind, "{} is asked behind", part.name);
     }
     assert_eq!(notes.borrow().last().unwrap().1, [0, 0, 8, 8]);
     assert!(!text.lines().nth(1).unwrap().contains("counters"));
