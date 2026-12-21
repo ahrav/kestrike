@@ -287,6 +287,38 @@ impl HeldDirectory {
         self.openat(c".", libc::O_TMPFILE | libc::O_WRONLY, mode)
     }
 
+    /// `inherits_acl` answers whether the held directory carries a default ACL, the attribute
+    /// `system.posix_acl_default`. A file system applies a directory's default ACL to a file created there in
+    /// the umask's place.
+    ///
+    /// # Errors
+    ///
+    /// `inherits_acl` returns `Ok(false)` when `getxattr` sets `errno` to `ENODATA` or `EOPNOTSUPP` and
+    /// propagates every other `getxattr` error.
+    pub(crate) fn inherits_acl(&self) -> io::Result<bool> {
+        let at = CString::new(format!("/proc/thread-self/fd/{}", self.0.as_raw_fd()))
+            .expect("a decimal descriptor path holds no NUL byte");
+        // SAFETY: the path and the attribute's name are NUL-terminated and outlive the call, the borrow of
+        // `self` keeps the descriptor the path names open through it, and a null buffer of size 0 asks for the
+        // attribute's size alone.
+        let size = unsafe {
+            libc::getxattr(
+                at.as_ptr(),
+                c"system.posix_acl_default".as_ptr(),
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        if size >= 0 {
+            return Ok(size > 0);
+        }
+        let error = io::Error::last_os_error();
+        match error.raw_os_error() {
+            Some(libc::ENODATA | libc::EOPNOTSUPP) => Ok(false),
+            _ => Err(error),
+        }
+    }
+
     /// `link` creates a hard link named `name` to `file` in the held directory. It calls `linkat` on the
     /// descriptor's `/proc/thread-self/fd` path with `AT_SYMLINK_FOLLOW`. An existing entry at `name`, a dangling
     /// symbolic link included, makes `linkat` fail with `EEXIST` and stays unchanged.

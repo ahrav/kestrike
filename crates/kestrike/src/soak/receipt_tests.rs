@@ -399,6 +399,28 @@ fn a_new_receipt_has_the_mode_of_a_create_under_the_calling_thread_s_umask_read_
     });
 }
 
+#[test]
+fn a_directory_that_makes_no_unnamed_file_refuses_with_the_requirement_and_the_two_acts() {
+    let path = Path::new("/receipts/fresh");
+    for code in [libc::EOPNOTSUPP, libc::EISDIR] {
+        let error = io::Error::from_raw_os_error(code);
+        assert_eq!(
+            unstaged(path, &error),
+            format!(
+                "receipt: /receipts/fresh: a receipt that does not exist yet needs a directory whose file \
+                 system makes a file with no name (O_TMPFILE): {error}; create the file first, which the run \
+                 then opens and empties, or name a directory of another file system"
+            ),
+            "the refusal behind `openat` error {code}"
+        );
+    }
+    assert_eq!(
+        unstaged(path, &io::Error::from_raw_os_error(libc::ENOSPC)),
+        "/receipts/fresh cannot be created",
+        "the refusal behind another `openat` error"
+    );
+}
+
 const DEFAULT_ACL: &std::ffi::CStr = c"system.posix_acl_default";
 
 /// `system.posix_acl_default` stores version 2 followed by owner, owning-group and other entries. Each entry
@@ -411,6 +433,12 @@ const OWNER_ALONE: [u8; 28] = [
 const GROUP_WRITES: [u8; 28] = [
     2, 0, 0, 0, 1, 0, 6, 0, 255, 255, 255, 255, 4, 0, 6, 0, 255, 255, 255, 255, 32, 0, 4, 0, 255,
     255, 255, 255,
+];
+/// `NAMED_GROUP` is `user::rw-,group::---,group:1300:r--,mask::r--,other::---` in the layout of [`OWNER_ALONE`]. The
+/// named group's entry holds the group's ID.
+const NAMED_GROUP: [u8; 44] = [
+    2, 0, 0, 0, 1, 0, 6, 0, 255, 255, 255, 255, 4, 0, 0, 0, 255, 255, 255, 255, 8, 0, 4, 0, 20, 5,
+    0, 0, 16, 0, 4, 0, 255, 255, 255, 255, 32, 0, 0, 0, 255, 255, 255, 255,
 ];
 
 fn default_acl(directory: &Path, acl: &[u8]) -> io::Result<()> {
@@ -433,16 +461,21 @@ fn default_acl(directory: &Path, acl: &[u8]) -> io::Result<()> {
 }
 
 /// With a directory default ACL, the file system derives a new file's permissions from the requested mode and
-/// the ACL. Receipt creation requests `0o666 & !umask`, so the receipt's mode equals the control's `& !umask`.
+/// the ACL, in the umask's place. Receipt creation requests `0o666` there, so the receipt's mode equals the control's.
 #[test]
 fn a_new_receipt_in_a_directory_with_a_default_acl_holds_no_permission_that_acl_withholds() {
     use crate::bind::fixture::{not_run, run_body};
     use std::os::unix::fs::MetadataExt;
     let id = "soak::receipt::tests::a_new_receipt_in_a_directory_with_a_default_acl_holds_no_permission_that_acl_withholds";
     run_body(id, Duration::from_secs(10), || {
-        let rows = [
-            ("user::rw-,group::---,other::---", OWNER_ALONE, 0o022),
-            ("user::rw-,group::rw-,other::r--", GROUP_WRITES, 0o027),
+        let rows: [(&str, &[u8], u32); 3] = [
+            ("user::rw-,group::---,other::---", &OWNER_ALONE, 0o022),
+            ("user::rw-,group::rw-,other::r--", &GROUP_WRITES, 0o027),
+            (
+                "user::rw-,group::---,group:1300:r--,mask::r--,other::---",
+                &NAMED_GROUP,
+                0o077,
+            ),
         ];
         let octal = |mode: u32| format!("{mode:04o}");
         let mut seen = Vec::new();
@@ -453,7 +486,7 @@ fn a_new_receipt_in_a_directory_with_a_default_acl_holds_no_permission_that_acl_
             let outside = state.with_extension("receipts");
             fs::create_dir(&outside).unwrap();
             let (receipt, control) = (outside.join("fresh"), outside.join("control"));
-            let set = default_acl(&outside, &stored).map_err(|error| error.raw_os_error());
+            let set = default_acl(&outside, stored).map_err(|error| error.raw_os_error());
             let opened = set.is_ok().then(|| {
                 let created = fs::OpenOptions::new()
                     .write(true)
@@ -483,7 +516,8 @@ fn a_new_receipt_in_a_directory_with_a_default_acl_holds_no_permission_that_acl_
             seen,
             [
                 (rows[0].0, octal(0o022), Ok(()), took(0o600, 0o600)),
-                (rows[1].0, octal(0o027), Ok(()), took(0o664, 0o640)),
+                (rows[1].0, octal(0o027), Ok(()), took(0o664, 0o664)),
+                (rows[2].0, octal(0o077), Ok(()), took(0o640, 0o640)),
             ],
             "(the directory's default ACL, the umask, the ACL was set, (the receipt's open, the mode of [a file \
              created there with `O_CREAT | O_EXCL` and 0666, the published receipt]))"

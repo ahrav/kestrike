@@ -25,6 +25,15 @@
 //! even when it fails later. That store stays with the bound volume for the
 //! volume's whole life; a store refusal exits 2 before any device access.
 //!
+//! `KESTRIKE_SOAK_RECEIPT` names the line-oriented receipt file.
+//! The soak run opens the receipt after it acquires the state directory's owner lock and before it accesses a device.
+//! The open truncates an existing regular file, and a refusal after the open leaves that file empty.
+//! When the path names no entry, the open creates the receipt with `O_TMPFILE` and links it at the name after its checks, so a refusal before the link leaves no entry.
+//! When the destination file system rejects `O_TMPFILE`, the error directs the user to precreate the receipt or choose a receipt path on a file system that supports `O_TMPFILE`.
+//! Receipt creation requests mode `0666`. The umask clears permission bits unless the directory has a default ACL, in which case the receipt inherits that ACL with permissions limited by `0666`.
+//! `/dev/stdout` and `/dev/stderr` open when they name a regular file, a pipe with a reader, or a terminal.
+//! The open refuses `/dev/stdout` and `/dev/stderr` when they name a socket, as under a service manager that connects the stream to its journal.
+//!
 //! With 4 KiB reservation buffers, the soak run maps four 2 MiB hugepages on NUMA node 0 for its DMA arena. Larger buffers require additional hugepages when the arena exceeds 8 MiB.
 //! In IOMMU mode the arena's registration requires a memlock limit of at least the arena's extent, 8 MiB for four hugepages.
 //!

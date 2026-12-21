@@ -60,7 +60,8 @@ impl Locked<'_> {
     /// - `receipt: /proc/thread-self/status: <error>` when the receipt name is absent and reading the calling
     ///   thread's umask fails.
     /// - `receipt: <path>: a receipt that does not exist yet needs a directory whose file system makes a file with
-    ///   no name (O_TMPFILE): <error>` when creating the unnamed file fails with `EOPNOTSUPP` or `EISDIR`.
+    ///   no name (O_TMPFILE): <error>; create the file first, which the run then opens and empties, or name a
+    ///   directory of another file system` when creating the unnamed file fails with `EOPNOTSUPP` or `EISDIR`.
     /// - `receipt: publishing <path>: <error>` when the link at the receipt name fails with an error other than
     ///   `EEXIST`.
     pub fn open_receipt(&self, path: &Path) -> Result<File, String> {
@@ -231,11 +232,18 @@ impl<'p> Entry<'p> {
         Ok(())
     }
 
-    /// `mask` records the calling thread's umask before staging.
+    /// `mask` records the calling thread's umask before staging. `stage` requests `0o666` where the receipt's
+    /// directory carries a default ACL, which the file system applies in the umask's place, and `0o666 & !mask`
+    /// elsewhere, so the staged file takes the mode of a file created at the name with `O_CREAT` and `0o666`.
     fn stage(&self, mask: u32) -> io::Result<File> {
         #[cfg(test)]
         STAGE_CALLS.set(STAGE_CALLS.get() + 1);
-        self.directory.unnamed_with(0o666 & !mask)
+        let mode = if self.directory.inherits_acl()? {
+            0o666
+        } else {
+            0o666 & !mask
+        };
+        self.directory.unnamed_with(mode)
     }
 
     /// `published` opens the receipt's name as the link itself and compares the opened entry with `file` by
@@ -274,7 +282,8 @@ fn unstaged(path: &Path, error: &io::Error) -> String {
     match error.raw_os_error() {
         Some(libc::EOPNOTSUPP | libc::EISDIR) => format!(
             "receipt: {}: a receipt that does not exist yet needs a directory whose file system makes a file with \
-             no name (O_TMPFILE): {error}",
+             no name (O_TMPFILE): {error}; create the file first, which the run then opens and empties, or name a \
+             directory of another file system",
             path.display()
         ),
         _ => format!("{} cannot be created", path.to_string_lossy()),
