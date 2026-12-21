@@ -71,25 +71,67 @@ fn ranged(value: Option<&Value>) -> Option<u64> {
     }
 }
 
+/// `stands` says what stands in the place of a member that has no reading, for the end of a
+/// refusal's sentence: that the member is absent, or the JSON type of what it holds.
+fn stands(value: Option<&Value>) -> &'static str {
+    match value {
+        None => "it is absent",
+        Some(Value::Null) => "it is null",
+        Some(Value::Bool(_)) => "it is true or false",
+        Some(Value::Integer(_) | Value::Float(_)) => "it is a number",
+        Some(Value::String(_)) => "it is a text",
+        Some(Value::Array(_)) => "it is a list",
+        Some(Value::Object(_)) => "it is an object",
+    }
+}
+
+/// `unfilled` is [`stands`] for a member that [`filled`] gives no text for: a text there is
+/// blank or holds a lone surrogate.
+fn unfilled(value: Option<&Value>) -> &'static str {
+    match value {
+        Some(Value::String(text)) if text.to_str().is_some() => "it is blank",
+        Some(Value::String(_)) => "it holds a lone surrogate",
+        other => stands(other),
+    }
+}
+
+/// `unranged` is [`stands`] for a member that [`ranged`] gives no integer for: a number there
+/// lies outside 0 to 2^64 - 1 or is no integer.
+fn unranged(value: Option<&Value>) -> &'static str {
+    match value {
+        Some(Value::Integer(_)) => "it lies outside 0 to 2^64 - 1",
+        Some(Value::Float(_)) => "it is no integer",
+        other => stands(other),
+    }
+}
+
 fn object<'v>(value: Option<&'v Value>, at: &str) -> Result<&'v Object, String> {
     match value {
         Some(Value::Object(object)) => Ok(object),
-        _ => Err(format!("{at} is no object")),
+        other => Err(format!("{at} is no object: {}", stands(other))),
     }
 }
 
 fn string<'o>(object: &'o Object, at: &str, key: &str) -> Result<&'o str, String> {
-    filled(object.get(key)).ok_or_else(|| format!("{at} holds no text `{key}`"))
+    let value = object.get(key);
+    filled(value).ok_or_else(|| format!("{at} holds no text `{key}`: {}", unfilled(value)))
 }
 
 fn number(object: &Object, at: &str, key: &str) -> Result<u64, String> {
-    ranged(object.get(key)).ok_or_else(|| format!("{at} holds no number `{key}` from 0 up"))
+    let value = object.get(key);
+    let unread = || {
+        format!(
+            "{at} holds no number `{key}` from 0 up: {}",
+            unranged(value)
+        )
+    };
+    ranged(value).ok_or_else(unread)
 }
 
 fn list<'v>(object: &'v Object, at: &str, key: &str) -> Result<&'v [Value], String> {
     match object.get(key) {
         Some(Value::Array(items)) => Ok(items),
-        _ => Err(format!("{at} holds no list `{key}`")),
+        other => Err(format!("{at} holds no list `{key}`: {}", stands(other))),
     }
 }
 
@@ -107,38 +149,46 @@ fn texts(object: &Object, at: &str, key: &str) -> Result<Vec<String>, String> {
 /// `exercises.jsonl` beside `run`, a text or an integer from 0 to 2^64 - 1, and no `id`; a ruled
 /// decision holds `record` reading `decisions.jsonl` beside `id`, a text, and no `run`. The
 /// clause names `record` first, which says which of the two the entry is, then that form's own
-/// member, then `shows`.
+/// member, then `shows`, and ends on what stands in the place of a member with no reading.
 fn unformed(entry: &Value) -> Option<String> {
     let Value::Object(entry) = entry else {
-        return Some("it is no object".to_owned());
+        return Some(format!("it is no object: {}", stands(Some(entry))));
     };
-    let (run, id) = (entry.get("run"), entry.get("id"));
-    let counted = filled(run).is_some() || ranged(run).is_some();
-    let lacks = match filled(entry.get("record")) {
-        None => "it holds no text `record`",
+    let (run, id, shows) = (entry.get("run"), entry.get("id"), entry.get("shows"));
+    let cited = entry.get("record");
+    let lacks = match filled(cited) {
+        None => format!("it holds no text `record`: {}", unfilled(cited)),
         Some("exercises.jsonl") if id.is_some() => {
-            "it cites `exercises.jsonl` and holds an `id`, which a ruled decision holds"
+            "it cites `exercises.jsonl` and holds an `id`, which a ruled decision holds".to_owned()
         }
-        Some("exercises.jsonl") if !counted => {
-            "it cites `exercises.jsonl` and holds no `run` that is a text or an integer from 0 up"
+        // A run is a text or an integer, so what stands in its place is neither's reading.
+        Some("exercises.jsonl") if filled(run).is_none() && ranged(run).is_none() => {
+            let found = match run {
+                Some(Value::String(_)) => unfilled(run),
+                other => unranged(other),
+            };
+            format!(
+                "it cites `exercises.jsonl` and holds no `run` that is a text or an integer from \
+                 0 up: {found}"
+            )
         }
         Some("decisions.jsonl") if run.is_some() => {
             "it cites `decisions.jsonl` and holds a `run`, which a counted exercise run holds"
+                .to_owned()
         }
-        Some("decisions.jsonl") if filled(id).is_none() => {
-            "it cites `decisions.jsonl` and holds no text `id`"
-        }
-        Some("exercises.jsonl" | "decisions.jsonl") if filled(entry.get("shows")).is_none() => {
-            "it holds no text `shows`"
+        Some("decisions.jsonl") if filled(id).is_none() => format!(
+            "it cites `decisions.jsonl` and holds no text `id`: {}",
+            unfilled(id)
+        ),
+        Some("exercises.jsonl" | "decisions.jsonl") if filled(shows).is_none() => {
+            format!("it holds no text `shows`: {}", unfilled(shows))
         }
         Some("exercises.jsonl" | "decisions.jsonl") => return None,
         Some(other) => {
-            return Some(format!(
-                "its `record` reads `{other}`, neither `exercises.jsonl` nor `decisions.jsonl`"
-            ));
+            format!("its `record` reads `{other}`, neither `exercises.jsonl` nor `decisions.jsonl`")
         }
     };
-    Some(lacks.to_owned())
+    Some(lacks)
 }
 
 /// `taken` reads the member at the place `index` of `steps`, counted from 0. A sentence on the
@@ -152,7 +202,8 @@ fn taken(value: &Value, index: usize) -> Result<Taken, String> {
     let place = format!("`precondition` of {at}");
     let precondition = object(step.get("precondition"), &place)?;
     let Some(Value::Bool(holds)) = precondition.get("holds") else {
-        return Err(format!("{place} holds no true or false `holds`"));
+        let found = stands(precondition.get("holds"));
+        return Err(format!("{place} holds no true or false `holds`: {found}"));
     };
     string(precondition, &place, "reading")?;
     string(step, at, "taken_at")?;

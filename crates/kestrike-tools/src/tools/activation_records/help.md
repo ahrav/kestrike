@@ -90,7 +90,8 @@ its signer:
   so has one that holds the other form's `id` or `run`. The line ends on what keeps the entry
   from both forms, the first of: a `record` that is no text or reads another file's name, which
   the line quotes; the `run` or the `id` at fault under the file the entry cites; a `shows` that
-  is no text. A step with several such entries gets one line that counts them and says this of
+  is no text. Where a member has no reading it says what stands in its place, as a line of
+  exit 2 does. A step with several such entries gets one line that counts them and says this of
   the first;
 - a `handed_to` that holds other than each role slot of the marked step's Action item once, with
   or without its braces, so a person's name among them;
@@ -113,7 +114,9 @@ Exit 2 prints one line on standard error where the record or the runbook gives n
   a number behind it under another key than `step11`, or holds a member other than `step11`,
   outside an evidence entry, that is absent, or one that is blank, a text with a lone surrogate,
   an integer outside 0 to 2^64 - 1 or of another JSON type than its form. The line names the
-  first such member. It names a member of `steps` by its place in the list, counted from 0,
+  first such member and ends on what stands in its place: that it is absent, blank, a text
+  with a lone surrogate, a number outside the range or no integer, or the JSON type it has.
+  It names a member of `steps` by its place in the list, counted from 0,
   and by the step that member names, as in "item 3 of `steps`, the member of step 4,": the
   place is no step's number. A member whose `step` gives no number has its place alone. The
   tree's reservation

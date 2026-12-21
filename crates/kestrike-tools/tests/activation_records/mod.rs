@@ -240,7 +240,7 @@ const TABLE: [Row; 29] = [
         "step 3 holds evidence entry 1, neither a counted exercise run nor a ruled decision: its `record` reads `notes.txt`, neither `exercises.jsonl` nor `decisions.jsonl`",
     ]),
     refusal("a ruled decision whose id is a number, as a run's may be", &[(&["steps", "0", "evidence", "1", "id"], Some("4"))], &[
-        "step 1 holds evidence entry 2, neither a counted exercise run nor a ruled decision: it cites `decisions.jsonl` and holds no text `id`",
+        "step 1 holds evidence entry 2, neither a counted exercise run nor a ruled decision: it cites `decisions.jsonl` and holds no text `id`: it is a number",
     ]),
     refusal("a step ahead that stands twice, in the place of the next", &[(&["steps", "7", "step"], Some("7"))], &[
         "step 7 stands 2 times in `steps`",
