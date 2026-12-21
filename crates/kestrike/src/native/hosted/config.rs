@@ -19,7 +19,7 @@ use super::super::bringup::DataplaneConfig;
 use super::super::burst::Burst;
 use super::super::dataplane::SOURCE_PORTS;
 use super::super::dma::DmaPolicy;
-use super::super::ena::{EnaPort, holds_frame};
+use super::super::ena::{EnaPort, MTU, holds_frame};
 use super::super::env::hugedir;
 use super::super::mempool::mbuf_room;
 use super::super::wire::ports_in_range;
@@ -301,15 +301,16 @@ impl ConfigError {
     }
 }
 
-/// The refusal as one line for a log. THE LINE OPENS WITH THE FIELD: it starts with the path [`field`](ConfigError::field) gives and then states the rule the value broke. Where the rule reads another field of [`Config`], the line names that field by its path, so a reader of the line alone knows which values to compare, and a bound the engine or the native code holds as a constant stands in the line as its number. A refusal of the arena's validator, and one of the endpoint's validator that this module has no words for, stands in the line as the validator's own error.
+/// The refusal as one line for a log. THE LINE OPENS WITH THE FIELD: it starts with the path [`field`](ConfigError::field) gives and then states the rule the value broke. Where the rule reads another field of [`Config`], the line names that field by its path, so a reader of the line alone knows which values to compare, and where this module or a validator it calls holds a bound as a constant, the line states its number. A refusal of the arena's validator, and one of the endpoint's validator that this module has no words for, stands in the line as the validator's own error.
 impl std::fmt::Display for ConfigError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}: ", self.field())?;
         match self {
             Self::Arena(BufferConfigError::EmptyNodeMask) => f.write_str("the mask names no node"),
-            Self::Arena(refused) => {
-                write!(f, "the arena's validator refused the pools as {refused:?}")
-            }
+            Self::Arena(refused) => write!(
+                f,
+                "the arena's validator refused the pools, against the page size `dataplane.page`, as {refused:?}"
+            ),
             Self::Recovery => {
                 f.write_str("the deadline of an in-place recovery of the port is zero")
             }
@@ -373,10 +374,10 @@ impl std::fmt::Display for ConfigError {
                 "the bootstrap resends do not exceed the engine's CONFIRM repeats, {CONFIRM_REPEATS}"
             ),
             Self::BootstrapRetry => f.write_str(
-                "the client's opening time, one more than `clients.bootstrap_attempts` times this value, is zero or past the range of a count of microseconds",
+                "the client's opening time, (`clients.bootstrap_attempts` + 1) times this value, is zero or past the range of a count of microseconds",
             ),
             Self::BackoffCeiling => f.write_str(
-                "the ceiling is below the client's opening time, one more than `clients.bootstrap_attempts` times `clients.bootstrap_retry_us`",
+                "the ceiling is below the client's opening time, (`clients.bootstrap_attempts` + 1) times `clients.bootstrap_retry_us`",
             ),
             Self::SilenceFloor => f.write_str(
                 "the floor is below the larger of `clients.fetch.retry_us` and `clients.upload.retry_us`",
@@ -387,7 +388,8 @@ impl std::fmt::Display for ConfigError {
             ),
             Self::PacketRoom(kind) => write!(
                 f,
-                "the buffers of the `{kind:?}` pool have a room the native code refuses"
+                "a `{kind:?}` buffer's length gives no packet layout, or a room with the native headroom above {} bytes, or, for `PacketReceive`, a room that holds no frame of the port's MTU, {MTU} bytes",
+                u16::MAX
             ),
             Self::EntryRoom => f.write_str(
                 "`metadata_cap` and `body_cap` are both zero, so an entry's buffer would hold no byte",

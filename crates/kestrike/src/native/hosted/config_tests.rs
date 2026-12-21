@@ -614,7 +614,7 @@ fn a_refusal_s_line_names_each_field_its_rule_reads_and_each_constant_bound() {
     );
     assert_eq!(
         line(|config| config.backoff_ceiling_us = open_us(&config.clients[0]) - 1),
-        "backoff_ceiling_us: the ceiling is below the client's opening time, one more than `clients.bootstrap_attempts` times `clients.bootstrap_retry_us`"
+        "backoff_ceiling_us: the ceiling is below the client's opening time, (`clients.bootstrap_attempts` + 1) times `clients.bootstrap_retry_us`"
     );
     assert_eq!(
         line(|config| config.silence_floor_us = retry_us(&config.clients[0]) - 1),
@@ -633,8 +633,12 @@ fn a_refusal_s_line_names_each_field_its_rule_reads_and_each_constant_bound() {
         "clients.caps: `slots` is zero or above 65536"
     );
     assert_eq!(
-        line(|config| config.dataplane.pools.clear()),
-        "dataplane.pools: the arena's validator refused the pools as NoPools"
+        line(|config| resize(config, PoolKind::PacketHeader, 5_000)),
+        "dataplane.pools: the arena's validator refused the pools, against the page size `dataplane.page`, as MisalignedBufferLen { kind: PacketHeader, buffer_len: 5000 }"
+    );
+    assert_eq!(
+        line(|config| resize(config, PoolKind::PacketHeader, 128 << 10)),
+        "dataplane.pools: a `PacketHeader` buffer's length gives no packet layout, or a room with the native headroom above 65535 bytes, or, for `PacketReceive`, a room that holds no frame of the port's MTU, 9001 bytes"
     );
     assert_eq!(
         line(|config| config.mappings = PathBuf::from("bind/mappings")),

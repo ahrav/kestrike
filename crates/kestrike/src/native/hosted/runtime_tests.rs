@@ -783,7 +783,7 @@ fn a_failed_stage_returns_its_error_with_every_release_run() {
     assert_eq!(release.expect("the release ran to its end").stages, RELEASE);
 }
 
-/// A refused start's printed line says what a reader of a service's log acts on. A refused configuration's line holds the configuration's own line, which opens with the field, behind the words that no native step ran, and it leaves a service through `?` as a boxed error. A second start's line says that no native step ran. A refused stage's line names the stage and the cause and then says what the process owes, by the release: that it ran to its end; that it is held with no device left to reach the memory it keeps, behind the port's proven stop or with no port attached, so the process may end; or that it is held with the port's stop unproven, so the process is to stay alive.
+/// A refused start's printed line says what a reader of a service's log acts on. A refused configuration's line holds the configuration's own line, which opens with the field, behind the words that no native step ran, and it leaves a service through `?` as a boxed error. A start behind one that failed at the wire's stage reads `Started`, and its line names the failed start among the starts that spend the process's one environment: the case rejects a line that says a runtime was started, which that process never had. A refused stage's line names the stage and the cause and then says what the process owes, by the release: that it ran to its end; that it is held with no device left to reach the memory it keeps, behind the port's proven stop or with no port attached, so the process may end; or that it is held with the port's stop unproven, so the process is to stay alive.
 ///
 /// Two of the planted holds stand behind a start refused at the burst, which ran the port's attach: in both the release ran the port's stop stage, and only where the port's close refuses did it run the registration's undo behind it. The case rejects a line that takes the port's stop stage among the stages that ran for the proof, and so tells a process whose device may still reach its memory that it may end. The third hold stands behind a start refused at the registration, ahead of the port's attach: the case rejects a line that reads every hold with no undo as the device's.
 #[cfg_attr(
@@ -800,17 +800,20 @@ fn a_refused_start_s_line_says_what_the_process_owes() {
         Box::new(refused.expect("a configuration of no pool is refused"));
     assert_eq!(
         boxed.to_string(),
-        "the configuration is refused ahead of any native step: dataplane.pools: the arena's validator refused the pools as NoPools"
+        "the configuration is refused ahead of any native step: dataplane.pools: the arena's validator refused the pools, against the page size `dataplane.page`, as NoPools"
     );
-    assert_eq!(
-        StartError::Started.to_string(),
-        "the process already started a runtime, or a start is under way; this call took no native step"
-    );
-
     let refused = scene.start(config(), Some(bringup::Stage::Wire), None);
     assert_eq!(
         refused.err().expect("the wire's stage refuses").to_string(),
         "the stage Dataplane(Wire) refused as Dataplane(Wire(Ports)); the release ran to its end"
+    );
+    // The start refused at the wire spent the process's one environment and started no runtime: a further start reads `Started`, and its line says so of a failed start.
+    let again = scene.start(config(), None, None).err();
+    assert_eq!(
+        again
+            .expect("a start behind a spent environment")
+            .to_string(),
+        "an earlier start in this process spent or still holds the process's one native environment: a runtime that ran, a start that failed behind the environment's initialization or kept a mapping, or a start under way; this call took no native step"
     );
 
     // The line of a start refused at `fail` whose release meets `fault`.

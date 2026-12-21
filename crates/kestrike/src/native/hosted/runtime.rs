@@ -131,7 +131,7 @@ impl StartError {
     }
 }
 
-/// The refusal as one line for a log. A refused configuration reads as [`ConfigError`]'s line, which opens with the field to correct. A refused stage reads its stage and its cause as their types print them, and then THE LINE SAYS WHAT THE PROCESS OWES: that the release ran to its end; that it is held with no device left to reach the memory it keeps, so the process may end; or that it is held with the port's stop unproven, so the process is to stay alive until the host or the device is confirmed contained from outside. The line tells the last two apart by `held_unproven`, the reading the client program parks by, and not by the port's stop stage among the stages that ran, which shows a proof given and none accepted.
+/// The refusal as one line for a log. A refused configuration's line says that no native step ran and then holds [`ConfigError`]'s line, which opens with the field to correct. A refused stage reads its stage and its cause as their types print them, and then THE LINE SAYS WHAT THE PROCESS OWES: that the release ran to its end; that it is held with no device left to reach the memory it keeps, so the process may end; or that it is held with the port's stop unproven, so the process is to stay alive until the host or the device is confirmed contained from outside. The line tells the last two apart by `held_unproven`, the reading the client program parks by, and not by the port's stop stage among the stages that ran, which shows a proof given and none accepted.
 impl std::fmt::Display for StartError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let refusal = match self {
@@ -143,7 +143,7 @@ impl std::fmt::Display for StartError {
             }
             Self::Started => {
                 return f.write_str(
-                    "the process already started a runtime, or a start is under way; this call took no native step",
+                    "an earlier start in this process spent or still holds the process's one native environment: a runtime that ran, a start that failed behind the environment's initialization or kept a mapping, or a start under way; this call took no native step",
                 );
             }
             Self::Stage(refusal) => refusal,
