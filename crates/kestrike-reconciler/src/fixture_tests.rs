@@ -75,6 +75,27 @@ fn a_fixture_takes_no_path_an_entry_holds_and_leaves_each_such_entry() {
     );
 }
 
+/// Two fixtures of one name that live at once are two directories: a file in the first stands through the
+/// creation and the drop of the second. A fixture whose path two calls of one name share in one process fails
+/// the case, whether it clears the path ahead of the creation, stops at the taken name, or removes the shared
+/// directory at the second's drop.
+#[test]
+fn two_live_fixtures_of_one_name_are_two_directories() {
+    let first = Scratch::new("twice");
+    let file = first.path().join(MARKER);
+    fs::write(&file, b"").unwrap();
+    let second = Scratch::new("twice");
+    let apart = second.path() != first.path();
+    let through_creation = file.is_file();
+    drop(second);
+    assert_eq!(
+        (apart, through_creation, file.is_file()),
+        (true, true, true),
+        "left: whether the two paths differ, and whether the first's file stands behind the second's creation \
+         and behind its drop"
+    );
+}
+
 /// A drop leaves a directory that took the fixture's path. The case moves the acquired directory aside, makes
 /// another directory with a marker at its path and drops the fixture: the marker stands. A drop that removes
 /// the tree at the path, whichever directory stands there, removes the marker.
@@ -93,6 +114,29 @@ fn a_drop_leaves_a_directory_that_replaced_the_acquired_one() {
         marker.is_file(),
         "the drop removed {}, in a directory the fixture never acquired",
         marker.display()
+    );
+}
+
+/// A drop leaves a link that took the fixture's path, also where the link names the acquired directory. The
+/// case moves the acquired directory aside, puts a link to it at its path and drops the fixture: the link
+/// stands as a link, and the directory it names stands. A drop that reads the path through the link finds the
+/// acquired directory's two numbers and removes the link.
+#[test]
+fn a_drop_leaves_a_link_at_its_path_to_the_acquired_directory() {
+    let aside = Scratch::new("linked-aside");
+    let scratch = Scratch::new("linked");
+    let path = scratch.path().to_owned();
+    let moved = fs::canonicalize(aside.path()).unwrap().join("acquired");
+    fs::rename(&path, &moved).unwrap();
+    symlink(&moved, &path).unwrap();
+    drop(scratch);
+    let linked = fs::symlink_metadata(&path).is_ok_and(|found| found.is_symlink());
+    let _ = fs::remove_file(&path);
+    assert_eq!(
+        (linked, moved.is_dir()),
+        (true, true),
+        "left: whether the link stands at {} as a link, and whether the directory it names stands",
+        path.display()
     );
 }
 
