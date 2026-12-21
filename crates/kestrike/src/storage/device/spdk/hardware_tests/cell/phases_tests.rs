@@ -18,7 +18,7 @@ use super::owner::{CellRig, Cut, Opened, Refused, Shape, Turn};
 use super::owner_tests::{Exchange, Scratch};
 use super::phases::{
     Bench, FLOOR, PHASES, Peer, Plan, Ran, Runner, Step, Stretch, WATCH, five_phases, gate_turn,
-    gated, packet_bytes, released,
+    gated, packet_bytes,
 };
 use super::samples::{FILE_LIMIT, LINE_LIMIT, Samples, row_bytes, unwritten};
 use super::sim::Sim;
@@ -31,6 +31,16 @@ use crate::storage::os::{LinuxPlatform, OsCode, Platform};
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::warm_cycle::{Captured, Patience, Rig, RigVolume};
 use crate::storage::{BufferArena, Operation, ReadEvent, ServingAuthority, Storage};
+
+/// `released` maps successful waits to `Ok(())` so tests can compare outcomes while retaining each `Cut`.
+fn released(
+    step: &mut Step,
+    word: &str,
+    clock: (&mut dyn FnMut() -> Option<u64>, u64),
+    turn: &mut dyn FnMut(),
+) -> Result<(), Cut> {
+    super::phases::released(step, word, clock, turn).map(drop)
+}
 
 pub(crate) const TAPE: &str =
     include_str!("../../../../../../../kestrike-tools/tests/measure/tape.jsonl");
@@ -3980,6 +3990,7 @@ fn the_ready_capture_and_the_starter_s_line_read_stop_at_their_byte_and_time_bou
 pub(crate) enum Release {
     Now,
     Stepped,
+    Held(Duration),
     Closed,
 }
 
@@ -4007,6 +4018,10 @@ fn starter(
         }
         match act {
             Release::Now | Release::Stepped => release.write_all(line.as_bytes()).unwrap(),
+            Release::Held(held) => {
+                std::thread::sleep(held);
+                release.write_all(line.as_bytes()).unwrap();
+            }
             Release::Closed => break,
         }
     }
@@ -4126,6 +4141,37 @@ fn a_gated_run_released_ahead_makes_two_readings_a_wait_ahead_of_each_phase_s_fi
         );
         assert_eq!(read, stated, "{}", gated.name);
     }
+}
+
+/// The saturation-to-restart interval includes both the clean stop and any restart gate wait.
+fn stop_us(ran: &Ran) -> u64 {
+    let (_, _, phases) = form(ran.samples.text());
+    let phase = |name: &str| phases.iter().find(|phase| phase.name == name).unwrap();
+    let (saturation, restart) = (phase("saturation"), phase("restart"));
+    let between = restart.begin_us - saturation.end_us.unwrap();
+    between - ran.restart_wait_us.unwrap_or(0)
+}
+
+#[test]
+fn a_gated_run_records_the_restart_gate_s_wait_apart_from_the_clean_stop() {
+    let plan = plan();
+    let (ungated, _) = run_with(&plan, TAPE, &Scratch::new(), STEP_US);
+    assert_eq!((&ungated.cut, ungated.restart_wait_us), (&None, None));
+    let lines = PHASES.map(|word| format!("{word}\n")).concat();
+    let ahead = released_ahead(&plan, &lines);
+    let two = Some(2 * STEP_US);
+    assert_eq!((&ahead.cut, ahead.restart_wait_us), (&None, two));
+    let hold = |word: &str| match word {
+        "restart" => Release::Held(Duration::from_millis(40)),
+        _ => Release::Now,
+    };
+    let (held, _, heard) = gated_run(&plan, hold);
+    assert_eq!(held.cut, None);
+    assert_eq!(heard, PHASES.map(|word| format!("{word}\n")));
+    let waited = held.restart_wait_us.unwrap();
+    assert!(waited > 2 * STEP_US, "{waited}");
+    let stop = stop_us(&ungated);
+    assert_eq!((stop_us(&ahead), stop_us(&held)), (stop, stop));
 }
 
 #[test]
