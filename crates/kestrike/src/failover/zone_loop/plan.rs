@@ -1843,23 +1843,25 @@ impl<'a> Zone<'a> {
         }
     }
 
+    /// A survey sighting of a deposed instance contradicts its host's standing mark (`VolumeRecord::deposed`).
+    /// `ZoneLoop::actuate` reports each `Plan::relisted` step with `Alarm(Fence)` alone.
     fn sightings(&mut self, records: &ShardRecords, planned: Option<Step>) {
         let volume = &records.active;
         let shard = records.record.shard;
         let marks = volume
             .events
             .iter()
-            .filter(|event| event.kind == EventKind::Detach);
-        for host in marks
-            .filter(|event| event.instance.is_none())
-            .map(|event| event.host)
-        {
+            .filter(|event| event.kind == EventKind::Detach && event.instance.is_none());
+        let mut visited = BTreeSet::new();
+        for host in marks.map(|event| event.host) {
+            if !visited.insert(host) {
+                continue;
+            }
             let Some((_, instance)) = volume.deposed(host) else {
                 continue;
             };
             let detach = Step::Detach { shard, host };
-            let new = planned != Some(detach) && !self.relisted.contains(&detach);
-            if new && self.shows(records, instance) == Some(true) {
+            if planned != Some(detach) && self.shows(records, instance) == Some(true) {
                 self.relisted.push(detach);
             }
         }
