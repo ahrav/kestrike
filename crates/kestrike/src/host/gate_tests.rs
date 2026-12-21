@@ -379,7 +379,8 @@ fn a_qualified_gate_admits_a_fixture_composition_that_the_serving_gate_refuses()
 /// stands in the start-up's frame as the unwind passes it, the clock drops while its thread is panicking, which
 /// a clock whose drop always unwinds turns into a second panic. The recovery's ready step reads the geometry
 /// too, so the case sets the driver's plant behind the recovery: the shape's admission is the first read that
-/// meets it.
+/// meets it. The unwind leaves the storage as the start-up found it: behind the cleared fault a fresh tenure
+/// starts on the same storage, so neither its facade nor its attach slot was taken.
 #[test]
 fn a_geometry_that_unwinds_in_the_shape_s_admission_reaches_the_caller_behind_the_authority_s_drop()
 {
@@ -435,5 +436,25 @@ fn a_geometry_that_unwinds_in_the_shape_s_admission_reaches_the_caller_behind_th
             "{unwinds}: the authority dropped once, outside the unwind"
         );
         assert!(!storage.is_issued(), "{unwinds}: no volume attached");
+
+        let registry = shared_table(Vec::new());
+        let (disk, control) = device(&registry, u32::from(EBS.table_depth), EBS.buffer_bytes);
+        let clock = Driving::new(&control, []);
+        let tenure = acquired(&gate, disk, &arena, &clock);
+        let started = start_up(
+            &gate,
+            tenure,
+            attachment(&storage, EBS.table_depth),
+            endpoint(&wire, &receive),
+            &mut budget,
+            None,
+        );
+        let owner = started.unwrap_or_else(|unbrought| {
+            panic!(
+                "{unwinds}: a fresh tenure on the same storage ended {:?}",
+                unbrought.exit
+            )
+        });
+        drop(release(Custody::Owner(Box::new(owner)), &control));
     }
 }
