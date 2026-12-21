@@ -71,8 +71,9 @@ impl Pool {
         super::recovery::CaptureEpoch(self.capture_epoch.load(Ordering::SeqCst))
     }
     /// One nonblocking try at the `capture` mutex, taken by [`with_suffix_attached`](Storage::with_suffix_attached)
-    /// and [`capture_lock_counted`](Self::capture_lock_counted). It raises no count: the entry above it counts a
-    /// try that finds the mutex held.
+    /// and [`capture_lock_counted`](Self::capture_lock_counted). It raises no count: a try that finds the mutex
+    /// held is counted by `capture_lock_counted`, by [`with_suffix_counted`](Storage::with_suffix_counted) or by the
+    /// store lane's job in its completion.
     ///
     /// # Errors
     ///
