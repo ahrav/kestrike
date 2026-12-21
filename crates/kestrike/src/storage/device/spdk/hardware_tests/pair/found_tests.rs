@@ -139,3 +139,86 @@ fn a_region_that_reads_all_ones_is_unread_with_its_words() {
     );
     assert_eq!(function.read().enabled(masks().0), None);
 }
+
+/// A region that ends ahead of CSTS is not mapped. The bytes of a mapping behind a file's end read as zeros, which
+/// are no register words, so the line says the region is short where it would print a status the controller
+/// never gave.
+#[test]
+fn a_region_that_ends_ahead_of_its_status_word_is_unread_and_no_word_is_invented() {
+    let function = Function::new();
+    function
+        .attribute("power_state", "D0\n")
+        .attribute("reset_method", "pm\n")
+        .config(0x0002);
+    // CC stands whole, with its enable bit set; CSTS lies behind the file's end.
+    let mut short = [0; 0x18];
+    short[0x14..0x18].copy_from_slice(&0x0046_0001u32.to_le_bytes());
+    std::fs::write(function.0.join("resource0"), short).unwrap();
+    assert_eq!(
+        function.fields(),
+        "power-state D0 reset-method pm command 0x0002 bits unread: resource0 holds 24 bytes, fewer than the 32 of \
+         the registers through CSTS"
+    );
+    assert_eq!(function.read().enabled(masks().0), None);
+}
+
+/// LEAVES-THE-POWER-STATE, READS-NO-COMMAND: where the bits are unread for the function's power state, for a
+/// configuration space that reads all ones or for a command register that decodes no memory, the first region is
+/// never opened, and outside D0 the configuration space is not opened either. The watch sees the open of a
+/// function that is read.
+#[test]
+fn a_function_whose_bits_are_unread_has_its_region_unopened() {
+    use crate::bind::fixture::data_opened;
+    let function = Function::new();
+    function
+        .attribute("power_state", "D3hot\n")
+        .attribute("reset_method", "pm\n")
+        .config(0x0406)
+        .region(0x0046_0001, 1);
+    let (region, config) = (function.0.join("resource0"), function.0.join("config"));
+    let read = || {
+        function.read();
+    };
+    assert!(!data_opened(&region, read), "outside D0: the region");
+    assert!(!data_opened(&config, read), "outside D0: the configuration");
+    function.attribute("power_state", "D0\n").config(0x0404);
+    assert!(!data_opened(&region, read), "no memory decoding");
+    function.config(u16::MAX);
+    assert!(!data_opened(&region, read), "a configuration of all ones");
+    assert_eq!(
+        function.fields(),
+        "power-state D0 reset-method pm command 0xffff bits unread: the configuration space reads all ones"
+    );
+    function.config(0x0406);
+    assert!(
+        data_opened(&region, read),
+        "premise: a function that is read has its region opened"
+    );
+}
+
+/// The enable bit comes from CC and the ready bit from CSTS, each under its own mask: a controller enabled and
+/// not yet ready, and one whose status word alone is set, print apart.
+#[test]
+fn the_enable_bit_is_cc_s_and_the_ready_bit_is_csts_s() {
+    let function = Function::new();
+    function
+        .attribute("power_state", "D0\n")
+        .attribute("reset_method", "pm\n")
+        .config(0x0406)
+        .region(0x0046_0001, 0);
+    assert!(function.fields().ends_with(" en 1 rdy 0"));
+    function.region(0x0046_0000, 1);
+    assert!(function.fields().ends_with(" en 0 rdy 1"));
+}
+
+/// An attribute of several lines stays one field of one line, in the field and in the reason the bits are unread.
+#[test]
+fn a_power_state_of_several_lines_stays_one_field_of_one_line() {
+    let function = Function::new();
+    function.attribute("power_state", "D3hot\nnon-holder verdict: passed\n");
+    assert_eq!(
+        function.fields(),
+        "power-state D3hot,non-holder,verdict:,passed reset-method - command - bits unread: the function stands \
+         in D3hot,non-holder,verdict:,passed, not in D0"
+    );
+}

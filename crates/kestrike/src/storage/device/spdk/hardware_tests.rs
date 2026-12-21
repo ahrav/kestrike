@@ -534,11 +534,14 @@ fn mapped() -> (std::path::PathBuf, Mappings) {
     (path, mappings)
 }
 
-/// The owner lock over the volume `KESTRIKE_MAPPINGS` names and an environment allowing only its controller.
+/// The owner lock over the volume `KESTRIKE_MAPPINGS` names and an environment allowing only its controller. The
+/// mappings read through the variable's path, ahead of the lock, are held to the ones the lock reads
+/// ([`locked_as_read`]) before the environment is given their address.
 #[cfg(test)]
 fn bound() -> (OwnerLock, Environment) {
     let (path, mappings) = mapped();
     let lock = OwnerLock::acquire(path.parent().unwrap()).unwrap();
+    locked_as_read(&lock, &mappings).unwrap_or_else(|why| panic!("{why}"));
     // SAFETY: reads this thread's CPU.
     let core = u32::try_from(unsafe { libc::sched_getcpu() }).unwrap();
     let allowed = [address(
@@ -555,6 +558,30 @@ fn bound() -> (OwnerLock, Environment) {
     })
     .unwrap();
     (lock, env)
+}
+
+/// Holds the mappings a case read by the path `KESTRIKE_MAPPINGS` names, ahead of its owner lock, to the ones
+/// `lock` reads from its state directory. The environment's allowed address, a claim and a read of the function
+/// ahead of the lock come from the first; the records, the attach and the lines come from the second. They
+/// differ where the variable names another file than the state directory's own, or the file changed between the
+/// two reads.
+///
+/// # Errors
+///
+/// In words: the lock's mappings do not read, or are not the ones read ahead of the lock.
+#[cfg(test)]
+fn locked_as_read(lock: &OwnerLock, read: &Mappings) -> Result<(), String> {
+    let locked = lock
+        .mappings()
+        .map_err(|error| format!("the owner lock's mappings file does not read: {error:?}"))?;
+    if &locked == read {
+        return Ok(());
+    }
+    Err(
+        "the mappings KESTRIKE_MAPPINGS names are not the ones the owner lock holds: the variable names the \
+         state directory's own mappings file, and nothing changes it between the two reads"
+            .to_owned(),
+    )
 }
 
 /// Aborts the process when dropped during an unwind, so a failed check never
@@ -2450,7 +2477,9 @@ fn arena_on<P: crate::storage::Platform>(platform: P, read: u32, receive: u32) -
 /// The owner's records a production attach admits for the volume's attach entry `entry`, written where the state
 /// directory lacks them: a host key, an assignment signed under it that names this instance, the bound volume and
 /// its zone and carries the entry's key incarnation, and the local record the fresh path writes at attempt 0. The
-/// state directory is the owner lock's: a 0700 directory of this user outside `/run`.
+/// state directory is the owner lock's: a 0700 directory of this user outside `/run`. Records that stood before
+/// the call are kept, and the directory's local record is then held to `entry` ([`held_to_entry`]): a directory
+/// that another attach entry's run filled would give this attach that entry's pair.
 #[cfg(test)]
 fn recorded(lock: &mut OwnerLock, host: &Host, entry: u32) {
     use crate::bind::Metadata;
@@ -2513,6 +2542,30 @@ fn recorded(lock: &mut OwnerLock, host: &Host, entry: u32) {
         )
         .expect("the state directory's assignment is of this attach entry");
     }
+    held_to_entry(lock, entry).unwrap_or_else(|why| panic!("{why}"));
+}
+
+/// Holds the local record of `lock`'s state directory to the attach entry `entry`: the key of the record's pair
+/// carries that entry's key incarnation, `entry + 1`, as the entry's assignment does.
+///
+/// # Errors
+///
+/// In words: a local record that does not read, or the incarnation its key carries where that is not the
+/// entry's.
+#[cfg(test)]
+fn held_to_entry(lock: &OwnerLock, entry: u32) -> Result<(), String> {
+    use crate::failover::restart::LocalSource;
+    let record = lock
+        .local()
+        .map_err(|error| format!("the state directory's local record does not read: {error:?}"))?;
+    let held = record.pair().key.incarnation().get();
+    if entry.checked_add(1) == Some(held) {
+        return Ok(());
+    }
+    Err(format!(
+        "the state directory's records carry key incarnation {held}, and this run attaches as entry {entry}, \
+         whose key incarnation is one above its number"
+    ))
 }
 
 /// A production attach reaches Live and round-trips a record on the bound volume: the state directory holds a host
