@@ -6,7 +6,7 @@ use std::fs::{self, File, Permissions};
 use std::io::{self, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStringExt;
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
 use sha2::{Digest as _, Sha256};
@@ -16,9 +16,20 @@ use super::super::fixtures::{
     gate_of, held, latencies, member, number, recorded, rows, text, with, workload,
 };
 use super::super::rows::ROWS;
-use super::{Ended, created, linked, written};
+use super::{Ended, linked, placed, published, written};
 use crate::json::{self, Value};
 use crate::measure::workload::Workload;
+
+/// The record's two steps with nothing between them: the place of the record at `path` is
+/// taken and the record is published there.
+fn created(
+    path: &Path,
+    write: impl FnOnce(&mut File) -> io::Result<()>,
+    synced: impl FnOnce(&File) -> io::Result<()>,
+    link: impl FnOnce(&File, &File, &CStr) -> io::Result<()>,
+) -> Result<(), String> {
+    published(path, placed(path)?, write, synced, link)
+}
 
 /// The command on a file that the measuring driver itself writes.
 #[path = "driver_file_tests.rs"]
@@ -1658,7 +1669,8 @@ fn the_stated_digest_of_the_bytes_read_changes_no_line_and_no_exit_status() {
 /// a file of 2 MiB is refused under the digest of the file that differs from it in the last
 /// byte alone. The fixture itself is refused under each digest that is one digit off its own,
 /// whichever digit, with no record asked. Beside `--record` at a path where an entry stands
-/// it is refused under another digest the same way, and the entry stays as it is.
+/// the call is refused for that entry ahead of its reads, whatever digest it states, and the
+/// entry stays as it is.
 #[test]
 fn a_samples_file_of_other_bytes_than_the_stated_digest_is_refused_with_no_line_and_no_record() {
     let desk = Desk::new();
@@ -1718,7 +1730,9 @@ fn a_samples_file_of_other_bytes_than_the_stated_digest_is_refused_with_no_line_
     let stood = stands.to_str().expect("UTF-8");
     let ended = desk.file(&driver, &["--samples-sha256", &off, "--record", stood]);
     assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{:?}", ended.err);
-    assert_eq!(ended.err, refusal(&own, &off));
+    let standing =
+        format!("measure-pair: {stands:?}: the record is not written: File exists (os error 17)");
+    assert_eq!(ended.err, [standing]);
     let entry = fs::read_to_string(&stands).expect("the entry stands");
     assert_eq!(entry, "an entry");
 
@@ -1869,6 +1883,69 @@ fn a_record_that_is_not_written_whole_leaves_no_entry() {
         fs::read_to_string(&path).expect("the record stands"),
         "{}\n"
     );
+}
+
+/// A call whose record cannot be published is refused ahead of every read. Its three files
+/// here are paths that name nothing, so a command that read one of them would answer with
+/// that file. Beside a record's path at which a file stands, at which a link to nothing
+/// stands, and whose directory is absent, the call is refused at exit 1 for its record, in
+/// the words the publication has for each, with no line; the file and the link stay as they
+/// are. Beside a record's path that is free the same call is refused for its workload file,
+/// the first it reads, and no entry stands at the record's path.
+///
+/// The case rejects a command that looks at the record's place behind its reads, which
+/// answers each call with the workload file; a look that follows a link, which reads the
+/// link to nothing as no entry; and a command that takes the place by making the entry,
+/// which leaves one behind a refused input.
+#[test]
+fn a_record_that_cannot_be_published_is_refused_ahead_of_every_read() {
+    let desk = Desk::new();
+    let unread = |name: &str| desk.path(name).into_os_string();
+    let call = |record: &Path| {
+        let files = ["--workload", "--targets", "--samples"].map(OsString::from);
+        let files = files
+            .into_iter()
+            .zip(["no-workload", "no-targets", "no-samples"]);
+        let mut words = vec![OsString::from("lines")];
+        words.extend(files.flat_map(|(flag, name)| [flag, unread(name)]));
+        words.extend([OsString::from("--record"), record.into()]);
+        ended(&words)
+    };
+    let unwritten = |record: &Path, cause: &str| {
+        [format!(
+            "measure-pair: {record:?}: the record is not written: {cause}"
+        )]
+    };
+
+    let stands = desk.put("stands.json", "an entry");
+    let refused = call(&stands);
+    assert_eq!((refused.code, refused.out.as_str()), (1, ""));
+    assert_eq!(refused.err, unwritten(&stands, "File exists (os error 17)"));
+    let entry = fs::read_to_string(&stands).expect("the entry stands");
+    assert_eq!(entry, "an entry");
+
+    let link = desk.path("link.json");
+    symlink(desk.path("nothing"), &link).expect("the link is made");
+    let refused = call(&link);
+    assert_eq!((refused.code, refused.out.as_str()), (1, ""));
+    assert_eq!(refused.err, unwritten(&link, "File exists (os error 17)"));
+    let to = fs::read_link(&link).expect("the link stands");
+    assert_eq!(to, desk.path("nothing"));
+
+    let under = desk.path("absent").join("record.json");
+    let refused = call(&under);
+    assert_eq!((refused.code, refused.out.as_str()), (1, ""));
+    let absent = "No such file or directory (os error 2)";
+    assert_eq!(refused.err, unwritten(&under, absent));
+
+    let free = desk.path("free.json");
+    let refused = call(&free);
+    assert_eq!((refused.code, refused.out.as_str()), (1, ""));
+    let workload = format!("measure-pair: {:?}: ", desk.path("no-workload"));
+    assert_eq!(refused.err.len(), 1, "{:?}", refused.err);
+    assert!(refused.err[0].starts_with(&workload), "{:?}", refused.err);
+    let entry = fs::symlink_metadata(&free).expect_err("a refused input creates no record");
+    assert_eq!(entry.kind(), io::ErrorKind::NotFound, "{entry}");
 }
 
 /// A record's write that fails or ends touches no file that another program put at the

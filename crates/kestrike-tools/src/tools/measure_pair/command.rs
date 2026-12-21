@@ -6,8 +6,9 @@
 //! holds no line by construction; [`run`] writes them, the observation on standard error
 //! behind the ending's own lines and behind the lines of standard output. The one file
 //! [`observed`] writes is the record of
-//! `--record`, which it creates new once the input is taken, ahead of its return, so a second
-//! call with the same words meets the entry and is refused.
+//! `--record`, whose place it takes ahead of every read and which it creates new once the
+//! input is taken, ahead of its return, so a second
+//! call with the same words meets the entry and is refused ahead of its reads.
 
 use std::ffi::{CStr, CString, OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
@@ -212,6 +213,12 @@ was given no plan, and states that none was held. The command opens FILE's direc
 holds it, writes the record whole into a file that has no name in that directory, syncs it and
 then links it there at FILE's last name by a call that replaces nothing, so the record stands
 in the directory that was opened, also where its name is given to another directory meanwhile.
+The command opens the directory and that file ahead of every read and looks once at FILE's
+last name there, with no link followed: a FILE whose directory does not open or takes no file
+with no name, and a FILE at which an entry stands at that look, is refused then, ahead of the
+workload file, the targets file and the samples file, so a call whose record cannot be
+published reads none of them and prints no line. The look judges nothing else: the link stays
+the one judge of an entry that stands when it is made.
 Where the
 write or its sync fails no entry is made, and where an entry stands at FILE when the link is
 made, that entry stays as it is and the command exits 1: the command removes no entry by its
@@ -440,12 +447,17 @@ fn arguments(args: &[OsString]) -> Result<Asked, String> {
 }
 
 /// The ending of `asked` at exit 0, its lines and its notes, and beside it the observation of
-/// a driver's file, with the record created where `asked` names one.
+/// a driver's file, with the record created where `asked` names one. The record's place is
+/// taken ahead of every read, as [`placed`] takes it, so a record that the words of the call
+/// cannot publish, at a path that holds an entry among them, is refused ahead of the
+/// files, and the record is published last, behind everything that the run computes.
 ///
 /// # Errors
 ///
-/// The reason of an input refused or unread, or of a record not written.
+/// The reason of a record whose place is not taken, of an input refused or unread, or of a
+/// record not written.
 fn judged(asked: &Asked) -> Result<(Ended, Vec<String>), String> {
+    let place = asked.record.as_deref().map(placed).transpose()?;
     let named = |path: &Path, reason: String| format!("{path:?}: {reason}");
     let read = |path: &Path, limit| input::file(path, limit).map_err(|reason| named(path, reason));
     let workload = Workload::read(&read(&asked.workload, FILE_MAX_BYTES)?)
@@ -527,10 +539,10 @@ fn judged(asked: &Asked) -> Result<(Ended, Vec<String>), String> {
     let observed = prefixed(&arrivals::observed(&run), "observed: ");
     // The record is published last: the ending and the observation stand computed ahead of
     // it, so no computation of the run stands between a record that is linked and the return.
-    if let Some(path) = &asked.record {
+    if let (Some(path), Some(place)) = (&asked.record, place) {
         let text = record::text(&workload, &run, &taken, plan.as_deref());
         let write = |file: &mut File| file.write_all(text.as_bytes());
-        created(path, write, File::sync_all, linked)?;
+        published(path, place, write, File::sync_all, linked)?;
     }
     Ok((ended, observed))
 }
@@ -601,34 +613,37 @@ fn planned(path: &Path, workload: &Workload, run: &str) -> Result<String, String
     }
 }
 
-/// Publishes the record at `path`, which holds no entry: the record's directory is opened once
-/// and held, `write` is handed a file that has no name in it, `synced` then syncs that file,
-/// and once both have returned `link`, which is [`linked`] in the command, links the file in
-/// the held directory at the last name of `path` by a call that replaces nothing. The
-/// directory is so read from `path` once, and the
+/// A record's place ahead of its bytes: the record's directory, held open, the file that has
+/// no name in it, and the record's last name.
+#[derive(Debug)]
+struct Place {
+    held: File,
+    file: File,
+    name: CString,
+}
+
+/// Takes the place of the record at `path`, which holds no entry, ahead of the record's bytes:
+/// the record's directory is opened once and held, the last name of `path` is looked at once
+/// in it, with no link followed, and a file that has no name in it is opened. [`published`]
+/// then writes the record into that file and links it at the name by a call that replaces
+/// nothing. The directory is so read from `path` once, and the
 /// record stands in the directory that was opened, also where its name was given to another
 /// directory meanwhile. The open asks for the mode 0644, less what the umask takes: no write
-/// bit of the group or of others. A record that is not written and synced whole so leaves no
-/// entry, no entry is ever removed by its path, and an entry that stands at `path` when the
-/// link is made stays as it is.
+/// bit of the group or of others.
 ///
-/// A link can make its entry and still report an error. Where `link` returns one, the last
-/// name of `path` is read once in the held directory, with no link followed, and its device
-/// and inode numbers are held to those of the file, which stays open through the look: the
-/// file itself there is a record written, and another file or no entry is a record not
-/// written, with the link's error. A name that the system takes as no name, one too long,
-/// reads as no entry.
+/// The look is the early word on an entry and no judge of the name: an entry that stands at
+/// the name is refused here, with the words the link has for it, so a call that cannot
+/// publish its record learns it ahead of the work between this step and the link. A look
+/// that finds no entry, or that fails, refuses nothing, and the link stays the one judge of
+/// an entry that stands when it is made.
 ///
 /// The directory is opened by one direct call of `open` with `O_PATH`, repeated where a signal
 /// interrupts it, so the open asks no permission of the directory itself. The standard
 /// library's open clears the bits of the access mode from the flags it is handed, and under
 /// musl those hold the bit of `O_PATH`: its open would there ask for read permission.
 /// The file is opened with `O_TMPFILE` through the held directory's name under
-/// `/proc/thread-self/fd`, the descriptors of the calling thread, and linked through its own
-/// name there with `AT_SYMLINK_FOLLOW`, which answers `EEXIST` where an entry stands. The
-/// standard library holds neither the open's flags nor the call: its `fs::hard_link` passes no
-/// flag, so it would link the link of `/proc` and not the open file, and a link by the
-/// descriptor alone, `AT_EMPTY_PATH`, asks a capability of the caller on older kernels. So the
+/// `/proc/thread-self/fd`, the descriptors of the calling thread, and [`linked`] links it
+/// through its own name there. So the
 /// directory of `path` stands on a file system that takes a file with no name, and the host
 /// mounts `/proc`. The constants and the two calls are `libc`'s, named by their paths here
 /// and in [`linked`] and nowhere else in the tool: they place the record's bytes and compute
@@ -638,16 +653,8 @@ fn planned(path: &Path, workload: &Workload, run: &str) -> Result<String, String
 ///
 /// The path with the cause: an empty path, a path that names a directory, a path of
 /// `PATH_MAX` bytes or more, with the system's words for a name too long, a directory that
-/// does not open or takes no file with no name, a failed `write` or `synced`, or a link that
-/// is refused, an entry that stands at `path` among its causes. Where `link` returns an error
-/// and the look at the name fails for another cause than a missing entry or a name too long,
-/// the error says that whether the record is written is unknown, with both causes.
-fn created(
-    path: &Path,
-    write: impl FnOnce(&mut File) -> io::Result<()>,
-    synced: impl FnOnce(&File) -> io::Result<()>,
-    link: impl FnOnce(&File, &File, &CStr) -> io::Result<()>,
-) -> Result<(), String> {
+/// does not open or takes no file with no name, or an entry that stands at `path`.
+fn placed(path: &Path) -> Result<Place, String> {
     let unwritten = |error: io::Error| format!("{path:?}: the record is not written: {error}");
     // A path of one name lies in the working directory.
     let directory = path.parent().filter(|above| !above.as_os_str().is_empty());
@@ -692,15 +699,63 @@ fn created(
         .write(true)
         .custom_flags(libc::O_TMPFILE)
         .mode(0o644);
-    let mut file = unnamed.open(through(&held)).map_err(unwritten)?;
+    let file = unnamed.open(through(&held)).map_err(unwritten)?;
+    let entry = Path::new(&through(&held)).join(OsStr::from_bytes(name));
+    if fs::symlink_metadata(entry).is_ok() {
+        return Err(unwritten(io::Error::from_raw_os_error(libc::EEXIST)));
+    }
+    let name = CString::new(name).map_err(|nul| unwritten(nul.into()))?;
+    Ok(Place { held, file, name })
+}
+
+/// Publishes the record of `path` at `place`, the place [`placed`] took for it: `write` is
+/// handed the file that has no name, `synced` then syncs that file,
+/// and once both have returned `link`, which is [`linked`] in the command, links the file in
+/// the held directory at the last name of `path` by a call that replaces nothing. A record
+/// that is not written and synced whole so leaves no
+/// entry, no entry is ever removed by its path, and an entry that stands at `path` when the
+/// link is made stays as it is.
+///
+/// A link can make its entry and still report an error. Where `link` returns one, the last
+/// name of `path` is read once in the held directory, with no link followed, and its device
+/// and inode numbers are held to those of the file, which stays open through the look: the
+/// file itself there is a record written, and another file or no entry is a record not
+/// written, with the link's error. A name that the system takes as no name, one too long,
+/// reads as no entry.
+///
+/// The file is linked through its own
+/// name under `/proc/thread-self/fd` with `AT_SYMLINK_FOLLOW`, which answers `EEXIST` where an
+/// entry stands. The
+/// standard library holds neither the open's flags nor the call: its `fs::hard_link` passes no
+/// flag, so it would link the link of `/proc` and not the open file, and a link by the
+/// descriptor alone, `AT_EMPTY_PATH`, asks a capability of the caller on older kernels.
+///
+/// # Errors
+///
+/// The path with the cause: a failed `write` or `synced`, or a link that
+/// is refused, an entry that stands at `path` among its causes. Where `link` returns an error
+/// and the look at the name fails for another cause than a missing entry or a name too long,
+/// the error says that whether the record is written is unknown, with both causes.
+fn published(
+    path: &Path,
+    place: Place,
+    write: impl FnOnce(&mut File) -> io::Result<()>,
+    synced: impl FnOnce(&File) -> io::Result<()>,
+    link: impl FnOnce(&File, &File, &CStr) -> io::Result<()>,
+) -> Result<(), String> {
+    let unwritten = |error: io::Error| format!("{path:?}: the record is not written: {error}");
+    let Place {
+        held,
+        mut file,
+        name,
+    } = place;
     write(&mut file).map_err(unwritten)?;
     synced(&file).map_err(unwritten)?;
-    let to = CString::new(name).map_err(|nul| unwritten(nul.into()))?;
-    let Err(error) = link(&file, &held, &to) else {
+    let Err(error) = link(&file, &held, &name) else {
         return Ok(());
     };
     let numbers = |status: fs::Metadata| (status.dev(), status.ino());
-    let entry = Path::new(&through(&held)).join(OsStr::from_bytes(name));
+    let entry = Path::new(&through(&held)).join(OsStr::from_bytes(name.as_bytes()));
     let stands = fs::symlink_metadata(entry).map(numbers);
     // A missing entry and a name that the system takes as no name both read as no entry:
     // a directory holds nothing under a name longer than the system takes.

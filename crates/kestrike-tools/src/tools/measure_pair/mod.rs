@@ -60,7 +60,8 @@
 //! with the first line that differs named; the record then names the plan file's SHA-256 as
 //! `plan_sha256`, and a record without that member held no plan.
 //! With `--record FILE` the command creates one JSON object of the run's counts at `FILE`, which
-//! no line reads, and refuses an entry that stands there; `record` states its members, the
+//! no line reads, and refuses an entry that stands there, ahead of every read where the entry
+//! stands as the command starts; `record` states its members, the
 //! SHA-256 of the samples file's bytes among them. The command's two functions that publish the
 //! record name constants and two calls of the crate `libc` by their paths, for the open of the
 //! record's directory, for the open of a file with no name in it and for the link of that
