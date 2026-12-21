@@ -138,7 +138,9 @@ pub(crate) mod withheld;
 mod withheld_tests;
 
 #[cfg(test)]
-pub(crate) use attach_tests::{Live, bind_driver, on_detach, recorded_attach};
+pub(crate) use attach_tests::{
+    Live, bind_driver, on_detach, record_mark, recorded_attach, replace_function,
+};
 pub use checks::IdentityPart;
 pub(crate) use checks::{Unattached, attaches_binding, recorded_identity, unattached};
 #[cfg(test)]

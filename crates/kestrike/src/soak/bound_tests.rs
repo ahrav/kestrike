@@ -7,9 +7,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use super::bound::{
-    BoundConfig, OBJECT_RIGHTS, SMOKE_BOUND, SPDK, admit, arena_with, attach, conclude, drain,
-    drive, early_exit, inspection_arena, recovery, release, shape_admitted, storage,
-    storage_config, storage_indexed,
+    BoundConfig, OBJECT_RIGHTS, PAIR_ALONE, Recorded, SMOKE_BOUND, SPDK, admit, arena_with, attach,
+    conclude, drain, drive, early_exit, inspection_arena, recorded, recovery, release,
+    shape_admitted, storage, storage_config, storage_indexed,
 };
 use super::store::session;
 use super::store::tests::{remove, state};
@@ -1979,7 +1979,9 @@ fn a_second_single_reach_soak_of_one_mapping_ends_at_the_device_lock_ahead_of_it
 /// lock with the pair the host read, in the words of the run's attach, and the lock is free behind it, so the run
 /// ends with no environment initialized. An entry whose recorded pair is no row of its kind is refused ahead of
 /// the lock, though the live pair reads as the recorded one. With the recorded pair the claim is taken and holds
-/// the device lock, and a claim the store's open took is the run's as it stands.
+/// the device lock, and a claim the store's open took is the run's as it stands. The record is a format 4 record,
+/// whose entry carries no mark of its bound instance: each claim the run holds so holds the pair alone, and the run
+/// says so once for each, in the words of [`PAIR_ALONE`]; a refused claim says nothing.
 #[test]
 fn the_run_s_claim_holds_the_live_pci_pair_to_the_recorded_one_ahead_of_its_environment() {
     use super::bound::claimed;
@@ -1996,11 +1998,13 @@ fn the_run_s_claim_holds_the_live_pci_pair_to_the_recorded_one_ahead_of_its_envi
         fs::write(function.join("vendor"), format!("{:#06x}\n", pair.0)).unwrap();
         fs::write(function.join("device"), format!("{:#06x}\n", pair.1)).unwrap();
     };
+    let said = std::cell::RefCell::new(Vec::new());
+    let notice = |line: &str| said.borrow_mut().push(line.to_owned());
     let other = (0x1d0f, 0x0011);
     stamp(other);
     let pair = SpdkAttachError::Identity(IdentityPart::Pci { read: Some(other) });
     assert_eq!(
-        claimed(&host, &nvme, None).err(),
+        claimed(&host, &nvme, None, notice).err(),
         Some(format!("attach: {pair}"))
     );
     // An entry that records the pair a network adapter shows, at an address whose function shows that pair: the
@@ -2016,12 +2020,18 @@ fn the_run_s_claim_holds_the_live_pci_pair_to_the_recorded_one_ahead_of_its_envi
     let held = crate::bind::DeviceLock::acquire(&locks, &nvme.bdf).unwrap();
     let row = SpdkAttachError::Identity(IdentityPart::Row);
     assert_eq!(
-        claimed(&host, &misrecorded, None).err(),
+        claimed(&host, &misrecorded, None, notice).err(),
         Some(format!("attach: {row}"))
     );
     drop(held);
     stamp(nvme.pci);
-    let claim = claimed(&host, &nvme, None).unwrap_or_else(|refused| panic!("{refused}"));
+    assert_eq!(said.take(), [""; 0], "a refused claim says nothing");
+    let claim = claimed(&host, &nvme, None, notice).unwrap_or_else(|refused| panic!("{refused}"));
+    assert_eq!(
+        said.take(),
+        [PAIR_ALONE],
+        "a claim over an entry with no mark says once that it holds the pair alone"
+    );
     assert!(
         matches!(
             DeviceClaim::acquire(&host, &nvme),
@@ -2029,8 +2039,13 @@ fn the_run_s_claim_holds_the_live_pci_pair_to_the_recorded_one_ahead_of_its_envi
         ),
         "the run holds the device lock from its claim"
     );
-    let kept = claimed(&host, &nvme, Some(claim));
+    let kept = claimed(&host, &nvme, Some(claim), notice);
     assert!(kept.is_ok(), "the open's claim is the run's");
+    assert_eq!(
+        said.take(),
+        [PAIR_ALONE],
+        "the run says it of the claim the store's open took as well"
+    );
     assert!(
         matches!(
             DeviceClaim::acquire(&host, &nvme),
@@ -2042,6 +2057,80 @@ fn the_run_s_claim_holds_the_live_pci_pair_to_the_recorded_one_ahead_of_its_envi
     assert!(
         DeviceClaim::acquire(&host, &nvme).is_ok(),
         "the lock is free behind the claim's drop"
+    );
+}
+
+/// The run's claim holds the function at the recorded address to the instance the record's bind bound, ahead of
+/// its environment, on both claims of the run: the one it takes itself for a shared reach and the one the store's
+/// open takes for a single reach. The record is a format 5 record, whose entry carries the mark of its bound
+/// instance, and the function at the address shows that mark: the claim is taken and the run says nothing.
+/// Another volume of the same PCI pair then takes the address, as a volume replaced within one boot stands there.
+/// The claim refuses under the device lock with `part=instance`, in the words of the run's attach, and the lock is
+/// free behind it, so the run ends with no environment initialized; for a single reach the store's open refuses
+/// the same way ahead of its store, whose bytes stand as they stood. A claim that held the pair alone would have been taken
+/// on both, and the run's connect would have reset the other volume ahead of the serial's check.
+#[test]
+fn the_run_s_claim_refuses_a_volume_that_took_the_address_of_the_bound_instance_ahead_of_its_environment()
+ {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
+    use super::bound::claimed;
+    use super::policy::tests::{mapped, simulated};
+    use crate::bind::authority_tests::Setup;
+    use crate::storage::IdentityPart;
+    use crate::storage::device::{record_mark, replace_function};
+    let refused = format!(
+        "attach: {}",
+        SpdkAttachError::Identity(IdentityPart::Instance)
+    );
+    assert!(refused.ends_with("part=instance"), "{refused}");
+    let said = std::cell::RefCell::new(Vec::new());
+    let notice = |line: &str| said.borrow_mut().push(line.to_owned());
+    // A shared reach: the run takes the claim.
+    let setup = Setup::new();
+    let host = setup.host().clone();
+    let bdf = mapped(&setup, DeviceKind::Ebs, (0x1d0f, 0x8061)).bdf;
+    record_mark(&host, &setup.state, &bdf);
+    let Recorded { nvme, .. } = recorded(&host, &setup.lock).unwrap();
+    assert!(nvme.instance.is_some(), "premise: a marked entry");
+    let locks = host.under_root(Path::new(crate::bind::DEVICE_LOCKS));
+    let bound = claimed(&host, &nvme, None, notice);
+    assert!(bound.is_ok(), "the bound instance is claimed");
+    drop(bound);
+    replace_function(&host, &bdf);
+    assert_eq!(
+        claimed(&host, &nvme, None, notice).err(),
+        Some(refused.clone())
+    );
+    assert!(
+        crate::bind::DeviceLock::acquire(&locks, &bdf).is_ok(),
+        "the refusal released the device lock"
+    );
+    // A single reach: the store's open takes the claim, ahead of its store.
+    let mut single = Setup::new();
+    let host = single.host().clone();
+    let bdf = mapped(&single, DeviceKind::Nvme, (0x1d0f, 0xcd01)).bdf;
+    record_mark(&host, &single.state, &bdf);
+    let open = |setup: &mut Setup| {
+        simulated(setup, |setup| {
+            store_opened(&host, &mut setup.lock).map(|(_, _, _, claim)| claim)
+        })
+    };
+    let claim = open(&mut single).unwrap_or_else(|refused| panic!("{refused}"));
+    let claim = claim.expect("the open of a single reach holds the address's lock");
+    assert!(claim.holds_instance(), "over the record's mark");
+    drop(claim);
+    let before = store_files(&single.state);
+    replace_function(&host, &bdf);
+    assert_eq!(open(&mut single).err(), Some(refused));
+    assert_eq!(
+        store_files(&single.state),
+        before,
+        "the refusal precedes the store"
+    );
+    assert_eq!(
+        said.take(),
+        [""; 0],
+        "a claim that holds the instance, and a refused claim, say nothing"
     );
 }
 

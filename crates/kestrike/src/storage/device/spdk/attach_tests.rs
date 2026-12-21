@@ -860,6 +860,63 @@ pub(crate) fn stamp_pci(host: &crate::bind::Host, bdf: &str, pair: (u16, u16)) {
     std::fs::write(pci.join("device"), format!("{:#06x}\n", pair.1)).unwrap();
 }
 
+/// Turns the mappings file of `state`, a format 4 record, into the format 5 record of a bind that recorded the
+/// mark of its bound instance, and returns the number it wrote: the inode number a `stat` of the fixture's
+/// function directory at `bdf` reads now ([`write_mark`]).
+pub(crate) fn record_mark(host: &crate::bind::Host, state: &Path, bdf: &str) -> u64 {
+    use std::os::unix::fs::MetadataExt;
+    let mark = std::fs::metadata(host.pci(bdf)).unwrap().ino();
+    write_mark(state, mark);
+    mark
+}
+
+/// Turns the mappings file of `state`, a format 4 record, into a format 5 record whose device entry carries
+/// `mark`. The text is built here by hand and through no writer of the tree: the first line becomes `format=5`,
+/// and the line `nvme.instance=<mark>` goes behind the `nvme.pci` line.
+pub(crate) fn write_mark(state: &Path, mark: u64) {
+    let path = state.join("mappings");
+    let before = std::fs::read_to_string(&path).unwrap();
+    let rest = before
+        .strip_prefix("format=4\n")
+        .expect("premise: a format 4 record");
+    let mut after = String::from("format=5\n");
+    for line in rest.lines() {
+        after.extend([line, "\n"]);
+        if line.starts_with("nvme.pci=") {
+            after.push_str(&format!("nvme.instance={mark}\n"));
+        }
+    }
+    assert!(
+        after.contains("nvme.instance="),
+        "premise: a recorded controller"
+    );
+    std::fs::write(&path, after).unwrap();
+}
+
+/// Replaces the function at `bdf` by another of the same PCI pair on the same driver, as a volume that took the
+/// address of another within one boot stands there: a new directory holding the old one's files and links takes
+/// the old one's name. The new directory stands before the old one goes, so its inode number is another, and
+/// every other read of the address is unchanged.
+pub(crate) fn replace_function(host: &crate::bind::Host, bdf: &str) {
+    let function = host.pci(bdf);
+    let (new, old) = (
+        function.with_file_name(format!("{bdf}.new")),
+        function.with_file_name(format!("{bdf}.old")),
+    );
+    std::fs::create_dir(&new).unwrap();
+    for entry in std::fs::read_dir(&function).unwrap() {
+        let entry = entry.unwrap();
+        let to = new.join(entry.file_name());
+        match std::fs::read_link(entry.path()) {
+            Ok(target) => std::os::unix::fs::symlink(target, to).unwrap(),
+            Err(_) => drop(std::fs::copy(entry.path(), to).unwrap()),
+        }
+    }
+    std::fs::rename(&function, &old).unwrap();
+    std::fs::rename(&new, &function).unwrap();
+    std::fs::remove_dir_all(&old).unwrap();
+}
+
 fn recorded_setup(recorded: &Recorded, bdf: &str) -> crate::bind::authority_tests::Setup {
     recorded_in(crate::bind::authority_tests::Setup::new(), recorded, bdf)
 }
@@ -3369,6 +3426,77 @@ fn a_mapped_attach_handed_the_held_claim_of_its_entry_attaches_and_holds_the_loc
     stop(disk, registration);
     assert_eq!(second(), Ok(()), "the detach released the lock");
     assert!(!attached().contains(bdf));
+}
+
+/// A mapped attach holds the function at the recorded address to the instance the record's bind bound, ahead of
+/// its connect. The record is a format 5 record, whose entry carries the mark of its bound instance, and another
+/// volume of the same PCI pair takes the address, on the same driver, as a volume replaced within one boot stands
+/// there. An attach that is handed the claim its caller took ahead of the replacement looks again under that
+/// claim's lock, and an attach that is handed none looks under the lock it takes: each refuses
+/// `Identity(Instance)` with no native call, the address is not marked attached and the device lock is free. A
+/// look at the claim alone, or at the PCI pair alone, would have connected and reset the volume that took the
+/// address.
+///
+/// The control is the same replacement under a format 4 record, whose entry carries no mark: the claim holds the
+/// pair alone and the attach connects, so the refusal above is the mark's and the replacement changed nothing
+/// else the attach reads.
+#[test]
+fn a_mapped_attach_refuses_a_function_replaced_behind_the_look_at_its_bound_instance_with_no_native_call()
+ {
+    use crate::storage::device::DeviceClaim;
+    let limits = crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap();
+    for (bdf, marked, claiming) in [
+        ("0000:af:01.1", true, true),
+        ("0000:af:01.2", true, false),
+        ("0000:af:01.3", false, true),
+    ] {
+        let setup = recorded_attach(0, Live::Recorded, bdf);
+        let pair = crate::failover::assignment_tests::record().pair();
+        SCRIPT.with_borrow_mut(|script| script.feature_host_id = pair.exhid.bytes());
+        let host = setup.host().clone();
+        if marked {
+            record_mark(&host, &setup.state, bdf);
+        }
+        let session = setup.lock.mappings().unwrap().nvme.unwrap();
+        assert_eq!(session.instance.is_some(), marked, "{bdf}: premise");
+        let locks = host.under_root(Path::new(DEVICE_LOCKS));
+        let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+        let mut registration = registration_tests::ready(&env, &arena);
+        let claim = claiming.then(|| DeviceClaim::acquire(&host, &session).unwrap());
+        assert_eq!(
+            claim.as_ref().map(DeviceClaim::holds_instance),
+            claiming.then_some(marked),
+            "{bdf}: the claim holds the instance where the entry carries its mark"
+        );
+        replace_function(&host, bdf);
+        let attach = SpdkDisk::<Scripted>::attach_mapped(
+            &host,
+            &setup.lock,
+            &crate::bind::authority_tests::Placement,
+            &mut registration,
+            CONFIG,
+            (Some(limits), &session, claim),
+        );
+        if !marked {
+            let disk = attach.unwrap_or_else(|refused| panic!("{bdf}: the control: {refused:?}"));
+            assert_eq!(calls(), EBS_ATTACH, "{bdf}: the control connects");
+            stop(disk, registration);
+            continue;
+        }
+        assert_eq!(
+            (attach.err(), calls(), attached().contains(bdf)),
+            (
+                Some(SpdkAttachError::Identity(IdentityPart::Instance)),
+                vec![],
+                false
+            ),
+            "{bdf}"
+        );
+        assert!(
+            DeviceLock::acquire(&locks, bdf).is_ok(),
+            "{bdf}: the refusal left the device lock free"
+        );
+    }
 }
 
 #[test]

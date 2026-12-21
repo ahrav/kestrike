@@ -12,7 +12,8 @@ use std::time::Duration;
 
 use super::SMOKE;
 use super::bound::{
-    Recorded, SPDK, current_cpu, inspection_arena, owner_lock, recorded, release, torn_down,
+    PAIR_ALONE, Recorded, SPDK, complain, current_cpu, inspection_arena, owner_lock, recorded,
+    release, torn_down,
 };
 use super::output::{Sink, Threaded, sink};
 use crate::bind::{DeviceLock, Host, NvmeBinding, OwnerLock, format_pci};
@@ -192,31 +193,41 @@ pub fn device_acceptance(mappings: &Path, allow_no_iommu: bool) -> Result<Judged
 }
 
 /// Takes the device claim of `device`'s entry ahead of the step's environment, whose initialization is given the
-/// entry's address: under the device lock the PCI pair the host reads at that address reads as the recorded
-/// pair, and the step's attach then connects under the same lock. A refused claim is the step's refusal, printed
+/// entry's address: under the device lock the function at that address is looked at
+/// ([`DeviceClaim::acquire`]), so that the PCI pair the host reads there reads as the recorded pair and, for an
+/// entry that carries the mark of its bound instance, the host shows that mark. The step's attach then looks
+/// again and connects under the same lock. A refused claim is the step's refusal, printed
 /// as a refused attach is: a device that took the recorded address, or a lock held elsewhere, ends the step with
 /// no environment initialized. A stop request that stands when the claim refuses is read ahead of that print, as
 /// [`step`] reads it ahead of its report: the step then ends as the stopped step ends, with [`STOPPED`] and no
 /// device line, so an interrupted run prints no verdict of the device. A claim that is taken reads no stop here:
-/// it goes into [`step`], which reads the request ahead of its attach.
+/// it goes into [`step`], which reads the request ahead of its attach. A claim taken over an entry with no mark
+/// holds the pair alone, and the step says so once through `notice` ([`PAIR_ALONE`]), behind the claim and
+/// ahead of its environment.
 ///
 /// # Errors
 ///
 /// The step's end behind a refused claim: [`STOPPED`] with nothing printed where a stop request stands, and
-/// otherwise `Judged::Refused` once the refusal is printed, or the print's failure.
+/// otherwise `Judged::Refused` once the refusal is printed, or the print's failure. A refused claim says nothing
+/// through `notice`.
 pub(super) fn claimed(
     host: &Host,
     provenance: Provenance<'_>,
     device: Named<'_>,
     out: &mut dyn Sink,
+    notice: impl FnOnce(&str),
 ) -> Result<DeviceClaim, Result<Judged, Unjudged>> {
-    DeviceClaim::acquire(host, device.entry()).map_err(|error| {
+    let claim = DeviceClaim::acquire(host, device.entry()).map_err(|error| {
         if Serving::requested() {
             return Err(STOPPED.into());
         }
         let (judged, printed) = reported(out, provenance, device, Err(&error));
         printed.map(|()| judged)
-    })
+    })?;
+    if !claim.holds_instance() {
+        notice(PAIR_ALONE);
+    }
+    Ok(claim)
 }
 
 /// The mode's native half behind its checked read: the device claim first, then the environment, the
@@ -232,7 +243,7 @@ fn opened(
     allow_no_iommu: bool,
     out: &mut dyn Sink,
 ) -> Result<Judged, Unjudged> {
-    let claim = match claimed(host, provenance, device, out) {
+    let claim = match claimed(host, provenance, device, out, |line| complain(line)) {
         Ok(claim) => claim,
         Err(ended) => return ended,
     };

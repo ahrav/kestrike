@@ -529,7 +529,7 @@ pub fn soak_bound<W: Write>(
             .map_err(|error| format!("serving inputs: {error}"))?;
     let mut lock = owner_lock(mappings)?;
     let (receipt, (nvme, reach, opened, claim)) = receipted(&Host::system(), &mut lock, receipt)?;
-    let claim = claimed(&Host::system(), &nvme, claim)?;
+    let claim = claimed(&Host::system(), &nvme, claim, |line| complain(line))?;
     let Opened {
         session,
         mut client,
@@ -614,24 +614,40 @@ pub(super) fn composed<'c>(
 
 pub(super) type StoreOpened = (NvmeBinding, Reach, Opened, Option<DeviceClaim>);
 
+/// What an operator program of this crate says once on standard error where its device claim was taken over an
+/// entry that carries no mark of the instance its bind bound ([`DeviceClaim::holds_instance`]): the claim then
+/// holds the PCI pair alone, which names a controller model.
+pub(super) const PAIR_ALONE: &str = "kestrike-soak: device claim: the mappings record holds no mark of the bound \
+                                     instance; the claim holds the PCI pair at the recorded address alone, and \
+                                     another volume of that pair that took the address is refused only behind \
+                                     the connect";
+
 /// The run's device claim, ahead of its environment: the claim the store's open took, or for a shared reach,
-/// whose open takes none, the claim of `nvme` taken now. Under the claim's device lock the PCI pair the host reads
-/// at the recorded address reads as the recorded pair, the environment's initialization is then given that
-/// address, and the run's attach connects under the same lock. A device that took the recorded address, or a lock
-/// held elsewhere, ends the run here, with no environment initialized.
+/// whose open takes none, the claim of `nvme` taken now. Under the claim's device lock the function at the
+/// recorded address was looked at ([`DeviceClaim::acquire`]): the PCI pair the host reads there reads as the
+/// recorded pair and, for an entry that carries the mark of its bound instance, the host shows that mark. The
+/// environment's initialization is then given that address, and the run's attach looks again and connects under
+/// the same lock. A device that took the recorded address, or a lock held elsewhere, ends the run here, with no
+/// environment initialized. A claim over an entry with no mark holds the pair alone, and the run says so once
+/// through `notice` ([`PAIR_ALONE`]), behind the claim and ahead of its environment.
 ///
 /// # Errors
 ///
-/// The claim's refusal, as the run's attach words it.
+/// The claim's refusal, as the run's attach words it, with nothing said through `notice`.
 pub(super) fn claimed(
     host: &Host,
     nvme: &NvmeBinding,
     claim: Option<DeviceClaim>,
+    notice: impl FnOnce(&str),
 ) -> Result<DeviceClaim, String> {
-    match claim {
-        Some(claim) => Ok(claim),
-        None => DeviceClaim::acquire(host, nvme).map_err(|error| format!("attach: {error}")),
+    let claim = match claim {
+        Some(claim) => claim,
+        None => DeviceClaim::acquire(host, nvme).map_err(|error| format!("attach: {error}"))?,
+    };
+    if !claim.holds_instance() {
+        notice(PAIR_ALONE);
     }
+    Ok(claim)
 }
 
 /// `receipted` reads the mappings under the lock once. When [`admitted`](super::policy::admitted) refuses the

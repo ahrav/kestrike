@@ -286,6 +286,8 @@ mod identity_tests;
 #[cfg(test)]
 mod identity_thread_view_tests;
 #[cfg(test)]
+mod instance_mark_tests;
+#[cfg(test)]
 mod interrupted_listing_tests;
 mod joined_threads;
 #[cfg(test)]
@@ -410,8 +412,6 @@ pub use eni::{Eni, EniError, NetState, is_eni_id};
 pub(crate) use held_directory::{HeldDirectory, Place};
 #[cfg(test)]
 pub(crate) use held_directory::{INTERRUPTED, OPEN_RETRIES, UNREPORTED};
-#[cfg(test)]
-pub(crate) use host::INSTANCE_MARK;
 pub use host::{
     Fed, Host, InstanceMark, Kernel, Started, SysfsKernel, is_cache_volume, is_volume_id,
 };

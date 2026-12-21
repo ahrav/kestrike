@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 43 |
+| Revision | 44 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -116,10 +116,30 @@ the device acceptance record, so no hold stands on that record's refusal.
   of its arena and of its environment's initialization, which is given the recorded address: it holds the entry
   to the identity table's row of its kind, takes the address's device lock without waiting, and under that lock
   holds the PCI pair the host reads at the recorded address to the recorded pair (`claimed` in
-  `soak/acceptance.rs`, which takes the driver's `DeviceClaim`). It keeps that lock through its
-  attach. A claim that is refused, by a device lock another process holds, by another pair at the address or by
-  an entry that is no row of its kind, is printed as a refused attach is and ends the mode with status 1: no
-  environment was initialized, no native call was made and the device lock is free. Under a pending stop request
+  `soak/acceptance.rs`, which takes the driver's `DeviceClaim`). Where the mappings file is a format 5 record,
+  whose entry carries the mark of the kernel's device object that its bind bound, the claim also holds the
+  function at the address to that instance: under the same lock the inode number of the function's sysfs
+  directory, read through `/sys/bus/pci/devices/$bdf`, must be the recorded mark. The mode keeps that lock
+  through its attach, which looks at the pair and at the mark once more ahead of its connect. A claim that is
+  refused, by a device lock another process holds, by another pair at the address, by an entry that is no row
+  of its kind or by a function that shows another mark than the recorded one, is printed as a refused attach is
+  and ends the mode with status 1: no
+  environment was initialized, no native call was made and the device lock is free. A function that is not the
+  bound instance reads `reason=SpdkAttachError::Identity part=instance` on the device line, from the claim or,
+  where the function was replaced behind the claim, from the attach, which then made no connect: another
+  volume took the recorded address within the boot, and the record names a volume that no longer stands there.
+  Do not run the mode again on that record: release the binding and bind the volume that is to stand at the
+  address ([RB-bind-volume](RB-bind-volume.md)), and where the volume at the address is not one the fleet's
+  records expect there, escalate to `{escalation_owner}` with the output. Where the mappings file is a format 4
+  record, whose entry carries no mark, the claim holds the pair alone, and the mode writes one line to standard
+  error behind its claim and ahead of its environment, which reads
+  `kestrike-soak: device claim: the mappings record holds no mark of the bound instance; the claim holds the PCI pair at the recorded address alone, and another volume of that pair that took the address is refused only behind the connect`.
+  The pair names a
+  controller model, so on such a record another volume of that model that took the address is connected and
+  reset before the serial's check refuses it. Every bind of this build writes a format 4 record, so the line
+  stands on every binding this build made and a second bind by this build does not remove it. Where a volume
+  may have been detached and another attached at the recorded address since the bind, release the binding and
+  bind again before the mode runs, so that the record names the volume that stands there. Under a pending stop request
   a refused claim ends as the stopped step ends, with the stop's error on standard error, no device line and
   status 2. The mode prints the record, or its attach's refusal, ahead of its
   stop and its teardown, so a printed record can stand while the mode still runs and holds the device. The mode

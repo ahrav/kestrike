@@ -10,14 +10,14 @@
 use std::path::Path;
 use std::time::Duration;
 
-use super::attach_tests::CONFIG;
+use super::attach_tests::{CONFIG, record_mark, replace_function, write_mark};
 use super::connect::{ConnectError, Unready};
 use super::connect_tests::{bound, reservation_calls};
 use super::disk::{BoundClaim, HostIdFailure, SpdkAttachError, SpdkDisk, attached};
 use super::disk_tests::{Call, SCRIPT, Scripted, calls, ready_masks};
 use super::withheld::{Handed, Pending, StopCause};
 use crate::bind::authority_tests::{Placement, Setup};
-use crate::bind::{DEVICE_LOCKS, DeviceLock, INSTANCE_MARK, InstanceMark};
+use crate::bind::{DEVICE_LOCKS, DeviceLock};
 use crate::failover::admission::AdmissionError;
 use crate::failover::evidence::Pair;
 use crate::failover::record::LocalRecord;
@@ -33,12 +33,20 @@ use crate::storage::{
 
 const PATIENCE: Duration = Duration::from_secs(5);
 
-/// The mark of the bound instance that each case's device entry carries and its host shows for the function.
-const MARK: u64 = 0x5eed;
-
-/// Writes the mark the scripted host shows for the function at `bdf`.
-fn stamp_mark(host: &crate::bind::Host, bdf: &str, mark: u64) {
-    std::fs::write(host.pci(bdf).join(INSTANCE_MARK), format!("{mark}\n")).unwrap();
+/// Rewrites the locked mappings file as `change` leaves the record it holds, with the mark its entry carries.
+/// The tree's writer refuses an entry that carries a mark, so it writes the changed record without it, and the
+/// mark's lines go back by hand ([`write_mark`]).
+fn rewrite(setup: &Setup, change: impl FnOnce(&mut crate::bind::Mappings)) {
+    let path = setup.state.join("mappings");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let mark = (text.lines())
+        .find_map(|line| line.strip_prefix("nvme.instance="))
+        .expect("premise: a record whose entry carries a mark");
+    let mut mappings = setup.lock.mappings().unwrap();
+    change(&mut mappings);
+    mappings.nvme.as_mut().unwrap().instance = None;
+    mappings.write(&path).unwrap();
+    write_mark(&setup.state, mark.parse().unwrap());
 }
 
 /// A bound scripted controller with the environment and the arena of one case.
@@ -48,9 +56,11 @@ struct Rig {
     arena: BufferArena<TestPlatform>,
 }
 
+/// The rig of a controller bound at `bdf` whose record carries the mark of its bound instance: the mappings file
+/// is the format 5 record of a bind that recorded the mark the fixture's function shows ([`record_mark`]).
 fn rig(bdf: &str) -> Rig {
     let setup = bound(bdf);
-    stamp_mark(setup.host(), bdf, MARK);
+    record_mark(setup.host(), &setup.state, bdf);
     SCRIPT.with_borrow_mut(|script| {
         script.feature_host_id = [0; 16];
         script.registers.push_back(ready_masks());
@@ -63,11 +73,11 @@ fn rig(bdf: &str) -> Rig {
 }
 
 impl Rig {
-    /// The bound claim of the device entry the locked mappings file holds, whose bind recorded `mark`: what the
-    /// caller's stage takes ahead of its environment and gives its attach.
-    fn claim(&self, mark: Option<InstanceMark>) -> Result<BoundClaim, SpdkAttachError> {
+    /// The bound claim of the device entry the locked mappings file holds, with the mark that file records: what
+    /// the caller's stage takes ahead of its environment and gives its attach.
+    fn claim(&self) -> Result<BoundClaim, SpdkAttachError> {
         let entry = self.setup.lock.mappings().unwrap().nvme.unwrap();
-        BoundClaim::acquire(self.setup.host(), &entry, mark)
+        BoundClaim::acquire(self.setup.host(), &entry)
     }
 
     /// The withheld attach from the inventory the locked mappings file holds, under the bound claim of its entry,
@@ -76,7 +86,7 @@ impl Rig {
         &'l self,
         registration: &mut ArenaRegistration<'_>,
     ) -> Result<Pending<'l, Scripted>, SpdkAttachError> {
-        let claim = self.claim(Some(InstanceMark::of(MARK)))?;
+        let claim = self.claim()?;
         let inventory = self.setup.lock.mappings().unwrap();
         let host = self.setup.host();
         Pending::attach(
@@ -257,72 +267,100 @@ fn an_attach_at_an_address_that_another_device_took_refuses_ahead_of_its_connect
 
 /// The withheld attach's claim holds the function at the recorded address to the instance its entry's bind bound,
 /// ahead of the environment and of every probe, reset and connect. Under an unchanged mapping, instance, boot,
-/// address and PCI pair the function is another volume of the same model, as where a volume was replaced at its
-/// address within one boot: the host shows another mark for it, and its controller would answer the Identify
-/// with another serial. The claim refuses with `Identity(Instance)`: the serial's check stands behind the
-/// connect, which would have reset the other volume's controller first. A function that shows no mark is
-/// refused the same way, and an entry that carries no mark, as every entry read from a mappings file does, is
-/// refused ahead of the device lock. Behind each refusal the scripted layer logged no call, the address is not
-/// marked attached and the device lock is free; the withheld attach takes no other claim, so no attach follows.
-/// An entry whose mark the function shows is claimed and connects, as every other case of this file does.
+/// address, driver and PCI pair the function is another volume of the same model, as where a volume was replaced
+/// at its address within one boot: the host shows another mark for it, and its controller would answer the
+/// Identify with another serial. The claim refuses with `Identity(Instance)`: the serial's check stands behind
+/// the connect, which would have reset the other volume's controller first. An entry that carries no mark, as
+/// every entry of a format 4 record does, is refused `Identity(Unmarked)` ahead of the device lock, which
+/// another holder keeps across the call. Behind each refusal the scripted layer logged no call, the address is
+/// not marked attached and the device lock is free; the withheld attach takes no other claim, so no attach
+/// follows. An entry whose mark the function shows is claimed and connects, as every other case of this file does.
 #[test]
 fn the_withheld_attach_refuses_a_function_it_cannot_hold_to_the_bound_instance() {
     use super::attach_tests::script_controller;
     use crate::storage::IdentityPart;
     /// The serial of the volume that took the address.
     const REPLACEMENT: &str = "vol0fedcba9876543210";
-    /// A row: the address, its name, the mark the entry carries, the mark the host shows, and the refusal.
-    type Row = (
-        &'static str,
-        &'static str,
-        Option<u64>,
-        Option<u64>,
-        IdentityPart,
-    );
-    let rows: [Row; 3] = [
-        (
-            "0000:b9:03.0",
-            "another volume at the address",
-            Some(MARK),
-            Some(MARK + 1),
-            IdentityPart::Instance,
-        ),
-        (
-            "0000:b9:04.0",
-            "a function that shows no mark",
-            Some(MARK),
-            None,
-            IdentityPart::Instance,
-        ),
-        (
-            "0000:b9:05.0",
-            "an entry that carries no mark",
-            None,
-            Some(MARK),
-            IdentityPart::Unmarked,
-        ),
-    ];
-    for (bdf, what, recorded, shown, part) in rows {
-        let rig = rig(bdf);
+    for (bdf, marked, part) in [
+        ("0000:b9:03.0", true, IdentityPart::Instance),
+        ("0000:b9:05.0", false, IdentityPart::Unmarked),
+    ] {
+        let rig = match marked {
+            true => rig(bdf),
+            false => Rig {
+                setup: bound(bdf),
+                env: Environment::detached(),
+                arena: crate::storage::gate_fixture::arena(),
+            },
+        };
+        let locks = rig.setup.host().under_root(Path::new(DEVICE_LOCKS));
         let entry = rig.setup.lock.mappings().unwrap().nvme.unwrap();
-        match shown {
-            Some(mark) => stamp_mark(rig.setup.host(), bdf, mark),
-            None => std::fs::remove_file(rig.setup.host().pci(bdf).join(INSTANCE_MARK)).unwrap(),
-        }
+        assert_eq!(entry.instance.is_some(), marked, "{bdf}: premise");
+        // The unmarked entry is refused ahead of the lock: another holder keeps it across the claim.
+        let held = match marked {
+            true => {
+                replace_function(rig.setup.host(), bdf);
+                None
+            }
+            false => Some(DeviceLock::acquire(&locks, bdf).unwrap()),
+        };
         script_controller(REPLACEMENT, 9);
-        let refused = rig.claim(recorded.map(InstanceMark::of)).err();
-        assert_eq!(refused, Some(SpdkAttachError::Identity(part)), "{what}");
+        let refused = rig.claim().err();
+        assert_eq!(refused, Some(SpdkAttachError::Identity(part)), "{bdf}");
         assert!(
             calls().is_empty(),
-            "{what}: no probe, no reset and no connect: {:?}",
+            "{bdf}: no probe, no reset and no connect: {:?}",
             calls()
         );
-        assert!(!attached().contains(bdf), "{what}");
+        assert!(!attached().contains(bdf), "{bdf}");
+        drop(held);
         assert!(
-            super::disk::DeviceClaim::acquire(rig.setup.host(), &entry).is_ok(),
-            "{what}: the device lock is free behind the refusal"
+            DeviceLock::acquire(&locks, bdf).is_ok(),
+            "{bdf}: the device lock is free behind the refusal"
         );
     }
+}
+
+/// A function replaced behind the claim's look and ahead of the attach: the claim was taken over the bound
+/// instance, ahead of the environment, and another volume of the same pair then took the address, on the same
+/// driver. The attach looks again under the claim's lock ahead of its connect and refuses `Identity(Instance)`:
+/// the scripted layer logged no call, no controller is leased and the address is not marked attached, and the
+/// refusal dropped the claim, so the device lock is free. A look at the claim alone would have connected and
+/// reset the volume that took the address.
+#[test]
+fn the_withheld_attach_refuses_a_function_replaced_behind_its_claim_with_no_connect() {
+    use crate::storage::IdentityPart;
+    const BDF: &str = "0000:b9:06.0";
+    let rig = rig(BDF);
+    let mut registration = registration_tests::registered(&rig.env, &rig.arena);
+    let claim = rig.claim().expect("the bound instance is claimed");
+    replace_function(rig.setup.host(), BDF);
+    let inventory = rig.setup.lock.mappings().unwrap();
+    let refused = Pending::<Scripted>::attach(
+        rig.setup.host(),
+        &rig.setup.lock,
+        &mut registration,
+        CONFIG,
+        &inventory,
+        (limits(), claim),
+    )
+    .map(|_| ());
+    assert_eq!(
+        refused,
+        Err(SpdkAttachError::Identity(IdentityPart::Instance))
+    );
+    assert!(
+        calls().is_empty(),
+        "no probe, no reset and no connect: {:?}",
+        calls()
+    );
+    assert_eq!(registration.devices(), 0, "no controller lease");
+    assert!(!attached().contains(BDF));
+    let locks = rig.setup.host().under_root(Path::new(DEVICE_LOCKS));
+    assert!(
+        DeviceLock::acquire(&locks, BDF).is_ok(),
+        "the refusal dropped the claim, and the device lock is free"
+    );
 }
 
 #[test]
@@ -711,9 +749,7 @@ fn an_install_over_a_mappings_file_changed_behind_the_attach_refuses_and_hands_t
         let own = record.pair();
         let mut registration = registration_tests::registered(&rig.env, &rig.arena);
         let pending = rig.checked(&mut registration);
-        let mut mappings = rig.setup.lock.mappings().unwrap();
-        change(&mut mappings);
-        mappings.write(&rig.setup.state.join("mappings")).unwrap();
+        rewrite(&rig.setup, change);
         let logged = calls().len();
         let refused = pending
             .install_restart(&registration, record)
@@ -1396,9 +1432,7 @@ fn an_install_under_an_authority_formed_before_the_mappings_file_changed_refuses
         let entry = lock.mappings().unwrap().nvme.unwrap();
         let authority = super::disk::restart_authority(host, lock, record, None)
             .expect("the admission passes over the file as attached");
-        let mut mappings = lock.mappings().unwrap();
-        change(&mut mappings);
-        mappings.write(&rig.setup.state.join("mappings")).unwrap();
+        rewrite(&rig.setup, change);
         let mut disk = pending.into_disk();
         let logged = calls().len();
         let error = match disk.install(host, lock, &registration, (&entry, CONFIG), authority) {
@@ -1916,7 +1950,7 @@ fn the_withheld_attach_refuses_a_kind_that_does_not_reserve_ahead_of_every_lock_
         arena: crate::storage::gate_fixture::arena(),
     };
     super::attach_tests::stamp_pci(rig.setup.host(), BDF, local.1);
-    stamp_mark(rig.setup.host(), BDF, MARK);
+    record_mark(rig.setup.host(), &rig.setup.state, BDF);
     let mut registration = registration_tests::registered(&rig.env, &rig.arena);
     let refused = rig.attach(&mut registration).map(|_| ());
     assert_eq!(
@@ -1943,7 +1977,7 @@ fn the_withheld_attach_refuses_an_inventory_the_locked_file_differs_from() {
     let host = rig.setup.host();
     let attach = |registration: &mut ArenaRegistration<'_>, inventory: &crate::bind::Mappings| {
         let lock = &rig.setup.lock;
-        let claim = rig.claim(Some(InstanceMark::of(MARK))).unwrap();
+        let claim = rig.claim().unwrap();
         let claimed = (limits(), claim);
         Pending::<Scripted>::attach(host, lock, registration, CONFIG, inventory, claimed)
             .map(|_| ())

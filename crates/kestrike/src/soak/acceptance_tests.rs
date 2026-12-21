@@ -11,7 +11,9 @@ use super::acceptance::{
     CHANGED, Deadline, Judged, PHASE, STOPPED, Stepped, UNREAD, Unjudged, attach, concluded,
     exit_status, limits, ordered, output, printed, reported, reserved, selected, step,
 };
-use super::bound::{Recorded, SMOKE_BOUND, conclude, names_mappings, recorded, soak_bound};
+use super::bound::{
+    PAIR_ALONE, Recorded, SMOKE_BOUND, conclude, names_mappings, recorded, soak_bound,
+};
 use super::output::{Descriptor, Output, Sink, Threaded};
 use crate::bind::{DEVICE_LOCKS, DeviceKind, DeviceLock, Host, NvmeBinding, OwnerLock, format_pci};
 use crate::failover::evidence::Pair;
@@ -2912,6 +2914,7 @@ fn a_step_that_ends_inside_its_deadlines_releases_the_device_lock() {
                         provenance,
                         device,
                         &mut Vec::new(),
+                        |_| (),
                     );
                     claim.unwrap_or_else(|ended| panic!("{bdf}: the claim is refused: {ended:?}"))
                 });
@@ -3041,8 +3044,14 @@ fn an_attach_due_at_its_first_deadline_check_parks_the_owner_with_its_claim_alon
                     let (host, lock, limits) = (setup.host(), &setup.lock, limits().unwrap());
                     let handed = claiming.then(|| {
                         let device = Named::of(nvme).unwrap();
-                        super::acceptance::claimed(host, provenance, device, &mut Vec::new())
-                            .unwrap_or_else(|ended| panic!("the claim is refused: {ended:?}"))
+                        super::acceptance::claimed(
+                            host,
+                            provenance,
+                            device,
+                            &mut Vec::new(),
+                            |_| (),
+                        )
+                        .unwrap_or_else(|ended| panic!("the claim is refused: {ended:?}"))
                     });
                     let (env, arena) = (Environment::detached(), registration_tests::new_arena());
                     let (mut registration, _) =
@@ -4226,8 +4235,11 @@ impl std::io::Write for Partial {
 /// The step's claim stands ahead of its environment, whose initialization is given the recorded address. Another
 /// device took that address: the claim refuses under the device lock with the pair the host read, the step's
 /// refusal is printed as a refused attach's is, and the step ends refused with no native call, so no environment
-/// was initialized and nothing connected; the device lock is free behind it. With the recorded pair at the
-/// address the claim is taken, prints nothing, and holds the device lock for the step's attach.
+/// was initialized and nothing connected; the device lock is free behind it, and the refused claim says nothing
+/// on standard error. With the recorded pair at the
+/// address the claim is taken, prints nothing, and holds the device lock for the step's attach. The record is a
+/// format 4 record, whose entry carries no mark of its bound instance: the claim that is taken holds the pair
+/// alone and says so once, in the words of [`PAIR_ALONE`].
 #[test]
 fn the_step_s_claim_ends_the_step_refused_ahead_of_its_environment_where_another_device_took_the_address()
  {
@@ -4254,8 +4266,11 @@ fn the_step_s_claim_ends_the_step_refused_ahead_of_its_environment_where_another
             };
             stamp(0x0011);
             let mut out = Watched::default();
-            let ended = claimed(setup.host(), provenance, device, &mut out).err();
+            let mut said = Vec::new();
+            let notice = |line: &str| said.push(line.to_owned());
+            let ended = claimed(setup.host(), provenance, device, &mut out, notice).err();
             assert_eq!(ended, Some(Ok(Judged::Refused)));
+            assert_eq!(said, [""; 0], "a refused claim says nothing");
             let (text, at_flush) = out.flushed.expect("the refusal was printed and flushed");
             assert!(
                 text.ends_with(
@@ -4275,9 +4290,21 @@ fn the_step_s_claim_ends_the_step_refused_ahead_of_its_environment_where_another
             );
             stamp(nvme.pci.1);
             let mut out = Watched::default();
-            let claim = claimed(setup.host(), provenance, device, &mut out);
+            let mut said = Vec::new();
+            let notice = |line: &str| said.push(line.to_owned());
+            let claim = claimed(setup.host(), provenance, device, &mut out, notice);
             assert!(claim.is_ok(), "the recorded pair is claimed");
             assert!(out.bytes.is_empty(), "a claim that is taken prints nothing");
+            assert_eq!(
+                said,
+                [PAIR_ALONE],
+                "a claim over an entry with no mark says once that it holds the pair alone"
+            );
+            assert!(
+                PAIR_ALONE.starts_with("kestrike-soak: device claim: ")
+                    && !PAIR_ALONE.contains('\n'),
+                "one line of the program's own"
+            );
             assert!(
                 matches!(
                     DeviceClaim::acquire(setup.host(), &nvme),
@@ -4285,6 +4312,110 @@ fn the_step_s_claim_ends_the_step_refused_ahead_of_its_environment_where_another
                 ),
                 "the step holds the device lock for its attach"
             );
+        },
+    );
+}
+
+/// The step's claim holds the function at the recorded address to the instance the record's bind bound. The
+/// record is a format 5 record, whose entry carries the mark of its bound instance, and the function that stands
+/// at the address shows that mark: the claim is taken and says nothing on standard error. Another volume of the
+/// same PCI pair then takes the address, on the same driver, as a volume replaced within one boot stands there.
+///
+/// A step that claims then: the claim refuses under the device lock, the step's refusal is printed as a refused
+/// attach's is, with `part=instance`, and the step ends refused with no native call, so no environment was
+/// initialized and nothing connected; the device lock is free behind it. A claim that held the pair alone would
+/// have been taken, and the step's connect would have reset the other volume ahead of the serial's check.
+///
+/// A step whose claim was taken ahead of the replacement: its attach looks again under the claim's lock ahead of
+/// its connect, and the step prints the same refusal with no connect logged. A look at the claim alone would have
+/// connected.
+#[test]
+fn the_step_refuses_a_volume_that_took_the_address_of_the_bound_instance_ahead_of_its_environment_and_of_its_connect()
+ {
+    use super::acceptance::claimed;
+    use crate::storage::device::{record_mark, replace_function};
+    child(
+        "the_step_refuses_a_volume_that_took_the_address_of_the_bound_instance_ahead_of_its_environment_and_of_its_connect",
+        || {
+            const REFUSED: &str =
+                "verdict=refused reason=SpdkAttachError::Identity part=instance\n";
+            for (bdf, behind_the_claim) in [("0000:5f:01.0", false), ("0000:5f:02.0", true)] {
+                let setup = recorded_attach(0, Live::Recorded, bdf);
+                record_mark(setup.host(), &setup.state, bdf);
+                let Recorded {
+                    instance,
+                    boot,
+                    nvme,
+                } = recorded(setup.host(), &setup.lock).unwrap();
+                assert!(nvme.instance.is_some(), "{bdf}: premise: a marked entry");
+                let provenance = Provenance {
+                    instance: &instance,
+                    boot: &boot,
+                };
+                let device = Named::of(&nvme).unwrap();
+                let locks = setup.host().under_root(Path::new(DEVICE_LOCKS));
+                let mut said = Vec::new();
+                let mut out = Watched::default();
+                let notice = |line: &str| said.push(line.to_owned());
+                let bound = claimed(setup.host(), provenance, device, &mut out, notice);
+                assert!(bound.is_ok(), "{bdf}: the bound instance is claimed");
+                assert!(
+                    said.is_empty() && out.bytes.is_empty(),
+                    "{bdf}: a claim that holds the instance says and prints nothing: {said:?}"
+                );
+                if !behind_the_claim {
+                    drop(bound);
+                    replace_function(setup.host(), bdf);
+                    let notice = |line: &str| said.push(line.to_owned());
+                    let ended = claimed(setup.host(), provenance, device, &mut out, notice).err();
+                    assert_eq!(ended, Some(Ok(Judged::Refused)), "{bdf}");
+                    let (text, at_flush) =
+                        out.flushed.expect("the refusal was printed and flushed");
+                    assert!(text.ends_with(REFUSED), "{bdf}: {text}");
+                    assert!(
+                        at_flush.is_empty() && calls().is_empty() && said.is_empty(),
+                        "{bdf}: the refusal precedes every native call: {:?}",
+                        calls()
+                    );
+                    assert!(
+                        DeviceLock::acquire(&locks, bdf).is_ok(),
+                        "{bdf}: the refusal released the device lock"
+                    );
+                    continue;
+                }
+                replace_function(setup.host(), bdf);
+                let (deadlines, supervisor) =
+                    (Deadlines::default(), Arc::new(Contained::default()));
+                let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+                let (registration, _) = registration_tests::registered_counted(&env, &arena);
+                let mut out = Vec::new();
+                let stepped = step::<Scripted>(
+                    setup.host(),
+                    &setup.lock,
+                    registration,
+                    provenance,
+                    (device, bound.ok()),
+                    limits().unwrap(),
+                    &mut out,
+                    arming(deadlines.clone(), supervisor.clone()),
+                );
+                let text = String::from_utf8(out).unwrap();
+                assert_eq!(
+                    stepped.map(|stepped| stepped.judged).ok(),
+                    Some(Judged::Refused),
+                    "{bdf}: {text}"
+                );
+                assert!(text.ends_with(REFUSED), "{bdf}: {text}");
+                assert!(
+                    !calls().contains(&Call::Connect) && !scripted_attached(bdf),
+                    "{bdf}: no connect: {:?}",
+                    calls()
+                );
+                assert!(
+                    DeviceLock::acquire(&locks, bdf).is_ok(),
+                    "{bdf}: the step released the device lock"
+                );
+            }
         },
     );
 }
@@ -4313,7 +4444,10 @@ fn a_refused_claim_under_a_stop_request(
     let _serving = crate::net::serving::Serving::try_installed().unwrap();
     terminate();
     let mut out = Watched::default();
-    let ended = claimed(setup.host(), provenance, device, &mut out).err();
+    let mut said = Vec::new();
+    let notice = |line: &str| said.push(line.to_owned());
+    let ended = claimed(setup.host(), provenance, device, &mut out, notice).err();
+    assert_eq!(said, [""; 0], "a refused claim says nothing");
     assert!(
         out.bytes.is_empty() && out.flushed.is_none(),
         "the claim printed {:?} under the stop request",

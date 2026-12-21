@@ -565,6 +565,17 @@ pub(crate) const STATUS_BYTES: u64 = 1 << 20;
 
 /// The mark of one kernel device object: what a bind records of the instance it bound, and what a host shows of
 /// the function that stands at an address. It is opaque: two marks are equal or they are not.
+///
+/// A host's mark is the inode number of the function's sysfs directory ([`Host::instance_mark`]), the kernel's
+/// own identifier of that device object. A driver rebind keeps the object and its number. The mark holds
+/// within one boot, as the mappings file of a bind does. It identifies an instance and pins nothing: a
+/// function can be replaced behind a look at its mark.
+///
+/// The mark rests on two things that no case of this tree shows and no host has been read for. A function that
+/// is removed and added again at its address, as a volume replaced within one boot is, is a new device object,
+/// and the kernel gives its number to no other object of that boot: kernels from 5.5 on, whose numbers have 64
+/// bits. And a device object the kernel adds holds no `driver_override`, so `vfio-pci` holds no function that
+/// a bind of this tree did not move there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InstanceMark(u64);
 
@@ -575,18 +586,6 @@ impl InstanceMark {
         super::mappings::canonical_number(text.as_bytes()).map(Self)
     }
 }
-
-#[cfg(test)]
-impl InstanceMark {
-    /// The mark a case gives its entry and its host.
-    pub(crate) const fn of(mark: u64) -> Self {
-        Self(mark)
-    }
-}
-
-/// The file of a test host's function directory that holds the function's mark.
-#[cfg(test)]
-pub(crate) const INSTANCE_MARK: &str = "instance_mark";
 
 /// Where the host's kernel state is read: the sysfs, procfs and device roots.
 #[derive(Debug, Clone)]
@@ -862,21 +861,14 @@ impl Host {
         Some((hex("vendor")?, hex("device")?))
     }
 
-    /// The mark of the kernel's device object that stands at `bdf`, for an attach that must hold the function to
-    /// the instance its bind bound, read with no access to the function. No host reads one: the mark's source is
-    /// the bind's unit, which settles what a mark is and what proves it across a hot replacement of the function.
-    #[cfg(not(test))]
-    pub fn instance_mark(&self, _bdf: &str) -> Option<InstanceMark> {
-        None
-    }
-
-    /// The mark of the function at `bdf` as a test's host shows it: the number its fixture wrote into the file
-    /// [`INSTANCE_MARK`] beside the function's sysfs files, and none where no such file stands. A case scripts a
-    /// function that holds the recorded mark, another one or none.
-    #[cfg(test)]
+    /// The mark of the kernel's device object that stands at `bdf`: the inode number of the function's sysfs
+    /// directory, read by one `stat` through the link of the bus's device list, with no access to the function.
+    /// `None` where no directory stands at the address, where a mount [covers](Self::kernel) it, and where the
+    /// `stat` fails.
     pub fn instance_mark(&self, bdf: &str) -> Option<InstanceMark> {
-        let mark = self.kernel_text(&self.pci(bdf).join(INSTANCE_MARK))?;
-        mark.parse().ok().map(InstanceMark)
+        let function = self.pci(bdf);
+        let shown = fs::metadata(self.kernel(&function).ok()?).ok()?;
+        shown.is_dir().then(|| InstanceMark(shown.ino()))
     }
 
     /// The network devices whose MAC is `mac`, from a listing of the class
