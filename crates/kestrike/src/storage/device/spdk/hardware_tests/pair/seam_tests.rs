@@ -1,24 +1,31 @@
 //! The counting seam over the scripted native layer: what it counts, what it refuses ahead of the layer below,
 //! and what it keeps of a pass-through call.
 
+use spdk_sys as sys;
+
 use super::super::super::attach_tests::script_controller;
 use super::super::super::disk_tests::{Call, SCRIPT, Scripted, calls};
 use super::super::super::native::Native;
 use super::seam::{self, Counts, Registers, Seam};
 
-/// One Get Features Host Identifier for the extended identifier, with no callback and no payload: the scripted
-/// layer reads neither where its script refuses the submit.
+/// A completion callback that does nothing.
+pub(super) unsafe extern "C" fn ignored(_: *mut std::ffi::c_void, _: *const sys::spdk_nvme_cpl) {}
+
+/// One Get Features Host Identifier for the extended identifier. The call carries what its contract asks of a
+/// caller, a callback and a payload of its length that outlives every use, so a call the seam let through where
+/// a case expects its refusal reaches the scripted layer as a well-formed one and fails the case's assertion.
 fn get_features() -> i32 {
-    // SAFETY: the seam answers the call itself, or hands it to the scripted layer, whose script refuses the
-    // submit and so reads no pointer of it.
+    let payload = Box::leak(Box::new([0u8; 16])).as_mut_ptr();
+    // SAFETY: the controller handle is opaque to the scripted layer, the payload is live and writable for the
+    // sixteen bytes the call names for the rest of the process, and the callback reads neither of its arguments.
     unsafe {
         Seam::<Scripted>::get_feature(
-            std::ptr::null_mut(),
+            std::ptr::without_provenance_mut(0x1000),
             0x81,
             1,
-            std::ptr::null_mut(),
+            payload.cast(),
             16,
-            None,
+            Some(ignored),
             std::ptr::null_mut(),
         )
     }
