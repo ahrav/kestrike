@@ -737,7 +737,8 @@ pub struct Signals<'w, W, N, T> {
 /// publishes that read's status to `signals.status` before the period acts on it: phase `Standby`, the process id
 /// and incarnation `signals.run`, the shard record's `(g, owner, E)` as its target, no tenure, and an entry with no
 /// tenure and no serving state whose role is `Standby` while the volume read lists this host's enrolled pair for a live
-/// attach that binds this host's instance or none, on an active volume the shard record names active, and `Unrecorded`
+/// attach that binds this host's instance or none, on an active volume the shard record names active whose record
+/// names no other shard than the shard record's, and `Unrecorded`
 /// otherwise, with `named` and `volume_state` from the same records and every other field absent or unavailable. The
 /// arm waits out a view period in calls of `signals.period` bounded by the smaller of [`STATUS_US`] and half of
 /// `signals.window_us`, and by one microsecond at least. After each call that returns before the period passed, and
@@ -904,7 +905,8 @@ where
 /// The status a waiting host publishes for one view period's role read: phase `Standby` at the shard record's
 /// `(g, owner, E)` with no tenure, and an entry with no tenure and no serving state whose role is `Standby` while the
 /// volume read lists this host's enrolled pair for a live attach that binds this host's instance or none
-/// (INSTANCE-BOUND, `restart::enrolled`), on an active volume the shard record names active, and `Unrecorded`
+/// (INSTANCE-BOUND, `restart::enrolled`), on an active volume the shard record names active whose record names no
+/// other shard than the shard record's (HOLD-UNDER-NAMED-SHARD in `failover::flip`), and `Unrecorded`
 /// otherwise. The entry's `named` and `volume_state` come from the same two records, and every other field is
 /// absent or unavailable.
 pub(crate) fn standing(

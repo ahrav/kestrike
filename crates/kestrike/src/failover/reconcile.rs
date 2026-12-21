@@ -262,11 +262,14 @@
 //!   the shard that the spare's record names goes on, and the other shard's flip refuses at its read of the
 //!   record. A volume whose record names a shard is therefore named spare, activated and displaced by these steps
 //!   under that shard alone.
-//!   [`Reconciler::create_shard`] still names its active volume on its caller's word (ONE-TENURE-PER-VOLUME).
-//!   The gated standby writes judge the active volume they are given by `flip::volume_state`, which refuses a
-//!   record that names another shard (HOLD-UNDER-NAMED-SHARD in [`flip`](crate::failover::flip)): `serving` is
-//!   false for such a volume, so [`Reconciler::record_standby`], [`enroll_standby`] and [`Reconciler::designate`]
-//!   refuse it before their write.
+//!   [`Reconciler::create_shard`] still names its active volume on its caller's word (ONE-TENURE-PER-VOLUME), and so
+//!   does [`Reconciler::supersede`]: it writes the shard record while the successor's volume record is absent and
+//!   compares that record's name behind the write, so its caller owes it a volume that no other shard's step names.
+//!   [`Reconciler::record_standby`], [`enroll_standby`] and [`Reconciler::designate`] judge the active volume they
+//!   are given by `flip::volume_state`, which refuses a record that names another shard (HOLD-UNDER-NAMED-SHARD in
+//!   [`flip`](crate::failover::flip)): `serving` is false for such a volume, so each refuses it before its write,
+//!   and [`Reconciler::reserve`] refuses it before its census write. The steps that end, detach or release an
+//!   attach entry read no name.
 //! - FLIP-ONCE-PER-TENURE: `Reconciler::flip` flips the shard from the `(g, owner, E)` its caller names, and
 //!   [`Reconciler::flip_for`] writes each flip over a read its request admits, rereading after a lost version
 //!   condition. A retry after an unknown outcome therefore repeats the same flip, refuses on a record that moved
@@ -3338,7 +3341,7 @@ pub(crate) fn unused(held: &VolumeRecord, host: Host) -> bool {
 
 /// The part of `serving` the two records decide: the volume is the tenure's active volume by [`volume_state`],
 /// which refuses a record that names another shard (HOLD-UNDER-NAMED-SHARD in [`flip`](crate::failover::flip)),
-/// and its record is reservable and holds a pair of the tenure's owner, on a live attach or an ended entry.
+/// and its record is reservable and holds a pair of the tenure's owner ([`VolumeRecord::records_pair_of`]).
 fn owner_recorded(held: &VolumeRecord, tenure: &ShardRecord) -> bool {
     volume_state(tenure, held) == Ok(VolumeState::Active)
         && reservable(held)
