@@ -2140,6 +2140,9 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     /// that returned no value, a store timeout or an unavailable store, and is no evidence. An observation in which
     /// both reads returned a value sets the owner's serving judgment, a returned read that contradicts the view clears
     /// it whatever the other read returned, and a deposition a returned read shows withdraws the tenure. A caller passes a record the store refused for its contents to the authority as a withdrawal cause.
+    /// The own volume's record that names another shard than the session's, returned beside a shard read that
+    /// returned no value, is such a deposition (HOLD-UNDER-NAMED-SHARD in `failover::flip`): the tenure withdraws
+    /// `Cause::Flipped` with no flip request.
     /// On [`Basis::Record`](crate::storage::Basis::Record) the view judges the record against the session's active
     /// volume.
     pub fn observe_shard_view(

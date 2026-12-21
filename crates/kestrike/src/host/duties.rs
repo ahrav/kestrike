@@ -205,9 +205,9 @@ pub enum Open {
     /// The open ends here because the lane runs over another storage than the owner's, the suffix bounds or the
     /// view's layout admit no log, the first View's layout differs from the warm read's layout, a later View's layout
     /// differs from the set's layout or its checkpoint from the tenure's, the view shows another tenure or another
-    /// active volume, a view record is missing or undecodable, the client withdrew, the chain admits no suffix of the
-    /// tenure, the opening returned `WriteRefused::Layout`, `WriteRefused::Manifest` or `WriteRefused::Spent`, or the
-    /// owner withdrew.
+    /// active volume or a volume record that names another shard than the shard record's, a view record is missing
+    /// or undecodable, the client withdrew, the chain admits no suffix of the tenure, the opening returned
+    /// `WriteRefused::Layout`, `WriteRefused::Manifest` or `WriteRefused::Spent`, or the owner withdrew.
     /// A suffix step ends the open when it returns `WriteRefused::Tenure` or `WriteRefused::Layout`.
     Stopped,
 }
