@@ -79,7 +79,10 @@
 //!   write: behind a reading that is `unanswered` or `out-of-sequence`, a reading that returned a page or
 //!   holds another state than `unasked`, and an open reading with no look ahead of it; a reading that is
 //!   `unasked`, and a look, with neither of those two before it; a look that reads `not ended` behind one
-//!   that read `ended`; and a reading that is `lost`. The case ends its run at a reading that finds the
+//!   that read `ended`; a reading that is `unanswered` whose next stamp, its part's begin or the next part's
+//!   look, stands less than [`PAGE_BOUND_US`] behind the stamp ahead of the reading, since the case writes
+//!   that state only that long behind the reading's request; and a reading that is `lost`. The case ends its
+//!   run at a reading that finds the
 //!   device lost and writes neither reading and no line of that part, so no file it completed holds that
 //!   state: a file that does is refused at the reading and is not read on as behind another failure, whether
 //!   a part's lines stand behind the reading or it is the file's last line. A file whose failed lines hold no
@@ -895,6 +898,9 @@ struct Latch {
     silent: bool,
     /// A look behind that reading read `ended`.
     ended: bool,
+    /// The reading read last did not return, and no stamp behind it is read yet: the case wrote it
+    /// [`PAGE_BOUND_US`] or longer behind its request, so the next stamp stands that far behind the last.
+    overdue: bool,
 }
 
 /// A file whose header is read and accepted, with what the header and its workload hold the parts to: the
@@ -1145,6 +1151,22 @@ impl<R: BufRead> Opened<R> {
             reason: format!("the part {name}: {fault}"),
         };
         ordered(&stamps).map_err(misplaced)?;
+        // The first stamp behind a reading that did not return, the look of a part behind a close reading
+        // and the begin of a part behind its own open reading, stands the case's bound behind the stamp
+        // ahead of that reading: the case asks a reading behind that stamp and waits out the bound.
+        if std::mem::take(&mut self.latch.overdue) {
+            let (what, (stamp_us, line)) = match look {
+                Some(look) => ("its look", (look.at_us, looked_at)),
+                None => ("its begin", (begin_us, self.lines.at)),
+            };
+            let waited_us = stamp_us - settled.unwrap_or(0);
+            if waited_us < PAGE_BOUND_US {
+                let reason = format!(
+                    "the part {name}: {what} stands {waited_us} microseconds behind the stamp ahead of a reading that did not return, and the raw volume case writes that state {PAGE_BOUND_US} or longer behind the reading's request"
+                );
+                return Err(Refused { line, reason });
+            }
+        }
         let held = (follows, schedule);
         let (samples, end_us, lag_us) = self.rows(name, (begin_us, depth), held, cap)?;
         let ended_at = self.lines.at;
@@ -1286,6 +1308,7 @@ impl<R: BufRead> Opened<R> {
             }
             "unanswered" | "out-of-sequence" => {
                 self.latch.silent = true;
+                self.latch.overdue = state == "unanswered";
                 return Ok(());
             }
             "unasked" | "failed" => return Ok(()),

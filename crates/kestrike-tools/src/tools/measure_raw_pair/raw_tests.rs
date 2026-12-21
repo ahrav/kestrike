@@ -3144,6 +3144,11 @@ fn the_reader_holds_the_case_s_latch_by_the_state_of_each_failed_line() {
         looks(&shape),
         [None, None, Some(false), Some(false), Some(true)]
     );
+    // The latch is taken at a part's begin: `read-1`, whose own close reading set it, began with none, the
+    // two parts behind a look that read `not ended` began behind it, and `write` behind one that read `ended`.
+    let began = |part: &Part| part.pages().unwrap().unanswered;
+    let began: Vec<bool> = raw.parts().iter().map(began).collect();
+    assert_eq!(began, [false, false, true, true, false]);
     // The file with both readings at every part holds 4,941 lines: the last close reading stands at the
     // lines 4,939 to 4,941, behind its part's closing line, and the open reading of the part `write` at the
     // lines 4,534 to 4,536, ahead of the part's opening line and its rows.
@@ -3198,6 +3203,11 @@ fn the_reader_holds_the_case_s_latch_by_the_state_of_each_failed_line() {
             quiet.replacen(&unasked, &failed_line("close", "unanswered", UNASKED), 1),
             3005,
             other("unanswered"),
+        ),
+        (
+            quiet.replacen(&unasked, &failed_line("close", "out-of-sequence", UNASKED), 1),
+            3005,
+            other("out-of-sequence"),
         ),
         (
             held.replacen(&sixth, &unasked, 1),
@@ -3363,6 +3373,35 @@ fn a_page_line_is_held_to_its_form_and_its_stamps_to_the_case_s_order() {
     let late = held.replacen(&last, &page_lines("close", (10_021_041, 11_021_041, 10)), 1);
     let bound = "the close reading of the part write returned 1000000 microseconds behind its request, and the raw volume case writes a reading that did not return inside 1000000 as one that gave no page";
     assert_eq!(refusal(Which::Volume, &late), (4939, bound.to_owned()));
+    // A reading that did not return was written the bound or longer behind its request, so the first stamp
+    // behind it stands that far behind the stamp ahead of it, and the bound is strict here too. The open
+    // part's begin, at line 3 behind the first reading's one line, is taken 1,000,000 behind the clock's
+    // zero and refused 999,999 behind. The look of `read-1`, at line 3,008 behind the open part's close
+    // reading, is taken 1,000,000 behind that part's end and refused 999,999 behind, as it is 7 behind.
+    let plain = samples(Which::Volume, 3);
+    let words = ["not ended", "ended", "ended", "ended"];
+    let waited = |part: &str, what: &str, waited_us: u64| {
+        format!(
+            "the part {part}: {what} stands {waited_us} microseconds behind the stamp ahead of a reading that did not return, and the raw volume case writes that state 1000000 or longer behind the reading's request"
+        )
+    };
+    let first = |by: u64| silent(&shifted(&plain, 2, by), ("unanswered", LATE), words);
+    assert!(read(Which::Volume, &first(999_000)).is_ok());
+    assert_eq!(
+        refusal(Which::Volume, &first(998_999)),
+        (3, waited("open", "its begin", 999_999))
+    );
+    let second = |by: u64| {
+        let late = shifted(&plain, 3004, by);
+        silent_from(&late, 1, ("unanswered", LATE), &words)
+    };
+    assert!(read(Which::Volume, &second(999_993)).is_ok());
+    for (by, waited_us) in [(999_992, 999_999), (0, 7)] {
+        assert_eq!(
+            refusal(Which::Volume, &second(by)),
+            (3008, waited("read-1", "its look", waited_us))
+        );
+    }
     let refused = |from: &str, to: &str| {
         assert!(held.contains(from), "{from}");
         refusal(Which::Volume, &held.replacen(from, to, 1))
@@ -3482,11 +3521,11 @@ fn a_page_line_is_held_to_its_form_and_its_stamps_to_the_case_s_order() {
         assert_eq!(refused(from, to), (at, fault.to_owned()), "{to}");
     }
     // A look is held to its form, and its stamp to its place between the part before and its own part's
-    // open reading: here in the file whose first reading did not return, ahead of the part `read-1`, which
-    // begins at 6,021,010 behind the open part's end at 6,021,000.
+    // open reading: here in the file whose first reading came out of sequence, ahead of the part `read-1`,
+    // which begins at 6,021,010 behind the open part's end at 6,021,000.
     let quiet = silent(
         &samples(Which::Volume, 3),
-        ("unanswered", "the reading did not return"),
+        ("out-of-sequence", "the reading came out of sequence"),
         ["ended"; 4],
     );
     let look = "{\"page_look\":{\"at_us\":6021007,\"command\":\"ended\"}}\n";
