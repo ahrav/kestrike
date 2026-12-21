@@ -1,5 +1,6 @@
 //! The client's durable watermark: per shard record and coverage page, the highest version and value the client
-//! observed, and per shard the checkpoint it adopted at its generation.
+//! observed, per shard the checkpoint it adopted at its generation, and per shard record the checkpoint presence
+//! it last observed.
 //!
 //! Versions, `(g, E)` and page fences only rise under the store contract, and the client raises the watermark to
 //! every value it reads or commits, except the pages `Client::create_shard` creates, which the reconciler never
@@ -7,17 +8,24 @@
 //! equal version with a different one is evidence of a lost, rolled-back or doubly won write or of a stale read;
 //! [`Regression`] names it, and the client refuses, withdraws and alarms. Volume records have no watermark entry.
 //!
-//! The encoding this build writes, format 2, is a 64-byte header and a table of 64-byte slots. Each slot holds one
-//! mark or the free marker and closes with a digest of its index and bytes; the marks fill a prefix of the table.
+//! PRESENCE-KEPT: the log holds, in each shard record's slot, the checkpoint presence the client last observed
+//! for that record, so a client that reopens compares a result against what its predecessor last observed. An
+//! observation that changes the presence counts as a raise of its mark, a mark's first observation at an
+//! unchanged version included: the client writes the slot through [`WatermarkLog::raise`] before the result
+//! returns, and a result that repeats the held version, value and presence writes nothing.
+//!
+//! The encoding this build writes, format 3, is a 128-byte header and a table of 128-byte slots. Each slot holds
+//! one mark with its presence, or the free marker, and closes with a digest of its index and bytes; the marks fill
+//! a prefix of the table.
 //! [`FileLog`] raises a set of marks by rewriting their slots in place, then one data sync, and replaces the file
 //! whole on a record, on a raise that brings two or more new marks, and when a new mark finds no free slot. A reload
-//! of a format 2 file writes the bytes it read back over themselves with one write, one data sync and a directory
+//! of a format 3 file writes the bytes it read back over themselves with one write, one data sync and a directory
 //! sync, so a crash during it leaves each sector holding the bytes the device held or the
 //! bytes the reload read. Outside a failed writeback, either the path names the file the reload read and those bytes
 //! differ at most in the slots of the one raise whose sync did not return, or the path names the previous file of a
 //! record whose directory sync was unconfirmed; either way the file loads a watermark whose every mark is its value
 //! before or after that raise or record. A slot at a
-//! multiple of 64 bytes lies inside one 512-byte sector of the file,
+//! multiple of 128 bytes lies inside one 512-byte sector of the file,
 //! and the log relies on the device writing a sector atomically: NVMe specifies atomic writes in whole logical
 //! blocks of at least 512 bytes. A crash during a raise then leaves each written slot's previous or new bytes, and
 //! the one new mark a raise writes in place takes the next free slot, so the marks still fill a prefix and the file
@@ -25,13 +33,13 @@
 //! zeroed slot included, and a mark after a free slot. The file format carries its own format version, so the store
 //! records' format and the watermark's change independently.
 //!
-//! This build also reads format 3: a 128-byte header, format 2's with version 3 and 64 zero bytes behind it, and
-//! 128-byte slots, each format 2's entry, then the checkpoint presence the file's writer last observed for the
-//! mark, zeros to byte 116 and the digest of the index and those 116 bytes. One decoder reads both, dispatched on the
-//! header's version, and loads a format 3 file's marks with no presence, since format 2 holds none. [`FileLog`]'s
-//! reload replaces a format 3 file whole with its marks in format 2, in a table of the source's slot count, so a
-//! conversion drops no mark and refuses no file the other format's limit admits: both formats hold at most
-//! `MAX_SLOTS` slots. This build writes no byte of format 3.
+//! This build also reads format 2: a 64-byte header and 64-byte slots, each an entry and the digest of the index
+//! and those 52 bytes, with no place for a presence. One decoder reads both, dispatched on the header's version,
+//! and loads a format 2 file's marks with no presence. [`FileLog`]'s reload replaces a format 2 file whole with
+//! its marks in format 3, each presence not observed, in a table of the source's slot count, so a conversion drops
+//! no mark and refuses no file the other format's limit admits: both formats hold at most `MAX_SLOTS` slots. This
+//! build writes no byte of format 2: a build that reads both formats and writes format 2 records a format 3 file
+//! in that format at its open and drops each presence it held.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
@@ -44,7 +52,7 @@ use sha2::{Digest, Sha256};
 use super::{Key, Version};
 use crate::failover::flip::cleared;
 use crate::failover::records::{
-    CHECKPOINT, CodecError, NamedCheckpoint, Reader, ShardRecord, head, put_checkpoint,
+    CHECKPOINT, CodecError, NamedCheckpoint, Reader, ShardRecord, head, put_checkpoint, put_named,
 };
 use crate::net::ownership::{Shard, ShardGeneration};
 
@@ -70,21 +78,32 @@ pub enum Regression {
 }
 
 /// The format version this build writes.
-pub(crate) const FORMAT: u16 = 2;
-/// The format versions this build reads, low to high: the one it writes and format 3. [`width`] gives each its
+pub(crate) const FORMAT: u16 = 3;
+/// The format versions this build reads, low to high: format 2 and the one it writes. [`width`] gives each its
 /// layout and no layout to a version outside them.
 pub(crate) const READS: (u16, u16) = (2, 3);
-/// The bytes in format 2's header and in each of its slots. 64 divides 512, so a slot at a multiple of 64 lies
-/// inside one 512-byte sector.
+/// The bytes in format 2's header and in each of its slots, which this build reads and does not write.
 const SLOT: usize = 64;
 /// The bytes in format 3's header and in each of its slots.
 const WIDE: usize = 2 * SLOT;
+/// The bytes in the header and in each slot of the format this build writes: the one length the encoder, a
+/// slot's seal and an in-place raise's offsets take. It divides 512, so a slot at a multiple of it lies inside one
+/// 512-byte sector.
+const WRITTEN: usize = match width(FORMAT) {
+    Some(bytes) => bytes,
+    None => panic!("the written format has a layout"),
+};
 /// One entry: the key's kind, shard and page, the version, the value, the checkpoint after its flag and its
 /// generation.
 const ENTRY: usize = 1 + 4 + 2 + 8 + 8 + 4 + 1 + CHECKPOINT + 4;
-/// The slot's 12 bytes after its entry, which hold the leading bytes of the slot's SHA-256; a slot corrupted at
-/// random matches its digest with probability `2^-96`. A format 3 slot ends in a digest of the same length.
+/// A slot's last 12 bytes, in either format, which hold the leading bytes of the slot's SHA-256; a slot corrupted
+/// at random matches its digest with probability `2^-96`.
 const SLOT_DIGEST: usize = SLOT - ENTRY;
+/// A written slot's bytes ahead of its digest: the entry, the presence and zeros.
+const BODY: usize = WRITTEN - SLOT_DIGEST;
+/// The presence a format 3 slot holds behind its entry: the tag, the observation's generation, its attempts and
+/// the checkpoint.
+const PRESENCE: usize = 1 + 4 + 4 + CHECKPOINT;
 /// The kind byte of a free slot, whose other entry bytes are zero.
 const FREE: u8 = 0xFF;
 /// The header's bytes before its SHA-256: the magic, the format version, the slot count and zeros.
@@ -112,7 +131,8 @@ const fn width(version: u16) -> Option<usize> {
 
 // The row a build declares to the rollout gate is built from `READS` and `FORMAT`, and the decoder reads the
 // versions `width` gives a layout, none of them outside `READS`. Each version of `READS` has a slot length the
-// decoder's dispatch has an arm for, and the written version lies among them.
+// decoder's dispatch has an arm for, and the written version lies among them. A written slot has room for an
+// entry and the presence behind it, and lies inside one 512-byte sector at each of its offsets.
 const _: () = {
     let (low, high) = READS;
     assert!(low <= FORMAT && FORMAT <= high);
@@ -121,6 +141,7 @@ const _: () = {
         assert!(matches!(width(version), Some(SLOT | WIDE)));
         version += 1;
     }
+    assert!(ENTRY + PRESENCE <= BODY && 512 % WRITTEN == 0);
 };
 
 /// A record's value as the watermark orders it: `(g, E)` for a shard record, `(fence, 0)` for a page.
@@ -145,7 +166,8 @@ impl Entry {
     }
 }
 
-/// A record's highest version and value, and for a shard record the checkpoint adopted at its generation.
+/// A record's highest version and value, for a shard record the checkpoint adopted at its generation, and the
+/// checkpoint presence the client last observed for it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Mark {
     version: Version,
@@ -154,13 +176,17 @@ struct Mark {
     seen: Presence,
 }
 
-/// The highest store values one host observed or adopted.
+/// The highest store values one host observed or adopted, with the checkpoint presence it last observed for each
+/// shard record. Two watermarks are equal where their marks and those presences are.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Watermark {
     marks: BTreeMap<Entry, Mark>,
 }
 
-#[derive(Debug, Default)]
+/// The checkpoint presence the client last observed for a shard record, or none: a mark the client has not
+/// observed since its log was written in a format that holds no presence. The log holds it in the mark's slot, so
+/// a client that reopens compares what its predecessor last observed.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Presence(Option<Seen>);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -168,22 +194,6 @@ enum Seen {
     Named(ShardGeneration, NamedCheckpoint),
     Unnamed(ShardGeneration, u32),
 }
-
-/// A clone of `Presence` is empty, so a clone of the [`Watermark`] holds the marks alone.
-impl Clone for Presence {
-    fn clone(&self) -> Self {
-        Self::default()
-    }
-}
-
-/// Every two `Presence` values are equal, so [`Watermark`] equality compares the marks alone.
-impl PartialEq for Presence {
-    fn eq(&self, _: &Self) -> bool {
-        true
-    }
-}
-
-impl Eq for Presence {}
 
 /// Host-local durable storage for the watermark. One client process writes a log.
 pub trait WatermarkLog {
@@ -380,14 +390,21 @@ impl Watermark {
         }
     }
 
-    pub(super) fn note_presence(&mut self, record: &ShardRecord) {
+    /// Notes `record`'s checkpoint presence as the one last observed for its shard, and returns whether it differs
+    /// from the presence the mark held, a mark's first observation included. The caller counts a changed presence
+    /// as a raise of the mark, so the log holds it before the result returns.
+    pub(super) fn note_presence(&mut self, record: &ShardRecord) -> bool {
         let seen = match record.checkpoint {
             Some(named) => Seen::Named(record.generation, named),
             None => Seen::Unnamed(record.generation, record.attempts),
         };
-        if let Some(mark) = self.marks.get_mut(&Entry::Shard(record.shard)) {
-            mark.seen = Presence(Some(seen));
-        }
+        let Some(mark) = self.marks.get_mut(&Entry::Shard(record.shard)) else {
+            return false;
+        };
+        let noted = Presence(Some(seen));
+        let changed = mark.seen != noted;
+        mark.seen = noted;
+        changed
     }
 
     /// Records the checkpoint `record` names as adopted at its generation.
@@ -419,14 +436,26 @@ impl Watermark {
             .map(|mark| (mark.version, mark.value))
     }
 
-    /// The 64-byte header, then the slots. The header is magic `WMRK`, format version `u16` and the slot count
-    /// `u32`, zeros to byte 32 and the SHA-256 of those 32 bytes. The slots hold each mark in key order, one per
-    /// slot, then free slots: twice the marks and at least `MIN_SLOTS` in all, and no more than `MAX_SLOTS`, the
-    /// most a file holds, so more than half that many marks leave fewer free slots than marks. A slot is its
-    /// entry, or the free marker `FREE` and zeros, followed by the leading `SLOT_DIGEST` bytes of the SHA-256 of
-    /// its index `u32` and those entry bytes. An entry is the key's kind (0 shard, 1 page), shard `u32` and page
-    /// `u16` (zero for a shard), the version `u64`, the value `(u64, u32)`, the adopted checkpoint after its flag,
-    /// and its generation `u32` (zero when absent). All integers are big-endian.
+    /// This watermark with each presence not observed: its marks as a format 2 file holds them, and as the
+    /// reload of one records them.
+    #[cfg(test)]
+    pub(crate) fn unobserved(&self) -> Self {
+        let mut bare = self.clone();
+        for mark in bare.marks.values_mut() {
+            mark.seen = Presence::default();
+        }
+        bare
+    }
+
+    /// The header, then the slots, in format 3. The header is magic `WMRK`, format version `u16` and the slot
+    /// count `u32`, zeros to byte 32, the SHA-256 of those 32 bytes and 64 zero bytes. The slots hold each mark in
+    /// key order, one per slot, then free slots: twice the marks and at least `MIN_SLOTS` in all, and no more than
+    /// `MAX_SLOTS`, the most a file holds, so more than half that many marks leave fewer free slots than marks. A
+    /// slot is 116 bytes, its entry and the presence behind it or the free marker `FREE`, zero-padded, followed by
+    /// the leading `SLOT_DIGEST` bytes of the SHA-256 of its index `u32` and those 116 bytes. An entry is the key's
+    /// kind (0 shard, 1 page), shard `u32` and page `u16` (zero for a shard), the version `u64`, the value
+    /// `(u64, u32)`, the adopted checkpoint after its flag, and its generation `u32` (zero when absent). The
+    /// presence is the bytes [`observation`] reads. All integers are big-endian.
     ///
     /// # Errors
     ///
@@ -456,10 +485,11 @@ impl Watermark {
     fn encoded(&self, slots: usize) -> Vec<u8> {
         let marks = self.marks.len();
         assert!(slots >= marks, "{slots} slots for {marks} marks");
-        let mut out = head(b"WMRK", FORMAT, SLOT * (1 + slots));
+        let mut out = head(b"WMRK", FORMAT, WRITTEN * (1 + slots));
         out.extend((slots as u32).to_be_bytes());
         out.resize(HEAD_BODY, 0);
         out.extend_from_slice(&Sha256::digest(&out));
+        out.resize(WRITTEN, 0);
         for (index, (entry, mark)) in self.marks.iter().enumerate() {
             out.extend(slot(index, *entry, mark));
         }
@@ -469,14 +499,15 @@ impl Watermark {
         out
     }
 
-    /// Decodes a watermark file of either format this build reads, with its marks in any slot order: format 2 as
-    /// [`Watermark::encode`] writes it and [`FileLog`]'s in-place raises rewrite it, and format 3, whose header
-    /// holds 64 zero bytes behind format 2's and whose 128-byte slot holds, behind format 2's entry, a tag at the
+    /// Decodes a watermark file of either format this build reads, with its marks in any slot order: format 3 as
+    /// [`Watermark::encode`] writes it and [`FileLog`]'s in-place raises rewrite it, whose header holds 64 zero
+    /// bytes behind format 2's and whose 128-byte slot holds, behind format 2's entry, a tag at the
     /// slot's byte 52 (0 not observed, 1 observed and unnamed, 2 observed and named), the observation's generation
     /// `u32` at bytes 53 to 56, its attempts `u32` at bytes 57 to 60, set where unnamed, the 20 checkpoint bytes at
-    /// bytes 61 to 80, set where named, zeros to byte 116 and the digest of the index and those 116 bytes. Each
+    /// bytes 61 to 80, set where named, zeros to byte 116 and the digest of the index and those 116 bytes; and
+    /// format 2, a 64-byte header and 64-byte slots of an entry and its digest. Each
     /// field has that one place whatever the tag, and a field the tag does not use is zero. A format 3 file's
-    /// marks decode with no presence.
+    /// marks decode with the presence their slots hold, and a format 2 file's with none.
     ///
     /// # Errors
     ///
@@ -565,14 +596,16 @@ impl Watermark {
 /// of that table holds 64 MiB, room in either format for every mark of hundreds of thousands of records.
 pub(crate) const LOAD_LIMIT: u64 = (WIDE * (1 + MAX_SLOTS)) as u64;
 
-/// The slot holding `entry`'s `mark` at `index`.
-fn slot(index: usize, entry: Entry, mark: &Mark) -> [u8; SLOT] {
+/// The slot holding `entry`'s `mark` at `index`: the entry, then the presence the mark holds, as [`observed`]
+/// lays it out.
+fn slot(index: usize, entry: Entry, mark: &Mark) -> [u8; WRITTEN] {
     let (kind, shard, page) = match entry {
         Entry::Shard(shard) => (0, shard, 0),
         Entry::Page(shard, page) => (1, shard, page),
     };
     debug_assert!(kind == 0 || mark.value.1 == 0, "a page mark's second word");
-    let mut out = Vec::with_capacity(ENTRY);
+    debug_assert!(kind == 0 || mark.seen.0.is_none(), "a page mark's presence");
+    let mut out = Vec::with_capacity(ENTRY + PRESENCE);
     out.push(kind);
     out.extend(shard.get().to_be_bytes());
     out.extend(page.to_be_bytes());
@@ -582,18 +615,36 @@ fn slot(index: usize, entry: Entry, mark: &Mark) -> [u8; SLOT] {
     let (generation, named) = mark.adopted.unzip();
     put_checkpoint(&mut out, named);
     out.extend((generation.map_or(0, |g| g.get()) as u32).to_be_bytes());
+    observed(&mut out, mark.seen.0);
     sealed(index, out)
 }
 
-/// The slot at `index` holding `body`, at most an entry's bytes, zero-padded to an entry and closed by the leading
-/// bytes of the SHA-256 of the index and the entry bytes. The digest binds the slot to its index, so a slot copied
-/// to another index fails its check.
-fn sealed(index: usize, body: impl AsRef<[u8]>) -> [u8; SLOT] {
-    let mut slot = [0; SLOT];
+/// Appends the presence `seen` as a format 3 slot holds it behind its entry, the bytes [`observation`] reads: the
+/// tag, the observation's generation, its attempts where unnamed and the checkpoint where named, with zeros in
+/// the field the tag does not use. Nothing of it comes from the mark's value.
+fn observed(out: &mut Vec<u8>, seen: Option<Seen>) {
+    let (tag, generation, attempts, named) = match seen {
+        None => (0, 0, 0, NamedCheckpoint::default()),
+        Some(Seen::Unnamed(generation, attempts)) => {
+            (1, generation.get(), attempts, NamedCheckpoint::default())
+        }
+        Some(Seen::Named(generation, named)) => (2, generation.get(), 0, named),
+    };
+    out.push(tag);
+    out.extend((generation as u32).to_be_bytes());
+    out.extend(attempts.to_be_bytes());
+    put_named(out, named);
+}
+
+/// The slot at `index` holding `body`, at most a slot's bytes ahead of its digest, zero-padded to them and closed
+/// by the leading bytes of the SHA-256 of the index and those bytes. The digest binds the slot to its index, so a
+/// slot copied to another index fails its check.
+fn sealed(index: usize, body: impl AsRef<[u8]>) -> [u8; WRITTEN] {
+    let mut slot = [0; WRITTEN];
     let body = body.as_ref();
     slot[..body.len()].copy_from_slice(body);
-    let digest = slot_digest(index, &slot[..ENTRY]);
-    slot[ENTRY..].copy_from_slice(&digest);
+    let digest = slot_digest(index, &slot[..BODY]);
+    slot[BODY..].copy_from_slice(&digest);
     slot
 }
 
@@ -643,14 +694,14 @@ fn read_slot<const N: usize>(
         (Some(_), None) => return Err(CodecError::Field),
         (None, Some(_)) => return Err(CodecError::Flag),
     };
-    // This build writes format 2, which holds no presence: it checks a format 3 slot's presence whole and loads
-    // the mark without it.
-    let _unkept = observation(entry, observed)?;
+    // A format 2 slot holds no presence and its mark loads as not observed, which is the conversion's rule: the
+    // file a reload records from it holds each presence not observed.
+    let seen = Presence(observation(entry, observed)?);
     let mark = Mark {
         version,
         value,
         adopted,
-        seen: Presence::default(),
+        seen,
     };
     Ok(Some((entry, mark)))
 }
@@ -673,12 +724,7 @@ fn observation(entry: Entry, bytes: &[u8]) -> Result<Option<Seen>, CodecError> {
     }
     let mut r = Reader(bytes);
     let (tag, generation, attempts) = (r.u8()?, r.u32()?, r.u32()?);
-    let named = NamedCheckpoint {
-        slot: r.u32()?,
-        session: r.u64()?,
-        capture: r.u32()?,
-        units: r.u32()?,
-    };
+    let named = r.named()?;
     if r.0.iter().any(|&byte| byte != 0) {
         return Err(CodecError::Flag);
     }
@@ -701,11 +747,14 @@ fn observation(entry: Entry, bytes: &[u8]) -> Result<Option<Seen>, CodecError> {
 /// crate's atomic writer, which creates a fresh temporary sibling without following links, syncs it, renames it
 /// over the record and syncs the directory, so a crash leaves the previous or the new watermark; the log keeps the
 /// writer's handle on the new file for in-place raises, so a file another writer renames over the path never
-/// receives them. [`WatermarkLog::reload`] reads the file through a handle open for writing. Over a file of the
+/// receives them. [`WatermarkLog::reload`] reads the file through a handle open for writing and puts no empty
+/// log in a file's place: each of its errors leaves the file it read, or the whole file its record wrote. Over a
+/// file of the
 /// format this build writes it writes the bytes it read back where they lie, syncs them and the directory, refuses
 /// when the path then names another file, and keeps that handle for in-place raises. Over a file of the other
 /// format it reads, behind the same refusals, it replaces the file whole with the marks in the format this build
-/// writes, in a table of the source's slot count, through the atomic writer, which renames only where its look at
+/// writes, each presence not observed, in a table of the source's slot count, through the atomic writer, which
+/// renames only where its look at
 /// the path, behind the new file's sync, finds the file the reload read, and replaces a file put at the path
 /// between that look and the rename; it refuses when the path then names another file than the one it wrote,
 /// and keeps the writer's handle. [`WatermarkLog::raise`] rewrites the raised marks' slots in that file and syncs
@@ -856,12 +905,15 @@ impl FileLog {
         }
         unshared(&self.path, &table.file)?;
         for &(entry, index, held) in &slots {
-            let offset = SLOT * (1 + index);
+            let offset = WRITTEN * (1 + index);
             table
                 .file
                 .write_all_at(&slot(index, entry, held), offset as u64)?;
         }
-        table.file.sync_data()?;
+        // One data sync covers every slot the raise wrote, the changed presence of a mark among them.
+        crate::bind::record_step::step(crate::bind::record_step::RecordStep::FileSync, || {
+            table.file.sync_data()
+        })?;
         if !names(&self.path, &table.file)? {
             return Err(io::ErrorKind::NotFound.into());
         }
@@ -916,16 +968,17 @@ impl WatermarkLog for FileLog {
     /// owner write permission, returns the open error, and later I/O errors propagate. Writing the bytes back before the sync
     /// sends them to the device even when the page cache holds them clean after a failed writeback.
     ///
-    /// Over a format 3 file the reload makes each of those refusals before any write, then records the marks whole
-    /// in format 2, in a table of the source's slot count: a crash leaves the format 3 file or the format 2 file,
-    /// each whole. Both load the marks the reload read where the format 3 file's bytes and its name were durable
-    /// ahead of the reload; behind a raise or a record whose sync did not return, the format 3 file keeps that
+    /// Over a format 2 file the reload makes each of those refusals before any write, then records the marks whole
+    /// in format 3, each presence not observed, in a table of the source's slot count: a crash leaves the format 2
+    /// file or the format 3 file,
+    /// each whole. Both load the marks the reload read where the format 2 file's bytes and its name were durable
+    /// ahead of the reload; behind a raise or a record whose sync did not return, the format 2 file keeps that
     /// write's own crash outcomes until the record's directory sync returns, and a reload that returns the marks
     /// has made them durable. A record whose directory sync fails returns that error with the new file in place;
     /// behind it the log stands outside this guarantee, as behind any failed writeback, and the next reload writes
-    /// the format 2 file's bytes back and syncs the directory without making the rename again.
+    /// the format 3 file's bytes back and syncs the directory without making the rename again.
     ///
-    /// The reload returns the record's error, with the format 3 file or the new one in place, and `NotFound` when
+    /// The reload returns the record's error, with the format 2 file or the new one in place, and `NotFound` when
     /// the path names another file than the one it wrote once the directory is synced. Its record makes its rename
     /// only where the path still names the file the reload read, looked at behind the new file's sync: a path that
     /// names another file by then, or none, returns `NotFound` with that file as it stands.
@@ -937,14 +990,14 @@ impl WatermarkLog for FileLog {
     /// refused.
     ///
     /// The record reads its file's mode twice. Ahead of the new file's link the writer reads it on the unnamed
-    /// descriptor: a mode that does not read 0600 returns `PermissionDenied` with the format 3 file in place and
+    /// descriptor: a mode that does not read 0600 returns `PermissionDenied` with the format 2 file in place and
     /// nothing staged. Behind the writer's return the reload reads the mode and the new file's link count
     /// through the written descriptor: a mode other than 0600, or a second name, returns `PermissionDenied` with
     /// the new file in place at the path. Each is read at its look and held against no change behind it.
     ///
     /// `InvalidData` and `NotFound` from a reload state the log's own contents: a file that does not load, a
     /// lost log, a path that names another file. The record's errors keep to that. An `InvalidData` or a
-    /// `NotFound` that the writer gives for its own staging entry or its directory, with the format 3 file in
+    /// `NotFound` that the writer gives for its own staging entry or its directory, with the format 2 file in
     /// place, returns as kind `Other`; a path that names another file than the one written, which the writer's own
     /// look behind its rename finds, returns as `NotFound`. Each keeps the cause the writer attached, and every
     /// other error of the record returns as the writer gave it. A failed lookup of the user the log runs as, ahead

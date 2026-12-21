@@ -2546,7 +2546,7 @@ fn a_refused_record_of_a_converting_reload_is_no_refusal_of_the_store_s_records(
 
     use crate::bind::LINKED;
 
-    const CONVERTED: &[u8] = include_bytes!("../storage/store/fixtures/watermark-v3.marks");
+    const CONVERTED: &[u8] = include_bytes!("../storage/store/fixtures/watermark-v2.marks");
     let directory = crate::scratch::own_dir(&std::env::temp_dir(), "soak-converting", 0o700);
     let (path, staged) = (directory.join("watermark"), directory.join("watermark.tmp"));
     let put = |bytes: &[u8]| {

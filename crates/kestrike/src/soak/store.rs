@@ -21,8 +21,9 @@
 //! of the slot with the bytes the device held or the bytes the read returned. On a device that can leave a sector of
 //! an interrupted write with other bytes, a crash during the write-back can leave the record's current slot failing
 //! its digest. The file then loads the other slot, whose version lies below a watermark that marks the current
-//! slot's version, and every later open refuses the record as a regression. The watermark's reload rewrites the
-//! watermark file in place at every open and relies on atomic sector writes in the same way.
+//! slot's version, and every later open refuses the record as a regression. The watermark's reload rewrites a
+//! watermark file of the format this build writes in place at every open and relies on atomic sector writes in
+//! the same way; a file of the older format it replaces whole, once, through the atomic record writer.
 //!
 //! DIRECTORY-LOCK: one store value writes a directory's records at a time, and the directory lock holds that.
 //! [`LocalStore::over`] opens the held directory through its descriptor and takes an exclusive `flock` on that open
@@ -1025,7 +1026,9 @@ fn volume_open(lock: &mut OwnerLock, volume: &str, reach: Reach) -> Result<Opene
 
 /// `InvalidData` and `NotFound` from `Client::open` describe the watermark log's own state, so their text ends in
 /// an operator step: [`UNLINK`] for a [`Linked`] error and [`RESTORE`] for the rest.
-/// Other reload I/O errors retain their original messages.
+/// Other reload I/O errors retain their original messages and name no step: among them the refusals that the
+/// record of a converting reload meets over its own staging entry or its directory with the log in place, which
+/// the log returns as kind `Other`, and that record's `PermissionDenied`.
 fn unopened(error: io::Error) -> Unopened {
     let step = match error.kind() {
         _ if Linked::of(&error) => UNLINK,
@@ -1358,8 +1361,11 @@ type Named = (Shard, Host, Namespace);
 /// The call itself works, and not the client's first request. It reads the mappings record of the locked
 /// directory. It creates the store directory where it is absent and syncs the state directory. It opens the
 /// shard record's file and, where one is there, syncs that file's data and reads the record. Over a store
-/// with neither shard record nor watermark it writes the watermark's first form. It then reads the
-/// watermark, writes its bytes back and syncs the file's data and the store directory, so the watermark the
+/// with neither shard record nor watermark it writes the watermark's first form. It then reloads the
+/// watermark. A file of the format this build writes it writes back where it lies and syncs with the store
+/// directory. A file of the older format it replaces whole, once, with the marks in the written format and no
+/// presence observed, through the atomic record writer, which syncs the new file and the store directory. Either
+/// way the watermark the
 /// client works under is durable ahead of its first request. A caller that owes a status ahead of its first
 /// store read builds the client behind that status. Behind the store directory's open and ahead of the shard
 /// record's, the call takes the store directory's lock with no wait.

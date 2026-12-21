@@ -1889,7 +1889,7 @@ fn watermark_round_trips_through_its_file_log() {
     let bytes = mark.encode().unwrap();
     assert_eq!(
         bytes.len(),
-        64 * (1 + 64),
+        128 * (1 + 64),
         "a header and the 64-slot minimum"
     );
     assert_eq!(Watermark::decode(&bytes), Ok(mark.clone()));
@@ -1900,7 +1900,7 @@ fn watermark_round_trips_through_its_file_log() {
     let mut extended = bytes.clone();
     extended.push(0);
     assert_eq!(Watermark::decode(&extended), Err(CodecError::Length));
-    for at in [20, 64 + 20, 128 + 63, 64 * 64 + 1] {
+    for at in [20, 128 + 20, 256 + 127, 128 * 64 + 1] {
         let mut flipped = bytes.clone();
         flipped[at] ^= 1;
         assert_eq!(
@@ -1911,7 +1911,7 @@ fn watermark_round_trips_through_its_file_log() {
     }
     for slot in [1, 2, 64] {
         let mut zeroed = bytes.clone();
-        zeroed[64 * slot..64 * (slot + 1)].fill(0);
+        zeroed[128 * slot..128 * (slot + 1)].fill(0);
         assert_eq!(
             Watermark::decode(&zeroed),
             Err(CodecError::Checksum),
@@ -1919,7 +1919,7 @@ fn watermark_round_trips_through_its_file_log() {
         );
     }
     let mut freed = bytes.clone();
-    freed.copy_within(64 * 3..64 * 4, 64 * 2);
+    freed.copy_within(128 * 3..128 * 4, 128 * 2);
     assert_eq!(
         Watermark::decode(&freed),
         Err(CodecError::Checksum),
@@ -2060,26 +2060,26 @@ fn file_log_raises_each_mark_in_place() {
             ..record()
         })
         .unwrap();
-    assert_eq!(held(&owner), 64 * (1 + 64), "the 64-slot minimum");
+    assert_eq!(held(&owner), 128 * (1 + 64), "the 64-slot minimum");
     for (at, page) in (0..pages).rev().enumerate() {
         let marks = at + 2;
         let slots = if marks <= 64 { 64 } else { 130 };
         let read = owner
             .read::<CoveragePage>(Key::Page(shard(), page))
             .unwrap();
-        assert_eq!(held(&owner), 64 * (1 + slots), "{marks} marks");
+        assert_eq!(held(&owner), 128 * (1 + slots), "{marks} marks");
         let fenced = CoveragePage {
             fence: 5,
             ..read.value().clone()
         };
         owner.replace(&read, fenced).unwrap();
-        assert_eq!(held(&owner), 64 * (1 + slots), "{marks} marks");
+        assert_eq!(held(&owner), 128 * (1 + slots), "{marks} marks");
     }
     let mut proved = created;
     for _ in 1..=3 {
         let next = *proved.value();
         proved = owner.replace(&proved, next).unwrap();
-        assert_eq!(held(&owner), 64 * (1 + 130));
+        assert_eq!(held(&owner), 128 * (1 + 130));
     }
 
     let mark = owner.watermark().clone();
@@ -2092,7 +2092,7 @@ fn file_log_raises_each_mark_in_place() {
 
     let mut bytes = Watermark::encode(&mark).unwrap();
     let free = Watermark::default().encode().unwrap();
-    bytes[64 * 2..64 * 3].copy_from_slice(&free[64 * 2..64 * 3]);
+    bytes[128 * 2..128 * 3].copy_from_slice(&free[128 * 2..128 * 3]);
     assert_eq!(Watermark::decode(&bytes), Err(CodecError::Flag));
     std::fs::remove_dir_all(&directory).unwrap();
 }
@@ -2126,8 +2126,8 @@ fn file_log_crash_leaves_previous_or_new_slot() {
         inode,
         "the bump writes the recorded file in place"
     );
-    let changed: Vec<usize> = (0..previous.len() / 64)
-        .filter(|&slot| previous[64 * slot..][..64] != next[64 * slot..][..64])
+    let changed: Vec<usize> = (0..previous.len() / 128)
+        .filter(|&slot| previous[128 * slot..][..128] != next[128 * slot..][..128])
         .collect();
     assert_eq!(changed, [1], "the bump rewrites the shard record's slot");
     let load = || FileLog::new(path.clone()).unwrap().load();
@@ -2135,7 +2135,7 @@ fn file_log_crash_leaves_previous_or_new_slot() {
         std::fs::write(&path, bytes).unwrap();
         assert_eq!(&load().unwrap(), expected);
     }
-    let at = 64 * changed[0];
+    let at = 128 * changed[0];
     let mut torn = previous.clone();
     torn[at..at + 32].copy_from_slice(&next[at..at + 32]);
     std::fs::write(&path, &torn).unwrap();
@@ -2180,8 +2180,8 @@ fn file_log_reload_keeps_the_file_for_in_place_raises() {
     owner.bump(&read).unwrap();
     let next = std::fs::read(&path).unwrap();
     assert_eq!(std::fs::metadata(&path).unwrap().ino(), inode);
-    let changed: Vec<usize> = (0..held.len() / 64)
-        .filter(|&slot| held[64 * slot..][..64] != next[64 * slot..][..64])
+    let changed: Vec<usize> = (0..held.len() / 128)
+        .filter(|&slot| held[128 * slot..][..128] != next[128 * slot..][..128])
         .collect();
     assert_eq!(changed, [1], "the bump rewrites the shard record's slot");
     assert_eq!(
@@ -3394,15 +3394,15 @@ fn file_log_raises_held_marks_in_place_and_records_new_marks_whole() {
     assert_eq!(inode(), recorded, "held marks rise in place");
     let (next, after) = (std::fs::read(&path).unwrap(), owner.watermark().clone());
     drop(owner);
-    let changed: Vec<usize> = (0..previous.len() / 64)
-        .filter(|&slot| previous[64 * slot..][..64] != next[64 * slot..][..64])
+    let changed: Vec<usize> = (0..previous.len() / 128)
+        .filter(|&slot| previous[128 * slot..][..128] != next[128 * slot..][..128])
         .collect();
     assert_eq!(changed.len(), keys.len(), "one slot per raised mark");
     for subset in 0..1usize << changed.len() {
         let mut bytes = previous.clone();
         for (bit, &slot) in changed.iter().enumerate() {
             if subset >> bit & 1 == 1 {
-                bytes[64 * slot..][..64].copy_from_slice(&next[64 * slot..][..64]);
+                bytes[128 * slot..][..128].copy_from_slice(&next[128 * slot..][..128]);
             }
         }
         std::fs::write(&path, &bytes).unwrap();
@@ -3548,15 +3548,15 @@ fn file_log_records_two_new_marks_whole_and_raises_one_new_mark_in_place() {
     );
     let (next, after) = (std::fs::read(&path).unwrap(), owner.watermark().clone());
     drop(owner);
-    let changed: Vec<usize> = (0..previous.len() / 64)
-        .filter(|&slot| previous[64 * slot..][..64] != next[64 * slot..][..64])
+    let changed: Vec<usize> = (0..previous.len() / 128)
+        .filter(|&slot| previous[128 * slot..][..128] != next[128 * slot..][..128])
         .collect();
     assert_eq!(changed.len(), 3, "two held slots and the next free slot");
     for subset in 0..1usize << changed.len() {
         let mut bytes = previous.clone();
         for (bit, &slot) in changed.iter().enumerate() {
             if subset >> bit & 1 == 1 {
-                bytes[64 * slot..][..64].copy_from_slice(&next[64 * slot..][..64]);
+                bytes[128 * slot..][..128].copy_from_slice(&next[128 * slot..][..128]);
             }
         }
         std::fs::write(&path, &bytes).unwrap();

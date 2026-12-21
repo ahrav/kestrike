@@ -910,19 +910,26 @@ impl<'a> Reader<'a> {
     /// The checkpoint after its flag, or `None` for a clear flag and zero bytes.
     #[inline(always)]
     pub(crate) fn checkpoint(&mut self) -> Result<Option<NamedCheckpoint>, CodecError> {
-        let (present, bytes) = (self.pick(&[false, true])?, self.field::<CHECKPOINT>()?);
-        let mut r = Reader(bytes);
-        let ck = NamedCheckpoint {
+        let present = self.pick(&[false, true])?;
+        let ck = self.named()?;
+        match present {
+            true => Ok(Some(ck)),
+            false if ck == NamedCheckpoint::default() => Ok(None),
+            false => Err(CodecError::Flag),
+        }
+    }
+
+    /// A checkpoint's `CHECKPOINT` bytes with no flag ahead of them, as [`put_named`] writes them: the slot, the
+    /// session, the capture and the units.
+    #[inline(always)]
+    pub(crate) fn named(&mut self) -> Result<NamedCheckpoint, CodecError> {
+        let mut r = Reader(self.field::<CHECKPOINT>()?);
+        Ok(NamedCheckpoint {
             slot: r.u32()?,
             session: r.u64()?,
             capture: r.u32()?,
             units: r.u32()?,
-        };
-        match present {
-            true => Ok(Some(ck)),
-            false if *bytes == [0; CHECKPOINT] => Ok(None),
-            false => Err(CodecError::Flag),
-        }
+        })
     }
 
     /// The value an index byte selects from `values`; `[false, true]` reads a flag byte.
@@ -1106,7 +1113,11 @@ fn put_volume(out: &mut impl Sink, volume: Option<&VolumeId>) {
 
 pub(crate) fn put_checkpoint(out: &mut impl Sink, checkpoint: Option<NamedCheckpoint>) {
     out.put([u8::from(checkpoint.is_some())]);
-    let ck = checkpoint.unwrap_or_default();
+    put_named(out, checkpoint.unwrap_or_default());
+}
+
+/// Writes `ck`'s `CHECKPOINT` bytes with no flag ahead of them, the bytes [`Reader::named`] reads.
+pub(crate) fn put_named(out: &mut impl Sink, ck: NamedCheckpoint) {
     out.put(ck.slot.to_be_bytes());
     out.put(ck.session.to_be_bytes());
     out.put(ck.capture.to_be_bytes());

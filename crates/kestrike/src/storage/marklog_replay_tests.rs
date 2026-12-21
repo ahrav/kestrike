@@ -76,7 +76,7 @@ const REACHED: [&str; 8] = [
 ];
 
 /// The bytes of the file's header and of each slot.
-const SLOT: usize = 64;
+const SLOT: usize = 128;
 
 /// A defect planted in the driver.
 #[derive(Clone, Copy, PartialEq, Eq)]

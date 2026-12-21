@@ -565,8 +565,10 @@ impl Tracked for ShardRecord {
         mark.check_checkpoint(self)?;
         mark.check_presence(self, version)?;
         let raised = mark.observe(key, (version, (self.generation.get(), self.attempts)))?;
-        mark.note_presence(self);
-        Ok(raised)
+        // A presence that differs from the one the mark held is written with the mark, so the log holds what
+        // the client last observed: a client that reopens compares it as this one does.
+        let noted = mark.note_presence(self);
+        Ok(raised || noted)
     }
 
     fn adopt(&self, mark: &mut Watermark) {

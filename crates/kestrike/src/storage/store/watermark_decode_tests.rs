@@ -1,8 +1,10 @@
-//! `Watermark::decode` refuses nonzero header padding and a kind byte outside its values with `Flag`, and two slots of one key or an adopted checkpoint at generation zero with `Field`, each on an otherwise valid 64-slot file with the digest over the changed bytes resealed: the header's for padding, the slot's for a mark.
+//! `Watermark::decode` refuses nonzero header padding and a kind byte outside its values with `Flag`, and two slots of one key or an adopted checkpoint at generation zero with `Field`, each on an otherwise valid 64-slot file of the format this build writes with the digest over the changed bytes resealed: the header's for padding, the slot's for a mark.
 
 use sha2::{Digest, Sha256};
 
-use super::{ENTRY, Entry, FREE, HEAD_BODY, MIN_SLOTS, Mark, Regression, SLOT, Watermark, sealed};
+use super::{
+    ENTRY, Entry, FREE, HEAD_BODY, MIN_SLOTS, Mark, Regression, WRITTEN, Watermark, sealed,
+};
 use crate::failover::records::{CodecError, NamedCheckpoint};
 use crate::net::ownership::{Shard, ShardGeneration};
 use crate::storage::store::{Key, Version};
@@ -42,7 +44,7 @@ fn valid() -> (Watermark, Vec<u8>) {
         .insert(Entry::Page(shard(1), 4), mark(9, (6, 0), None));
     assert_eq!(watermark.marks.len(), MARKS);
     let file = watermark.encode().unwrap();
-    assert_eq!(file.len(), SLOT * (1 + MIN_SLOTS));
+    assert_eq!(file.len(), WRITTEN * (1 + MIN_SLOTS));
     assert_eq!(MIN_SLOTS, 64);
     assert_eq!(Watermark::decode(&file).as_ref(), Ok(&watermark));
     (watermark, file)
@@ -51,19 +53,19 @@ fn valid() -> (Watermark, Vec<u8>) {
 /// `file` with its header digest recomputed over its header body.
 fn resealed_header(mut file: Vec<u8>) -> Vec<u8> {
     let digest = Sha256::digest(&file[..HEAD_BODY]);
-    file[HEAD_BODY..SLOT].copy_from_slice(&digest);
+    file[HEAD_BODY..HEAD_BODY + 32].copy_from_slice(&digest);
     file
 }
 
 /// `file` with the slot at `index` holding `entry` under a digest of that index and those bytes.
 fn with_slot(mut file: Vec<u8>, index: usize, entry: &[u8]) -> Vec<u8> {
-    file[SLOT * (1 + index)..][..SLOT].copy_from_slice(&sealed(index, entry));
+    file[WRITTEN * (1 + index)..][..WRITTEN].copy_from_slice(&sealed(index, entry));
     file
 }
 
 /// The entry bytes of the slot at `index` of `file`.
 fn entry(file: &[u8], index: usize) -> Vec<u8> {
-    file[SLOT * (1 + index)..][..ENTRY].to_vec()
+    file[WRITTEN * (1 + index)..][..ENTRY].to_vec()
 }
 
 /// Each header padding byte, set to each of several nonzero values under a resealed header digest, is refused with `Flag`; resealing the unchanged header still decodes.
@@ -155,20 +157,24 @@ fn an_adopted_checkpoint_at_generation_zero_under_a_resealed_digest_is_refused_w
 fn a_header_of_fewer_than_the_least_slots_under_a_resealed_digest_is_refused_with_length() {
     let (watermark, file) = valid();
     let header = |count: u32| {
-        let mut header = file[..SLOT].to_vec();
+        let mut header = file[..WRITTEN].to_vec();
         header[6..HEAD_FIELDS].copy_from_slice(&count.to_be_bytes());
         resealed_header(header)
     };
     let least = u32::try_from(MIN_SLOTS).unwrap();
-    let whole = [header(least), file[SLOT..].to_vec()].concat();
+    let whole = [header(least), file[WRITTEN..].to_vec()].concat();
     assert_eq!(Watermark::decode(&whole).as_ref(), Ok(&watermark));
-    let below = [header(least - 1), file[SLOT..SLOT * MIN_SLOTS].to_vec()].concat();
+    let below = [
+        header(least - 1),
+        file[WRITTEN..WRITTEN * MIN_SLOTS].to_vec(),
+    ]
+    .concat();
     for short in [header(0), below] {
         assert_eq!(
             Watermark::decode(&short),
             Err(CodecError::Length),
             "{} slots",
-            short.len() / SLOT - 1
+            short.len() / WRITTEN - 1
         );
     }
 }

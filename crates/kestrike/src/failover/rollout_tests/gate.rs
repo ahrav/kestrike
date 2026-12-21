@@ -715,29 +715,30 @@ fn a_sealed_writer_is_admitted_beside_this_build_and_refused_beside_an_atomic_pe
     assert_eq!(current.versions(unread).reads, (atomic, sealed));
 }
 
-/// This build is the bridge of the watermark log's formats: it reads formats 2 and 3 and writes format 2. The
-/// comparison admits it, in both directions, beside a build that reads and writes format 2 alone and beside the
-/// writer, which reads both and writes format 3. The control holds the comparison to the row: the writer beside the
-/// build of format 2 alone is refused in both directions, by the side that cannot read format 3.
+/// This build is the writer of the watermark log's formats: it reads formats 2 and 3 and writes format 3. The
+/// comparison admits it, in both directions, beside the bridge, which reads both and writes format 2, and admits
+/// the bridge beside a build that reads and writes format 2 alone. It refuses this build beside the build of
+/// format 2 alone in both directions, by the side that cannot read format 3: `PresentReads` where that build is
+/// present and `TargetReads` where it is the target.
 #[test]
-fn the_watermark_bridge_is_admitted_beside_format_2_alone_and_beside_the_writer_of_format_3() {
-    let bridge = FormatSet::current();
+fn the_watermark_writer_is_admitted_beside_the_bridge_and_refused_beside_format_2_alone() {
+    let writer = FormatSet::current();
     assert_eq!(
-        bridge.versions(Family::Watermark),
+        writer.versions(Family::Watermark),
         Versions {
             reads: (2, 3),
-            writes: (2, 2),
+            writes: (3, 3),
         },
         "this build's row"
     );
     let unread = Family::Watermark;
-    let alone = with_row(bridge, unread, Versions::one(2));
-    let writer = with_row(
-        bridge,
+    let alone = with_row(writer, unread, Versions::one(2));
+    let bridge = with_row(
+        writer,
         unread,
         Versions {
             reads: (2, 3),
-            writes: (3, 3),
+            writes: (2, 2),
         },
     );
     for (what, present, target, expected) in [

@@ -73,6 +73,15 @@ fn cleared_of(read: &ShardRecord) -> ShardRecord {
     }
 }
 
+/// A log that holds `log`'s marks with their adopted checkpoints and no presence, as the reload of a format 2
+/// log leaves it.
+fn unobserved(log: &MemLog) -> MemLog {
+    use crate::storage::store::WatermarkLog;
+    let mut bare = MemLog::default();
+    bare.record(&log.held().unobserved()).unwrap();
+    bare
+}
+
 struct Planted;
 
 impl Planted {
@@ -400,8 +409,9 @@ fn floor_holds() -> Result<(), String> {
         }
         put(&store, cleared);
     }
-    // A client reopened from the owner's log holds no observed record, so the adopted checkpoint in the log alone
-    // refuses an older one behind the clear.
+    // A client that opens on a log holding the owner's marks and no presence, as the reload of a format 2 log
+    // leaves it, holds no observed record, so the adopted checkpoint in the log alone refuses an older one behind
+    // the clear. On the owner's own log the presence it last observed refuses the same records as well.
     for named in [older, reslotted, resized] {
         put(
             &store,
@@ -410,7 +420,7 @@ fn floor_holds() -> Result<(), String> {
                 ..cleared
             },
         );
-        let mut heir = Client::open(store.clone(), owner_log.clone()).unwrap();
+        let mut heir = Client::open(store.clone(), unobserved(&owner_log)).unwrap();
         let read = heir.read::<ShardRecord>(key()).map(drop);
         if read != Err(StoreError::Regression(Regression::Checkpoint(shard()))) {
             return Err(format!(
@@ -753,12 +763,16 @@ fn negative_control_a_client_that_compares_no_presence_admits_both_contradicting
     }
 }
 
+/// A client that opens on a log holding its predecessor's marks and no presence, as the reload of a format 2 log
+/// leaves it, takes its first observation as given: behind an acknowledged clear that the store did not apply it
+/// admits a record at the marked version and `(g, E)` that names the checkpoint, and that first observation at
+/// the unchanged mark is one write of its log. The client that holds the acknowledged clear refuses the record.
 #[test]
-fn a_client_opened_behind_the_acknowledged_clear_takes_its_first_observed_presence_as_given() {
+fn a_client_opened_on_a_log_with_no_presence_takes_its_first_observation_as_given_and_records_it() {
     use crate::storage::store::sim::Arm;
     use crate::storage::store_tests::Counted;
     let store = named_store();
-    let log = Counted::default();
+    let log = MemLog::default();
     let mut owner = Client::open(store.clone(), log.clone()).unwrap();
     let read = owner.read::<ShardRecord>(key()).unwrap();
     let (committed, session) = activated_by(&mut owner, &read);
@@ -769,18 +783,28 @@ fn a_client_opened_behind_the_acknowledged_clear_takes_its_first_observed_presen
         ..*committed.value()
     };
     put(&store, designated);
-    let mut reopened = Client::open(store.clone(), log.clone()).unwrap();
-    let writes = log.writes.get();
-    let read = reopened.read::<ShardRecord>(key()).unwrap();
+    let bare = Counted {
+        log: unobserved(&log),
+        ..Counted::default()
+    };
+    let mut opened = Client::open(store.clone(), bare.clone()).unwrap();
+    let writes = bare.writes.get();
+    let read = opened.read::<ShardRecord>(key()).unwrap();
     assert_eq!(
         (read.version(), *read.value()),
         (acknowledged.version(), designated)
     );
-    assert_eq!(reopened.alarm(), Alarm::Clear);
+    assert_eq!(opened.alarm(), Alarm::Clear);
     assert_eq!(
-        log.writes.get(),
-        writes,
-        "a read at the marked version and value writes no log record"
+        bare.writes.get(),
+        writes + 1,
+        "the first observation at the marked version and value is one log write"
+    );
+    assert!(opened.read::<ShardRecord>(key()).is_ok(), "the reread");
+    assert_eq!(
+        bare.writes.get(),
+        writes + 1,
+        "a reread of the version, the value and the presence writes no log record"
     );
     assert_eq!(
         owner.read::<ShardRecord>(key()).map(drop),
@@ -834,13 +858,18 @@ fn an_unnamed_record_at_the_capturing_attempt_of_a_newer_observed_checkpoint_wit
     );
 }
 
+/// An owner's acknowledged write that the store did not apply leaves its mark at a version the store then gives
+/// another form: `first`, the clear where the owner designated a standby and the designation, which names the
+/// checkpoint, where it cleared. A client then opens on the owner's log, with `kept`, or on a log that holds the
+/// owner's marks and no presence, and reads `first` and then `second`, the other form at that version. Returns
+/// both answers, each with the client's alarm behind it.
 fn a_reopened_client_reads_one_form_and_then_the_other_at_its_marked_version(
     clears_first: bool,
-) -> Observed {
+    kept: bool,
+) -> [Observed; 2] {
     use crate::storage::store::sim::Arm;
-    use crate::storage::store_tests::Counted;
     let store = named_store();
-    let log = Counted::default();
+    let log = MemLog::default();
     let mut owner = Client::open(store.clone(), log.clone()).unwrap();
     let read = owner.read::<ShardRecord>(key()).unwrap();
     let (committed, session) = activated_by(&mut owner, &read);
@@ -867,30 +896,59 @@ fn a_reopened_client_reads_one_form_and_then_the_other_at_its_marked_version(
     let acknowledged = acknowledged.expect("the store acknowledges the write");
     let predecessor = store.0.borrow().clone();
     put(&store, first);
-    let mut reopened = Client::open(store.clone(), log.clone()).unwrap();
-    let read = reopened.read::<ShardRecord>(key()).unwrap();
-    assert_eq!(
-        (read.version(), *read.value()),
-        (acknowledged.version(), first)
-    );
-    assert_eq!(reopened.alarm(), Alarm::Clear);
+    let log = if kept { log } else { unobserved(&log) };
+    let mut reopened = Client::open(store.clone(), log).unwrap();
+    let item = store.0.borrow().current(&key()).cloned().unwrap();
+    assert_eq!(item.version, acknowledged.version());
+    let read = reopened.read::<ShardRecord>(key()).map(drop);
+    let first = (read, reopened.alarm());
     *store.0.borrow_mut() = predecessor;
     put(&store, second);
     let item = store.0.borrow().current(&key()).cloned().unwrap();
     assert_eq!(item.version, acknowledged.version());
     let read = reopened.read::<ShardRecord>(key()).map(drop);
-    (read, reopened.alarm())
+    [first, (read, reopened.alarm())]
 }
 
+/// A client that reopens on its predecessor's log holds the presence that predecessor last observed. Behind an
+/// acknowledged designation that the store did not apply it refuses the clear at the marked version, and behind
+/// an acknowledged clear the record there that names the dropped checkpoint: each withdraws it at its first read.
 #[test]
-fn a_read_at_the_marked_version_records_the_presence_a_reopened_client_then_compares() {
+fn a_reopened_client_refuses_the_early_clear_and_the_dropped_name_at_its_marked_version() {
+    let refused = (
+        Err(StoreError::Regression(Regression::Checkpoint(shard()))),
+        Alarm::Checkpoint,
+    );
+    let withdrawn = (Err(StoreError::Withdrawn), Alarm::Checkpoint);
     for clears_first in [true, false] {
         assert_eq!(
-            a_reopened_client_reads_one_form_and_then_the_other_at_its_marked_version(clears_first),
-            (
-                Err(StoreError::Regression(Regression::Checkpoint(shard()))),
-                Alarm::Checkpoint
+            a_reopened_client_reads_one_form_and_then_the_other_at_its_marked_version(
+                clears_first,
+                true
             ),
+            [refused, withdrawn],
+            "the clear acknowledged first: {clears_first}"
+        );
+    }
+}
+
+/// On a log that holds the predecessor's marks and no presence the client takes the first form as given, and
+/// that read records the presence it then compares: the other form at the marked version withdraws it.
+#[test]
+fn a_read_at_the_marked_version_records_the_presence_a_client_opened_with_none_then_compares() {
+    for clears_first in [true, false] {
+        assert_eq!(
+            a_reopened_client_reads_one_form_and_then_the_other_at_its_marked_version(
+                clears_first,
+                false
+            ),
+            [
+                (Ok(()), Alarm::Clear),
+                (
+                    Err(StoreError::Regression(Regression::Checkpoint(shard()))),
+                    Alarm::Checkpoint
+                )
+            ],
             "the clear acknowledged first: {clears_first}"
         );
     }
