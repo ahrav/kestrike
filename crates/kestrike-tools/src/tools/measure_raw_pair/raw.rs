@@ -103,8 +103,10 @@
 //!   `not ended` behind one that read `ended`, and no reading returns a page. The reader reads no
 //!   reading and no look from such a file: each reading of it is stated as [`STATELESS`], and
 //!   [`Raw::stateless`] names the file. A file that holds failed lines of both forms is refused, and a line
-//!   out of form refuses a file of either. The reader compares no two readings: a pair's counters, sequence
-//!   numbers and bins are stated as the case
+//!   out of form refuses a file of either. The reader compares two readings in one member alone, the
+//!   sequence number: the driver numbers its readings upward, so a returned page whose number does not rise
+//!   above that of the returned page before it in the file is refused, and a failed line holds no number
+//!   and stands outside the comparison. A pair's counters and bins are stated as the case
 //!   read them. A wire's file holds no page line.
 //! - `open` has depth 0 and holds the open section's first `rate * steady_s` rows: row `i` is intended at the
 //!   part's begin plus the tape's offset and carries the tape row's class, with the operation its tape key
@@ -983,7 +985,8 @@ struct Latch {
 /// workload's digest and the header's seed, which name the tape, the digest of the tape the case read, each
 /// class's commands on the volume at the header's block and transfer, which is empty for the wire, the arm
 /// of a volume's run, and the workload's `concurrency` and `saturation_s`. `latch` is what the page lines of
-/// a volume's file leave of the case's latch as they are read.
+/// a volume's file leave of the case's latch as they are read, and `sequence` the sequence number of the
+/// returned page read last, 0 ahead of the first: the driver numbers its readings from 1 upward.
 pub struct Opened<R> {
     which: Which,
     lines: Lines<R>,
@@ -998,6 +1001,7 @@ pub struct Opened<R> {
     concurrency: u64,
     saturation_us: u64,
     latch: Latch,
+    sequence: u64,
 }
 
 impl<R: BufRead> Opened<R> {
@@ -1031,6 +1035,7 @@ impl<R: BufRead> Opened<R> {
             concurrency: workload.concurrency(),
             saturation_us: saturation_us(workload),
             latch: Latch::default(),
+            sequence: 0,
         })
     }
 
@@ -1438,7 +1443,8 @@ impl<R: BufRead> Opened<R> {
     /// reading that returned a page [`PAGE_BOUND_US`] or longer behind its request, a
     /// reading that returned a page behind one that did not return or came out of sequence, a failed line
     /// with no `state` in a file whose earlier failed lines hold one, what [`failed`](Self::failed) refuses,
-    /// a request that stands ahead of `before`, and a line of bins that is missing or of another form.
+    /// a request that stands ahead of `before`, a sequence number that does not rise above that of the
+    /// returned page before it in the file, and a line of bins that is missing or of another form.
     fn paged(
         &mut self,
         name: &str,
@@ -1537,6 +1543,16 @@ impl<R: BufRead> Opened<R> {
             before,
             (&format!("its {at} reading's request"), asked_us),
         )?;
+        // The driver numbers its readings upward, and a failed line holds no number: the number is held
+        // against that of the returned page read last, whatever failed lines stand between the two.
+        if sequence <= self.sequence {
+            let fault = format!(
+                "the {at} reading of the part {name} holds the sequence number {sequence}, which does not rise above the {} of the returned page before it: the driver numbers its readings upward",
+                self.sequence
+            );
+            return Err(self.lines.refused(fault));
+        }
+        self.sequence = sequence;
         let read_latency = self.bins("page_read_latency")?;
         let write_latency = self.bins("page_write_latency")?;
         let page = Counters {

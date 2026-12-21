@@ -229,7 +229,10 @@ out-of-sequence each reading is unasked and each later part holds its look, no l
 one that read ended, and no reading is lost: the case ends its run at a reading that finds the device lost
 and writes no line of that part, so lines refuses a file that holds that state and prints no line from
 it. It
-compares no two readings. A file whose failed lines hold no state, as the case wrote them ahead of that
+compares two readings in the sequence number alone: the driver numbers its readings upward, so lines refuses
+a returned page whose number does not rise above that of the returned page before it in the file, and a
+reading that gave no page holds no number and stands outside the comparison. A file whose failed lines hold
+no state, as the case wrote them ahead of that
 member, is taken for its rows: lines holds its page lines to their form and reads no reading and no look
 from it, and a file that holds failed lines of both forms is refused. No line of such a file names the
 reading behind which the case asked no further page, so lines holds its looks to what needs no state: it

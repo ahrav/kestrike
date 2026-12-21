@@ -3862,3 +3862,39 @@ fn a_stamp_out_of_its_order_is_refused_at_its_line_where_the_file_ends_inside_it
     let bins = "is no line page_read_latency of at most 64 bins behind a reading's counters";
     assert_eq!(cut(10_021_041), (4940, bins.to_owned()));
 }
+
+/// The driver numbers its readings upward, so a returned page's sequence number rises above that of the
+/// returned page before it in the file. The fixture with both readings at every part numbers them 1 to 10:
+/// its third reading, the open reading of `read-1` at line 3,010, stands behind the open part's close
+/// reading under the number 2 and is refused at its line under that number again and under the falling
+/// number 1, where a reader that held a number to be no 0 alone took both. A failed line holds no number
+/// and stands outside the comparison: with the sixth reading as one failed line, at line 4,273, the
+/// seventh at line 4,274 is held against the fifth, taken under its own number 7, as the file was, and
+/// refused under the fifth's number 5, which a reader that began again behind a failed line would take.
+#[test]
+fn a_returned_page_s_sequence_number_rises_above_that_of_the_page_before_it() {
+    let held = paged(&samples(Which::Volume, 3));
+    let low = |at: &str, part: &str, sequence: u64, before: u64| {
+        format!(
+            "the {at} reading of the part {part} holds the sequence number {sequence}, which does not rise above the {before} of the returned page before it: the driver numbers its readings upward"
+        )
+    };
+    let third = |sequence: u64| page_lines("open", (6_021_004, 6_021_005, sequence));
+    for sequence in [2, 1] {
+        let numbered = held.replacen(&third(3), &third(sequence), 1);
+        assert_eq!(
+            refusal(Which::Volume, &numbered),
+            (3010, low("open", "read-1", sequence, 2))
+        );
+    }
+    let status = "the page command completed with the status word 0x0004";
+    let sixth = page_lines("close", (8_021_021, 8_021_022, 6));
+    let failed = held.replacen(&sixth, &failed_line("close", "failed", status), 1);
+    assert!(read(Which::Volume, &failed).is_ok());
+    let seventh = |sequence: u64| page_lines("open", (8_021_024, 8_021_025, sequence));
+    let again = failed.replacen(&seventh(7), &seventh(5), 1);
+    assert_eq!(
+        refusal(Which::Volume, &again),
+        (4274, low("open", "write-1", 5, 5))
+    );
+}
