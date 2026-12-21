@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 5 |
+| Revision | 6 |
 | Status | DRAFT |
 | Outcome | The zone's reconciler starts no new attach and runs no replacement step past the correlated hold's write while the hold is set, and resumes them when it is cleared. |
 | Applies to / excludes | The directory's `zone_hold` flag of one zone. Excludes the zone host hold, which the loop computes from host verdicts. |
@@ -15,7 +15,7 @@
 | Execution ownership | `{oncall}` executes; `{approver}` observes. |
 | Verification | `holds.operator` in `status.json` reads the value set. |
 | Escalation | `{escalation_owner}` |
-| Entry points | A planned action; the standby-capacity row `fresh-held-operator` reads a fresh need under the hold. |
+| Entry points | A planned action; the standby-capacity row `fresh-held-operator` reads a fresh need under the hold; the rows `no-standby-past-target` and `enrolling-past-stuck-bound` of that route send a row with a standby need that the hold can stop to step 2. |
 | Evidence | Both directory versions and the documents after them, and for each run the hold's value as read, the reason recorded for it and whether the run changed it, and for a run that relies on an inherited hold, that the run relies on the hold and the run's end (step 1), in `{evidence_store}`. |
 
 ## What the code does
@@ -180,7 +180,9 @@ hold.
   clears and a new attach starts.
 - **Timeout:** `{zone_hold_review}` between reviews of the hold.
 - **Deviation:** a shard with a fresh need waits on a step the hold stops, as the action lists them: weigh clearing
-  the hold. A row the hold does not stop gains nothing from a cleared hold.
+  the hold. A row the hold does not stop gains nothing from a cleared hold. A shard with a standby need that waits
+  on a step the hold stops keeps its owner and has no standby for as long as the hold stands: record the row and
+  its `exposure_us` at each review.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** step 1 with `false`.
 - **Evidence:** the documents.
