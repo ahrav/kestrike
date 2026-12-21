@@ -10,10 +10,12 @@ use std::sync::LazyLock;
 
 use super::{check, check_gates, contradictions};
 use crate::acceptance::context_support;
+use crate::fixtures::tests::script;
 use crate::hit_gate::{Kind, Refusal};
 use crate::json::{self, Object, Value};
 use crate::measurement_frame::Sources;
 use crate::measurement_frame::edits_support::apply;
+use crate::measurement_frame::test_support::shell_word;
 use crate::measurement_frame::tracked_tree::{self, starts};
 use crate::python;
 use crate::readiness::documents_support::{self, text_of};
@@ -1339,7 +1341,10 @@ fn the_whole_check_reports_the_runbook_check_s_statuses_and_cross_check() {
     assert_eq!(compared, 49);
 }
 
-/// The shims' directory leads `PATH` and holds a `cargo` and a `python3` that log their starts. Over
+/// The shims' directory is the whole `PATH` and holds a `cargo` and a `python3` that log their starts,
+/// beside a `git` that starts the test run's Git under the test run's `PATH`. The `python3` is a
+/// regular file: a lookup that passes over it, as over a link on a mount that follows none, finds no
+/// other `python3`. Over
 /// one laid tree, `Sources` configured with explicit stand-in paths starts no command for the base
 /// record, whose index is empty, and starts the Python stand-in for an index entry that anchors an
 /// action, with the shims' log empty; when configured with the bare names `cargo` and `python3`,
@@ -1376,19 +1381,18 @@ fn a_check_starts_the_stand_ins_alone() {
         .map(|line| word(Some(line), "a declaration"))
         .collect();
     let shim = module_stand_ins(&shims, &declared);
-    std::os::unix::fs::symlink(&shim.python, shims.join("python3")).expect("python3 is linked");
+    fs::copy(&shim.python, shims.join("python3")).expect("python3 is copied");
     let mut environ = tracked_tree::environ();
-    let path = std::env::join_paths(
-        std::iter::once(shims.clone()).chain(
-            environ
-                .iter()
-                .filter(|(name, _)| name == "PATH")
-                .flat_map(|(_, value)| std::env::split_paths(value).collect::<Vec<_>>()),
+    let host = std::env::var_os("PATH").expect("the test run has a PATH");
+    script(
+        &shims.join("git"),
+        &format!(
+            "#!/bin/sh\nPATH={}\nexport PATH\nexec git \"$@\"\n",
+            shell_word(&host)
         ),
-    )
-    .expect("the path joins");
+    );
     environ.retain(|(name, _)| name != "PATH");
-    environ.push(("PATH".into(), path));
+    environ.push(("PATH".into(), shims.clone().into_os_string()));
     let trace = planted.scratch.0.join("git.trace");
     environ.push(("GIT_TRACE".into(), trace.clone().into_os_string()));
     let by_name = || Sources::new(planted.root.clone(), planted.root.clone(), environ.clone());
