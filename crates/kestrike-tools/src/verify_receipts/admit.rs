@@ -347,10 +347,10 @@ pub(crate) fn quint_blocks(top: &Path, catalog: &Value) -> Result<Object, Fault>
 /// expression that runs on to a line that opens otherwise ends on no line this reads. True
 /// means that a name of the text is the directory: where a leading expression runs over a
 /// line end and its value keeps the string that holds that line end, the action reads two
-/// lines there, and neither is the name. A line ends at a line feed, which the read also
-/// gives for a carriage return, and at no other character, so a name with U+0085 behind it
-/// answers false, as the action's trim leaves it, also where a YAML reader ends the line at
-/// that character.
+/// lines there, which need not name the directory. A line ends at a line feed, which the read
+/// also gives for a carriage return, and at no other character, so a name with U+0085 behind
+/// it answers false, as the action's trim leaves it, also where a YAML reader ends the line
+/// at that character.
 ///
 /// # Errors
 ///
@@ -394,14 +394,15 @@ fn block<'a>(ahead: &str, list: &'a str) -> Option<&'a str> {
 
 /// `Names` yields the texts of a path list that stand behind the leading expression of a
 /// listed line, each from the expression's end to the end of that end's line. Its text is
-/// the part of the list that the walk has not read: at first what [`block`] keeps of the
-/// capture, a line feed ahead of each line, and then the text behind the end of the last
-/// expression read. The walk reads the list as the workflow runner reads a text: each `${{`
-/// outside an expression opens one, [`behind_expression`] gives its end, and the next is
-/// sought behind that end. An expression leads a listed line where a line ends between the
-/// text the walk has read and its `${{`, so a line that stands inside an expression, the
-/// leading one or one behind a name, opens no listed line. The walk reads no entry behind
-/// the name it yields, and it ends at an expression with no end in the list.
+/// where the walk seeks the next expression: at first what [`block`] keeps of the capture, a
+/// line feed ahead of each line, and then the text behind the end of the last expression
+/// read, which opens with the name just yielded. The walk reads the list as the workflow
+/// runner reads a text: each `${{` outside an expression opens one, [`behind_expression`]
+/// gives its end, and the next is sought behind that end. An expression leads a listed line
+/// where a line ends between the text the walk has read and its `${{`, so a line that stands
+/// inside an expression, the leading one or one behind a name, opens no listed line. The
+/// walk reads no entry behind the name it yields, and it ends at an expression with no end
+/// in the list.
 struct Names<'a>(&'a str);
 
 impl<'a> Iterator for Names<'a> {
@@ -603,11 +604,11 @@ mod tests;
 mod walk_tests {
     use super::{Names, action_trims};
 
-    /// The walk of a path list reads no entry behind the name it yields: behind the first
-    /// name its unread text opens at the end of that name's expression and holds every later
-    /// entry.
+    /// The walk of a path list seeks its next expression behind the end of the last one it
+    /// read: behind the first name its text opens at the end of that name's expression, with
+    /// the name and every later entry in it.
     #[test]
-    fn the_walk_of_a_path_list_reads_no_entry_behind_the_name_it_yields() {
+    fn the_walk_of_a_path_list_seeks_its_next_expression_behind_the_end_of_the_last_one_read() {
         let mut walk = Names("\n  ${{ a }}/shards\n  ${{ b }}/receipt.json");
         assert_eq!(walk.next(), Some("/shards"));
         assert_eq!(walk.0, "/shards\n  ${{ b }}/receipt.json");
