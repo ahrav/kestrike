@@ -19,11 +19,15 @@
 //! offsets with `start <= end <=` the image length.
 //! Messages quote the path with its non-UTF-8 bytes escaped, so they name it
 //! exactly. The image is only read.
+//!
+//! The image scan writes each line out when it has it: the image's line ahead of the first read, each
+//! candidate's line ahead of the read of the next unit, and the report behind the last unit, so a scan that a
+//! signal ends has printed the image it opened and what it found.
 
 use std::ffi::OsString;
 use std::fmt::Display;
 use std::fs::OpenOptions;
-use std::io::{self, BufWriter, Seek, SeekFrom, Write};
+use std::io::{self, Seek, SeekFrom, Write};
 use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -745,18 +749,18 @@ fn scan(mut args: impl Iterator<Item = OsString>) -> ExitCode {
             ));
         }
     };
-    let mut out = BufWriter::new(io::stdout().lock());
+    let mut out = io::stdout().lock();
     let mut output_failed = false;
-    let mut emit =
-        |line: &dyn Display| writeln!(out, "{line}").inspect_err(|_| output_failed = true);
+    // Each line is written out when the scan gives it, the image's ahead of the first read: a scan that a
+    // signal ends has printed the image it opened and every finding ahead of the unit it was reading.
+    let mut emit = |line: &dyn Display| {
+        writeln!(out, "{line}")
+            .and_then(|()| out.flush())
+            .inspect_err(|_| output_failed = true)
+    };
     let result = emit(&format_args!("image {shown} ({len} bytes)"))
         .and_then(|()| inspect(&file, window, Crc32c::detect(), &config, |f| emit(&f)))
         .and_then(|report| emit(&report).map(|()| report));
-    let result = result.and_then(|report| {
-        out.flush()
-            .inspect_err(|_| output_failed = true)
-            .map(|()| report)
-    });
     match result {
         Ok(report) if report.verified() => ExitCode::SUCCESS,
         Ok(_) => ExitCode::FAILURE,

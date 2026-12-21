@@ -237,6 +237,71 @@ fn a_writerless_fifo_is_refused_without_blocking() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// The scan writes the image's line out ahead of its first read and a candidate's line ahead of the read of the
+/// next unit, so a scan that a signal ends has printed what it found. The image is a sparse file of 1 TiB whose
+/// first unit holds the fixture: the scan of its 2^28 units outlasts the case's reads by orders of magnitude.
+/// The case reads two lines from the scan's standard output, each inside ten seconds, holds the scan to be
+/// running still, and kills it. A scan that keeps its lines to its end gives no line inside that time.
+#[test]
+fn a_scan_prints_the_image_and_a_finding_ahead_of_its_later_reads() {
+    use std::io::BufRead;
+
+    const LEN: u64 = 1 << 40;
+    let dir = scratch("early-lines");
+    let image = dir.join("sparse.img");
+    fs::write(&image, golden()).unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&image)
+        .unwrap()
+        .set_len(LEN)
+        .unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_kestrike-inspect"))
+        .env_clear()
+        .args([
+            "--image".as_ref(),
+            image.as_os_str(),
+            "--chunk-len".as_ref(),
+            "4096".as_ref(),
+        ])
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let stdout = std::io::BufReader::new(child.stdout.take().unwrap());
+    let (send, lines) = std::sync::mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        for line in stdout.lines() {
+            if send.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let wait = Duration::from_secs(10);
+    let read: Vec<Option<String>> = (0..2)
+        .map(|_| lines.recv_timeout(wait).ok().and_then(Result::ok))
+        .collect();
+    let running = child.try_wait().unwrap().is_none();
+    let _ = child.kill();
+    let _ = child.wait();
+    drop(lines);
+    reader.join().unwrap();
+    let _ = fs::remove_dir_all(&dir);
+    assert_eq!(
+        read[0],
+        Some(format!("image {image:?} ({LEN} bytes)")),
+        "the image's line ahead of the scan's reads"
+    );
+    let finding = read[1].as_deref().unwrap_or_default();
+    assert!(
+        finding.starts_with("record at 0 ") && finding.ends_with(" valid"),
+        "the first unit's finding ahead of the later units' reads: {finding:?}"
+    );
+    assert!(
+        running,
+        "the scan was reading still when its two lines stood"
+    );
+}
+
 /// `kestrike-inspect clock-probe` over a segment and a marker device that each case writes in a scratch
 /// directory before it starts the program. No case is ordered by a clock: the files stand whole before the run,
 /// the segment's instants are the first and the last the reader decodes, so every host's monotonic clock lies
