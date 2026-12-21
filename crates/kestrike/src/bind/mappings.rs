@@ -26,7 +26,7 @@ use std::path::Path;
 
 use super::eni::{Eni, NetState, format_mac, parse_cidr, parse_mac};
 use super::held_directory::HeldDirectory;
-use super::host::serial_of;
+use super::host::{STATUS_BYTES, serial_of};
 use super::identity::{format_pci, parse_pci};
 use super::kind::{DeviceKind, is_serial};
 use super::record_step::{RecordStep, StepWriter, step};
@@ -106,6 +106,8 @@ thread_local! {
     /// to model a thread whose effective UID differs from its group leader's.
     pub(crate) static PROCFS_USER: std::cell::Cell<Option<(&'static str, u32)>> =
         const { std::cell::Cell::new(None) };
+    pub(crate) static STAND_IN_STATUS: std::cell::RefCell<Option<std::path::PathBuf>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 fn procfs_user(entry: &str) -> io::Result<u32> {
@@ -119,35 +121,48 @@ fn procfs_user(entry: &str) -> io::Result<u32> {
     fs::metadata(entry).map(|meta| meta.uid())
 }
 
+/// `filesystem_user` reads the calling thread's filesystem UID from `/proc/thread-self/status` with a
+/// [`STATUS_BYTES`] (1 MiB) read limit.
 fn filesystem_user() -> io::Result<u32> {
     #[cfg(test)]
-    if PROCFS_USER
-        .get()
-        .is_some_and(|(scripted, _)| scripted == "/proc/thread-self")
-    {
-        return procfs_user("/proc/thread-self");
+    if let Some(("/proc/thread-self", user)) = PROCFS_USER.get() {
+        return Ok(user);
     }
-    let status = fs::read_to_string("/proc/thread-self/status")?;
-    filesystem_uid(&status).ok_or_else(|| {
+    #[cfg(test)]
+    if let Some(status) = STAND_IN_STATUS.with_borrow(Clone::clone) {
+        return filesystem_user_at(&status);
+    }
+    filesystem_user_at(Path::new("/proc/thread-self/status"))
+}
+
+pub(super) fn filesystem_user_at(status: &Path) -> io::Result<u32> {
+    let unread =
+        |error: io::Error| io::Error::new(error.kind(), format!("{}: {error}", status.display()));
+    let bytes = Mappings::read_bytes(status, STATUS_BYTES, |_| true).map_err(unread)?;
+    filesystem_uid(&bytes).ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidData,
-            "/proc/thread-self/status holds no one Uid line of four numbers",
+            format!("{} holds no one Uid line of four numbers", status.display()),
         )
     })
 }
 
-pub(super) fn filesystem_uid(status: &str) -> Option<u32> {
-    let mut lines = status.lines().filter_map(|line| line.strip_prefix("Uid:"));
+/// `filesystem_uid` returns the fourth number of the `Uid:` line, the filesystem UID, when `status` holds exactly one
+/// such line of exactly four canonical `u32` numbers. Other lines may hold any bytes.
+pub(super) fn filesystem_uid(status: &[u8]) -> Option<u32> {
+    let mut lines = status
+        .split(|&byte| byte == b'\n')
+        .filter_map(|line| line.strip_prefix(b"Uid:"));
     let (ids, None) = (lines.next()?, lines.next()) else {
         return None;
     };
-    let ids: Vec<&str> = ids.split_ascii_whitespace().collect();
+    let ids: Vec<u32> = ids
+        .split(u8::is_ascii_whitespace)
+        .filter(|id| !id.is_empty())
+        .map(canonical_number::<u32>)
+        .collect::<Option<_>>()?;
     match ids[..] {
-        [real, effective, saved, filesystem] => [real, effective, saved, filesystem]
-            .map(|id| canonical_number::<u32>(id.as_bytes()))
-            .into_iter()
-            .collect::<Option<Vec<u32>>>()
-            .map(|ids| ids[3]),
+        [_real, _effective, _saved, filesystem] => Some(filesystem),
         _ => None,
     }
 }
@@ -337,6 +352,8 @@ impl KeptStaging {
         lines.join("; ")
     }
 
+    /// For a kept entry, the display reads `kept the staging entry "<name>" in <directory>: <cause>; <act>`. A
+    /// failure of the sweep uses [`KeptStaging`]'s display format.
     pub fn located<'a>(&'a self, directory: &'a Path, act: &'a str) -> impl std::fmt::Display + 'a {
         Located {
             kept: self,
