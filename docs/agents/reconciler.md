@@ -111,7 +111,10 @@ check:
   `(default, the file states none)` marks a value the file leaves to its
   default: the check that failed can rest on a field the file does not
   hold. An absent `population_cap` is marked as the directory file's shard
-  count.
+  count, and a directory file that lists no shard is refused as
+  `Zero(PopulationCap)` with a sentence that opens with the directory
+  file: list the zone's shards there. A `population_cap` stated in the
+  configuration passes that check and leaves the zone with no shard.
 - `directory file: refused: <check>: ...` states, behind the check's name
   in `DirectoryRefusal`, the members of the directory file and the host or
   shard number the check found.

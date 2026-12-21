@@ -114,9 +114,12 @@ pub(crate) fn zone(refusal: ConfigRefusal, config: &ZoneConfig, defaulted: &[&st
         ConfigRefusal::Zero(Field::HostHold) => {
             "host_hold has a numerator or a denominator of 0".to_owned()
         }
+        // The cause stands in the directory file, so the sentence opens with it: a cap stated in the configuration
+        // passes this check and leaves the zone with no shard.
         ConfigRefusal::Zero(Field::PopulationCap) if defaulted.contains(&"population_cap") => {
-            "population_cap is 0: the file states none, so it is the directory file's shard count, and its \
-             `shards` is empty"
+            "the directory file lists no shard, its `shards` is empty, so population_cap, which the \
+             configuration leaves to the directory's shard count, is 0; a population_cap stated in the \
+             configuration adds no shard"
                 .to_owned()
         }
         ConfigRefusal::Zero(field) => format!("{} is 0", spelled(field)),

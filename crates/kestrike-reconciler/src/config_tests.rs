@@ -1107,7 +1107,8 @@ fn a_zero_is_refused_under_the_name_the_file_gives_its_field() {
 }
 
 /// A file that states no `population_cap` takes the directory's shard count, so a directory that lists no shard
-/// is refused at the cap. The line says which file holds the cause: no field of the configuration does.
+/// is refused at the cap. The line opens with the file that holds the cause, the directory file, and says that
+/// a cap stated in the configuration adds no shard: that cap passes the check over a zone with none.
 #[test]
 fn a_directory_without_shards_is_named_at_the_cap_the_file_does_not_state() {
     let scratch = Scratch::new("no-shards");
@@ -1115,8 +1116,9 @@ fn a_directory_without_shards_is_named_at_the_cap_the_file_does_not_state() {
     scratch.directory(|directory| directory["shards"] = json!([]));
     assert_eq!(
         load(&path).err().unwrap().to_string(),
-        "zone configuration refused: Zero(PopulationCap): population_cap is 0: the file states none, so it is the \
-         directory file's shard count, and its `shards` is empty"
+        "zone configuration refused: Zero(PopulationCap): the directory file lists no shard, its `shards` is \
+         empty, so population_cap, which the configuration leaves to the directory's shard count, is 0; a \
+         population_cap stated in the configuration adds no shard"
     );
 }
 
