@@ -6059,3 +6059,49 @@ fn a_rollback_refused_oversized_and_a_resume_refused_full_or_closed_reach_no_pha
         ((State::Admitting, None), None)
     );
 }
+
+#[test]
+fn a_reopen_over_a_latched_halt_admits_no_second_restart_under_an_identity_the_replaced_gate_abandoned()
+ {
+    let halt_of = |zone: &Zone| zone.fixture.zone.gate().unwrap().halt();
+    let (mut zone, _) = reporting_old();
+    let ticks = zone.rolled_back(&[], 2);
+    assert_eq!(ticks[0].admitted(), [OWNER]);
+    let restart = ticks[0].outcome.admitted[0];
+    for _ in 0..70 {
+        zone.step();
+    }
+    let halted = (State::Halted, Some(Reason::ProgressUnverified));
+    let outcome = zone.fixture.zone.deployed().unwrap();
+    assert_eq!(
+        (outcome.state, outcome.reason, halt_of(&zone)),
+        (halted.0, halted.1, halted.1)
+    );
+    let abandon = Command::Abandon { id: restart.id };
+    zone.fixture.zone.command(abandon.clone()).unwrap();
+    zone.step();
+    let abandoned = zone.fixture.zone.deployed().unwrap().clone();
+    assert_eq!(abandoned.decisions, [Decision::Accepted]);
+    assert_eq!((zone.unreleased(), halt_of(&zone)), (0, halted.1));
+
+    zone.open(101);
+    zone.rebuild(Vec::new());
+    assert_eq!(halt_of(&zone), halted.1);
+    let mut renewed = rollback_of(zone.owner_color());
+    if let Command::Rollback { authorization, .. } = &mut renewed {
+        authorization.until_us = u64::MAX - 1;
+    }
+    zone.fixture.zone.command(renewed).unwrap();
+    zone.fixture.zone.command(abandon).unwrap();
+    let decided = zone.tick_with(&[]);
+    assert_eq!(
+        decided.outcome.decisions,
+        [Decision::Accepted, Decision::Accepted],
+        "the new gate installs the renewed rollback and answers the abandon from the row it kept"
+    );
+    assert_eq!(
+        (decided.admitted(), zone.unreleased(), halt_of(&zone)),
+        (Vec::new(), 0, None),
+        "the installed wave admits no restart under the abandoned identity"
+    );
+}
