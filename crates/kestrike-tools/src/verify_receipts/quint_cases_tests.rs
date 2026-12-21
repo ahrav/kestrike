@@ -197,9 +197,10 @@ fn family() -> String {
 }
 
 /// A case passes where it is a `tlc` or `simulate` case that expects `ok` and applies no
-/// mutation, and is an exhaustive check where it is the `tlc` case of those, follows no recipe
-/// and names no step. The runner reads the texts of the passing cases it is given from one
-/// start that names each of them, in their order, and an empty selection starts nothing.
+/// mutation. Each case here names no step, and such a case is an exhaustive check where it is
+/// the `tlc` case of those and follows no recipe. The runner reads the texts of the passing
+/// cases it is given from one start that names each of them, in their order, and an empty
+/// selection starts nothing.
 #[test]
 fn the_runner_reads_the_texts_of_the_passing_cases_it_names_in_one_start() {
     let scratch = Scratch::new("quint-cases");

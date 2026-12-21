@@ -555,7 +555,9 @@ fn passed(f: &CaseFields) -> Option<String> {
 /// alone, so the step is an action the model defines: it scripts no turn and runs at every turn
 /// from the model's own `init`. A case that brings a definition, as a case under the `prefixed`
 /// wrapper or along a recipe does, states nothing here, and neither does a search the command
-/// passes no step.
+/// passes no step. The command serves the detect and the route family alike, and so does this
+/// site: the route family's cases name no step and no temporal property, so each states
+/// nothing.
 #[cfg(target_os = "linux")]
 pub(super) fn stepped(case: &Case) -> Option<Stepped> {
     let f = case.fields();

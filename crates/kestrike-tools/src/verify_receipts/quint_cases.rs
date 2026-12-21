@@ -46,13 +46,17 @@ pub(super) struct Listed {
     pub step: Option<String>,
     /// Every member the case holds in both forms of the listing, as listed.
     pub declared: Declared,
-    /// Whether the case is a `tlc` case among those that follows no recipe and searches every
-    /// state within its bounds: it names no step, or the fields listing states of its step
-    /// what [`unscripted`] holds. A `simulate` case samples the states, a case with a recipe
-    /// checks the one trace its recipe scripts, and any other case with a step searches what
-    /// that step admits: the states behind a scripted prefix, the states of a narrower action,
-    /// of a start of the case's own or of reduced inputs, a search whose depth nothing pins,
-    /// or a step of which the listing states nothing.
+    /// Whether the case counts as an exhaustive check: a `tlc` case among those that follows no
+    /// recipe and that names no step, or names one of which the fields listing states what
+    /// [`unscripted`] holds, a search of every state within the case's bounds. A case that
+    /// names no step counts by its declaration alone: the reader reads nothing of what the
+    /// listing states of the step the runner passes for it, which can be an action narrower
+    /// than the model's `step`, as the `fixedStep` of the detect family's command is. A
+    /// `simulate` case samples the states, a case with a recipe checks the one trace its
+    /// recipe scripts, and any other case with a step searches what that step admits: the
+    /// states behind a scripted prefix, the states of a narrower action, of a start of the
+    /// case's own or of reduced inputs, a search whose depth nothing pins, or a step of which
+    /// the listing states nothing.
     pub exhaustive: bool,
     /// The outcome that the lane's expected-outcome file pins for the case, as the Quint judge
     /// writes it: `ok` or `violation`, and for a `tlc` case that word, a space and its property.
@@ -238,6 +242,8 @@ fn printed(starts: &Starts, words: &[OsString]) -> Result<Vec<Value>, Fault> {
 ///
 /// `listed` returns the fault of [`printed`], and `quint-check cases printed no list of cases:
 /// <reason>` for a case that lacks a member the verifier reads or holds it as another kind.
+/// The member `stepped` is none of those: a case that lacks it, or holds another value than
+/// the one [`unscripted`] gives, reads as a case whose step does not leave its search whole.
 fn listed(starts: &Starts, words: &[OsString]) -> Result<Vec<(Listed, Option<Passing>)>, Fault> {
     printed(starts, words)?.into_iter().map(case).collect()
 }

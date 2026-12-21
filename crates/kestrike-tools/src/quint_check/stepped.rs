@@ -2,12 +2,13 @@
 //! `quint-check cases --fields`: the step it passes to the checker, the turns that step scripts
 //! ahead of the action behind them, and what the search under it starts from, reads and
 //! declares. Four sites state it, each from its own generator or command: the loss family's
-//! `rooted` wrapper, the tenure family's reclaim wrapper, the detect family's command and the
-//! join family's projections. No site reads a model's text, and none takes a step by its name
-//! alone: a wrapper's site and the join's state a case that their own generator holds, the turns
-//! from the root whose wrapper the case's text opens with or from the case's row, and the detect
-//! family's a case that defines nothing of its own. A case of any other site states nothing, so
-//! a reader that counts a search of every state finds none in it.
+//! `rooted` wrapper, the tenure family's reclaim wrapper, the command the detect and route
+//! families share, and the join family's projections. No site reads a model's text, and none
+//! takes a step by its name alone: a wrapper's site and the join's state a case that their own
+//! generator holds, the turns from the root whose wrapper the case's text opens with or from
+//! the case's row, and the shared command's a case that defines nothing of its own. A case of
+//! any other site states nothing, so a reader that counts a case under a step by this member
+//! counts none of them; what a reader makes of a case that names no step is the reader's own.
 
 use super::{Case, CaseFields, Command, Depth, detect_route, join, loss, tenure};
 use crate::json::{Integer, Object, Text, Value};

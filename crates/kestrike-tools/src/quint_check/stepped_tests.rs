@@ -1,6 +1,8 @@
-//! Each case reads the fields listing of the checkout this crate stands in, whose root is two
-//! directories above `CARGO_MANIFEST_DIR`, and holds the member `stepped` of a named case to a
-//! text written out by hand from the family's tables.
+//! The cases on what a site states read the fields listing of the checkout this crate stands
+//! in, whose root is two directories above `CARGO_MANIFEST_DIR`, and hold the member `stepped`
+//! of a named case to a text written out by hand from the family's tables. The cases on
+//! `pinned` and on what a site does not state hold `pinned` and `Stepped::of` to declarations
+//! built by hand, or taken from a family's generator and changed in one text.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -205,8 +207,8 @@ fn the_join_projections_state_the_row_s_prefix_and_its_reduced_inputs() {
 /// A case of any other site states nothing: a step that is a relation of the tenure model, a
 /// tenure wrapper over another root than a reclaim root's, the detect family's own wrapper, a
 /// detect run along a recipe, the wrappers of the standbys, suffix and preserve families, a
-/// step of the preserve model, a run along a recipe, a search under no step, a replay and a
-/// type check.
+/// step of the preserve model, a run along a recipe, a search under no step, among them the
+/// route family's, whose cases the detect family's command runs, a replay and a type check.
 #[test]
 fn a_case_of_a_site_that_states_nothing_holds_a_null_member() {
     for name in [
@@ -224,6 +226,8 @@ fn a_case_of_a_site_that_states_nothing_holds_a_null_member() {
         "binder-campaign",
         "detect-safety",
         "read-safety",
+        "route-safety",
+        "route-reach-witnessCandidate",
         "loss-replay",
         "typecheck",
     ] {

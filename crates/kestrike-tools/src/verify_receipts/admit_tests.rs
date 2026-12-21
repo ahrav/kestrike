@@ -1,6 +1,7 @@
 //! Each case reads a scratch top that holds the registry of the checkout this crate stands in,
 //! whose root is two directories above `CARGO_MANIFEST_DIR`, beside that checkout's inventory and
-//! catalog with the case's edits.
+//! catalog with the case's edits. The cases of the strict read alone read one file they write
+//! into an empty scratch top.
 //! A sparse catalog keeps the scratch directory small at both `READ_LIMIT` and `READ_LIMIT + 1`.
 //! The two cases of the Quint upload, the case of its path list and the case of the `blocked`
 //! mapping, read a scratch top that holds a workflow and a Quint declaration alone, and the
