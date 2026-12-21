@@ -237,6 +237,96 @@ fn a_writerless_fifo_is_refused_without_blocking() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// The byte offset of a header's chunk length, a little-endian `u32`, as the header's layout states it.
+const HEADER_CHUNK_LEN: usize = 80;
+
+/// The crc32c the fixture's header stores for its one chunk, the 3,000 body bytes, and the crc32c of those
+/// bytes with the last one inverted, each worked outside the program with the Castagnoli polynomial.
+const BODY_CRC: &str = "f1aaf908";
+const INVERTED_TAIL_CRC: &str = "5cd7aa59";
+
+/// A scan is given the chunk length the image's records were written under, and a candidate whose header
+/// states another length fails at its chunk parameters whatever its bytes hold. Such a scan closes with a line
+/// that counts those candidates among the failed ones and names `--chunk-len` beside the first length stated.
+///
+/// The image holds the fixture three times: as written under 4096, with 8192 in its header's chunk length,
+/// and with its last body byte inverted. Under `--chunk-len 4096` the first verifies, the second fails at its
+/// chunk parameters and the third at its chunk, with both crcs in the hexadecimal digits of the line's
+/// `chunk-crcs`: the closing line counts one of the two failed candidates, so a count of every failed candidate
+/// reads 2 here. Under `--chunk-len 8192` the two records whose headers state 4096 are the ones counted. The
+/// fixture alone, scanned under its own length, prints no such line.
+#[test]
+fn a_scan_closes_on_the_chunk_length_its_failed_headers_state() {
+    let dir = scratch("chunk-length");
+    let mut other = golden();
+    other[HEADER_CHUNK_LEN..HEADER_CHUNK_LEN + 4].copy_from_slice(&8192u32.to_le_bytes());
+    let mut inverted = golden();
+    inverted[BODY.len() - 1] ^= 0xff;
+    let image = dir.join("three.img");
+    fs::write(&image, [golden(), other, inverted].concat()).unwrap();
+    let scanned = |image: &Path, chunk_len: &str| {
+        let output = inspect(&[
+            "--image".as_ref(),
+            image.as_os_str(),
+            "--chunk-len".as_ref(),
+            chunk_len.as_ref(),
+        ]);
+        let stdout = String::from_utf8(output.stdout.clone()).unwrap();
+        (status(&output), stdout)
+    };
+    let closing = |given: u32, counted: u32, failed: u32, stated: u32| {
+        format!(
+            "chunk length: {counted} of {failed} failed candidates state another chunk length than --chunk-len {given}, the first of them {stated}; a scan with the length the image was written under judges them"
+        )
+    };
+
+    let (ended, stdout) = scanned(&image, "4096");
+    assert_eq!(ended, Some(1), "{stdout}");
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert!(
+        lines[1].starts_with("record at 0 ") && lines[1].ends_with(" valid"),
+        "{stdout}"
+    );
+    assert!(
+        lines[2].starts_with("record at 4096 ")
+            && lines[2]
+                .ends_with(" failed Header(ChunkParameters { chunk_len: 8192, chunk_count: 1 })"),
+        "{stdout}"
+    );
+    assert!(
+        lines[3].starts_with("record at 8192 ")
+            && lines[3].ends_with(&format!(
+                " chunk-crcs [{BODY_CRC}] failed Chunk {{ index: 0, stored: {BODY_CRC}, computed: {INVERTED_TAIL_CRC} }}"
+            )),
+        "{stdout}"
+    );
+    assert_eq!(
+        lines.last(),
+        Some(&closing(4096, 1, 2, 8192).as_str()),
+        "{stdout}"
+    );
+    assert_eq!(
+        stdout.matches("chunk length: ").count(),
+        1,
+        "the line closes the report once: {stdout}"
+    );
+
+    let (ended, stdout) = scanned(&image, "8192");
+    assert_eq!(ended, Some(1), "{stdout}");
+    assert_eq!(
+        stdout.lines().last(),
+        Some(closing(8192, 2, 3, 4096).as_str()),
+        "{stdout}"
+    );
+
+    let alone = dir.join("golden.img");
+    fs::write(&alone, golden()).unwrap();
+    let (ended, stdout) = scanned(&alone, "4096");
+    assert_eq!(ended, Some(0), "{stdout}");
+    assert!(!stdout.contains("chunk length: "), "{stdout}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// The scan writes the image's line out ahead of its first read and a candidate's line ahead of the read of the
 /// next unit, so a scan that a signal ends has printed what it found. The image is a sparse file of 1 TiB whose
 /// first unit holds the fixture: the scan of its 2^28 units outlasts the case's reads by orders of magnitude.

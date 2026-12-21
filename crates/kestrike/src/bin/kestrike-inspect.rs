@@ -23,6 +23,11 @@
 //! The image scan writes each line out when it has it: the image's line ahead of the first read, each
 //! candidate's line ahead of the read of the next unit, and the report behind the last unit, so a scan that a
 //! signal ends has printed the image it opened and what it found.
+//!
+//! `--chunk-len` is the chunk length the image's records were written under. A candidate whose header states
+//! another length fails at its chunk parameters whatever its bytes hold, so a scan with such candidates closes
+//! with one more line, which counts them among the failed candidates and names `--chunk-len` beside the first
+//! length a header stated.
 
 use std::ffi::OsString;
 use std::fmt::Display;
@@ -32,7 +37,7 @@ use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use kestrike::storage::{Crc32c, RecordConfig, Window, inspect};
+use kestrike::storage::{Crc32c, HeaderMismatch, RecordConfig, Verdict, Window, inspect};
 
 mod clock_probe {
     //! `kestrike-inspect clock-probe`: the three preflight reads of the bounded-clock reader, on one host.
@@ -758,9 +763,34 @@ fn scan(mut args: impl Iterator<Item = OsString>) -> ExitCode {
             .and_then(|()| out.flush())
             .inspect_err(|_| output_failed = true)
     };
+    // The candidates that failed at their chunk parameters with a chunk length in the header that is not the
+    // one `--chunk-len` gave, and the first such length. A header's bytes at that check are unverified.
+    let mut other = (0u64, None::<u32>);
     let result = emit(&format_args!("image {shown} ({len} bytes)"))
-        .and_then(|()| inspect(&file, window, Crc32c::detect(), &config, |f| emit(&f)))
-        .and_then(|report| emit(&report).map(|()| report));
+        .and_then(|()| {
+            inspect(&file, window, Crc32c::detect(), &config, |finding| {
+                if let Verdict::Header(HeaderMismatch::ChunkParameters {
+                    chunk_len: stated, ..
+                }) = finding.verdict
+                    && stated != chunk_len
+                {
+                    other.0 += 1;
+                    other.1.get_or_insert(stated);
+                }
+                emit(&finding)
+            })
+        })
+        .and_then(|report| emit(&report).map(|()| report))
+        .and_then(|report| match other {
+            // The scan judged those candidates by a length their headers do not state, so their failure says
+            // nothing of their bytes: the closing line names both lengths.
+            (count, Some(stated)) => emit(&format_args!(
+                "chunk length: {count} of {} failed candidates state another chunk length than --chunk-len {chunk_len}, the first of them {stated}; a scan with the length the image was written under judges them",
+                report.candidates - report.valid,
+            ))
+            .map(|()| report),
+            _ => Ok(report),
+        });
     match result {
         Ok(report) if report.verified() => ExitCode::SUCCESS,
         Ok(_) => ExitCode::FAILURE,
