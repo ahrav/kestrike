@@ -555,8 +555,8 @@ const MONITOR: &[&[&str]] = &[
 /// U+001F, which one of the list's two readers takes as white space and the other does not.
 const PROJECT_UNIT: &str = "frozen_paths:\n  - verification/e/statements/\n\u{1f}# a comment\n  - verification/e/others/\n";
 /// A project file of four lines whose comment holds U+2028 ahead of a second frozen path. The
-/// rule's reader of the list ends a line there and reads a top-level key `k:`, which ends the
-/// list behind `a`; a YAML reader reads one comment line and both items.
+/// chaos contract's reader of the list ends a line there and reads a top-level key `k:`, which
+/// ends the list behind `a`; a YAML reader reads one comment line and both items.
 const PROJECT_PARTED: &str = "frozen_paths:\n  - a\n  # x\u{2028}k:\n  - b\n";
 /// The committed traces that `detect-replay` and `route-replay` both bind. The Quint runner
 /// lists the inputs of either case only over a checkout that holds them.

@@ -297,8 +297,9 @@ pub(super) fn linked(property: &Object) -> Option<&str> {
 /// directory and to nothing more: a path that opens with `/`, one whose `..` part has no part
 /// to fold onto and one of another directory or of an address name another file, and so does
 /// one in which a `~`, a `+` or a `@` joins the directory's name to a longer part. Behind the
-/// catalog's name stands none of a longer name, an extension, a `~` and a `+` among them. A
-/// text that names another file whose path only holds the catalog's is none of the rule's. A
+/// catalog's name stands none of a longer name, an extension, a `~`, a `+` and a `/` among
+/// them, so `verification/obligations.json/` and `verification/obligations.json/.` name none.
+/// A text that names another file whose path only holds the catalog's is none of the rule's. A
 /// surrogate ends a path as a character outside one does, and joins it to nothing. The text's
 /// bytes are read in place, in time that grows with their count alone, so a long text costs no
 /// copy of it.
@@ -315,18 +316,19 @@ pub(super) fn names_catalog(named: &Text) -> bool {
         // The parts read so far that stand: their count, and how many of them open the
         // catalog's directory.
         let (mut depth, mut matched) = (0, 0);
-        let mut at = 0;
-        for part in path.split('/') {
+        // Each part is read with the `/` that ends it, which stands behind the catalog's name
+        // where a path goes on.
+        for piece in path.split_inclusive('/') {
             let within = depth == matched && matched == folders.len();
-            if within && part.starts_with(name) {
-                let mut behind = path[at + name.len()..].chars();
+            if within && let Some(behind) = piece.strip_prefix(name) {
+                let mut behind = behind.chars();
                 let (next, second) = (behind.next(), behind.next());
                 let longer = joined(next, "_-/~+") || (next == Some('.') && joined(second, "_-~+"));
                 if !longer {
                     return true;
                 }
             }
-            match part {
+            match piece.strip_suffix('/').unwrap_or(piece) {
                 "" | "." => {}
                 // The path leaves the checkout's top, and no part behind leads back into it.
                 ".." if depth == 0 => return false,
@@ -334,13 +336,12 @@ pub(super) fn names_catalog(named: &Text) -> bool {
                     matched -= usize::from(matched == depth);
                     depth -= 1;
                 }
-                _ => {
+                part => {
                     let next = matched == depth && folders.get(matched) == Some(&part);
                     matched += usize::from(next);
                     depth += 1;
                 }
             }
-            at += part.len() + 1;
         }
         false
     };

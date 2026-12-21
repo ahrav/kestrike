@@ -606,14 +606,15 @@ fn a_text_names_the_catalog_by_its_whole_path_alone() {
 /// The catalog's path is matched part by part. A `.` part and an empty part, which a doubled
 /// `/` leaves, are dropped, inside the path and ahead of it, and a `..` part folds onto the part
 /// before it, so each such spelling of the catalog's file names the catalog, a part of more
-/// bytes than characters ahead of it among them. A spelling whose `..` part has no part to fold
+/// bytes than characters ahead of it among them, and so does a text that holds such a path
+/// behind one that leaves the checkout's top. A spelling whose `..` part has no part to fold
 /// onto, one that opens with `/`, one whose parts fold to another directory and one whose part
-/// only opens with the directory's name name another file, and so does a longer name behind the
-/// folded path, a `/` behind the catalog's name among them, which the crate's normal form of a
-/// path drops. Over every path of up to five parts that ends in the catalog's name, each part
-/// empty, `.`, `..`, the catalog's directory, another directory or the catalog's name, the
-/// answer is the one that normal form gives: the path names the catalog where that form is the
-/// catalog's path.
+/// only opens or ends with the directory's name name another file, and so does a longer name
+/// behind the folded path, a `_`, a digit and a `/` behind the catalog's name among them; the
+/// crate's normal form of a path drops that `/`. Over every path of up to five parts that ends
+/// in the catalog's name, each part empty, `.`, `..`, the catalog's directory, another directory
+/// or the catalog's name, the answer is the one that normal form gives: the path names the
+/// catalog where that form is the catalog's path.
 #[test]
 fn a_text_names_the_catalog_under_each_spelling_of_its_path_s_parts() {
     let names = |text: &str| names_catalog(&Text::from(text));
@@ -629,7 +630,9 @@ fn a_text_names_the_catalog_under_each_spelling_of_its_path_s_parts() {
         "verification/quint/../obligations.json",
         "verification/obligations.json/../obligations.json",
         "verification/./obligations.json@draft",
-        "\u{e9}/../verification/obligations.json",
+        "\u{e9}/../verification/obligations.json@draft",
+        "../notes and verification/obligations.json",
+        "/srv/notes, see verification/./obligations.json",
     ];
     let other = [
         "verification/../obligations.json",
@@ -641,9 +644,13 @@ fn a_text_names_the_catalog_under_each_spelling_of_its_path_s_parts() {
         "verification/x./obligations.json",
         "verification.d/obligations.json",
         "verification~/obligations.json",
+        "old_verification/obligations.json",
+        "2verification/obligations.json",
         "verification/.obligations.json",
         "verification/./obligations.json.md",
         "verification//obligations.jsonl",
+        "verification/obligations.json_old",
+        "verification/obligations.json2",
         "verification/./obligations.json/part",
         "verification/obligations.json/",
         "verification/obligations.json/.",

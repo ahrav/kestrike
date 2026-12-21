@@ -3,6 +3,7 @@
   "recorded": {
     "commit": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
     "python": "3.9.25",
+    "note": "The result of the run run-route-replay holds a third input, and the files of each of the seven runs of route-replay hold a third file, entered by hand: detect.qnt with the SHA-256 of that file as the tree holds it. The tool writes that model behind case.qnt, and the runner did not.",
     "blobs": {
       "quint/check.py": "8747df080ea10438b2836b802fe1524cc37038d0",
       "quint/detect_route_check.py": "8d0d38c2a54a18305209921b30ca67308790f417",
