@@ -7,7 +7,7 @@ use std::path::Path;
 
 use super::check::{Mode, PATH, check};
 use super::{NAME, record, runbook};
-use crate::args::{Commands, Kind, Opt, Parsed, Prefixes, Reader, Word, any};
+use crate::args::{Commands, Kind, Opt, Parsed, Prefixes, Reader, Values, Word, any};
 use crate::environ::set;
 use crate::git::{GitError, caller_environ, git, is_object_id};
 use crate::ownership::{self, open_regular};
@@ -32,22 +32,40 @@ const fn option(names: &'static [&'static str], kind: Kind) -> Opt {
 
 const CHECK: [Opt; 4] = [
     option(&["-h", "--help"], Kind::Help),
-    option(
-        &["--record"],
-        Kind::Value {
-            required: true,
-            check: any,
-        },
-    ),
-    option(
-        &["--commit"],
-        Kind::Value {
-            required: false,
-            check: any,
-        },
-    ),
+    // Each occurrence of the two is kept, so that `asked` refuses a second one: a row that kept
+    // the last value alone would leave a record named ahead of another unread behind that
+    // other's pass.
+    option(&["--record"], Kind::Repeated { check: any }),
+    option(&["--commit"], Kind::Repeated { check: any }),
     option(&["--partial"], Kind::Flag),
 ];
+
+/// `asked` is the record's path, the revision and the mode that the words behind `check` name:
+/// one record, and `HEAD` where no `--commit` names a revision.
+///
+/// # Errors
+///
+/// `asked` returns the refusal's sentence for words that name no record, and for words that
+/// give `--record` or `--commit` more than once: one run reads one record against one commit,
+/// and its one line names neither.
+fn asked(values: &Values) -> Result<(&OsStr, &OsStr, Mode), String> {
+    let once = |name: &str| match values.all(name) {
+        [] => Ok(None),
+        [value] => Ok(Some(value.as_os_str())),
+        more => Err(format!(
+            "check takes {name} once, and the command line gives it {} times",
+            more.len()
+        )),
+    };
+    let file = once("--record")?.ok_or("the following arguments are required: --record")?;
+    let rev = once("--commit")?.unwrap_or(OsStr::new("HEAD"));
+    let mode = if values.flag("--partial") {
+        Mode::Partial
+    } else {
+        Mode::Strict
+    };
+    Ok((file, rev, mode))
+}
 
 /// `record_text` reads the record file `path` whole, up to [`RECORD_LIMIT`] bytes. The path names
 /// a regular file, behind any symbolic link: the open waits for no writer of a FIFO and takes no
@@ -227,17 +245,18 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
         word: "check",
         reader,
     }];
-    let (code, out, err) = match Commands::new(NAME, USAGE, &help, &words).parse(args) {
-        Parsed::Run((_, values)) => {
-            let file = values.get("--record").unwrap_or_default();
-            let rev = values.get("--commit").unwrap_or(OsStr::new("HEAD"));
-            let mode = if values.flag("--partial") {
-                Mode::Partial
-            } else {
-                Mode::Strict
-            };
-            checked(file, rev, mode)
-        }
+    // The words' own refusal takes the form of the reader's: the usage of `check`, then the
+    // sentence.
+    let parsed = match Commands::new(NAME, USAGE, &help, &words).parse(args) {
+        Parsed::Run((word, values)) => match asked(&values) {
+            Ok((file, rev, mode)) => Parsed::Run(checked(file, rev, mode)),
+            Err(refusal) => words[word].reader.refuse(refusal),
+        },
+        Parsed::Help(text) => Parsed::Help(text),
+        Parsed::Refused { code, text } => Parsed::Refused { code, text },
+    };
+    let (code, out, err) = match parsed {
+        Parsed::Run(ended) => ended,
         Parsed::Help(text) => (0, text, String::new()),
         Parsed::Refused { code, text } => (code, String::new(), text),
     };

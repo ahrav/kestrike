@@ -129,7 +129,10 @@ Exit 2 prints one line on standard error where the record or the runbook gives n
   character that is no visible ASCII one or holds a brace beside a role slot's pair, no name at
   all, or two names that are one handle, case set aside.
 
-A refused command line prints the usage and the refusal with the same status. A line of standard
+A refused command line prints the usage and the refusal with the same status. A command line that
+gives `--record` or `--commit` more than once is refused: one run reads one record against one
+commit and its pass names neither, so a record named ahead of another would stand unread behind
+that other's line. A line of standard
 error holds at most 1024 characters of its sentence and the count of those left out, so a long
 value of the record fills no stream. A write to either stream that returns an error ends with
 status 120 in place of any other status; the tool starts with SIGPIPE ignored, so a write to a

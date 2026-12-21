@@ -515,6 +515,11 @@ fn the_head_is_the_default_commit_and_an_unread_input_ends_with_status_2() {
         (vec!["--record", &over], "is unread: it holds more than 16777216 bytes"),
         (vec!["--record", &other], "is unread: it is no UTF-8 text"),
         (vec!["--commit", "HEAD"], "the following arguments are required: --record"),
+        // A record that gives no reading, named ahead of the one that passes, and a revision Git
+        // does not know, named ahead of `HEAD`: a run that kept the last word of each alone would
+        // print the pass.
+        (vec!["--record", &other, "--record", &record], "activation-records check: error: check takes --record once, and the command line gives it 2 times"),
+        (vec!["--record", &record, "--commit", "no-such-ref", "--commit", "HEAD"], "activation-records check: error: check takes --commit once, and the command line gives it 2 times"),
         (vec!["--record", &record, "--part"], "unrecognized arguments: --part"),
     ];
     // Every row is run, so one run names each row that ends otherwise.
