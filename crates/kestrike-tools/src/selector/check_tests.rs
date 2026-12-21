@@ -7843,19 +7843,25 @@ fn commanded(words: &str) -> Vec<String> {
 /// keeps. No rule reads whether a test of that name exists.
 const CHURN_CASE: &str = "storage::churn_tests::a_name";
 
-/// `sole_witness` appends to the lane script of a scratch top of its own one step that runs
-/// `cargo test --locked` with `words`, where the registry holds no row of the keeper of
-/// [`CHURN_CASE`], and returns the problems of `storage_unit`'s rule. A name of that keeper among
-/// `words` is then the one name a lane holds of it, so the keeper's problem [`NO_LANE`] shows
-/// where the line answers for no keeper.
-fn sole_witness(words: &str) -> Vec<String> {
+/// `sole_line` appends `line` to the lane script of a scratch top of its own, where the registry
+/// holds no row of the keeper of [`CHURN_CASE`], and returns the problems of `storage_unit`'s
+/// rule. A name of that keeper in `line` is then the one name a lane holds of it, so the
+/// keeper's problem [`NO_LANE`] shows where the line answers for no keeper.
+fn sole_line(line: &str) -> Vec<String> {
     let scratch = Top::new();
     scratch.edit("scripts/test-registry.json", |registry| {
         rows(registry).retain(|row| !field(row, "id").starts_with("storage::churn_tests::"));
     });
-    let line = format!("step extra deadline 1m cargo test --locked {words}\n");
-    append_to(&scratch.scratch.0.join("scripts/rust-lane.sh"), &line);
+    append_to(&scratch.scratch.0.join("scripts/rust-lane.sh"), line);
     rule(&scratch, super::storage_unit_cited)
+}
+
+/// `sole_witness` returns what [`sole_line`] gives for one step that runs `cargo test --locked`
+/// with `words`.
+fn sole_witness(words: &str) -> Vec<String> {
+    sole_line(&format!(
+        "step extra deadline 1m cargo test --locked {words}\n"
+    ))
 }
 
 /// A test of `host` that `crates/kestrike/src/host/exit_tests.rs` defines: `failover_unit` builds
@@ -8497,6 +8503,34 @@ fn a_command_that_leaves_out_what_it_names_answers_for_no_keeper() {
     let found: Vec<_> = rows
         .iter()
         .map(|(words, _)| (words.clone(), sole_witness(words)))
+        .collect();
+    assert_eq!(found, rows);
+}
+
+/// The ThreadSanitizer step searches the control's report for the frame and hands the frame's
+/// text to no test command, so the frame's declaration answers for no keeper. With the
+/// registry's rows of the keeper of [`CHURN_CASE`] gone, that name in a declaration of the
+/// positive case, which the step hands to a test command, is the one name a lane holds of the
+/// keeper and leaves no problem. In a declaration of the frame the name is still read and held
+/// to the control's executable, the library's, which builds it: the line gets no refusal, and
+/// the keeper keeps its problem that no lane names a test of it. A name of `storage_unit`'s
+/// module in the frame's place is refused as one the library's target does not build.
+#[test]
+fn the_frame_s_declaration_answers_for_no_keeper() {
+    const MOVED_CASE: &str =
+        "storage::hit_tests::a_read_holds_its_lease_s_right_until_its_last_terminal";
+    let unnamed = format!("the module storage::churn_tests:: of storage{NO_LANE}");
+    let moved = format!(
+        "the test {MOVED_CASE} of storage that a lane runs in the library's target by name builds in storage_unit"
+    );
+    let rows = [
+        (format!("TSAN_POSITIVE={CHURN_CASE}\n"), vec![]),
+        (format!("TSAN_FRAME={CHURN_CASE}\n"), vec![unnamed.clone()]),
+        (format!("TSAN_FRAME={MOVED_CASE}\n"), vec![moved, unnamed]),
+    ];
+    let found: Vec<_> = rows
+        .iter()
+        .map(|(line, _)| (line.clone(), sole_line(line)))
         .collect();
     assert_eq!(found, rows);
 }

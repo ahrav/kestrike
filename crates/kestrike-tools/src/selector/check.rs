@@ -4273,14 +4273,23 @@ enum Reach {
         tests: Vec<String>,
         every: bool,
     },
+    /// A search of the report of a test that the library's executable runs. The step hands the
+    /// name to no test command: the name is held to the library's target as a filter and stands
+    /// for no test that a lane runs.
+    Searched,
     /// No command: neither [`DECLARED`], the keyops driver's constant nor a Cargo test command
     /// explains where the name stands.
     Unread,
 }
 
 impl Reach {
-    /// A command of the kernel package that selects the library's target and each of `tests`.
+    /// The reach of a row of [`DECLARED`] or of the replay constant: a command of the kernel
+    /// package that selects the library's target and each of `tests`, or [`Reach::Searched`]
+    /// where `tests` is [`SEARCHED`] alone.
     fn library(tests: &[&str]) -> Self {
+        if tests == [SEARCHED] {
+            return Self::Searched;
+        }
         let tests = tests.iter().map(|test| (*test).to_owned()).collect();
         Self::Kernel {
             library: true,
@@ -4303,9 +4312,14 @@ struct ScriptName {
 }
 
 /// A row of [`DECLARED`]: the declaration's name, the test targets that its command selects beside
-/// the library's target, and whether each name is a test's whole name, one that the command takes
+/// the library's target, or [`SEARCHED`] alone where the step hands the name to no test command,
+/// and whether each name is a test's whole name, one that the command takes
 /// under `--exact` or one whose own line the step requires of a run's output.
 type Declared = (&'static str, &'static [&'static str], bool);
+
+/// `SEARCHED` stands in a row of [`DECLARED`] in the place of its test targets, and is no target:
+/// the step searches a report for the row's name and hands the name to no test command.
+const SEARCHED: &str = "a report";
 
 /// `DECLARED` is the table of the lane script's declarations whose names the reader takes. The
 /// command of each row is one of the kernel package that selects the library's target.
@@ -4314,8 +4328,9 @@ type Declared = (&'static str, &'static [&'static str], bool);
 /// - `TSAN_POSITIVE` is the test whose passing line the step requires of that run's output.
 /// - `TSAN_CONTROL` is the control. It stands on that run behind `--skip`, where it selects
 ///   nothing, and the step runs it under `--exact` in the library's executable alone.
-/// - `TSAN_FRAME` opens the frame that the step requires of the control's report, so it stands as
-///   a filter on the control's executable.
+/// - `TSAN_FRAME` opens the frame that the step requires of the control's report. The step
+///   searches that report for it and hands it to no test command, so it stands as a filter on
+///   the control's executable and answers for no keeper.
 /// - `LITMUS_TESTS` holds the litmus step's loops, which a command of the library's target runs
 ///   under `--exact`.
 ///
@@ -4324,7 +4339,7 @@ const DECLARED: [Declared; 5] = [
     ("TSAN_FILTERS", &["storage_unit"], false),
     ("TSAN_POSITIVE", &["storage_unit"], true),
     ("TSAN_CONTROL", &[], true),
-    ("TSAN_FRAME", &[], false),
+    ("TSAN_FRAME", &[SEARCHED], false),
     ("LITMUS_TESTS", &[], true),
 ];
 
@@ -4704,7 +4719,9 @@ struct Placed {
 /// each dedicated target that the trees name.
 /// - Placed in the library's target, a name that a keeper keeps joins `outside`, where it answers
 ///   for its keeper, a filter that is a keeper's module whole joins it closed with `::`, and a
-///   filter above the keepers joins nothing.
+///   filter above the keepers joins nothing. A name that the step searches a report for
+///   ([`Reach::Searched`]) is held to the library's target the same way and joins nothing: no
+///   test command takes it, so it answers for no keeper.
 /// - Refused on a command that selects the library's target, the name joins `outside`, and the
 ///   rule of its tree refuses it as a placement in that target.
 /// - Refused on a command that does not select the library's target, the name is a problem of
@@ -4719,6 +4736,7 @@ struct Placed {
 /// ahead of every other judgment: no test's name ends so, and the trees' lists would read it by
 /// its module's prefix.
 fn place(script: ScriptName, outside: &mut BTreeSet<Text>, shapes: &mut Vec<Text>) {
+    let searched = matches!(script.reach, Reach::Searched);
     let (selected, tests, every, read) = match script.reach {
         Reach::Elsewhere => return,
         Reach::Kernel {
@@ -4726,6 +4744,7 @@ fn place(script: ScriptName, outside: &mut BTreeSet<Text>, shapes: &mut Vec<Text
             tests,
             every,
         } => (library, tests, every, true),
+        Reach::Searched => (true, Vec::new(), false, true),
         Reach::Unread => (true, Vec::new(), false, false),
     };
     let name = script.name;
@@ -4756,7 +4775,7 @@ fn place(script: ScriptName, outside: &mut BTreeSet<Text>, shapes: &mut Vec<Text
                 name,
                 " outside a Cargo test command and a declaration that this check reads"
             ));
-        } else if let Some(kept) = held.kept {
+        } else if let Some(kept) = held.kept.filter(|_| !searched) {
             outside.insert(kept);
         }
     } else if selected && !dedicated {
