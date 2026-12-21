@@ -2172,6 +2172,78 @@ fn an_operation_still_waiting_at_its_deadline_never_starts_and_ends_expired() {
     });
 }
 
+/// What `asked` left where it waits for engine room to its deadline: its terminal, and the refusals for room the engine counted in the turns it waited, which the engine counts for a get and not for a put. Under a silent owner four gets hold the engine's four request slots; `asked`, submitted behind them with a deadline five rounds out, is pending and unadmitted behind each of the five turns ahead of that deadline while the four hold their slots, a premise held ahead of the return. The deadline's turn then ends it and offers it no more, and the driver sent no datagram and no PUT BEGIN for it.
+fn still_waiting_at_its_deadline(asked: Request, bytes: &[u8]) -> (Terminal, u64) {
+    let mut ended = None;
+    scene(0x29, |mut scene| {
+        scene.open(1);
+        scene.silent = true;
+        let refused = |scene: &Scene<'_, '_>| {
+            let refusals = scene.driver.counters().refusals;
+            refusals.request_pressure + refusals.receive_pressure
+        };
+        let holding: Vec<_> = (0..SHAPE.request_slots)
+            .map(|_| scene.submit(key(1), Request::Get, &[], 400_000))
+            .collect();
+        // The first round admits the four, and the second's poll sends their GETs.
+        scene.round();
+        scene.round();
+        let (carried, before) = (scene.net.borrow().carried(), refused(&scene));
+        let deadline_us = scene.now() + 5 * ROUND_US;
+        let waiting = scene.submit(key(1), asked, bytes, 5 * ROUND_US);
+        while scene.now() < deadline_us {
+            scene.round();
+            let held = scene.driver.client().admission_state().0.active;
+            assert_eq!(
+                (scene.take(waiting), scene.driver.admitted_us(waiting), held),
+                (Taken::Pending, None, SHAPE.request_slots),
+                "premise: no engine room"
+            );
+        }
+        let refusals = refused(&scene) - before;
+        scene.round();
+        let Taken::Done(terminal) = scene.take(waiting) else {
+            panic!("the deadline's turn ends the waiting operation");
+        };
+        assert_eq!(terminal.decided_us, deadline_us, "the deadline's turn");
+        assert_eq!(
+            refused(&scene) - before,
+            refusals,
+            "no offer at the deadline"
+        );
+        let carried = scene.net.borrow().carried() - carried;
+        assert_eq!(
+            (carried, scene.begins.len()),
+            (0, 0),
+            "no datagram and no BEGIN left for the waiting operation"
+        );
+        for id in holding {
+            assert!(scene.cancel(id), "a pending get takes its cancel");
+            assert_eq!(scene.end(id, 1).outcome, Outcome::Cancelled);
+        }
+        scene.drain();
+        ended = Some((terminal, refusals));
+    });
+    ended.expect("the scene ran")
+}
+
+/// A put still waiting for engine room at its deadline ends `NotStarted`: the engine never admitted it, so no send call was offered a frame of it, and its terminal carries no admission and no endpoint ([`still_waiting_at_its_deadline`]).
+#[test]
+fn a_put_still_waiting_at_its_deadline_never_starts_and_ends_not_started() {
+    let sent = payload(20_000, 4);
+    let put = Request::Put {
+        version: CacheVersion(1),
+        metadata_len: 0,
+        body_len: sent.len() as u32,
+        ttl_ms: 60_000,
+    };
+    let (terminal, _) = still_waiting_at_its_deadline(put, &sent);
+    assert_eq!(
+        (terminal.outcome, terminal.admitted_us, terminal.endpoint),
+        (Outcome::NotStarted, None, None)
+    );
+}
+
 /// The session generation counts the activating READYs the engine accepted: none before the first session is active, one while it stands, none for an opening whose frames the link loses and which fails, and one more for each session that replaces the one before it: the one the policy opens by itself behind the failed opening's backoff, and one behind a lost session. An invalidate under the last session is acknowledged.
 #[test]
 fn the_session_generation_counts_each_activation_across_a_session_that_ends_and_a_new_one() {
