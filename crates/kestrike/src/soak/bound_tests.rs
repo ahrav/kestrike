@@ -2067,8 +2067,9 @@ fn the_run_s_claim_holds_the_live_pci_pair_to_the_recorded_one_ahead_of_its_envi
 /// Another volume of the same PCI pair then takes the address, as a volume replaced within one boot stands there.
 /// The claim refuses under the device lock with `part=instance`, in the words of the run's attach, and the lock is
 /// free behind it, so the run ends with no environment initialized; for a single reach the store's open refuses
-/// the same way ahead of its store, whose bytes stand as they stood. A claim that held the pair alone would have been taken
-/// on both, and the run's connect would have reset the other volume ahead of the serial's check.
+/// the same way ahead of every store write, and the store's bytes stand as they stood. A claim that held the pair
+/// alone would have been taken on both, and the run's connect would have reset the other volume ahead of the
+/// serial's check.
 #[test]
 fn the_run_s_claim_refuses_a_volume_that_took_the_address_of_the_bound_instance_ahead_of_its_environment()
  {
@@ -2105,7 +2106,7 @@ fn the_run_s_claim_refuses_a_volume_that_took_the_address_of_the_bound_instance_
         crate::bind::DeviceLock::acquire(&locks, &bdf).is_ok(),
         "the refusal released the device lock"
     );
-    // A single reach: the store's open takes the claim, ahead of its store.
+    // A single reach: the store's open takes the claim, ahead of every store write.
     let mut single = Setup::new();
     let host = single.host().clone();
     let bdf = mapped(&single, DeviceKind::Nvme, (0x1d0f, 0xcd01)).bdf;
@@ -2125,7 +2126,7 @@ fn the_run_s_claim_refuses_a_volume_that_took_the_address_of_the_bound_instance_
     assert_eq!(
         store_files(&single.state),
         before,
-        "the refusal precedes the store"
+        "the refusal precedes every store write"
     );
     assert_eq!(
         said.take(),
@@ -2448,4 +2449,90 @@ fn a_shared_mapping_reaches_the_receipt_s_callback_ahead_of_its_store_and_of_a_m
     assert!(called, "a mappings error follows the receipt's callback");
     assert!(ended.unwrap_err().starts_with("mappings: "));
     assert_eq!(store_files(&setup.state), before);
+}
+
+/// The receipt's callback runs behind the run's first open of the store directory. A directory that takes the
+/// store's name during the callback receives no record, and the run bumps the record of the store it opened.
+#[test]
+fn a_stand_in_that_takes_the_store_s_name_during_the_receipt_s_callback_receives_no_record() {
+    use super::bound::receipted;
+    use super::policy::tests::mapped;
+    use crate::bind::authority_tests::Setup;
+    use std::os::unix::fs::DirBuilderExt as _;
+    let mut setup = Setup::new();
+    let host = setup.host().clone();
+    mapped(&setup, DeviceKind::Ebs, (0x1d0f, 0x8061));
+    let state = setup.state.clone();
+    receipted(&host, &mut setup.lock, |_| Ok(())).unwrap();
+    let first = store_files(&state);
+    let store = state.join(STORE_DIR);
+    let aside = state.join("store-aside");
+    let swapped = receipted(&host, &mut setup.lock, |_| {
+        fs::rename(&store, &aside).unwrap();
+        fs::DirBuilder::new().mode(0o700).create(&store).unwrap();
+        Ok(())
+    })
+    .map(drop);
+    let stand_in = store_files(&state);
+    fs::remove_dir_all(&store).unwrap();
+    fs::rename(&aside, &store).unwrap();
+    let second = store_files(&state);
+    assert_eq!(swapped, Ok(()), "the run opens the store it held");
+    assert_eq!(
+        stand_in,
+        Some(Vec::new()),
+        "the stand-in receives no record"
+    );
+    assert!(
+        first.is_some() && second != first,
+        "the run bumped the record of the store it held"
+    );
+}
+
+#[test]
+fn a_receipt_opened_through_the_callback_s_lock_is_compared_with_the_store_held_ahead_of_the_callback()
+ {
+    use super::bound::receipted;
+    use super::policy::tests::mapped;
+    use crate::bind::authority_tests::Setup;
+    use std::os::unix::fs::DirBuilderExt as _;
+    let mut setup = Setup::new();
+    let host = setup.host().clone();
+    mapped(&setup, DeviceKind::Ebs, (0x1d0f, 0x8061));
+    let state = setup.state.clone();
+    receipted(&host, &mut setup.lock, |_| Ok(())).unwrap();
+    let before = store_files(&state);
+    let store = state.join(STORE_DIR);
+    let aside = state.join("store-aside");
+    let outside = state.with_extension("receipts");
+    fs::create_dir(&outside).unwrap();
+    let receipt = outside.join("receipt");
+    fs::hard_link(store.join("shard-1"), &receipt).unwrap();
+    let refused = receipted(&host, &mut setup.lock, |locked| {
+        fs::rename(&store, &aside).unwrap();
+        fs::DirBuilder::new().mode(0o700).create(&store).unwrap();
+        locked.open_receipt(&receipt)
+    })
+    .map(drop);
+    let stand_in = store_files(&state);
+    fs::remove_dir_all(&store).unwrap();
+    fs::rename(&aside, &store).unwrap();
+    fs::remove_dir_all(&outside).unwrap();
+    let after = store_files(&state);
+    assert_eq!(
+        refused,
+        Err(format!(
+            "receipt: the {STORE_DIR} name resolves otherwise at the alias scan than at this run's first open of it"
+        )),
+        "the receipt's open reads the store held ahead of the callback"
+    );
+    assert_eq!(
+        stand_in,
+        Some(Vec::new()),
+        "the stand-in receives no record"
+    );
+    assert!(
+        before.is_some() && after == before,
+        "the held store's records keep their bytes"
+    );
 }
