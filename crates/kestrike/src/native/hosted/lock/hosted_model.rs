@@ -13,7 +13,7 @@
 //! - Stop: a table of two entries, two callers of one request each and a polling actor that starts requests and publishes nothing, under `Signalled`. The model's thread closes admission and stops. Every caller whose submit was taken reads `Stopped`, every other submit is refused `Stopped`, and so is one behind the stop. Two entries are the least that hold two waiters apart: the waiters of one ticket wake each other, since the one that takes the terminal signals its entry.
 //! - Reuse: the first request is submitted ahead of the threads, a polling actor publishes each turn's retirements in a section behind its terminals, the model's thread waits for the first request and returns it, and a second caller submits up to twice, under `Signalled`. A submit is taken only behind both the return and the retirement, with the first ticket's entry at the next generation, and is refused `Busy` only ahead of one of them. The second request stays unread, and at the end the entry is in use exactly where that request was taken.
 //!
-//! Negative controls, each one faulty step written over the wrapper's fields in place of the production call and each ending in Loom's deadlock report: a publish that signals no waiter (callers), a stop that wakes the waiters of one entry (stop), and a wait that gives its timer no deadline (callers with no polling actor).
+//! Negative controls, each one faulty step written over the wrapper's fields in place of the production call and each ending in Loom's deadlock report: a publish that signals no waiter (callers), a stop that wakes the waiters of one entry (stop), a wait that gives its timer no deadline (callers with no polling actor), a wait that parks without counting itself a sleeper of its entry, which a publish then signals no more (callers), and an idle that parks without marking the polling thread parked, which a submit and the close then signal no more (callers).
 //!
 //! Bounds: Loom 0.7.2, at most three threads beside the model's own. The callers kernel with a polling actor and the stop kernel check every schedule of at most three preemptions, and every other kernel checks every schedule. The model leaves out `lend`, `put`, `unlend` and `cancel`, the `Admitted` report, the production timer, a wake without a signal, which Loom's conditions never make, and a lock poisoned by a panic. An expiring wait holds the lock from its first look to its deadline, so no schedule runs another thread's section between the two, and it never parks. The clock moves in such a wait and by the readers kernel's own stores, so a polling turn can expire a queued request whose caller a schedule held ahead of its wait. What no schedule holds is a waiter parked while a polling turn or a stop runs at or after its deadline, so the wake such a turn or stop owes a parked waiter is left out.
 //!
@@ -220,6 +220,8 @@ enum Polling {
     Silent,
     /// The control publishes each terminal with waiter signaling disabled.
     WithoutWake,
+    /// The control idles without marking the polling thread parked.
+    IdlesUnmarked,
 }
 
 struct Actor {
@@ -281,7 +283,10 @@ impl Actor {
 
     fn run(mut self, shared: &Shared<Clock>) -> Vec<u64> {
         while !self.turn(shared) {
-            shared.idle(u64::MAX);
+            match self.polling {
+                Polling::IdlesUnmarked => idle_unmarked(shared),
+                _ => shared.idle(u64::MAX),
+            }
         }
         self.answered
     }
@@ -313,14 +318,42 @@ fn wait_without_deadline(shared: &Shared<Clock>, ticket: Ticket) -> Taken {
     loop {
         match table.take(ticket, shared.timer.now_us()) {
             Taken::Pending { .. } => {
-                let waiter = &shared.waiters[ticket.entry as usize];
-                table = shared.timer.wait(table, waiter, u64::MAX);
+                table = shared.park(table, ticket.entry, u64::MAX);
             }
             taken => {
+                let done = matches!(taken, Taken::Done(_));
+                let parked = done && shared.entry_parked(&table, ticket.entry);
                 drop(table);
-                return shared.taken(ticket, taken);
+                return shared.taken(ticket, taken, parked);
             }
         }
+    }
+}
+
+/// The [`Shared::wait`] control parks on its entry's condition without counting itself a sleeper of the entry.
+fn wait_uncounted(shared: &Shared<Clock>, ticket: Ticket) -> Taken {
+    let mut table = shared.lock();
+    loop {
+        match table.take(ticket, shared.timer.now_us()) {
+            Taken::Pending { deadline_us } => {
+                let waiter = &shared.waiters[ticket.entry as usize];
+                table = shared.timer.wait(table, waiter, deadline_us);
+            }
+            taken => {
+                let done = matches!(taken, Taken::Done(_));
+                let parked = done && shared.entry_parked(&table, ticket.entry);
+                drop(table);
+                return shared.taken(ticket, taken, parked);
+            }
+        }
+    }
+}
+
+/// The [`Shared::idle`] control parks on the polling condition without marking the polling thread parked.
+fn idle_unmarked(shared: &Shared<Clock>) {
+    let table = shared.lock();
+    if !table.waiting() {
+        drop(shared.timer.wait(table, &shared.polling, u64::MAX));
     }
 }
 
@@ -337,6 +370,8 @@ fn stop_waking_one_entry(shared: &Shared<Clock>) {
 enum Wait {
     Production,
     WithoutDeadline,
+    /// The control parks without counting itself a sleeper.
+    Uncounted,
 }
 
 fn callers(mode: Mode, polling: Option<Polling>, wait: Wait, witnesses: &Witnesses) {
@@ -362,6 +397,7 @@ fn callers(mode: Mode, polling: Option<Polling>, wait: Wait, witnesses: &Witness
                     let taken = match wait {
                         Wait::Production => shared.wait(ticket),
                         Wait::WithoutDeadline => wait_without_deadline(&shared, ticket),
+                        Wait::Uncounted => wait_uncounted(&shared, ticket),
                     };
                     read.push((asked, settle(&shared, &asked, taken)));
                 }
@@ -689,4 +725,20 @@ fn negative_control_a_stop_that_wakes_one_entry_leaves_the_other_waiter_blocked(
 #[should_panic(expected = "deadlock; threads")]
 fn negative_control_a_wait_with_no_deadline_never_returns_with_no_polling_side() {
     explore(|witnesses| callers(Mode::Expiring, None, Wait::WithoutDeadline, witnesses));
+}
+
+#[test]
+#[should_panic(expected = "deadlock; threads")]
+fn negative_control_a_wait_that_parks_uncounted_is_signalled_by_no_publish() {
+    let polling = Some(Polling::Production);
+    explore_bounded(move |witnesses| callers(Mode::Signalled, polling, Wait::Uncounted, witnesses));
+}
+
+#[test]
+#[should_panic(expected = "deadlock; threads")]
+fn negative_control_an_idle_that_parks_unmarked_is_signalled_by_no_submit() {
+    let polling = Some(Polling::IdlesUnmarked);
+    explore_bounded(move |witnesses| {
+        callers(Mode::Signalled, polling, Wait::Production, witnesses)
+    });
 }

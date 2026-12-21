@@ -207,17 +207,21 @@ pub use reservation::{
     parse_extended_report, report_exhid,
 };
 pub use shape::{AttachShape, ShapeMember, ShapeRefusal};
+#[cfg(any(test, kestrike_lab))]
+pub use spdk::BoundClaim;
 #[cfg(test)]
 pub use spdk::CanaryError;
 pub use spdk::connect;
 #[cfg(all(feature = "measure", not(test)))]
 #[doc(hidden)]
 pub use spdk::measure;
+#[cfg(kestrike_lab)]
+pub(crate) use spdk::withheld;
 #[cfg(test)]
 pub(crate) use spdk::{
     Call, Live, Scripted, bind_driver, calls, cell_cpus_of, isolated, on_detach, recorded_attach,
-    scripted_attached, scripted_connect_host_id, scripted_device_commanded, scripted_reserving,
-    scripted_silent, scripted_silent_over, scripted_table, withdraw_with,
+    scripted_attached, scripted_connect_host_id, scripted_device_commanded, scripted_registers,
+    scripted_reserving, scripted_silent, scripted_silent_over, scripted_table, withdraw_with,
 };
 pub use spdk::{
     DeviceClaim, EbsStatistics, HostIdFailure, IdentityPart, LatencyBin, LatencyHistogram,
