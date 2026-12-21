@@ -237,6 +237,24 @@ pub trait Device {
 /// The host-local record the sequence reads at step 2.
 pub trait LocalSource {
     fn local(&self) -> Result<LocalRecord, Local>;
+
+    /// The record of [`local`](Self::local), with `live` judged over the decoded record. A source that reads a
+    /// refusal marker judges `live` ahead of that read: it returns [`Local::Retained`] only for a record `live`
+    /// passes, and the error of `live` for every other record, whatever marker stands beside it. The provided body
+    /// judges `live` behind `local`, for a source whose `local` reads no marker.
+    ///
+    /// # Errors
+    ///
+    /// The errors of `local`: those that rest on no refusal marker come ahead of the error of `live`, and those of
+    /// a marker's read, [`Local::Retained`] among them, behind it.
+    fn local_where(
+        &self,
+        live: &dyn Fn(&LocalRecord) -> Result<(), Local>,
+    ) -> Result<LocalRecord, Local> {
+        let record = self.local()?;
+        live(&record)?;
+        Ok(record)
+    }
 }
 
 /// A device step that ended without success: the device's status, or `None` when the device gave no status for the
@@ -1278,23 +1296,28 @@ pub(crate) fn bound(
 }
 
 /// `bound_record` reads `source` once and returns the same record that passed both the binding check and the
-/// enrollment check of [`enrolled`].
+/// enrollment check of [`enrolled`]. The source judges both over the decoded record ahead of its read of a refusal
+/// marker ([`LocalSource::local_where`]), so it returns [`Local::Retained`] only for a record that `holder` binds
+/// and whose pair `volume` enrolls for the holder's live attach: a restart requests the flip of the tenure it read
+/// only on a marker that the attachment it runs for retained, and a record that either check refuses is refused
+/// as it is with no marker beside it.
 ///
 /// # Errors
 ///
-/// `bound_record` returns the error of `source.local()`, [`Local::Binding`] when `holder` does not bind the record,
-/// and the error of [`enrolled`] for the record's pair.
+/// `bound_record` returns the error of `source` for a record it cannot return, [`Local::Binding`] when `holder`
+/// does not bind the record, the error of [`enrolled`] for the record's pair, and behind those the error of
+/// `source` for the record's refusal marker, [`Local::Retained`] for a retained refusal.
 pub(crate) fn bound_record(
     holder: &Holder,
     source: &impl LocalSource,
     volume: &VolumeRecord,
 ) -> Result<LocalRecord, Local> {
-    let record = source.local()?;
-    if !holder.binds(record.binding()) {
-        return Err(Local::Binding);
-    }
-    enrolled(holder, volume, record.pair())?;
-    Ok(record)
+    source.local_where(&|record| {
+        if !holder.binds(record.binding()) {
+            return Err(Local::Binding);
+        }
+        enrolled(holder, volume, record.pair())
+    })
 }
 
 /// `enrolled` checks the instance bound by the live attach entry for `holder.host` before checking the enrolled

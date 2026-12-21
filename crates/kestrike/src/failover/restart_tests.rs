@@ -3392,7 +3392,7 @@ fn a_restart_over_a_named_checkpoint_at_the_layouts_slot_count_refuses_before_it
 
 /// The restart's record at `E = 2` with a named checkpoint at the volume layout's slot count, a slot the layout does
 /// not hold.
-fn named_at_the_slot_count() -> ShardRecord {
+pub(crate) fn named_at_the_slot_count() -> ShardRecord {
     let session = crate::net::ownership::session_of(shard_of().generation.get() as u32, 4);
     ShardRecord {
         checkpoint: Some(crate::failover::records::NamedCheckpoint {
