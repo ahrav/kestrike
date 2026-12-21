@@ -3,6 +3,17 @@
 //! counts of a run that closed or the failure of a run that stopped. Every stamp is on the sample
 //! clock, which reads 0 as the driver starts.
 //!
+//! The header's last member, `debug_assertions`, states the driver's build: `true` where the
+//! crate that compiles the driver was built with debug assertions on. The command that starts
+//! the driver, a file of the same crate, reads that of the crate's build and hands it over as a
+//! value, since no file of the driver names a build configuration; a reader of the file tells
+//! a rehearsal from a run of the kind by it.
+//!
+//! The member ahead of it, `caller`, states how the driver takes the client's decisions: the
+//! word `polling`, since the driver's own thread turns the client's poll in a loop that neither
+//! sleeps nor waits blocked between two turns. The word is [`CALLER`], one constant that no
+//! option and no caller sets.
+//!
 //! The closing line's counts are the rows' own: `hits` counts the rows whose outcome is `hit`,
 //! `compared_bytes` sums their `compared`, and `fills` counts the `fill` rows whose outcome is
 //! `acked`. `read_back` is the count of acknowledged steady fills, each read back once; the bytes a
@@ -12,6 +23,11 @@ use std::collections::BTreeMap;
 use std::io::{self, Write};
 
 pub const FORM: u64 = 2;
+
+/// The header's `caller`, how the driver takes the client's decisions: its own thread turns the
+/// client's poll, in the closed loops and in the steady loop alike, and neither sleeps nor
+/// waits blocked between two turns.
+const CALLER: &str = "polling";
 
 /// `ReadBack` names the GETs behind the steady phase in a failed line; it opens no phase.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -110,15 +126,18 @@ fn or_null(value: Option<u64>) -> String {
 /// The writer counts the rows it writes, so the closing line holds the counts the rows give.
 pub(super) struct Samples<W> {
     out: W,
+    /// Whether the driver was built with debug assertions on, as its caller states it.
+    debug_assertions: bool,
     hits: u64,
     compared_bytes: u64,
     fills: u64,
 }
 
 impl<W: Write> Samples<W> {
-    pub(super) fn new(out: W) -> Self {
+    pub(super) fn new(out: W, debug_assertions: bool) -> Self {
         Samples {
             out,
+            debug_assertions,
             hits: 0,
             compared_bytes: 0,
             fills: 0,
@@ -140,11 +159,12 @@ impl<W: Write> Samples<W> {
             .collect();
         writeln!(
             self.out,
-            "{{\"form\":{FORM},\"kind\":{},\"seed\":{seed},\"workload_sha256\":{},\"run\":{},\"members\":{{{}}},\"zero_unix_us\":{zero_unix_us}}}",
+            "{{\"form\":{FORM},\"kind\":{},\"seed\":{seed},\"workload_sha256\":{},\"run\":{},\"members\":{{{}}},\"zero_unix_us\":{zero_unix_us},\"caller\":\"{CALLER}\",\"debug_assertions\":{}}}",
             quoted(kind),
             quoted(workload_sha256),
             quoted(run),
-            members.join(",")
+            members.join(","),
+            self.debug_assertions
         )
     }
 

@@ -71,6 +71,7 @@ pub enum Request {
 }
 
 /// One submit: the request, its instants as the caller read them, its deadline, and the buffer the operation owns until its terminal returns it. The driver carries both instants to the terminal unread and orders its own two, `admitted_us` at or before `decided_us`. A caller whose turns run at or after `attempted_us` reads `attempted_us`, `admitted_us` and `decided_us` in order; `intended_us` is the caller's alone and stands in no order the driver keeps. Its `Debug` prints the buffer's length and no byte of it.
+#[cfg_attr(test, derive(Clone))]
 pub struct Submit {
     pub key: [u8; 32],
     pub request: Request,
@@ -169,6 +170,7 @@ pub struct Object {
 
 /// An operation's one terminal. Its `Debug` prints the buffer's length and no byte of it.
 #[derive(PartialEq, Eq)]
+#[cfg_attr(test, derive(Clone))]
 pub struct Terminal {
     pub outcome: Outcome,
     /// The status the engine's outcome carries: of a `Pressure` or `Failed` get as the engine decided it, and of a `Failed` put as the owner gave it. `None` says the driver observed no status, never that the owner gave none: a `Missing` get carries none whichever status the owner's reply gave, and an `Unknown` put none also where the owner's own PUT ERROR said it could not tell.
@@ -227,7 +229,7 @@ impl Terminal {
     }
 
     /// The terminal a polling side that ran no engine publishes for `submit`: `outcome`, decided at `decided_us` by no endpoint, with the request's own buffer and instants and no admission.
-    #[cfg(test)]
+    #[cfg(any(test, kani))]
     pub(crate) fn of(submit: Submit, outcome: Outcome, decided_us: u64) -> Self {
         Self {
             buffer: submit.buffer,
@@ -384,6 +386,11 @@ impl Operation {
     /// Whether the operation still waits for the engine to admit it.
     fn waiting(&self) -> bool {
         self.pending() && self.admission.is_none()
+    }
+
+    /// The time of the turn whose engine call admitted the operation, once one did: the instant of the saved admission, as the terminal carries it.
+    pub(super) fn admitted_us(&self) -> Option<u64> {
+        self.admission.map(|admitted| admitted.now_us)
     }
 
     /// Whether the entry's record may be removed: the terminal was taken and the engine's request retired.
@@ -643,7 +650,7 @@ impl Operation {
                 }
                 let total = u64::from(metadata_len) + u64::from(body_len);
                 let count = FragmentGeometry::fragments(total);
-                // One copy a fragment, into a source slot; the engine refuses a fragment until the owner's grant and while it holds no slot for it, and the next turn offers it again.
+                // One copy a fragment, into a source slot. The owner's READY permits copying into a free source slot; the grant gates sending, not copying. The engine refuses a fragment while it holds no slot for it, and the next turn offers it again.
                 while u64::from(*supplied) < count {
                     let range = FragmentGeometry::fragment(*supplied, total);
                     let bytes = &buffer[range.start as usize..range.end as usize];

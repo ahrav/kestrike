@@ -36,7 +36,11 @@ use super::fetch::FetchReport;
 mod config;
 mod operation;
 mod policy;
-pub mod table;
+pub(crate) mod table;
+#[cfg(kani)]
+mod table_kani;
+#[cfg(test)]
+mod table_sequences_tests;
 #[cfg(test)]
 mod table_tests;
 
@@ -60,8 +64,8 @@ const SLOTS: u32 = 1;
 /// The index of the one endpoint, as a terminal names it.
 const ENDPOINT: u32 = 0;
 
-/// The most datagrams a client of this driver receives in one poll: the INVALIDATED frames the engine keeps until [`Client::take_invalidated`] takes them. The engine drops the INVALIDATED that arrives while it holds this many, and a turn empties them once, behind its poll, so a larger batch could bring acknowledgments the turn never reads. The number is the engine client's own bound, which its case `an_inbox_filled_to_its_bound_drops_nothing` pins at 64; the driver's case `a_batch_at_the_inbox_bound_acknowledges_every_invalidate_of_one_receive` fails where the engine keeps fewer than this.
-const INVALIDATED_INBOX: u32 = 64;
+/// The most datagrams a client of this driver receives in one poll: the INVALIDATED frames the engine keeps until [`Client::take_invalidated`] takes them. The engine drops the INVALIDATED that arrives while it holds this many, and a turn empties them once, behind its poll, so a larger batch could bring acknowledgments the turn never reads. The number is the engine client's own bound, which its case `an_inbox_filled_to_its_bound_drops_nothing` pins at 64; the driver's case `a_batch_at_the_inbox_bound_acknowledges_every_invalidate_of_one_receive` fails where the engine keeps fewer than this. The hosted start reads the same constant, so it refuses a client's batch above it ahead of any native step and this build's refusal stays the driver's own.
+pub(crate) const INVALIDATED_INBOX: u32 = 64;
 
 /// One owned snapshot of the driver's counters.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -209,6 +213,16 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
             self.operations.remove(id.entry);
         }
         taken
+    }
+
+    /// The time of the turn whose engine call admitted operation `id`, a handle of this driver, for an invalidate the turn in which the transport took its INVALIDATE: `None` while the engine has not admitted the operation, and for a handle that names no operation of the table. A caller that publishes an admission ahead of the terminal reads it here; the terminal carries the same time.
+    pub fn admitted_us(&self, id: OperationId) -> Option<u64> {
+        (self.operations.get(id.entry, id.generation)).and_then(Operation::admitted_us)
+    }
+
+    /// Whether operation `id`, a handle this driver issued, has left the table: its terminal was taken and the engine's request retired, so its entry takes another operation or, at its last count, none. False while the operation is pending, while its terminal stands untaken, and while the engine still retires its request.
+    pub fn retired(&self, id: OperationId) -> bool {
+        self.operations.get(id.entry, id.generation).is_none()
     }
 
     /// One turn at `now_us`, which is at or after the time of every earlier call: polls the client; gives the session policy what the poll showed, a datagram it accepted, then an activating READY, which starts the next session generation, or the engine's state `Failed` or `Opening`; steps every operation in entry order (its deadline, a cancel, the engine's progress and outcome, what its ended engine request shows the policy, the retirement of that request); matches the INVALIDATED frames the poll received; ends `Failed`, under CONFIRM UNCHALLENGED of the module's invariants, the invalidates sent before the activating READY the poll took that none of its INVALIDATEDs acknowledged; offers each waiting operation to the engine in submit order, an invalidate only while no sent invalidate of its key and interval is pending, and gives the policy what each refusal shows; where an INVALIDATE stays unsent behind its offer, reads every operation's engine outcome once more, and what an ending decided there shows the policy; and gives the policy the passed time last, so a datagram the poll accepted or a READY it took is weighed ahead of a deadline that came in the same turn. A session the policy opens in a turn has its HELLO offered to the transport in the next turn's poll, where the engine queued one: an opening the session table refuses, at a retired peer or a spent bootstrap sequence, queues no HELLO and leaves the engine's state `Failed`.
@@ -361,7 +375,7 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
 
     /// The engine client, for a test's reading of its session and its requests.
     #[cfg(test)]
-    pub(super) fn client(&self) -> &Client<'m, D> {
+    pub(crate) fn client(&self) -> &Client<'m, D> {
         &self.client
     }
 

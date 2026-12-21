@@ -1,17 +1,23 @@
 //! The record's cases: one JSON object with both headers and each part's figures, read back with the measure
 //! reader and compared with the fixture's layout.
 
-use super::text;
 use crate::measure::reader::{Value, parse};
+use crate::measure::workload::Workload;
 use crate::tools::measure_raw_pair::derive::derive;
 use crate::tools::measure_raw_pair::derive::tests::{
-    COUNTS, above_figures, doubled, doubled_of, failed, fill_medians, hit_part_lost, lasting, lost,
-    nearest, waited,
+    COUNTS, above_figures, doubled, doubled_of, failed, fill_medians, hit_part_lost, lasting,
+    lossy, lost, nearest, waited,
 };
 use crate::tools::measure_raw_pair::raw::tests::{
-    drained, read, read_for, samples, taped, workload,
+    COMMIT, PATCHES, armed, drained, read, read_for, samples, samples_at, taped, workload,
+    workload_at,
 };
 use crate::tools::measure_raw_pair::raw::{Raw, Which};
+
+/// The record of the two files under the fixture's reference: the fixture headers' commit and patch set.
+fn text(workload: &Workload, volume: &Raw, wire: &Raw) -> String {
+    super::text(workload, volume, wire, (COMMIT, PATCHES))
+}
 
 fn member<'v>(value: &'v Value, key: &str) -> &'v Value {
     let Value::Object(members) = value else {
@@ -116,6 +122,16 @@ fn the_record_holds_both_headers_and_each_part_s_figures() {
         record.ends_with("}\n") && record.lines().count() == 1,
         "one line"
     );
+    // The reference is the record's last member, behind the three it held before.
+    let reference =
+        format!(",\"reference\":{{\"commit\":\"{COMMIT}\",\"patches\":\"{PATCHES}\"}}}}\n");
+    assert!(record.starts_with("{\"kind\":\"io2\",\"volume\":{") && record.ends_with(&reference));
+    let other = super::text(&workload(), &volume, &wire, (PATCHES, COMMIT));
+    let (body, swapped) = (
+        record.strip_suffix(&reference),
+        other.len() - reference.len(),
+    );
+    assert_eq!(body, Some(&other[..swapped]), "no other member moves");
     let value = parse(record.as_bytes()).expect("the record is one JSON value");
     assert_eq!(member(&value, "kind"), &Value::Text("io2".to_owned()));
     let (device, transport) = (member(&value, "volume"), member(&value, "wire"));
@@ -393,6 +409,64 @@ fn the_open_part_of_each_file_holds_its_largest_start_behind_an_intended_send() 
     }
 }
 
+/// Each rate part of the wire holds, under `lost_share`, the share of its slot time that its lost exchanges
+/// held, as a number of three decimals rounded up, and neither an open part nor a part of the volume holds the
+/// member. The fixture's wire loses no exchange, and its four rate parts read 0.000. With the four slots of its
+/// part `hit` held by four lost exchanges through the part's one second, that part reads 1.000 and the three
+/// others stay. At depth 8 over six seconds, forty lost exchanges hold 40,000,000 of the part's 48,000,000
+/// microseconds, five sixths, which reads 0.834, and a part at the twentieth a throughput line allows reads
+/// 0.050 where a part a microsecond above it reads 0.051.
+#[test]
+fn each_rate_part_of_the_wire_holds_the_share_of_its_slot_time_that_lost_exchanges_held() {
+    let shares = |file: &Value| -> Vec<Option<String>> {
+        let share = |part: &Value| {
+            let Value::Object(held) = part else {
+                panic!("a part is no object");
+            };
+            let found = held.iter().find(|(key, _)| key == "lost_share");
+            found.map(|(_, value)| match value {
+                Value::Decimal(share) => share.clone(),
+                other => panic!("{other:?} is no number of three decimals"),
+            })
+        };
+        parts(file).iter().map(share).collect()
+    };
+    let read_as = |shares: [&str; 4]| -> Vec<Option<String>> {
+        let shares = shares.into_iter().map(|share| Some(share.to_owned()));
+        std::iter::once(None).chain(shares).collect()
+    };
+    let (volume, wire) = fixture();
+    let (device, transport) = recorded(&volume, &wire);
+    assert_eq!(shares(&device), [None, None, None, None, None]);
+    assert_eq!(shares(&transport), read_as(["0.000"; 4]));
+    let lost = read(Which::Wire, &hit_part_lost()).unwrap();
+    let (_, transport) = recorded(&volume, &lost);
+    assert_eq!(
+        shares(&transport),
+        read_as(["0.000", "1.000", "0.000", "0.000"])
+    );
+
+    let deep = workload_at(8, 6);
+    let volume = samples_at(Which::Volume, 3, (8, 6));
+    let volume = read_for(Which::Volume, &volume, &deep).unwrap();
+    let rounds = (0..5).flat_map(|round| (0..8).map(move |slot| round * 1_000_000 + slot));
+    let forty: Vec<u64> = rounds.collect();
+    for (lost, share) in [
+        (&forty[..], "0.834"),
+        (&[0, 1, 5_600_000], "0.050"),
+        (&[0, 1, 5_599_999], "0.051"),
+    ] {
+        let wire = read_for(Which::Wire, &lossy(lost, 0), &deep).unwrap();
+        let record = text(&deep, &volume, &wire);
+        let value = parse(record.as_bytes()).expect("the record is one JSON value");
+        let transport = member(&value, "wire");
+        assert_eq!(
+            shares(transport),
+            read_as(["0.000", share, "0.000", "0.000"])
+        );
+    }
+}
+
 /// The large object's two figures give its line, also where two classes hold its body: for the workload whose
 /// second class holds the large object's body, the record's `large` member of the reads holds their p99 over
 /// both classes, 3,677 microseconds, the one of the hits their median over both, 4,212, and the printed line
@@ -429,4 +503,43 @@ fn the_record_ends_where_the_files_stand_out_of_their_places() {
     assert!(ends(&volume, &volume), "the volume's file twice");
     assert!(ends(&wire, &wire), "the wire's file twice");
     assert!(!ends(&volume, &wire), "the pair in its places");
+}
+
+/// The record names the arm of the volume's run. For a run that held a read it is the default run's record
+/// with two additions: the held read's byte in the volume's header, which stands as written, and the held
+/// reads by outcome in the volume's open part, behind its `lag_us`. For a run that wrote nothing the volume
+/// holds its header's `reads_only`, its three parts, the default run's figures of the reads and no row of a
+/// write. The default run's record names neither.
+#[test]
+fn the_record_names_the_arm_of_the_volume_s_run() {
+    let (default, wire) = fixture();
+    let plain = text(&workload(), &default, &wire);
+    assert!(!plain.contains("held_read") && !plain.contains("reads_only"));
+    let holding = read(Which::Volume, &armed(Some((7, 2)), false)).unwrap();
+    let large = "\"large_commands\":1,";
+    let named = plain
+        .replacen(
+            large,
+            &format!("{large}\"held_read_offset_bytes\":1073741824,"),
+            1,
+        )
+        .replacen(
+            "\"lag_us\":2,",
+            "\"lag_us\":2,\"held_read\":{\"ok\":7,\"error\":2},",
+            1,
+        );
+    assert_eq!(text(&workload(), &holding, &wire), named);
+    let reads = read(Which::Volume, &armed(None, true)).unwrap();
+    let record = text(&workload(), &reads, &wire);
+    assert!(record.contains(&format!("{large}\"reads_only\":true,\"install_patches\"")));
+    let ((volume, _), (whole, _)) = (recorded(&reads, &wire), recorded(&default, &wire));
+    assert_eq!(
+        parts(&volume)[1..],
+        parts(&whole)[1..3],
+        "the two read parts"
+    );
+    let reads_of = |file: &Value| member(member(&parts(file)[0], "ops"), "read").clone();
+    assert_eq!(reads_of(&volume), reads_of(&whole));
+    let none = held([Some(0), Some(0), None, None, None, None]);
+    assert_eq!(figures(&volume, 0, "write", "error"), none);
 }

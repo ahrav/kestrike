@@ -70,6 +70,10 @@
 //!   The cycle also yields no result if a start that stopped cleanly before the latest interruption
 //!   shares its session with another accepted open of the cycle: every row of that session binds the recovery.
 
+macro_rules! unit_test {
+    ($($test:tt)*) => { $crate::command_unit_test! { $($test)* } };
+}
+
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
@@ -2335,9 +2339,7 @@ fn binding(interrupted: &[Interrupted], opens: &[(u64, u64)]) -> Vec<(u64, u64)>
 /// stands whatever the standing verdict reads.
 ///
 /// A failed [`Verdict`] carries [`ruled`]'s reason if publication succeeds or the publication error if it fails.
-/// `judged` returns that error inside `Ok`: [`checking`] calls [`void`] for an `Err` of `judged`, and a
-/// second publication under the report's name would begin by unlinking the staging entry, which can be another
-/// writer's.
+/// `judged` returns the publication error inside `Ok` because [`checking`] calls [`void`] on `Err`.
 /// A publication error leaves the report's bytes unconfirmed because [`state::publish`] can fail after the rename.
 ///
 /// # Errors

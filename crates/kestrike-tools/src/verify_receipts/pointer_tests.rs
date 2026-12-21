@@ -8,7 +8,7 @@ use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::path::Path;
 
-use super::arguments::parse;
+use super::arguments::{KEYED, parse};
 use super::contract_tests::{blob_id, crash, stand_in};
 use super::fault::Fault;
 use super::pointer::{judgment, shown};
@@ -42,7 +42,15 @@ fn object(text: &str) -> Object {
 /// A judge names its ledger, row, job and selection in the one form of words, one space apart:
 /// a form without the ledger, a further word, another order, an empty word, a word with a tab
 /// or a control character, a word the command's reader takes as an option and a value that is
-/// no text name nothing. The form a refusal states is a form the reader takes. Each value is a
+/// no text name nothing. The form a refusal states is a form the reader takes, for a job that
+/// no module keys and, with the module's word, for each keyed job it names, which are the jobs
+/// of the options' check. A judge names a module in one place, behind its job, and gives it
+/// back there in its words: a module ahead of the job or behind the selection, a second
+/// module, a module with no value and one that the command's reader takes as an option name
+/// nothing. The reader takes a module behind any job,
+/// and the rule beside it says which fits. The literal words of three standing judges, a
+/// record's and exact tests' of the `workspace` lane and a record's of the `quint` lane, are
+/// the words the reader gives back, which a receipt holds as its `command`. Each value is a
 /// word of `[A-Za-z0-9_./:-]`, so a value that holds a character a shell reads names nothing.
 /// An operand is a value where the command's own reader takes it as one: `-` and a negative
 /// number are values, and an option, a prefix of one, an unknown option and `--` are none. A
@@ -80,6 +88,15 @@ fn a_judge_is_read_in_its_forms_alone() {
         Some(parts.join(" "))
     };
     assert_eq!(read(form).as_deref(), Some("a/l.json - r quint record m m"));
+    for standing in [
+        "scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-unit-one-holds --job workspace --record unit-one",
+        "scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-units-pass --job workspace --package replay --target lib --test unit::two --test unit::one",
+        "scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --project verification/models.yaml --row e-release-restores-the-network --job quint --record binder-unlink-only-after-restores-model",
+    ] {
+        let words: Vec<&str> = standing.split(' ').collect();
+        let read = judge_of(standing).map(|named| named.words());
+        assert_eq!(read, Some(words), "{standing}");
+    }
     let opening = "scripts/tool.sh verify-receipts row --ledger a/l.json";
     let tests = format!(
         "{opening} --project a/p.yaml --row r --job workspace --package p --target lib --test a::b --test c_1"
@@ -90,15 +107,50 @@ fn a_judge_is_read_in_its_forms_alone() {
     );
     let stated: Vec<&str> = JUDGE_FORM.split('`').collect();
     let opening = stated[1].replace(" [--project <project path>]", "");
-    let stated = format!("{opening} {}", stated[3])
-        .replace("<ledger path>", "a/l.json")
-        .replace("<row id>", "r")
-        .replace("<lane>", "quint")
-        .replace("<record id>", "m");
+    let filled = |words: String, lane: &str| {
+        words
+            .replace("<ledger path>", "a/l.json")
+            .replace("<row id>", "r")
+            .replace("<lane>", lane)
+            .replace("<module>", "a_model")
+            .replace("<record id>", "m")
+    };
+    let (module, record) = (stated[3], stated[13]);
     assert_eq!(
-        stated, form,
+        filled(format!("{opening} {record}"), "quint"),
+        form,
         "the form a refusal states is a form the reader takes"
     );
+    let keyed = [stated[5], stated[7], stated[9], stated[11]];
+    assert_eq!(keyed, KEYED, "the form names the jobs a module keys");
+    for job in keyed {
+        let stated = filled(format!("{opening} {module} {record}"), job);
+        let named = judge_of(&stated).expect("the stated form of a keyed job reads");
+        assert_eq!((named.job, named.module), (job, Some("a_model")));
+        assert_eq!(
+            named.words().join(" "),
+            stated,
+            "a keyed judge's round trip"
+        );
+        assert_eq!(named.unfit("its judge names"), None, "{job}");
+        let bare = filled(format!("{opening} {record}"), job);
+        let bare = judge_of(&bare).expect("a judge with no module reads");
+        assert!(
+            bare.unfit("its judge names").is_some(),
+            "{job} with no module"
+        );
+    }
+    let spare = filled(format!("{opening} {module} {record}"), "quint");
+    let spare = judge_of(&spare).expect("a judge with a module reads behind any job");
+    assert!(
+        spare.unfit("its judge names").is_some(),
+        "quint with a module"
+    );
+    let fits = judge_of(form).and_then(|named| named.unfit("its judge names"));
+    assert_eq!(fits, None);
+    let exact = "scripts/tool.sh verify-receipts row --ledger a/l.json --project a/p.yaml --row r --job kani --module pr --package p --target lib --test a::b";
+    let named = judge_of(exact).expect("a keyed judge of exact tests reads");
+    assert_eq!(named.words().join(" "), exact);
     for other in [
         "scripts/tool.sh verify-receipts row --row r --job quint --record m",
         "scripts/tool.sh verify-receipts row --ledger a/l.json --row r --job quint --record m --mutant",
@@ -127,6 +179,17 @@ fn a_judge_is_read_in_its_forms_alone() {
         "scripts/tool.sh verify-receipts row --ledger a/l.json --row r --job workspace --package p --target lib --test a-b",
         "scripts/tool.sh verify-receipts row --ledger a/l.json --row r --job workspace --package p --target lib --test a --record m",
         "scripts/tool.sh verify-receipts row --ledger a/l.json --row r --job workspace --record m --package p --target lib --test a",
+        "scripts/tool.sh verify-receipts row --ledger a/l.json --row r --module a_model --job loom --record m",
+        "scripts/tool.sh verify-receipts row --ledger a/l.json --module a_model --row r --job loom --record m",
+        "scripts/tool.sh verify-receipts row --ledger a/l.json --row r --job loom --record m --module a_model",
+        "scripts/tool.sh verify-receipts row --ledger a/l.json --row r --job loom --package p --target lib --module a_model --test a",
+        "scripts/tool.sh verify-receipts row --ledger a/l.json --row r --job loom --module a_model --module a_model --record m",
+        "scripts/tool.sh verify-receipts row --ledger a/l.json --row r --job loom --module a_model --module b_model --record m",
+        "scripts/tool.sh verify-receipts row --ledger a/l.json --row r --job loom --module --record m",
+        "scripts/tool.sh verify-receipts row --ledger a/l.json --row r --job loom --module --mutant --record m",
+        "scripts/tool.sh verify-receipts row --ledger a/l.json --row r --job loom --module  --record m",
+        "scripts/tool.sh verify-receipts row --ledger a/l.json --row r --job loom --module",
+        "scripts/tool.sh verify-receipts row --ledger a/l.json --row r --job loom --module a;id --record m",
     ] {
         assert_eq!(read(other), None, "{other}");
     }
@@ -991,6 +1054,103 @@ fn a_frozen_list_whose_items_stand_at_more_than_one_indentation_is_refused() {
     }
 }
 
+/// A line of the list holds no white space but spaces, and no item is a dash alone. A YAML
+/// reader takes a space alone as indentation and as the blank behind an item's dash, so a
+/// line that opens with a space and a no-break space is a text to it and no item, and an
+/// item that ends in a no-break space names another file than the one the chaos contract's
+/// reader gives, which strips it; a tab is refused with it, ahead of the dash, behind it and
+/// at the line's end, and so is such a character in a comment's line or in a line that reads
+/// blank. An item that is a dash alone is a list inside the list to a YAML reader and the
+/// path `-` to the chaos contract's. Each is refused by the sentence that names the line or
+/// the item. A line outside the list that is white space throughout and holds such a
+/// character is a text to a YAML reader, which then finds no mapping with the list's key,
+/// and blank to the chaos contract's: it is refused as a line that opens with white space
+/// other than a space. Spaces at a line's end, a blank line of spaces and a path that opens with a dash
+/// stay, and the two project files of the tree read as the lists the chaos contract's reader
+/// gives.
+#[test]
+fn a_frozen_list_s_line_with_white_space_other_than_a_space_and_a_dash_alone_are_refused() {
+    let spaced = [
+        ("frozen_paths:\n \u{a0}- a\n \u{a0}- b\n", " \u{a0}- a"),
+        ("frozen_paths:\n \t- a\n \t- b\n", " \t- a"),
+        ("frozen_paths:\n  - a\n  -\u{a0}b\n", "  -\u{a0}b"),
+        ("frozen_paths:\n  - a\n  -\tb\n", "  -\tb"),
+        ("frozen_paths:\n  - a\u{a0}\n", "  - a\u{a0}"),
+        ("frozen_paths:\n  - a\t\n", "  - a\t"),
+        ("frozen_paths:\n  - a\u{2003}\n", "  - a\u{2003}"),
+        ("frozen_paths:\n \u{a0}# c\n  - a\n", " \u{a0}# c"),
+        ("frozen_paths:\n  - a\n \u{a0}\n  - b\n", " \u{a0}"),
+    ];
+    let dashes = ["frozen_paths:\n  - -\n", "frozen_paths:\n  - a\n  -  -  \n"];
+    let texts = spaced.iter().map(|(text, _)| *text).chain(dashes);
+    let read = |text: &str| Some(format!("{text:?} reads as {:?}", frozen_paths(text).ok()?));
+    let taken: Vec<String> = texts.filter_map(read).collect();
+    assert_eq!(taken, Vec::<String>::new());
+    for (text, line) in spaced {
+        let stated = format!(
+            "its list's line {line:?} holds white space other than a space, which the list's two readers read differently"
+        );
+        assert_eq!(frozen_paths(text), Err(stated), "{text:?}");
+    }
+    for text in dashes {
+        let stated = "its list holds an item that is a dash alone, which one of the list's two readers reads as a list inside the list";
+        assert_eq!(frozen_paths(text), Err(stated.to_owned()), "{text:?}");
+    }
+    for (text, line) in [
+        ("\u{a0}\nfrozen_paths:\n  - a\n", "\u{a0}"),
+        ("\u{1f}\nfrozen_paths:\n  - a\n", "\u{1f}"),
+        ("frozen_paths:\n  - a\nb: c\n\u{2003}\n", "\u{2003}"),
+        ("a: b\n  \u{a0} \nfrozen_paths:\n  - a\n", "  \u{a0} "),
+        ("\t\nfrozen_paths:\n  - a\n", "\t"),
+    ] {
+        let stated = format!(
+            "its line {line:?} opens with white space other than a space, which the list's two readers read differently"
+        );
+        assert_eq!(frozen_paths(text), Err(stated), "{text:?}");
+    }
+    let spaces = "  \na: b\n \nfrozen_paths:\n  - a\nb: c\n   \n";
+    assert_eq!(frozen_paths(spaces), Ok(vec!["a".to_owned()]));
+    let kept = "frozen_paths:\n  - a  \n    \n  # c\n  - -b\n  - c/\ntools:\n  - t\u{a0}\n";
+    let kept = frozen_paths(kept).expect("spaces alone stand in the list's lines");
+    assert_eq!(kept, ["a", "-b", "c/"]);
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for project in [
+        "chaos/project.yaml",
+        "crates/kestrike-tools/tests/chaos_contract_streams/project.yaml",
+    ] {
+        let text = fs::read_to_string(top.join(project)).unwrap();
+        let shared = yaml_list(&Text::from(text.as_str()), "frozen_paths", None);
+        let shared: Vec<String> = shared.iter().map(Text::to_string).collect();
+        assert!(!shared.is_empty(), "{project}");
+        assert_eq!(frozen_paths(&text), Ok(shared), "{project}");
+    }
+}
+
+/// The list's opening line holds nothing behind the key but spaces. A YAML reader takes a
+/// key's colon only with a blank or the line's end behind it, and reads a no-break space, a
+/// wider space or a control character there as a part of a text, so the line names no key
+/// to it, where the chaos contract's reader takes each as a blank and gives the list. A tab
+/// is refused with them, as in a line of the list. Spaces behind the key stay.
+#[test]
+fn a_frozen_list_s_opening_line_holds_nothing_behind_the_key_but_spaces() {
+    let behind = ["\u{a0}", "\u{1f}", "\t", " \u{a0} ", "\u{2003}"];
+    let text = |behind: &str| format!("frozen_paths:{behind}\n  - a\n");
+    let read = |behind: &&str| {
+        let read = frozen_paths(&text(behind)).ok()?;
+        Some(format!("{:?} reads as {read:?}", text(behind)))
+    };
+    let taken: Vec<String> = behind.iter().filter_map(read).collect();
+    assert_eq!(taken, Vec::<String>::new());
+    for behind in behind {
+        let line = format!("frozen_paths:{behind}");
+        let stated = format!(
+            "its line {line:?} holds text behind the key or spells it otherwise, which the list's two readers read differently"
+        );
+        assert_eq!(frozen_paths(&text(behind)), Err(stated), "{behind:?}");
+    }
+    assert_eq!(frozen_paths(&text("  ")), Ok(vec!["a".to_owned()]));
+}
+
 const LIST: &str = "verification/ledgers.txt";
 const LINE: &str = "verification/e/ledger.json";
 
@@ -1694,4 +1854,155 @@ fn a_top_level_line_that_is_no_plain_key_is_refused_by_a_sentence_of_its_own() {
     assert!(passed.is_empty(), "{}", passed.join("\n"));
     let plain = "frozen_paths:\n  - a\nkey-1.b_c: v\n'q \\x': v\n\"q: r\": v\n# c\n\n";
     assert_eq!(frozen_paths(plain), Ok(vec!["a".to_owned()]));
+}
+
+/// No row passes the admission with a module that misfits its job or is not its record's own.
+/// Behind the refusal of a record that is not of the judge's job, which stands first for a
+/// judge whose module misfits as well, the rule refuses a keyed job's judge with no module
+/// and another job's judge with one, for a record and for exact tests, and then a keyed
+/// job's judge whose module is another than its record's own or whose record states none: a
+/// `scheduled` profile over a `pr` record is another module for each profiled checker,
+/// though a run of it would credit the record, and a module that is only the opening of its
+/// record's own is another as well. Each is a link that does not resolve and names the
+/// module, a record's own
+/// quoted, so that a module of two lines in the catalog is one line of the refusal. A row of
+/// a keyed job whose module is its record's own meets the standing refusal of a link the
+/// rule does not read, a Loom record's and a profiled checker's alike, as its selection of
+/// exact tests meets the standing one of the lane they are read for: the rule admits no row
+/// of a keyed job. Ahead of them all stands the refusal of a judge that holds an absolute
+/// path, which reads the judge's words and so the module's: a module that opens with `/` is
+/// no link, whatever its job and its record. The rule asks the module of a row whatever its
+/// status: each row is refused by the same line where it reads `credited`.
+#[test]
+fn a_row_s_module_is_held_to_its_job_and_to_its_record_s_own_behind_its_record_s_job() {
+    const CATALOG: &str = r#"{"records": [
+        {"id": "model", "job": "loom", "module": "credit_model", "tests": [], "controls": []},
+        {"id": "bare", "job": "loom", "tests": [], "controls": []},
+        {"id": "torn", "job": "loom", "module": "credit\nmodel", "tests": [], "controls": []},
+        {"id": "proof", "job": "kani", "module": "pr", "tests": [], "controls": []},
+        {"id": "weak", "job": "genmc", "module": "pr", "tests": [], "controls": []},
+        {"id": "trace", "job": "tlc", "module": "pr", "tests": [], "controls": []},
+        {"id": "unit", "job": "workspace", "tests": [], "controls": []}]}"#;
+    const EXACT: &str = "--package p --target lib --test a";
+    let lacked = |job: &str| {
+        format!(
+            "the job {job} takes --module with a value, the module that keys its records, and its judge names none"
+        )
+    };
+    let spare = "the job workspace takes no --module, which keys the records of another job, and its judge names the module \"credit_model\"";
+    let unread = "the rule reads no link of a row to a record of the job loom";
+    let tests = |job: &str| format!("--job {job} {EXACT}");
+    let linked = |id: &'static str, words: &str, reason: &str| {
+        (id, words.to_owned(), "ledger-link", reason.to_owned())
+    };
+    let rows = [
+        linked("none", "--job loom --record model", &lacked("loom")),
+        linked("none-of-tests", &tests("tlc"), &lacked("tlc")),
+        linked(
+            "another",
+            "--job loom --module grace_model --record model",
+            "its judge names the module \"grace_model\", and its record model states the module \"credit_model\"",
+        ),
+        linked(
+            "covering",
+            "--job kani --module scheduled --record proof",
+            "its judge names the module \"scheduled\", and its record proof states the module \"pr\"",
+        ),
+        linked(
+            "covering-of-genmc",
+            "--job genmc --module scheduled --record weak",
+            "its judge names the module \"scheduled\", and its record weak states the module \"pr\"",
+        ),
+        linked(
+            "covering-of-tlc",
+            "--job tlc --module scheduled --record trace",
+            "its judge names the module \"scheduled\", and its record trace states the module \"pr\"",
+        ),
+        linked(
+            "opening",
+            "--job loom --module credit --record model",
+            "its judge names the module \"credit\", and its record model states the module \"credit_model\"",
+        ),
+        linked(
+            "torn",
+            "--job loom --module credit_model --record torn",
+            "its judge names the module \"credit_model\", and its record torn states the module \"credit\\nmodel\"",
+        ),
+        linked(
+            "stateless",
+            "--job loom --module credit_model --record bare",
+            "its judge names the module \"credit_model\", and its record bare states no module",
+        ),
+        linked(
+            "spare",
+            "--job workspace --module credit_model --record unit",
+            spare,
+        ),
+        linked(
+            "spare-of-tests",
+            &tests("workspace --module credit_model"),
+            spare,
+        ),
+        linked(
+            "own",
+            "--job loom --module credit_model --record model",
+            unread,
+        ),
+        linked(
+            "own-of-a-checker",
+            "--job kani --module pr --record proof",
+            "the rule reads no link of a row to a record of the job kani",
+        ),
+        linked(
+            "own-of-tests",
+            &tests("loom --module credit_model"),
+            "its judge selects exact tests, which the rule reads for the job workspace alone",
+        ),
+        linked(
+            "elsewhere",
+            "--job workspace --module credit_model --record model",
+            "verification/obligations.json holds no record model of the job workspace, which its judge names",
+        ),
+        linked(
+            "elsewhere-with-none",
+            "--job kani --record model",
+            "verification/obligations.json holds no record model of the job kani, which its judge names",
+        ),
+        (
+            "rooted",
+            "--job workspace --module /credit_model --record model".to_owned(),
+            "ledger-no-link",
+            "its judge holds an absolute path, /credit_model, which no receipt's key holds, so the command row gives no verdict on the row".to_owned(),
+        ),
+    ];
+    let scratch = Scratch::new("pointer-module");
+    let top = scratch.0.as_path();
+    let write = |path: &str, text: &str| {
+        let place = top.join(path);
+        fs::create_dir_all(place.parent().unwrap()).unwrap();
+        fs::write(place, text).unwrap();
+    };
+    let project = "frozen_paths:\n  - verification/e/statements/\n";
+    write("verification/e/project.yaml", project);
+    let catalog = json::parse(CATALOG).unwrap();
+    let quint = Runner::new(Starts::own(top));
+    let named = [OsString::from(LINE)];
+    let environ = Environ::new();
+    let said = |refusal: &Refusal| format!("{}: {}", refusal.code, refusal.reason);
+    let expected = |(id, _, code, reason): &(&str, String, &str, String)| {
+        format!("{code}: {LINE}: row {id}: {reason}")
+    };
+    let expected: Vec<String> = rows.iter().map(expected).collect();
+    for status in ["open", "credited"] {
+        let row = |(id, words, ..): &(&str, String, &str, String)| {
+            format!(
+                r#"{{"id": "{id}", "status": "{status}", "judge": "scripts/tool.sh verify-receipts row --ledger {LINE} --row {id} {words}"}}"#
+            )
+        };
+        let ledger = rows.iter().map(row).collect::<Vec<_>>().join(", ");
+        write(LINE, &format!(r#"{{"rows": [{ledger}]}}"#));
+        let pointed = judgment(top, &environ, &catalog, &Value::Null, &quint, &named, None);
+        let said: Vec<String> = pointed.unwrap().refusals.iter().map(said).collect();
+        assert_eq!(said, expected, "rows that read {status}");
+    }
 }

@@ -1726,3 +1726,6 @@ fn a_view_refreshes_the_freshness_clock_on_the_serving_clock() {
         }
     });
 }
+
+#[path = "duties_view_exposure_tests.rs"]
+mod exposure_tests;

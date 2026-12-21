@@ -135,6 +135,11 @@
    "crates/kestrike/src/storage/mod.rs"
   ],
   "crates/kestrike/src/net/driver/policy.rs": [],
+  "crates/kestrike/src/net/driver/table_kani.rs": [
+   "crates/kestrike/src/net/driver/operation.rs",
+   "crates/kestrike/src/net/driver/table.rs",
+   "crates/kestrike/src/net/mod.rs"
+  ],
   "crates/kestrike/src/net/fetch/releases_kani.rs": [
    "crates/kestrike/src/net/fetch.rs",
    "crates/kestrike/src/net/fetch/wire_generation_kani.rs",

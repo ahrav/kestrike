@@ -23,6 +23,30 @@ client endpoint in `crates/kestrike/src/net/client.rs`; the session
 table's caps, send sequences and replay windows are the scope of that crate's
 tests.
 
+A client takes a CHALLENGE that echoes its last bootstrap sequence. A READY
+activates the pending handshake it names where it echoes a sequence from
+that handshake's first CONFIRM through the last one sent: any CONFIRM of the
+handshake, one the client has since repeated among them. The session table
+holds no field for the first CONFIRM's sequence: it reads it as its bootstrap
+count less the handshake's CONFIRM repeats. The model's client keeps that
+sequence as a value of its own, since relabelling by rank keeps the order of
+sequences and not their differences. Every READY that names a client's
+pending handshake answers one of that handshake's CONFIRMs, so the model
+reaches no READY that the handler refuses as stale. No case of the lane
+checks that sentence: it rests on that reading and on one exhaustive search
+for such a READY at two faults, made once with the handler as it stands,
+which found none. A change that makes the handler refuse a READY the model
+reaches changes the states the searches visit, which the pinned counts of
+distinct states record. A change of behavior that leaves it taking every such
+READY, a dropped or widened bound among them, moves no count and no verdict
+of the lane. One case reads the handler's text and not its behavior:
+`mutant-ready-skips-pending` replaces the handler's two lines as they stand
+and is refused where they are not found exactly once, which is a check of
+the case's setup and no coverage of either bound. The cases of
+`crates/kestrike/src/net/client_echo_tests.rs` hold the bounds for the
+session table. `witnessReadyBehindRepeat` is the reach of
+a READY to a CONFIRM since repeated.
+
 The client's retry repeats the pending CONFIRM at most `REPEATS` times and
 then sends a fresh HELLO, which matches `CONFIRM_REPEATS` and the client
 endpoint's fallback. `REPEATS = -1` repeats the CONFIRM without bound, which
@@ -60,7 +84,13 @@ two.
   rank among the values in use, sequences per peer and client nonce and
   epochs per peer. The handlers compare these values only for equality and
   order and create new ones above every value in use, so the relabelled
-  system has the same behaviors and finitely many states.
+  system has the same behaviors and finitely many states. A client's first
+  CONFIRM sequence can leave the values in use while its handshake stands
+  pending. It is relabelled to one more than the count of positive values in
+  use below it, so each positive value in use stands below it, or at or above
+  it, as before: the one comparison the READY handler makes with it. A value
+  in use above it can take its label, so no handler compares it for equality.
+  No other rank changes.
 - A re-key drops every frame in flight, since the new keys refuse frames
   sealed under the old ones.
 - Data frames are checked for the session they name.
@@ -85,10 +115,23 @@ bindings differ from the runner's constants, and records `replay.qnt` as the
 case's instance. `crates/kestrike/src/net/q1_replay_tests.rs` drives the
 implementation through every action a trace records and compares the
 projected owner and client state, the network and each step's verdict with
-the trace's state after every action. Four committed ITF fixtures, a clean
-activation, the pending displacement, a re-key after a CONFIRM repeat and a
+the trace's state after every action. The projection leaves out the model
+client's first CONFIRM sequence, which the session table holds as no field:
+it compares both counts the table reads it from, the bootstrap count as a
+rank and the CONFIRM repeats exactly, and each READY's verdict. A rank gives
+no difference, so those do not determine the model's value: the model's
+lower bound is exercised where a trace delivers a READY behind a repeat,
+which one committed fixture does. Five
+committed ITF fixtures, a clean
+activation, the pending displacement, a re-key after a CONFIRM repeat, a
 reopen whose new handshake the owner activates before its READY reaches the
-client, replay in the workspace lane under plain `cargo test`. The
+client, and a READY that activates the client behind a repeat of its CONFIRM,
+replay in the workspace lane under plain `cargo test`. That last fixture is
+the one replayed trace that delivers a READY behind a repeat; the generated
+traces deliver none at their seeds, and none delivers a READY that the
+session table refuses as stale, since the model reaches none: the cases of
+`crates/kestrike/src/net/client_echo_tests.rs` hold the two ends of the
+range of sequences a READY may echo. The
 `connect-replay` case runs the ignored test in which Quint Connect generates
 50 seeded traces of `replay.qnt`'s `step` and 10 of its `openThenReopen`
 recipe, client c1's handshake without early retries or stability, whose
@@ -106,7 +149,7 @@ reach each one.
 | `typecheck` | `quint typecheck` passes. |
 | `connect-replay` | Quint Connect replays 60 generated traces of `replay.qnt`, 50 of `step` and 10 of the reopen recipe, against `Sessions` with every projected state matching and every model action reached. |
 | `simulation` | 400 seeded simulator traces of 40 steps keep `safety`; trace counts and lengths and each witness's trace count are recorded. |
-| `reach-<witness>` | TLC finds a trace to each witness, checked as the inverted invariant `not(<witness>)`. |
+| `reach-<witness>` | TLC finds a trace to each witness, checked as the inverted invariant `not(<witness>)`, of no fewer states than the witness's shortest trace. |
 | `safety` | Exhaustive TLC check of `safety` at three faults. |
 | `progress` | TLC temporal check of `progress` for the corrected rule. |
 | `broken-progress` | `progress` fails for `REPEATS = -1` with a lasso in which one peer's pending handshake was displaced and whose loop repeats that peer's CONFIRM, which the owner refuses while its pending handshake names another client nonce. |
@@ -119,13 +162,55 @@ reach each one.
 | `mutant-ready-skips-pending` | A client that activates its pending handshake on any READY, at three faults, fails `activationBinds`. |
 | `mutant-step-drops-reboot` | A `step` that never reboots a client completes the exhaustive check of `not(witnessReboot)` without a violation, the outcome that `reach-witnessReboot` refuses. |
 
+A reach case holds the states of its witness's shortest trace, the initial
+state among them, as a floor: the judge refuses a violation's trace of fewer
+states and passes a longer one. `LEAST` of
+`crates/kestrike-tools/src/quint_check/session_cases.rs` holds the 29 counts,
+from 2 states for `witnessReboot` and `witnessRekey` to 12. A witness
+declaration is a line `  val witness<word> =` of the model, the one spelling
+the runner reads, and the family lists no case where a declared witness has
+no count there, a count names no declared witness or a witness is declared
+twice. Each count is the trace of TLC's first violation in a search with one
+worker, which is breadth-first and takes states in the order of their
+distance from the initial state. TLC keeps the states it has seen by
+fingerprint, so a count is a shortest trace up to a fingerprint collision of
+its run:
+
+```sh
+bash scripts/tool.sh quint-check --quint BIN --workers 1 --case reach-<witness> --output DIR
+```
+
+`DIR/results.json` holds the count as the case's `trace` where the run
+passes. A witness new to the model first takes the count 2 in `LEAST`, the
+least the table admits, and a run that the judge refuses under a count that
+stands too high states its own in the refusal, as `holds K states`.
+`crates/kestrike-tools/src/quint_check/session_least_recorded.json` records
+the counts with the model's blob and the constants of their runs, and a case
+of the tools crate fails where either differs from the checkout's: an edit of
+the model or of the family's constants owes the 29 runs again in the same
+change. The lane searches with the registry's eight workers, whose first
+violation need not be a shortest one, so a case holds its count as a floor
+and no exact length, and a lane run passes on any trace of that count or
+more. The judge counts the states of a trace and does not read them: a log of
+enough ordered states that reaches no step of the witness passes it, and a
+log of two states passes the cases of `witnessReboot` and `witnessRekey`. A
+reach case's credit therefore rests on the log being the checker's own for
+the case's inputs, which the judge holds by their digests.
+
 The runner stops a case at 1100 seconds. `safety` alone declares its own
-deadline, 5400 seconds: its search generates 184,286,174 states, 24,353,796
-of them distinct, and took 2,561 seconds with eight workers on a 128-core AMD
-EPYC 9R14 host. On the CI runner, with eight workers under a four-CPU quota,
-the search generated 3.7 and 3.8 million states a minute through its first 18
-minutes in two scheduled runs, against 4.6 million on that host, which puts a
-complete search there near 53 minutes.
+deadline, 5400 seconds: its search generates 193,695,322 states, 25,309,954
+of them distinct, and took 2,611 seconds with eight workers on a 96-vCPU
+Graviton4 (Neoverse V2) host with other runs beside it, under Quint 0.33.0
+and Apalache 0.62.1 with that host's aarch64 builds of Temurin 21.0.12.1 and
+Node.js v24.22.3. A search of 184,286,174 states, of the model whose READY
+handler takes the echo of the client's last sequence alone, took 2,561
+seconds with eight workers on a 128-core AMD EPYC 9R14 host. On the CI
+runner, with eight workers under a four-CPU quota, that search generated 3.7
+and 3.8 million states a minute through its first 18 minutes in two scheduled
+runs, against 4.6 million on that host, which puts a complete search of it
+there near 53 minutes. Scaled by the two counts of states, the present search
+takes near 56 minutes there; no run of the present search on the CI runner
+stands behind that figure.
 
 Run locally with Quint 0.33.0 on `PATH`, Java 21 or later, and Apalache
 0.62.1 under `QUINT_HOME/apalache-dist-0.62.1`:
@@ -288,10 +373,15 @@ GITHUB_RUN_ID=RUN GITHUB_RUN_ATTEMPT=ATTEMPT bash scripts/tool.sh verify-receipt
 
 The judge reads a GitHub run and attempt from those two variables alone. It
 refuses a directory with no `shards/`, which it judges as a single run, and
-shards judged with no run identity or with another run's. A passing shard's
-artifact is kept 14 days and a failed one's 90, and a refused join's shards
-are also kept 90 days as `quint-refused-RUN-ATTEMPT`, so a join is
-re-derivable while those artifacts or a saved copy of them exist.
+shards judged with no run identity or with another run's. With a nonempty path
+from `prepare`, a shard's `Raw shard evidence` step and a join's `Evidence`
+step each ask for 14 days if `job.status` is `success` at that upload, or
+90 days otherwise. A join whose workflow uploads its `shards` directory includes
+the shard files it received under `shards/` of its own artifact, both shard
+runs where both reached it. If `failure()` is true and `Prepare Quint receipt`
+set a nonempty path, `Raw shards of a refused judgment` asks for 90 days for
+any shard files it uploads from `${{ steps.prepare.outputs.path }}/shards` as
+`quint-refused-RUN-ATTEMPT`.
 
 Outside GitHub the two shards and their join run under a host run, which
 names itself. `bash scripts/tool.sh judge-quint host-run` mints the name,
@@ -5404,6 +5494,9 @@ incarnation `i` is production incarnation `base + i`. Each trace replays at
 `base = u64::MAX - 3`, which puts the model's last incarnation on
 `u64::MAX`, and every committed trace but `retire`, the one trace that
 retires a buffer, also replays at `base = 0` with the same outcomes. The
+test reads whether a trace retires a buffer from its states, a buffer of
+the class `Retired` in one of them: a trace that retires none and holds the word in its metadata alone,
+or in a further member of a buffer's record beside the buffer's class, reads as not retiring. The
 model's `lent` and `raw` counts stand for the replay's own holds and raw
 references, which the device reference count shows as their sum, and its
 `issued` and `reissued` history stays inside the model. Together the traces
@@ -5612,10 +5705,35 @@ one. `bash scripts/tool.sh grace_fixtures` writes the traces
 with `quint run --mbt`: seven directed recipes and six traces of sixteen
 steps of the model's own `step` under pinned seeds, which together reach
 `init` and every choice of `step` with each outcome; the test asserts that
-set. Each trace names the model's sha256. Controls: a driver that releases
+set, and it requires the model's text to hold the `step` line that list is
+written for, through a function of that text: the examples with one more
+choice are refused. Comments count in both checks: some line must match
+exactly, and the text without whitespace must contain `actionstep` exactly
+once. Each trace names the model's sha256. The replay
+refuses, before any state replays, a trace that holds no state or whose
+state count differs from its recorded steps plus one; recorded steps of
+-1, of null or of no member are refused there, with or without a state. It
+fails a trace whose first state is another action than `init`, and a state
+whose pin rows name other readers than 0 and then 1: a missing row, a
+prepended reader-0 row, two rows of one reader, the two reader IDs in the
+other order, a further row behind the two and the committed eras under IDs
+0 and 2 fail at their state. It fails as well a state whose pass records a
+negative smallest pin, in a pass or outside one: -9223372036854775806,
+whose production era is `u64::MAX`, does not read as the value that the
+cursor reports while its pass has seen no pin, for which the model records
+1000. It fails as well a release whose state records a negative stamp: the
+production era of -9223372036854775808 lies above every certified era, so
+the release would answer the recorded `Held`, which the model records for
+no stamp below the certified era.
+Controls: a driver that releases
 at a stamp equal to the certified era, one that skips the second visit and
 one that skips the unpin each fail at the step they change, and a trace
-with a raised certified era fails at its state. A state's label is its
+with a raised certified era fails at its state. A trace altered in one
+member of one recorded event (a pin's outcome, a retirement's value or its
+closing flag) fails at that step, through the comparison of the call's
+mapped return with the event, and a state altered in its era, in a pin,
+in the pass's flag or in an active pass's recorded start, low or next
+field fails at that state. A state's label is its
 event's action or the wrapper `step` gives that action, compared
 case-sensitively: a state relabelled `RETIRE`, `someRetire` or `somePIN`
 fails at that state. The replay is evidence for
@@ -5894,11 +6012,36 @@ whole calls, with the orderings inside a call left to the loom kernel
 `bash scripts/tool.sh reclaim_fixtures` writes the traces with
 `quint run --mbt`: five directed recipes and six traces of eighteen steps
 of the model's own `step` under pinned seeds, which together reach `init`
-and every choice of `step` with each outcome; the test asserts that set.
-Each trace names the model's sha256. Controls: a driver that keeps a guard
+and every choice of `step` with each outcome; the test asserts that set,
+and it requires the model's text to hold the `step` line that list is
+written for, through a function of that text: the examples with one more
+choice are refused. Comments count in both checks: some line must match
+exactly, and the text without whitespace must contain `actionstep` exactly
+once. Each trace names the model's sha256. The replay
+refuses, before any state replays, a trace that holds no state or whose
+state count differs from its recorded steps plus one; recorded steps of
+-1, of null or of no member are refused there, with or without a state. It
+fails a trace whose first state is another action than `init`, a state
+whose pin rows name other readers than 0 and then 1 (a missing row, a
+prepended reader-0 row, two rows of one reader, the two reader IDs in the
+other order, a further row behind the two and the committed eras under IDs
+0 and 2 fail at their state), and a state
+whose recorded incarnation lies outside `u32`: neither 2^32 + 1 nor
+1 - 2^32 reads as incarnation 1. It fails as well a state whose pass
+records a negative smallest pin, in a pass or outside one: -1 does not
+read as the `u64::MAX` that
+the cursor reports while its pass has seen no pin, for which the model
+records 1000. Controls: a driver that keeps a guard
 past its exit, one that keeps a dropped lease and one that skips the
 certification call that completes a pass each fail at the step they
 change, and a trace with a raised certified era fails at its state. A
+trace altered in one member of one recorded event (a certification's
+outcome or its value, a service's released or returned flag) fails at that
+step, through the comparison of the call's mapped return with the event,
+and a state altered in one member the replay compares (the era, either
+reader's pin, the slot's incarnation, its count, its stamp while retired,
+the pass's flag, an active pass's recorded start, low or next field, the
+leases outstanding) fails at that state. A
 state's label is its event's action or the wrapper `step` gives that
 action, compared case-sensitively: a state relabelled `RETIRE`,
 `someRetire` or `someENTER` fails at that state. The
@@ -5940,11 +6083,13 @@ Abstractions:
   length of a run of 2^24 - 1 units or more, a run reservation with its
   count and tail, `publish`, `retire` and the restoring constructors are
   omitted.
-- `held` holds the extents reserved and not returned. The caller returns
-  only an extent it holds or one the allocator refuses; a return that names
-  taken units of another extent is outside the model, as it is outside the
-  allocator's held check. `misplaced` is history the fit invariant reads.
-  The allocator keeps neither.
+- `held` holds the extents reserved and not returned. `held` names no
+  owner. A return of a range that equals a held extent is accepted, whoever
+  returns it; a return of a range that covers a free unit or passes the
+  volume's end runs and is refused `NotHeld`; and a return of any other
+  range, one inside the volume whose units are all taken and that equals no
+  held extent, is not enabled, so it is outside the model. `misplaced` is
+  history the fit invariant reads. The allocator keeps neither.
 
 | Property | Guarantee | Record clause |
 |---|---|---|

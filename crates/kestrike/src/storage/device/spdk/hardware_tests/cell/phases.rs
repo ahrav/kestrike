@@ -17,7 +17,7 @@ use super::owner::{
 };
 use super::samples::{Samples, unwritten};
 use super::tape::Tape;
-use super::timed::{Bounds, Ends, Mode, Row, forward, run};
+use super::timed::{Bounds, Ends, Mode, Row, Turns, counted, forward};
 use super::tools::{POLL, readable, threaded, until};
 use crate::storage::os::{LinuxPlatform, OsCode, Platform};
 
@@ -52,13 +52,49 @@ pub(crate) struct Ran {
     pub(crate) opens: Vec<OpenRecord>,
     /// `drained` records counts of gets reported from the draining state for each phase whose timed loop ran, in execution order.
     pub(crate) drained: Vec<(&'static str, Drained)>,
+    /// `restart_wait_us` is the restart gate's wait in microseconds on a gated run: from the wait's opening reading, which follows the clean stop and the release of its storages, to the restart's first reading. It is `None` on an ungated run and on a run cut ahead of that first reading.
+    pub(crate) restart_wait_us: Option<u64>,
+    /// `busy` records, in execution order, each phase whose closing succeeded and whose span `samples.spanned` returned.
+    pub(crate) busy: Vec<(&'static str, Busy)>,
     pub(crate) cut: Option<Cut>,
+}
+
+/// `Busy` records one phase's timed loop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Busy {
+    pub(crate) turns: Turns,
+    /// `span_us` is the phase's `end_us - begin_us`, clamped at zero.
+    pub(crate) span_us: u64,
+    /// `cpu_ns` measures `CLOCK_PROCESS_CPUTIME_ID` elapsed across the timed loop. A failed reading or a decrease yields `None`.
+    pub(crate) cpu_ns: Option<u64>,
+    /// `owner_cpu_ns` measures `CLOCK_THREAD_CPUTIME_ID` elapsed across the same loop, on the thread that runs it.
+    pub(crate) owner_cpu_ns: Option<u64>,
+}
+
+fn processor() -> [Option<u64>; 2] {
+    let clocks = [
+        libc::CLOCK_PROCESS_CPUTIME_ID,
+        libc::CLOCK_THREAD_CPUTIME_ID,
+    ];
+    clocks.map(crate::storage::os::clock_ticks)
+}
+
+pub(crate) fn spent(ahead: [Option<u64>; 2], behind: [Option<u64>; 2]) -> [Option<u64>; 2] {
+    std::array::from_fn(|clock| {
+        let read = behind[clock].zip(ahead[clock]);
+        read.and_then(|(behind, ahead)| behind.checked_sub(ahead))
+    })
 }
 
 impl Ran {
     pub(crate) fn drained_in(&self, phase: &str) -> Drained {
         let ran = self.drained.iter().find(|(name, _)| *name == phase);
         ran.map_or(Drained::default(), |&(_, drained)| drained)
+    }
+
+    pub(crate) fn busy_in(&self, phase: &str) -> Option<Busy> {
+        let ran = self.busy.iter().find(|(name, _)| *name == phase);
+        ran.map(|&(_, busy)| busy)
     }
 
     pub(crate) fn drained_hit(&self) -> Option<Cut> {
@@ -131,6 +167,8 @@ pub(crate) struct Runner<'r, C: FnMut() -> Option<u64>> {
     opens: Vec<OpenRecord>,
     step: Option<&'r mut Step>,
     drained: Vec<(&'static str, Drained)>,
+    restart_wait_us: Option<u64>,
+    busy: Vec<(&'static str, Busy)>,
 }
 
 /// `Place::Held` names a descriptor that the bench keeps open on the admitted directory. Zeroings and opens resolve names through that descriptor.
@@ -359,7 +397,7 @@ impl Drop for Step {
     }
 }
 
-/// The worker writes `word\n` to `ready` and matches that line across reads from `go`, retaining trailing bytes for the next phase. `released` returns `step` if a look is pending at entry. It calls `reading` before requesting the write and after each `looked` call. A missing clock value yields `clock`; a value at or above `limit_us` yields `limit`. Each new look has a [`WATCH`] reply timeout. After a timeout, `released` waits for the same reply in `POLL` intervals. Each wait also uses the greater of [`FLOOR`] and the remaining time as an upper bound. After a partial match, zero progress, or a timeout, `released` calls `turn` once before `reading`. `Interrupted` and `WouldBlock` reads are zero progress. A complete match yields `Ok(())`; other read errors, write errors, `readable` errors, EOF, and mismatches yield `step`. An error from the following `reading` takes precedence over either result.
+/// The worker writes `word\n` to `ready` and matches that line across reads from `go`, retaining trailing bytes for the next phase. `released` returns `step` if a look is pending at entry. It calls `reading` before requesting the write and after each `looked` call. A missing clock value yields `clock`; a value at or above `limit_us` yields `limit`. Each new look has a [`WATCH`] reply timeout. After a timeout, `released` waits for the same reply in `POLL` intervals. Each wait also uses the greater of [`FLOOR`] and the remaining time as an upper bound. After a partial match, zero progress, or a timeout, `released` calls `turn` once before `reading`. `Interrupted` and `WouldBlock` reads are zero progress. A complete match yields `Ok` of the reading taken before the write, the wait's opening reading; other read errors, write errors, `readable` errors, EOF, and mismatches yield `step`. An error from the following `reading` takes precedence over either result.
 ///
 /// When less than [`FLOOR`] remains, `released` can request a reply timeout longer than the remaining time. Repeated zero-progress replies, as on a named pipe that no writer has opened, yield `limit` when `clock` reaches `limit_us`. The starter may read `word\n` from `ready` even after `released` returns an error.
 pub(crate) fn released(
@@ -367,18 +405,19 @@ pub(crate) fn released(
     word: &str,
     (clock, limit_us): (&mut dyn FnMut() -> Option<u64>, u64),
     turn: &mut dyn FnMut(),
-) -> Result<(), Cut> {
+) -> Result<u64, Cut> {
     let line = format!("{word}\n").into_bytes();
     let whole = line.len();
     if step.look == Look::Owed {
         return Err(Cut::new("step"));
     }
-    let mut at = reading(clock, limit_us)?;
+    let opened_us = reading(clock, limit_us)?;
+    let mut at = opened_us;
     step.ask(Ask::Say(line))?;
     let mut heard = 0;
     let ended = loop {
         match step.looked(heard, until(Some(at), limit_us).max(FLOOR)) {
-            Ok(Some(got)) if heard + got == whole => break Ok(()),
+            Ok(Some(got)) if heard + got == whole => break Ok(opened_us),
             Ok(Some(got)) => heard += got,
             Ok(None) => {}
             Err(cut) => break Err(cut),
@@ -485,12 +524,12 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         reading(&mut self.clock, self.plan.limit_us)
     }
 
-    /// `waited` returns at once on the ungated path. On the gated path it holds the run at `word` until the starter releases it, reading the clock each turn.
-    fn waited(&mut self, word: &str, turn: &mut dyn FnMut()) -> Result<(), Cut> {
+    /// `waited` returns `None` at once on the ungated path. On the gated path it holds the run at `word` until the starter releases it, reading the clock each turn, and returns the wait's opening reading.
+    fn waited(&mut self, word: &str, turn: &mut dyn FnMut()) -> Result<Option<u64>, Cut> {
         let Some(step) = self.step.as_deref_mut() else {
-            return Ok(());
+            return Ok(None);
         };
-        released(step, word, (&mut self.clock, self.plan.limit_us), turn)
+        released(step, word, (&mut self.clock, self.plan.limit_us), turn).map(Some)
     }
 
     /// `stepped` waits at `word` with `tenure` open and steps the rig between looks; a cut stops the tenure.
@@ -506,7 +545,7 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         let mut out = Vec::with_capacity(EVENTS);
         let (volume, _) = tenure.parts();
         let waited = self.waited(word, &mut || idle(rig, volume, &mut out));
-        live(rig, tenure, waited).map(|(tenure, ())| tenure)
+        live(rig, tenure, waited).map(|(tenure, _)| tenure)
     }
 
     fn open<'s, 'a, R: CellRig<'a>>(
@@ -588,7 +627,8 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
             ends: Ends::AtPoll,
         };
         let (samples, tape, plan) = (&mut self.samples, self.tape, self.plan);
-        let ran = run(
+        let ahead = processor();
+        let ran = counted(
             &mut ops,
             &mut self.clock,
             (rows, &shape.classes),
@@ -596,15 +636,25 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
             bounds,
             &mut |sample| samples.take(sample),
         );
+        let [cpu_ns, owner_cpu_ns] = spent(ahead, processor());
         let drained = ops.drained();
         drop(ops);
         self.drained.push((span.phase, drained));
         let ended = match ran {
-            Ok(end_us) => {
+            Ok((end_us, turns)) => {
                 let closed = match span.phase {
                     "saturation" => samples.end_compared(end_us, &|key| compared(tape, plan, key)),
                     _ => samples.end(end_us),
                 };
+                if let (Ok(()), Some(spanned)) = (&closed, samples.spanned(span.phase)) {
+                    let busy = Busy {
+                        turns,
+                        span_us: spanned.end_us.saturating_sub(spanned.begin_us),
+                        cpu_ns,
+                        owner_cpu_ns,
+                    };
+                    self.busy.push((span.phase, busy));
+                }
                 closed.and_then(|()| hits_reported_at_done(span.phase, drained))
             }
             Err(cut) => Err(unwritten(cut, samples.rows())),
@@ -724,8 +774,12 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         clean_stop(rig, tenure, &mut admitting(&mut self.clock, plan.limit_us))?;
         drop(storages);
 
-        self.waited("restart", &mut || {})?;
+        let stopped_us = self.waited("restart", &mut || {})?;
         let begin_us = self.now()?;
+        self.restart_wait_us = match stopped_us {
+            Some(at) => Some(begin_us.checked_sub(at).ok_or_else(|| Cut::new("clock"))?),
+            None => None,
+        };
         after(begin_us, plan.restart_span_s)?;
         let storages = Storages::default();
         let restart = Some(("restart", begin_us));
@@ -835,6 +889,8 @@ pub(crate) fn gated<'a, B: Bench<'a>>(
             samples,
             opens,
             drained: Vec::new(),
+            restart_wait_us: None,
+            busy: Vec::new(),
             cut: Some(Cut::new("concurrency")),
         };
     };
@@ -848,6 +904,8 @@ pub(crate) fn gated<'a, B: Bench<'a>>(
         opens,
         step,
         drained: Vec::new(),
+        restart_wait_us: None,
+        busy: Vec::new(),
     };
     let cut = (runner.samples.header(tape.header(), &plan.run))
         .and_then(|()| ordered(bench, &mut runner))
@@ -856,6 +914,8 @@ pub(crate) fn gated<'a, B: Bench<'a>>(
         samples: runner.samples,
         opens: runner.opens,
         drained: runner.drained,
+        restart_wait_us: runner.restart_wait_us,
+        busy: runner.busy,
         cut,
     }
 }

@@ -16,7 +16,8 @@
 //! [`lane`] runs a serving tenure's store requests on a thread apart from the owner's, and [`duties`] submits them
 //! from each serving turn.
 //! [`incarnation`] composes these into one incarnation: its phases publish the `Starting` status ahead of the role
-//! read and the recovery, settle a bring-up that ended short of `Live`, and run one serving turn, and its driver
+//! read and the recovery, hold a standby's wait and the takeover a nomination starts, settle a bring-up that
+//! ended short of `Live`, and run one serving turn, and its driver
 //! runs them to the incarnation's one exit. A refused open keeps its [`cause`] as a typed value, and the driver
 //! offers each open's outcome once, as one line, to a writer its caller passes.
 //! [`link`] is the owner-agent codec, the status cell an owner publishes to and the inbox that queues inbound
@@ -26,6 +27,8 @@
 //! [`supervise`] is the supervisor's policy for one volume's incarnations, as a value its caller steps: it decides
 //! each start with its incarnation, the backoff between incarnations, the hand-over of an ended incarnation's
 //! final status and the stop, and holds STARTING-ORDER's supervisor side.
+//! `lab`, which compiles under the lab cfg alone, is the door to the items a lab build of the owner binary
+//! reaches beside the gates' lab constructors.
 //!
 //! Invariants:
 //!
@@ -37,6 +40,10 @@
 //!   production path reaches the composition.
 //! - ROLE-LICENSES-NOTHING (`NoEpochReuse`, `RecordsBeforeDevice`): the role read issues at most two store reads and
 //!   no store write, and touches no device; its shard read may persist a raised watermark to the client's local log.
+//!   The one device work an owner's composition may do ahead of the role read and of each sequence's records is the
+//!   withheld attach of its dataplane's stage (the WITHHELD invariant of `storage::device::spdk::withheld`), which
+//!   resets and connects this host's own controller, with no host identifier, no reservation command and no read
+//!   or write.
 //!   Each sequence rereads its own records at its step 1 and mints its session only from its own acknowledged write,
 //!   so a role that the records stopped supporting refuses at that step.
 //! - READ-ORDER: the role read takes the volume record before the shard record, as every check of
@@ -56,6 +63,14 @@
 //!   `Rerun::RoleChanged` with no second attempt; the others end the process, and its next incarnation derives its
 //!   role again.
 
+// The tests of the modules declared below this macro build in the
+// `failover_unit` test target, whose root keeps what `failover_unit_test!`
+// receives.
+#[cfg(test)]
+macro_rules! unit_test {
+    ($($test:tt)*) => { $crate::failover_unit_test! { $($test)* } };
+}
+
 pub mod agent;
 pub mod cause;
 pub mod config;
@@ -67,8 +82,12 @@ pub mod gate;
 pub mod incarnation;
 pub mod inputs;
 pub mod keys;
+#[cfg(kestrike_lab)]
+pub mod lab;
 pub mod lane;
 pub mod link;
+#[cfg(any(test, kestrike_lab))]
+mod provision;
 pub mod recover;
 pub mod renewal;
 pub mod serve;

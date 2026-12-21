@@ -1,5 +1,7 @@
-//! When a named spare's volume record has `shard = None`, the rejection, the abandon and the flip each raise
-//! `Reason::Step(ReconcileError::ForeignVolume)` with no store write, and a restarted loop does not flip to it.
+//! When a named spare's volume record has `shard = None` and reads short of retired, the rejection, the abandon
+//! and the flip each raise `Reason::Step(ReconcileError::ForeignVolume)` with no store write, and a restarted loop
+//! does not flip to it. A record that already reads retired or deleted can still take the settling shard write of
+//! the rejection, which raises `Reason::Foreign`.
 
 use crate::failover::loss::Phase;
 use crate::failover::reconcile::ReconcileError;
@@ -12,15 +14,16 @@ use crate::failover::zone_loop::plan::complete_loss;
 use crate::failover::zone_loop::replace::Replaced;
 use crate::storage::store::Key;
 
-use super::actuate::{Cell, plant_record, shard};
+use super::actuate::{Cell, plant_record, plant_stored, shard};
 use super::deploy::surveyed_as;
 use super::observe::{error, in_use};
 use super::rejection::{lost_on_this_tick, spent_writes, step_of};
 use super::replace::{
-    fail_next_write_to, flipped, lost_zone, named, peer, queue_handoff, receipt, record_of,
+    fail_next_write_to, fenced, flipped, lost_zone, named, peer, queue_handoff, receipt, record_of,
 };
 use super::spend::foreign_instance;
 use super::turns::replace_of;
+use super::world::Event;
 
 const REFUSED: (Verdict, Option<Replaced>) = (
     Verdict::Alarm(Reason::Step(ReconcileError::ForeignVolume)),
@@ -84,6 +87,10 @@ fn a_refused_named_spare_s_step_counts_as_a_designation() {
     cell.fixture.world.attach(spare, foreign_instance());
     assert_eq!(step_of(&mut cell, 1), REFUSED);
     queue_handoff(&mut cell);
+    let active = cell.shard(1).active;
+    let rows = cell.fixture.world.volumes.iter_mut();
+    rows.filter(|row| row.volume == active)
+        .for_each(|row| row.attachments.clear());
     let survey = surveyed_as(&mut cell, |_| {});
     assert!(cell.zone.designates(&survey));
     records_stand(&cell, spare, slot);
@@ -130,12 +137,8 @@ fn a_refused_named_spare_s_receipt_keeps_the_zone_s_one_replacement_unit() {
     records_stand(&cell, spare, slot);
 }
 
-/// A loop keeps a rejection in its memory alone, and the rejected spare's record, which names no shard, takes no
-/// retired state. A restarted loop therefore holds no rejection of it, and once the foreign attachment is gone its
-/// `Replace` step reaches the flip, which refuses the spare on its record (NAME-UNDER-NAMED-SHARD). No tick flips
-/// the shard: the step raises `Step(ForeignVolume)` with no store write and no write mark, and waits `Budget` on a
-/// tick with no write left. The status counts each refusal under the step error label `foreign-volume`, and the
-/// step queues no retirement of the active volume. The shard record, the spare's record and the receipt stand.
+/// A restart clears the loop's in-memory rejection of the spare. Once the foreign attachment is gone, the
+/// restarted loop's `Replace` step returns `Step(ForeignVolume)` and leaves the store and the write marks unchanged.
 #[test]
 fn a_restarted_loop_does_not_flip_to_a_rejected_spare_whose_record_names_no_shard() {
     let (mut cell, spare, slot) = unnamed_spare();
@@ -150,6 +153,7 @@ fn a_restarted_loop_does_not_flip_to_a_rejected_spare_whose_record_names_no_shar
         "a restarted loop holds no rejection"
     );
     let counted = foreign_volume_errors(&cell);
+    let restarted = cell.fixture.world.events().len();
     let mut refused = 0;
     for tick in 0..40 {
         let from = cell.fixture.world.events().len();
@@ -167,6 +171,9 @@ fn a_restarted_loop_does_not_flip_to_a_rejected_spare_whose_record_names_no_shar
             assert_eq!(cell.writes_since(from), 0, "tick {tick}: the store writes");
         }
     }
+    let detached = (cell.fixture.world.events().iter().skip(restarted))
+        .any(|event| matches!(event, Event::Detach(volume, _) if *volume == shard_before.active));
+    assert!(!detached, "the fence detaches the active volume");
     assert!(refused > 1, "the restarted loop's flip refuses the spare");
     assert_eq!(
         foreign_volume_errors(&cell) - counted,
@@ -191,21 +198,18 @@ fn a_restarted_loop_does_not_flip_to_a_rejected_spare_whose_record_names_no_shar
     }
     assert_eq!(
         rows,
-        [
-            (Verdict::Wait(Reason::Budget), None, 0, 0),
-            (REFUSED.0, REFUSED.1, 0, 0)
-        ],
+        [(REFUSED.0, REFUSED.1, 0, 0), (REFUSED.0, REFUSED.1, 0, 0)],
         "a tick with no write left and a tick with one"
     );
     assert_eq!(cell.shard(1), shard_before, "shard 1's record");
     records_stand(&cell, spare, slot);
 }
 
-/// Provisions a volume under shard 2 that shard 2's record names in no role, stores its record as active, and
+/// Provisions `name` under shard 2, a volume shard 2's record names in no role, stores its record as active, and
 /// enters its retirement in the loop's `displaced` map with no failed attempt, so the retirement's turn comes
 /// behind the unmarked planned steps of the next tick.
-fn queued_retirement(cell: &mut Cell) -> VolumeId {
-    let volume = VolumeId::new("vol-0d2").unwrap();
+pub(super) fn queued_retirement(cell: &mut Cell, name: &str) -> VolumeId {
+    let volume = VolumeId::new(name).unwrap();
     let layout = cell.bounds.config().replacement;
     let provisioned = peer(cell).provision_for(shard(2), volume, layout);
     assert!(provisioned.is_ok(), "{provisioned:?}");
@@ -214,43 +218,68 @@ fn queued_retirement(cell: &mut Cell) -> VolumeId {
     volume
 }
 
-/// FLIP-ENTRY at a budget of one write a tick. Shard 1's `Replace` step reaches its flip with that write, and the
-/// retirement of a volume of shard 2 has its turn behind the step. A flip that refuses its spare `ForeignVolume`
-/// wrote nothing: the retirement runs on the same tick and the volume reads retired. A flip whose shard write
-/// times out uncommitted has written its fence, one new version of the spare's record: the retirement stays
-/// queued and the volume reads active at the end of the tick.
+/// FLIP-ENTRY at a budget of one write a tick, with two retirements of shard 2 volumes queued behind shard 1's
+/// `Replace` step, which reaches its flip with that write. The witness refuses a spare whose record has
+/// `shard = None` before the step's spend. The flip refuses a spare whose record loses its shard behind the
+/// fence's listing, after the witness's read, returns its one write and takes back the retirement of shard 1's
+/// active volume it queued. In both cases exactly one of the two retirements runs on the same tick. A flip whose
+/// shard write times out uncommitted has written its fence, one new version of the spare's record: both
+/// retirements stay queued with their volumes active, and so does the retirement of shard 1's active volume.
 #[test]
 fn a_refused_flip_leaves_its_write_to_a_later_retirement_and_a_flip_failed_behind_its_fence_keeps_it()
  {
+    use super::world::ListingHook;
     let mut rows = Vec::new();
-    for unnamed in [true, false] {
+    for arm in [Unnamed::Ahead, Unnamed::Behind, Unnamed::Kept] {
         let (mut cell, lost) = lost_zone();
-        let spare = named(&mut cell);
+        let spare = fenced(&mut cell);
         let key = Key::Volume(spare);
-        if unnamed {
-            plant_record(&cell, spare, |held| held.shard = None);
-        } else {
-            fail_next_write_to(&cell, Key::Shard(shard(1)), None);
-        }
-        let queued = queued_retirement(&mut cell);
+        let queued = ["vol-0d2", "vol-0d3"].map(|name| queued_retirement(&mut cell, name));
         spent_writes(&mut cell, 1);
-        let fenced = cell.store().0.borrow().versions(&key).len();
+        match arm {
+            Unnamed::Ahead => plant_record(&cell, spare, |held| held.shard = None),
+            Unnamed::Behind => {
+                let store = cell.store().clone();
+                let unname = move || plant_stored(&store, spare, |held| held.shard = None);
+                let hook = ListingHook(lost.active, Box::new(unname));
+                cell.fixture.world.faults.listed = Some(hook);
+            }
+            Unnamed::Kept => fail_next_write_to(&cell, Key::Shard(shard(1)), None),
+        }
+        let before = cell.store().0.borrow().versions(&key).len();
         let step = step_of(&mut cell, 1);
-        assert!(!flipped(&cell, &lost), "unnamed {unnamed}: shard 1 flips");
+        assert!(
+            cell.fixture.world.faults.listed.is_none(),
+            "{arm:?}: the hook ran"
+        );
+        assert!(!flipped(&cell, &lost), "{arm:?}: shard 1 flips");
+        let planted = usize::from(arm == Unnamed::Behind);
+        let retired = queued.map(|volume| record_of(&cell, volume).state == VolumeState::Retired);
+        let owed = queued.map(|volume| cell.zone.displaced.contains_key(&(shard(2), volume)));
         rows.push((
             step,
-            cell.store().0.borrow().versions(&key).len() - fenced,
-            record_of(&cell, queued).state,
-            cell.zone.displaced.contains_key(&(shard(2), queued)),
+            cell.store().0.borrow().versions(&key).len() - before - planted,
+            retired.iter().filter(|retired| **retired).count(),
+            owed.iter().filter(|owed| **owed).count(),
+            cell.zone.displaced.contains_key(&(shard(1), lost.active)),
         ));
     }
     let unknown = (Verdict::Wait(Reason::Unknown), None);
     assert_eq!(
         rows,
         [
-            (REFUSED, 0, VolumeState::Retired, false),
-            (unknown, 1, VolumeState::Active, true)
+            (REFUSED, 0, 1, 1, false),
+            (REFUSED, 0, 1, 1, false),
+            (unknown, 1, 0, 2, true)
         ],
-        "the step, the spare's fence writes, the queued volume's state and whether its retirement stays queued"
+        "the step, the loop's writes of the spare's record, the queued volumes retired and still queued, and \
+         whether shard 1's active volume owes its retirement"
     );
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Unnamed {
+    Ahead,
+    Behind,
+    Kept,
 }

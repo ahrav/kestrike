@@ -2,7 +2,7 @@
 //!
 //! A fill's write set tiles each extent of its object once, in order, with commands of `min(remaining, buffer length, max_transfer)` bytes, each a unit multiple at the unit offset the fill names in the extent it writes now.
 //! Every fill's writes share `depth - read_commands - metadata_commands - report_commands` table slots, the write share, and each metadata slot that no staged or outstanding metadata command claims. A command is charged before its driver call and uncharged by a definite refusal, its terminal, or the proven stop after a call that unwound.
-//! WRITE-ROOM: a write submits only while the writes hold fewer slots than the write share plus the unclaimed metadata slots, and a metadata command submits only while the writes and the outstanding metadata commands together hold fewer slots than the write and metadata shares. So the two together stay within those two shares, reads and reservation commands keep theirs, and a staged metadata command finds a slot once the writes holding its slot reach their terminals, since no later write takes a claimed slot.
+//! WRITE-ROOM: A write may submit while `write_held` is below the write limit. The limit includes the write share and unclaimed metadata slots. Each metadata cell claims its slot from staging until its command ends. When `read_share` is `ReadShare::Lent`, as on the `ebs` kind, all reads are idle, and all metadata cells are unclaimed, the limit gains `read_free.saturating_sub(1)` slots, reserving one read slot for an arriving read. Admitting a read or staging metadata ends lending for later writes; submitted writes keep their slots until their terminals. A staged metadata command may submit when `write_held` plus the outstanding metadata count is below the combined write and metadata shares. [`Volume::share_full`] counts read slots held by writes against the read share.
 //! `completed_units` advances at a `Written` terminal whose token remains admitted; authority refusal and failed, quiesced or abandoned commands fail the set, and a failed set never becomes ready.
 //!
 //! In-flight write right: while any command of a set is outstanding, the set holds one right in its slot's count.
@@ -18,7 +18,9 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::super::allocation::AllocationId;
-use super::super::device::{Buffer, Disk, IO_UNIT, PoolExhausted, PoolKind, Refusal, Rejected};
+use super::super::device::{
+    Buffer, Disk, IO_UNIT, PoolExhausted, PoolKind, ReadShare, Refusal, Rejected,
+};
 use super::super::extent::ExtentLocator;
 use super::super::fill::{self, FillSerial};
 use super::super::lease::release_right;
@@ -137,12 +139,47 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         self.write_commands
     }
 
-    /// Write commands the volume admits now: the write share and each metadata slot that no staged or outstanding metadata command claims, less the commands the writes hold.
-    /// A metadata cell claims its slot from staging to its command's end, so the room falls as soon as a command is staged.
+    /// The write limit includes the write share and unclaimed metadata slots. When `read_share` is `ReadShare::Lent`, no read is live and no metadata cell is claimed, the limit gains `read_free.saturating_sub(1)` slots. `write_room` returns the limit less `write_held`, zero when `write_held` meets or exceeds it.
+    /// A metadata cell claims its slot from staging through its command's end. Staging metadata or admitting a read ends the read-slot lending for later writes; submitted writes keep their slots until their terminals, so the room reads zero while the writes already held exceed the lowered limit. [`write_at`](Self::write_at) refuses `TableFull` at zero room and runs its own authority and range checks at any room.
     pub(crate) fn write_room(&self) -> u32 {
         let claimed = self.metadata.commands.iter().flatten().count() as u32;
         let unclaimed = self.storage.metadata_commands.saturating_sub(claimed);
-        (self.write_commands + unclaimed).saturating_sub(self.write_held)
+        let lent = if self.read_share == ReadShare::Lent && claimed == 0 && self.reads.live() == 0 {
+            self.read_free.saturating_sub(1)
+        } else {
+            0
+        };
+        (self.write_commands + unclaimed + lent).saturating_sub(self.write_held)
+    }
+
+    /// Read slots the writes hold: the writes above the write and metadata shares.
+    /// A metadata command can submit only when `write_held` plus the outstanding metadata count is below the combined write and metadata shares, so writes hold read slots only while the outstanding metadata count is zero.
+    pub(super) fn borrowed_read_slots(&self) -> u32 {
+        let shares = self.write_and_metadata_shares();
+        let borrowed = self.write_held.saturating_sub(shares);
+        debug_assert!(
+            borrowed <= self.read_free,
+            "{borrowed} borrowed read slots above {} free ones: {} writes held over shares of {shares}",
+            self.read_free,
+            self.write_held
+        );
+        debug_assert!(
+            borrowed < self.read_commands,
+            "{borrowed} borrowed read slots of {} read commands: {} writes held over shares of {shares}",
+            self.read_commands,
+            self.write_held
+        );
+        debug_assert!(
+            borrowed == 0 || !(self.metadata.commands.iter().flatten()).any(|c| c.outstanding()),
+            "{borrowed} borrowed read slots beside an outstanding metadata command: {} writes held over shares of {shares}",
+            self.write_held
+        );
+        borrowed
+    }
+
+    /// The metadata gate admits a command only when `write_held` plus the outstanding metadata count is below this sum.
+    pub(super) fn write_and_metadata_shares(&self) -> u32 {
+        self.write_commands + self.storage.metadata_commands
     }
 
     /// Write commands that ended since attach, by an applied terminal or by the proven stop failing a submit whose driver call unwound. [`write_outstanding`](Self::write_outstanding) of a set falls only when this rises, so a caller that read every set it follows at one value of this count, and reads a set again after each submit it makes on it, holds exact counts for as long as the value stands.

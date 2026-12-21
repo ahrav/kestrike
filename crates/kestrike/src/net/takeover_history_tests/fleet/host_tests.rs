@@ -1901,16 +1901,17 @@ fn printed(log: &hosts::HostLog) -> Vec<(String, String)> {
 }
 
 /// The digest of a host run covers every field of its host log but the dropped targets: the drawn boot order and
-/// arrivals, the round each episode fired at, the exempt shards by name and the store class of a held entry's
-/// recovery, beside each count and list the host line already held. Each field the log's `Debug` form prints has a
-/// case that edits it alone ([`printed`]), so a field the form stops printing fails its case, and a field it starts
-/// printing fails the comparison of the two sets until a case edits it. A report that lists a dropped target
-/// differs from the run's and keeps its host log's `Debug` form and its digest.
+/// arrivals, the round each episode fired at, the exempt shards by name, the store class of a held entry's
+/// recovery and the entry's volume, the stale refusals and the tenures deposed unopened, beside each count and
+/// list the host line already held. Each field the log's `Debug` form prints has a case that edits it alone
+/// ([`printed`]), so a field the form stops printing fails its case, and a field it starts printing fails the
+/// comparison of the two sets until a case edits it. A report that lists a dropped target differs from the run's
+/// and keeps its host log's `Debug` form and its digest.
 #[test]
 fn the_digest_of_a_host_run_changes_with_every_field_of_its_host_log_but_the_dropped_targets() {
     let report = passing(&Config::host_loss(1));
     type Edit = fn(&mut hosts::HostLog);
-    let edits: [(&str, Edit); 45] = [
+    let edits: [(&str, Edit); 48] = [
         ("nominations", |log| log.nominations += 1),
         ("addressed", |log| log.addressed += 1),
         ("unmatched probes", |log| log.unmatched_probes += 1),
@@ -1995,6 +1996,15 @@ fn the_digest_of_a_host_run_changes_with_every_field_of_its_host_log_but_the_dro
             log.parked_published.push((1, H0, 1))
         }),
         ("a role change", |log| log.role_changes.push((1, 1, H0))),
+        ("a stale refusal", |log| log.stale_refusals.push((1, H0, 1))),
+        ("a tenure deposed unopened", |log| {
+            let tenure = crate::oracle::Tenure { g: 1, a: 2 };
+            log.deposed_unopened.push((1, tenure))
+        }),
+        ("a held entry's volume", |log| {
+            let volume = crate::failover::records::VolumeId::new("vol-0f000000000000bbb");
+            log.held_volume.push(volume.expect("a volume ID"))
+        }),
     ];
     let before = printed(&report.hosts);
     let mut covered = BTreeSet::new();
@@ -2492,10 +2502,14 @@ fn a_drawn_cycle_under_the_wide_cap_plant_targets_and_judges_the_extra_loop() {
         let roster = Roster::of(&config);
         let (_, rounds) = super::cycles::draw((&topology, &roster), &mut draws, config.drawn)
             .expect("a drawn script");
-        let mut aimed = rounds.iter().filter(|(kind, _)| fault(*kind));
-        aimed.any(|&(_, target)| target == 3)
+        let aimed = |at: u64| (rounds.iter()).any(|&(kind, target)| fault(kind) && target == at);
+        // `Reconciled::reaches` needs a second loop of the fault's zone that ticks through the window, and under the
+        // plant zone 2 keeps one loop, reconciler 2.
+        aimed(3) && !aimed(2)
     });
-    let root = named.expect("a root of 1 to 64 draws a store fault of the extra loop");
+    let root = named.expect(
+        "a root of 1 to 64 draws a store fault of the extra loop and none of zone 2's loop",
+    );
     let config = planted(root);
     let roster = Roster::of(&config);
     let report = run(&config).expect("the planted cycle runs");
@@ -2627,6 +2641,7 @@ fn an_after_trigger_fires_at_its_occurrence_of_committed_takeovers_and_of_nomina
         commands: Vec::new(),
         round: 0,
         firings: 0,
+        consumed: None,
     };
     fleet.log.nominations = 1;
     fleet.log.takeovers = vec![
@@ -5726,17 +5741,39 @@ fn held_recoveries(
     host: u64,
     shard: u32,
 ) -> Vec<(u64, hosts::HeldRecovery, Option<Gauge>)> {
+    held_on(report, (host, shard), None)
+}
+
+fn replacement_held(
+    report: &Report,
+    host: u64,
+    shard: u32,
+) -> Vec<(u64, hosts::HeldRecovery, Option<Gauge>)> {
+    let history = &report.evidence.histories[shard as usize - 1].1;
+    let active = history.last().expect("the shard's last record").active;
+    held_on(report, (host, shard), Some(active))
+}
+
+fn held_on(
+    report: &Report,
+    (host, shard): (u64, u32),
+    volume: Option<crate::failover::records::VolumeId>,
+) -> Vec<(u64, hosts::HeldRecovery, Option<Gauge>)> {
     let log = &report.hosts;
     assert_eq!(log.held.len(), log.held_recovery.len());
-    (log.held.iter().zip(&log.held_recovery))
-        .filter(|((_, of, at), _)| (*of, *at) == (host, shard))
-        .map(|(&(round, ..), &recovery)| {
-            let gauge = (log.headrooms.iter())
-                .rfind(|(at, of, _)| *of == host && *at <= round)
-                .map(|(.., gauges)| gauges[2]);
-            (round, recovery, gauge)
-        })
-        .collect()
+    assert_eq!(log.held.len(), log.held_volume.len());
+    let held = (log.held.iter().zip(&log.held_recovery)).zip(&log.held_volume);
+    held.filter(|(((_, of, at), _), on)| {
+        (*of, *at) == (host, shard) && volume.is_none_or(|v| v == **on)
+    })
+    .map(|((&(round, ..), &recovery), _)| (round, recovery))
+    .map(|(round, recovery)| {
+        let gauge = (log.headrooms.iter())
+            .rfind(|(at, of, _)| *of == host && *at <= round)
+            .map(|(.., gauges)| gauges[2]);
+        (round, recovery, gauge)
+    })
+    .collect()
 }
 
 /// The recovery of a held entry whose attempt of `kind` still runs: no refusing check, no next step and no store
@@ -5756,7 +5793,9 @@ fn running(kind: crate::failover::report::RecoveryKind) -> hosts::HeldRecovery {
 /// own: another member's activation hold of s3 does not count.
 fn s3_fresh_held_by_h0(fleet: &Fleet<'_>) -> bool {
     let fresh = |(of, held): &(usize, super::volumes::Held)| *of == 0 && held.activation;
-    fleet.cells[hosts::FAULTED].held.iter().any(fresh) && fleet.hosts[0].held.contains(&4)
+    let active = fleet.record_now(hosts::FAULTED).active;
+    let reported = fleet.hosts[0].held_volumes.contains(&(4, active));
+    fleet.cells[hosts::FAULTED].held.iter().any(fresh) && reported
 }
 
 /// [`s3_fresh_held_by_h0`] fires when H0 holds s3 as an activation's hold and H0's report carries s3, and in no case
@@ -5787,6 +5826,12 @@ fn the_fresh_hold_trigger_fires_only_on_h0_s_own_fresh_hold_of_s3_in_its_report(
         ("H1's fresh hold", vec![(1, fresh)], 4, false),
         ("H0's held restart", vec![(0, restart)], 4, false),
         (
+            "H0's fresh hold beside a report of another volume",
+            vec![(0, fresh)],
+            5,
+            false,
+        ),
+        (
             "H0's fresh hold outside its report",
             vec![(0, fresh)],
             1,
@@ -5805,7 +5850,14 @@ fn the_fresh_hold_trigger_fires_only_on_h0_s_own_fresh_hold_of_s3_in_its_report(
         for (member, hold) in holds {
             fleet.held(hosts::FAULTED, member, hold);
         }
-        fleet.hosts[0].held = vec![reported];
+        let active = fleet.record_now(hosts::FAULTED).active;
+        let volume = match reported {
+            5 => fleet.record_now(0).active,
+            _ => active,
+        };
+        let shard = reported.min(4);
+        fleet.hosts[0].held = vec![shard];
+        fleet.hosts[0].held_volumes = vec![(shard, volume)];
         assert_eq!(s3_fresh_held_by_h0(&fleet), fires, "{case}");
     }
 }
@@ -5896,7 +5948,7 @@ fn a_fresh_activation_that_succeeds_with_a_kept_command_holds_and_its_rerun_serv
         heal: None,
     });
     let report = scripted(&Config::lost_alone(1), script);
-    let held = held_recoveries(&report, H0, 4);
+    let held = replacement_held(&report, H0, 4);
     let [(_, recovery, slot)] = held[..] else {
         panic!("one start of H0's held entry for s3: {held:?}")
     };
@@ -5950,7 +6002,7 @@ fn fresh_hold_then_crash() -> Vec<Episode> {
 
 /// The recovery kind of each start of H0's held entry for s3, in order.
 fn h0_held_kinds(report: &Report) -> Vec<Option<crate::failover::report::RecoveryKind>> {
-    (held_recoveries(report, H0, 4).iter())
+    (replacement_held(report, H0, 4).iter())
         .map(|(_, (kind, ..), _)| *kind)
         .collect()
 }
@@ -6113,7 +6165,7 @@ fn a_retry_whose_restart_bump_is_unknown_holds_as_a_restart_and_its_rerun_serves
         heal: None,
     });
     let report = scripted(&Config::lost_alone(1), script);
-    let held = held_recoveries(&report, H0, 4);
+    let held = replacement_held(&report, H0, 4);
     let [(_, recovery, slot)] = held[..] else {
         panic!("one start of H0's held entry for s3: {held:?}")
     };
@@ -8024,21 +8076,25 @@ fn a_limiter_bypass_that_admits_no_charge_above_its_room_leaves_the_run_unplante
 /// Each shard's owner, by member index, after the drawn `rounds` ran from the boot placement, as the draw's slot
 /// ledger moves it. A loss, a pause, an isolation and a loss with an unknown takeover reply clear their host's
 /// standby roles and hand each shard it owns to the shard's standby. A restart with an unknown bump reply hands each
-/// shard its host owns to the shard's standby. A shard that changed owner names no standby, and no other kind moves
-/// an owner.
+/// shard its host owns to the shard's standby. A stall targets a shard and holds its owner's restart, so each shard
+/// that owner holds at that round passes to its standby. A shard that changed owner names no standby, and no other
+/// kind moves an owner.
 fn owners_after(topology: &super::topology::Topology, rounds: &[super::cycles::Drawn]) -> Vec<u64> {
     use super::cycles::Kind;
     let placements = topology.placements.iter();
     let mut owner: Vec<u64> = placements.clone().map(|p| p.owner as u64).collect();
     let mut standby: Vec<Option<u64>> = placements.map(|p| Some(p.standby as u64)).collect();
-    for &(kind, member) in rounds {
+    for &(kind, target) in rounds {
         let lost = matches!(
             kind,
             Kind::Loss | Kind::Pause | Kind::Isolation | Kind::LossUnknown
         );
-        if !lost && kind != Kind::RestartUnknown {
-            continue;
-        }
+        let member = match kind {
+            Kind::Stall => owner[target as usize],
+            Kind::RestartUnknown => target,
+            _ if lost => target,
+            _ => continue,
+        };
         for at in 0..owner.len() {
             if lost && standby[at] == Some(member) {
                 standby[at] = None;
@@ -8052,8 +8108,8 @@ fn owners_after(topology: &super::topology::Topology, rounds: &[super::cycles::D
 }
 
 /// A drawn loss, pause or isolation is a fault its standbys take over, so its target owns a shard when the round
-/// is drawn. Before a script's first such round a shard changes owner only when an unknown restart reply hands the
-/// owner's shards to their standbys, or when an unknown takeover reply's loss hands them over; the test replays
+/// is drawn. Before a script's first such round a shard changes owner only when an unknown restart reply or a stall
+/// hands the owner's shards to their standbys, or when an unknown takeover reply's loss hands them over; the test replays
 /// those hand-overs from the boot placement ([`owners_after`]), and on each of 64 roots the first such round targets
 /// a host that owns a shard at that round. Some of the roots hand a shard over before that round.
 #[test]
@@ -8644,6 +8700,54 @@ fn a_restart_beside_a_store_outage_targets_no_host_an_unknown_bump_reply_left_un
         followed > 0,
         "no judged round follows a restart with an unknown bump reply"
     );
+}
+
+/// The spans of a drawn timed impairment and of a drawn restart beside a store outage start zero held entries.
+/// The slot ledger's charge (`cycles::Ledger`) rests on this count: it charges the takeovers a hold starts to a
+/// stall and to a restart with an unknown bump reply alone, so a change that makes an impairment or a restart beside
+/// a store outage end in a hold fails this case, and the ledger then owes that kind a hold's charge. The reports can
+/// show a hold: in the same runs the span of each drawn restart with an unknown bump reply starts a held entry, and
+/// the span of a drawn stall starts one.
+#[test]
+fn a_drawn_timed_impairment_and_a_restart_beside_a_store_outage_end_in_no_hold() {
+    use super::cycles::{FIRST_ROUND, Kind, Kinds, SPAN_ROUNDS};
+    let outage = Kinds::DRAWN.with(Kind::RestartOutage);
+    let sets = [
+        (Kinds::DRAWN, Kind::VolumeImpair, [3, 4, 6]),
+        (outage, Kind::RestartOutage, [1, 3, 4]),
+    ];
+    let mut stalls_held = 0;
+    for (drawn, kind, roots) in sets {
+        for root in roots {
+            let config = Config {
+                drawn,
+                ..Config::large(root)
+            };
+            let report = run_shared(&config).expect("a run inside the limits");
+            let kinds = &report.cycles.kinds;
+            let what = format!("root {root} of the runs of {}", kind.name());
+            assert!(kinds.iter().any(|(of, _)| *of == kind), "{what}: {kinds:?}");
+            let spans: BTreeSet<usize> = (report.hosts.held.iter())
+                .map(|&(round, _, _)| {
+                    let span = round.saturating_sub(FIRST_ROUND) / SPAN_ROUNDS;
+                    (span as usize).min(kinds.len() - 1)
+                })
+                .collect();
+            for (span, &(of, target)) in kinds.iter().enumerate() {
+                let held = spans.contains(&span);
+                let round = format!("{what}: round {span}, {}:{target}", of.name());
+                match of {
+                    Kind::VolumeImpair | Kind::RestartOutage => {
+                        assert!(!held, "{round} holds")
+                    }
+                    Kind::RestartUnknown => assert!(held, "{round} holds nothing"),
+                    Kind::Stall => stalls_held += usize::from(held),
+                    _ => {}
+                }
+            }
+        }
+    }
+    assert!(stalls_held > 0, "no drawn stall of the runs starts a hold");
 }
 
 /// Each return of a shard acknowledges an INVALIDATE of an object of its own. H3, the owner of s3 alone, crashes and
@@ -9889,11 +9993,16 @@ fn a_returned_host_s_held_restart_completes_its_return_at_its_rerun() {
         heal: None,
     });
     let report = scripted(&Config::host_loss(1), script);
-    assert!(
-        report.hosts.takeovers.is_empty(),
-        "{:?}",
-        report.hosts.takeovers
-    );
+    let periods = &report.hosts.takeovers;
+    let rounds: Vec<u64> = periods.iter().map(|period| period.round).collect();
+    let stale = report.hosts.stale_refusals.iter();
+    let stale: Vec<u64> = stale.map(|&(round, ..)| round).collect();
+    assert_eq!(stale, rounds, "{periods:?}");
+    let unwritten = |period: &hosts::Attempt| {
+        period.refused.as_deref() == Some("Stopped") && period.commands.is_empty()
+    };
+    assert!(periods.iter().all(unwritten), "{periods:?}");
+    assert_eq!(report.takeovers, 0);
     let s3 = &report.shards[3];
     let last = s3.recoveries.last().expect("a recovery");
     assert_eq!((s3.recoveries.len(), last.host.get()), (2, H3));
