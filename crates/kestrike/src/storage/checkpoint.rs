@@ -53,7 +53,7 @@
 //!   bound. Each [`open_suffix`] reservation starts at the log's placement and ends at or below
 //!   `min(floor, start) + J`, the capacity the log takes when it opens over that record's floor.
 //! - `RereadFirst`: [`SlotReader`] issues decode-requested rereads ([`Reread`]) before its next new read. A slot reread preserves the held-window count; a suffix reread holds one additional window until completion. A suffix reread that waits for a free window stays queued while the reader issues the slot rereads queued behind it.
-//! - `RetakeKeepsWindow`: a split read retains its original window until the decode releases it. Its one-unit reads share that window. Whenever fewer than [`READ_DEPTH`] reads are outstanding, [`SlotReader::next_read`] issues a queued one-unit read regardless of the held-window count. The decode receives the reassembled range as one read, preserving whole-read window and chunk accounting.
+//! - `RetakeKeepsWindow`: a split read retains its original window until the decode releases it. Its one-unit reads share that window. Whenever fewer than [`READ_DEPTH`] reads are outstanding and no pending suffix read holds its range, [`SlotReader::next_read`] issues a queued one-unit read regardless of the held-window count. The decode receives the reassembled range as one read, preserving whole-read window and chunk accounting.
 
 use crate::failover::records::{Ancestry, Layout, NamedCheckpoint, ShardRecord, Suffix};
 use crate::failover::retire::Target;
@@ -1614,7 +1614,9 @@ impl SlotReader {
         }
         if let Some(at) = self.retakes.iter().position(Retake::queued) {
             let deep = self.flight.len() + self.blocks.len() >= READ_DEPTH;
-            return (!deep).then(|| self.retake(at));
+            let (next, _) = self.retake_next(at);
+            let pending = self.blocks.iter().any(|(pending, _)| *pending == next);
+            return (!deep && !pending).then(|| self.retake(at));
         }
         if self.decode.pending_reread().is_some() {
             return self.reread(held);
@@ -1653,14 +1655,26 @@ impl SlotReader {
         DeviceRange::new(at, len as u32).expect("a slot read is in range")
     }
 
+    /// `retake_next` returns the next read range for `retakes[at]`. The flag tells `retake` to remove the entry when
+    /// issuing that read.
+    fn retake_next(&self, at: usize) -> (DeviceRange, bool) {
+        let (unit, retake) = (IO_UNIT as u64, &self.retakes[at]);
+        if retake.issued == 0 && self.spent >= SPLIT_UNITS {
+            return (retake.range, true);
+        }
+        let start = retake.range.start() + u64::from(retake.issued) * unit;
+        let range =
+            DeviceRange::new(start, unit as u32).expect("a unit of a read in range is in range");
+        (range, false)
+    }
+
     /// `retake` normally issues the next one-unit read of `retakes[at]`. If `spent` has reached [`SPLIT_UNITS`] at the
     /// retake's first read, `retake` removes the entry and issues its whole range.
     fn retake(&mut self, at: usize) -> DeviceRange {
-        let unit = IO_UNIT as u64;
+        let (range, whole) = self.retake_next(at);
         let retake = &mut self.retakes[at];
-        let whole = retake.issued == 0 && self.spent >= SPLIT_UNITS;
-        let (range, lsn) = if whole {
-            (retake.range, retake.lsn)
+        let lsn = if whole {
+            retake.lsn
         } else {
             if retake.issued == 0 {
                 let len = retake.range.byte_len() as usize;
@@ -1669,11 +1683,9 @@ impl SlotReader {
                 retake.bytes.resize(len, 0);
             }
             let place = u64::from(retake.issued);
-            let range = DeviceRange::new(retake.range.start() + place * unit, unit as u32)
-                .expect("a unit of a read in range is in range");
             retake.flying |= 1 << retake.issued;
             retake.issued += 1;
-            (range, retake.lsn.map(|lsn| lsn + place))
+            retake.lsn.map(|lsn| lsn + place)
         };
         if whole {
             self.retakes.remove(at);
