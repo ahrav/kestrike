@@ -148,12 +148,59 @@ pub fn block_contrast(
     Ok(Some(((low, high), values, censored)))
 }
 
+/// A positive tail as `mantissa * 2^exponent`, held exactly.
+#[derive(Debug)]
+pub(super) struct Room {
+    mantissa: Natural,
+    exponent: i64,
+}
+
+impl Room {
+    /// `None` for a tail at or below 0, and a fault for a tail that is no finite number.
+    pub(super) fn of(tail: f64) -> Result<Option<Self>, Refusal> {
+        if !tail.is_finite() {
+            return Err(refusal(
+                "the tail of the order statistic is no finite number",
+            ));
+        }
+        if tail <= 0.0 {
+            return Ok(None);
+        }
+        let bits = tail.to_bits();
+        let exponent = ((bits >> 52) & 0x7ff) as i64;
+        let fraction = bits & ((1 << 52) - 1);
+        Ok(Some(if exponent == 0 {
+            Self {
+                mantissa: Natural::from_u64(fraction)?,
+                exponent: -1074,
+            }
+        } else {
+            Self {
+                mantissa: Natural::from_u64(fraction | (1 << 52))?,
+                exponent: exponent - 1075,
+            }
+        }))
+    }
+
+    /// Whether `sum / 2^n` is at most the tail.
+    pub(super) fn admits(&self, sum: &Natural, n: u64) -> Result<bool, Refusal> {
+        let shift = i128::from(self.exponent) + i128::from(n);
+        Ok(if shift >= 0 {
+            *sum <= self
+                .mantissa
+                .shifted(u64::try_from(shift).unwrap_or(u64::MAX))?
+        } else {
+            sum.shifted(shift.unsigned_abs() as u64)? <= self.mantissa
+        })
+    }
+}
+
 /// For row `n` and its rank `k`, `total` is the sum of `C(n, j)` over `0 <= j < k`, `at` is `C(n, k)`
 /// and `below` is `C(n, k - 1)`, or 0 where `k` is 0.
 #[derive(Debug)]
 struct Carried {
-    /// The tail as `mantissa * 2^exponent`, or `None` for a tail at or below 0.
-    room: Option<(Natural, i64)>,
+    /// `None` for a tail at or below 0.
+    room: Option<Room>,
     n: u64,
     k: u64,
     total: Natural,
@@ -183,25 +230,8 @@ pub fn ranks(tail: f64, limit: u64) -> Ranks {
 }
 
 fn start(tail: f64) -> Result<Carried, Refusal> {
-    if !tail.is_finite() {
-        return Err(refusal(
-            "the tail of the order statistic is no finite number",
-        ));
-    }
-    let room = if tail > 0.0 {
-        let bits = tail.to_bits();
-        let exponent = ((bits >> 52) & 0x7ff) as i64;
-        let fraction = bits & ((1 << 52) - 1);
-        Some(if exponent == 0 {
-            (Natural::from_u64(fraction)?, -1074)
-        } else {
-            (Natural::from_u64(fraction | (1 << 52))?, exponent - 1075)
-        })
-    } else {
-        None
-    };
     Ok(Carried {
-        room,
+        room: Room::of(tail)?,
         n: 0,
         k: 0,
         total: Natural::zero(),
@@ -212,15 +242,10 @@ fn start(tail: f64) -> Result<Carried, Refusal> {
 
 impl Carried {
     fn admits(&self, sum: &Natural, n: u64) -> Result<bool, Refusal> {
-        let Some((mantissa, exponent)) = &self.room else {
-            return Ok(false);
-        };
-        let shift = i128::from(*exponent) + i128::from(n);
-        Ok(if shift >= 0 {
-            *sum <= mantissa.shifted(u64::try_from(shift).unwrap_or(u64::MAX))?
-        } else {
-            sum.shifted(shift.unsigned_abs() as u64)? <= *mantissa
-        })
+        match &self.room {
+            Some(room) => room.admits(sum, n),
+            None => Ok(false),
+        }
     }
 
     /// `total` and `at` move to row `n + 1` through `below` of row `n`, so `below` changes after them. Each

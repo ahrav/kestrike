@@ -465,6 +465,7 @@ mod repository;
 mod samples;
 #[cfg(test)]
 pub(crate) mod samples_support;
+mod signed_rank;
 mod sources;
 #[cfg(test)]
 pub(crate) mod sources_support;
@@ -518,6 +519,7 @@ pub use records::{
 pub use report::{Judges, report};
 pub use repository::{Sources, Tracked, git_show, prior_log, test_code, tracked};
 pub use samples::{parse_samples, per_request, summarize};
+pub use signed_rank::{SIGNED_RANK_CELLS, signed_rank, signed_rank_bound};
 pub use sources::{Anchor, classed, resolve, source_problem};
 pub use spelled::below;
 pub use statistics::check_statistics;
