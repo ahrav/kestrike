@@ -3472,3 +3472,18 @@ fn a_version_moved_ahead_of_the_step_s_read_takes_its_origin_from_the_next_surve
         "{flip_at} {next}"
     );
 }
+
+#[test]
+fn with_the_mark_s_writer_held_the_fence_stores_a_receipt_of_format_one() {
+    crate::failover::loss::MARK_WRITER.set(false);
+    let Fenced { mut cell, lost, .. } = fenced_zone();
+    let first = turn(&mut cell);
+    let held = receipt(&cell, 1).unwrap();
+    let key = Key::Replacement(shard(1));
+    let stored = cell.store().0.borrow().current(&key).cloned().unwrap();
+    crate::failover::loss::MARK_WRITER.set(true);
+    assert!(!first.detaches.is_empty());
+    assert_eq!(held.fence, None, "the held writer stores no mark");
+    assert_eq!(stored.value.len(), crate::failover::loss::RECEIPT_LEN);
+    assert!(!flipped(&cell, &lost));
+}

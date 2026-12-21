@@ -1249,7 +1249,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 let sends = due
                     .iter()
                     .any(|instance| witness.bound(instance.as_str()).is_some());
-                let mark = (sends && budget.calls_left())
+                let mark = (sends && budget.calls_left() && crate::failover::loss::marks_written())
                     .then(|| self.fence_mark(tick, shard))
                     .flatten();
                 witness = match self.bar(gate, &witness, overdue, mark) {

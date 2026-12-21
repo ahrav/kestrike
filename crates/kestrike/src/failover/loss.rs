@@ -375,6 +375,21 @@ pub struct ListedLayout {
 pub(crate) const RECEIPT_VERSION: u16 = 1;
 /// The format of a receipt that carries a [`FenceMark`].
 pub(crate) const RECEIPT_FENCE_VERSION: u16 = 2;
+/// Outside tests, fence-mark writes require `RECEIPT_WRITE_MAX >= RECEIPT_FENCE_VERSION`.
+pub(crate) const RECEIPT_WRITE_MAX: u16 = RECEIPT_VERSION;
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static MARK_WRITER: core::cell::Cell<bool> = const { core::cell::Cell::new(true) };
+}
+
+pub(crate) fn marks_written() -> bool {
+    #[cfg(test)]
+    if MARK_WRITER.with(core::cell::Cell::get) {
+        return true;
+    }
+    RECEIPT_WRITE_MAX >= RECEIPT_FENCE_VERSION
+}
 /// A receipt's encoded length.
 pub const RECEIPT_LEN: usize = 4 + 2 + 16 + 4 + 4 + 4 + 20 + 1 + 1 + 1 + VOLUME;
 /// The encoded length of a receipt that carries a [`FenceMark`]: [`RECEIPT_LEN`], then the mark's volume field, its

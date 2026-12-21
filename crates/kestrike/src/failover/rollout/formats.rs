@@ -238,10 +238,16 @@ impl FormatSet {
             ),
             Family::CoveragePage => Versions::one(version(records::PAGE_VERSION)),
             Family::Census => Versions::one(version(standbys::CENSUS_VERSION)),
-            Family::Receipt => Versions::both(
-                version(loss::RECEIPT_VERSION),
-                version(loss::RECEIPT_FENCE_VERSION),
-            ),
+            Family::Receipt => Versions {
+                reads: (
+                    version(loss::RECEIPT_VERSION),
+                    version(loss::RECEIPT_FENCE_VERSION),
+                ),
+                writes: (
+                    version(loss::RECEIPT_VERSION),
+                    version(loss::RECEIPT_WRITE_MAX),
+                ),
+            },
             Family::HostRecord => Versions::one(record::VERSION),
             Family::Activation => Versions::one(version(crate::storage::activation::VERSION)),
             Family::RecordHeader => Versions::one(crate::storage::RECORD_HEADER_VERSION),

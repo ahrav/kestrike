@@ -675,10 +675,7 @@ fn each_row_of_the_format_table_holds_its_codec_s_version() {
         ),
         (
             Family::Receipt,
-            (
-                crate::failover::loss::RECEIPT_VERSION.into(),
-                crate::failover::loss::RECEIPT_FENCE_VERSION.into(),
-            ),
+            one(crate::failover::loss::RECEIPT_VERSION.into()),
         ),
         (Family::HostRecord, one(crate::failover::record::VERSION)),
         (
@@ -720,6 +717,7 @@ fn each_row_of_the_format_table_holds_its_codec_s_version() {
         let versions = current.versions(family);
         let reads = match family {
             Family::RecoveryBlock => (range.0, crate::storage::RECOVERY_SEALED_VERSION.into()),
+            Family::Receipt => (range.0, crate::failover::loss::RECEIPT_FENCE_VERSION.into()),
             _ => range,
         };
         assert_eq!(
@@ -2868,4 +2866,24 @@ fn the_state_and_reason_tables_list_each_variant_once() {
     for (at, reason) in Reason::ALL.iter().enumerate() {
         assert_eq!(*reason as usize, at);
     }
+}
+
+#[test]
+fn a_fleet_of_the_base_beside_the_receipt_reader_first_build_reads_every_receipt_either_stores() {
+    let current = FormatSet::current();
+    let receipt = Versions::one(crate::failover::loss::RECEIPT_VERSION.into());
+    let rows: Vec<Versions> = (Family::ALL.iter())
+        .map(|&family| match family {
+            Family::Receipt => receipt,
+            _ => current.versions(family),
+        })
+        .collect();
+    let base = FormatSet::new(rows.try_into().unwrap()).unwrap();
+    assert_eq!(compatible(&base, &current), Ok(()));
+    assert_eq!(compatible(&current, &base), Ok(()));
+    let reads = current.versions(Family::Receipt).reads;
+    assert_eq!(
+        reads.1,
+        u32::from(crate::failover::loss::RECEIPT_FENCE_VERSION)
+    );
 }
