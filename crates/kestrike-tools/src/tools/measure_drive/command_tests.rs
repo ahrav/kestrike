@@ -1,16 +1,16 @@
-//! The two commands on a workload of kind `io2`: `plan` gives the seven lines of the workload's
+//! The two commands on a workload of kind `io2-served`: `plan` gives the seven lines of the workload's
 //! plan, and `dry` on that plan and the workload's tape creates a samples file that holds the three
 //! phases and the closing line, the same bytes at a second run, and gives the line of the
 //! file's digest behind its close alone: the digest of the file it created, whatever the
-//! samples path names by then, and no line where the file's sync fails. `dry` refuses a plan
-//! and a tape of two workload files ahead of the samples file.
+//! samples path names by then, and no line where the file's sync or its read fails. `dry`
+//! refuses a plan and a tape of two workload files ahead of the samples file.
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs;
 use std::io;
 use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use super::command::{self, dried, dry, plan};
 use super::readers_tests::{PLAN, edited};
@@ -147,18 +147,156 @@ fn the_dry_run_s_line_is_of_the_file_it_created_whatever_the_samples_path_names_
 /// behind a failed sync would vouch for bytes the file may not hold. On Linux the null device
 /// takes every write and has no sync: the run into it closes, and the sync's error ends it. A
 /// dry run that left the sync out, or its result unread, gives the line of a file of no byte.
+/// The case opens the device with no entry created, no byte cut and no link followed, and
+/// holds the opened descriptor to the character device 1:3 ahead of the call: an entry of
+/// another kind at that path, a regular file among them, would take the sync.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_samples_file_whose_sync_fails_ends_the_dry_run_at_exit_1_with_no_line() {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
     let case = Case::new();
     let null = PathBuf::from("/dev/null");
-    let file = fs::File::options().read(true).write(true).open(&null);
+    let flags = libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY;
+    let mut options = fs::File::options();
+    let file = options
+        .read(true)
+        .write(true)
+        .custom_flags(flags)
+        .open(&null);
     let file = file.expect("the null device opens");
-    let ended = command::dried_into(&mut StandIn::default(), &case.tape, file, &null);
+    let status = file.metadata().expect("the descriptor's status reads");
+    assert!(
+        status.file_type().is_char_device() && status.rdev() == libc::makedev(1, 3),
+        "/dev/null is the character device 1:3"
+    );
+    let ended = command::dried_into(&mut StandIn::default(), &case.tape, file, &null, || ());
     let (status, reason) = ended.expect_err("the sync fails");
     assert_eq!(status, 1, "{reason}");
     let unsynced = "\"/dev/null\": the samples file is not synced: ";
     assert!(reason.starts_with(unsynced), "{reason}");
+}
+
+/// A samples file that is not read for its digest ends the dry run at exit 1 with no line. The
+/// file is open for writing alone: the run into it closes and its data syncs, and the first
+/// read of it fails. A dry run that took a failed read as the file's end gives the line of
+/// the digest of no byte, which is the digest of no file the run wrote.
+#[test]
+fn a_samples_file_that_is_not_read_ends_the_dry_run_at_exit_1_with_no_line() {
+    let scratch = Scratch::new("measure-drive-unread");
+    let case = Case::new();
+    let samples = scratch.0.join("samples.jsonl");
+    let file = fs::File::options()
+        .write(true)
+        .create_new(true)
+        .open(&samples);
+    let file = file.expect("the samples file is created");
+    let ended = command::dried_into(&mut StandIn::default(), &case.tape, file, &samples, || ());
+    let (status, reason) = ended.expect_err("the read fails");
+    assert_eq!(status, 1, "{reason}");
+    let unread = format!("{samples:?}: the samples file is not read for its digest: ");
+    assert!(reason.starts_with(&unread), "{reason}");
+    let written = fs::read_to_string(&samples).expect("the samples file reads");
+    let last = written.lines().last().expect("a last line");
+    assert!(last.starts_with("{\"closed\":"), "the run closed: {last}");
+}
+
+/// What a dry run on the stand-in gives into a new samples file `name` of `scratch`, with
+/// `act` on the file's path as its step between the sync and the read; with the bytes the
+/// file holds behind the run, and its path.
+fn dried_with(
+    scratch: &Scratch,
+    name: &str,
+    act: impl FnOnce(&Path),
+) -> (Result<String, (u8, String)>, Vec<u8>, PathBuf) {
+    let path = scratch.0.join(name);
+    let mut options = fs::File::options();
+    let file = options.read(true).write(true).create_new(true).open(&path);
+    let file = file.expect("the samples file is created");
+    let stand_in = &mut StandIn::default();
+    let ended = command::dried_into(stand_in, &Case::new().tape, file, &path, || act(&path));
+    let held = fs::read(&path).expect("the samples file reads");
+    (ended, held, path)
+}
+
+/// The reason of a dry run whose samples file at `path` is not read for its digest, for
+/// `what`.
+fn unread(path: &Path, what: &str) -> String {
+    format!("{path:?}: the samples file is not read for its digest: {what}")
+}
+
+/// The dry run's line states the bytes the driver wrote, and the run holds the file to them
+/// at its one read: its writer counts and hashes the bytes the file accepts, and the read
+/// behind the sync gives the line only for those bytes. With no act between the sync and the
+/// read, the line is the SHA-256 of the file's bytes by the tools crate's own digest. Where a
+/// second handle writes another byte over the file's first there, the file keeps its length
+/// and holds a byte the driver never wrote: the run ends at exit 1 with no line. A dry run
+/// that hashed whatever its read gave states the edited file's digest at exit 0.
+#[test]
+fn an_edit_in_place_behind_the_last_write_gives_no_line() {
+    use std::os::unix::fs::FileExt as _;
+    let scratch = Scratch::new("measure-drive-edited");
+    let (line, wrote, _) = dried_with(&scratch, "untouched.jsonl", |_| ());
+    assert_eq!(
+        line,
+        Ok(format!("samples_sha256 {}\n", sha256::hex(&wrote)))
+    );
+    let edit = |path: &Path| {
+        let second = fs::File::options().write(true).open(path);
+        let written = second.expect("a second handle").write_all_at(b"[", 0);
+        written.expect("the first byte is written over");
+    };
+    let (ended, held, path) = dried_with(&scratch, "edited.jsonl", edit);
+    assert_eq!((held.len(), &held[1..]), (wrote.len(), &wrote[1..]));
+    assert_ne!(held[0], wrote[0], "the edit changed the first byte");
+    let other = format!(
+        "the file holds other bytes than the {} the run wrote",
+        wrote.len()
+    );
+    assert_eq!(ended, Err((1, unread(&path, &other))));
+}
+
+/// Where a second handle appends a byte to the samples file between the sync and the read,
+/// the file holds every byte the driver wrote and one more: the read, which ends one byte
+/// past the writer's count, shows the longer file, and the run ends at exit 1 with no line. A
+/// dry run that read to whatever end the file had states the longer file's digest at exit 0.
+#[test]
+fn an_append_behind_the_last_write_gives_no_line() {
+    use std::io::Write as _;
+    let scratch = Scratch::new("measure-drive-appended");
+    let append = |path: &Path| {
+        let second = fs::File::options().append(true).open(path);
+        let written = second.expect("a second handle").write_all(b"\n");
+        written.expect("a byte is appended");
+    };
+    let (ended, held, path) = dried_with(&scratch, "appended.jsonl", append);
+    let wrote = held.len() - 1;
+    assert!(held.ends_with(b"}}\n\n"), "the closing line and the byte");
+    let more = format!("the file holds more than the {wrote} bytes the run wrote");
+    assert_eq!(ended, Err((1, unread(&path, &more))));
+}
+
+/// A read of the samples file that fails behind a sync that passed ends the dry run at exit 1
+/// with no line and the read's own error. A regular file opened for writing alone takes the
+/// driver's writes, the sync and the seek to its start, and refuses the read. A dry run that
+/// took a failed read for the file's end names another reason, or prints the digest of no
+/// byte.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_digest_read_that_fails_behind_a_passed_sync_gives_no_line() {
+    let scratch = Scratch::new("measure-drive-unread");
+    let path = scratch.0.join("unread.jsonl");
+    let file = fs::File::options().write(true).create_new(true).open(&path);
+    let file = file.expect("the samples file is created");
+    let stand_in = &mut StandIn::default();
+    let ended = command::dried_into(stand_in, &Case::new().tape, file, &path, || ());
+    let refused = io::Error::from_raw_os_error(libc::EBADF).to_string();
+    assert_eq!(ended, Err((1, unread(&path, &refused))));
+    let held = fs::read(&path).expect("the samples file reads");
+    let closed = held.rsplit(|byte| *byte == b'\n').nth(1);
+    assert!(
+        closed.is_some_and(|last| last.starts_with(b"{\"closed\":")),
+        "the run closed the file"
+    );
 }
 
 /// A text is printed whole only behind a close that reports no error: a filesystem may report
@@ -171,13 +309,90 @@ fn a_text_whose_descriptor_does_not_close_is_not_printed_whole() {
     let made = |name: &str| fs::File::create(scratch.0.join(name)).expect("the file is made");
     let line = "samples_sha256 0\n";
     let refused = |_: fs::File| Err(io::Error::other("refused at the close"));
-    let printed = command::printed(made("refused"), line, refused);
+    let printed = command::printed(made("refused"), line, fs::File::sync_data, refused);
     let printed = printed.map_err(|error| error.to_string());
     assert_eq!(printed, Err("refused at the close".to_owned()));
     let held = fs::read(scratch.0.join("refused")).expect("the file reads");
     assert_eq!(held, line.as_bytes());
-    let printed = command::printed(made("closed"), line, crate::fixtures::close);
+    let close = crate::fixtures::close;
+    let printed = command::printed(made("closed"), line, fs::File::sync_data, close);
     assert!(printed.is_ok(), "{printed:?}");
+}
+
+/// The words of `plan` on the fixture workload, written into `scratch`, and the plan they
+/// print.
+#[cfg(target_os = "linux")]
+fn plan_words(scratch: &Scratch) -> (Vec<std::ffi::OsString>, String) {
+    let workload = written(&scratch.0, "workload.json", WORKLOAD);
+    let words = ["plan", "--workload"].map(std::ffi::OsString::from);
+    let rest = [workload.into_os_string(), "--run".into(), "case".into()];
+    (words.into_iter().chain(rest).collect(), PLAN.to_owned())
+}
+
+/// The command's body syncs the data of a standard output that is a regular file behind the
+/// write of its text: the close of the duplicate it writes through releases no open file, so
+/// the sync is the step that reports a write the file's storage refused. With a sync that
+/// fails, the body ends at exit 1 and names its text, the plan, though the file holds every
+/// byte of it; with the file's own sync it gives no error. A body that synced no regular file
+/// gives none for either.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_regular_file_whose_sync_fails_is_not_printed_whole() {
+    let scratch = Scratch::new("measure-drive-unsynced");
+    let (words, plan) = plan_words(&scratch);
+    let made = |name: &str| fs::File::create(scratch.0.join(name));
+    let refused = |_: &fs::File| Err(io::Error::other("refused at the sync"));
+    let close = crate::fixtures::close;
+    let told = command::told(&words, || made("unsynced"), refused, close);
+    let unsynced = "the plan is not printed whole: refused at the sync".to_owned();
+    assert_eq!(told, Err((1, unsynced)));
+    let held = fs::read_to_string(scratch.0.join("unsynced")).expect("the file reads");
+    assert_eq!(held, plan);
+    let told = command::told(&words, || made("synced"), fs::File::sync_data, close);
+    assert_eq!(told, Ok(()));
+    let held = fs::read_to_string(scratch.0.join("synced")).expect("the file reads");
+    assert_eq!(held, plan);
+}
+
+/// A pipe takes no sync: its descriptor is no regular file, and a sync of it fails where the
+/// text has been written whole. A print to the writing end of a pipe, with a sync that fails
+/// wherever it is called, gives no error, and the reading end gives the text. A print that
+/// synced whatever its descriptor names gives the sync's error.
+#[test]
+fn a_pipe_is_printed_with_no_sync() {
+    use std::io::Read as _;
+    use std::os::fd::OwnedFd;
+    let (mut reader, writer) = io::pipe().expect("a pipe");
+    let line = "samples_sha256 0\n";
+    let refused = |_: &fs::File| Err(io::Error::other("a pipe was synced"));
+    let out = fs::File::from(OwnedFd::from(writer));
+    let printed = command::printed(out, line, refused, crate::fixtures::close);
+    assert!(printed.is_ok(), "{printed:?}");
+    let mut held = String::new();
+    reader.read_to_string(&mut held).expect("the pipe reads");
+    assert_eq!(held, line);
+}
+
+/// The command's body hands its print the closer it was given and turns that closer's
+/// failure into its exit status: with a file that takes the plan and a closer that fails, the
+/// body ends at exit 1 and names the plan as not printed whole. A body that handed the print
+/// another closer, or read no result of it, ends at exit 0.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_entry_gives_exit_1_where_the_close_of_its_output_fails() {
+    let scratch = Scratch::new("measure-drive-unclosed");
+    let (words, plan) = plan_words(&scratch);
+    let path = scratch.0.join("unclosed");
+    let refused = |_: fs::File| Err(io::Error::other("refused at the close"));
+    let told = command::told(
+        &words,
+        || fs::File::create(&path),
+        fs::File::sync_data,
+        refused,
+    );
+    let unclosed = "the plan is not printed whole: refused at the close".to_owned();
+    assert_eq!(told, Err((1, unclosed)));
+    assert_eq!(fs::read_to_string(&path).expect("the file reads"), plan);
 }
 
 /// A plan names the workload file it was made from, and the tape's header the one the tape was
@@ -277,13 +492,14 @@ fn a_dry_run_on_a_plan_and_a_tape_of_kind_io2_closes_and_a_second_run_writes_the
     assert_eq!(mode & !0o644, 0, "the samples file's mode {mode:o}");
     // The header, then each phase opened and closed in its order, then the closing line.
     let lines: Vec<&str> = text.lines().collect();
-    let header = "{\"form\":2,\"kind\":\"io2\",\"seed\":1,\"workload_sha256\":\"";
+    let header = "{\"form\":2,\"kind\":\"io2-served\",\"seed\":1,\"workload_sha256\":\"";
     assert!(lines[0].starts_with(header), "{}", lines[0]);
     // The header's last member is the build's own: these cases and the command are one build.
-    // The member ahead of it states that the command's program linked no native install.
+    // Its `patches` states that the command's program linked no native install.
     let built = cfg!(debug_assertions);
     let run = format!(
-        "\",\"run\":\"dry-1\",\"members\":{{}},\"zero_unix_us\":0,\"patches\":null,\"debug_assertions\":{built}}}"
+        "\",\"run\":\"dry-1\",\"members\":{{}},\"zero_unix_us\":0,\"patches\":null,\
+         \"caller\":\"polling\",\"debug_assertions\":{built}}}"
     );
     assert!(lines[0].ends_with(&run), "{}", lines[0]);
     let phases: Vec<&str> = lines

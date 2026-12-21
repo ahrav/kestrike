@@ -106,8 +106,7 @@ fn a_latency_line_s_note_states_the_rise_of_the_client_s_get_retries_or_that_it_
     let others = noted(&base);
     assert_eq!(base.err[others.len()..], retried(&ROWS[..5], "is 3"));
 
-    let two =
-        r#"{"kind":"io2","targets":[{"id":"io2.hit-latency-p99"},{"id":"io2.fill-throughput"}]}"#;
+    let two = r#"{"kind":"io2-served","targets":[{"id":"io2-served.hit-latency-p99"},{"id":"io2-served.fill-throughput"}]}"#;
     let targets_file = desk.put("targets.json", two);
     let selected = desk.lines(
         &driver,
@@ -198,7 +197,7 @@ fn a_driver_s_file_of_the_earlier_form_gives_the_same_lines_and_states_no_counte
 
 /// The value, the low and the high of the line of `row` in `out`.
 fn line_of(out: &str, row: &str) -> [f64; 3] {
-    let target = format!("io2.{row}");
+    let target = format!("io2-served.{row}");
     let found = out.lines().map(figures).find(|(found, _)| *found == target);
     found
         .unwrap_or_else(|| panic!("{out} holds no line of {row}"))

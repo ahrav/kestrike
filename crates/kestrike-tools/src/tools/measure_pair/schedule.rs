@@ -14,7 +14,8 @@
 //! keeps it, so the tape holds no open row that the steady phase does not read. The `load` rows are the load section of the tape of that workload and seed, in
 //! order. The `steady` GET rows are the first `requests_per_second * steady_s` rows of the open
 //! section, each intended at the phase's `begin_us` plus its offset; a fill stands directly
-//! behind a miss of its key and intended time and is first tried at or behind that miss's end,
+//! behind a miss of its key and intended time, is first tried at or behind that miss's end and
+//! holds a greater `order` than it,
 //! and each miss holds a fill row directly behind it, acknowledged or not. Each steady GET is
 //! first tried at or behind the steady GET before it: the driver's open loop offers the calls
 //! whose time has come in the tape's order, reads its one monotonic clock at each offer and
@@ -50,14 +51,28 @@
 //!
 //! A row's `order` and `in_flight` are the driver's word on its admissions, and the file's
 //! stamps hold them. No two rows of the file hold one `order`: a client admits the calls of a
-//! run one behind another. Within a phase no row that started behind another holds a smaller
+//! run one behind another. The rows' orders are the run's count of its admissions: the driver
+//! gives the call a client admits the count of the calls of the run admitted ahead of it, from
+//! 0, and writes a row for each admitted call of the three phases and none for a read-back. So
+//! the load rows hold the orders from 0 on, the steady rows the next ones, and the saturation
+//! rows the ones behind those and behind one order for each read-back, which the closing line
+//! counts. Within a phase no row that started behind another holds a smaller
 //! `order`: a row's start is read on the driver's one monotonic clock ahead of the call the
-//! client admits, so a later admission never reads an earlier start. Each phase's greatest
-//! `in_flight` stands at or above the least count of requests in flight that the phase's
-//! stamps force, its rows taken in their `order`, and at or under the most that they admit,
-//! as `run::in_flight` and `run::in_flight_most` count the two: an end stamp that equals a
-//! later admission's start stamp leaves open how many requests were in flight at that
-//! admission, and the driver's own count states it. The record states the greatest such count
+//! client admits, so a later admission never reads an earlier start. Each row's `in_flight`
+//! stands at or above one more than the count of the rows of its phase admitted ahead of it
+//! that end behind its start, the requests its stamps force in flight at its admission, and at
+//! or under one more than the count of those that end at or behind its start, the requests
+//! they admit: a loop reads a request's end behind the turn that took it from the requests in
+//! flight and a start ahead of its admission, so an end behind a later start was read with
+//! the earlier request in flight at that admission, an end ahead of it with that request
+//! gone, and an end stamp that equals the later start stamp leaves open which, and the
+//! driver's own count states it. A steady fill counts the miss it answers for nothing, at
+//! equal stamps too: the turn that reads a miss takes it from the requests in flight ahead of
+//! the fill's first offer, so the miss is gone at the fill's admission, whatever its end stamp
+//! reads beside the fill's start. The greatest of the forced counts of a phase's rows is
+//! `run::in_flight`'s and the greatest of the admitted counts `run::in_flight_most`'s, so a
+//! phase's greatest `in_flight` stands between those two. The record states the greatest such
+//! count
 //! for the steady phase. In a closed-loop phase the rows stand in the order of their admission,
 //! so no row of one holds a smaller `order` than the row before it, and neither the count its
 //! stamps force nor the greatest `in_flight` its rows state stands above `concurrency`.
@@ -68,10 +83,11 @@
 //! of a line's offsets against the tape and of the concurrency stand beside these rules and
 //! are not among them.
 
-use std::collections::BTreeSet;
+use std::cmp::Reverse;
+use std::collections::{BTreeSet, BinaryHeap};
 
 use super::driven::{Closing, Driven, Entry, Span};
-use super::run::{Stage, in_flight, in_flight_most, turned};
+use super::run::{Stage, in_flight, turned};
 use super::tape::{NO_SEED, Tape};
 use crate::measure::samples::Outcome;
 use crate::measure::workload::Workload;
@@ -80,7 +96,9 @@ use crate::measure::workload::Workload;
 const OFF_TIME: &str = "is intended off its tape row's offset";
 
 /// The refusal of a steady fill with no miss of its key and intended send directly ahead of it
-/// that ended by the fill's first attempt.
+/// that ended by the fill's first attempt and holds a smaller `order` than the fill. The steady
+/// loop queues a fill behind the turn that read its miss, so the client admits the miss ahead
+/// of the fill, whatever the two rows' stamps read.
 const UNANSWERED: &str = "is a fill that answers no miss directly ahead of it";
 
 /// The refusal of a steady miss with no fill row directly behind it. A driver answers each steady
@@ -188,8 +206,8 @@ const TURNED: &str =
 /// behind its start, and each steady GET's first attempt against the ends of the steady rows
 /// ahead of it; and last of them the rows' `order` and `in_flight`, as [`admitted`] holds
 /// them, which asks the allocator for two numbers for each row of the file and then, phase by
-/// phase, for one place for each row and, in each of two sweeps, one behind the other, for two
-/// edges for each row. The workload
+/// phase, for one place for each row and for one end for each request that the phase's stamps
+/// admit in flight at one instant. The workload
 /// file and the file's own rows fix
 /// each of them, so a file that differs in one is refused with no tape row made. The rows are
 /// held to the tape last, phase by phase, and that tape holds no more rows than twice the
@@ -283,6 +301,7 @@ pub(super) fn held(workload: &Workload, driven: &Driven) -> Result<(), String> {
                 miss.key == row.key
                     && miss.intended_us == row.intended_us
                     && miss.end_us <= row.attempted_us
+                    && miss.order < row.order
             };
             if missed.take().filter(answers).is_none() {
                 return Err(refuse(steady, at, UNANSWERED));
@@ -364,7 +383,7 @@ pub(super) fn held(workload: &Workload, driven: &Driven) -> Result<(), String> {
         }
         ends.insert(row.end_us);
     }
-    admitted(&driven.spans)?;
+    admitted(&driven.spans, driven.closing.read_back)?;
 
     let tape = Tape::of(workload, driven.seed)?;
     let sized = |row: &Entry, class: usize| {
@@ -424,16 +443,29 @@ fn refuse(span: &Span, at: usize, what: &str) -> String {
 }
 
 /// Holds the driver's word on its admissions, each row's `order` and `in_flight`, to the stamps
-/// of `spans`, the three phases of a file.
+/// of `spans`, the three phases of a file whose closing line counts `read_back` read-backs.
 ///
 /// # Errors
 ///
 /// The first two rows of the file, by their `order`, that hold one `order`, at the later
-/// line; then phase by phase the first row, by its `order`, that started behind the row of the
-/// next greater `order`, and the phase's greatest `in_flight` where it stands under the least
-/// count of requests in flight that the phase's stamps force, its rows taken in their `order`,
-/// or above the most that they admit.
-fn admitted(spans: &[Span]) -> Result<(), String> {
+/// line; then phase by phase the first row, by its `order`, that holds another `order` than
+/// the count of the run's admissions ahead of it, which is the count of the rows of the file
+/// ahead of it by their `order` and, for a saturation row, `read_back` more; the first row, by
+/// its `order`, that started behind the row of the
+/// next greater `order`, and the first row, by its `order`, whose `in_flight` stands under one
+/// more than the count of the phase's rows ahead of it, by their `order`, that end behind its
+/// start, or above one more than the count of those that end at or behind its start, a steady
+/// fill's own miss left out of that second count.
+///
+/// `spans` are the phases of a file in which each steady fill stands directly behind the miss
+/// it answers and holds a greater `order` than it, as [`held`] refuses a file ahead of this
+/// call unless it does.
+///
+/// The rows of a phase are taken once, in the order of their admission, over the ends of the
+/// rows ahead that have not passed, least first: a phase whose starts do not fall in that
+/// order never asks again for an end that stands ahead of a start, so each end is kept once
+/// and dropped once.
+fn admitted(spans: &[Span], read_back: u64) -> Result<(), String> {
     let lined = spans.iter();
     let lined = lined.flat_map(|span| (span.line + 1..).zip(&span.entries));
     let mut orders: Vec<(u64, usize)> = lined.map(|(line, row)| (row.order, line)).collect();
@@ -445,11 +477,27 @@ fn admitted(spans: &[Span]) -> Result<(), String> {
         ));
     }
     drop(orders);
+    // The count of the run's admissions ahead of the next row: a closed run's read-backs stand
+    // between its steady phase and its saturation, and each takes one order and writes no row.
+    let mut count = 0;
     for (stage, span) in Stage::ALL.into_iter().zip(spans) {
+        if stage == Stage::Saturation {
+            count += read_back;
+        }
         let entries = &span.entries;
         // The places of the phase's rows in the order of their admission.
         let mut places: Vec<usize> = (0..entries.len()).collect();
         places.sort_unstable_by_key(|&at| entries[at].order);
+        for &at in &places {
+            let order = entries[at].order;
+            if order != count {
+                let what = format!(
+                    "holds the order {order}, and the run's count of its admissions gives {count}"
+                );
+                return Err(refuse(span, at, &what));
+            }
+            count += 1;
+        }
         let behind = |pair: &&[usize]| entries[pair[0]].start_us > entries[pair[1]].start_us;
         if let Some(pair) = places.windows(2).find(behind) {
             let (later, earlier) = (&entries[pair[0]], &entries[pair[1]]);
@@ -460,17 +508,35 @@ fn admitted(spans: &[Span]) -> Result<(), String> {
             );
             return Err(refuse(span, pair[0], &what));
         }
-        let flights = || {
-            let flights = places.iter();
-            flights.map(|&at| (entries[at].start_us, entries[at].end_us))
-        };
-        let (least, most) = (in_flight(flights()), in_flight_most(flights()));
-        let (stated, word) = (span.in_flight(), stage.word());
-        if stated < least || stated > most {
-            return Err(format!(
-                "the {word} phase states {stated} requests in flight as its greatest count, \
-                 and its stamps force {least} and admit {most}"
-            ));
+        // The ends of the rows admitted ahead of a row that stand behind its start, and `met`,
+        // the count of those that stand at `stamp`, the start of the row taken last.
+        let mut open: BinaryHeap<Reverse<u64>> = BinaryHeap::new();
+        let (mut stamp, mut met) = (0, 0);
+        for &at in &places {
+            let row = &entries[at];
+            if row.start_us != stamp {
+                (stamp, met) = (row.start_us, 0);
+            }
+            while let Some(Reverse(end)) = open.peek().copied()
+                && end <= stamp
+            {
+                open.pop();
+                met += u64::from(end == stamp);
+            }
+            let least = open.len() as u64 + 1;
+            // A steady fill's miss, on the row ahead of it, was admitted ahead of the fill, so
+            // an end of it at the fill's start is among `met`; it was read ahead of the fill's
+            // first offer, and the miss was in flight at no admission of the fill.
+            let answered = stage == Stage::Steady && row.fill && entries[at - 1].end_us == stamp;
+            let most = least + met - u64::from(answered);
+            if row.in_flight < least || row.in_flight > most {
+                let what = format!(
+                    "states {} requests in flight, and its stamps force {least} and admit {most}",
+                    row.in_flight
+                );
+                return Err(refuse(span, at, &what));
+            }
+            open.push(Reverse(row.end_us));
         }
     }
     Ok(())

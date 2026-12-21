@@ -61,7 +61,7 @@ fn the_header_states_the_patch_set_the_caller_of_the_driver_states_and_no_other_
     let client_text = format!("{{\"install\":\"{install}\",\"commit\":\"{commit}\"}}");
     let owner_text = format!("{{\"install\":null,\"commit\":\"{other}\"}}");
     let none = run(None);
-    let null = ",\"patches\":null,\"debug_assertions\":false}\n";
+    let null = ",\"patches\":null,\"caller\":\"polling\",\"debug_assertions\":false}\n";
     assert_eq!(none.matches(null).count(), 1, "the header states null once");
     for (owner, owner_text) in [(Some(owner), owner_text.as_str()), (None, "null")] {
         let patches = Patches {
@@ -69,7 +69,7 @@ fn the_header_states_the_patch_set_the_caller_of_the_driver_states_and_no_other_
             owner,
         };
         let member = format!(
-            ",\"patches\":{{\"client\":{client_text},\"owner\":{owner_text}}},\"debug_assertions\":false}}\n"
+            ",\"patches\":{{\"client\":{client_text},\"owner\":{owner_text}}},\"caller\":\"polling\",\"debug_assertions\":false}}\n"
         );
         assert_eq!(run(Some(&patches)), none.replacen(null, &member, 1));
     }
@@ -107,7 +107,7 @@ fn the_file_of_a_run_holds_the_three_phases_one_row_for_each_request_and_fill_an
     let digest = sha256::hex(WORKLOAD.as_bytes());
     let (member, number) = MEMBER;
     let header = format!(
-        "{{\"form\":2,\"kind\":\"io2\",\"seed\":1,\"workload_sha256\":\"{digest}\",\"run\":\"case\",\"members\":{{\"{member}\":{number}}},\"zero_unix_us\":{UNIX_US},\"patches\":null,\"debug_assertions\":false}}"
+        "{{\"form\":2,\"kind\":\"io2-served\",\"seed\":1,\"workload_sha256\":\"{digest}\",\"run\":\"case\",\"members\":{{\"{member}\":{number}}},\"zero_unix_us\":{UNIX_US},\"patches\":null,\"caller\":\"polling\",\"debug_assertions\":false}}"
     );
     assert_eq!(file.lines[0], header);
     let names: Vec<&str> = file.spans.iter().map(|span| span.name.as_str()).collect();
@@ -257,7 +257,9 @@ fn a_row_states_its_place_among_the_admitted_calls_and_the_client_s_count_in_fli
 /// instant for the fourth. A driver that wrote the client's reading as it came, the
 /// row's own start, or an instant held inside the row's span, states another value. An
 /// instant ahead of the run's start is of no request of the run: the client that reports one
-/// broke its interface, and the run stops there with no row of that request.
+/// broke its interface, and the run stops there with no row of that request. The reading that
+/// is the run's start is the first instant of the run: a client that reports it for its first
+/// request, admitted in the microsecond of that reading, is taken, and the row states 0.
 #[test]
 fn a_row_states_the_engine_s_admission_on_the_sample_clock_where_the_client_reported_one() {
     let case = Case::new();
@@ -283,6 +285,12 @@ fn a_row_states_the_engine_s_admission_on_the_sample_clock_where_the_client_repo
         "{ended:?}"
     );
     assert!(file.span("load").rows.iter().all(|row| row.key != first));
+    let mut rig = Rig::put(first, 0, Change::Engine(ORIGIN_US));
+    let file = case.closes(&mut rig);
+    let rows = &file.span("load").rows;
+    let row = rows.iter().find(|row| row.key == first);
+    let row = row.expect("the first fill ends in a row");
+    assert_eq!(row.engine_us, Some(0), "{}", row.line);
 }
 
 /// The first two words of the content of key 0, computed apart from this crate: `splitmix(0)` is

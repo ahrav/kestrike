@@ -39,7 +39,6 @@ pub(crate) const TICKS: u64 = 1 << 20;
 
 #[cfg(test)]
 impl crate::storage::ServingClock for Ticking {
-    #[cfg(test)]
     fn now_us(&self) -> Option<u64> {
         let now = self.0.get();
         assert!(now < TICKS, "a step read the clock past its budget");
@@ -220,7 +219,6 @@ impl Strategy {
     /// The reading at `t`, nondecreasing in `t` for every strategy. Panics, as a fixture input error, when the
     /// strategy has no `u64` reading at `t`: a `Slow` divisor of zero, an `Honest` `error_us` of `u64::MAX`, or an
     /// offset whose sum with the elapsed part exceeds `u64::MAX`.
-    #[cfg(test)]
     pub(crate) fn read(self, t: u64) -> u64 {
         let reading = match self {
             Self::Honest {
@@ -297,7 +295,6 @@ pub(crate) fn pick_drained<P: super::super::os::Platform, D: Disk>(
 
 #[cfg(test)]
 pub(crate) fn medium(control: &super::super::device::sim::SimControl) -> usize {
-    #[cfg(test)]
     use super::super::device::sim::{Captured, Origin};
     control
         .capture()
@@ -465,6 +462,11 @@ thread_local! {
     /// When `PICK_CAP` is `Some(cap)`, [`Reserving`] instances on this thread limit the sink passed to `inner.pick_completions` to `cap.min(sink.remaining())` completions.
     pub(crate) static PICK_CAP: Cell<Option<usize>> = const { Cell::new(None) };
     pub(crate) static PICK_EVENTS: RefCell<Vec<PickEvent>> = const { RefCell::new(Vec::new()) };
+    /// While set, `geometry` of each [`Reserving`] instance on this thread unwinds.
+    pub(crate) static GEOMETRY_UNWINDS: Cell<bool> = const { Cell::new(false) };
+    /// While `Some(passes)`, `reservation_limits` of each [`Reserving`] instance on this thread answers that many
+    /// calls, counted down here, and unwinds at each later one.
+    pub(crate) static LIMITS_UNWIND_BEHIND: Cell<Option<u32>> = const { Cell::new(None) };
 }
 
 /// For each recorded [`Reserving`] pick, `limit` counts free sink slots at entry and `raw` counts completions pushed. `Drained` records the boolean `drained` returned.
@@ -561,7 +563,6 @@ impl Reserving {
         Self { limits, ..self }
     }
 
-    #[cfg(test)]
     pub(crate) fn into_disk(self) -> SimDisk {
         self.inner
     }
@@ -701,7 +702,6 @@ impl Registry {
 
 #[cfg(test)]
 impl Reserving {
-    #[cfg(test)]
     fn pick_into(&mut self, sink: &mut CompletionSink<'_>) {
         self.drained = false;
         let spent = SPENT_PICKS.with(|picks| picks.replace(picks.get().saturating_sub(1)));
@@ -769,6 +769,9 @@ impl Reserving {
 #[cfg(test)]
 unsafe impl Disk for Reserving {
     fn geometry(&self) -> DeviceGeometry {
+        if GEOMETRY_UNWINDS.get() {
+            std::panic::resume_unwind(Box::new("the driver's geometry unwound"));
+        }
         self.inner.geometry()
     }
 
@@ -803,6 +806,13 @@ unsafe impl Disk for Reserving {
     }
 
     fn reservation_limits(&self) -> Option<ReservationLimits> {
+        match LIMITS_UNWIND_BEHIND.get() {
+            Some(0) => {
+                std::panic::resume_unwind(Box::new("the driver's reservation limits unwound"))
+            }
+            Some(passes) => LIMITS_UNWIND_BEHIND.set(Some(passes - 1)),
+            None => {}
+        }
         Some(self.limits)
     }
 
@@ -833,7 +843,6 @@ unsafe impl Disk for Reserving {
         self.inner.loss_word()
     }
 
-    #[cfg(test)]
     fn check_reservation_report(
         &self,
         bytes: &[u8],
@@ -849,7 +858,6 @@ unsafe impl Disk for Reserving {
         super::super::device::check_report_identity(bytes, self.limits, self.own)
     }
 
-    #[cfg(test)]
     unsafe fn submit_reservation(
         &mut self,
         token: CommandToken,
@@ -900,7 +908,6 @@ unsafe impl Disk for Reserving {
         Ok(())
     }
 
-    #[cfg(test)]
     fn pick_completions(&mut self, sink: &mut CompletionSink<'_>) {
         let limit = sink.remaining();
         self.pick_into(sink);
@@ -911,7 +918,6 @@ unsafe impl Disk for Reserving {
         });
     }
 
-    #[cfg(test)]
     fn drained(&self) -> bool {
         crate::instrument::unmeasured(|| {
             PICK_EVENTS.with_borrow_mut(|events| events.push(PickEvent::Drained(self.drained)));

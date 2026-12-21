@@ -2952,17 +2952,22 @@ fn the_usage_states_the_install_tick_of_the_record_the_lines_and_the_measure_exe
     let [member] = keys(&line["members"]).try_into().unwrap();
     let sentences = [
         format!(
-            "RECORD's warm.{key} is the warm load's install tick the test executable was built with: the entries a \
+            "RECORD's warm.{key} is the warm load's install tick the executable was built with: the entries a \
              lane installs, and the pairs a destination publishes, in one tick."
         ),
         format!(
-            "A measured run starts the cell recipe's measure executable, built with {variable}={value}, whose RECORD \
-             reads {SHIPPED_INSTALL_RUN} there; the publication's run of {publish} and the group bits of {bits} stay \
-             the test build's, so the result is no timing of a shipped build."
+            "A measured run of the start form starts the cell recipe's measure executable, built with \
+             {variable}={value}, whose RECORD reads {SHIPPED_INSTALL_RUN} there; the publication's run of {publish} \
+             and the group bits of {bits} stay the test build's, so that result is no timing of a shipped build."
+        ),
+        format!(
+            "A measured run of a later build starts the recipe's copy of the binary as <binary> measure: the binary \
+             is built outside tests with the shipped tick, publication run and group bits, and its RECORD reads \
+             {SHIPPED_INSTALL_RUN} there."
         ),
         format!(
             "Each MEASURE line carries the same number as members.{member}, its last member: {SHIPPED_INSTALL_RUN} \
-             from the measure executable and {tick} from any other test executable."
+             from the measure executable or the binary and {tick} from any other test executable."
         ),
     ];
     let lines: Vec<&str> = USAGE.lines().collect();
@@ -3715,7 +3720,7 @@ fn a_run_with_no_get_reported_from_the_draining_state_reads_zeros_in_every_phase
     );
     let opens = r#"[{"authority":"fixture","coverage":"harness","fallback":null,"format_version":32772,"generation":3,"open":"cold","owner_file":false,"reason_code":"Open","session":12884901894},{"authority":"fixture","coverage":"harness","fallback":"harness","format_version":32772,"generation":3,"open":"cold","owner_file":true,"reason_code":"Unloadable","session":12884901898},{"authority":"fixture","coverage":"harness","fallback":null,"format_version":32772,"generation":3,"open":"cold","owner_file":false,"reason_code":"Open","session":12884901900}]"#;
     let behind = format!(
-        r#""hugepages":null,"io":null,"judge":null,"kernel_read":"ok","kind":"made","limit":null,"load_end":"0.40 0.50 0.60","load_source":"/proc/loadavg","load_start":"0.10 0.20 0.30","measures":0,"opens":{opens},"release":null,"run":"made-run-1","rustc":{rustc},"samples_sha256":"{a}","seed":6,"shape":null,"targets_sha256":"{b}","teardown":null,"tools_sha256":"{f}","unstopped":null,"verdict":"none","warm":{{"install_run":1048576}},"wc_manifest_sha256":"{c}","workload_sha256":"{workload}"}}"#
+        r#""hugepages":null,"io":null,"judge":null,"kernel_read":"ok","kind":"made","limit":null,"load_end":"0.40 0.50 0.60","load_source":"/proc/loadavg","load_start":"0.10 0.20 0.30","measures":0,"opens":{opens},"release":null,"restart_wait_us":null,"run":"made-run-1","rustc":{rustc},"samples_sha256":"{a}","seed":6,"shape":null,"targets_sha256":"{b}","teardown":null,"tools_sha256":"{f}","unstopped":null,"verdict":"none","warm":{{"install_run":1048576}},"wc_manifest_sha256":"{c}","workload_sha256":"{workload}"}}"#
     );
     assert_eq!(
         end.record.to_string(),

@@ -1,4 +1,4 @@
-//! What the driver's cases share: a small workload of kind `io2` with its tape and its plan, a rig
+//! What the driver's cases share: a small workload of kind `io2-served` with its tape and its plan, a rig
 //! around the stand-in that plants faults and records what the driver asked of the client, and a
 //! reader of the samples file the driver wrote.
 //!
@@ -33,7 +33,7 @@ pub(super) const POPULATION: u64 = 12;
 /// second of saturation. The tape's open section holds 90 rows, half more than the steady phase
 /// takes.
 pub(super) const WORKLOAD: &str = r#"{
- "kind": "io2",
+ "kind": "io2-served",
  "inputs": [],
  "sizes": {
   "object_bytes": [64, 123, 1883, 63],

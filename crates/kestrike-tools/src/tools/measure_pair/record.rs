@@ -8,9 +8,16 @@
 //! SHA-256 of the samples file's bytes as the command read them, in either form, written alike
 //! with `--samples-sha256` and without it: under that flag the command refuses a file whose
 //! bytes have another SHA-256 ahead of the record and creates none, so the member names the
-//! bytes read and does not say that a stated digest was held to them; for a driver's file `run`,
+//! bytes read and does not say that a stated digest was held to them; for a driver's file
+//! `plan_sha256`, where the command was given the run's plan with `--plan` and the plan held:
+//! the SHA-256 of the plan file's bytes, which the command held line by line to the plan that
+//! the workload file's bytes yield for the header's `run`; it names the file the command was
+//! given, and a samples file states no plan that its driver read. A record of a driver's file
+//! without
+//! the member is of a call that was given no plan: its absence states that no plan was held,
+//! and a reader takes it for no pass; for a driver's file `run`,
 //! the header's name of the run, and `members`, the header's members, each as the header states
-//! it, where the hit gate's record holds `samples_sha256` alone of the three: by the digest,
+//! it, where the hit gate's record holds `samples_sha256` alone of the four: by the digest,
 //! the run and the members a reader joins a record to the one file its counts were taken from
 //! and to the records that the run's own programs keep of it, which the command leaves unread;
 //! `seed`;
@@ -58,7 +65,14 @@
 //! flight, the sum of each row's end less its start over the phase's span, as a number of at
 //! most three decimals rounded down, and `null` for a phase that spans no time: the mean a
 //! throughput row is held to, as `rows` states, which stands at or under the run's own count
-//! and so at or under `in_flight_most`; for a driver's file `debug_assertions`, the header's
+//! and so at or under `in_flight_most`; for a driver's file `held_share`, for each of its two
+//! closed-loop phases the share of the phase's slot time, the workload file's `concurrency`
+//! times the phase's span, that its requests held which ended otherwise than the phase's
+//! throughput row expects, each from its start to its end, as a number of at most three
+//! decimals rounded up, and `null` for a phase that spans no time: the share a throughput
+//! row is held to, as `rows` states, written also where the row gives no line, and rounded
+//! up so that a share above the twentieth a line allows never reads at it; for a driver's
+//! file `debug_assertions`, the header's
 //! word on the driver's build, which is `true` for a rehearsal that gives no line; for a
 //! driver's file `counters`, what the phase lines state of the client's port: for each of the
 //! three phases the six counts at its `begin`, read ahead of the phase, and at its `end`, read
@@ -75,14 +89,17 @@
 //! from that rate and the workload file, and `uncapped`, the phase's body bytes a second as
 //! `rows::rate` computes them from the file, which the row's line prints where it stands at
 //! or under the cap, and `null` for a phase that spans no time; for a driver's file
-//! `owner_port`, the sentence that the owner's port is not read; and, for
+//! `owner_port`, the sentence that the owner's port is not read, and behind
+//! it, where the header states one, `caller`, the header's word on how the driver takes the
+//! client's decisions, as the header states it: a record without the member is of a header
+//! without it and states nothing of the caller's form; and, for
 //! the hit gate's form, its `slots`
 //! and under `comparison` the sentence on its byte comparison.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::cap::Caps;
-use super::rows::{ROWS, rate, tallies};
+use super::rows::{ROWS, held_share, rate, tallies};
 use super::run::{
     Form, Run, Stage, in_flight, in_flight_most, numbered, object, risen, thousandths,
 };
@@ -149,12 +166,14 @@ fn figures(latencies: impl Iterator<Item = u64>) -> String {
 }
 
 /// The record of `run`, the run of a samples file whose bytes have the SHA-256 `samples_sha256`,
-/// read beside `wire`, the client class's sustained rate in bits a second with the caps it
-/// gives the workload's mix, where the command was given one.
+/// with `plan_sha256`, the SHA-256 of the plan file the command held for a driver's run, where
+/// it was given one, read beside `wire`, the client class's sustained rate in bits a second
+/// with the caps it gives the workload's mix, where the command was given one.
 pub(super) fn text(
     workload: &Workload,
     run: &Run,
     samples_sha256: &str,
+    plan_sha256: Option<&str>,
     wire: Option<(u64, Caps)>,
 ) -> String {
     let staged = |stage: Stage| {
@@ -229,6 +248,10 @@ pub(super) fn text(
         let mean = thousandths(run.flown_us(stage), span);
         (stage.word().to_owned(), or_null(mean))
     });
+    let shares = closed().map(|(stage, span)| {
+        let share = held_share(workload, run, stage, span);
+        (stage.word().to_owned(), or_null(share))
+    });
     let form = match run.form {
         Form::Driven { .. } => "2",
         Form::Gate { .. } => "\"hit-gate\"",
@@ -256,6 +279,8 @@ pub(super) fn text(
         ("samples_sha256".to_owned(), quoted(samples_sha256)),
     ];
     if let Form::Driven { name, .. } = &run.form {
+        let held = plan_sha256.map(|digest| ("plan_sha256".to_owned(), quoted(digest)));
+        members.extend(held);
         members.push(("run".to_owned(), quoted(name)));
         members.push(("members".to_owned(), numbered(&run.members)));
     }
@@ -276,12 +301,15 @@ pub(super) fn text(
         ("rates".to_owned(), object(rates)),
         ("in_flight".to_owned(), by_stage(&flown)),
     ]);
-    match run.form {
+    match &run.form {
         Form::Driven {
-            debug_assertions, ..
+            debug_assertions,
+            caller,
+            ..
         } => {
             members.push(("in_flight_most".to_owned(), by_stage(&most)));
             members.push(("in_flight_mean".to_owned(), object(means)));
+            members.push(("held_share".to_owned(), object(shares)));
             let built = debug_assertions.to_string();
             members.push(("debug_assertions".to_owned(), built));
             members.push(("counters".to_owned(), counters(run)));
@@ -302,6 +330,9 @@ pub(super) fn text(
                 members.push(("throughput".to_owned(), object(rows)));
             }
             members.push(("owner_port".to_owned(), quoted(OWNER_PORT)));
+            if let Some(caller) = caller {
+                members.push(("caller".to_owned(), quoted(caller)));
+            }
         }
         Form::Gate { slots } => {
             members.push(("slots".to_owned(), slots.to_string()));

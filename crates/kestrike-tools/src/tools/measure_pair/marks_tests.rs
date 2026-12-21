@@ -45,7 +45,8 @@ fn tailed(out: &str, tail: &str) -> String {
 /// the install's digest, a pair whose two digests differ, and an owner's pair that differs
 /// from the client's are each refused by the file's path with the digests the header states,
 /// at exit 1 with standard output empty and no record created; so is a `patches` outside the
-/// member's form, and a header whose `members` name one of the command's marks.
+/// member's form, one that holds a member beside its two and a pair that lacks its commit's
+/// digest among them, and a header whose `members` name one of the command's marks.
 ///
 /// Each line of a file that states no digests carries its mark as a member of the line's
 /// `members`, at the number 1, behind the members the header names: `no_install` where the
@@ -97,6 +98,17 @@ fn a_header_s_patches_refuse_the_file_or_mark_each_line_and_equal_pairs_do_neith
             ),
         ),
         (member(&format!("{{\"client\":{whole}}}")), unformed.clone()),
+        // A member beside the two, and a pair that states one digest and no second.
+        (
+            member(&format!(
+                "{{\"client\":{whole},\"owner\":{whole},\"spare\":0}}"
+            )),
+            unformed.clone(),
+        ),
+        (
+            member(&stated(&format!("{{\"install\":{a}}}"), &whole)),
+            unformed.clone(),
+        ),
         (member(&stated(&whole, "7")), unformed.clone()),
         (
             member(&stated(&pair(&a, &a.to_uppercase()), &whole)),
@@ -190,8 +202,7 @@ fn every_line_of_a_driver_s_file_ends_with_all_of_its_header_s_members() {
     let members = "\"members\":{\"window\":8,\"burst\":64,\"a\":0}";
     lines[0] = lines[0].replace("\"members\":{}", members);
     let tail = ", \"members\": {\"window\": 8, \"burst\": 64, \"a\": 0}}";
-    let two =
-        r#"{"kind":"io2","targets":[{"id":"io2.hit-latency-p99"},{"id":"io2.fill-throughput"}]}"#;
+    let two = r#"{"kind":"io2-served","targets":[{"id":"io2-served.hit-latency-p99"},{"id":"io2-served.fill-throughput"}]}"#;
     let two = desk.put("two.json", two);
     let words = ["--targets", two.to_str().expect("UTF-8")];
     for (words, rows) in [(&[][..], &ROWS[..]), (&words[..], &[ROWS[2], ROWS[6]][..])] {
@@ -200,7 +211,7 @@ fn every_line_of_a_driver_s_file_ends_with_all_of_its_header_s_members() {
         let printed: Vec<&str> = ended.out.lines().collect();
         assert_eq!(printed.len(), rows.len(), "{}", ended.out);
         for (line, row) in printed.iter().zip(rows) {
-            let head = format!("MEASURE {{\"target\": \"io2.{row}\", ");
+            let head = format!("MEASURE {{\"target\": \"io2-served.{row}\", ");
             assert!(line.starts_with(&head) && line.ends_with(tail), "{line}");
             assert_eq!(line.matches("\"members\"").count(), 1, "{line}");
         }
