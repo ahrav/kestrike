@@ -1517,7 +1517,8 @@ impl VolumeEntry {
     /// device hold and the rollout grade each read such an entry as they read no entry of its process, by this
     /// predicate.
     pub fn held_unrefused_load(&self) -> bool {
-        self.metadata != Some(Metadata::Unloadable) && self.held_load()
+        use Metadata::{Collided, MetadataFailed};
+        matches!(self.metadata, Some(Collided | MetadataFailed)) && self.held_load()
     }
 
     /// The entry's fixed encoding in a schema-[`SCHEMA`] report, returned only when [`VolumeEntry::decode`] accepts

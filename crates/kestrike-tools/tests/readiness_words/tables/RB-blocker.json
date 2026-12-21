@@ -1095,7 +1095,7 @@
   {"case": "a_committed_hold_on_a_collided_or_metadata_failed_load_hands_over_its_account",
    "document": "crates/kestrike/src/failover/report.rs",
    "region": [{"after": "pub fn held_unrefused_load(&self) -> bool {"}, {"before": "\n    }\n"}],
-   "in": ["self.metadata != Some(Metadata::Unloadable) && self.held_load()"]},
+   "in": ["matches!(self.metadata, Some(Collided | MetadataFailed)) && self.held_load()"]},
   {"case": "a_committed_hold_on_a_collided_or_metadata_failed_load_hands_over_its_account",
    "document": "crates/kestrike/src/net/owner.rs",
    "region": [{"after": "pub fn refused_load("}, {"before": "\n    }\n"}],
