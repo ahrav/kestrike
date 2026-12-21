@@ -4500,7 +4500,9 @@ fn a_system_library_that_stands_in_the_install_s_libdir_alone_links() {
 /// archive's name and leads to a file outside the copy whose time is older than every run. The
 /// third build runs the script again, whose lines hold no digest, and a fourth with nothing
 /// changed runs none. With the link removed, the fifth runs the script once more and hands on the
-/// record's digest. A build script that named no rerun input for such an archive, or one that
+/// record's digest. A link that leads nowhere under that name then gives no digest at the sixth
+/// build, and the digest again at the seventh, with the link removed. A build script that named no
+/// rerun input for such an archive, or one that
 /// Cargo holds unchanged for a file of an older time, keeps the first build's digest over a link
 /// that takes the outside file; one that named the archive's missing path, which Cargo reruns at
 /// every build, fails at the second build; one that named nothing for an archive that stands
@@ -4562,6 +4564,19 @@ fn an_archive_of_a_bare_name_that_appears_in_the_libdir_reruns_the_script_with_n
         "the archive that was removed ran no script"
     );
     assert!(handed(&fifth, APPLIED), "{fifth}");
+    // A link that leads nowhere stands under that name, and is removed again: each exchange moves
+    // the directory's time, the check holds the entry as a planned archive, and the digest returns.
+    std::os::unix::fs::symlink(warm.tree.0.join("absent"), &bare).unwrap();
+    let (sixth, nowhere) = built();
+    assert_ne!(
+        nowhere, removed,
+        "the link that leads nowhere ran no script"
+    );
+    assert!(handed(&sixth, ""), "{sixth}");
+    std::fs::remove_file(&bare).unwrap();
+    let (seventh, absent) = built();
+    assert_ne!(absent, nowhere, "the link that was removed ran no script");
+    assert!(handed(&seventh, APPLIED), "{seventh}");
 }
 
 #[cfg(not(spdk_sys_asan))]
