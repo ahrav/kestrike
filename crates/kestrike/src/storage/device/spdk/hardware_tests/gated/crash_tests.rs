@@ -10351,7 +10351,8 @@ fn a_cycle_of_a_device_loss_records_it_relays_it_and_is_judged_behind_the_restar
     let commands = |lose: &AtomicBool| {
         let (filled_exit, _) = fill(exercise, &given);
         lose.store(true, Ordering::Release);
-        // The unit is live for two listings while the owner parts, and the owner writes its stop mark as it ends.
+        // The unit is live for two listings while the owner parts. As it ends the owner writes its stop mark,
+        // and its command the failed end record of a tenure that did not stop clean.
         let mut left = 2;
         let leaving = |_: u64| match left {
             0 => Ok(Vec::new()),
@@ -10359,6 +10360,8 @@ fn a_cycle_of_a_device_loss_records_it_relays_it_and_is_judged_behind_the_restar
                 left -= 1;
                 if left == 0 {
                     taken(dir, 1, FIRST_BOOT, true).unwrap();
+                    let failed = end_record(base, 1, Ended::Failed);
+                    state::publish(dir, &record_name("end", 1), failed.as_bytes()).unwrap();
                 }
                 Ok(vec![unit.clone()])
             }
@@ -10396,6 +10399,11 @@ fn a_cycle_of_a_device_loss_records_it_relays_it_and_is_judged_behind_the_restar
         marked(dir, FIRST_BOOT),
         Err(MARKED.to_owned()),
         "the mark that stood as the unit ended stands behind loss, which clears none"
+    );
+    assert_eq!(
+        super::super::cell::exercise::end_status(dir, 1, base),
+        Ok(Some(1)),
+        "premise: the restart and its checks stand beside the failed end record of the lost tenure"
     );
     let refused = taken(dir, 2, FIRST_BOOT, true).unwrap_err();
     assert!(
@@ -10776,6 +10784,15 @@ fn loss_exits_0_behind_a_record_and_an_ended_unit_and_1_with_no_line_at_its_limi
         );
         publish(&record_name(kind, 1), &stood);
     }
+    // An open record of the last start that is refused refuses the listing of the cycle's opens.
+    let stood = std::fs::read(dir.join(record_name("open", 1))).unwrap();
+    publish(&record_name("open", 1), b"{}\n");
+    assert_eq!(
+        lost(base, ended, (&mut clock_us, 60), None),
+        (1, none.clone()),
+        "a refused open record of the last start: its loss record is not relayed, exit 1 with no line"
+    );
+    publish(&record_name("open", 1), &stood);
     // A start history that the standing stop refuses in its final scan is a wait that failed, behind the release.
     publish(&record_name("open", 2), b"{}\n");
     assert_eq!(
