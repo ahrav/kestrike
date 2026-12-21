@@ -1,10 +1,14 @@
 //! These cases run [`SpdkDisk`]'s submit, pick, timeout callback and stop through the pinned SPDK library on
-//! the library's NVMe-oF TCP target with a memory disk.
+//! one of two stand-ins: the library's NVMe-oF TCP target with a memory disk, or the library's vfio-user target,
+//! which presents the same memory disk as a PCIe function. On the vfio-user target the client reads and writes
+//! the controller's registers, rings its doorbells and shares its queue and data memory with the target.
 //!
 //! [`StandIn`] implements [`Native`] by mapping the scripted driver's handles to the live controller, namespace
 //! and qpair in [`LIVE`] and calling [`Spdk`]. [`attach`] connects by the transport ID in
-//! `KESTRIKE_OUTSIDE_STANDIN`, derives the limits with [`NamespaceFacts::limits`] from the live namespace and
-//! opens the qpair with those limits' sizes.
+//! `KESTRIKE_OUTSIDE_STANDIN` and derives the limits with [`NamespaceFacts::limits`] from the live namespace.
+//! It opens the qpair with `limits.io_queue_size` entries, or with `KESTRIKE_OUTSIDE_STANDIN_QUEUE` entries
+//! when that variable is set. When the transport ID contains `VFIOUSER`, [`attach`] allocates the arena from
+//! SPDK-registered memory that the target maps.
 //!
 //! `KESTRIKE_OUTSIDE_STANDIN_CASE` selects the live case. Each case runs alone because the SPDK environment
 //! starts once per process.
@@ -19,6 +23,7 @@
 //!
 //! `KESTRIKE_OUTSIDE_STANDIN_SPLIT=1` sets [`SPLIT_AT_GRANT`] before [`attach`] computes the namespace limits.
 //! `KESTRIKE_OUTSIDE_STANDIN_DEPTH` is the requested depth, 16 when unset.
+//! `KESTRIKE_OUTSIDE_STANDIN_QUEUE` is the qpair's size in entries, `limits.io_queue_size` when unset.
 
 use std::alloc::{Layout, alloc_zeroed};
 use std::cell::Cell;
@@ -38,12 +43,18 @@ use super::super::identify::TransferLimits;
 use super::super::identify_fixture::{EBS, Fields, NVME_CD01, facts};
 use super::super::profile::{AtomicsRefusal, DeriveRefusal, PersistenceProfile};
 use super::super::status::{Classification, DeviceStatus};
-use super::super::{IO_UNIT, PoolKind};
+use super::super::{BufferArena, BufferConfig, IO_UNIT, PoolKind, PoolSpec};
 use super::admin::AdminRequest;
 use super::disk::{SCRIPTED_CTRLR, SCRIPTED_NS, SCRIPTED_QPAIR, SpdkDisk};
-use super::limits::{Limits, MAX_COMMAND, NamespaceFacts, SPLIT_AT_GRANT, children};
+use super::limits::{
+    Limits, MAX_COMMAND, NamespaceFacts, SPLIT_AT_GRANT, children, completion_cap,
+};
 use super::native::{Native, Spdk};
 use crate::native::Unregistered;
+use crate::storage::ledger::EngineBudget;
+use crate::storage::os::{HugepageSize, OsCode, Platform};
+use crate::storage::placement::{NodeMask, Topology};
+use crate::storage::test_platform::TestPlatform;
 
 /// The live controller, namespace and qpair behind the scripted driver's handles.
 #[derive(Clone, Copy)]
@@ -338,6 +349,36 @@ unsafe impl Native for StandIn {
 const ARENA_BYTES: usize = 16 << 20;
 const TERMINAL_WAIT: Duration = Duration::from_secs(10);
 
+unsafe extern "C" {
+    /// Returns `size` zeroed bytes aligned to `align` from the memory the SPDK environment registered, or null.
+    fn spdk_dma_zmalloc(size: usize, align: usize, unused: *mut u64) -> *mut c_void;
+}
+
+const TWO_MIB: usize = 2 << 20;
+
+thread_local! {
+    /// The start address and byte length from this thread's last call to `spdk_mem_register`, regardless of its
+    /// return value.
+    static REGISTERED: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
+}
+
+unsafe extern "C" fn register_segments(
+    list: *const sys::rte_memseg_list,
+    _arg: *mut c_void,
+) -> i32 {
+    // SAFETY: `rte_memseg_list_walk` passes a live list, whose `base_va` and `len` name its reserved range.
+    let (base, len) = unsafe { ((*list).__bindgen_anon_1.base_va, (*list).len) };
+    let first = base.addr().next_multiple_of(TWO_MIB);
+    let whole = (base.addr() + len).saturating_sub(first) / TWO_MIB * TWO_MIB;
+    // SAFETY: `first` and `whole` name the 2 MiB chunks that lie inside the list's reserved range.
+    let registered = unsafe { sys::spdk_mem_register(base.with_addr(first), whole) };
+    println!(
+        "MEMORY base={base:?} len={len} first={first:#x} whole={whole} registered={registered}"
+    );
+    REGISTERED.set((first, whole));
+    registered
+}
+
 fn target_read_and_write_commands() -> (u64, u64) {
     let rpc = std::env::var("KESTRIKE_OUTSIDE_STANDIN_RPC").expect("the target's RPC socket");
     let mut stream = UnixStream::connect(rpc).expect("the RPC socket connects");
@@ -408,6 +449,8 @@ struct Attached {
     facts: NamespaceFacts,
     limits: Limits,
     pool: u32,
+    entries: u32,
+    mapped: bool,
     arena: NonNull<u8>,
 }
 
@@ -497,6 +540,19 @@ fn attach(name: &str) -> Attached {
     let started = unsafe { sys::spdk_env_init(&env) };
     assert_eq!(started, 0, "the environment starts");
     let text = std::env::var("KESTRIKE_OUTSIDE_STANDIN").expect("the target's transport ID");
+    let mapped = text.contains("VFIOUSER");
+    if mapped {
+        // SAFETY: `register_segments` uses only the live list supplied by `rte_memseg_list_walk`, so the
+        // callback argument may be null.
+        let registered =
+            unsafe { sys::rte_memseg_list_walk(Some(register_segments), std::ptr::null_mut()) };
+        assert_eq!(registered, 0, "the environment's memory registers");
+        // `register_segments` registers only complete, aligned 2 MiB chunks.
+        // SAFETY: `spdk_dma_zmalloc` returns null on failure; a successful allocation remains live until freed.
+        let tail = unsafe { spdk_dma_zmalloc(2 * TWO_MIB, 4096, std::ptr::null_mut()) };
+        println!("MEMORY tail={tail:?}");
+        assert!(!tail.is_null(), "the tail allocates");
+    }
     let text = CString::new(text).expect("a transport ID");
     let mut trid = sys::spdk_nvme_transport_id::default();
     let mut opts = sys::spdk_nvme_ctrlr_opts::default();
@@ -517,7 +573,8 @@ fn attach(name: &str) -> Attached {
         let limits = facts.limits(depth).expect("the namespace backs the driver");
         assert!(!SPLIT_AT_GRANT.get() || limits.transfer == MAX_COMMAND);
         let mut sized = defaults;
-        sized.io_queue_size = limits.io_queue_size;
+        sized.io_queue_size =
+            requested("KESTRIKE_OUTSIDE_STANDIN_QUEUE").unwrap_or(limits.io_queue_size);
         sized.io_queue_requests = match requested("KESTRIKE_OUTSIDE_STANDIN_POOL") {
             Some(0) => limits.io_queue_requests,
             Some(pool) => pool,
@@ -530,12 +587,13 @@ fn attach(name: &str) -> Attached {
             Handles { ctrlr, ns, qpair },
             facts,
             limits,
-            sized.io_queue_requests,
+            (sized.io_queue_requests, sized.io_queue_size),
         )
     };
+    let (pool, entries) = pool;
     LIVE.set(Some(handles));
     println!(
-        "FACTS split={} grant={} boundary={} sector={} queue={} transfer={} depth={} reserved_requests={} pool={pool}",
+        "FACTS split={} grant={} boundary={} sector={} queue={} entries={entries} transfer={} depth={} reserved_requests={} pool={pool}",
         SPLIT_AT_GRANT.get(),
         facts.max_transfer,
         facts.boundary,
@@ -546,8 +604,24 @@ fn attach(name: &str) -> Attached {
         limits.io_queue_requests,
     );
     let layout = Layout::from_size_align(ARENA_BYTES, 4096).expect("a layout");
-    // SAFETY: `layout` has the positive size `ARENA_BYTES`.
-    let arena = NonNull::new(unsafe { alloc_zeroed(layout) }).expect("the arena allocates");
+    let arena = if mapped {
+        // SAFETY: the environment started on this thread, and the call returns null or `ARENA_BYTES` zeroed bytes
+        // aligned to 4096 that stay allocated for the process's life.
+        unsafe { spdk_dma_zmalloc(ARENA_BYTES, 4096, std::ptr::null_mut()) }.cast::<u8>()
+    } else {
+        // SAFETY: `layout` has the positive size `ARENA_BYTES`.
+        unsafe { alloc_zeroed(layout) }
+    };
+    let arena = NonNull::new(arena).expect("the arena allocates");
+    if mapped {
+        let (first, whole) = REGISTERED.get();
+        let at = arena.addr().get();
+        println!("MEMORY arena={at:#x}");
+        assert!(
+            first <= at && at + ARENA_BYTES <= first + whole,
+            "the arena lies in the registered chunks"
+        );
+    }
     let mut disk = SpdkDisk::<StandIn>::scripted(&format!("standin:{name}"), limits);
     disk.mark_verified(DmaRange::new(arena, 0, 4096));
     Attached {
@@ -555,6 +629,8 @@ fn attach(name: &str) -> Attached {
         facts,
         limits,
         pool,
+        entries,
+        mapped,
         arena,
     }
 }
@@ -767,6 +843,7 @@ fn stop_calls(disk: &mut SpdkDisk<'_, StandIn>) -> Vec<QuiesceStatus> {
 
 fn a_killed_target_turns_the_driver_gone_with_its_commands_outstanding() {
     let mut attached = attach("lost");
+    watch_timeouts();
     signal_target("-STOP");
     let mut answers = Vec::new();
     for index in 0..2_u64 {
@@ -777,11 +854,38 @@ fn a_killed_target_turns_the_driver_gone_with_its_commands_outstanding() {
     let sent = pick_until(&mut attached.disk, 2, Duration::from_millis(300));
     signal_target("-KILL");
     let delivered = pick_until(&mut attached.disk, 2 - sent.len(), Duration::from_secs(3));
+    let reported = TIMED_OUT.take();
+    for cid in &reported {
+        attached.disk.report_timeout(*cid);
+    }
+    let (counted, _) = attached.disk.timeouts();
+    println!(
+        "LOST timeout_reports={} counted={counted} threshold_us={IO_TIMEOUT_US}",
+        reported.len()
+    );
     let witness = attached.disk.witness();
     // SAFETY: The command has exclusive access to the 4096 arena bytes at 8192 until refusal or completion.
     let later = unsafe { attached.submit(false, 2, 8192, 4096, 8192) };
+    // SAFETY: the controller behind the scripted handle is connected and this thread makes every call on it.
+    let (cc, csts) =
+        unsafe { StandIn::registers(std::ptr::without_provenance_mut(SCRIPTED_CTRLR)) };
+    let mut further = 0;
+    let filled = loop {
+        let at = (3 + further) * 4096;
+        // SAFETY: the case leaves the 4096 arena bytes at `at` untouched from this submit on.
+        let next = unsafe { attached.submit(false, 3 + further as u64, at as u64, 4096, at) };
+        if next.is_err() || further == 64 {
+            break next;
+        }
+        further += 1;
+    };
     println!(
-        "LOST answers={:?} terminals_before_kill={} terminals_after_kill={:?} lost={} event={:?} accepted={} staged={} certified={} strays={} later={}",
+        "LOST further_accepts={further} then={} depth={}",
+        answer(filled),
+        attached.limits.depth
+    );
+    println!(
+        "LOST answers={:?} terminals_before_kill={} terminals_after_kill={:?} lost={} event={:?} accepted={} staged={} certified={} strays={} later={} cc={cc:#x} csts={csts:#x}",
         answers
             .iter()
             .map(|result| answer(*result))
@@ -813,7 +917,12 @@ fn a_killed_target_turns_the_driver_gone_with_its_commands_outstanding() {
     );
     let detached = attached.disk.detach(&Unregistered::scripted()).is_ok();
     println!("LOST detach={detached}");
-    assert!(sent.is_empty() && delivered.is_empty() && later.is_err());
+    assert!(sent.is_empty() && delivered.is_empty());
+    assert_eq!(
+        later.is_err(),
+        !attached.mapped,
+        "the driver refuses the next submit over TCP and accepts it on the PCIe-shaped queue"
+    );
 }
 
 fn a_stop_of_a_live_controller_reports_its_register_reads() {
@@ -892,6 +1001,110 @@ fn the_health_log_page_reads_through_the_native_log_page_call() {
     assert!(status.is_some(), "the command completes");
 }
 
+const CONTRACT_POOLS: [PoolSpec; 3] = [
+    PoolSpec {
+        kind: PoolKind::ReadResponse,
+        count: 8,
+        buffer_len: 16_384,
+    },
+    PoolSpec {
+        kind: PoolKind::ReceiveWrite,
+        count: 8,
+        buffer_len: 16_384,
+    },
+    PoolSpec {
+        kind: PoolKind::Maintenance,
+        count: 1,
+        buffer_len: 4096,
+    },
+];
+
+struct Registered(TestPlatform);
+
+// SAFETY: `map_hugepages` returns `len` zeroed bytes from `spdk_dma_zmalloc`, aligned to the hugepage size, and
+// `unmap` leaves that allocation in place.
+unsafe impl Platform for Registered {
+    fn page_size(&self) -> Result<usize, OsCode> {
+        self.0.page_size()
+    }
+
+    fn map_inaccessible(&self, len: usize) -> Result<NonNull<u8>, OsCode> {
+        self.0.map_inaccessible(len)
+    }
+
+    fn map_hugepages(&self, len: usize, size: HugepageSize) -> Result<NonNull<u8>, OsCode> {
+        // SAFETY: `spdk_dma_zmalloc` returns null on failure; a successful allocation remains live until freed.
+        let base = unsafe { spdk_dma_zmalloc(len, size.bytes(), std::ptr::null_mut()) };
+        NonNull::new(base.cast::<u8>()).ok_or(OsCode(12))
+    }
+
+    unsafe fn advise_huge_pages(&self, base: NonNull<u8>, len: usize) -> Result<(), OsCode> {
+        // SAFETY: the caller satisfies `Platform::advise_huge_pages`'s preconditions for `base` and `len`.
+        unsafe { self.0.advise_huge_pages(base, len) }
+    }
+
+    unsafe fn advise_normal_pages(&self, base: NonNull<u8>, len: usize) -> Result<(), OsCode> {
+        // SAFETY: the caller satisfies `Platform::advise_normal_pages`'s preconditions for `base` and `len`.
+        unsafe { self.0.advise_normal_pages(base, len) }
+    }
+
+    unsafe fn protect_read_write(&self, base: NonNull<u8>, len: usize) -> Result<(), OsCode> {
+        // SAFETY: the caller satisfies `Platform::protect_read_write`'s preconditions for `base` and `len`.
+        unsafe { self.0.protect_read_write(base, len) }
+    }
+
+    unsafe fn populate_write(&self, base: NonNull<u8>, len: usize) -> Result<(), OsCode> {
+        // SAFETY: the caller satisfies `Platform::populate_write`'s preconditions for `base` and `len`.
+        unsafe { self.0.populate_write(base, len) }
+    }
+
+    unsafe fn residency(
+        &self,
+        base: NonNull<u8>,
+        len: usize,
+        status: &mut [u8],
+    ) -> Result<(), OsCode> {
+        // SAFETY: the caller satisfies `Platform::residency`'s preconditions for `base`, `len` and `status`.
+        unsafe { self.0.residency(base, len, status) }
+    }
+
+    unsafe fn unmap(&self, _base: NonNull<u8>, _len: usize) -> Result<(), OsCode> {
+        Ok(())
+    }
+
+    fn topology(&self) -> Result<Topology, OsCode> {
+        self.0.topology()
+    }
+
+    unsafe fn bind(&self, base: NonNull<u8>, len: usize, nodes: &NodeMask) -> Result<(), OsCode> {
+        // SAFETY: the caller satisfies `Platform::bind`'s preconditions for `base` and `len`.
+        unsafe { self.0.bind(base, len, nodes) }
+    }
+
+    unsafe fn check_bound(
+        &self,
+        base: NonNull<u8>,
+        len: usize,
+        nodes: &NodeMask,
+    ) -> Result<(), OsCode> {
+        // SAFETY: the caller satisfies `Platform::check_bound`'s preconditions for `base` and `len`.
+        unsafe { self.0.check_bound(base, len, nodes) }
+    }
+
+    unsafe fn page_node(&self, page: NonNull<u8>) -> Result<usize, OsCode> {
+        // SAFETY: the caller satisfies `Platform::page_node`'s preconditions for `page`.
+        unsafe { self.0.page_node(page) }
+    }
+
+    fn clock_resolution(&self) -> Result<u64, OsCode> {
+        self.0.clock_resolution()
+    }
+
+    fn now_ticks(&self) -> Option<u64> {
+        self.0.now_ticks()
+    }
+}
+
 fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
     match (
         payload.downcast_ref::<&str>(),
@@ -903,9 +1116,23 @@ fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
     }
 }
 
-fn the_shared_disk_contract_runs_to_its_stop_proof_on_a_live_controller() {
-    let mut attached = attach("contract");
-    let arena = Box::leak(Box::new(super::super::sim_tests::arena()));
+fn contract_arena<P: Platform>(platform: P) -> &'static BufferArena<P> {
+    let validated = BufferConfig {
+        hugepage: HugepageSize::TwoMiB,
+        nodes: NodeMask::from_nodes(&[0]).expect("node 0"),
+        pools: &CONTRACT_POOLS,
+    }
+    .validate()
+    .expect("a buffer configuration");
+    let arena = BufferArena::initialize(&validated, platform, &mut EngineBudget::new(usize::MAX))
+        .expect("the contract's arena");
+    Box::leak(Box::new(arena))
+}
+
+fn contract_failure<P: Platform>(
+    attached: &mut Attached,
+    arena: &'static BufferArena<P>,
+) -> Option<String> {
     let probe = arena
         .acquire(PoolKind::ReceiveWrite)
         .expect("a write buffer");
@@ -926,7 +1153,18 @@ fn the_shared_disk_contract_runs_to_its_stop_proof_on_a_live_controller() {
             );
         }
     }));
-    let failure = outcome.err().map(|payload| panic_text(payload.as_ref()));
+    outcome.err().map(|payload| panic_text(payload.as_ref()))
+}
+
+fn the_shared_disk_contract_runs_to_its_stop_proof_on_a_live_controller() {
+    let mut attached = attach("contract");
+    let failure = if attached.mapped {
+        let arena = contract_arena(Registered(TestPlatform::heap(4096)));
+        contract_failure(&mut attached, arena)
+    } else {
+        let arena = contract_arena(TestPlatform::heap(4096));
+        contract_failure(&mut attached, arena)
+    };
     let witness = attached.disk.witness();
     println!(
         "CONTRACT depth={} failure={failure:?} lost={} event={:?} accepted={} staged={} strays={} report={:?}",
@@ -938,12 +1176,155 @@ fn the_shared_disk_contract_runs_to_its_stop_proof_on_a_live_controller() {
         witness.strays,
         witness.stop,
     );
-    assert_eq!(failure.as_deref(), Some("the device proved its stop"));
+    if attached.mapped {
+        assert_eq!(failure, None, "the contract holds whole");
+    } else {
+        assert_eq!(failure.as_deref(), Some("the device proved its stop"));
+    }
+}
+
+fn watch_timeouts() {
+    // SAFETY: `attach` connected the controller in `LIVE`, and `record_timeout` uses only its `cid` argument.
+    unsafe {
+        Spdk::register_timeout(
+            live().ctrlr,
+            IO_TIMEOUT_US,
+            ADMIN_TIMEOUT_US,
+            Some(record_timeout),
+            std::ptr::null_mut(),
+        );
+    }
+}
+
+fn device_commands(start: u64, len: u32, grant: u32, boundary: u64) -> usize {
+    let (mut at, end, mut count) = (start, start + u64::from(len), 0);
+    while at < end {
+        let piece = match boundary {
+            0 => end,
+            _ => ((at / boundary + 1) * boundary).min(end),
+        };
+        count += (piece - at).div_ceil(u64::from(grant)) as usize;
+        at = piece;
+    }
+    count
+}
+
+fn each_run_of_the_whole_depth_holds_a_tracker() {
+    let mut attached = attach("trackers");
+    watch_timeouts();
+    let (depth, transfer) = (attached.limits.depth as usize, attached.limits.transfer);
+    let shift = u64::from(requested("KESTRIKE_OUTSIDE_STANDIN_SHIFT").unwrap_or(0));
+    let boundary = u64::from(attached.facts.boundary) * u64::from(attached.facts.sector_size);
+    let trackers = (attached.entries - completion_cap(attached.entries)) as usize;
+    signal_target("-STOP");
+    let (mut accepted, mut runs) = (0, 0);
+    for index in 0..depth {
+        let at = index * transfer as usize;
+        // SAFETY: the case leaves the `transfer` arena bytes at `at` untouched until the command's terminal.
+        let answer =
+            unsafe { attached.submit(false, index as u64, at as u64 + shift, transfer, at) };
+        accepted += usize::from(answer.is_ok());
+        runs += device_commands(
+            at as u64 + shift,
+            transfer,
+            attached.facts.max_transfer,
+            boundary,
+        );
+    }
+    let held = pick_until(
+        &mut attached.disk,
+        accepted,
+        Duration::from_micros(4 * IO_TIMEOUT_US),
+    );
+    let reported = TIMED_OUT.take();
+    for cid in &reported {
+        attached.disk.report_timeout(*cid);
+    }
+    let (counted, _) = attached.disk.timeouts();
+    signal_target("-CONT");
+    let terminals = pick_until(&mut attached.disk, accepted - held.len(), TERMINAL_WAIT);
+    println!(
+        "TRACKERS entries={} trackers={trackers} depth={depth} shift={shift} runs={runs} accepted={accepted} terminals_while_stopped={} reported={} counted={counted} terminals={} success={} reports_at_end={} lost={}",
+        attached.entries,
+        held.len(),
+        reported.len(),
+        terminals.len(),
+        succeeded(&terminals, transfer),
+        TIMED_OUT.with_borrow(Vec::len),
+        attached.disk.lost(),
+    );
+    assert!(accepted == depth && held.is_empty());
+    assert_eq!(
+        reported.len(),
+        trackers.min(runs),
+        "each run that holds a tracker draws one report"
+    );
+    if attached.entries == attached.limits.io_queue_size {
+        assert_eq!(
+            reported.len(),
+            runs,
+            "at the limits' queue size each run of the whole depth holds a tracker"
+        );
+    }
+    assert!(
+        terminals.len() == accepted && succeeded(&terminals, transfer) && !attached.disk.lost()
+    );
+}
+
+fn a_stop_with_commands_outstanding_reports_what_it_leaves() {
+    let mut attached = attach("held");
+    let transfer = attached.limits.transfer;
+    let mut answers = Vec::new();
+    for (index, (write, len)) in [(true, 4096), (true, 4096), (false, transfer)]
+        .into_iter()
+        .enumerate()
+    {
+        let at = index * MAX_COMMAND as usize;
+        // SAFETY: the case leaves the `len` arena bytes at `at` untouched from this submit on.
+        answers.push(unsafe { attached.submit(write, index as u64, at as u64, len, at) });
+    }
+    let early = pick_until(&mut attached.disk, 3, Duration::from_millis(200));
+    let before = attached.disk.witness();
+    let started = Instant::now();
+    let stops = stop_calls(&mut attached.disk);
+    let stopped = stops
+        .iter()
+        .position(|status| *status == QuiesceStatus::Stopped);
+    let after = attached.disk.witness();
+    let late = pick_until(&mut attached.disk, 3, Duration::from_millis(300));
+    println!(
+        "HELD answers={:?} terminals_before_stop={} accepted_before={} first={:?} last={:?} stopped_at={stopped:?} stop_ms={} report={:?} accepted_after={} staged_after={} terminals_after_stop={:?}",
+        answers
+            .iter()
+            .map(|result| answer(*result))
+            .collect::<Vec<_>>(),
+        early.len(),
+        before.accepted,
+        stops[0],
+        stops[STOP_CALLS - 1],
+        started.elapsed().as_millis(),
+        after.stop,
+        after.accepted,
+        after.staged,
+        statuses(&late),
+    );
+    let detached = attached.disk.detach(&Unregistered::scripted()).is_ok();
+    println!("HELD detach={detached}");
+    assert!(answers.iter().all(Result::is_ok));
+    assert_eq!(detached, stopped.is_some());
 }
 
 type LiveCase = (&'static str, fn());
 
-const LIVE_CASES: [LiveCase; 7] = [
+const LIVE_CASES: [LiveCase; 9] = [
+    (
+        "each_run_of_the_whole_depth_holds_a_tracker",
+        each_run_of_the_whole_depth_holds_a_tracker,
+    ),
+    (
+        "a_stop_with_commands_outstanding_reports_what_it_leaves",
+        a_stop_with_commands_outstanding_reports_what_it_leaves,
+    ),
     (
         "the_driver_reads_back_what_it_wrote_on_a_live_controller",
         the_driver_reads_back_what_it_wrote_on_a_live_controller,
