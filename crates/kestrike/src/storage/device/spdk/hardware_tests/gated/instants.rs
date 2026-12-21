@@ -262,7 +262,7 @@ impl Given {
     }
 
     /// `streams` holds the stream of a `streaming` start to its domain, as [`stream_admitted`] does; a held
-    /// instant and none hold no stream.
+    /// instant, `loss` and none hold no stream.
     ///
     /// # Errors
     ///

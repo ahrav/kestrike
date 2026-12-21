@@ -1532,7 +1532,8 @@ pub(super) fn misses(
 /// acknowledgment. A start that was armed with `loss` and left its loss record is read by that record, of the
 /// turn of the loss, in the hold's record's place: it rules the invalidation out where its session wrote the
 /// pattern's last ledger row and the loss record counts `taken` equal to `acked` and `acked` equal to that
-/// session's rows. The owner's answer of such a start, which is of an earlier turn, and the count of device
+/// session's rows. The owner's answer of such a start, which is of the turn of the loss or of an earlier one,
+/// and the count of device
 /// operations outstanding are not read: an invalidation that the wire took can stand with none outstanding.
 ///
 /// The member `taken` shows an invalidation that the wire carried and ended with no acknowledgment, late or
@@ -1590,7 +1591,8 @@ pub(super) enum Lacking {
 /// ledger that one row: the owner acknowledged the act, and its journal record lies inside the persisted prefix.
 /// Every other record, and an absent one, names no such act. The two counts are [`Interrupted::acked`] and
 /// [`Interrupted::owed`]: for a start that was armed with `loss` and left its loss record they are the counts
-/// of the turn of the loss, so the owner's answer of such a start, which is of a turn ahead of the loss, names
+/// of the turn of the loss, so the owner's answer of such a start, which is of that turn or of an earlier one,
+/// names
 /// no act beside a loss record that counts otherwise.
 pub(super) fn owing(
     pattern: &Pattern,
