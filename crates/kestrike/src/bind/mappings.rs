@@ -402,7 +402,8 @@ pub enum MappingsError {
     Boot,
 }
 
-/// The cause a record write carries when the entry it checked is another file than the one it wrote. The write
+/// The cause a record write carries when the entry it checked is another file than the one it wrote, or than the
+/// one its caller read. The write
 /// reports it as the payload of its `io::Error`, so a caller tells these refusals from every other error of the
 /// same kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -415,6 +416,18 @@ pub(crate) enum Unconfirmed {
     /// may have taken the record's name after the rename. The write reports this cause in an error of kind
     /// `Other`.
     Installed,
+    /// Ahead of the rename the record's name linked another file than the one the caller read there, or none.
+    /// The write made no rename and nothing of it is staged: it unlinked its staging file, or found the staging
+    /// name linking nothing or another file than its own. The entry at the record's name stands as it stood.
+    /// Only [`Mappings::write_kept_over`] returns it, in an error of kind `NotFound`.
+    Displaced,
+    /// The refusal of [`Displaced`](Self::Displaced) with its cleanup unconfirmed: the look at the staging name,
+    /// or the unlink of the staging file, failed with the kind this carries. The write made no rename and the
+    /// entry at the record's name stands as it stood, and the write's staging file may stand under the staging
+    /// name. A staged watermark that holds marks beside an absent log is kept by the sweep of the log's next
+    /// open, which is refused over it. Only [`Mappings::write_kept_over`] returns it, in an error of kind
+    /// `NotFound`.
+    DisplacedUncleared(io::ErrorKind),
 }
 
 impl Unconfirmed {
@@ -427,6 +440,7 @@ impl Unconfirmed {
         let kind = match self {
             Self::Staging => io::ErrorKind::InvalidData,
             Self::Installed => io::ErrorKind::Other,
+            Self::Displaced | Self::DisplacedUncleared(_) => io::ErrorKind::NotFound,
         };
         io::Error::new(kind, self)
     }
@@ -437,6 +451,14 @@ impl std::fmt::Display for Unconfirmed {
         f.write_str(match self {
             Self::Staging => "the staging name links another file than the one written",
             Self::Installed => "the record's name links another file than the one written",
+            Self::Displaced => "the record's name links another file than the one read, or none",
+            Self::DisplacedUncleared(failed) => {
+                return write!(
+                    f,
+                    "the record's name links another file than the one read, or none, and the write's staging \
+                     file may stand: its cleanup failed ({failed})"
+                );
+            }
         })
     }
 }
@@ -474,6 +496,15 @@ thread_local! {
     /// Tests use `LINKED` to act once between `Self::linked` and the pre-rename `directory.links` check in
     /// `installed_in`.
     pub(crate) static LINKED: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+    /// A case sets `MODE_KEPT` for the next private write on this thread: the change of its unnamed staging
+    /// file's mode returns success and changes nothing, as on a file system that takes no mode.
+    pub(crate) static MODE_KEPT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// A case scripts the errno of the next look at the staging name that the cleanup behind a refused
+    /// publication makes on this thread: the look fails with it ahead of the call.
+    pub(crate) static CLEANUP_LOOK_ERRNO: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
+    /// A case scripts the errno of the next unlink of the staging file that the same cleanup makes on this
+    /// thread: the unlink fails with it ahead of the call, so the staging file stands.
+    pub(crate) static CLEANUP_UNLINK_ERRNO: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
 }
 
 /// The record directory's file system must support `O_TMPFILE`.
@@ -903,20 +934,51 @@ impl Mappings {
     /// the rename. After the rename succeeds, `write_kept` checks the record's name once. A confirmation error
     /// takes precedence even if the subsequent directory sync also fails.
     pub(crate) fn write_kept(path: &Path, bytes: &[u8]) -> io::Result<File> {
-        Self::kept(path, bytes, false)
+        Self::kept(path, bytes, false, None)
     }
 
-    /// `write_private` runs the steps of [`write_kept`](Self::write_kept) and sets the staging file's mode to 0600
-    /// before the rename.
+    /// `write_private` runs the steps of [`write_kept`](Self::write_kept) and, ahead of the write, sets the
+    /// unnamed staging file's mode to 0600 and reads it back on the same descriptor. The file it publishes read
+    /// mode 0600 at that look, and the write holds the mode against no change behind it.
+    ///
+    /// # Errors
+    ///
+    /// Beside the errors of [`write_kept`](Self::write_kept), the error of the change of mode or of the read
+    /// behind it, and `PermissionDenied` where the mode does not read back as 0600, as on a file system that
+    /// takes no mode. Each leaves the record's name as it stood, with nothing staged.
     pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> io::Result<File> {
-        Self::kept(path, bytes, true)
+        Self::kept(path, bytes, true, None)
     }
 
-    fn kept(path: &Path, bytes: &[u8], private: bool) -> io::Result<File> {
+    /// Replaces the file at `path` with `bytes` as [`write_private`](Self::write_private) does, for a caller that
+    /// replaces the file it read at `path`: the write makes its rename only where the record's name, in the
+    /// directory the write holds, links `read`. A caller whose bytes are a conversion of what it read takes this
+    /// write, so a file that another writer put at `path` behind the read is left in place.
+    ///
+    /// The look at the record's name and the rename are two calls: an entry that takes the name between them is
+    /// replaced, as [`write_kept`](Self::write_kept) replaces it.
+    ///
+    /// # Errors
+    ///
+    /// Beside the errors of [`write_private`](Self::write_private), an error of kind `NotFound` where, behind the
+    /// staging file's sync, the record's name links another file than `read` or links none. The write then
+    /// makes no rename. The error carries [`Unconfirmed::Displaced`] where nothing of the write is staged: it
+    /// unlinked its staging file, or found the staging name linking that file no longer. It carries
+    /// [`Unconfirmed::DisplacedUncleared`], with the kind of the failure, where the look at the staging name or
+    /// the unlink failed: the staging file may then stand, and the sweep of the watermark log's next open keeps
+    /// a staged file that holds marks beside an absent log, over which that open is refused.
+    pub(crate) fn write_kept_over(path: &Path, bytes: &[u8], read: &File) -> io::Result<File> {
+        Self::kept(path, bytes, true, Some(read))
+    }
+
+    /// The write of [`write_kept`](Self::write_kept); with `private` that of
+    /// [`write_private`](Self::write_private), and with `read` as well that of
+    /// [`write_kept_over`](Self::write_kept_over).
+    fn kept(path: &Path, bytes: &[u8], private: bool, read: Option<&File>) -> io::Result<File> {
         let (parent, name) = HeldDirectory::split(path)?;
         check_record_name(name)?;
         let directory = HeldDirectory::open(parent)?;
-        let file = Self::installed_in(&directory, name, bytes, private)?;
+        let file = Self::installed_in(&directory, name, bytes, private, read)?;
         let installed = directory.links(name, &file);
         let synced = Self::synced(step(RecordStep::DirectoryOpen, move || {
             directory.readable()
@@ -933,7 +995,7 @@ impl Mappings {
         name: &OsStr,
         bytes: &[u8],
     ) -> io::Result<()> {
-        let file = Self::installed_in(directory, name, bytes, false)?;
+        let file = Self::installed_in(directory, name, bytes, false, None)?;
         let installed = directory.links(name, &file);
         Self::confirmed(installed, Self::sync_in(directory))
     }
@@ -942,28 +1004,46 @@ impl Mappings {
     /// even after a crash. If another entry takes the staging name after the identity check, the rename installs
     /// that entry at `name`.
     ///
+    /// With `private`, the staging file's mode is set to `0o600` on its unnamed descriptor and read back there,
+    /// ahead of the write and the link, whatever the process's umask took from the mode its create asked for. The
+    /// installed record read mode `0o600` at that look, and the write holds the mode against no change behind
+    /// it.
+    ///
+    /// With `read`, the file the caller read at `name`, the rename runs only where `name` links that file behind
+    /// the staging file's sync. That look and the rename are two calls as well.
+    ///
     /// # Errors
     ///
     /// `installed_in` returns `InvalidInput` ahead of its first step for a `name` that [`HeldDirectory::admits`] or
-    /// [`check_record_name`] refuses.
+    /// [`check_record_name`] refuses. With `private`, it returns the error of the change of mode or of the read
+    /// behind it, and `PermissionDenied` where the mode does not read back as `0o600`, each with nothing staged
+    /// and no rename made. With `read`, it returns an error that carries [`Unconfirmed::Displaced`]
+    /// where `name` links another file than `read` or none, with no rename made and nothing staged, and one that
+    /// carries [`Unconfirmed::DisplacedUncleared`] where the cleanup behind that refusal failed, with no rename
+    /// made and its staging file left where it stands.
     fn installed_in(
         directory: &HeldDirectory,
         name: &OsStr,
         bytes: &[u8],
         private: bool,
+        read: Option<&File>,
     ) -> io::Result<File> {
-        Self::published_in(directory, name, bytes, private, HeldDirectory::rename)
+        Self::published_in(directory, name, bytes, private, read, HeldDirectory::rename)
     }
 
     /// The steps of [`installed_in`](Self::installed_in) with `publication` as the rename, for both forms of
     /// the record write. A failure ahead of a completed rename, a create-only rename's refusal of a taken name
     /// among them, leaves the record's name as it stood and unlinks the staging file where the staging name
-    /// still links it.
+    /// still links it ([`unstaged`](Self::unstaged)). With `read`, the rename runs only where `name` links that
+    /// file. A cleanup that fails changes one refusal alone: [`Unconfirmed::Displaced`] becomes
+    /// [`Unconfirmed::DisplacedUncleared`] with the kind of the cleanup's failure, and every other error
+    /// returns as it is, with the staging file left where it stands.
     pub(super) fn published_in(
         directory: &HeldDirectory,
         name: &OsStr,
         bytes: &[u8],
         private: bool,
+        read: Option<&File>,
         publication: Publication,
     ) -> io::Result<File> {
         HeldDirectory::admits(name)?;
@@ -971,9 +1051,24 @@ impl Mappings {
         let mut staging = name.to_owned();
         staging.push(STAGING_SUFFIX);
         let file = step(RecordStep::Create, || directory.unnamed()).map_err(unnamed_refused)?;
-        // The create's mode passes through the process's umask. With `private`, `fchmod` sets 0600 under any umask.
+        // The create's mode passes through the process's umask. With `private`, `fchmod` sets 0600 under any umask,
+        // and the mode is read back from the same descriptor: a change that did not take refuses here, ahead of
+        // the write, with nothing linked.
         if private {
-            file.set_permissions(fs::Permissions::from_mode(0o600))?;
+            use std::os::unix::fs::MetadataExt;
+            #[cfg(not(test))]
+            let kept = false;
+            #[cfg(test)]
+            let kept = MODE_KEPT.take();
+            if !kept {
+                file.set_permissions(fs::Permissions::from_mode(0o600))?;
+            }
+            if file.metadata()?.mode() & 0o7777 != 0o600 {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "the staging file's mode does not read back as its owner's alone",
+                ));
+            }
         }
         StepWriter(&file).write_all(bytes)?;
         step(RecordStep::FileSync, || file.sync_all())?;
@@ -983,19 +1078,57 @@ impl Mappings {
             act();
         }
         let renamed = match directory.links(&staging, &file) {
-            Ok(true) => step(RecordStep::Rename, || {
-                publication(directory, &staging, name)
-            }),
+            Ok(true) => match read.map(|read| directory.links(name, read)) {
+                None | Some(Ok(true)) => step(RecordStep::Rename, || {
+                    publication(directory, &staging, name)
+                }),
+                Some(Ok(false)) => Err(Unconfirmed::Displaced.error()),
+                Some(Err(absent)) if absent.kind() == io::ErrorKind::NotFound => {
+                    Err(Unconfirmed::Displaced.error())
+                }
+                Some(Err(error)) => Err(error),
+            },
             Ok(false) => Err(Unconfirmed::Staging.error()),
             Err(error) => Err(error),
         };
         if let Err(error) = renamed {
-            if directory.links(&staging, &file).is_ok_and(|own| own) {
-                let _ = directory.unlink(&staging);
-            }
-            return Err(error);
+            let cleared = Self::unstaged(directory, &staging, &file);
+            return Err(match (Unconfirmed::of(&error), cleared) {
+                (Some(Unconfirmed::Displaced), Err(failed)) => {
+                    Unconfirmed::DisplacedUncleared(failed.kind()).error()
+                }
+                _ => error,
+            });
         }
         Ok(file)
+    }
+
+    /// The cleanup behind a refused publication: unlinks the staging file where `staging` still links `file`.
+    /// `Ok` is a confirmed cleanup, with nothing of the write staged: the unlink returned, or the staging name
+    /// links nothing or another file, by the look or by an unlink that found no entry.
+    ///
+    /// # Errors
+    ///
+    /// Any other error of the look or of the unlink: the staging file may stand.
+    fn unstaged(directory: &HeldDirectory, staging: &OsStr, file: &File) -> io::Result<()> {
+        let absent = |error: io::Error| match error.kind() {
+            io::ErrorKind::NotFound => Ok(()),
+            _ => Err(error),
+        };
+        #[cfg(test)]
+        if let Some(errno) = CLEANUP_LOOK_ERRNO.take() {
+            return absent(io::Error::from_raw_os_error(errno));
+        }
+        match directory.links(staging, file) {
+            Ok(true) => {}
+            Ok(false) => return Ok(()),
+            Err(error) => return absent(error),
+        }
+        #[cfg(test)]
+        if let Some(errno) = CLEANUP_UNLINK_ERRNO.take() {
+            return absent(io::Error::from_raw_os_error(errno));
+        }
+        directory.unlink(staging).or_else(absent)
     }
 
     /// A link error can follow a successful link. `linked` treats the link as made when `staging` names `file`.

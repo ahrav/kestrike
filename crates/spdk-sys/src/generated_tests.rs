@@ -163,7 +163,7 @@ fn every_output_exposes_register_report_acquire_and_their_types() {
         );
         assert_eq!(
             surface("spdk_nvme_ctrlr_cmd_"),
-            ["get_feature", "get_log_page"],
+            ["get_feature", "get_log_page", "set_feature"],
             "{} controller command surface",
             dir.display()
         );
@@ -349,6 +349,26 @@ fn get_feature_links_with_the_pinned_signature() {
         *mut c_void,
     ) -> c_int = spdk_nvme_ctrlr_cmd_get_feature;
     let _ = core::hint::black_box(get_feature);
+}
+
+#[test]
+// As for Get Features: the driver sets the Host Identifier feature through this declaration, whose two command
+// words stand ahead of the payload.
+fn set_feature_links_with_the_pinned_signature() {
+    use crate::*;
+    use core::ffi::{c_int, c_void};
+
+    let set_feature: unsafe extern "C" fn(
+        *mut spdk_nvme_ctrlr,
+        u8,
+        u32,
+        u32,
+        *mut c_void,
+        u32,
+        spdk_nvme_cmd_cb,
+        *mut c_void,
+    ) -> c_int = spdk_nvme_ctrlr_cmd_set_feature;
+    let _ = core::hint::black_box(set_feature);
 }
 
 #[test]

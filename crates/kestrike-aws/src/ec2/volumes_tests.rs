@@ -768,7 +768,14 @@ fn tokens_that_differ_in_case_or_padding_are_followed_as_written() {
 
 /// A view holds every row its replies hold, whatever zone a row names:
 /// the authored pages list the same view when their volume and status rows
-/// name another zone and when they name none.
+/// name another zone and when they name none. The listing reads no zone
+/// from a row and refuses no row for its zone: the zone loop selects rows
+/// by the volume ID a record of its zone names, so a row of another zone
+/// whose volume ID no record names can add a hold and never an act, a row
+/// that carries a recorded volume's ID counts as that volume's evidence,
+/// and a refusal on a row of another zone would take the whole listing
+/// from the zone. The claim on an act is about a row a reply holds; the
+/// module's text says what a reply without the zone's own rows reads as.
 #[test]
 fn a_row_lists_whatever_zone_it_names() {
     let named = "<availabilityZone>us-east-1a</availabilityZone>";

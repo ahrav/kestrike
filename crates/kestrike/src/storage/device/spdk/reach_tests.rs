@@ -396,7 +396,7 @@ fn each_shared_entry_over_a_mapping_at_a_reserved_namespace_id_refuses_behind_it
 #[test]
 fn an_attached_nvme_or_hdd_hands_the_volume_the_block_write_verdict_of_its_record_s_s2_slot() {
     for (row, kind) in LOCAL {
-        let bdf = format!("0000:5d:18.{row}");
+        let bdf = format!("0000:5d:13.{row}");
         let setup = recorded_attach(row, Live::Recorded, &bdf);
         let _assumed = assume_supplies(kind);
         let (env, arena) = (Environment::detached(), registration_tests::new_arena());
@@ -424,7 +424,7 @@ fn an_attached_nvme_or_hdd_hands_the_volume_the_block_write_verdict_of_its_recor
 #[test]
 fn an_attached_nvme_or_hdd_hands_the_volume_the_kept_read_share_of_its_recorded_kind() {
     for (row, kind) in LOCAL {
-        let bdf = format!("0000:5d:1c.{row}");
+        let bdf = format!("0000:5d:14.{row}");
         let setup = recorded_attach(row, Live::Recorded, &bdf);
         let _assumed = assume_supplies(kind);
         let (env, arena) = (Environment::detached(), registration_tests::new_arena());
@@ -932,6 +932,8 @@ fn second_open(bdf: &str, planted: bool) {
     mappings.write(&other.state.join("mappings")).unwrap();
     let host = if planted {
         bind_driver(other.host(), bdf, crate::bind::VFIO);
+        let pair = mappings.nvme.as_ref().expect("a device entry").pci;
+        super::attach_tests::stamp_pci(other.host(), bdf, pair);
         other.host()
     } else {
         owner.host()
