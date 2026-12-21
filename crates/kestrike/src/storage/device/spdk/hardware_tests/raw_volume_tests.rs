@@ -4680,6 +4680,45 @@ fn a_look_beside_the_held_read_ends_the_case() {
     );
 }
 
+/// PAGE: a look reads the unanswered command as ended only once the driver publishes a reading behind the
+/// number the case last saw. The first reading returns a page, number 1. The script then holds the second
+/// page command: the second reading does not return, and the case's last number stays 1. The look behind it
+/// finds number 1 still the latest, a reading the driver holds and the case had read, and reads `not ended`.
+/// The script lets the command answer, and the next look finds number 2 and reads `ended`. A look that read
+/// `ended` wherever the driver holds a reading reads it at the first look.
+#[test]
+fn a_look_reads_not_ended_at_the_unchanged_number_and_ended_behind_a_later_one() {
+    let (arena, mut disk) = scripted("look-number", 256 << 10);
+    let (mut rig, mut pages) = paged_rig(&mut disk, &arena);
+    let clock = stepped();
+    let first = rig.page(&mut pages, "open", &clock);
+    assert!(first.starts_with("{\"page\":\"open\",\"asked_us\":"));
+    SCRIPT.with_borrow_mut(|script| script.log_page_held = true);
+    let late = rig.page(&mut pages, "close", &clock);
+    assert!(late.starts_with("{\"page\":\"close\",\"state\":\"unanswered\","));
+    let latest = |pages: &Pages| pages.handle.latest().map(|reading| reading.sequence);
+    assert_eq!((pages.silent, latest(&pages)), (Some(1), Some(1)));
+    let mut looked = |pages: &mut Pages| {
+        let lines = rig.page(pages, "open", &clock);
+        let look: serde_json::Value = serde_json::from_str(lines.lines().next().unwrap()).unwrap();
+        look["page_look"]["command"].as_str().unwrap().to_owned()
+    };
+    assert_eq!(
+        (looked(&mut pages).as_str(), latest(&pages)),
+        ("not ended", Some(1))
+    );
+    SCRIPT.with_borrow_mut(|script| script.log_page_held = false);
+    assert_eq!(
+        (looked(&mut pages).as_str(), latest(&pages)),
+        ("ended", Some(2))
+    );
+    assert_eq!(
+        asked(),
+        2,
+        "no page command behind the one that did not return"
+    );
+}
+
 /// A sink that keeps what the run wrote and hands the count of each flush, from 1, to `flushed`: a case
 /// changes the scripted driver's script there, or arms its clock, behind the header or behind a part's lines.
 struct Released<F: FnMut(usize)> {
