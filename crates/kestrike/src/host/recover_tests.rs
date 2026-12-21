@@ -2343,7 +2343,8 @@ fn a_role_that_runs_no_sequence_leaves_the_recovery_status_as_it_found_it() {
 /// control, `next` `stop`; one whose coverage fencing refuses a page cap behind its acknowledged bump parks with no
 /// request and reads the clean twin's, `next` `restart`. Each row fires once on the entry the report contract
 /// carries for its state, built here from those values, since no production code seals that entry: the request's
-/// park publishes its label with no entry, and a refusal that reruns publishes nothing behind `Starting`. The next
+/// park publishes its label with no entry, and a refusal that reruns hands its entry over in its final status
+/// (`fresh_rerun_status`), which no build takes into a host agent. The next
 /// incarnation behind a parked one carries the label `retire` on its own entry. The acquisitions here run over
 /// stores of their own, so two of them stand in for that incarnation and none continues the parked one's records:
 /// with the recovery part of one that acquired its tenure, which requests nothing, and with that of one whose
