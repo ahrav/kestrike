@@ -103,3 +103,19 @@ fn a_second_put_behind_the_publication_publishes_and_writes_the_device_again() {
         assert_eq!(scene.fetch(NAME), object);
     });
 }
+
+#[test]
+fn a_begin_past_the_peers_share_ends_request_pressure_and_its_key_stays_missing() {
+    scene(&PRINCIPALS, |mut scene| {
+        let before = writes(&scene);
+        let first = scene.frame(1, Kind::PutBegin, request(1, 1), 5, |_| {});
+        assert_eq!(error(&scene.one(1, &first)), None);
+        let second = scene.frame(1, Kind::PutBegin, request(2, 1), NAME, |_| {});
+        assert_eq!(error(&scene.one(1, &second)), Some(Status::RequestPressure));
+        assert_eq!(scene.owner.put_report().refused_peer_share, 1);
+        let (outcome, bytes) = scene.read(0, NAME, 0);
+        assert_eq!(outcome, Some(Outcome::Missing));
+        assert!(bytes.is_empty());
+        assert_eq!(writes(&scene), before, "a refused BEGIN writes nothing");
+    });
+}

@@ -1261,3 +1261,4 @@ mod beside_tests;
 mod follow_tests;
 mod journal_tests;
 mod range_tests;
+mod share_tests;
