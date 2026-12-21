@@ -1028,7 +1028,9 @@ fn ended_behind_a_look(pin: Pinned) -> io::Result<(u64, Option<(i32, i32)>)> {
 /// row's thread, which the row holds by its own process.
 ///
 /// The rows hold no marker file: the leader writes its id to a pipe that the row made ahead of the
-/// spawn, whose write end it inherits under that end's number, and the filter reads it there.
+/// spawn, whose write end it inherits under that end's number, and the filter reads it there. The
+/// leader closes that descriptor ahead of its `exec`, so the filter's read meets the pipe's end
+/// once the leader has become the sleeper, whether it wrote its id or not.
 fn a_first_look_that_fails(errno: libc::c_int) {
     let (ids, sink) = io::pipe().expect("the row makes its pipe");
     let (inherited, mut sink) = (sink.as_raw_fd(), Some(sink));
@@ -1051,7 +1053,7 @@ fn a_first_look_that_fails(errno: libc::c_int) {
     command
         .args([
             "-c",
-            r#"echo "$$" >&"$1"; exec sleep 30 > /dev/null 2>&1"#,
+            r#"echo "$$" >&"$1"; eval "exec $1>&-"; exec sleep 30 > /dev/null 2>&1"#,
             "bash",
         ])
         .arg(inherited.to_string())
