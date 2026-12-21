@@ -2837,13 +2837,11 @@ pub(crate) fn check_command(var: Var<'_>) -> i32 {
 /// the standing check judged is unknown, it voids none. It exits 2 for a state directory it cannot hold, for an
 /// input inside that directory, or for a start history it cannot read before the standing check. The standing
 /// check requests its connection while its [`Book`] holds the ledger's lock. For a warm or cold open,
-/// `checking` reads
-/// the ledger with [`scanned`]. When [`unended`] returns a refusal reason, the standing check reports the
-/// reason and the usage text, and `checking` exits 2. The standing check sends a refill before appending its
-/// row. If the standing check refuses before requesting a connection, `checking` returns the standing check's
-/// exit code,
-/// and `checking` exits 1 before connecting if [`scanned`] fails. `checking` exits as
-/// the standing check where that exits above 0 and its lines are written, and passes those lines through. It
+/// `checking` reads the ledger with [`scanned`]. When [`unended`] returns a refusal reason, the standing check
+/// reports the reason and the usage text, and `checking` exits 2. The standing check sends a refill before
+/// appending its row. If the standing check refuses before requesting a connection, `checking` returns the
+/// standing check's exit code, and `checking` exits 1 before connecting if [`scanned`] fails. `checking` exits
+/// as the standing check where that exits above 0 and its lines are written, and passes those lines through. It
 /// exits 1 and prints no `RESULT` for a cycle that is no result. It exits 1 too where a line cannot be written,
 /// and lines written ahead of that failure, `RESULT` among them, can stand on the output. Else it exits 0
 /// behind `RESULT` and `CLOCK`, also behind a standing failure of rule 1 or of rule 2, or a hit with other bytes
