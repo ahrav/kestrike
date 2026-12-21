@@ -2,6 +2,11 @@
 name = "kestrike"
 version = "0.1.0"
 edition = "2024"
+# The stable toolchain that `STABLE` of `.github/workflows/agent-checks.yml`
+# pins, by its major and minor number: no check builds the crate with an
+# older one. Under an older toolchain Cargo refuses the package by this key
+# ahead of the compiler, with a line that names the package and this release.
+rust-version = "1.99"
 description = "A hardware-oriented cache whose objects live on a block device."
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/ahrav/kestrike"

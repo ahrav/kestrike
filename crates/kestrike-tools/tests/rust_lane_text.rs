@@ -5,7 +5,8 @@
 //! `crates/spdk-sys/src/lib.rs` and to the fuzz host's patch comparison in `docs/agents/sim-hosts.md`;
 //! the one `cargo build` of `verification/reach/measure.sh` to a fixed command;
 //! and the roots and module tree under `crates/kestrike/src` to `crates/kestrike/Cargo.toml` and the
-//! inventory; and the packages the step `doctests` names to the sources of each package under `crates/`.
+//! inventory; the `rust-version` of that manifest to the workflow's stable toolchain;
+//! and the packages the step `doctests` names to the sources of each package under `crates/`.
 //! A test checks that the guides and the install script state one trust model for a controlled build.
 //! On Linux, the two usage cases also run `scripts/rust-lane.sh` as a child process and read
 //! the usage line it prints on standard error.
@@ -434,6 +435,24 @@ fn the_controlled_build_pins_the_workflow_commits_and_the_documented_options() {
     assert!(
         block_words.contains(&make),
         "{make} not found in {block_words}"
+    );
+}
+
+/// The kestrike's manifest states the workflow's stable toolchain as its `rust-version`, once, by the
+/// release's major and minor number. Cargo refuses a build of the package under an older toolchain by
+/// that key, so a manifest that keeps an older release behind a moved `STABLE` lets a build under a
+/// toolchain between the two reach the compiler.
+#[test]
+fn the_kestrike_manifest_requires_the_workflow_s_stable_toolchain() {
+    let workflow = read(WORKFLOW);
+    let stable = &matched(r#"(?m)^  STABLE: "(\d+\.\d+)\.\d+"$"#, &workflow)[1];
+    assert_eq!(
+        find_all(
+            r#"(?m)^rust-version = "([^"\n]*)"$"#,
+            &read("crates/kestrike/Cargo.toml")
+        ),
+        [stable],
+        "`rust-version` of crates/kestrike/Cargo.toml beside `STABLE` of {WORKFLOW}"
     );
 }
 
