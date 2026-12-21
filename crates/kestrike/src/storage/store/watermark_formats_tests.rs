@@ -13,6 +13,7 @@ use sha2::{Digest, Sha256};
 use super::{
     ENTRY, Entry, FORMAT, FREE, FileLog, LOAD_LIMIT, Mark, Presence, SLOT, Watermark, sealed, slot,
 };
+use crate::bind::fixture::temp_base;
 use crate::failover::records::{CodecError, NamedCheckpoint};
 use crate::net::ownership::{Shard, ShardGeneration};
 use crate::storage::store::{Key, Version, WatermarkLog};
@@ -557,7 +558,7 @@ fn numbered(n: u32) -> (Entry, Mark, Observed) {
 /// whole record of forty marks would spread over eighty slots.
 #[test]
 fn the_reload_of_a_format_3_file_leaves_a_whole_format_2_file_of_the_source_s_slot_count() {
-    let directory = crate::scratch::own_dir(&std::env::temp_dir(), "watermark-bridge", 0o700);
+    let directory = crate::scratch::own_dir(&temp_base(), "watermark-bridge", 0o700);
     let path = directory.join("mark");
     let marks: Vec<_> = (1..=40).rev().map(numbered).collect();
     let expected = watermark(&marks);
@@ -647,8 +648,7 @@ fn the_reload_of_a_format_3_file_leaves_a_private_file_under_a_umask_that_narrow
          the_reload_of_a_format_3_file_leaves_a_private_file_under_a_umask_that_narrows_a_create",
         std::time::Duration::from_secs(120),
         || {
-            let directory =
-                crate::scratch::own_dir(&std::env::temp_dir(), "watermark-umask", 0o700);
+            let directory = crate::scratch::own_dir(&temp_base(), "watermark-umask", 0o700);
             let (path, staged) = (directory.join("mark"), directory.join("mark.tmp"));
             put(&path, V3);
             let source = std::fs::metadata(&path).unwrap().mode() & 0o7777;
@@ -715,8 +715,7 @@ fn a_converting_reload_whose_record_s_change_of_mode_does_not_take_is_refused_wi
         || {
             use crate::bind::{MODE_KEPT, Unconfirmed};
 
-            let directory =
-                crate::scratch::own_dir(&std::env::temp_dir(), "watermark-mode-kept", 0o700);
+            let directory = crate::scratch::own_dir(&temp_base(), "watermark-mode-kept", 0o700);
             let (path, staged) = (directory.join("mark"), directory.join("mark.tmp"));
             put(&path, V3);
             let read = inode(&path);
@@ -765,7 +764,7 @@ fn a_recorded_file_with_a_second_name_or_another_mode_at_written_s_look_is_refus
 
     use crate::bind::{LINKED, Unconfirmed};
 
-    let directory = crate::scratch::own_dir(&std::env::temp_dir(), "watermark-looked", 0o700);
+    let directory = crate::scratch::own_dir(&temp_base(), "watermark-looked", 0o700);
     let [path, staged, aside] = ["mark", "mark.tmp", "aside"].map(|name| directory.join(name));
     let expected = watermark(&committed());
     let kind = |error: std::io::Error| error.kind();
@@ -858,7 +857,7 @@ fn a_converting_reload_displaced_behind_a_failed_cleanup_names_it_and_the_opener
     use crate::bind::record_step::{RecordStep, SCRIPT, Script};
     use crate::bind::{CLEANUP_LOOK_ERRNO, CLEANUP_UNLINK_ERRNO, Unconfirmed};
 
-    let directory = crate::scratch::own_dir(&std::env::temp_dir(), "watermark-uncleared", 0o700);
+    let directory = crate::scratch::own_dir(&temp_base(), "watermark-uncleared", 0o700);
     let [path, aside, other, staged] =
         ["mark", "aside", "other", "mark.tmp"].map(|name| directory.join(name));
     let mut theirs = Watermark::default();
@@ -977,7 +976,7 @@ fn a_converting_reload_displaced_behind_a_failed_cleanup_names_it_and_the_opener
 fn the_reload_of_the_largest_format_3_file_that_loads_keeps_every_mark_in_a_table_of_its_slots() {
     const MARKS: u32 = 524_288;
     let scratch = Removed(crate::scratch::own_dir(
-        &std::env::temp_dir(),
+        &temp_base(),
         "watermark-largest",
         0o700,
     ));
@@ -1068,7 +1067,7 @@ fn the_sweep_holds_a_marked_staged_watermark_no_longer_than_its_decode() {
 
     const SLOTS: usize = (8 << 20) / SLOT - 1;
     let scratch = Removed(crate::scratch::own_dir(
-        &crate::bind::fixture::temp_base(),
+        &temp_base(),
         "watermark-sweep-peak",
         0o700,
     ));
@@ -1106,7 +1105,7 @@ fn the_sweep_holds_a_marked_staged_watermark_no_longer_than_its_decode() {
 /// replaces the file whole.
 #[test]
 fn a_new_mark_behind_the_reload_of_a_full_format_3_table_replaces_the_file_whole() {
-    let directory = crate::scratch::own_dir(&std::env::temp_dir(), "watermark-full", 0o700);
+    let directory = crate::scratch::own_dir(&temp_base(), "watermark-full", 0o700);
     let path = directory.join("mark");
     let marks: Vec<_> = (1..=64).map(numbered).collect();
     put(&path, &encoded3(&marks, 64));
@@ -1150,7 +1149,7 @@ fn a_table_of_one_slot_past_the_most_is_refused_in_either_format() {
         }
     }
     let scratch = Removed(crate::scratch::own_dir(
-        &std::env::temp_dir(),
+        &temp_base(),
         "watermark-over",
         0o700,
     ));
@@ -1221,7 +1220,7 @@ fn a_crash_or_a_failure_inside_the_reload_s_record_leaves_a_whole_file_that_load
 
     use crate::bind::record_step::{RecordStep, SCRIPT, Script, Scripted};
 
-    let directory = crate::scratch::own_dir(&std::env::temp_dir(), "watermark-crash", 0o700);
+    let directory = crate::scratch::own_dir(&temp_base(), "watermark-crash", 0o700);
     let (path, staged) = (directory.join("mark"), directory.join("mark.tmp"));
     let expected = watermark(&committed());
     let kind = |error: std::io::Error| error.kind();
@@ -1384,7 +1383,7 @@ fn a_refusal_of_the_reload_s_record_over_its_staging_entry_is_told_from_a_refusa
     use crate::bind::record_step::{RecordStep, SCRIPT, Script};
     use crate::bind::{LINKED, Unconfirmed};
 
-    let directory = crate::scratch::own_dir(&std::env::temp_dir(), "watermark-staging", 0o700);
+    let directory = crate::scratch::own_dir(&temp_base(), "watermark-staging", 0o700);
     let [path, staged, other] = ["mark", "mark.tmp", "other"].map(|name| directory.join(name));
     let expected = watermark(&committed());
     let mut theirs = Watermark::default();
@@ -1479,7 +1478,7 @@ fn a_refusal_of_the_reload_s_record_over_its_staging_entry_is_told_from_a_refusa
 /// own log admits is refused for another user, at the same mode.
 #[test]
 fn a_log_file_of_another_user_is_not_private() {
-    let directory = crate::scratch::own_dir(&std::env::temp_dir(), "watermark-owner", 0o700);
+    let directory = crate::scratch::own_dir(&temp_base(), "watermark-owner", 0o700);
     let path = directory.join("mark");
     put(&path, V3);
     let meta = std::fs::metadata(&path).unwrap();
@@ -1496,7 +1495,7 @@ fn a_log_file_of_another_user_is_not_private() {
 /// `NotFound`, the kind that states a lost log.
 #[test]
 fn a_failed_lookup_of_the_log_s_user_is_told_from_a_lost_log_and_leaves_the_file() {
-    let directory = crate::scratch::own_dir(&std::env::temp_dir(), "watermark-lookup", 0o700);
+    let directory = crate::scratch::own_dir(&temp_base(), "watermark-lookup", 0o700);
     let path = directory.join("mark");
     let expected = watermark(&committed());
     put(&path, V3);
@@ -1540,8 +1539,7 @@ fn a_failed_lookup_of_the_log_s_user_is_told_from_a_lost_log_and_leaves_the_file
 #[test]
 fn a_file_that_loses_its_tail_between_the_reload_s_look_at_its_length_and_its_read_is_refused_and_left()
  {
-    let directory =
-        crate::scratch::own_dir(&crate::bind::fixture::temp_base(), "watermark-short", 0o700);
+    let directory = crate::scratch::own_dir(&temp_base(), "watermark-short", 0o700);
     let path = directory.join("mark");
     let mut long = V3.to_vec();
     long.push(0);
@@ -1591,7 +1589,7 @@ fn a_file_that_loses_its_tail_between_the_reload_s_look_at_its_length_and_its_re
 fn a_record_replaces_whatever_file_its_path_names_at_its_rename() {
     use crate::bind::record_step::{RecordStep, SCRIPT, Script};
 
-    let directory = crate::scratch::own_dir(&std::env::temp_dir(), "watermark-record", 0o700);
+    let directory = crate::scratch::own_dir(&temp_base(), "watermark-record", 0o700);
     let [path, aside, other] = ["mark", "aside", "other"].map(|name| directory.join(name));
     let marks = watermark(&committed());
     for case in ["replaced", "aside"] {
@@ -1633,7 +1631,7 @@ fn a_record_replaces_whatever_file_its_path_names_at_its_rename() {
 /// directory.
 #[test]
 fn a_converting_reload_s_record_is_refused_in_a_directory_whose_entry_is_not_the_file_read() {
-    let root = crate::scratch::own_dir(&std::env::temp_dir(), "watermark-parent", 0o700);
+    let root = crate::scratch::own_dir(&temp_base(), "watermark-parent", 0o700);
     let [held, moved, theirs] = ["log", "moved", "theirs"].map(|name| root.join(name));
     let path = held.join("mark");
     let other = Watermark::default().encode().unwrap();
@@ -1726,7 +1724,7 @@ fn each_refusal_of_the_reload_stands_ahead_of_the_record_of_a_format_3_file() {
     use crate::bind::record_step::{RecordStep, SCRIPT, Script};
     use std::io::ErrorKind::{InvalidData, NotFound};
 
-    let directory = crate::scratch::own_dir(&std::env::temp_dir(), "watermark-refused", 0o700);
+    let directory = crate::scratch::own_dir(&temp_base(), "watermark-refused", 0o700);
     let [path, aside, other, staged] =
         ["mark", "aside", "other", "mark.tmp"].map(|name| directory.join(name));
     let expected = watermark(&committed());
