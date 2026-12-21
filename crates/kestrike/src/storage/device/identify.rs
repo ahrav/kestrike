@@ -147,6 +147,18 @@ impl IdentifyRaw {
         }
     }
 
+    /// Whether the controller advertises Namespace Attribute Notices: OAES bit 8, which is bit 0 of controller
+    /// byte 93. The base specification makes the Namespace Attribute Changed notice and the Changed Namespace
+    /// List conditional on that bit (NVMe base specification 2.0c, figure 275).
+    pub(crate) fn namespace_notices(&self) -> bool {
+        Self::notices_of(&self.controller)
+    }
+
+    /// [`namespace_notices`](Self::namespace_notices) of the Identify Controller bytes `controller`.
+    pub(crate) fn notices_of(controller: &[u8; IDENTIFY_LEN]) -> bool {
+        controller[std::mem::offset_of!(sys::spdk_nvme_ctrlr_data, oaes) + 1] & 1 == 1
+    }
+
     pub(crate) fn ctratt(&self) -> u32 {
         let at = std::mem::offset_of!(sys::spdk_nvme_ctrlr_data, ctratt);
         u32::from_le_bytes(

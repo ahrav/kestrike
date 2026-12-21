@@ -316,6 +316,18 @@ pub(super) fn notice_of_at_next_admin_poll(
     });
 }
 
+/// Sets the Namespace Attribute Notices bit of OAES in the scripted controller's Identify data, through the
+/// binding's own field: a driver that attaches to this controller reads the Changed Namespace List behind its
+/// statistics pages. A scripted controller advertises no notices until a case calls this, ahead of its attach.
+pub(super) fn advertise_notices() {
+    SCRIPT.with_borrow_mut(|script| {
+        let data = script.controller.as_mut().expect("a scripted controller");
+        let mut oaes = data.oaes;
+        oaes.set_ns_attribute_notices(1);
+        data.oaes = oaes;
+    });
+}
+
 thread_local! {
     pub(super) static SCRIPT: RefCell<Script> = RefCell::default();
 }
@@ -1312,15 +1324,12 @@ fn a_statistics_request_submits_one_log_page_command_and_publishes_its_reading()
         Ok(super::statistics::parse(&expected).unwrap())
     );
     disk.service();
-    disk.service();
     let calls = calls();
+    assert_eq!(calls.iter().filter(|&&call| call == Call::Admin).count(), 1);
     assert_eq!(
-        calls.iter().filter(|&&call| call == Call::Admin).count(),
-        2,
-        "one poll for the page and one for the driver's read of the Changed Namespace List; an idle call polls nothing"
+        calls.iter().filter(|&&call| call == Call::LogPage).count(),
+        1
     );
-    let count = |kind: Call| calls.iter().filter(|&&call| call == kind).count();
-    assert_eq!((count(Call::LogPage), count(Call::ChangedList)), (1, 1));
 }
 
 #[test]
@@ -1333,9 +1342,6 @@ fn a_request_during_an_outstanding_command_gets_the_next_command() {
     handle.request();
     disk.service();
     assert_eq!(handle.latest().map(|reading| reading.sequence), Some(1));
-    // The read of the Changed Namespace List behind the first page completes, then the second command is
-    // submitted and polled.
-    disk.service();
     disk.service();
     disk.service();
     assert_eq!(handle.latest().map(|reading| reading.sequence), Some(2));

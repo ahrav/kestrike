@@ -2272,11 +2272,11 @@ fn only_the_acceptance_mode_s_inspection_forms_an_open_report() {
 }
 
 /// What a running driver holds of the two Identify structures its attach captured: each fact the attach decodes
-/// and reads, NMIC bit 0, the torn-write fields, RESCAP and the namespace's identifiers, at the byte the NVMe
-/// specifications and the EBS vendor data give each, and nothing else. Later bytes that differ in one such field
-/// do not hold; bytes that differ in an allocation count or in a field no reading takes still hold, so a refresh
-/// of the namespace's count of used blocks alone is no change of the device, and a namespace ID given to a
-/// namespace of another NGUID or EUI64 is. A snapshot whose pages did not decode is held whole.
+/// and reads, NMIC bit 0, the torn-write fields, RESCAP, the namespace's identifiers and OAES bit 8, at the byte
+/// the NVMe specifications and the EBS vendor data give each, and nothing else. Later bytes that differ in one
+/// such field do not hold; bytes that differ in an allocation count or in a field no reading takes still hold,
+/// so a refresh of the namespace's count of used blocks alone is no change of the device, and a namespace ID
+/// given to a namespace of another NGUID or EUI64 is. A snapshot whose pages did not decode is held whole.
 #[test]
 fn the_running_compare_holds_each_accepted_fact_and_passes_the_allocation_counts() {
     use super::acceptance::facts_hold;
@@ -2299,6 +2299,7 @@ fn the_running_compare_holds_each_accepted_fact_and_passes_the_allocation_counts
         ("the firmware", true, 64, 1),
         ("MDTS", true, 77, 1),
         ("the version", true, 81, 1),
+        ("OAES bit 8", true, 93, 1),
         ("CTRATT", true, 96, 1),
         ("ONCS", true, 520, 0x20),
         ("the volatile write cache", true, 525, 1),
@@ -2341,6 +2342,7 @@ fn the_running_compare_holds_each_accepted_fact_and_passes_the_allocation_counts
         ("ENDGID, the byte below NGUID", false, 103, 1 << 7),
         ("an unselected format", false, 132, 1),
         ("a vendor byte beside the torn-write fields", false, 648, 1),
+        ("OAES bit 9", true, 93, 1 << 1),
         ("the controller's OACS", true, 256, 1),
         ("the controller's last vendor byte", true, 4095, 1),
     ];

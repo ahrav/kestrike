@@ -32,7 +32,8 @@
 //!   driver submits the EBS statistics log-page command once a
 //!   [`StatisticsHandle`] asked for it, and polls the admin queue once per
 //!   call while that command is outstanding; quiesce polls it during the
-//!   disable. Behind each statistics page the driver reads the Changed
+//!   disable. Behind each statistics page of a controller that advertises
+//!   Namespace Attribute Notices (OAES bit 8) the driver reads the Changed
 //!   Namespace List by a request of its own, which the same polls advance:
 //!   SPDK leaves that list unread, so a namespace notice would stay
 //!   uncleared and the controller would report no later one. A list that

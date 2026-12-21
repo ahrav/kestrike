@@ -58,8 +58,8 @@
 use std::fmt;
 
 use super::identify::{
-    AttachFacts, BlockWrite, IDENTIFY_LEN, IdentifyFacts, IdentifyMalformed, IdentifySnapshot,
-    ReadShare,
+    AttachFacts, BlockWrite, IDENTIFY_LEN, IdentifyFacts, IdentifyMalformed, IdentifyRaw,
+    IdentifySnapshot, ReadShare,
 };
 use super::profile::{DeriveRefusal, PersistenceProfile, UnitSource};
 use super::torn_write::TornWriteFields;
@@ -482,7 +482,8 @@ fn shared_namespace(page: &[u8; IDENTIFY_LEN]) -> bool {
 
 /// Whether `controller` and `namespace`, later bytes of the two Identify structures `accepted` holds, still
 /// report what a driver holds of them while it runs: every fact the attach decodes and reads, with NMIC bit 0,
-/// the torn-write fields, the reservation capabilities and the namespace's identifiers.
+/// the torn-write fields, the reservation capabilities, the namespace's identifiers and the controller's
+/// advertisement of namespace notices.
 ///
 /// - Every fact [`IdentifyFacts::decode`] reads: the controller's vendor, serial, model, firmware, version,
 ///   volatile write cache, ONCS, CTRATT, MDTS, AWUN, AWUPF and ACWU, and the namespace's size (NSZE), active
@@ -493,6 +494,9 @@ fn shared_namespace(page: &[u8; IDENTIFY_LEN]) -> bool {
 ///   reservation types the namespace takes and on whether a reservation persists through a power loss.
 /// - NGUID and EUI64, the namespace's identifiers: a namespace ID that the controller gives to another
 ///   namespace of the same geometry names another device, though every fact above reads the same.
+/// - OAES bit 8, the controller's advertisement of Namespace Attribute Notices: the driver reads the Changed
+///   Namespace List behind a statistics page only where the accepted page sets it, so a controller that
+///   changes it is no longer the one that choice was made for.
 ///
 /// The fields it does not hold are the namespace's allocation counts (NCAP, NUSE, NVMCAP) and every other
 /// field this list does not name, none of which the acceptance, the driver's limits or the persistence profile
@@ -515,6 +519,7 @@ pub(crate) fn facts_hold(
         && TornWriteFields::of_page(namespace, facts) == TornWriteFields::decode(raw, facts)
         && namespace[rescap] == raw.namespace()[rescap]
         && namespace[identifiers.clone()] == raw.namespace()[identifiers]
+        && IdentifyRaw::notices_of(controller) == raw.namespace_notices()
 }
 
 fn observe<T>(

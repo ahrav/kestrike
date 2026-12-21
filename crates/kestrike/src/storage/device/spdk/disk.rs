@@ -1916,7 +1916,7 @@ impl<N: Native> SpdkDisk<'_, N> {
     /// Advances the statistics request of a running driver: while the log-page command is outstanding, polls the admin queue once and publishes the reading once the command's callback ran; otherwise submits the command when a handle asked for one.
     /// A terminal staged during the admin poll, a failed poll or a failed controller turns the driver gone, and so does a namespace that SPDK's cache no longer holds as the attach accepted it behind the poll ([`namespace_accepted`](Self::namespace_accepted)): the poll can serve a namespace notice.
     /// A submit SPDK accepts while the driver leaves `State::Running` abandons the log-page request and answers `DeviceGone`.
-    /// Behind each statistics page the driver reads the Changed Namespace List by a request of its own ([`read_changed_list`](Self::read_changed_list)), which the same polls advance; a request a handle makes meanwhile waits for that read.
+    /// Behind each statistics page of a controller that advertises Namespace Attribute Notices the driver reads the Changed Namespace List by a request of its own ([`read_changed_list`](Self::read_changed_list)), which the same polls advance; a request a handle makes meanwhile waits for that read.
     fn serve_statistics(&mut self) {
         if self.state != State::Running {
             self.abandon_statistics();
@@ -2016,11 +2016,17 @@ impl<N: Native> SpdkDisk<'_, N> {
     /// the driver holds no Identify command to refresh behind it, so a change between that refresh and this read
     /// would stay hidden from every later compare while commands were still sized from the accepted geometry.
     /// The driver turns gone and submits nothing more.
+    ///
+    /// The read is issued only where the accepted Identify Controller page advertises Namespace Attribute Notices
+    /// (OAES bit 8), on which the base specification makes both the notice and this log page conditional. A
+    /// controller that clears the bit raises no such notice, so none stands uncleared to mask a later one, and it
+    /// need not answer the page: the driver issues no read to it and serves on behind its statistics page. The
+    /// running compare holds the bit to the accepted page ([`facts_hold`]).
     fn read_changed_list(&mut self) {
         /// The Changed Namespace List's log page identifier, and the namespace ID of a log page that belongs to
         /// the controller (NVMe base specification 2.0c, section 5.16.1.5).
         const CHANGED_NAMESPACES: (u8, u32) = (0x04, u32::MAX);
-        if self.state != State::Running {
+        if self.state != State::Running || !self.facts.identify.raw().namespace_notices() {
             return;
         }
         let request = NonNull::from(Box::leak(Box::new(AdminRequest::<PAGE_LEN>::new())));
@@ -2131,7 +2137,8 @@ impl<N: Native> SpdkDisk<'_, N> {
 
     /// Whether SPDK's cache still holds the namespace the attach accepted: the recorded namespace on the active
     /// list, the facts of its Identify structures that [`facts_hold`] lists (every fact the attach decodes and
-    /// reads, with NMIC bit 0, the torn-write fields, RESCAP and the namespace's identifiers), and every member of
+    /// reads, with NMIC bit 0, the torn-write fields, RESCAP, the namespace's identifiers and the controller's
+    /// advertisement of namespace notices), and every member of
     /// the facts SPDK reports for
     /// it: that it is active, with no metadata and no protection information, as every accepted namespace is, its
     /// sector size and capacity, its largest transfer and boundary, and the controller's queue size the driver's

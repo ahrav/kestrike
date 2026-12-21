@@ -932,6 +932,7 @@ fn a_statistics_poll_holds_every_accepted_namespace_fact_and_keeps_the_handle_it
     ];
     for (bdf, what, change, serves_on) in rows {
         let rig = rig(bdf);
+        super::disk_tests::advertise_notices();
         let record = rig.local();
         let mut registration = registration_tests::registered(&rig.env, &rig.arena);
         let pending = rig.checked(&mut registration);
@@ -1041,6 +1042,7 @@ fn polling<'a, 'l>(
 fn a_notice_the_driver_cleared_lets_a_later_change_of_its_namespace_end_the_incarnation() {
     use crate::storage::device::ControllerEvent;
     let rig = rig("0000:b8:18.0");
+    super::disk_tests::advertise_notices();
     let mut registration = registration_tests::registered(&rig.env, &rig.arena);
     let mut disk = polling(&rig, &mut registration);
     let first = rig.arena.acquire(PoolKind::ReadResponse).unwrap();
@@ -1141,6 +1143,7 @@ fn the_driver_s_read_of_the_changed_namespace_list_ends_a_connection_whose_names
     ];
     for (bdf, what, scripted, gone) in rows {
         let rig = rig(bdf);
+        super::disk_tests::advertise_notices();
         let mut registration = registration_tests::registered(&rig.env, &rig.arena);
         let mut disk = polling(&rig, &mut registration);
         let first = rig.arena.acquire(PoolKind::ReadResponse).unwrap();
@@ -1190,6 +1193,40 @@ fn the_driver_s_read_of_the_changed_namespace_list_ends_a_connection_whose_names
         );
         released(Handed::Driver(disk), registration);
     }
+}
+
+/// A controller that does not advertise Namespace Attribute Notices raises no such notice, so none stands
+/// uncleared to mask a later one, and it need not answer the Changed Namespace List. The scripted controller here
+/// clears the bit, as every scripted controller does until a case sets it, and answers log page 04h with Invalid
+/// Log Page: a list read would fail and end the connection. The driver issues none: the statistics command's
+/// reading is published, no list read is submitted in that service call or the next ones, and the driver serves
+/// its next read.
+#[test]
+fn a_controller_that_advertises_no_namespace_notices_gets_no_list_read_and_serves_on() {
+    const INVALID_LOG_PAGE: u16 = 0x0009 << 1;
+    let rig = rig("0000:ba:07.0");
+    let mut registration = registration_tests::registered(&rig.env, &rig.arena);
+    let mut disk = polling(&rig, &mut registration);
+    let first = rig.arena.acquire(PoolKind::ReadResponse).unwrap();
+    let reading = first.range(4096).unwrap();
+    SCRIPT.with_borrow_mut(|script| script.list_status.push_back(INVALID_LOG_PAGE));
+    let handle = disk.statistics();
+    for _ in 0..3 {
+        disk.service();
+    }
+    assert_eq!(
+        handle.latest().map(|reading| reading.sequence),
+        Some(1),
+        "the statistics command's reading is published"
+    );
+    assert!(
+        !calls().contains(&Call::ChangedList),
+        "no list read is submitted to a controller that advertises no notices"
+    );
+    assert!(!disk.lost(), "the driver serves on");
+    assert_eq!(disk.controller_event(), None);
+    assert_eq!(read(&mut disk, reading), Ok(()));
+    released(Handed::Driver(disk), registration);
 }
 
 #[test]
