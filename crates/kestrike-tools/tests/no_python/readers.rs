@@ -230,7 +230,8 @@ fn a_file_that_opens_with_an_attribute_is_read_by_its_first_line() {
     let repo = passing("no-python-first-line");
     repo.git(&["config", "core.bigFileThreshold", "1m"]);
     let attribute = filled_to(&repo, b"#![allow(dead_code)]\n", FILL);
-    repo.stage("100644", &attribute, b"data/attribute.rs");
+    // A Rust source is read whole, so the file stands under a name that is none.
+    repo.stage("100644", &attribute, b"data/attribute");
     assert_eq!(read(tool(&repo, &["--staged"], "")), passed("the index"));
     // The tool needs only the attribute line, so it passes even when the blob exceeds its
     // address-space limit.
