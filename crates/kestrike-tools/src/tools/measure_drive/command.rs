@@ -99,9 +99,9 @@ command's start.
 The command catches SIGXFSZ, so a write that a soft file size limit stops returns its error: a
 samples file, a plan or a line samples_sha256 at the limit is exit 1.";
 
-/// What a dry run of a build with debug assertions says on standard error as it starts: the
-/// run takes minutes on the kind's workload, and its samples file gives no line, which the
-/// build knows ahead of the run and `measure-pair` says behind it.
+/// What a dry run of a build with debug assertions says on standard error as it starts: its
+/// samples file gives no line, which the build knows ahead of the run and `measure-pair`
+/// says behind it.
 const REHEARSAL: &str = "this build has debug assertions on, so the run is a rehearsal: \
                          measure-pair prints no line of the kind from its samples file";
 

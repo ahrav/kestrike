@@ -108,15 +108,15 @@ size among the steady fills one line gives their count and the median, the 99th 
 the greatest of a fill's first attempt less its miss's end, an interval that includes the work
 ahead of the offer and does not isolate the copy. The observation enters no target, no noise
 reading and no row's computation, and no line, note, exit status or record member reads it.
-Where a row of the seven gave no line, a note in its place or a row that the targets file
-leaves out, one more line stands behind the observation, opened measure-pair: no line for, and
-names each such row: the observation takes more of a terminal than the notes and the lines, so
-the last line of standard error says which lines the run lacks. It repeats what the notes
-state, and nothing reads it.
 The command writes it behind the lines of standard output, so that its bytes take no room of
 theirs where the two streams are one file. Where the two are one regular file under an offset
 each, as a shell's > log 2> log opens them, each write on standard error is first moved up to
 standard output's offset, so the observation overwrites no line; the notes may be overwritten.
+Where a row of the seven gave no line, a note in its place or a row that the targets file
+leaves out, one more line stands behind the observation, opened measure-pair: no line for, and
+names each such row: the observation stands behind the notes and the lines, so the last line
+of standard error says which lines the run lacks. It repeats what the notes state, and nothing
+reads it.
 A driver's file is refused where its header or its rows differ from the tape of the workload
 file and the header's seed, where it holds another count of load rows or of steady GETs than
 that tape gives or other counts in its closing line than its rows give, where a row of the
@@ -550,10 +550,9 @@ fn judged(asked: &Asked) -> Result<(Ended, Vec<String>), String> {
         err: prefixed(verdict.notes(), ""),
     };
     let mut observed = prefixed(&arrivals::observed(&run), "observed: ");
-    // An observation stands between the notes and the end of standard error, and takes more
-    // rows of a terminal than the notes and the lines together. Behind it the rows of the
-    // driver's form that gave no line are named once more: the last line says which lines
-    // the run lacks.
+    // An observation stands between the notes and the end of standard error. Behind it the
+    // rows of the driver's form that gave no line are named once more: the last line says
+    // which lines the run lacks.
     let lined = |row: &&str| verdict.lines().iter().any(|line| line.name() == *row);
     let unlined = rows::ROWS.iter().copied().filter(|row| !lined(row));
     let unlined = unlined.collect::<Vec<&str>>().join(", ");
@@ -641,7 +640,6 @@ fn planned(path: &Path, handed: &[u8], workload: &Workload, run: &str) -> Result
 
 /// A record's place ahead of its bytes: the record's directory, held open, the file that has
 /// no name in it, and the record's last name.
-#[derive(Debug)]
 struct Place {
     held: File,
     file: File,
@@ -649,8 +647,8 @@ struct Place {
 }
 
 /// Takes the place of the record at `path`, which holds no entry, ahead of the record's bytes:
-/// the record's directory is opened once and held, the last name of `path` is looked at once
-/// in it, with no link followed, and a file that has no name in it is opened. [`published`]
+/// the record's directory is opened once and held, a file that has no name in it is opened,
+/// and the last name of `path` is looked at once in the directory, with no link followed. [`published`]
 /// then writes the record into that file and links it at the name by a call that replaces
 /// nothing. The directory is so read from `path` once, and the
 /// record stands in the directory that was opened, also where its name was given to another
@@ -752,7 +750,7 @@ fn placed(path: &Path) -> Result<Place, String> {
 /// The file is linked through its own
 /// name under `/proc/thread-self/fd` with `AT_SYMLINK_FOLLOW`, which answers `EEXIST` where an
 /// entry stands. The
-/// standard library holds neither the open's flags nor the call: its `fs::hard_link` passes no
+/// standard library holds no such call: its `fs::hard_link` passes no
 /// flag, so it would link the link of `/proc` and not the open file, and a link by the
 /// descriptor alone, `AT_EMPTY_PATH`, asks a capability of the caller on older kernels.
 ///

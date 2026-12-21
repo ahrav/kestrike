@@ -106,7 +106,7 @@ fn the_large_row_alone_gives_its_note_where_its_own_requests_ended_otherwise() {
 /// line, and it is the last line for standard error. The driver's fixture gives its seven
 /// lines, and nothing closes its observation. With two hits of the large object ended in an
 /// error the large row gives its note and six lines stand: the observation is closed by the
-/// line that names that row, and the ending, its notes among it, is as it was. Beside a
+/// line that names that row, and the ending's notes hold no such line. Beside a
 /// targets file that holds two of the rows the closing line names the five it leaves out, in
 /// the rows' order.
 ///
