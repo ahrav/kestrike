@@ -131,6 +131,51 @@ impl StartError {
     }
 }
 
+/// The refusal as one line for a log. A refused configuration reads as [`ConfigError`]'s line, which opens with the field to correct. A refused stage reads its stage and its cause as their types print them, and then THE LINE SAYS WHAT THE PROCESS OWES: that the release ran to its end; that it is held with no device left to reach the memory it keeps, so the process may end; or that it is held with the port's stop unproven, so the process is to stay alive until the host or the device is confirmed contained from outside. The line tells the last two apart by `held_unproven`, the reading the client program parks by, and not by the port's stop stage among the stages that ran, which shows a proof given and none accepted.
+impl std::fmt::Display for StartError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let refusal = match self {
+            Self::Config(refused) => {
+                return write!(
+                    f,
+                    "the configuration is refused ahead of any native step: {refused}"
+                );
+            }
+            Self::Started => {
+                return f.write_str(
+                    "the process already started a runtime, or a start is under way; this call took no native step",
+                );
+            }
+            Self::Stage(refusal) => refusal,
+        };
+        write!(
+            f,
+            "the stage {:?} refused as {:?}; ",
+            refusal.stage, refusal.cause
+        )?;
+        let held = match &refusal.release {
+            Ok(_) => return f.write_str("the release ran to its end"),
+            Err(held) => held,
+        };
+        write!(
+            f,
+            "the release is held at {:?} as {:?} ",
+            held.stage, held.cause
+        )?;
+        if held_unproven(&refusal.release, &refusal.times, Some(refusal.stage)) {
+            f.write_str(
+                "with the port's stop unproven: the device may still reach the memory the release kept, and the process is to stay alive until the host or the device is confirmed contained from outside",
+            )
+        } else {
+            f.write_str(
+                "with no device left to reach the memory it keeps: that memory stays for the life of the process, and the process may end",
+            )
+        }
+    }
+}
+
+impl std::error::Error for StartError {}
+
 /// What a stop left.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StopReport {
@@ -235,6 +280,18 @@ pub(super) fn proven(release: &Release<Infallible>) -> bool {
         Ok(report) => report.stages.contains(&ReleaseStage::PortStop),
         Err(held) => held.ran.contains(&ReleaseStage::Undo),
     }
+}
+
+/// Whether `release` is held with the port's stop unproven behind an attempted attach of the port: the device may then still reach memory the release kept, and the process is to stay alive as under containment. The attach leases the device from the registration, whose undo asks for the device's stop proof from then on, so the reading stands from the attach and not from the port's start. The attach counts as attempted where its stage is among `completed`, the bring-up's stages that completed, and where `refused` is that stage. A release held ahead of any attach keeps memory no device was given. The client program's park and the printed line of a refused stage both ask this, so the reading has one copy.
+pub(super) fn held_unproven(
+    release: &Release<Infallible>,
+    completed: &[(bringup::Stage, u64)],
+    refused: Option<Stage>,
+) -> bool {
+    let attach = bringup::Stage::PortAttach;
+    let attempted = refused == Some(Stage::Dataplane(attach))
+        || completed.iter().any(|(stage, _)| *stage == attach);
+    attempted && release.is_err() && !proven(release)
 }
 
 /// What the polling thread tells its starter, once: the bring-up stages' times where the driver stands over the lent transport, or why the start gave no runtime.

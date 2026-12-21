@@ -409,12 +409,22 @@ fn engine_s_refusal(valid: &Valid) -> Option<PacketPoolError> {
     PacketPool::new(&arena, PoolKind::PacketReceive, dataplane.reserve).err()
 }
 
-/// `row`'s change to a valid configuration is refused with the row's field. A row that passes is followed to the engine, whose own refusal of it is the failure's text.
+/// `row`'s change to a valid configuration is refused with the row's field, and the refusal's printed line opens with that field. A row that passes is followed to the engine, whose own refusal of it is the failure's text.
 fn refused(row: &Row) {
     let mut config = config();
     (row.change)(&mut config);
     match config.validate() {
-        Err(error) => assert_eq!(error.field(), row.field, "{}: {error:?}", row.bound),
+        Err(error) => {
+            assert_eq!(error.field(), row.field, "{}: {error:?}", row.bound);
+            let line = error.to_string();
+            let rule = line.strip_prefix(row.field);
+            assert!(
+                rule.is_some_and(|rule| rule.starts_with(": ")),
+                "{}: the line opens with {}: {line}",
+                row.bound,
+                row.field
+            );
+        }
         Ok(valid) => panic!(
             "{}: a refused row reached the engine's own refusal: {:?}",
             row.bound,
@@ -571,6 +581,76 @@ fn every_bound_of_the_configuration_is_refused_by_its_field_s_name() {
     for row in ROWS {
         refused(row);
     }
+}
+
+/// A refusal's printed line holds what a reader of the line alone corrects by: the field, then the rule, with each other field the rule reads named by its path and each bound the engine holds as a constant written as its number. The lines stand here as text, so the case rejects a line that is the refusal's `Debug` form, a line that names the refusal's own field alone where its rule reads two, as a batch above the reserve printed with no word of the reserve, and a line that leaves a bound out. The budget's line takes its two counts from the case's own arithmetic.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_refusal_s_line_names_each_field_its_rule_reads_and_each_constant_bound() {
+    let line = |change: fn(&mut Config)| {
+        let mut config = config();
+        change(&mut config);
+        let refused = config.validate().expect_err("the change is refused");
+        refused.to_string()
+    };
+    assert_eq!(
+        line(|config| config.clients[0].batch = config.dataplane.reserve + 1),
+        "clients.batch: the batch is zero or above the receive reserve, `dataplane.reserve`"
+    );
+    assert_eq!(
+        line(|config| config.clients[0].batch = 0),
+        "clients.batch: the batch lies outside 1 through 64"
+    );
+    assert_eq!(
+        line(RESERVE.change),
+        "dataplane.reserve: the reserve is not below the count of the `PacketReceive` pool of `dataplane.pools`"
+    );
+    assert_eq!(
+        line(|config| config.entries = 1),
+        "entries: fewer entries than the client's request slots, `clients.caps.slots`"
+    );
+    assert_eq!(
+        line(|config| config.backoff_ceiling_us = open_us(&config.clients[0]) - 1),
+        "backoff_ceiling_us: the ceiling is below the client's opening time, one more than `clients.bootstrap_attempts` times `clients.bootstrap_retry_us`"
+    );
+    assert_eq!(
+        line(|config| config.silence_floor_us = retry_us(&config.clients[0]) - 1),
+        "silence_floor_us: the floor is below the larger of `clients.fetch.retry_us` and `clients.upload.retry_us`"
+    );
+    assert_eq!(
+        line(|config| resize(config, PoolKind::ReadResponse, FRAGMENT_LEN / 2)),
+        "dataplane.pools: the arena holds no `ReadResponse` buffer of at least one fragment, 8192 bytes, for a put to send from"
+    );
+    assert_eq!(
+        line(|config| config.clients[0].caps.window = 0),
+        "clients.caps: a session cap lies outside its range: `slots` 1 through 65536, `window` 1 through 4096"
+    );
+    assert_eq!(
+        line(|config| config.clients[0].caps.slots = 0),
+        "clients.caps: `slots` is zero or above 65536"
+    );
+    assert_eq!(
+        line(|config| config.dataplane.pools.clear()),
+        "dataplane.pools: the arena's validator refused the pools as NoPools"
+    );
+    assert_eq!(
+        line(|config| config.mappings = PathBuf::from("bind/mappings")),
+        "mappings: \"bind/mappings\" is no absolute path of a `mappings` file"
+    );
+    let mut short = config();
+    let needed = entry_bytes(&short) + fixed_bytes(&short);
+    short.dataplane.engine_bytes = needed - 1;
+    let refused = short.validate().expect_err("the budget is one byte short");
+    assert_eq!(
+        refused.to_string(),
+        format!(
+            "dataplane.engine_bytes: the budget is short at `entries`: 0 bytes charged and {needed} more needed pass the limit of {}",
+            needed - 1
+        )
+    );
 }
 
 /// The control of `b-configuration-refuses-invalid-sizes`: with the reserve let through unjudged, the same check reaches the receive view's own refusal of it.

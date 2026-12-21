@@ -1527,11 +1527,12 @@ pub(crate) fn started<P: Platform, S: Stages<P>>(
     };
     let record = end.record(&times);
     let published = record.publish(state, END);
-    // RECORDS: the end record stands first, so the exercise reads which stage held. Where the release held from the port's attach on with the port's stop unproven, by the runtime's own reading, the process then stays alive behind the record, as under containment: the device may still reach memory that release kept, and an exit would hand that memory back. The attach leases the device from the registration, whose undo asks for the device's stop proof from then on, so the park stands from the attach and not from the port's start. The attach counts as attempted where its stage completed and where it is the stage that refused.
-    let attach = bringup::Stage::PortAttach;
-    let refused_there = matches!(&refused, Some(StartError::Stage(refusal)) if refusal.stage == Stage::Dataplane(attach));
-    let attempted = refused_there || times.iter().any(|(stage, _)| *stage == attach);
-    if attempted && release.is_err() && !runtime::proven(&release) {
+    // RECORDS: the end record stands first, so the exercise reads which stage held. Where the release held from the port's attach on with the port's stop unproven, by the runtime's own reading, the process then stays alive behind the record, as under containment: the device may still reach memory that release kept, and an exit would hand that memory back. The runtime's reading counts the attach as attempted where its stage completed and where it is the stage that refused.
+    let refused_at = match &refused {
+        Some(StartError::Stage(refusal)) => Some(refusal.stage),
+        _ => None,
+    };
+    if runtime::held_unproven(&release, &times, refused_at) {
         hold("the release of the client's dataplane held with its port's stop unproven");
     }
     let mut unsaid: Vec<String> = unready.into_iter().collect();

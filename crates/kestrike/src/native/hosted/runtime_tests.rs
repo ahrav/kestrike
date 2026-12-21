@@ -783,6 +783,75 @@ fn a_failed_stage_returns_its_error_with_every_release_run() {
     assert_eq!(release.expect("the release ran to its end").stages, RELEASE);
 }
 
+/// A refused start's printed line says what a reader of a service's log acts on. A refused configuration's line holds the configuration's own line, which opens with the field, behind the words that no native step ran, and it leaves a service through `?` as a boxed error. A second start's line says that no native step ran. A refused stage's line names the stage and the cause and then says what the process owes, by the release: that it ran to its end; that it is held with no device left to reach the memory it keeps, behind the port's proven stop or with no port attached, so the process may end; or that it is held with the port's stop unproven, so the process is to stay alive.
+///
+/// Two of the planted holds stand behind a start refused at the burst, which ran the port's attach: in both the release ran the port's stop stage, and only where the port's close refuses did it run the registration's undo behind it. The case rejects a line that takes the port's stop stage among the stages that ran for the proof, and so tells a process whose device may still reach its memory that it may end. The third hold stands behind a start refused at the registration, ahead of the port's attach: the case rejects a line that reads every hold with no undo as the device's.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_refused_start_s_line_says_what_the_process_owes() {
+    let scene = Scripted::new();
+    let mut unpooled = config();
+    unpooled.dataplane.pools.clear();
+    let refused = scene.start(unpooled, None, None).err();
+    let boxed: Box<dyn std::error::Error + Send + Sync> =
+        Box::new(refused.expect("a configuration of no pool is refused"));
+    assert_eq!(
+        boxed.to_string(),
+        "the configuration is refused ahead of any native step: dataplane.pools: the arena's validator refused the pools as NoPools"
+    );
+    assert_eq!(
+        StartError::Started.to_string(),
+        "the process already started a runtime, or a start is under way; this call took no native step"
+    );
+
+    let refused = scene.start(config(), Some(bringup::Stage::Wire), None);
+    assert_eq!(
+        refused.err().expect("the wire's stage refuses").to_string(),
+        "the stage Dataplane(Wire) refused as Dataplane(Wire(Ports)); the release ran to its end"
+    );
+
+    // The line of a start refused at `fail` whose release meets `fault`.
+    let held = |fail: bringup::Stage, fault: bringup_tests::Plant| {
+        let scene = Scripted::new();
+        let gate = Arc::clone(&scene.gate);
+        let config = config();
+        let dataplane = config.dataplane.config();
+        let sized = (dataplane.receive, dataplane.reserve);
+        let refused = hosted_start(config, scene.latch, move |script| {
+            script.fail.set(Some(fail));
+            script.sized.set(Some(sized));
+            script.plant.set(Some(fault));
+            Box::new(move |_| gate.pass())
+        });
+        refused.err().expect("the stage refuses").to_string()
+    };
+    // A held release's line: the refused stage, the stage the release is held at, each ahead of its own cause, and what the process owes.
+    let reads = |line: String, refused: &str, held: &str, owed: &str| {
+        let stands = line.starts_with(&format!("the stage {refused} refused as "))
+            && line.contains(&format!("; the release is held at {held} as "))
+            && line.ends_with(owed);
+        assert!(stands, "{refused} refused and held at {held}: {line}");
+    };
+    const STAYS: &str = " with the port's stop unproven: the device may still reach the memory the release kept, and the process is to stay alive until the host or the device is confirmed contained from outside";
+    const MAY_END: &str = " with no device left to reach the memory it keeps: that memory stays for the life of the process, and the process may end";
+    let burst = bringup::Stage::Burst;
+    // A pool refuses another device's proof behind the port's stop stage.
+    let line = held(burst, bringup_tests::Plant::ForeignStop);
+    reads(line, "Dataplane(Burst)", "ReceivePool", STAYS);
+    // The port's close refuses behind the registration's undo.
+    let line = held(burst, bringup_tests::Plant::Refuse(ReleaseStage::PortClose));
+    reads(line, "Dataplane(Burst)", "PortClose", MAY_END);
+    // The arena's unmap refuses behind a start that attached no port.
+    let line = held(
+        bringup::Stage::Registration,
+        bringup_tests::Plant::Unmappable,
+    );
+    reads(line, "Dataplane(Registration)", "ArenaRelease", MAY_END);
+}
+
 /// A refusal the start makes ahead of any native step names its field, spawns no polling thread, so no stage is acquired, and the corrected value starts in the same process: every bound of the configuration's own cases, refused here by the start.
 #[cfg_attr(
     miri,
