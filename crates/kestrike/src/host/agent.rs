@@ -106,8 +106,8 @@
 //!   the agent receives that status first, as the volume's row at the take's time, and the final status behind it
 //!   in the same turn, so the bit turns when it turns for a hold that hands over no final status. While that latch
 //!   stands, a fresh row of its volume seals no entry, so the latched entry is the volume's one entry in each
-//!   report, as it is behind every other final held status: the report's codec refuses a second entry of one
-//!   volume, and the writer would seal no report that held both.
+//!   report unless the report's entry cap leaves it out, as it is behind every other final held status: the
+//!   report's codec refuses a second entry of one volume, and the writer would seal no report that held both.
 //! - INCARNATION-ORDER: the agent keeps, for each volume, the greatest [`Incarnation`] of a status it took, for as
 //!   long as it runs, and drops every later-received status of a lower incarnation before the replay checks: it
 //!   changes no row, latch, baseline or progress total. A predecessor's final held status or `Closing` status that
