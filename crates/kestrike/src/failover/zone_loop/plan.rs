@@ -1791,7 +1791,8 @@ impl<'a> Zone<'a> {
             return None;
         }
         let (seq, event) = volume.latest(owner)?;
-        let shared = reconcile::owner_shares_instance(volume, owner, &self.view.directory.peers());
+        let peers = self.view.directory.peers();
+        let shared = reconcile::owner_shares_instance(volume, owner, &peers);
         if let Some((_, instance)) = volume.deposed(owner) {
             let detach = Step::Detach { shard, host: owner };
             return match self.shows(records, instance)? {
@@ -1813,7 +1814,7 @@ impl<'a> Zone<'a> {
             .view
             .listing(record.active)
             .unwrap_or(reconcile::UNREAD);
-        let full = !reconcile::mark_room(volume, owner, own, &[listing]);
+        let full = !reconcile::mark_room(volume, owner, own, &peers, &[listing]);
         match event.kind {
             EventKind::Attach if deposes && shared => {
                 self.refused.push(Step::End { shard, host: owner });

@@ -49,7 +49,7 @@ use std::collections::BTreeMap;
 use crate::failover::attachments::{ControlPlane, InstanceId, Peer, Unlisted};
 use crate::failover::loss::Phase;
 use crate::failover::reconcile::{
-    Deposition, Displacement, Listing, ReconcileError, Settle, StandbyGate, admits,
+    Deposition, Displacement, Listing, ReconcileError, Settle, StandbyGate, UNREAD, admits,
     bound as bound_instance, end_binds, mark_sheds,
 };
 use crate::failover::records::{EventKind, Host, MAX_EVENTS, ShardRecord, VolumeId, VolumeRecord};
@@ -318,8 +318,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 (None, _) => return (Verdict::Alarm(Reason::Binding), None),
             };
             let peers = tick.view.directory.peers();
+            let surveyed = listing(tick.view, volume).unwrap_or(UNREAD);
             let ended = (self.deposed(gate, &record, &peers)).and_then(|witness| {
-                let ended = self.reconciler.end_deposed(gate, &witness, lookup);
+                let ended = (self.reconciler).end_deposed(gate, &witness, lookup, &peers, surveyed);
                 ended.map_err(|error| self.failed(error))
             });
             return match ended {
