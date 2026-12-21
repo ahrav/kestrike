@@ -5,11 +5,28 @@
 //! - `supervise --config FILE`, the command of one unit a volume: it loads the configuration, reads the volume
 //!   the state directory's mappings record, installs the stop guard and runs the shell over this executable's
 //!   word `run`, under the shell's policy, until a stop request or the volume's last end. The shell starts
-//!   each incarnation as `run --config FILE --incarnation N --ended LABEL`, with the label of the volume's last
-//!   end by the one table of the labels' words, and reads each end's label from the status `run` ended with
-//!   (`exits::exited`). A child runs the executable that stands at this executable's path at that start.
-//! - `status --config FILE`: it loads the configuration and prints the newest start and the newest end of the
-//!   supervisor's record. It takes no lock, so it reads while a supervisor runs and while an owner is parked.
+//!   each incarnation as `run --config FILE --incarnation N --ended LABEL --status-fd D`, with the label of
+//!   the volume's last end by the one table of the labels' words and the number of the status pipe's write
+//!   end, and reads each end's label from the status `run` ended with (`exits::exited`). A child runs the
+//!   executable that stands at this executable's path at that start. The volume's status cell is this
+//!   process's own: the shell publishes each status of the running child to it and hands each final status
+//!   over to it, and no host agent of this tree takes from it.
+//! - `status --config FILE`: it loads the configuration and prints, from the supervisor's record, the newest
+//!   start with its latest phase, the newest end with the withdrawal label of the last tenure that withdrew
+//!   ahead of it, and the lines of another tag that the newest start's child printed, the newest sixteen. It
+//!   takes no lock, so it reads while a supervisor runs and while an owner is parked.
+//!
+//! What an operator reads of a child that does not end: the supervisor restarts behind an end alone, so behind
+//! a child that parks, that holds itself behind a stop it cannot prove or that waits, `status` shows the
+//! newest start with the phase of its last status, no later end, and the lines that child printed. A restart's
+//! refusal that recurs on every start parks every child the same way: on this tree a child killed inside a
+//! fresh first acquisition, between its acknowledged bump and the device's acquisition or behind its retention
+//! marker, leaves records on which every later start refuses and parks. `status` tells none of these apart
+//! beyond the phase and the kept lines, and it does not show the two signatures of a predecessor's late
+//! landing: a header mismatch at a first extent under another key's record is answered as missing and counts
+//! with the lookup's false positives in the owner's own report, and a first header that a restart finds
+//! damaged is classed by its bytes alone, as a torn write is, whether or not a predecessor's session was
+//! found; no field of a status or of a report entry tells either from its look-alike.
 //!
 //! The statuses of `supervise`, one table: [`STOPPED`] for a stop request that was carried out, with no child
 //! left; [`FAILED`] for a supervision that ended short, a second supervisor of one state directory among
@@ -29,6 +46,7 @@ use kestrike::bind::{Mappings, mappings_path};
 use kestrike::failover::records::VolumeId;
 use kestrike::host::config::Config;
 use kestrike::host::lab::LabStop;
+use kestrike::host::link::StatusCell;
 
 use crate::run::{Words, exited};
 
@@ -146,14 +164,16 @@ impl Supervise<'_> {
             said(err, "supervise: the mappings record no volume");
             return FAILED;
         };
-        let words = |incarnation, ended| {
+        let words = |incarnation, ended, status| {
             let words = Words {
                 config: path.to_owned(),
                 incarnation,
                 ended,
+                status: Some(status),
             };
             words.written()
         };
+        let cell = StatusCell::default();
         let ended = supervise(Supervision {
             state: &config.state,
             volume,
@@ -163,6 +183,7 @@ impl Supervise<'_> {
                 exited: &exited,
             },
             policy: POLICY,
+            cell: &cell,
             stop,
             err: &mut *err,
         });

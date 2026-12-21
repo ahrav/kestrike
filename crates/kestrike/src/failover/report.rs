@@ -346,7 +346,7 @@ labels! {
     /// The serving machine's withdrawal cause, as a label. The recorded-holder and no-holder holds and the
     /// unverified registrant have labels of their own beside `Report`, which aggregates every other Report-triggered
     /// cause.
-    Withdrawal, WITHDRAWALS, [
+    Withdrawal, pub(crate) WITHDRAWALS, [
         Report, RecordedHolder, Unheld, Conflict, PreemptAborted, ForceDetach, Attachment, Modification,
         RestartCheck, ActivationRecord, Exhausted, Planned, Flipped, NewerFence, LaterTenure, Regression,
         /// LAPSE-UNVERIFIED: a lapsed deferral withdrew the tenure with no flip request, and the owner's poll
@@ -497,7 +497,7 @@ labels! {
 
 labels! {
     /// The owner process's phase.
-    Phase, PHASES, [Starting, Recovering, Held, Standby, Serving, Withdrawn, Closing, Parked]
+    Phase, pub(crate) PHASES, [Starting, Recovering, Held, Standby, Serving, Withdrawn, Closing, Parked]
 }
 
 labels! {

@@ -145,9 +145,11 @@ pub(crate) fn exited(status: i32, carried: Option<Label>) -> Exited {
 pub(crate) fn usage() -> String {
     let labels: Vec<&str> = LABELS.iter().map(|(word, _)| *word).collect();
     let mut usage = format!(
-        "usage: kestrike-owner run --config FILE --incarnation N --ended LABEL\n  \
+        "usage: kestrike-owner run --config FILE --incarnation N --ended LABEL [--status-fd D]\n  \
          N      the incarnation the starter assigns this run, a whole number above zero\n  \
-         LABEL  the label of the volume's last end: {}\nexit status:\n",
+         LABEL  the label of the volume's last end: {}\n  \
+         D      the descriptor a supervisor left open for the run's statuses, the write end of its status \
+         pipe\nexit status:\n",
         labels.join(", ")
     );
     for (_, status, words) in ENDS {

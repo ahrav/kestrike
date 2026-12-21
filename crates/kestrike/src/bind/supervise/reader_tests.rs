@@ -1,12 +1,13 @@
-//! The reader's cases: records as bytes the cases state, read for their newest start and newest end.
+//! The reader's cases: records as bytes the cases state, read for their newest start with its phase and its
+//! kept lines and for their newest end with what stands ahead of it and behind it.
 
 use std::fs;
 
 use super::reader::within;
-use super::{Finished, RECORD_NAME, Reading, Started, Waited, newest, read};
+use super::{Finished, KEPT_LINES, Kept, RECORD_NAME, Reading, Started, Waited, newest, read};
 use crate::bind::fixture::temp_base;
 use crate::failover::records::VolumeId;
-use crate::failover::report::Ended;
+use crate::failover::report::{Ended, Phase, Withdrawal};
 use crate::host::link::Incarnation;
 
 fn volume() -> VolumeId {
@@ -32,6 +33,19 @@ fn end(incarnation: u64, at_us: u64, waited: Waited, label: Option<Ended>) -> Fi
     }
 }
 
+/// The reading of a record whose newest start is `start` and whose newest end is `end`, with no status line
+/// and no kept line of that start, no tenure that withdrew and no start that served.
+fn reading(start: Option<Started>, end: Option<Finished>) -> Reading {
+    Reading {
+        start,
+        phase: None,
+        lines: Vec::new(),
+        end,
+        withdrawal: None,
+        served: false,
+    }
+}
+
 /// Over a record with an end and a later start, the reader returns that start and that end with its exit
 /// label: the newest of each by their order in the bytes. A line of another kind whose text holds the words of
 /// an end, and the part of an end behind the last line feed, are no end.
@@ -44,45 +58,233 @@ fn the_reader_returns_the_newest_start_and_the_newest_end_with_its_exit_label() 
         "start volume=vol-0a incarnation=1120 at_us=1130 pid=43 started=none command=/bin/owner run\n",
         "end volume=vol-0a incarnation=1120 at_us=2000 exit=0 label=stop",
     );
-    let reading = read(record.as_bytes());
-    let newest = Reading {
-        start: Some(start(1120, 1130, 43)),
-        end: Some(end(7, 120, Waited::Exit(4), Some(Ended::Held))),
-    };
-    assert_eq!(reading, newest);
+    let found = read(record.as_bytes());
+    let held = end(7, 120, Waited::Exit(4), Some(Ended::Held));
+    assert_eq!(found, reading(Some(start(1120, 1130, 43)), Some(held)));
     let printed = concat!(
-        "start volume=vol-0a incarnation=1120 at_us=1130 pid=43\n",
-        "end volume=vol-0a incarnation=7 at_us=120 exit=4 label=held\n",
+        "start volume=vol-0a incarnation=1120 at_us=1130 pid=43 phase=none\n",
+        "end volume=vol-0a incarnation=7 at_us=120 exit=4 label=held withdrawal=none\n",
     );
-    assert_eq!(reading.to_string(), printed);
+    assert_eq!(found.to_string(), printed);
 }
 
-/// Over a record with no end the reader returns none, and over no bytes neither a start nor an end.
+/// Over a record with an end and a later start that reached `Serving`, the reader returns that end with its
+/// label and says that a start behind it served, with the phase that start's last status states. A start
+/// behind the end that published `Starting` alone did not serve, and neither did one whose `Serving` status
+/// stands ahead of the end.
+#[test]
+fn over_an_end_and_a_later_start_that_reached_serving_the_reader_says_that_start_served() {
+    let ended = concat!(
+        "start volume=vol-0a incarnation=7 at_us=100 pid=41 started=9 command=run\n",
+        "status volume=vol-0a incarnation=7 at_us=101 phase=Starting\n",
+        "status volume=vol-0a incarnation=7 at_us=105 phase=Serving\n",
+        "end volume=vol-0a incarnation=7 at_us=120 exit=3 label=rerun\n",
+    );
+    let rerun = Some(end(7, 120, Waited::Exit(3), Some(Ended::Rerun)));
+    let alone = read(ended.as_bytes());
+    assert_eq!((alone.end, alone.served), (rerun, false));
+    assert_eq!(alone.phase, Some(Phase::Serving));
+
+    let restarted = concat!(
+        "start volume=vol-0a incarnation=1130 at_us=1131 pid=43 started=11 command=run\n",
+        "status volume=vol-0a incarnation=1130 at_us=1140 phase=Starting\n",
+    );
+    let starting = read(format!("{ended}{restarted}").as_bytes());
+    assert_eq!((starting.end, starting.served), (rerun, false));
+    assert_eq!(starting.phase, Some(Phase::Starting));
+
+    let serving = "status volume=vol-0a incarnation=1130 at_us=1190 phase=Serving\n";
+    let served = read(format!("{ended}{restarted}{serving}").as_bytes());
+    let whole = Reading {
+        phase: Some(Phase::Serving),
+        served: true,
+        ..reading(Some(start(1130, 1131, 43)), rerun)
+    };
+    assert_eq!(served, whole);
+    let printed = concat!(
+        "start volume=vol-0a incarnation=1130 at_us=1131 pid=43 phase=Serving\n",
+        "end volume=vol-0a incarnation=7 at_us=120 exit=3 label=rerun withdrawal=none\n",
+    );
+    assert_eq!(served.to_string(), printed);
+    // A status behind the end that names the ended child is no status of a start behind the end.
+    let stray = "status volume=vol-0a incarnation=7 at_us=125 phase=Serving\n";
+    let strayed = read(format!("{ended}{stray}").as_bytes());
+    assert_eq!((strayed.end, strayed.served), (rerun, false));
+}
+
+/// Over a record with no end the reader returns none, with what the record's starts reached, and over no
+/// bytes neither a start nor an end.
 #[test]
 fn the_reader_returns_no_end_for_a_record_that_holds_none() {
-    let record = "start volume=vol-0a incarnation=7 at_us=100 pid=41 started=9 command=run\n";
-    let reading = read(record.as_bytes());
-    let started = Reading {
-        start: Some(start(7, 100, 41)),
-        end: None,
+    let record = concat!(
+        "start volume=vol-0a incarnation=7 at_us=100 pid=41 started=9 command=run\n",
+        "status volume=vol-0a incarnation=7 at_us=101 phase=Starting\n",
+    );
+    let started = read(record.as_bytes());
+    let starting = Reading {
+        phase: Some(Phase::Starting),
+        ..reading(Some(start(7, 100, 41)), None)
     };
-    assert_eq!(reading, started);
-    let printed = "start volume=vol-0a incarnation=7 at_us=100 pid=41\nno end\n";
-    assert_eq!(reading.to_string(), printed);
+    assert_eq!(started, starting);
+    let printed = "start volume=vol-0a incarnation=7 at_us=100 pid=41 phase=Starting\nno end\n";
+    assert_eq!(started.to_string(), printed);
+    let serving = "status volume=vol-0a incarnation=7 at_us=105 phase=Serving\n";
+    let served = read(format!("{record}{serving}").as_bytes());
+    assert_eq!((served.end, served.served), (None, true));
     let empty = read(b"");
-    assert_eq!((empty.start, empty.end), (None, None));
+    assert_eq!(empty, reading(None, None));
     assert_eq!(empty.to_string(), "no start\nno end\n");
+}
+
+/// A tenure that withdrew on a deposing command status leaves that label in its `status` line, and the
+/// reader returns it beside the newest end: the label of the last tenure that withdrew ahead of that end.
+/// It stands beside a later end too, of a start that held no tenure, and a status of the phase `Withdrawn`
+/// behind the newest end is none ahead of it.
+#[test]
+fn a_tenure_that_withdrew_on_a_deposing_status_leaves_its_label_beside_the_newest_end() {
+    let deposed = concat!(
+        "start volume=vol-0a incarnation=7 at_us=100 pid=41 started=9 command=run\n",
+        "status volume=vol-0a incarnation=7 at_us=105 phase=Serving\n",
+        "status volume=vol-0a incarnation=7 at_us=110 phase=Withdrawn withdrawal=Conflict\n",
+        "end volume=vol-0a incarnation=7 at_us=120 exit=5 label=deposed\n",
+    );
+    let found = read(deposed.as_bytes());
+    let whole = Reading {
+        phase: Some(Phase::Withdrawn),
+        withdrawal: Some(Withdrawal::Conflict),
+        ..reading(
+            Some(start(7, 100, 41)),
+            Some(end(7, 120, Waited::Exit(5), Some(Ended::Deposed))),
+        )
+    };
+    assert_eq!(found, whole);
+    let printed = concat!(
+        "start volume=vol-0a incarnation=7 at_us=100 pid=41 phase=Withdrawn\n",
+        "end volume=vol-0a incarnation=7 at_us=120 exit=5 label=deposed withdrawal=Conflict\n",
+    );
+    assert_eq!(found.to_string(), printed);
+
+    let waited = concat!(
+        "start volume=vol-0a incarnation=1130 at_us=1131 pid=43 started=11 command=run\n",
+        "status volume=vol-0a incarnation=1130 at_us=1140 phase=Starting\n",
+        "end volume=vol-0a incarnation=1130 at_us=1150 exit=7 label=none\n",
+    );
+    let later = read(format!("{deposed}{waited}").as_bytes());
+    assert_eq!(later.end, Some(end(1130, 1150, Waited::Exit(7), None)));
+    assert_eq!(later.withdrawal, Some(Withdrawal::Conflict));
+
+    let behind = concat!(
+        "start volume=vol-0a incarnation=7 at_us=100 pid=41 started=9 command=run\n",
+        "end volume=vol-0a incarnation=7 at_us=120 exit=3 label=rerun\n",
+        "start volume=vol-0a incarnation=1130 at_us=1131 pid=43 started=11 command=run\n",
+        "status volume=vol-0a incarnation=1130 at_us=1140 phase=Withdrawn withdrawal=Conflict\n",
+    );
+    assert_eq!(read(behind.as_bytes()).withdrawal, None);
+}
+
+/// A status of the phase `Withdrawn` that carried no entry leaves a `status` line with no label, and the
+/// reader returns none beside the newest end, also where an earlier tenure withdrew under a label: the last
+/// tenure that withdrew is the one the reader speaks of.
+#[test]
+fn a_withdrawn_status_that_carried_no_entry_leaves_no_label_beside_the_newest_end() {
+    let unlabelled = concat!(
+        "start volume=vol-0a incarnation=7 at_us=100 pid=41 started=9 command=run\n",
+        "status volume=vol-0a incarnation=7 at_us=105 phase=Serving\n",
+        "status volume=vol-0a incarnation=7 at_us=110 phase=Withdrawn\n",
+        "end volume=vol-0a incarnation=7 at_us=120 exit=5 label=deposed\n",
+    );
+    let found = read(unlabelled.as_bytes());
+    let deposed = Some(end(7, 120, Waited::Exit(5), Some(Ended::Deposed)));
+    assert_eq!((found.end, found.withdrawal), (deposed, None));
+    assert_eq!(found.phase, Some(Phase::Withdrawn));
+
+    let labelled = concat!(
+        "start volume=vol-0a incarnation=3 at_us=50 pid=39 started=7 command=run\n",
+        "status volume=vol-0a incarnation=3 at_us=60 phase=Withdrawn withdrawal=PreemptAborted\n",
+        "end volume=vol-0a incarnation=3 at_us=70 exit=5 label=deposed\n",
+    );
+    let earlier = read(labelled.as_bytes());
+    assert_eq!(earlier.withdrawal, Some(Withdrawal::PreemptAborted));
+    let both = read(format!("{labelled}{unlabelled}").as_bytes());
+    assert_eq!((both.end, both.withdrawal), (deposed, None));
+}
+
+/// The reader returns the kept lines of the newest start alone, oldest first: a line of an earlier start is
+/// not returned behind a later start, nor is a line that names another volume or another incarnation than
+/// the newest start's, and of more than sixteen kept lines the reader returns the newest sixteen.
+#[test]
+fn the_reader_returns_the_newest_start_s_kept_lines_alone_and_sixteen_at_the_most() {
+    let earlier = concat!(
+        "start volume=vol-0a incarnation=7 at_us=100 pid=41 started=9 command=run\n",
+        "line volume=vol-0a incarnation=7 at_us=110 text=retirement volume=vol-0a request=flip\n",
+    );
+    let kept = |at_us: u64, text: &str| Kept {
+        at_us,
+        text: text.as_bytes().to_vec(),
+    };
+    let parked = read(earlier.as_bytes());
+    let request = kept(110, "retirement volume=vol-0a request=flip");
+    assert_eq!(parked.lines, [request]);
+    let printed = concat!(
+        "start volume=vol-0a incarnation=7 at_us=100 pid=41 phase=none\n",
+        "no end\n",
+        "line volume=vol-0a incarnation=7 at_us=110 text=retirement volume=vol-0a request=flip\n",
+    );
+    assert_eq!(parked.to_string(), printed);
+
+    let later = concat!(
+        "end volume=vol-0a incarnation=7 at_us=120 signal=9 label=none\n",
+        "start volume=vol-0a incarnation=1130 at_us=1131 pid=43 started=11 command=run\n",
+    );
+    let superseded = read(format!("{earlier}{later}").as_bytes());
+    assert!(superseded.lines.is_empty(), "{superseded:?}");
+    assert_eq!(superseded.start, Some(start(1130, 1131, 43)));
+
+    let others = concat!(
+        "line volume=vol-0b incarnation=1130 at_us=1140 text=of another volume\n",
+        "line volume=vol-0a incarnation=7 at_us=1141 text=of the earlier start\n",
+        "line volume=vol-0a incarnation=1130 at_us=1142 text=\n",
+        "line volume=vol-0a incarnation=1130 at_us=1143 message=no text\n",
+    );
+    let own = read(format!("{earlier}{later}{others}").as_bytes());
+    assert_eq!(own.lines, [kept(1142, "")]);
+
+    let many: String = (0..=KEPT_LINES as u64)
+        .map(|at| {
+            format!(
+                "line volume=vol-0a incarnation=1130 at_us={} text=line {at}\n",
+                2000 + at
+            )
+        })
+        .collect();
+    let bounded = read(format!("{earlier}{later}{many}").as_bytes());
+    let newest: Vec<Kept> = (1..=KEPT_LINES as u64)
+        .map(|at| kept(2000 + at, &format!("line {at}")))
+        .collect();
+    assert_eq!(bounded.lines, newest);
 }
 
 /// A death by signal reads as its signal with no label, and a line that does not read as the record's
 /// writer writes it is passed over: an end under a word that is no label, one with a word behind its label,
-/// one whose fields stand in another order, one of no volume, and a start with no process ID. Each such
-/// line stands behind the whole end here, so a reader that took it would return it.
+/// one whose fields stand in another order, one of no volume, a start with no process ID, and a status
+/// under a name that is no phase's, with a word behind its phase that is no withdrawal label, or with a
+/// word behind that label. Each such line stands behind the whole lines here, so a reader that took it
+/// would return it.
 #[test]
 fn the_reader_passes_over_each_line_the_record_s_writer_does_not_write() {
-    let whole = "end volume=vol-0a incarnation=7 at_us=120 signal=9 label=none\n";
-    let killed = Some(end(7, 120, Waited::Signal(9), None));
-    assert_eq!(read(whole.as_bytes()).end, killed);
+    let whole = concat!(
+        "start volume=vol-0a incarnation=7 at_us=100 pid=41 started=9 command=run\n",
+        "status volume=vol-0a incarnation=7 at_us=105 phase=Recovering\n",
+        "end volume=vol-0a incarnation=7 at_us=120 signal=9 label=none\n",
+    );
+    let killed = Reading {
+        phase: Some(Phase::Recovering),
+        ..reading(
+            Some(start(7, 100, 41)),
+            Some(end(7, 120, Waited::Signal(9), None)),
+        )
+    };
+    assert_eq!(read(whole.as_bytes()), killed);
     let passed = [
         "end volume=vol-0a incarnation=8 at_us=130 exit=0 label=halted\n",
         "end volume=vol-0a incarnation=8 at_us=130 exit=0 label=stopped again\n",
@@ -90,12 +292,16 @@ fn the_reader_passes_over_each_line_the_record_s_writer_does_not_write() {
         "end volume=disk-1 incarnation=8 at_us=130 exit=0 label=stopped\n",
         "end volume=vol-0a incarnation=0 at_us=130 exit=0 label=stopped\n",
         "end volume=vol-0a incarnation=8 at_us=130 code=0 label=stopped\n",
-        "status volume=vol-0a incarnation=8 at_us=130 exit=0 label=stopped\n",
         "start volume=vol-0a incarnation=8 at_us=130 started=9 command=run\n",
+        "status volume=vol-0a incarnation=7 at_us=130 exit=0 label=stopped\n",
+        "status volume=vol-0a incarnation=7 at_us=130 phase=serving\n",
+        "status volume=vol-0a incarnation=7 at_us=130 phase=Serving again\n",
+        "status volume=vol-0a incarnation=7 at_us=130 phase=Withdrawn withdrawal=conflict\n",
+        "status volume=vol-0a incarnation=7 at_us=130 phase=Withdrawn withdrawal=Conflict again\n",
+        "status volume=vol-0a incarnation=8 at_us=130 phase=Serving\n",
     ];
     for line in passed {
-        let reading = read(format!("{whole}{line}").as_bytes());
-        assert_eq!((reading.start, reading.end), (None, killed), "{line}");
+        assert_eq!(read(format!("{whole}{line}").as_bytes()), killed, "{line}");
     }
 }
 
@@ -115,16 +321,11 @@ fn the_read_of_a_state_directory_takes_the_record_s_end_and_refuses_a_directory_
     ];
     let record = super::record::Record::open(&state, volume()).unwrap();
     fs::write(state.join(RECORD_NAME), lines.concat()).unwrap();
-    let whole = Reading {
-        start: Some(start(9, 140, 45)),
-        end: Some(end(8, 130, Waited::Exit(3), Some(Ended::Rerun))),
-    };
+    let rerun = end(8, 130, Waited::Exit(3), Some(Ended::Rerun));
+    let whole = reading(Some(start(9, 140, 45)), Some(rerun));
     assert_eq!(newest(&state).unwrap(), whole);
     let bound = (lines[2].len() + lines[1].len() - 1) as u64;
-    let tail = Reading {
-        start: Some(start(9, 140, 45)),
-        end: None,
-    };
+    let tail = reading(Some(start(9, 140, 45)), None);
     assert_eq!(within(&state, bound).unwrap(), tail);
     drop(record);
     fs::remove_dir_all(&state).unwrap();

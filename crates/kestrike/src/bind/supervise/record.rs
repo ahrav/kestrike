@@ -1,12 +1,16 @@
 //! The two record files of a supervised volume, in its state directory: the supervisor's record, to which the
-//! shell appends one line for each start, each end and each line of its child's standard output that is no
-//! open line, and the open file, which holds the newest open line the child printed.
+//! shell appends one line for each start, each end, each status that is a child's first or changes its phase
+//! and each line of its child's standard output that is no open line, and the open file, which holds the
+//! newest open line the child printed.
 //!
 //! A line of the record is its kind, then `volume=`, `incarnation=` and `at_us=`, the reading of the host's
 //! boot clock in microseconds at which the shell wrote it, then the kind's own fields:
 //!
 //! - `start`: `pid=`, the child's process ID; `started=`, the clock tick since boot its process started in,
 //!   or `none` where the process table did not show it; `command=`, its command line to the line's end.
+//! - `status`: `phase=`, the phase of a status the child published, and for the phase `Withdrawn`
+//!   `withdrawal=`, the withdrawal label of the status's volume entry where it holds one; each is the name
+//!   of the label's variant in the report's label table, which holds no other text for it.
 //! - `end`: `exit=` with the exit code or `signal=` with the signal number, as the wait through the child's
 //!   descriptor returned it, and `label=`, the exit label by its word of [`LABELS`].
 //! - `line`: `text=`, a line of the child's standard output that does not begin with the open line's tag, to
@@ -39,7 +43,7 @@ use std::path::{Path, PathBuf};
 
 use super::super::{HeldDirectory, Mappings, STAGING_SUFFIX};
 use crate::failover::records::VolumeId;
-use crate::failover::report::Ended;
+use crate::failover::report::{Ended, Phase, Withdrawal};
 use crate::host::link::Incarnation;
 
 /// The name of the supervisor's record in the state directory.
@@ -180,6 +184,28 @@ impl Record {
             fields.extend_from_slice(word.as_bytes());
         }
         self.append("start", incarnation, at_us, &fields)
+    }
+
+    /// The `status` line of a status of the child of `incarnation` in `phase`, with the withdrawal label
+    /// `withdrawal` of its volume entry, which the line carries for the phase `Withdrawn` alone.
+    ///
+    /// # Errors
+    ///
+    /// As [`append`](Self::append).
+    pub(super) fn status(
+        &mut self,
+        incarnation: Incarnation,
+        at_us: u64,
+        phase: Phase,
+        withdrawal: Option<Withdrawal>,
+    ) -> io::Result<()> {
+        let fields = match withdrawal {
+            Some(label) if phase == Phase::Withdrawn => {
+                format!("phase={phase:?} withdrawal={label:?}")
+            }
+            _ => format!("phase={phase:?}"),
+        };
+        self.append("status", incarnation, at_us, fields.as_bytes())
     }
 
     /// The `end` line of the child of `incarnation`, whose wait returned `waited` at `at_us`, under `label`.

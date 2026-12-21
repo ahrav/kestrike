@@ -66,13 +66,14 @@ fn each_status_of_run_names_its_label_and_the_cycle_s_end_alone_is_the_last() {
 }
 
 /// The command line the supervisor starts an incarnation with is the one `run` reads back, for the first
-/// start and behind each label, with the label by its word.
+/// start and behind each label, with the label by its word and the status descriptor's number behind it.
 #[test]
 fn the_supervisor_s_command_line_is_the_one_run_reads_back() {
     let held = Words {
         config: PathBuf::from("/etc/owner.conf"),
         incarnation: Incarnation::new(7).expect("an incarnation"),
         ended: Some(Label::Held),
+        status: Some(12),
     };
     let line = [
         "run",
@@ -82,8 +83,15 @@ fn the_supervisor_s_command_line_is_the_one_run_reads_back() {
         "7",
         "--ended",
         "held",
+        "--status-fd",
+        "12",
     ];
     assert_eq!(held.written(), words(&line));
+    let alone = Words {
+        status: None,
+        ..held.clone()
+    };
+    assert_eq!(alone.written(), words(&line[..7]));
     for (_, ended) in LABELS {
         let started = Words {
             ended,
@@ -172,9 +180,10 @@ fn a_refused_command_line_or_configuration_ends_both_words_with_status_2_ahead_o
     }
 }
 
-/// `status` prints the newest start and the newest end of the record in the configuration's state directory
-/// and ends with status 0, beside a holder of the record's lock; where no record stands it ends with status 1
-/// and one line.
+/// `status` prints, from the record in the configuration's state directory, the newest start with its latest
+/// phase, the newest end with the withdrawal label of the last tenure that withdrew ahead of it, and the
+/// lines the newest start's child printed, and ends with status 0, beside a holder of the record's lock;
+/// where no record stands it ends with status 1 and one line.
 #[test]
 fn status_prints_the_record_s_newest_start_and_end_and_fails_where_no_record_stands() {
     let _locks = locking();
@@ -191,8 +200,14 @@ fn status_prints_the_record_s_newest_start_and_end_and_fails_where_no_record_sta
     assert_eq!(out, b"");
     let record = concat!(
         "start volume=vol-0a incarnation=7 at_us=100 pid=41 started=9 command=owner run\n",
-        "end volume=vol-0a incarnation=7 at_us=120 signal=9 label=none\n",
+        "status volume=vol-0a incarnation=7 at_us=105 phase=Serving\n",
+        "line volume=vol-0a incarnation=7 at_us=108 text=registrant volume=vol-0a key=7\n",
+        "status volume=vol-0a incarnation=7 at_us=110 phase=Withdrawn withdrawal=Conflict\n",
+        "end volume=vol-0a incarnation=7 at_us=120 exit=5 label=deposed\n",
         "start volume=vol-0a incarnation=1120 at_us=1130 pid=43 started=12 command=owner run\n",
+        "status volume=vol-0a incarnation=1120 at_us=1140 phase=Starting\n",
+        "line volume=vol-0a incarnation=1120 at_us=1150 text=retirement volume=vol-0a request=flip\n",
+        "status volume=vol-0a incarnation=1120 at_us=1160 phase=Parked\n",
     );
     let mut held = std::fs::OpenOptions::new();
     let mut held = (held.append(true).create(true))
@@ -204,8 +219,9 @@ fn status_prints_the_record_s_newest_start_and_end_and_fails_where_no_record_sta
     let (mut out, mut err) = (Vec::new(), Vec::new());
     assert_eq!(status(&line, &mut out, &mut err), 0);
     let printed = concat!(
-        "start volume=vol-0a incarnation=1120 at_us=1130 pid=43\n",
-        "end volume=vol-0a incarnation=7 at_us=120 signal=9 label=none\n",
+        "start volume=vol-0a incarnation=1120 at_us=1130 pid=43 phase=Parked\n",
+        "end volume=vol-0a incarnation=7 at_us=120 exit=5 label=deposed withdrawal=Conflict\n",
+        "line volume=vol-0a incarnation=1120 at_us=1150 text=retirement volume=vol-0a request=flip\n",
     );
     assert_eq!(
         (String::from_utf8(out).as_deref(), err.as_slice()),

@@ -14,18 +14,24 @@
 //!   starting thread, which is why a supervisor starts its children from the thread it runs on to its end.
 //!   `SIGTERM` is a lab owner's stop request: an owner that outlives its supervisor takes its teardown.
 //! - OUTPUT-NEVER-BLOCKS-THE-SHELL: the read end of the child's standard output is set nonblocking ahead of
-//!   the spawn, so a failure of that call makes no child, and no read of the shell waits for the child.
+//!   the spawn, so a failure of that call makes no child, and no read of the shell waits for the child. The
+//!   status pipe is made nonblocking at both ends (`frames`).
+//! - STATUS-END-TO-THE-CHILD: a launch makes the child's status pipe, gives the caller the number of its
+//!   write end for the child's command line, and has the hook leave that one number open across the exec.
+//!   The shell's own copy of the write end closes behind the spawn, made or failed, so the read end reads
+//!   closed once the child and every process it gave the end to have ended.
 
 use std::ffi::OsString;
 use std::io::{self, PipeReader, Read};
-use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
 use super::super::tool::nonblocking;
+use super::frames::{self, Next};
 use crate::failover::report::Ended;
-use crate::host::link::Incarnation;
+use crate::host::link::{Incarnation, LinkError, Status};
 
 /// The status a forked child that reads another parent than its starter ends with, ahead of its exec.
 const ORPHANED: libc::c_int = 127;
@@ -47,6 +53,12 @@ pub(super) struct Child {
     pub(super) descriptor: OwnedFd,
     /// The read end of the child's standard output, until its end of file or a failed read.
     pub(super) out: Option<PipeReader>,
+    /// The read end of the child's status pipe, until it reads closed.
+    statuses: Option<PipeReader>,
+    /// The words of the child's command line, behind the program's name.
+    pub(super) words: Vec<OsString>,
+    /// The newest status the shell took from the child, which names the child's incarnation.
+    pub(super) newest: Option<Box<Status>>,
     /// The part of a line of standard output read so far.
     line: Lines,
 }
@@ -64,31 +76,36 @@ pub(super) enum Launch {
     },
 }
 
-/// Starts `program` with `words` as the child of `incarnation`, whose start carried `carried`
-/// (DESCRIPTOR-OR-NO-CHILD, ORPHAN-ENDS, OUTPUT-NEVER-BLOCKS-THE-SHELL). The child's standard input is the
-/// null device and its standard error the caller's own.
+/// Starts `program` as the child of `incarnation`, whose start carried `carried`, with the words that
+/// `words` gives for the number of the status pipe's write end (DESCRIPTOR-OR-NO-CHILD, ORPHAN-ENDS,
+/// OUTPUT-NEVER-BLOCKS-THE-SHELL, STATUS-END-TO-THE-CHILD). The child's standard input is the null device
+/// and its standard error the caller's own.
 pub(super) fn launch(
     program: &Path,
-    words: &[OsString],
+    words: &dyn Fn(RawFd) -> Vec<OsString>,
     incarnation: Incarnation,
     carried: Option<Ended>,
 ) -> Launch {
     let piped = io::pipe().and_then(|(out, theirs)| {
         nonblocking(out.as_raw_fd())?;
-        Ok((out, theirs))
+        Ok((out, theirs, frames::pipe()?))
     });
-    let (out, theirs) = match piped {
+    let (out, theirs, (statuses, status)) = match piped {
         Ok(piped) => piped,
         Err(error) => return Launch::None(error),
     };
+    let number = status.as_raw_fd();
+    let words = words(number);
     let mut command = Command::new(program);
-    command.args(words).stdin(Stdio::null()).stdout(theirs);
+    command.args(&words).stdin(Stdio::null()).stdout(theirs);
     let starter = std::process::id();
-    // SAFETY: the hook runs in the forked child ahead of its exec and makes three calls, `prctl`, `getppid`
-    // and `_exit`, each of which is async-signal-safe, takes its arguments by value and touches no memory of
-    // the parent's image. It allocates nothing and takes no lock.
-    unsafe { command.pre_exec(move || orphan_ends(starter)) };
-    let pid = match command.spawn() {
+    // SAFETY: the hook runs in the forked child ahead of its exec and makes four calls, `prctl`, `getppid`,
+    // `_exit` and `fcntl`, each of which is async-signal-safe, takes its arguments by value and touches no
+    // memory of the parent's image. It allocates nothing and takes no lock.
+    unsafe { command.pre_exec(move || orphan_ends(starter).and_then(|()| kept_open(number))) };
+    let spawned = command.spawn();
+    drop(status);
+    let pid = match spawned {
         Ok(child) => child.id(),
         Err(error) => return Launch::None(error),
     };
@@ -99,9 +116,27 @@ pub(super) fn launch(
             pid,
             descriptor,
             out: Some(out),
+            statuses: Some(statuses),
+            words,
+            newest: None,
             line: Lines::default(),
         }),
         Err(error) => Launch::Partial { pid, error },
+    }
+}
+
+/// Leaves the descriptor `number` open across the exec of the forked child that calls it
+/// (STATUS-END-TO-THE-CHILD).
+///
+/// # Errors
+///
+/// The `fcntl` error, which the spawn reports as its own.
+fn kept_open(number: RawFd) -> io::Result<()> {
+    // SAFETY: `fcntl` with `F_SETFD` takes its arguments by value and clears the close-on-exec flag of the
+    // calling process's own descriptor.
+    match unsafe { libc::fcntl(number, libc::F_SETFD, 0) } {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
     }
 }
 
@@ -152,6 +187,24 @@ impl Child {
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => return,
                 Err(_) => self.out = None,
+            }
+        }
+    }
+
+    /// The read end of the status pipe, while it is open, for the shell's `poll`.
+    pub(super) fn statuses(&self) -> Option<RawFd> {
+        self.statuses.as_ref().map(AsRawFd::as_raw_fd)
+    }
+
+    /// Reads the next frame of the child's status pipe, without a wait: the status it holds or the refusal
+    /// of the frame, and `None` where the pipe holds no frame now. A pipe that reads closed is dropped.
+    pub(super) fn frame(&mut self) -> Option<Result<Box<Status>, LinkError>> {
+        match frames::next(self.statuses.as_mut()?) {
+            Next::Frame(frame) => Some(frame),
+            Next::Empty => None,
+            Next::Closed => {
+                self.statuses = None;
+                None
             }
         }
     }

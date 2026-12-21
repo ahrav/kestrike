@@ -32,10 +32,12 @@ use crate::lab_tests::{BOOT, INSTANCE, Reader, ZONE, identity_host, lab_host, lo
 
 /// The usage text, whole.
 const USAGE: &str = concat!(
-    "usage: kestrike-owner run --config FILE --incarnation N --ended LABEL\n",
+    "usage: kestrike-owner run --config FILE --incarnation N --ended LABEL [--status-fd D]\n",
     "  N      the incarnation the starter assigns this run, a whole number above zero\n",
     "  LABEL  the label of the volume's last end: none, stopped, rerun, held, deposed, retire, refused, ",
     "retired, fault\n",
+    "  D      the descriptor a supervisor left open for the run's statuses, the write end of its status ",
+    "pipe\n",
     "exit status:\n",
     "  0  a stop request ended the incarnation\n",
     "  1  the start ended short behind an accepted configuration, ahead of every open\n",
@@ -117,9 +119,10 @@ fn words(words: &[&str]) -> Vec<OsString> {
     words.iter().map(OsString::from).collect()
 }
 
-/// The one form reads into its three values, for each label's word; every other command line reads as none:
-/// a word missing or added, the words in another order, an incarnation of zero, beyond its type or no number,
-/// and a label outside the closed set.
+/// The one form reads into its values, for each label's word, with the status descriptor's number behind
+/// them or without it; every other command line reads as none: a word missing or added, the words in another
+/// order, an incarnation of zero, beyond its type or no number, a label outside the closed set, and a
+/// status descriptor that is no number or stands ahead of the other words.
 #[test]
 fn the_one_command_line_reads_into_its_words_and_every_other_reads_as_none() {
     for (named, label) in LABELS {
@@ -134,11 +137,51 @@ fn the_one_command_line_reads_into_its_words_and_every_other_reads_as_none() {
         let read = Words::read(&line).expect("the one form");
         assert_eq!(read.config, PathBuf::from("/etc/owner.conf"));
         assert_eq!(Some(read.incarnation), Incarnation::new(7));
-        assert_eq!(read.ended, label);
+        assert_eq!((read.ended, read.status), (label, None));
+        let mut supervised = line.clone();
+        supervised.extend(words(&["--status-fd", "12"]));
+        let relayed = Words::read(&supervised).expect("the one form with its status descriptor");
+        assert_eq!(relayed.status, Some(12));
+        assert_eq!(
+            Words {
+                status: None,
+                ..relayed
+            },
+            read
+        );
     }
-    let refused: [&[&str]; 9] = [
+    let refused: [&[&str]; 12] = [
         &[],
         &["--config", "/etc/owner.conf", "--incarnation", "7"],
+        &[
+            "--config",
+            "/etc/owner.conf",
+            "--incarnation",
+            "7",
+            "--ended",
+            "none",
+            "--status-fd",
+        ],
+        &[
+            "--config",
+            "/etc/owner.conf",
+            "--incarnation",
+            "7",
+            "--ended",
+            "none",
+            "--status-fd",
+            "three",
+        ],
+        &[
+            "--status-fd",
+            "3",
+            "--config",
+            "/etc/owner.conf",
+            "--incarnation",
+            "7",
+            "--ended",
+            "none",
+        ],
         &[
             "--config",
             "/etc/owner.conf",
@@ -298,6 +341,31 @@ fn a_command_line_of_another_form_ends_with_the_usage_and_status_2() {
     assert_eq!(run.status, 2);
     assert_eq!(run.direct, format!("{USAGE}\n"));
     assert!(!run.handed && run.out.is_empty() && run.lines.is_empty());
+}
+
+/// A status descriptor that names no write end of a status pipe, a standard stream's number or a number
+/// that names no open descriptor, ends the run with status 2 and the one line that says so, ahead of the
+/// configuration's load and of the handoffs.
+#[test]
+fn a_status_descriptor_that_is_no_status_pipe_s_write_end_ends_the_run_with_status_2() {
+    for number in ["0", "2147483647"] {
+        let line = [
+            "--config",
+            "/nonexistent/owner.conf",
+            "--incarnation",
+            "1",
+            "--ended",
+            "none",
+            "--status-fd",
+            number,
+        ];
+        let run = ran(&line, &Host::system(), &Reader(None));
+        assert_eq!(run.status, 2, "{}", run.direct);
+        let opens = "kestrike-owner: run: the status descriptor is refused: ";
+        assert!(run.direct.starts_with(opens), "{}", run.direct);
+        assert_eq!(run.direct.matches('\n').count(), 1, "{}", run.direct);
+        assert!(!run.handed && run.out.is_empty() && run.lines.is_empty());
+    }
 }
 
 /// A configuration that does not load, a key file that does not load and a port the wire's constructor

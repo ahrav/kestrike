@@ -6,12 +6,18 @@
 //! - BYTES-IN: [`read`] takes the record's bytes and reads no path, so a caller reads a record of this host's
 //!   state directory ([`newest`]) or one carried from another host alike.
 //! - NEWEST-BY-ORDER: the record is appended to, so the newest start and the newest end are the last `start`
-//!   line and the last `end` line of the bytes. The reader compares no time and no incarnation.
+//!   line and the last `end` line of the bytes, and what the reader says of a start or of an end it takes
+//!   from the lines behind or ahead of that line. The reader compares no time, and an incarnation only to
+//!   tell whose a `status` line or a `line` line is.
 //! - WHOLE-LINES-ONLY: a line counts only where it ends in its line feed and reads as the record's writer
 //!   writes it: the three fields every line carries, in their order, and its kind's own. Any other line, the
 //!   part behind the last line feed, a line of a kind the reader does not know and a line that a torn write
 //!   left among them, is passed over.
+//! - KEPT-LINES-OF-THE-NEWEST-START: the kept lines a reading returns are `line` lines that stand behind the
+//!   newest start and name its volume and its incarnation, the newest [`KEPT_LINES`] of them. A line of an
+//!   earlier start, and one that names another volume, is never returned.
 
+use std::collections::VecDeque;
 use std::fmt;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
@@ -19,11 +25,13 @@ use std::path::Path;
 use super::super::HeldDirectory;
 use super::record::{LABELS, RECORD_NAME, Waited, word};
 use crate::failover::records::VolumeId;
-use crate::failover::report::Ended;
+use crate::failover::report::{Ended, PHASES, Phase, WITHDRAWALS, Withdrawal};
 use crate::host::link::Incarnation;
 
 /// The most of a record's end that [`newest`] reads, 16 MiB.
 const TAIL_BYTES: u64 = 1 << 24;
+/// The most kept lines of the newest start that a reading returns.
+pub const KEPT_LINES: usize = 16;
 
 /// A `start` line: the child the shell started as `incarnation`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,13 +55,33 @@ pub struct Finished {
     pub label: Option<Ended>,
 }
 
+/// A `line` line: a line of a child's standard output that the shell kept unread.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Kept {
+    /// The boot clock's reading at which the shell wrote the line, in microseconds.
+    pub at_us: u64,
+    /// The line as the child wrote it, without its line feed.
+    pub text: Vec<u8>,
+}
+
 /// What a record's bytes hold of its newest lines (NEWEST-BY-ORDER).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reading {
     /// The newest start, and `None` for a record with no `start` line.
     pub start: Option<Started>,
+    /// The phase of the newest start's last `status` line, and `None` for a start with none.
+    pub phase: Option<Phase>,
+    /// The kept lines of the newest start, oldest first (KEPT-LINES-OF-THE-NEWEST-START).
+    pub lines: Vec<Kept>,
     /// The newest end with its exit label, and `None` for a record with no `end` line.
     pub end: Option<Finished>,
+    /// The withdrawal label of the last `status` line of the phase `Withdrawn` ahead of the newest end: the
+    /// label of the last tenure that withdrew ahead of that end. `None` where no tenure withdrew ahead of it,
+    /// where that status carried no label, and for a record with no end.
+    pub withdrawal: Option<Withdrawal>,
+    /// Whether a start behind the newest end reached the phase `Serving`: a `status` line of that phase
+    /// stands behind that start and names it. A record with no end reads the same of its starts.
+    pub served: bool,
 }
 
 /// The three fields every line carries, behind its kind.
@@ -81,39 +109,87 @@ fn head<'l>(words: &mut impl Iterator<Item = &'l [u8]>) -> Option<Head> {
     })
 }
 
-/// Reads `record`, the bytes of a supervisor's record or of its end, for its newest start and its newest end
-/// (BYTES-IN, NEWEST-BY-ORDER, WHOLE-LINES-ONLY).
+/// The label of `table` whose name, as the report's label table spells its variants, is `name`.
+fn named<T: Copy + fmt::Debug>(table: &[T], name: &str) -> Option<T> {
+    let spelled = |label: &&T| format!("{label:?}") == name;
+    table.iter().find(spelled).copied()
+}
+
+/// Reads `record`, the bytes of a supervisor's record or of its end (BYTES-IN, NEWEST-BY-ORDER,
+/// WHOLE-LINES-ONLY, KEPT-LINES-OF-THE-NEWEST-START).
 pub fn read(record: &[u8]) -> Reading {
     let mut reading = Reading {
         start: None,
+        phase: None,
+        lines: Vec::new(),
         end: None,
+        withdrawal: None,
+        served: false,
     };
+    let mut kept = VecDeque::with_capacity(KEPT_LINES);
+    // The label of the last tenure that withdrew so far, and whether a start stands behind the last end.
+    let (mut withdrew, mut restarted) = (None, true);
     let mut lines: Vec<&[u8]> = record.split(|byte| *byte == b'\n').collect();
     // The part behind the last line feed is no line.
     lines.pop();
     for line in lines {
-        let mut words = line.split(|byte| *byte == b' ');
-        match words.next() {
+        let mut parts = line.splitn(5, |byte| *byte == b' ');
+        let kind = parts.next();
+        let Some(head) = head(&mut parts) else {
+            continue;
+        };
+        let own = parts.next().unwrap_or_default();
+        // Whether the line names the newest start so far: its volume and its incarnation.
+        let names_start = reading.start.is_some_and(|start| {
+            start.volume == head.volume && start.incarnation == head.incarnation
+        });
+        match kind {
             Some(b"start") => {
-                if let Some(start) = started(&mut words) {
+                if let Some(start) = started(&head, own) {
                     reading.start = Some(start);
+                    reading.phase = None;
+                    kept.clear();
+                    restarted = true;
+                }
+            }
+            Some(b"status") if names_start => {
+                if let Some((phase, withdrawal)) = phased(own) {
+                    reading.phase = Some(phase);
+                    reading.served |= restarted && phase == Phase::Serving;
+                    if phase == Phase::Withdrawn {
+                        withdrew = withdrawal;
+                    }
+                }
+            }
+            Some(b"line") if names_start => {
+                if let Some(text) = own.strip_prefix(b"text=") {
+                    if kept.len() == KEPT_LINES {
+                        kept.pop_front();
+                    }
+                    kept.push_back(Kept {
+                        at_us: head.at_us,
+                        text: text.to_vec(),
+                    });
                 }
             }
             Some(b"end") => {
-                if let Some(end) = finished(&mut words) {
+                if let Some(end) = finished(&head, own) {
                     reading.end = Some(end);
+                    reading.withdrawal = withdrew;
+                    (reading.served, restarted) = (false, false);
                 }
             }
             _ => {}
         }
     }
+    reading.lines = kept.into();
     reading
 }
 
-/// A `start` line from the words behind its kind.
-fn started<'l>(words: &mut impl Iterator<Item = &'l [u8]>) -> Option<Started> {
-    let head = head(words)?;
-    let pid = value(words, "pid=")?.parse().ok()?;
+/// A `start` line from its head and its own fields.
+fn started(head: &Head, own: &[u8]) -> Option<Started> {
+    let mut words = own.split(|byte| *byte == b' ');
+    let pid = value(&mut words, "pid=")?.parse().ok()?;
     Some(Started {
         volume: head.volume,
         incarnation: head.incarnation,
@@ -122,10 +198,25 @@ fn started<'l>(words: &mut impl Iterator<Item = &'l [u8]>) -> Option<Started> {
     })
 }
 
-/// An `end` line from the words behind its kind: its wait status, then its label by its word of [`LABELS`],
-/// and nothing behind them.
-fn finished<'l>(words: &mut impl Iterator<Item = &'l [u8]>) -> Option<Finished> {
-    let head = head(words)?;
+/// The own fields of a `status` line: its phase, then the withdrawal label where the line carries one, each
+/// by its name in the report's label table, and nothing behind them.
+fn phased(own: &[u8]) -> Option<(Phase, Option<Withdrawal>)> {
+    let mut words = own.split(|byte| *byte == b' ');
+    let phase = named(PHASES, value(&mut words, "phase=")?)?;
+    let withdrawal = match words.next() {
+        None => None,
+        Some(word) => {
+            let name = std::str::from_utf8(word.strip_prefix(b"withdrawal=")?).ok()?;
+            Some(named(WITHDRAWALS, name)?)
+        }
+    };
+    words.next().is_none().then_some((phase, withdrawal))
+}
+
+/// An `end` line from its head and its own fields: its wait status, then its label by its word of
+/// [`LABELS`], and nothing behind them.
+fn finished(head: &Head, own: &[u8]) -> Option<Finished> {
+    let mut words = own.split(|byte| *byte == b' ');
     let (kind, number) = std::str::from_utf8(words.next()?).ok()?.split_once('=')?;
     let number = number.parse().ok()?;
     let waited = match kind {
@@ -133,7 +224,7 @@ fn finished<'l>(words: &mut impl Iterator<Item = &'l [u8]>) -> Option<Finished> 
         "signal" => Waited::Signal(number),
         _ => return None,
     };
-    let named = value(words, "label=")?;
+    let named = value(&mut words, "label=")?;
     let (_, label) = LABELS.iter().find(|(word, _)| *word == named)?;
     words.next().is_none().then_some(Finished {
         volume: head.volume,
@@ -145,37 +236,61 @@ fn finished<'l>(words: &mut impl Iterator<Item = &'l [u8]>) -> Option<Finished> 
 }
 
 impl fmt::Display for Reading {
-    /// Two lines, each with its line feed: the newest start, or `no start`, and the newest end, or `no end`,
-    /// with the fields of the record's lines by their names.
+    /// The newest start with its latest phase, or `no start`; the newest end with the withdrawal label of
+    /// the last tenure that withdrew ahead of it, or `no end`; and the kept lines of the newest start. Each
+    /// is one line with its line feed and the fields of the record's lines by their names; a phase and a
+    /// label that the record does not state read `none`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let spelled = |label: Option<&dyn fmt::Debug>| match label {
+            Some(label) => format!("{label:?}"),
+            None => "none".to_owned(),
+        };
         match &self.start {
             None => writeln!(f, "no start")?,
             Some(start) => {
                 let (volume, incarnation) = (start.volume.as_str(), start.incarnation.get());
                 let (at_us, pid) = (start.at_us, start.pid);
+                let phase = spelled(self.phase.as_ref().map(|phase| phase as &dyn fmt::Debug));
                 writeln!(
                     f,
-                    "start volume={volume} incarnation={incarnation} at_us={at_us} pid={pid}"
+                    "start volume={volume} incarnation={incarnation} at_us={at_us} pid={pid} phase={phase}"
                 )?;
             }
         }
-        let Some(end) = &self.end else {
-            return writeln!(f, "no end");
+        match &self.end {
+            None => writeln!(f, "no end")?,
+            Some(end) => {
+                let (volume, incarnation) = (end.volume.as_str(), end.incarnation.get());
+                let waited = match end.waited {
+                    Waited::Exit(code) => format!("exit={code}"),
+                    Waited::Signal(signal) => format!("signal={signal}"),
+                };
+                let (at_us, label) = (end.at_us, word(end.label));
+                let withdrawal = self.withdrawal.as_ref();
+                let withdrawal = spelled(withdrawal.map(|label| label as &dyn fmt::Debug));
+                writeln!(
+                    f,
+                    "end volume={volume} incarnation={incarnation} at_us={at_us} {waited} label={label} \
+                     withdrawal={withdrawal}"
+                )?;
+            }
+        }
+        let Some(start) = &self.start else {
+            return Ok(());
         };
-        let (volume, incarnation, at_us) = (end.volume.as_str(), end.incarnation.get(), end.at_us);
-        let waited = match end.waited {
-            Waited::Exit(code) => format!("exit={code}"),
-            Waited::Signal(signal) => format!("signal={signal}"),
-        };
-        let label = word(end.label);
-        writeln!(
-            f,
-            "end volume={volume} incarnation={incarnation} at_us={at_us} {waited} label={label}"
-        )
+        let (volume, incarnation) = (start.volume.as_str(), start.incarnation.get());
+        for kept in &self.lines {
+            let (at_us, text) = (kept.at_us, String::from_utf8_lossy(&kept.text));
+            writeln!(
+                f,
+                "line volume={volume} incarnation={incarnation} at_us={at_us} text={text}"
+            )?;
+        }
+        Ok(())
     }
 }
 
-/// Reads the supervisor's record of the state directory `state` for its newest start and its newest end. It
+/// Reads the supervisor's record of the state directory `state` ([`read`]). It
 /// takes no lock and follows no link at the record's name, and reads the record's last [`TAIL_BYTES`] at the
 /// most: a tail that begins inside the record begins inside a line, which is passed over.
 ///

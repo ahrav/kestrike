@@ -15,10 +15,13 @@
 
 use std::ffi::OsString;
 use std::fmt::Display;
+use std::fs::File;
 use std::io::{self, Write};
+use std::os::fd::RawFd;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use kestrike::bind::supervise::frames;
 use kestrike::bind::{FreshRecords, Host, Metadata, OwnerLock};
 use kestrike::failover::attachments::InstanceId;
 use kestrike::failover::identity::Key;
@@ -47,12 +50,21 @@ pub(crate) struct Words {
     pub(crate) config: PathBuf,
     pub(crate) incarnation: Incarnation,
     pub(crate) ended: Option<Label>,
+    /// The number of the descriptor the run writes its statuses to, where a supervisor gave it one.
+    pub(crate) status: Option<RawFd>,
 }
 
 impl Words {
-    /// The words of the one form `--config FILE --incarnation N --ended LABEL`, and `None` for every
-    /// other command line: an incarnation of zero or beyond its type, and a label outside [`LABELS`].
+    /// The words of the form `--config FILE --incarnation N --ended LABEL`, with `--status-fd N` behind
+    /// them or without it, and `None` for every other command line: an incarnation of zero or beyond its
+    /// type, a label outside [`LABELS`], and a descriptor number that is no number of its type.
     pub(crate) fn read(words: &[OsString]) -> Option<Self> {
+        let (words, status) = match words {
+            [words @ .., flag, number] if flag == "--status-fd" => {
+                (words, Some(number.to_str()?.parse().ok()?))
+            }
+            words => (words, None),
+        };
         let [config, file, incarnation, number, ended, label] = words else {
             return None;
         };
@@ -66,6 +78,7 @@ impl Words {
             config: PathBuf::from(file),
             incarnation: Incarnation::new(number)?,
             ended: *ended,
+            status,
         })
     }
 
@@ -73,7 +86,7 @@ impl Words {
     /// reads back, with the label by its word of [`LABELS`]. The supervisor starts each incarnation with it.
     pub(crate) fn written(&self) -> Vec<OsString> {
         let (config, incarnation) = (self.config.as_os_str(), self.incarnation.get());
-        vec![
+        let mut words: Vec<OsString> = vec![
             "run".into(),
             "--config".into(),
             config.to_owned(),
@@ -81,7 +94,11 @@ impl Words {
             incarnation.to_string().into(),
             "--ended".into(),
             word(self.ended).into(),
-        ]
+        ];
+        if let Some(status) = self.status {
+            words.extend(["--status-fd".into(), status.to_string().into()]);
+        }
+        words
     }
 }
 
@@ -125,6 +142,15 @@ impl Start<'_> {
             let _ = writeln!(self.err, "{}", usage());
             return End::Refused.status();
         };
+        // The status pipe's write end is the supervisor's word, as the command line is: a number that names
+        // no such end refuses the run.
+        let status = match words.status.map(frames::sink).transpose() {
+            Ok(status) => status,
+            Err(refused) => {
+                let line = format!("the status descriptor is refused: {refused}");
+                return self.ended(End::Refused, line);
+            }
+        };
         let config = match Config::load(&words.config) {
             Ok(config) => config,
             Err(refused) => {
@@ -163,6 +189,7 @@ impl Start<'_> {
             keys: &keys,
             plan: &plan,
             cpus,
+            status: status.as_ref(),
         };
         let (end, line) = started(self.host, self.metadata, &planned, &lines);
         lines.say(line);
@@ -189,6 +216,8 @@ struct Planned<'p> {
     keys: &'p PrincipalKeys,
     plan: &'p Plan,
     cpus: CpuSet,
+    /// The write end of the supervisor's status pipe, where the command line named one.
+    status: Option<&'p File>,
 }
 
 /// The start behind the handoffs, in ORDER, to the run's end and its last line: the stop guard, the owner
@@ -207,6 +236,7 @@ fn started(
         keys,
         plan,
         cpus,
+        status,
     } = *planned;
     let failed = |what: String| (End::Failed, what);
     let dataplane = match plan.dataplane(config) {
@@ -294,6 +324,7 @@ fn started(
             stop: stop.flag(),
             out: &lines.out,
             err: &lines.err,
+            status,
         };
         bring_up(
             &dataplane,
