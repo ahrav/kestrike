@@ -103,9 +103,7 @@ fn component(name: &OsStr) -> io::Result<CString> {
 
 /// `openat` returns `EINTR` when a signal handler installed without `SA_RESTART` runs while the open waits.
 /// `openat` can block waiting for a FIFO peer, a lease break, or a response from a network or user-space file system.
-/// The retry limit prevents repeated signal interruptions from keeping `HeldDirectory::openat` in the retry loop
-/// indefinitely.
-/// Eight retries tolerate a short burst of signals, and a ninth consecutive interruption returns `Interrupted`.
+/// `opened_at` tolerates eight consecutive `EINTR` results and returns `Interrupted` on the ninth.
 pub(crate) const OPEN_RETRIES: u32 = 8;
 
 impl HeldDirectory {
@@ -476,7 +474,8 @@ pub(crate) fn reopened_regular(pinned: &File, write: bool) -> io::Result<File> {
 /// # Errors
 ///
 /// `reopened` maps `NotFound` from the descriptor-path open to `Other` so callers can distinguish a missing
-/// descriptor path from a missing record. It propagates all other open errors unchanged.
+/// descriptor path from a missing record. It returns `Interrupted` when `EINTR` ends the first open attempt and
+/// each of its [`OPEN_RETRIES`] retries. It propagates all other open errors unchanged.
 pub(crate) fn reopened(pinned: &File, write: bool) -> io::Result<File> {
     let access = match write {
         true => libc::O_RDWR,
