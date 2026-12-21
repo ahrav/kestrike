@@ -1,5 +1,6 @@
 //! A GET cut short by a link that went down keeps the fragments the device
-//! accepted and nothing after them.
+//! accepted and nothing after them, and a tenure whose port closed names
+//! its exit.
 //!
 //! The composed endpoint is the owner over the burst logic on a mock port, a
 //! client across the simulated link, and the simulated disk. The mock port's
@@ -10,17 +11,36 @@
 //! the outcome of a request that fails after it handed out bytes. The upload
 //! the client had begun ends `Unknown` once its resends run out.
 //!
-//! The test records what it saw in plain values, ends the fixture, and
+//! The cases of a closed port run the same endpoint. The device asks for a
+//! reset, and the recovery leaves the link `Link::Down` where the restart
+//! fails behind a proven stop and `Link::Lost` where the stop is unproven.
+//! Under either the burst logic returns `DatagramError::Closed` from every
+//! receive and send, the bridge carries no datagram to the port, and a GET
+//! the client begins ends `Failed` with `OwnerUnavailable` at the end of
+//! its retries. Each case reads the exit `host::serve::ended` names for the
+//! owner behind the turn that closed the port and asserts that it names
+//! one. A device that was lost before the port closed names the lost
+//! device's exit. A receive that reports a failure of its own names none:
+//! that case turns an owner over one simulated link whose every call toward
+//! the owner fails.
+//!
+//! Each test records what it saw in plain values, ends the fixture, and
 //! asserts last, so a failed check ends in the test's own result line.
 
+use crate::host::serve::ended;
+use crate::host::{Exit, Rerun};
 use crate::native::Link;
+use crate::native::mock::MockPort;
 use crate::storage::CacheVersion;
-use crate::storage::owner_fixture::storage;
+use crate::storage::owner_fixture::{arena, storage};
 
 use super::composed_tests::composed;
 use super::fetch::Outcome;
+use super::frame::Status;
 use super::geometry::FRAGMENT_LEN;
-use super::owner_tests::{key, payload};
+use super::link::{Faults, network};
+use super::oracle_endpoint_tests::turn_both;
+use super::owner_tests::{key, payload, pool, start};
 use super::upload::{PrepareRefused, UploadOutcome};
 
 /// Turns the client's resends and the GET's timers get to run out against
@@ -188,4 +208,167 @@ fn a_get_cut_by_a_down_link_keeps_exactly_the_accepted_fragments() {
         Some(UploadOutcome::Unknown),
         "the upload's resends run out against the down link"
     );
+}
+
+/// What a tenure showed whose port closed behind a reset.
+struct Closed {
+    /// Whether the device was lost before the port closed.
+    lost: bool,
+    /// The link behind the turn whose reclaim ran the recovery.
+    link: Link,
+    /// The exit `ended` names for the owner behind that turn.
+    exit: Option<Exit>,
+    /// How a GET ended that the client began once the port had closed.
+    get: Option<Outcome>,
+}
+
+/// The port asks for a reset on its next service, and the recovery the
+/// owner's turn runs leaves the link as `port` scripts it. With `gone` the
+/// disk refuses every submit from before the reset on, and a GET loses the
+/// volume its device first. A GET the client begins behind the reset runs
+/// to its end.
+fn closed_behind_a_reset(gone: bool, port: impl FnOnce(&mut MockPort)) -> Closed {
+    let storage = storage(8);
+    let published = payload(8192, 23);
+    let mut c = composed(&storage, &[(key(1), 0, &published)], port);
+    if gone {
+        c.control.set_gone();
+        let refused = c
+            .client
+            .get(key(1), 0, 1 << 20, c.turn * 100, 2_000_000)
+            .expect("premise: the client begins a GET");
+        c.turns_until(TURNS, |c| c.client.outcome(refused).is_some());
+    }
+    let lost = c.owner.lost();
+    c.port().reset = true;
+    c.turn();
+    let link = c.owner.transport().link();
+    let exit = ended(&c.owner);
+    let get = c
+        .client
+        .get(key(1), 0, 1 << 20, c.turn * 100, 2_000_000)
+        .expect("premise: the client begins a GET");
+    c.turns_until(TURNS, |c| c.client.outcome(get).is_some());
+    let seen = Closed {
+        lost,
+        link,
+        exit,
+        get: c.client.outcome(get),
+    };
+    drop(c);
+    drop(storage);
+    seen
+}
+
+/// A reset whose restart fails leaves the link down behind a proven stop,
+/// and the owner holds its volume and answers no client. The turn that
+/// closed the port names the tenure's exit.
+#[test]
+fn a_port_that_stays_down_ends_the_tenure() {
+    let seen = closed_behind_a_reset(false, |port| port.restart_error = Some(libc::EIO));
+
+    assert!(!seen.lost, "premise: the volume kept its device");
+    assert_eq!(
+        seen.link,
+        Link::Down,
+        "premise: the recovery proved the stop and its restart failed"
+    );
+    assert_eq!(
+        seen.get,
+        Some(Outcome::Failed(Status::OwnerUnavailable)),
+        "premise: the owner behind the closed port answers no GET"
+    );
+    assert!(
+        seen.exit.is_some(),
+        "the turn that closed the port names the tenure's exit"
+    );
+}
+
+/// A reset whose stop is unproven leaves the link lost. The transport
+/// reports that link closed as it reports a down one, and the turn that
+/// closed the port names the tenure's exit.
+#[test]
+fn a_link_left_lost_ends_the_tenure() {
+    let seen = closed_behind_a_reset(false, |port| port.proven_stops = 0);
+
+    assert!(!seen.lost, "premise: the volume kept its device");
+    assert_eq!(
+        seen.link,
+        Link::Lost,
+        "premise: the recovery's stop was unproven"
+    );
+    assert_eq!(
+        seen.get,
+        Some(Outcome::Failed(Status::OwnerUnavailable)),
+        "premise: the owner behind the closed port answers no GET"
+    );
+    assert!(
+        seen.exit.is_some(),
+        "the turn that closed the port names the tenure's exit"
+    );
+}
+
+/// A volume that lost its device before its port closed ends as the lost
+/// device's rerun: the row of the lost device stands ahead of the closed
+/// port's.
+#[test]
+fn a_lost_device_outranks_a_closed_port() {
+    let seen = closed_behind_a_reset(true, |port| port.restart_error = Some(libc::EIO));
+
+    assert!(
+        seen.lost,
+        "premise: the refused read lost the volume its device"
+    );
+    assert_eq!(
+        seen.link,
+        Link::Down,
+        "premise: the port closed behind the lost device"
+    );
+    assert_eq!(
+        seen.exit,
+        Some(Exit::Rerun(Rerun::ControllerEvent)),
+        "a turn that shows both losses ends as the lost device's rerun"
+    );
+}
+
+/// Turns an owner's receive fails with a reported failure.
+const FAILING_TURNS: u64 = 1_000;
+
+/// The owner's end of the link `network` builds: its second end.
+const OWNER_END: usize = 1;
+
+/// An owner alone on one simulated link whose every call toward the owner
+/// fails: no client polls, so each failed call is a receive of the owner's
+/// own. Returns the calls that failed and the turns behind which `ended`
+/// named an exit.
+fn receive_failing_each_turn() -> (u64, u64) {
+    let storage = storage(8);
+    let buffers = arena(8);
+    let receive = pool();
+    let failing = Faults {
+        error: 100,
+        ..Faults::default()
+    };
+    let (_client_end, owner_end, net) = network(64, 8384, 91, [Faults::default(), failing]);
+    let (mut owner, control) = start(&storage, &buffers, &receive, &[], vec![owner_end]);
+    let mut named = 0;
+    for turn in 0..FAILING_TURNS {
+        turn_both(&mut [], &mut [(&mut owner, &control)], &[&net], turn);
+        named += u64::from(ended(&owner).is_some());
+    }
+    let failed = net.borrow().report(OWNER_END).errors;
+    (failed, named)
+}
+
+/// A receive that reports a failure of its own is no closed transport: over
+/// a thousand turns of such receives no turn names an exit.
+#[test]
+fn a_receive_that_fails_otherwise_names_no_exit() {
+    let (failed, named) = receive_failing_each_turn();
+
+    assert_eq!(
+        failed, FAILING_TURNS,
+        "premise: the owner's one receive of each turn failed with a reported failure"
+    );
+    assert_eq!(named, 0, "no turn of a failing receive names an exit");
 }
