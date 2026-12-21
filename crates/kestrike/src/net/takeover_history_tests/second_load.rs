@@ -140,15 +140,15 @@
 //! the session, with a found session that the reader's own checks of it admit, in
 //! `storage::hit_tests::a_new_storage_and_session_over_old_device_bytes_trusts_nothing`.
 //!
-//! The case's assertions are each load's own report, the certified ends D's load raises, the unit that C and that D
-//! holds each object of the cut on and the count of the resident slots of each, C's allocator's free set over the
-//! payload units of the cut's objects, the extent of the lost entry's slot at D and D's allocator's hold of its
-//! payload unit, the record on that unit, the session and the width of the one suffix that the store's record
-//! names, the writes that C's device accepted, the units that C's suffix reserves on the media with the reads of
-//! them that D's device delivered, and the client's outcome and bytes with, between the client's admission of the
-//! GET and the end of the round in which the client has its outcome, the rise of the owner's count of lookup false
-//! positives and of its registration's count of protected intervals, one for each lookup, and the read of the asked
-//! unit's header that D's device accepted and delivered; the history oracle's
+//! The case's assertions are each load's own report, the certified ends D's load raises, each cut object's resident
+//! unit, if any, at C and at D and the count of the resident slots of each, C's allocator's free set over the payload
+//! units of the cut's objects, the extent of the slot on the asked payload unit at D and D's allocator's hold of that
+//! unit, the record on that unit, the session and the width of the one suffix that the store's record names, the
+//! writes that C's device accepted, the units that C's suffix reserves on the media with the reads of them that D's
+//! device delivered, and the client's outcome and bytes with, between the client's admission of the GET and the end of
+//! the round in which the client has its outcome, the rise of the owner's count of lookup false positives, the rise by
+//! one in its registration's count of protected intervals for the GET's lookup, and whether D's device accepted and
+//! delivered with success a read covering the asked unit's header; the history oracle's
 //! verdict on the history lies outside them. In `Kept` the slot on the lost entry's payload unit is the filled
 //! object's, the case requires that no such read of the header is delivered, and the assertions are also what the
 //! insert and the removal each leave at D, with the arm's failure at each under the plant that drops it; across the
@@ -252,9 +252,9 @@ fn covers(ranges: &[(u64, u64)], (start, end): (u64, u64)) -> bool {
 /// # Panics
 ///
 /// When C's takeover is refused, when a read of the bootstrap that meets `unit` starts elsewhere or is not one
-/// unit long, when the device refuses the fault, when the bootstrap runs past its 2,000 rounds, when other than
-/// one read was armed with the fault, and when the unit's bytes on the media differ behind the bootstrap from
-/// those ahead of it.
+/// unit long, when the device refuses the fault, when the bootstrap is still initializing after 2,000 rounds, when
+/// other than one read was armed with the fault, and when the unit's bytes on the media differ behind the bootstrap
+/// from those ahead of it.
 fn attached_under_a_corrupt_read<'w>(
     world: &mut World,
     ground: (&'w Grounds, &'w Pools<'w>),
@@ -838,8 +838,8 @@ fn second_load(arm: Arm, ends: impl FnOnce(u8, Fetched, &[u8])) -> u8 {
         // feed, so that under a replay that drops one of them the arm fails at the assertion that names the record.
         // The INVALIDATE that C had acknowledged also stands in the coverage of the store's record, by which a load
         // omits an entry that its replay left in the cut and counts it omitted. The replay's exclusion takes the
-        // entry ahead of that, so the count of omitted entries tells the two apart where the object's slot and its
-        // payload unit do not.
+        // entry ahead of that, so the count of omitted entries tells the two apart where the object's absent slot
+        // and its free payload unit do not.
         if let Some((object, freed)) = excluded {
             let free = |unit: u32| units_free(serving.storage, (u64::from(unit) - PREFIX, 1));
             let filled = unit_of(serving, FILLED);
@@ -935,8 +935,9 @@ fn second_load(arm: Arm, ends: impl FnOnce(u8, Fetched, &[u8])) -> u8 {
         let foreign = serving.owner.report().false_positives - foreign;
         let looked = serving.owner.lookups() - looked;
         // The owner's registration enters one protected interval for each lookup that reaches its pin, and none for
-        // a GET that it refuses ahead of the lookup. `Missing` is also the status of a GET refused while the serving
-        // authority withholds reads, so the one interval is what shows that the GET of `Kept` ended at a lookup.
+        // a GET that the owner refuses ahead of the lookup. `Missing` is also the status of a GET refused while the
+        // serving authority withholds reads, so the one interval is what shows that the GET of `Kept` reached its
+        // lookup.
         assert_eq!(
             looked, 1,
             "{arm:?}: between the client's admission of the GET and the end of the round in which the client has \

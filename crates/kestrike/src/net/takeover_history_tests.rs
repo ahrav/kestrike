@@ -1673,11 +1673,10 @@ fn add_account(sum: &mut Preserved, account: Preserved) {
     sum.dropped += dropped;
 }
 
-/// Whether `candidate`, the candidate of a pending disk command, is a read that meets device unit `unit`: the read
-/// of that one unit whole gives true, and a write or a read that meets no byte of the unit gives false. The candidate
-/// of a pending command, one of `Stage::Execute` or of `Stage::Post`, ends in its operation, 0 for a read, its length
-/// in 512-byte sectors and its first unit. That of a posted completion, of `Stage::Admit`, holds no range and gives
-/// false.
+/// Whether disk candidate `candidate` is a read that meets device unit `unit`: the read of that one unit whole gives
+/// true, and a write or a read that meets no byte of the unit gives false. The candidate of a pending command, one of
+/// `Stage::Execute` or of `Stage::Post`, ends in its operation, 0 for a read, its length in 512-byte sectors and its
+/// first unit. That of a posted completion, of `Stage::Admit`, holds no range and gives false.
 ///
 /// # Panics
 ///
