@@ -384,7 +384,8 @@ fn the_judgment_refuses_a_private_lineage_under_another_user_id_by_its_first_dir
 /// A lineage of the run's own directories shows no directory of another account, so these rows
 /// hold the owner's clause on [`shared`] itself: this user's directories and root's pass, another
 /// account's is shared whatever its mode, and a write bit for the group or for others makes a
-/// directory shared for either owner, sticky or not.
+/// directory shared for either owner, sticky or not. The sticky bit decides nothing: under it
+/// each of the two write bits alone shares a directory, and neither bit leaves it private.
 #[test]
 fn a_directory_is_shared_by_another_owner_or_by_a_group_or_other_write_bit_sticky_or_not() {
     for (owner, mode, user, refused) in [
@@ -397,6 +398,9 @@ fn a_directory_is_shared_by_another_owner_or_by_a_group_or_other_write_bit_stick
         (0, 0o40775, 7, true),
         (7, 0o41777, 7, true),
         (0, 0o41777, 7, true),
+        (7, 0o41775, 7, true),
+        (7, 0o41757, 7, true),
+        (7, 0o41755, 7, false),
     ] {
         assert_eq!(
             shared(owner, mode, user),
