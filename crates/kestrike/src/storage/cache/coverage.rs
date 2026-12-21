@@ -2200,13 +2200,14 @@ impl Fencing {
     }
 
     /// Applies a re-read of page `page`, which the tenure fenced; an unavailable read keeps the known value. Fences
-    /// never decrease and a newer one withdraws; a fence below the tenure's session on a page the tenure fenced shows
-    /// the store lost the tenure's write, a regression. The fence is tested ahead of the page's form: a read page
-    /// below the tenure's session answers the regression whatever else it holds, and every other read takes the form
-    /// check ([`Fencing::checked`]). So an accepted read shows the tenure's own fence. After a failed condition the
-    /// read becomes the known value and its blocked set enters the coverage. After a size rejection (`saturate`) the
-    /// read only supplies the known version: the saturation, which blocks every pair on the page, enters the
-    /// coverage, and the saturated write on the known value follows.
+    /// never decrease and a newer one withdraws; a read that shows a fence below the tenure's session on a page the
+    /// tenure fenced fails to show the tenure's fence write, a regression. The fence is tested ahead of the page's
+    /// form: a read page below the tenure's session answers the regression whatever else it holds, and every other
+    /// read takes the form check ([`Fencing::checked`]). So an accepted read shows the tenure's own fence. After a
+    /// failed condition the read becomes the known value and its blocked set enters the coverage. After a size
+    /// rejection (`saturate`) an accepted read becomes the known value as well, and in place of its blocked set the
+    /// saturation, which blocks every pair on the page, enters the coverage, and the saturated write on the known
+    /// value follows.
     fn reread(
         &mut self,
         page: u16,
