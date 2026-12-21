@@ -7178,7 +7178,7 @@
     {
       "id": "each-get-refusal-counts-once-by-status-and-cause",
       "property": "adm-n-06-refusal-attribution-sum-identity",
-      "transition": "GET refusals at the serve core: peer-share and table pressure in one turn, a busy wire slot, an invalid slot, a dropped stale generation and a one-reply ring that drops an ERROR; a GET refused at the read-backed count beside one refused for its peer's share",
+      "transition": "GET refusals at the serve core: peer-share and table pressure in one turn, a busy wire slot, an invalid slot, a dropped stale generation and a one-reply ring that drops an ERROR; a GET refused at the read-backed count beside one refused under a later generation of a wire slot a live GET binds",
       "invariant": "every GET refusal increments exactly one by-status counter and every RequestPressure refusal exactly one of busy, peer, table and reads, the four summing to the RequestPressure count; a stale generation's dropped frame counts nowhere; the census, the maintenance rest and the maintenance counts equal those of the same history without the refused GETs",
       "job": "workspace",
       "tests": [
