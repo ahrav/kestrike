@@ -1668,8 +1668,10 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// provisioning, a lineage, a modification, a layout below the floor or a state other than fresh or active, or
     /// names another shard than `shard` (HOLD-UNDER-NAMED-SHARD in [`flip`](crate::failover::flip)), which
     /// no designation accepts; [`ReconcileError::Population`] when [`Population::admit`] refuses. The refusal judges
-    /// the volume record this call reads: a name that lands behind a written reservation releases nothing by itself,
-    /// and the entry stays until the census's release rule drops it.
+    /// the volume record this call reads: a name that lands behind a written reservation releases nothing by itself.
+    /// The entry stays, with its place under the population cap, for as long as the shard record holds the entry's
+    /// `(g, owner, E)`, under which [`Census::released`](crate::failover::standbys::Census::released) keeps it;
+    /// the zone loop's plan gives it no in-flight unit meanwhile.
     #[expect(clippy::too_many_arguments)]
     pub fn reserve(
         &mut self,

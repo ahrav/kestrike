@@ -1074,7 +1074,9 @@ impl<'a> Zone<'a> {
         let record = &records.record;
         let volume = &records.active;
         // HOLD-UNDER-NAMED-SHARD: no step enrolls a standby on a volume whose record names another shard, so a
-        // slot written before the name landed claims no unit.
+        // slot written before the name landed claims no unit. The slot itself stays in the census, with its place
+        // under the population cap, for as long as the shard record holds its `(g, owner, E)`
+        // (`Census::released`).
         if foreign(volume, record.shard) {
             return None;
         }
