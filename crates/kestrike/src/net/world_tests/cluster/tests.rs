@@ -4215,8 +4215,10 @@ fn a_unit_leaked_through_a_partition_fails_the_free_runs() {
     }
 }
 
-/// Every partition judges conservation once per emission: once after each
-/// applied turn and once after each clock move.
+/// Every partition's tables stand judged by the conservation rule at each
+/// emission, once after each applied turn and once after each clock move:
+/// the rule ran on them there, or passed on them at an earlier emission or
+/// stopped boundary behind which no call acted on the partition.
 #[test]
 fn every_partition_judges_conservation_after_every_turn_and_clock_move() {
     let ran = run_root(shape("cluster-broad").unwrap(), 1);
