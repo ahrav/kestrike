@@ -1,7 +1,9 @@
 //! `OwnerView` holds the latest accepted record of the owner's shard, the caller's attachment binding for that record's
 //! host, the owner's own volume identity and retirement state, the own volume's last read state and recorded layout,
 //! and the time the named checkpoint was first read. Accepted shard reads move forward only: each one
-//! carries a store version and a `(g, E)` at or above the last accepted read's.
+//! carries a store version and a `(g, E)` at or above the last accepted read's. The retirement state also becomes
+//! true where an observation's shard read returned no value and its own-volume read returned the own volume's
+//! record naming another shard than the session's (HOLD-UNDER-NAMED-SHARD in `failover::flip`).
 use crate::failover::identity::Exhid;
 use crate::failover::reconcile::foreign;
 use crate::failover::records::{
@@ -32,8 +34,7 @@ pub(super) struct OwnerView {
     /// grants it to no other tenure.
     fresh: Option<(ShardGeneration, u32, Host)>,
     /// `retired` becomes true when the own volume's record reaches `VolumeState::Retired` or a later shard record
-    /// names another active volume, and when the own volume's record names another shard than the session's beside
-    /// a shard read that returned no value (HOLD-UNDER-NAMED-SHARD in `failover::flip`).
+    /// names another active volume.
     retired: bool,
     /// The state of the own volume's last read record, and whether that record lists a pair of the local host.
     own_read: Option<(VolumeState, bool)>,
