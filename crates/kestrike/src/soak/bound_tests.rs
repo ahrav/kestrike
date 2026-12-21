@@ -1944,9 +1944,14 @@ fn a_second_single_reach_soak_of_one_mapping_ends_at_the_device_lock_ahead_of_it
     let host = first.host().clone();
     let nvme = mapped(&first, DeviceKind::Nvme, (0x1d0f, 0xcd01));
     assert_eq!(mapped(&second, DeviceKind::Nvme, (0x1d0f, 0xcd01)), nvme);
+    let entry = host
+        .under_root(std::path::Path::new("/run/kestrike-bind"))
+        .join(format!("{}.lock", nvme.bdf));
     let held = format!(
-        "attach: {}",
-        SpdkAttachError::DeviceLock(std::io::ErrorKind::WouldBlock)
+        "attach: {}: the device claim of address {}, recorded pair 1d0f:cd01, device lock {}",
+        SpdkAttachError::DeviceLock(std::io::ErrorKind::WouldBlock),
+        nvme.bdf,
+        entry.display()
     );
     let open = |setup: &mut Setup| {
         simulated(setup, |setup| {
@@ -1997,10 +2002,19 @@ fn the_run_s_claim_holds_the_live_pci_pair_to_the_recorded_one_ahead_of_its_envi
     let other = (0x1d0f, 0x0011);
     stamp(other);
     let pair = SpdkAttachError::Identity(IdentityPart::Pci { read: Some(other) });
+    let entry = host
+        .under_root(std::path::Path::new("/run/kestrike-bind"))
+        .join(format!("{}.lock", nvme.bdf));
+    assert!(!entry.exists(), "no claim took the address's lock yet");
     assert_eq!(
         claimed(&host, &nvme, None).err(),
-        Some(format!("attach: {pair}"))
+        Some(format!(
+            "attach: {pair}: the device claim of address {}, recorded pair 1d0f:8061, device lock {}",
+            nvme.bdf,
+            entry.display()
+        ))
     );
+    assert!(entry.is_file(), "the line names the entry the claim locked");
     stamp(nvme.pci);
     let claim = claimed(&host, &nvme, None).unwrap_or_else(|refused| panic!("{refused}"));
     assert!(

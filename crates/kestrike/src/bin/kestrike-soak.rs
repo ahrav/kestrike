@@ -25,6 +25,16 @@
 //! even when it fails later. That store stays with the bound volume for the
 //! volume's whole life; a store refusal exits 2 before any device access.
 //!
+//! Soak, device acceptance, bind, and release share `/run/kestrike-bind/<address>.lock` for each PCI address.
+//! Soak and device acceptance acquire the lock before comparing the host's PCI pair at the recorded address with the recorded pair.
+//! When soak refuses a device claim, it reports the PCI address, recorded pair, and lock path.
+//! `SpdkAttachError::DeviceLock error=WouldBlock` indicates contention for the PCI address lock across commands using the same or different state directories.
+//! Other `DeviceLock error=` values report the error kind from the lock directory or lock entry.
+//! The command acquires the lock only if its user owns `/run/kestrike-bind` and the directory's group and other permission bits are all clear.
+//! `SpdkAttachError::Identity part=pci read=<pair>` reports that the address shows `<pair>` where the record holds another pair.
+//! `read=unreadable` reports that the read of the address's pair failed.
+//! A soak run that ends on device lock or PCI identity failure has created its receipt file and consumed one attempt.
+//!
 //! With 4 KiB reservation buffers, the soak run maps four 2 MiB hugepages on NUMA node 0 for its DMA arena. Larger buffers require additional hugepages when the arena exceeds 8 MiB.
 //! In IOMMU mode the arena's registration requires a memlock limit of at least the arena's extent, 8 MiB for four hugepages.
 //!

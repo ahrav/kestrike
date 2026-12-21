@@ -12,7 +12,8 @@ use std::time::Duration;
 
 use super::SMOKE;
 use super::bound::{
-    Recorded, SPDK, current_cpu, inspection_arena, owner_lock, recorded, release, torn_down,
+    Recorded, SPDK, claim_place, complain, current_cpu, inspection_arena, owner_lock, recorded,
+    release, torn_down,
 };
 use super::output::{Sink, Threaded, sink};
 use crate::bind::{DeviceLock, Host, NvmeBinding, OwnerLock, format_pci};
@@ -208,6 +209,10 @@ pub(super) fn claimed(
 ) -> Result<DeviceClaim, Result<Judged, Unjudged>> {
     DeviceClaim::acquire(host, device.entry()).map_err(|error| {
         let (judged, printed) = reported(out, provenance, device, Err(&error));
+        complain(format_args!(
+            "kestrike-soak: refused: the device claim of {}",
+            claim_place(host, device.entry())
+        ));
         printed.map(|()| judged)
     })
 }

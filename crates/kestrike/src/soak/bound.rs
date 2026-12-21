@@ -8,7 +8,8 @@ use super::output::said;
 use super::store::{Hold, Locked, Opened};
 use super::{Closed, Ended, SMOKE, Soak, SoakConfig, SoakFailure};
 use crate::bind::{
-    Host, Mappings, NvmeBinding, OwnerLock, authority_directory, private_canonical_outside_proc,
+    DEVICE_LOCKS, Host, Mappings, NvmeBinding, OwnerLock, authority_directory, format_pci,
+    private_canonical_outside_proc,
 };
 use crate::failover::bounds::{Bounds, BoundsError, Parameter};
 use crate::failover::records::Reach;
@@ -631,8 +632,27 @@ pub(super) fn claimed(
 ) -> Result<DeviceClaim, String> {
     match claim {
         Some(claim) => Ok(claim),
-        None => DeviceClaim::acquire(host, nvme).map_err(|error| format!("attach: {error}")),
+        None => DeviceClaim::acquire(host, nvme).map_err(|error| refused_claim(host, nvme, &error)),
     }
+}
+
+fn refused_claim(host: &Host, nvme: &NvmeBinding, error: &impl std::fmt::Display) -> String {
+    format!(
+        "attach: {error}: the device claim of {}",
+        claim_place(host, nvme)
+    )
+}
+
+pub(super) fn claim_place(host: &Host, nvme: &NvmeBinding) -> String {
+    let entry = host
+        .under_root(Path::new(DEVICE_LOCKS))
+        .join(format!("{}.lock", nvme.bdf));
+    format!(
+        "address {}, recorded pair {}, device lock {}",
+        nvme.bdf,
+        format_pci(nvme.pci),
+        entry.display()
+    )
 }
 
 /// `receipted` reads the mappings under the lock once. When [`admitted`](super::policy::admitted) refuses the
@@ -681,7 +701,7 @@ fn held_store(
     let claim = (reach != Reach::Shared)
         .then(|| DeviceClaim::acquire(host, &nvme))
         .transpose()
-        .map_err(|error| format!("attach: {error}"))?;
+        .map_err(|error| refused_claim(host, &nvme, &error))?;
     let opened = super::store::open_held(lock, held, &nvme)?;
     Ok((nvme, reach, opened, claim))
 }
