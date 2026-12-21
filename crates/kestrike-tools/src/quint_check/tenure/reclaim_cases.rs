@@ -6,6 +6,8 @@ use crate::json::Integer;
 #[cfg(target_os = "linux")]
 use crate::quint_check::stepped::Stepped;
 use crate::quint_check::{Case, CaseFields, Depth, Expected, Refusal};
+#[cfg(target_os = "linux")]
+use std::sync::LazyLock;
 
 use super::*;
 
@@ -36,6 +38,13 @@ pub fn prefixed(prefix: &[String], step: Option<&str>) -> String {
     )
 }
 
+/// The cases [`reclaim_cases`] gives over the family's tables, generated once a process, and
+/// none where the builder refuses them, so that [`stepped`] then states nothing.
+#[cfg(target_os = "linux")]
+static RECLAIM_CASES: LazyLock<Vec<Case>> = LazyLock::new(|| {
+    reclaim_cases(&*RECLAIM_ROOTS, &*RECLAIM_RUNS, &*RECLAIM_MUTANTS).unwrap_or_default()
+});
+
 /// `stepped` states what the reclaim wrapper of the search `case` scripts: the prefix of the
 /// reclaim root whose wrapper the case's `extra` opens with behind [`RECLAIM_INIT`], as
 /// [`prefixed`] writes it. Behind those turns runs [`RECLAIM_STEP`], an action narrower than the
@@ -43,11 +52,12 @@ pub fn prefixed(prefix: &[String], step: Option<&str>) -> String {
 /// model's own `init`. The family writes its model pruned to the definitions the case reaches
 /// and rewrites none of them, so the inputs are not reduced. A case the command runs under
 /// another step or under none states nothing, and neither does a case that carries no reclaim
-/// root's wrapper: a root of an arm, a takeover or a handoff.
+/// root's wrapper: a root of an arm, a takeover or a handoff. Nor does a case that is none of
+/// [`RECLAIM_CASES`], whatever its text opens with.
 #[cfg(target_os = "linux")]
 pub(in crate::quint_check) fn stepped(case: &Case) -> Option<Stepped> {
     let f = case.fields();
-    if f.step.as_deref() != Some("prefixed") {
+    if f.step.as_deref() != Some("prefixed") || !RECLAIM_CASES.contains(case) {
         return None;
     }
     let carried = |prefix: &Vec<String>| {

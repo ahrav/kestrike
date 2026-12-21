@@ -9,6 +9,7 @@ use std::sync::LazyLock;
 use super::{Stepped, pinned};
 use crate::json::{self, Integer, Value};
 use crate::quint_check::listing::listed_fields;
+use crate::quint_check::tenure::{RECLAIM_MUTANTS, RECLAIM_ROOTS, RECLAIM_RUNS, reclaim_cases};
 use crate::quint_check::{Case, CaseFields, Command, Depth};
 
 /// The member `stepped` of each case of the fields listing, as one line of JSON, under the
@@ -267,11 +268,9 @@ fn a_join_case_that_its_row_s_projection_does_not_generate_states_nothing() {
     );
 }
 
-/// A case that is no search states nothing, whatever wrapper it carries: the loss family's
-/// safety case over the root with no prefix, built by hand, states its member as a search, and
-/// the same fields as a type check, which the runner passes no step, state none.
-#[test]
-fn a_case_that_is_no_search_states_nothing_whatever_wrapper_it_carries() {
+/// The fields of the loss family's safety case over the root with no prefix, written out by
+/// hand as the family's generator declares them.
+fn loss_safety_init() -> CaseFields {
     let mut fields = CaseFields::new("loss-safety-init");
     fields.family = "loss".into();
     fields.invariant = Some("rootSafety".into());
@@ -281,6 +280,15 @@ fn a_case_that_is_no_search_states_nothing_whatever_wrapper_it_carries() {
     fields.extra =
         "  action rooted = any {\n    all { turn >= 0, step },\n  }\n  val rootSafety = safety\n"
             .into();
+    fields
+}
+
+/// A case that is no search states nothing, whatever wrapper it carries: the loss family's
+/// safety case over the root with no prefix, built by hand, states its member as a search, and
+/// the same fields as a type check, which the runner passes no step, state none.
+#[test]
+fn a_case_that_is_no_search_states_nothing_whatever_wrapper_it_carries() {
+    let mut fields = loss_safety_init();
     let search = Case::try_from(fields.clone()).expect("the declaration is valid");
     let stated = Stepped::of(&search).expect("the search states its member");
     assert_eq!(
@@ -291,4 +299,71 @@ fn a_case_that_is_no_search_states_nothing_whatever_wrapper_it_carries() {
     fields.command = Command::Typecheck;
     let typed = Case::try_from(fields).expect("the declaration is valid");
     assert_eq!(Stepped::of(&typed), None);
+}
+
+/// The loss site states a member for the cases the family's generator holds and for no other
+/// case, whatever its name and however its text opens. Under the safety case's own name and
+/// fields, three declarations the generator does not write state nothing: a text that opens
+/// with the generated wrapper and goes on to narrow the wrapper's action, where a site that
+/// reads how the text opens states the whole search; a wrapper that scripts a turn no root's
+/// prefix holds, where a site that finds the root by the case's name, or falls back to the
+/// root with no prefix, states it too; and the property named as a temporal one, a case the
+/// family's command refuses to run.
+#[test]
+fn a_loss_case_that_the_family_s_generator_does_not_hold_states_nothing() {
+    let mut continued = loss_safety_init();
+    continued.extra = "  action rooted = any {\n    all { turn >= 0, step },\n  }\n    .actionAll(st.hostLost == Set())\n  val rootSafety = safety\n".into();
+    let mut strange = loss_safety_init();
+    strange.extra = "  action rooted = any {\n    all { turn == 0, request(9) },\n    all { turn >= 1, step },\n  }\n  val rootSafety = safety\n".into();
+    let mut temporal = loss_safety_init();
+    temporal.temporal = temporal.invariant.take();
+    let stated = [
+        ("continued", continued),
+        ("strange", strange),
+        ("temporal", temporal),
+    ]
+    .map(|(kind, fields)| {
+        let case = Case::try_from(fields).expect("the declaration is valid");
+        (kind, Stepped::of(&case).is_some())
+    });
+    let none = [
+        ("continued", false),
+        ("strange", false),
+        ("temporal", false),
+    ];
+    assert_eq!(stated, none);
+}
+
+/// The tenure site states a member for the cases the family's reclaim generator holds and for
+/// no other case. The generator's case over the root `serving` states no turn, `reclaimStep`
+/// and a start of its own. Its fields state nothing with a text that opens with the generated
+/// wrapper and goes on to narrow the wrapper's action, where a site that reads how the text
+/// opens states the root's turns, and with a wrapper that scripts a turn no reclaim root
+/// holds, where a site that finds the root by the case's name states them too.
+#[test]
+fn a_reclaim_case_that_the_family_s_generator_does_not_hold_states_nothing() {
+    let generated = reclaim_cases(&*RECLAIM_ROOTS, &*RECLAIM_RUNS, &*RECLAIM_MUTANTS)
+        .expect("the family's reclaim cases generate");
+    let named = |case: &&Case| case.fields().name == "tenure-reclaim-serving-h3";
+    let serving = generated.iter().find(named).expect("the root's case");
+    let stated = Stepped::of(serving).expect("the generated case states its member");
+    assert_eq!(
+        json::line(&stated.member(serving)),
+        member("prefixed", &[], "reclaimStep", [false, false, true])
+    );
+
+    let (wrapper, safety) = ("  action prefixed = reclaimStep\n", "  val reclaimSafety");
+    let rewritten = |old: &str, new: &str| {
+        let mut fields = serving.fields().clone();
+        fields.extra = fields.extra.replacen(old, new, 1);
+        assert_ne!(fields.extra, serving.fields().extra, "{old}");
+        Case::try_from(fields).expect("the declaration is valid")
+    };
+    let continued = rewritten(safety, &format!("    .actionAll(true)\n{safety}"));
+    assert_eq!(Stepped::of(&continued), None);
+    let strange = rewritten(
+        wrapper,
+        "  action prefixed = any { all { turn == 0, decideAny }, all { turn >= 1, reclaimStep } }\n",
+    );
+    assert_eq!(Stepped::of(&strange), None);
 }

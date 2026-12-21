@@ -4,10 +4,10 @@
 //! declares. Four sites state it, each from its own generator or command: the loss family's
 //! `rooted` wrapper, the tenure family's reclaim wrapper, the detect family's command and the
 //! join family's projections. No site reads a model's text, and none takes a step by its name
-//! alone: a wrapper's site states a case whose text opens with what its own generator writes,
-//! the join's a case its row's projection generates, and the detect family's a case that
-//! defines nothing of its own. A case of any other site states nothing, so a reader that counts
-//! a search of every state finds none in it.
+//! alone: a wrapper's site and the join's state a case that their own generator holds, the turns
+//! from the root whose wrapper the case's text opens with or from the case's row, and the detect
+//! family's a case that defines nothing of its own. A case of any other site states nothing, so
+//! a reader that counts a search of every state finds none in it.
 
 use super::{Case, CaseFields, Command, Depth, detect_route, join, loss, tenure};
 use crate::json::{Integer, Object, Text, Value};

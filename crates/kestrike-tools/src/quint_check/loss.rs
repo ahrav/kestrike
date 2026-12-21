@@ -6,6 +6,8 @@ use std::fs::File;
 use std::io;
 use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "linux")]
+use std::sync::LazyLock;
 
 use super::dispatch::{DETECT_WITNESS_REPLAY, Family, Module, read_sized};
 #[cfg(target_os = "linux")]
@@ -1207,29 +1209,51 @@ fn rooted(prefix: &[String], stand: Option<&str>) -> String {
     action
 }
 
-/// `stepped` states what the `rooted` wrapper of the search `case` scripts: the prefix of the
-/// root whose wrapper the case's `extra` opens with, as [`rooted`] writes it, and one turn more
-/// for a wrapper that holds the root's stand, whose action is the stand ahead of `step`. Behind
-/// those turns runs the model's `step`, from the model's own `init` and over the model as the
-/// case's `mutations` leave it. A case the command runs under another step or under none states
-/// nothing, and neither does a case whose wrapper no root of the table gives.
+/// The cases [`generate`] gives over the family's tables, generated once a process, and none
+/// where the generator refuses them, so that [`stepped`] then states nothing.
+#[cfg(target_os = "linux")]
+static GENERATED: LazyLock<Vec<Case>> =
+    LazyLock::new(|| generate(&roots(), &checkpoints()).unwrap_or_default());
+
+/// Each wrapper [`rooted`] writes over the family's roots with the turns it scripts, written
+/// once a process in the roots' order: a root's wrapper with the root's prefix, then the
+/// wrapper that holds the root's stand, which scripts the stand ahead of `step` as one turn
+/// more.
+#[cfg(target_os = "linux")]
+static WRAPPERS: LazyLock<Vec<(String, Vec<String>)>> = LazyLock::new(|| {
+    let mut wrappers = Vec::new();
+    for root in roots() {
+        wrappers.push((rooted(&root.prefix, None), root.prefix.clone()));
+        if let Some(stand) = stand_of(root.name) {
+            let guarded = format!("{stand}, step");
+            let turns = root.prefix.iter().cloned().chain([guarded]).collect();
+            wrappers.push((rooted(&root.prefix, Some(stand)), turns));
+        }
+    }
+    wrappers
+});
+
+/// `stepped` states what the `rooted` wrapper of the search `case` scripts: the turns of the
+/// wrapper of [`WRAPPERS`] that the case's `extra` opens with, a root's prefix and one turn
+/// more for a wrapper that holds the root's stand. Behind those turns runs the model's `step`,
+/// from the model's own `init` and over the model as the case's `mutations` leave it. A case
+/// the command runs under another step or under none states nothing, and neither does a case
+/// that is none of [`GENERATED`]: a text that opens with a wrapper and goes on otherwise than
+/// the generator writes it can narrow the action the wrapper names.
 #[cfg(target_os = "linux")]
 pub(super) fn stepped(case: &Case) -> Option<Stepped> {
     let f = case.fields();
-    if f.step.as_deref() != Some("rooted") {
+    if f.step.as_deref() != Some("rooted") || !GENERATED.contains(case) {
         return None;
     }
-    roots().into_iter().find_map(|root| {
-        let carried = |held: &Option<&str>| f.extra.starts_with(&rooted(&root.prefix, *held));
-        let held = [None, stand_of(root.name)].into_iter().find(carried)?;
-        let guarded = held.map(|stand| format!("{stand}, step"));
-        Some(Stepped {
-            step: "rooted".into(),
-            turns: root.prefix.into_iter().chain(guarded).collect(),
-            action: "step".into(),
-            model_init: true,
-            reduced: false,
-        })
+    let carried = |(wrapper, _): &&(String, Vec<String>)| f.extra.starts_with(wrapper);
+    let (_, turns) = WRAPPERS.iter().find(carried)?;
+    Some(Stepped {
+        step: "rooted".into(),
+        turns: turns.clone(),
+        action: "step".into(),
+        model_init: true,
+        reduced: false,
     })
 }
 
