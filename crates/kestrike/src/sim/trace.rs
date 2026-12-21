@@ -104,21 +104,23 @@ pub(crate) enum Tag {
 }
 
 impl Tag {
+    /// Every tag, in the order of its number.
+    const ALL: [Self; 10] = [
+        Self::Begin,
+        Self::Field,
+        Self::Choice,
+        Self::Turn,
+        Self::Clock,
+        Self::Event,
+        Self::Violation,
+        Self::Terminal,
+        Self::Checkpoint,
+        Self::Diagnostic,
+    ];
+
+    /// The tag numbered `code`: the tags are numbered from 1 in the order of [`Self::ALL`], so a code names its tag by position.
     pub(crate) fn from_code(code: u8) -> Option<Self> {
-        [
-            Self::Begin,
-            Self::Field,
-            Self::Choice,
-            Self::Turn,
-            Self::Clock,
-            Self::Event,
-            Self::Violation,
-            Self::Terminal,
-            Self::Checkpoint,
-            Self::Diagnostic,
-        ]
-        .into_iter()
-        .find(|tag| *tag as u8 == code)
+        Self::ALL.get(usize::from(code).checked_sub(1)?).copied()
     }
 
     /// Whether the record enters the digest and the checkpoint chain.
@@ -126,6 +128,15 @@ impl Tag {
         !matches!(self, Self::Checkpoint | Self::Diagnostic)
     }
 }
+
+// Each tag stands in `Tag::ALL` at its number less one, which `Tag::from_code` reads a code by.
+const _: () = {
+    let mut at = 0;
+    while at < Tag::ALL.len() {
+        assert!(Tag::ALL[at] as usize == at + 1);
+        at += 1;
+    }
+};
 
 /// Whether a record tagged `code` enters the digest and the checkpoint
 /// chain: every known tag but checkpoints and diagnostics.
