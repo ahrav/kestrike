@@ -673,6 +673,21 @@ fn a_start_names_the_interpreter_by_a_literal_or_by_a_constant_of_its_source() {
     // A second argument is no comma behind the one argument: the call is another function's.
     let two = "fn run() {\n    Command::new(\"python3\", \"-c\");\n}\n";
     assert_eq!(launched(two), [] as [&str; 0]);
+    // A path may lead to the constant, as `Self::NAME` does: its last word names it. A reader
+    // that takes one word for the argument passes both starts.
+    let associated = "impl Runner {\n    const PYTHON: &'static str = \"python3\";\n\n    fn run() {\n        \
+                      Command::new(Self::PYTHON);\n    }\n}\n";
+    assert_eq!(
+        launched(associated),
+        ["        Command::new(Self::PYTHON);"]
+    );
+    let module = "mod names {\n    pub const BARE: &str = \"python3\";\n}\n\nfn run() {\n    \
+                  Command::new(&self::names::BARE);\n}\n";
+    assert_eq!(launched(module), ["    Command::new(&self::names::BARE);"]);
+    // A path to another name is no start, whatever constant the source holds beside it.
+    let other = "const HOST: &str = \"python3\";\n\nfn run() {\n    Command::new(names::GIT);\n    \
+                 let planted = bin.join(HOST);\n}\n";
+    assert_eq!(launched(other), [] as [&str; 0]);
 }
 
 #[test]

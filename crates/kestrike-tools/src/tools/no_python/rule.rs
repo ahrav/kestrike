@@ -334,7 +334,7 @@ fn spells(held: &[u8]) -> (bool, bool) {
 /// - the one argument of a `Command::new`, behind any `&` and with or without a comma behind it:
 ///   a string literal that spells the name,
 ///   alone or as the last part of a path, or a constant or static of this source whose value is
-///   such a literal;
+///   such a literal, named alone or as the last word of a path;
 /// - the value of a constant or static: a string literal that spells an absolute path whose last
 ///   part is the name;
 /// - the opening of a string literal that spells a script's text, its first line opening with
@@ -413,6 +413,16 @@ pub fn launches(held: &[u8]) -> Vec<&[u8]> {
         let given = (index + 5..)
             .find(|&given| !mark(given, b'&'))
             .unwrap_or(index + 5);
+        // A path may lead to a constant, as `Self::NAME` does: its last word names it.
+        let leads = |word: &usize| {
+            matches!(at(*word), Some(Piece::Word(_)))
+                && mark(word + 1, b':')
+                && mark(word + 2, b':')
+        };
+        let given = (given..)
+            .step_by(3)
+            .find(|word| !leads(word))
+            .unwrap_or(given);
         let started = match at(given) {
             Some(Piece::Word(constant)) => constants.contains(constant),
             _ => text(given).is_some_and(program),
