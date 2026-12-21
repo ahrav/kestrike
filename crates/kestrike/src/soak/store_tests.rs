@@ -4279,15 +4279,19 @@ fn a_failed_lookup_of_the_log_s_user_in_a_reset_s_look_is_no_guard_of_the_plan()
 }
 
 /// For the watermark's staging entry the reset's look restates the rule by which the sweep of an open keeps
-/// or removes it (`staging_kept` of `unguarded`), and this case holds the two to each other on nine images
-/// of the store directory. On each, the look over the store's own listing, with the load it makes of the log
+/// or removes it (`staging_kept` of `unguarded`), and this case holds the two to each other on ten images
+/// of the store directory. On nine, the look over the store's own listing, with the load it makes of the log
 /// beside the entry, refuses the plan for the entry exactly where the opener's constructor, which sweeps,
 /// refuses. The sweep removes an empty file, a whole watermark of no mark, and a whole watermark with
-/// marks beside a log that loads; it keeps a watermark with marks beside no log and beside a log that stands
-/// and does not load, a file of two names, and bytes that decode as no watermark, beside a log and beside
-/// none. The log that does not load fails the lookup of its user, in the look's load and in the sweep's. No
-/// image holds a shard record, a marked log or a first coverage page, so the look refuses for nothing but
-/// the entry.
+/// marks beside a log that loads and whose file then syncs; it keeps a watermark with marks beside no log
+/// and beside a log that stands and does not load, a file of two names, and bytes that decode as no
+/// watermark, beside a log and beside none. The log that does not load fails the lookup of its user, in the
+/// look's load and in the sweep's. The tenth image is the one difference in which the look passes a plan:
+/// a watermark with marks beside a log that loads and whose sync fails in the sweep. The sweep keeps the
+/// entry and the opener refuses; the look, which syncs nothing, passes the plan, since a failed sync is
+/// reported once and is no state of an entry. On every image the look reaches no step of a write, a sync or
+/// an unlink. No image holds a shard record, a marked log or a first coverage page, so the look refuses for
+/// nothing but the entry.
 #[test]
 fn the_reset_s_look_judges_a_staging_entry_of_the_watermark_as_the_sweep_of_an_open_does() {
     use crate::storage::store::OWNER_ERRNO;
@@ -4303,45 +4307,35 @@ fn the_reset_s_look_judges_a_staging_entry_of_the_watermark_as_the_sweep_of_an_o
     assert_ne!(marked, unmarked, "the session's watermark holds a mark");
     let cut = &b"a cut watermark"[..];
     // Each image: the staged bytes, the log's bytes where a log stands, whether the staged file has a second
-    // name, whether the lookup of the log's user fails, and whether the sweep keeps the entry.
-    for (what, stage, log, linked, unlooked, kept) in [
-        ("empty", &b""[..], Some(&unmarked), false, false, false),
+    // name, the fault the image holds (a failed lookup of the log's user, or a failed sync of the log's file
+    // in the sweep), and whether the sweep keeps the entry.
+    let (log, cut_stage, unmarked_stage, marked_stage) =
+        (Some(&unmarked), cut, &unmarked[..], &marked[..]);
+    for (what, stage, log, linked, fault, kept) in [
+        ("empty", &b""[..], log, false, "", false),
+        ("no mark", unmarked_stage, log, false, "", false),
+        ("no mark, no log", unmarked_stage, None, false, "", false),
+        ("marks, a log", marked_stage, log, false, "", false),
+        ("marks, no log", marked_stage, None, false, "", true),
         (
-            "no mark",
-            &unmarked[..],
-            Some(&unmarked),
+            "marks, a log not loaded",
+            marked_stage,
+            log,
             false,
-            false,
-            false,
-        ),
-        ("no mark, no log", &unmarked[..], None, false, false, false),
-        (
-            "marks, a log",
-            &marked[..],
-            Some(&unmarked),
-            false,
-            false,
-            false,
-        ),
-        ("marks, no log", &marked[..], None, false, false, true),
-        (
-            "marks, a log that does not load",
-            &marked[..],
-            Some(&unmarked),
-            false,
-            true,
+            "lookup",
             true,
         ),
         (
-            "two names",
-            &unmarked[..],
-            Some(&unmarked),
-            true,
+            "marks, a log not synced",
+            marked_stage,
+            log,
             false,
+            "sync",
             true,
         ),
-        ("cut", cut, Some(&unmarked), false, false, true),
-        ("cut, no log", cut, None, false, false, true),
+        ("two names", unmarked_stage, log, true, "", true),
+        ("cut", cut_stage, log, false, "", true),
+        ("cut, no log", cut_stage, None, false, "", true),
     ] {
         let state = state("look-staging");
         let lock = lock(&state);
@@ -4364,17 +4358,27 @@ fn the_reset_s_look_judges_a_staging_entry_of_the_watermark_as_the_sweep_of_an_o
         let names = dir.names().unwrap();
         let listed: Vec<_> = names.iter().map(|name| file(name).unwrap()).collect();
         // The lookup's failure, where the image has one, and whether the call it is set ahead of ran it.
-        let fail = || OWNER_ERRNO.set(unlooked.then_some(libc::ENOENT));
+        let fail = || OWNER_ERRNO.set((fault == "lookup").then_some(libc::ENOENT));
         fail();
-        let looked = unguarded(&store, file("watermark"), (&names[..], &listed[..]), &[]);
+        let look = || unguarded(&store, file("watermark"), (&names[..], &listed[..]), &[]);
+        let (looked, steps) = scripted_run(&[], |_| (), look);
         assert_eq!(OWNER_ERRNO.take(), None, "{what}: the look's load");
         drop(store);
+        let read_only = steps.iter().all(|(step, _)| *step == RecordStep::Probe);
+        assert!(read_only, "{what}: the look's steps: {steps:?}");
         let for_entry = "the staging entry \"watermark.tmp\" of its watermark";
         let looked = looked.map_err(|refusal| refusal.contains(for_entry));
-        let expected = if kept { Err(true) } else { Ok(()) };
+        let expected = if kept && fault != "sync" {
+            Err(true)
+        } else {
+            Ok(())
+        };
         assert_eq!(looked, expected, "{what}: the look");
         fail();
-        let refused = HeldLog::in_dir(&dir).is_err();
+        // The sweep's sync of the log fails where the image says so; the run holds that the sync was reached.
+        let unsynced = [(RecordStep::FileSync, Scripted::Errno(libc::EIO))];
+        let outcomes = if fault == "sync" { &unsynced[..] } else { &[] };
+        let (refused, _) = scripted_run(outcomes, |_| (), || HeldLog::in_dir(&dir).is_err());
         assert_eq!(OWNER_ERRNO.take(), None, "{what}: the sweep's load");
         assert_eq!(refused, kept, "{what}: the opener's sweep");
         assert_eq!(directory.join("watermark.tmp").exists(), kept, "{what}");
