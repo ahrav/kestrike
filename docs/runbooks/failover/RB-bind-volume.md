@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 27 |
+| Revision | 28 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host, a hardware lane's host included. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). Excludes a bind of kind `nvme` or `hdd`, which takes those options, the ENI's own conditions, which the tool's help text states, and a release. |
@@ -151,6 +151,74 @@ This is by a reading of the kernel's source: Linux v6.18 for the set (`set_block
 `mm/filemap.c`) and the write (`blkdev_write_iter` in `block/fops.c`), and v6.12 and v6.14 for the kernels
 before v6.15. No stable branch was read for a backport of that lock. No run has shown a dropped store.
 
+## The soak's inputs, refusals and verdict
+
+`kestrike-soak` runs the owner's attach of a volume this runbook bound, and its lines name what it refused and
+what to do. What follows states the soak's inputs and lines as its code holds them.
+
+- Its eight required inputs: `KESTRIKE_N_REG`, a count of registrants from 1 to 32,766, so the Extended Report
+  of `64 + 64 * (N_REG + 1)` bytes fits one 2 MiB page, and 8 or more for a Report that is conclusive for a
+  volume record's pairs; `KESTRIKE_N_RESV`, exactly 2; `KESTRIKE_T_REPORT`, `KESTRIKE_T_PA`,
+  `KESTRIKE_N_RETRY` and `KESTRIKE_REPORT_PERIOD_US`, 1 or more each; `KESTRIKE_CLOCK_ERROR_US`, 0 or more;
+  `KESTRIKE_SERVING_WINDOW_US`, above the period plus `T_REPORT` plus the clock error. The five times are
+  microseconds of the boot clock (`CLOCK_BOOTTIME`), which counts suspended time and never steps back;
+  `T_PA` counts from the serving clock's reading ahead of a Register's or an Acquire's submit, and a missing
+  or falling reading defers the step. A value outside its bound exits 2 ahead of the owner lock on a line that
+  names the input and its bound. The optional inputs and their defaults: `KESTRIKE_SOAK_SECONDS` 60,
+  `KESTRIKE_SOAK_SEED` 1, and `KESTRIKE_ALLOW_NO_IOMMU` off unless it reads `1`. The gated owner case's
+  values are the starting values (`N_REG` 2, `N_RESV` 2, `T_REPORT` and `T_PA` 1,000,000, `N_RETRY` 1, a
+  window of 10,000,000, a period of 100,000, a clock error of 0); no run on a device has measured a pass
+  under them.
+- A name within two edits of one of the soak's fourteen inputs, and `KESTRIKE_DEVICE_ACCEPTANCE` beside one of
+  the soak run's own inputs, are usage errors that exit 2 ahead of every input and every file. A run past its
+  owner lock prints `inputs in force:` with each input marked `given` or `default` and writes the same keys
+  as its receipt's first line, of section `inputs`.
+- The state directory stands on XFS or on ext4 with its journal, as the entry conditions state. Both of its
+  checks refuse a tmpfs or a ramfs state directory by the file system type `fstatfs` reports, the path's
+  check ahead of the owner lock and the held directory's ahead of the mappings read and the soak store's
+  open; a lock directory under `/run` keeps its own rule. A type read sees the file system that holds the
+  directory: an overlay over a tmpfs and a disk file system on a RAM block device read as their own types, so
+  the operator verifies two premises before the first run: the mount, that the state directory is on that
+  disk's XFS or journaled ext4 at every boot, and the disk, that the device under the state directory writes a
+  sector whole or not at all (SECTOR-ATOMIC in `docs/storage-assumptions.md`, whose party is the
+  deployment).
+- The pages: with its two 4 KiB reservation buffers the soak's arena maps four 2 MiB hugepages on NUMA node 0;
+  in IOMMU mode its registration needs a memlock limit of at least the arena's extent, 8 MiB. DPDK's own
+  allocations draw from the same pool; no run on a device has measured them. An `arena:` line names the
+  pages asked for, their size, the nodes and the error, with the act: reserve that many free pages of that
+  size on those nodes beyond the environment's draw, and run again. A `registration:` line with `Capacity`
+  names each cause that held: no free external memseg list (escalate) or, in IOMMU mode, a memlock limit
+  below the extent (raise it to the extent).
+- An `attach shape:` line words a queue that takes fewer than the shape's 16 commands, and a largest transfer
+  below the shape's 262,144-byte buffer; where both hold, the queue's line stands. No input changes the
+  shape, and each run spends a soak store attempt: stop soaking this volume, keep the line and escalate to
+  `{escalation_owner}`.
+- The `attach:` line keeps its code, and a second line names the state file at fault: `host.key` (the key
+  that verifies the assignment), `assignment` (signed by that key for this instance, volume and attachment) or
+  `authority` (this attachment's local record), or the metadata read with no answer, a refused session token
+  or another instance. The soak needs the instance metadata service on, session tokens (IMDSv2) and a response
+  hop limit that reaches its process.
+- The soak store's lines name the volume IDs, a regression below the watermark's mark, a record or a
+  watermark of another owner, mode or type, a record cut short or zeroed, and a store directory that is not
+  private, each with its act. The store stays with the volume for its whole life: copy `soak-store` with
+  `cp -a` behind each run, and restore only the last copy.
+- One host and one state directory serve a volume, as the crate's registrant table models it; no run on a
+  controller has shown it. A second start's Register can end the first soak. A run that passed its gate
+  leaves its registration holding a type-2 reservation, at exit 0 as at exit 1, and a run refused at its
+  Acquire leaves its registration alone; a cleanup at a clean end repairs no registration that earlier runs or
+  crashes left. The unregistration the soak's teardown names is the DMA arena's.
+- The stop: SIGTERM stops a run in order, and a drained stop exits 1 with `Interrupted`, its receipt's soak
+  line reading `lifecycle: drained`; where the soak writes its `concluded` line behind the teardown, the
+  receipt's last line reads `concluded: failed`. SIGINT and SIGHUP end a run where it stands. A
+  parked soak, whose stop the device did not prove, holds its mappings and commands and ignores SIGTERM; a
+  kill, a closed session or a unit's stop timeout ends its custody, so no timeout fences a park. A next run's
+  pass behind a stop is shown on the simulated device alone. An abrupt end takes step 3's rule for a killed
+  owner: no release, no new bind, and an escalation to `{escalation_owner}`.
+- The verdict's reach: the device acceptance mode judges S1 and S2 and reads S3's `reservations=` and S4. On
+  `ebs`, `verdict=accepted` stands for a controller that reports no reservations or an atomic unit below 4,096
+  bytes, whose owner's attach then refuses at CTRATT bit 0, the reservation share, the first Register or the
+  layout's unit, and `verdict=accepted` does not judge the attach shape.
+
 ## What has been run
 
 No bind has been made by this runbook, and nobody other than its author has executed it. What stands behind its
@@ -158,13 +226,20 @@ statements, and what does not:
 
 - The volume type (Entry conditions): that the owner's attach refuses a controller that reports bit 0 of CTRATT
   clear is the attach's code, which scripted cases of the storage tests hold. The repository records 0 attaches
-  and 0 device captures of a gp3 volume, an io2 volume without Multi-Attach or a Multi-Attach io2 volume: no
-  record shows what a volume of one of those types reports. Step 1's read of the type and the Multi-Attach
+  and 0 device captures of a gp3 volume or an io2 volume without Multi-Attach, and the one capture of a
+  Multi-Attach io2 volume below: no record shows what a volume of the first two types reports. Step 1's read of the type and the Multi-Attach
   setting ran 2 times, on 2026-12-16, by the holder of the volumes and outside a run of this runbook, in the
   form step 1 gives, with aws-cli 2.38.0. 1 run against a Multi-Attach io2 volume printed one line, `io2`, a
   tab and `True`; 1 run against a gp3 volume printed one line, `gp3`, a tab and `False`. Each printed nothing
   on standard error and exited 0. The read ran 0 times against an io2 volume without Multi-Attach, 0 times
   against a volume the provider does not hold or under a profile it denies, and 0 times ahead of a bind.
+- The Multi-Attach io2 capture: the device acceptance mode ran once against a Multi-Attach io2 volume, on
+  2026-12-18, under a build at `daf8fe0c7a`, and read:
+  `model="Amazon Elastic Block Store" pci=1d0f:8061 sector_size=512 capacity=17179869184`,
+  `volatile_write_cache=false`,
+  `sector_size=512 awupf=0 nawupf=31 namespace_atomics=true unit=32 unit_source=both`,
+  `extended_host_id=true reservations=true share_fits=true shared_namespace=true` and
+  `reading=nothing-at-attach`. It is the repository's one capture of that type.
 - What a miss costs: a reading of the kernel's source, as that section says. 0 runs on a controller.
 - What the count costs a holder: a reading of the kernel's source, as that section says. 0 runs: the count's
   one run as root, below, was on a device attached read-only, which takes no store.
