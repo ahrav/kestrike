@@ -243,6 +243,79 @@ fn a_first_hole_takes_its_class_from_the_second_read_of_its_block() {
     }
 }
 
+/// Both reads of the unwritten block fail the same header check with different mismatch values. The tail records
+/// the second value.
+/// The decoder counts the stale block as unread because its two reads fail different header checks.
+#[test]
+fn a_misread_of_the_read_that_holds_the_suffix_end_takes_its_classes_from_the_second_read() {
+    let (entries, units, written) = removals(1);
+    let kept: Vec<_> = entries[1..].to_vec();
+    let read = |certified: u64, behind: &[u8]| {
+        let medium = [&written[0][..], behind].concat();
+        let misread: Vec<u8> = medium.iter().map(|byte| byte ^ 0x5A).collect();
+        let mut decode = suffix_decode(&units, (certified, 2));
+        decode.blocks(0, 2, misread);
+        settle(&mut decode, None);
+        let again = Reread::Blocks { lsn: 0, count: 2 };
+        assert_eq!(
+            decode.take_reread(true),
+            Some(again),
+            "certified {certified}"
+        );
+        decode.blocks(0, 2, medium);
+        settle(&mut decode, None);
+        assert_eq!(decode.take_reread(true), None, "certified {certified}");
+        assert!(decode.done(), "certified {certified}");
+        decode.finish().expect("no helper failed")
+    };
+    let misread_of = |behind: &[u8]| -> Vec<u8> { behind.iter().map(|byte| byte ^ 0x5A).collect() };
+    let unwritten = vec![0; UNIT_LEN];
+    let stale = written[0].to_vec();
+    for certified in [0, 1] {
+        assert_ne!(
+            header_of(&misread_of(&unwritten), 1),
+            header_of(&unwritten, 1),
+            "the two reads of the unwritten block find different bytes"
+        );
+        assert_eq!(
+            std::mem::discriminant(&header_of(&misread_of(&unwritten), 1)),
+            std::mem::discriminant(&header_of(&unwritten, 1)),
+            "and fail the same header check"
+        );
+        let ended = read(certified, &unwritten);
+        let tail = Hole {
+            lsn: 1,
+            cause: BlockHole::Header(header_of(&unwritten, 1)),
+        };
+        assert_eq!(ended.suffix.tails, [tail], "certified {certified}");
+        assert_eq!(
+            (ended.suffix.unread.len(), ended.suffix.missed),
+            (0, 0),
+            "certified {certified}"
+        );
+        assert_eq!(ended.reread_tails, 1, "certified {certified}");
+        assert!(ended.installable(), "certified {certified}");
+        assert_eq!(
+            whole(ended),
+            GuardedLoad::Warm(canonical(kept.clone())),
+            "certified {certified}: the removal in the written block applies"
+        );
+
+        assert_ne!(
+            std::mem::discriminant(&header_of(&misread_of(&stale), 1)),
+            std::mem::discriminant(&header_of(&stale, 1)),
+            "control: the two reads of the stale block fail different header checks"
+        );
+        let another = read(certified, &stale);
+        assert_eq!(
+            (&another.suffix.unread[..], another.suffix.missed),
+            (&[1][..], 1),
+            "certified {certified}: a second read that fails another check leaves the block unread"
+        );
+        assert!(!another.installable(), "certified {certified}");
+    }
+}
+
 fn header_of(bytes: &[u8], lsn: u64) -> crate::storage::record::HeaderMismatch {
     let mut unit = bytes.to_vec();
     let opened = super::delta::open(

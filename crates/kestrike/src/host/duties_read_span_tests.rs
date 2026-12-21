@@ -218,36 +218,24 @@ fn one_misread_of_a_journal_read_of_one_two_or_four_blocks_costs_no_record() {
             }
             assert_eq!(first.after.checkpoint, first.before.checkpoint, "{what}");
             let tail = !covered(hit, &[base.unwritten]).is_empty();
-            let held_once = matches!(first.opened, Opened::Short(_));
-            over_the_tail += usize::from(held_once);
+            over_the_tail += usize::from(tail);
             assert!(
-                tail || !held_once,
-                "{what}: a read of written blocks alone loads at its second issue"
+                !matches!(first.opened, Opened::Short(_)),
+                "{what}: a read that lied once loads at its second issue"
             );
-            assert_eq!(incs.len(), 1 + usize::from(held_once), "{what}");
-            if held_once {
-                assert!(
-                    first.held_on("Unloadable(Unreadable)", ("Hold(Cause)", "Held(Cause)")),
-                    "{what}: {:?} {}",
-                    first.end().outcome,
-                    first.end().fell
-                );
-                let fired = firing(&first.end().entries);
-                assert!(fired.contains(&("load-refused", 1)), "{what}: {fired:?}");
-            } else {
-                let warm = first.ran().warm.as_ref().expect("the tenure's report").warm;
-                assert_eq!(
-                    (
-                        warm.suffix_damage,
-                        warm.suffix_unread,
-                        warm.suffix_tails,
-                        warm.reread_tails
-                    ),
-                    (0, 0, 1, 1),
-                    "{what}"
-                );
-                assert_eq!(firing(&first.ran().entries), NONE, "{what}");
-            }
+            assert_eq!(incs.len(), 1, "{what}");
+            let warm = first.ran().warm.as_ref().expect("the tenure's report").warm;
+            assert_eq!(
+                (
+                    warm.suffix_damage,
+                    warm.suffix_unread,
+                    warm.suffix_tails,
+                    warm.reread_tails
+                ),
+                (0, 0, 1, 1),
+                "{what}"
+            );
+            assert_eq!(firing(&first.ran().entries), NONE, "{what}");
             let ran = incs.last().unwrap().ran();
             assert_eq!(tally(ran, held, &base.ever), whole(held), "{what}");
         }
@@ -259,7 +247,7 @@ fn one_misread_of_a_journal_read_of_one_two_or_four_blocks_costs_no_record() {
     }
     assert!(
         over_the_tail > 0,
-        "a read that lied over the first unwritten block held its incarnation"
+        "a read that lied covered the first unwritten block"
     );
 }
 

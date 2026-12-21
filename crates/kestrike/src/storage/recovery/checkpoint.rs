@@ -23,7 +23,7 @@
 //!   A unit counts as unread when the second read fails a different check or returns fewer bytes.
 //!   The replay applies the same rule to each suffix's first hole and to each block that verifies under the other
 //!   block-write encoding: it requests the read that held the block again and runs over the second read.
-//!   Two reads of a block fail the same check when their `BlockHole` values match and verification under the other
+//!   Two reads of a block fail the same check when their [`CheckKind`] values match and verification under the other
 //!   encoding succeeds for both reads or fails for both.
 //!   The replay runs at most [`CONFIRM_ROUNDS`] such rounds; after the last, such a block in a read issued once
 //!   counts as unread.
@@ -50,6 +50,7 @@ use crate::index::{Key, KeyHasher, LANES, reduce};
 use crate::net::ownership::Shard;
 
 use std::collections::{BTreeMap, VecDeque};
+use std::mem::{Discriminant, discriminant};
 use std::sync::Arc;
 
 use super::super::IO_UNIT;
@@ -1599,6 +1600,20 @@ pub struct ReplayJob {
 /// The maximum number of second-read rounds one replay requests.
 pub const CONFIRM_ROUNDS: u32 = super::super::checkpoint::READ_DEPTH as u32;
 
+/// The variant of a [`BlockHole`] and, for a header failure, the variant of its [`HeaderMismatch`].
+type CheckKind = (
+    Discriminant<BlockHole>,
+    Option<Discriminant<HeaderMismatch>>,
+);
+
+fn check_kind(hole: &BlockHole) -> CheckKind {
+    let mismatch = match hole {
+        BlockHole::Header(mismatch) => Some(discriminant(mismatch)),
+        _ => None,
+    };
+    (discriminant(hole), mismatch)
+}
+
 /// The replay result retained while its requested second reads are pending.
 type Kept = (Vec<CaptureEntry>, SuffixReport, Arc<Patch>);
 
@@ -1804,8 +1819,12 @@ impl ReplayJob {
                     continue;
                 }
                 let lsn = read + at;
-                let second = self.judged(lsn, second);
-                if second.is_some() && second != self.judged(lsn, first) {
+                let kind = |lsn: u64, bytes: Option<&[u8]>| {
+                    let judged = self.judged(lsn, bytes)?;
+                    Some((check_kind(&judged.0), judged.1))
+                };
+                let second = kind(lsn, second);
+                if second.is_some() && second != kind(lsn, first) {
                     self.withheld.push(lsn);
                 }
             }
