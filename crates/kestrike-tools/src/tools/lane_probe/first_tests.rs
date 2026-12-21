@@ -168,7 +168,6 @@ fn a_pair_of_digests_behind_the_opening_is_held_to_its_form_and_the_opening_to_i
     let passing = [
         ("both digests", pair(&stated, &given)),
         ("an install that gave no digest", pair("null", &given)),
-        ("one digest in both places", pair(&given, &given)),
         (
             "each of the sixteen digits in both places",
             pair(&quoted(&every), &quoted(&every)),
@@ -188,7 +187,7 @@ fn a_pair_of_digests_behind_the_opening_is_held_to_its_form_and_the_opening_to_i
     let defects = [
         ("a digest of 63 digits", quoted(&commit[1..])),
         ("a digest of 65 digits", quoted(&format!("{commit}0"))),
-        ("an uppercase digit", given.to_uppercase()),
+        ("uppercase digits", given.to_uppercase()),
         ("a digit past f", given.replacen('a', "g", 1)),
         ("a digest with no quotes", commit.clone()),
         ("null in quotes", "\"null\"".to_owned()),
@@ -223,8 +222,12 @@ fn a_pair_of_digests_behind_the_opening_is_held_to_its_form_and_the_opening_to_i
         ),
         ("no digest for the commit", pair(&stated, "null")),
         (
-            "a space behind a colon",
+            "a space behind the install's colon",
             whole.replacen("\"install\":", "\"install\": ", 1),
+        ),
+        (
+            "a space behind the commit's colon",
+            whole.replacen("\"commit\":", "\"commit\": ", 1),
         ),
         (
             "a space behind the comma",

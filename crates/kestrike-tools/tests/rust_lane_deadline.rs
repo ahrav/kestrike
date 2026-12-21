@@ -1687,9 +1687,9 @@ fn the_lane_case_s_probes_pass_the_lab_line_and_the_guard_s_refusals_and_fail_ev
     }
     assert!(!lane.path("evidence/exit.txt").exists());
     let other = format!(
-        "lane-probe: the first line of its standard error is not '{LAB_LINE}' with a pair of digests behind \
-         it, {{\"install\":H,\"commit\":H}}, each H 64 lowercase hexadecimal digits in double quotes or null \
-         in the install's place"
+        "lane-probe: the first line of its standard error is not '{LAB_LINE}' with a pair of digests as the \
+         rest of the line, {{\"install\":H,\"commit\":H}}, each H 64 lowercase hexadecimal digits in double \
+         quotes or null in the install's place"
     );
     let failing = [
         (

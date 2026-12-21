@@ -214,7 +214,7 @@ fn the_startup_report_records_every_setting() {
 /// digest twice has the same value: the code of the item's file names the two constants on the item's one line
 /// and on no other.
 #[test]
-fn the_linked_patch_set_is_the_binding_crate_s_two_constants_the_install_s_first() {
+fn the_patch_set_s_two_digests_are_the_binding_crate_s_constants_the_install_s_first() {
     assert_eq!(
         PATCHES,
         (spdk_sys::INSTALL_PATCHES, spdk_sys::COMMIT_PATCHES)

@@ -10,6 +10,7 @@ use std::time::Duration;
 use kestrike_tools::tools::lane_probe::USAGE;
 
 use crate::restart::bounded;
+use crate::rust_lane_workflows::workflow::read;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 
@@ -190,60 +191,59 @@ fn every_other_ending_exits_1_with_one_line_that_names_each_fault() {
     }
 }
 
-/// The owner program's renderer of a pair, `pair` of `crates/kestrike-aws/src/bin/kestrike-owner/lab.rs`, by
-/// its two lines. The case below holds that file's text to [`RENDERER`], so the pairs it feeds the tool are
-/// the ones the program writes, for an install's digest and for none.
-fn rendered(install: Option<&str>, commit: &str) -> String {
+/// The owner program's renderer of a pair, whole, as `crates/kestrike-aws/src/bin/kestrike-owner/lab.rs`
+/// holds it.
+const RENDERER: &str = concat!(
+    "pub(crate) fn pair((install, commit): (Option<&str>, &str)) -> String {\n",
+    "    let install = install.map_or_else(|| \"null\".to_owned(), |digest| format!(\"\\\"{digest}\\\"\"));\n",
+    "    format!(\"{{\\\"install\\\":{install},\\\"commit\\\":\\\"{commit}\\\"}}\")\n",
+    "}\n",
+);
+
+/// The owner program's renderer, compiled here: the text of [`RENDERER`] behind its visibility. The case
+/// below holds the program's lab module and this file to that text, each once, so the pairs this function
+/// writes are the ones the program writes.
+fn pair((install, commit): (Option<&str>, &str)) -> String {
     let install = install.map_or_else(|| "null".to_owned(), |digest| format!("\"{digest}\""));
     format!("{{\"install\":{install},\"commit\":\"{commit}\"}}")
 }
-
-/// The body of the owner program's renderer, as its file holds it.
-const RENDERER: &str = concat!(
-    "    let install = install.map_or_else(|| \"null\".to_owned(), |digest| format!(\"\\\"{digest}\\\"\"));\n",
-    "    format!(\"{{\\\"install\\\":{install},\\\"commit\\\":\\\"{commit}\\\"}}\")\n",
-);
 
 /// Behind the word `pair` the tool takes the line as the opening of the first line and holds, behind it to
 /// the line's end, a pair of digests to its form: a start that states the opening and a pair passes with its
 /// standard error copied, for an install's digest and for an install that gave none, and a start that states
 /// the opening alone, as a program without the pair does, or a pair outside the form exits 1 with the fault
-/// that names the opening and the pair. The pairs that pass are the owner program's own: its renderer's two
-/// lines write them here, and the program's file holds those two lines once, so a renderer and a form that
-/// part fail this case on either arm, whatever digest the install of the lane's host gives. The word is read
-/// in the first place alone: without it the opening alone is the line, and behind the status the word is a
-/// prefix and a line as any other.
+/// that names the opening and the pair. The pairs that pass are the owner program's own: the program's lab
+/// module holds its renderer as [`RENDERER`] states it, this file holds the same function once, and that
+/// function writes them here, so a renderer and a form that part fail this case on either arm, whatever
+/// digest the install of the lane's host gives. The program's lab cases hold the renderer's two texts. The
+/// word is read in the first place alone: without it the opening alone is the line, and behind the status
+/// the word is a prefix and a line as any other.
 #[test]
 fn behind_the_word_pair_the_first_line_is_the_given_opening_and_a_pair_of_digests() {
     const OPENING: &str = "owner: a lab build patches=";
-    let lab =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../kestrike-aws/src/bin/kestrike-owner/lab.rs");
-    let lab = std::fs::read_to_string(lab).expect("the owner program's lab module reads");
-    assert_eq!(lab.matches(RENDERER).count(), 1, "{lab}");
+    let lab = read("crates/kestrike-aws/src/bin/kestrike-owner/lab.rs");
+    assert_eq!(lab.matches(RENDERER).count(), 1, "{RENDERER}");
+    let compiled = RENDERER
+        .strip_prefix("pub(crate) ")
+        .expect("the renderer is its crate's own");
+    assert_eq!(include_str!("lane_probe.rs").matches(compiled).count(), 1);
     let digest = "a5".repeat(32);
-    let pairs = [rendered(Some(&digest), &digest), rendered(None, &digest)];
-    assert_eq!(
-        pairs,
-        [
-            format!(r#"{{"install":"{digest}","commit":"{digest}"}}"#),
-            format!(r#"{{"install":null,"commit":"{digest}"}}"#),
-        ]
-    );
-    for pair in &pairs {
-        let program = format!("echo '{OPENING}{pair}' >&2; echo refused >&2; echo out; exit 2");
+    let pairs = [pair((Some(&digest), &digest)), pair((None, &digest))];
+    for stated in &pairs {
+        let program = format!("echo '{OPENING}{stated}' >&2; echo refused >&2; echo out; exit 2");
         let ran = probed(&["pair", "2", "", OPENING, "bash", "-c", &program]);
         let (out, err) = (text(&ran.stdout), text(&ran.stderr));
-        assert_eq!(ran.status.code(), Some(0), "{pair}: {out}{err}");
+        assert_eq!(ran.status.code(), Some(0), "{stated}: {out}{err}");
         assert_eq!(
             (out.as_str(), err),
-            ("", format!("{OPENING}{pair}\nrefused\n")),
-            "{pair}"
+            ("", format!("{OPENING}{stated}\nrefused\n")),
+            "{stated}"
         );
     }
     let fault = format!(
-        "lane-probe: the first line of its standard error is not '{OPENING}' with a pair of digests behind \
-         it, {{\"install\":H,\"commit\":H}}, each H 64 lowercase hexadecimal digits in double quotes or null \
-         in the install's place"
+        "lane-probe: the first line of its standard error is not '{OPENING}' with a pair of digests as the \
+         rest of the line, {{\"install\":H,\"commit\":H}}, each H 64 lowercase hexadecimal digits in double \
+         quotes or null in the install's place"
     );
     let other = [
         ("the opening alone", OPENING.to_owned()),

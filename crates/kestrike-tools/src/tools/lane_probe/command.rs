@@ -17,8 +17,8 @@ use crate::tools::json_field::document::{Stop, finish};
 pub const USAGE: &str = "usage: lane-probe [pair] STATUS PREFIX LINE COMMAND [ARGUMENT ...]";
 
 /// What a fault says of the pair that stands behind an opening: the form the reader holds it to.
-const PAIRED: &str = "with a pair of digests behind it, {\"install\":H,\"commit\":H}, each H 64 lowercase \
-                      hexadecimal digits in double quotes or null in the install's place";
+const PAIRED: &str = "with a pair of digests as the rest of the line, {\"install\":H,\"commit\":H}, each H 64 \
+                      lowercase hexadecimal digits in double quotes or null in the install's place";
 
 /// `status` reads an exit status as a command gives one: decimal digits alone, at most 255.
 fn status(word: &OsStr) -> Option<u8> {

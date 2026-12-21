@@ -181,17 +181,17 @@ fn a_first_line_other_than_the_given_one_is_a_fault_that_names_the_prefix_and_th
     assert_eq!(
         line(Found::Other, word(""), Wanted::Pair(b"lab patches=")).as_deref(),
         Some(
-            "the first line of its standard error is not 'lab patches=' with a pair of digests behind \
-             it, {\"install\":H,\"commit\":H}, each H 64 lowercase hexadecimal digits in double quotes or \
-             null in the install's place"
+            "the first line of its standard error is not 'lab patches=' with a pair of digests as the \
+             rest of the line, {\"install\":H,\"commit\":H}, each H 64 lowercase hexadecimal digits in \
+             double quotes or null in the install's place"
         )
     );
     assert_eq!(
         line(Found::None, word(""), Wanted::Pair(b"lab patches=")).as_deref(),
         Some(
             "its standard error holds no line, where the first is 'lab patches=' with a pair of digests \
-             behind it, {\"install\":H,\"commit\":H}, each H 64 lowercase hexadecimal digits in double \
-             quotes or null in the install's place"
+             as the rest of the line, {\"install\":H,\"commit\":H}, each H 64 lowercase hexadecimal \
+             digits in double quotes or null in the install's place"
         )
     );
 }

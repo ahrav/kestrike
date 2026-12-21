@@ -1193,7 +1193,8 @@ workspace() {
   # space and `patches=`, and behind them two digests of the native patch set, the linked install's and the build's,
   # as `{"install":H,"commit":H}`. The lane gives the tool the word `pair`: the tool holds the words by their bytes
   # and the pair to its form, with no space, each `H` 64 lowercase hexadecimal digits in double quotes and the
-  # install's `null` where the install gave none, so the lane states no digest and holds none to a value.
+  # install's `null` where the build handed no digest of its install on, so the lane states no digest and holds
+  # none to a value.
   # Cargo starts it: `run --quiet` under the step's environment finds the build
   # `lab-owner` made, links the binary at
   # its name again and hands that file to the target runner the command sets, `env -i nice -n 0`. `env -i` empties

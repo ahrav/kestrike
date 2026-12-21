@@ -25,9 +25,10 @@ pub(super) enum Wanted<'a> {
 const DIGEST: &str = r#""[0-9a-f]{64}""#;
 
 /// A pair of digests, whole: `{"install":H,"commit":H}` with no space, each `H` a digest
-/// ([`DIGEST`]), or `null` in the first one's place for an install that gave no digest. It is
-/// the form in which a lab-built owner program states, at the end of its lab line, two digests
-/// of the native patch set: the linked install's and the one of the checkout the build read.
+/// ([`DIGEST`]), or `null` in the first one's place for a build that handed no digest of its
+/// install on. It is the form in which a lab-built owner program states, at the end of its lab
+/// line, two digests of the native patch set: the linked install's and the one of the checkout
+/// the build read.
 static PAIR: LazyLock<Regex> = LazyLock::new(|| {
     compiled_bytes(&format!(
         r#"\A\{{"install":(?:null|{DIGEST}),"commit":{DIGEST}\}}\z"#
