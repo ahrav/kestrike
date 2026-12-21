@@ -1,7 +1,7 @@
 //! ```text
 //! kestrike-inspect --image <path> --chunk-len <bytes> [--range <start>:<end>]
 //! kestrike-inspect clock-probe [--segment <path>] [--marker <path>] --scale <utc-smeared|utc-stepped>
-//!     --read-attempts <n> --bracket-limit-ns <n> --max-uncertainty-ns <n> --wait-ms <n>
+//!     --read-attempts <n> --bracket-limit-ns <n> --max-uncertainty-ns <n> <--wait-ms <n>|--no-wait-bound>
 //! ```
 //!
 //! The first argument selects the command. `clock-probe` makes the bounded-clock reader's three preflight
@@ -35,7 +35,7 @@ mod clock_probe {
     //!
     //! ```text
     //! kestrike-inspect clock-probe [--segment <path>] [--marker <path>] --scale <utc-smeared|utc-stepped>
-    //!     --read-attempts <n> --bracket-limit-ns <n> --max-uncertainty-ns <n> --wait-ms <n>
+    //!     --read-attempts <n> --bracket-limit-ns <n> --max-uncertainty-ns <n> <--wait-ms <n>|--no-wait-bound>
     //! ```
     //!
     //! The word opens one reader on the two paths, by default the reader's `DEFAULT_SEGMENT` and
@@ -44,12 +44,15 @@ mod clock_probe {
     //! the bracket limit it is given. It takes the reader's `read`, and
     //! prints on standard output what each read gave:
     //!
-    //! - a first line with the words it took, the target architecture and the word `time-ns`, written once the reader
-    //!   stands. `time-ns` names the time namespace of the word's own process, the one whose clocks its reader samples:
+    //! - a first line with the words it took, the target architecture and the words `time-ns` and `inputs`, written
+    //!   once the reader stands. The line names the run's mode in the place of its bound: `wait-ms=<n>`, or the bare
+    //!   word `no-wait-bound`. `time-ns` names the time namespace of the word's own process, the one whose clocks its reader samples:
     //!   the text of the link `/proc/self/ns/time`, in quotes, as the word read it once ahead of its first reading;
     //!   `time-ns=absent` where that directory lists another namespace entry and no entry `time`, the evidence of a
     //!   kernel that keeps one time namespace; and `time-ns=unreadable` where the link cannot be read for another
-    //!   cause, a directory that is missing, cannot be listed or lists no namespace entry among them;
+    //!   cause, a directory that is missing, cannot be listed or lists no namespace entry among them. `inputs` says
+    //!   which of the two inputs opened: `both-opened`, `segment-unopened`, `marker-unopened` or `both-unopened`, so
+    //!   two inputs that opened and gave nothing are told from two that did not open;
     //! - `read=1 readable` where the segment gave a snapshot, and `read=1 unreadable` where it gave none;
     //! - `read=2` with `equal` or `mismatch` for the marker device's marker beside the snapshot's, `unreadable` for a
     //!   device that gives no marker, and `unjudged` for a marker with no snapshot to compare it with;
@@ -58,7 +61,18 @@ mod clock_probe {
     //!   (`inside` for a trusted reading no wider than `--max-uncertainty-ns`, `wider` for a trusted reading past
     //!   it, `unjudged` for an untrusted reading, whose bounds mean nothing and print as 0), the count of
     //!   `readings` and the whole milliseconds waited from the word's start on the monotonic clock, rounded up for a
-    //!   run that ended past a `--wait-ms` above zero, so that its time reads above it.
+    //!   run that ended past a `--wait-ms` above zero, so that its time reads above it. In a run that was given no
+    //!   bound, where a wait applies, the line opens with the word `blocked` ahead of those members:
+    //!   `read=3 blocked trust=..`. The members behind it are what the one sample showed and pass nothing.
+    //!
+    //! The word takes one of two modes. `--wait-ms <n>` gives a bound, and `--no-wait-bound`, which takes no value
+    //! and is refused beside `--wait-ms`, says that the change supplied none. With no bound the word takes one
+    //! reading and prints reads 1 and 2 as that reading observed them. On x86-64 with both inputs open, where a
+    //! wait applies, it prints read 3 as blocked and its exit status is 1, whatever the sample shows, a fresh
+    //! trusted reading inside the width among them: one sample is no verdict of a wait that was given no bound.
+    //! Where an input did not open, and on AArch64, read 3 is printed as the reading with its cause, as in a run
+    //! with a bound, and the status is 1. `--wait-ms 0` is a bound of zero, the numeric one-shot: one reading,
+    //! which stands and can end 0.
     //!
     //! On x86-64 the word reads again, one pause apart, until a trusted reading inside the width stands or `--wait-ms`
     //! has passed from its start on the monotonic clock; a wider trusted reading does not end the wait. Where
@@ -71,7 +85,7 @@ mod clock_probe {
     //! takes one reading and waits for none.
     //!
     //! Exit status: 0 where reads 1 and 2 pass and read 3 is a trusted reading inside the width that ended inside
-    //! the wait; 1 for every other reading; 2 for a refused command line, an input that opens as a pipe, a reader
+    //! the wait, in a run that was given a bound; 1 for every other reading; 2 for a refused command line, an input that opens as a pipe, a reader
     //! that refuses its construction and
     //! a report that cannot be written.
     //!
@@ -101,7 +115,7 @@ mod clock_probe {
     };
     use kestrike::storage::{ClockScale, PhysicalClock, SegmentV2, Trust};
 
-    const USAGE: &str = "give clock-probe [--segment <path>] [--marker <path>] --scale <utc-smeared|utc-stepped> --read-attempts <n> --bracket-limit-ns <n> --max-uncertainty-ns <n> --wait-ms <n>";
+    const USAGE: &str = "give clock-probe [--segment <path>] [--marker <path>] --scale <utc-smeared|utc-stepped> --read-attempts <n> --bracket-limit-ns <n> --max-uncertainty-ns <n> <--wait-ms <n>|--no-wait-bound>";
 
     /// The time between two readings of a wait.
     pub(super) const PAUSE: Duration = Duration::from_millis(10);
@@ -115,7 +129,9 @@ mod clock_probe {
         pub(super) read_attempts: u32,
         pub(super) bracket_limit_ns: u64,
         pub(super) max_uncertainty_ns: u64,
-        pub(super) wait_ms: u64,
+        /// The bound `--wait-ms` gives, in milliseconds, or none for the word `--no-wait-bound`: the run for a
+        /// change that supplied no bound.
+        pub(super) wait_ms: Option<u64>,
     }
 
     /// Puts `value` into `slot`, or names a word given twice.
@@ -139,12 +155,14 @@ mod clock_probe {
         let (mut segment, mut marker, mut scale) = (None, None, None);
         let (mut read_attempts, mut bracket_limit_ns) = (None, None);
         let (mut max_uncertainty_ns, mut wait_ms) = (None, None);
+        let mut no_wait_bound = None;
         while let Some(arg) = args.next() {
             let name = arg
                 .to_str()
                 .ok_or_else(|| format!("unknown argument {}", arg.display()))?;
             let mut value = || args.next().ok_or_else(|| format!("{name} needs a value"));
             match name {
+                "--no-wait-bound" => set(&mut no_wait_bound, name, ())?,
                 "--segment" => set(&mut segment, name, PathBuf::from(value()?))?,
                 "--marker" => set(&mut marker, name, PathBuf::from(value()?))?,
                 "--scale" => {
@@ -172,7 +190,15 @@ mod clock_probe {
             read_attempts: read_attempts.ok_or_else(|| needed("--read-attempts"))?,
             bracket_limit_ns: bracket_limit_ns.ok_or_else(|| needed("--bracket-limit-ns"))?,
             max_uncertainty_ns: max_uncertainty_ns.ok_or_else(|| needed("--max-uncertainty-ns"))?,
-            wait_ms: wait_ms.ok_or_else(|| needed("--wait-ms"))?,
+            // The two words are two modes: a bound, zero among them, or the statement that none was supplied.
+            wait_ms: match (wait_ms, no_wait_bound) {
+                (Some(_), Some(())) => {
+                    return Err("--wait-ms and --no-wait-bound are given together".into());
+                }
+                (Some(wait_ms), None) => Some(wait_ms),
+                (None, Some(())) => None,
+                (None, None) => return Err(needed("--wait-ms or --no-wait-bound")),
+            },
         };
         // A clock contract refuses a width of zero, and the word takes the contract's width.
         if words.max_uncertainty_ns == 0 {
@@ -294,7 +320,9 @@ mod clock_probe {
         pub(super) opened: bool,
         pub(super) max_uncertainty_ns: u64,
         /// The time from the run's start at which the wait ends: no reading follows one taken at or behind it.
-        pub(super) bound: Duration,
+        /// None where the run was given no bound: it takes one reading, and where a wait would apply its report
+        /// reads read 3 blocked.
+        pub(super) bound: Option<Duration>,
     }
 
     /// The wait of a run with `words` on the target `arch`, whose reader says whether both inputs `opened` at its
@@ -305,7 +333,7 @@ mod clock_probe {
             ordered: arch == "x86_64",
             opened,
             max_uncertainty_ns: words.max_uncertainty_ns,
-            bound: Duration::from_millis(words.wait_ms),
+            bound: words.wait_ms.map(Duration::from_millis),
         }
     }
 
@@ -320,7 +348,7 @@ mod clock_probe {
     /// with its two observations and leaves the run on the reading before it. The first reading is taken whatever
     /// the bound: one that starts or ends past it is the one the run stands on. Each such run is returned as late,
     /// and its report ends 1. At a bound of
-    /// zero the one reading stands. `read` takes one reading with its two observations, `elapsed` gives the time
+    /// zero, and with no bound, the one reading stands. `read` takes one reading with its two observations, `elapsed` gives the time
     /// since the run's start and `pause`
     /// waits the time it is given: the function reads no clock and no file of its own.
     pub(super) fn take(
@@ -330,31 +358,32 @@ mod clock_probe {
         mut pause: impl FnMut(Duration),
     ) -> Taken {
         let (observed, waited) = (read(), elapsed());
+        let bound = wait.bound.unwrap_or(Duration::ZERO);
         let mut taken = Taken {
             observed,
             readings: 1,
             waited,
-            late: !wait.bound.is_zero() && waited > wait.bound,
+            late: !bound.is_zero() && waited > bound,
         };
         let stands = |reading: &Reading| width(reading, wait.max_uncertainty_ns) == Width::Inside;
         while wait.ordered
             && wait.opened
             && !stands(&taken.observed.reading)
-            && taken.waited < wait.bound
+            && taken.waited < bound
         {
-            pause(PAUSE.min(wait.bound - taken.waited));
+            pause(PAUSE.min(bound - taken.waited));
             // No later reading starts past the bound. The last pause is cut to the time left, and a pause on the
             // host's clock ends past the time it is given, so there the run waits out its bound and takes no
             // reading at it.
             taken.waited = elapsed();
-            if taken.waited > wait.bound {
+            if taken.waited > bound {
                 taken.late = true;
                 break;
             }
             let observed = read();
             taken.readings += 1;
             taken.waited = elapsed();
-            if taken.waited > wait.bound {
+            if taken.waited > bound {
                 taken.late = true;
                 break;
             }
@@ -364,9 +393,12 @@ mod clock_probe {
     }
 
     /// The report's three lines, each with its line feed, and the exit status they stand for: 0 where the segment gave
-    /// a snapshot, the marker device gave an equal marker and the reading is trusted inside `max_uncertainty_ns` and
-    /// not late, and 1 for every other reading. Reads 1 and 2 are the observations `taken` holds beside its reading.
-    pub(super) fn report(taken: &Taken, max_uncertainty_ns: u64) -> (String, u8) {
+    /// a snapshot, the marker device gave an equal marker and the reading is trusted inside the width of `wait`,
+    /// not late and not blocked, and 1 for every other reading. Reads 1 and 2 are the observations `taken` holds
+    /// beside its reading. A run that was given no bound, on a target and over inputs where a wait applies, reads
+    /// read 3 blocked: the third line opens with the word `blocked` ahead of the reading's members, which are what
+    /// the one sample showed and pass nothing, and the status is 1 whatever they are.
+    pub(super) fn report(taken: &Taken, wait: &Wait) -> (String, u8) {
         let Observed { reading, inputs } = &taken.observed;
         let read_1 = if inputs.snapshot {
             "readable"
@@ -383,7 +415,7 @@ mod clock_probe {
             Trust::Trusted => ("trusted", "none".to_owned()),
             Trust::Untrusted(cause) => ("untrusted", format!("{cause:?}")),
         };
-        let width = width(reading, max_uncertainty_ns);
+        let width = width(reading, wait.max_uncertainty_ns);
         let judged = match width {
             Width::Inside => "inside",
             Width::Wider => "wider",
@@ -396,14 +428,17 @@ mod clock_probe {
         } else {
             taken.waited.as_millis()
         };
+        let blocked = wait.bound.is_none() && wait.ordered && wait.opened;
+        let verdict = if blocked { "blocked " } else { "" };
         let lines = format!(
-            "read=1 {read_1}\nread=2 {read_2}\nread=3 trust={trust} cause={cause} earliest={} latest={} width={judged} readings={} waited-ms={waited_ms}\n",
+            "read=1 {read_1}\nread=2 {read_2}\nread=3 {verdict}trust={trust} cause={cause} earliest={} latest={} width={judged} readings={} waited-ms={waited_ms}\n",
             reading.earliest, reading.latest, taken.readings,
         );
         let passes = inputs.snapshot
             && inputs.marker == MarkerRead::Equal
             && width == Width::Inside
-            && !taken.late;
+            && !taken.late
+            && !blocked;
         (lines, u8::from(!passes))
     }
 
@@ -453,14 +488,21 @@ mod clock_probe {
         Ok(Some(file))
     }
 
-    /// The reader of a run with `words`, over the two inputs as [`admitted`] opens them, or the sentence that
+    /// The reader of a run with `words`, over the two inputs as [`admitted`] opens them, with the value of the
+    /// first line's word `inputs`, which says which of the two opened; or the sentence that
     /// refuses the run: an input that opens as a pipe, the segment's ahead of the marker device's, or a reader
     /// that refuses its construction. The segment's first open suppresses access-time updates, as the reader's
     /// own open does; where that open fails, as for a caller that neither owns the file nor holds `CAP_FOWNER`,
     /// the second opens without it.
-    pub(super) fn reader(words: &Words) -> Result<SegmentV2, String> {
+    pub(super) fn reader(words: &Words) -> Result<(SegmentV2, &'static str), String> {
         let segment = admitted(&words.segment, "segment", &[libc::O_NOATIME, 0])?;
         let marker = admitted(&words.marker, "marker device", &[0])?;
+        let inputs = match (segment.is_some(), marker.is_some()) {
+            (true, true) => "both-opened",
+            (false, true) => "segment-unopened",
+            (true, false) => "marker-unopened",
+            (false, false) => "both-unopened",
+        };
         SegmentV2::from_files(
             segment,
             marker,
@@ -468,6 +510,7 @@ mod clock_probe {
             words.read_attempts,
             words.bracket_limit_ns,
         )
+        .map(|reader| (reader, inputs))
         .map_err(|error| format!("the reader refuses its construction: {error:?}"))
     }
 
@@ -494,8 +537,8 @@ mod clock_probe {
         };
         // The link of this process, the one whose clocks the reader samples, read once ahead of every reading.
         let time_ns = time_ns(Path::new("/proc/self/ns"));
-        let reader = match reader(&words) {
-            Ok(reader) => reader,
+        let (reader, inputs) = match reader(&words) {
+            Ok(standing) => standing,
             Err(sentence) => return refused(sentence),
         };
         // The report goes out through a duplicate of standard output. The process's own handle reports a write that
@@ -505,12 +548,15 @@ mod clock_probe {
             Ok(out) => File::from(out),
             Err(error) => return refused(format!("standard output: {error}")),
         };
-        let arch = std::env::consts::ARCH;
+        let standing = Standing {
+            arch: std::env::consts::ARCH,
+            time_ns: &time_ns,
+            inputs,
+        };
         match reported(
             &words,
             reader,
-            arch,
-            &time_ns,
+            &standing,
             &mut out,
             || start.elapsed(),
             std::thread::sleep,
@@ -520,36 +566,51 @@ mod clock_probe {
         }
     }
 
-    /// Writes the report of one run on the target `arch` to `out` and returns its exit status: the first line once
-    /// the reader stands and ahead of the first reading, with `time_ns` as its last word, then the three reads behind
+    /// What a run stands on beside its words once its reader stands, each a word of the first line.
+    pub(super) struct Standing<'a> {
+        /// The target architecture.
+        pub(super) arch: &'a str,
+        pub(super) time_ns: &'a TimeNs,
+        /// Which of the two inputs opened, as [`reader`] words it.
+        pub(super) inputs: &'a str,
+    }
+
+    /// Writes the report of one run that stands on `standing` to `out` and returns its exit status: the first line
+    /// once the reader stands and ahead of the first reading, with the run's mode, the target, the time namespace
+    /// and the inputs that opened behind the words it took, then the three reads behind
     /// the last reading. `elapsed`
     /// gives the time since the run's start and `pause` waits the time it is given, so the function reads no clock
     /// of its own beside the reader's.
     pub(super) fn reported(
         words: &Words,
         mut reader: SegmentV2,
-        arch: &str,
-        time_ns: &TimeNs,
+        standing: &Standing,
         out: &mut impl Write,
         elapsed: impl FnMut() -> Duration,
         pause: impl FnMut(Duration),
     ) -> io::Result<u8> {
+        // The run's mode: its bound, or the word that it was given none.
+        let bound = match words.wait_ms {
+            Some(wait_ms) => format!("wait-ms={wait_ms}"),
+            None => "no-wait-bound".to_owned(),
+        };
         // `Debug` escapes the bytes a path holds that are not UTF-8, so the line names each path exactly. The line
         // goes out in one write.
         let first = format!(
-            "clock-probe segment={:?} marker={:?} scale={} read-attempts={} bracket-limit-ns={} max-uncertainty-ns={} wait-ms={} arch={arch} time-ns={}\n",
+            "clock-probe segment={:?} marker={:?} scale={} read-attempts={} bracket-limit-ns={} max-uncertainty-ns={} {bound} arch={} time-ns={} inputs={}\n",
             words.segment,
             words.marker,
             words.scale.0,
             words.read_attempts,
             words.bracket_limit_ns,
             words.max_uncertainty_ns,
-            words.wait_ms,
-            time_ns.word(),
+            standing.arch,
+            standing.time_ns.word(),
+            standing.inputs,
         );
         out.write_all(first.as_bytes())?;
         out.flush()?;
-        let wait = wait(words, reader.inputs().opened, arch);
+        let wait = wait(words, reader.inputs().opened, standing.arch);
         // Each candidate reading carries what the two inputs gave behind it.
         let observe = || {
             let reading = reader.read();
@@ -559,7 +620,7 @@ mod clock_probe {
             }
         };
         let taken = take(&wait, observe, elapsed, pause);
-        let (lines, status) = report(&taken, words.max_uncertainty_ns);
+        let (lines, status) = report(&taken, &wait);
         out.write_all(lines.as_bytes())?;
         out.flush()?;
         Ok(status)
@@ -731,7 +792,8 @@ mod clock_probe_tests {
     use kestrike::storage::{ClockScale, Trust, Untrusted};
 
     use crate::clock_probe::{
-        Observed, PAUSE, Taken, TimeNs, Wait, reader, report, reported, take, time_ns, wait, words,
+        Observed, PAUSE, Standing, Taken, TimeNs, Wait, reader, report, reported, take, time_ns,
+        wait, words,
     };
 
     /// The link text the cases give a run whose time namespace they do not judge.
@@ -790,14 +852,14 @@ mod clock_probe_tests {
     /// that ends 0, and its three lines are exact.
     #[test]
     fn a_trusted_reading_inside_the_width_behind_two_passing_reads_ends_0() {
-        let (lines, status) = report(&once(trusted(WIDTH)), WIDTH);
+        let (lines, status) = report(&once(trusted(WIDTH)), &numeric());
         assert_eq!(
             lines,
             "read=1 readable\nread=2 equal\nread=3 trust=trusted cause=none earliest=1700000000000000000 latest=1700000000001000000 width=inside readings=1 waited-ms=0\n"
         );
         assert_eq!(status, 0);
         // A narrower reading lies inside the width as well.
-        let (lines, status) = report(&once(trusted(WIDTH - 1)), WIDTH);
+        let (lines, status) = report(&once(trusted(WIDTH - 1)), &numeric());
         assert!(lines.contains(" width=inside "), "{lines}");
         assert_eq!(status, 0);
     }
@@ -806,7 +868,7 @@ mod clock_probe_tests {
     /// a trusted reading whose bounds stand out of order, which has no width to lie inside the given one.
     #[test]
     fn a_trusted_reading_wider_than_the_width_ends_1() {
-        let (lines, status) = report(&once(trusted(WIDTH + 1)), WIDTH);
+        let (lines, status) = report(&once(trusted(WIDTH + 1)), &numeric());
         assert_eq!(
             lines,
             "read=1 readable\nread=2 equal\nread=3 trust=trusted cause=none earliest=1700000000000000000 latest=1700000000001000001 width=wider readings=1 waited-ms=0\n"
@@ -817,7 +879,7 @@ mod clock_probe_tests {
             latest: EARLIEST,
             trust: Trust::Trusted,
         };
-        let (lines, status) = report(&once(inverted), WIDTH);
+        let (lines, status) = report(&once(inverted), &numeric());
         assert!(lines.contains(" width=wider "), "{lines}");
         assert_eq!(status, 1);
     }
@@ -827,7 +889,7 @@ mod clock_probe_tests {
     #[test]
     fn an_unordered_writer_s_reading_ends_1_beside_two_passing_reads() {
         let reading = Reading::untrusted(Untrusted::UnorderedWriter);
-        let (lines, status) = report(&once(reading), WIDTH);
+        let (lines, status) = report(&once(reading), &numeric());
         assert_eq!(
             lines,
             "read=1 readable\nread=2 equal\nread=3 trust=untrusted cause=UnorderedWriter earliest=0 latest=0 width=unjudged readings=1 waited-ms=0\n"
@@ -847,7 +909,8 @@ mod clock_probe_tests {
             (true, MarkerRead::Mismatch, "readable", "mismatch"),
             (false, MarkerRead::Equal, "unreadable", "equal"),
         ] {
-            let (lines, status) = report(&once_over(inputs(snapshot, marker), trusted(1)), WIDTH);
+            let (lines, status) =
+                report(&once_over(inputs(snapshot, marker), trusted(1)), &numeric());
             let expected = format!("read=1 {first}\nread=2 {second}\nread=3 trust=trusted ");
             assert!(lines.starts_with(&expected), "{lines}");
             assert_eq!(status, 1, "{lines}");
@@ -864,7 +927,7 @@ mod clock_probe_tests {
             waited: Duration::from_micros(2_345_999),
             late: false,
         };
-        let (lines, status) = report(&taken, WIDTH);
+        let (lines, status) = report(&taken, &numeric());
         assert!(
             lines.ends_with(
                 "read=3 trust=untrusted cause=NoWriterUpdate earliest=0 latest=0 width=unjudged readings=7 waited-ms=2345\n"
@@ -876,7 +939,7 @@ mod clock_probe_tests {
             late: true,
             ..taken
         };
-        let (lines, _) = report(&late, WIDTH);
+        let (lines, _) = report(&late, &numeric());
         assert!(lines.ends_with(" readings=7 waited-ms=2346\n"), "{lines}");
         assert_eq!(status, 1);
     }
@@ -915,8 +978,14 @@ mod clock_probe_tests {
             ordered: true,
             opened: true,
             max_uncertainty_ns: WIDTH,
-            bound,
+            bound: Some(bound),
         }
+    }
+
+    /// The wait of a numeric one-shot, a bound of zero, where a wait applies: the cases of `report` that judge
+    /// no mode give it.
+    fn numeric() -> Wait {
+        waiting(Duration::ZERO)
     }
 
     /// Inside its bound a wait ends at the first trusted reading no wider than the width: an untrusted reading and a
@@ -985,7 +1054,7 @@ mod clock_probe_tests {
             }
         );
         assert_eq!(pauses, [PAUSE]);
-        assert_eq!(report(&overslept, WIDTH).1, 1);
+        assert_eq!(report(&overslept, &numeric()).1, 1);
         let clock = Cell::new(Duration::ZERO);
         let mut reads = 0;
         let outlasted = take(
@@ -1010,7 +1079,7 @@ mod clock_probe_tests {
                 late: true,
             }
         );
-        assert_eq!(report(&outlasted, WIDTH).1, 1);
+        assert_eq!(report(&outlasted, &numeric()).1, 1);
         let past = 2 * PAUSE + Duration::from_nanos(1);
         let first = |bound: Duration, ends: Duration| {
             let clock = Cell::new(Duration::ZERO);
@@ -1034,7 +1103,7 @@ mod clock_probe_tests {
                 late: true,
             }
         );
-        let (lines, status) = report(&late, WIDTH);
+        let (lines, status) = report(&late, &numeric());
         assert!(
             lines.ends_with(" width=inside readings=1 waited-ms=21\n"),
             "{lines}"
@@ -1050,7 +1119,7 @@ mod clock_probe_tests {
                 late: false,
             }
         );
-        let (lines, status) = report(&at, WIDTH);
+        let (lines, status) = report(&at, &numeric());
         assert!(
             lines.ends_with(" width=inside readings=1 waited-ms=20\n"),
             "{lines}"
@@ -1058,7 +1127,7 @@ mod clock_probe_tests {
         assert_eq!(status, 0);
         let alone = first(Duration::ZERO, past);
         assert!(!alone.late);
-        assert_eq!(report(&alone, WIDTH).1, 0);
+        assert_eq!(report(&alone, &numeric()).1, 0);
     }
 
     /// A late run reports the observations of the reading it stands on. The first reading sees no snapshot, so
@@ -1098,7 +1167,7 @@ mod clock_probe_tests {
                 late: true,
             }
         );
-        let (lines, status) = report(&taken, WIDTH);
+        let (lines, status) = report(&taken, &numeric());
         assert_eq!(
             lines,
             "read=1 unreadable\nread=2 unjudged\nread=3 trust=untrusted cause=NoSnapshot earliest=0 latest=0 width=unjudged readings=2 waited-ms=40\n"
@@ -1115,7 +1184,7 @@ mod clock_probe_tests {
             || Duration::ZERO,
             |_| {},
         );
-        let (lines, status) = report(&kept, WIDTH);
+        let (lines, status) = report(&kept, &numeric());
         assert!(
             lines.starts_with("read=1 readable\nread=2 equal\nread=3 trust=trusted "),
             "{lines}"
@@ -1184,7 +1253,7 @@ mod clock_probe_tests {
                 defaults.max_uncertainty_ns,
                 defaults.wait_ms
             ),
-            (4, 5, 6, 7)
+            (4, 5, 6, Some(7))
         );
         let given = parsed(&["--marker", "/b", "--segment", "/a"], "utc-smeared");
         assert_eq!(given.segment, Path::new("/a"));
@@ -1200,7 +1269,7 @@ mod clock_probe_tests {
                         ordered,
                         opened,
                         max_uncertainty_ns: 6,
-                        bound: Duration::from_millis(7),
+                        bound: Some(Duration::from_millis(7)),
                     }
                 );
             }
@@ -1224,19 +1293,32 @@ mod clock_probe_tests {
     /// A run over two inputs that opened and give nothing waits to its bound on x86-64 and takes one reading on
     /// AArch64; over an input that did not open it takes one reading on x86-64 as well. `/dev/null` opens and gives
     /// no byte, so every reading is `Missing`, and no path under it opens; the clock is the case's own and only the
-    /// pauses move it. The report holds the first line with the paths and the target's name, each read as the
+    /// pauses move it. The report holds the first line with the paths, the target's name and the inputs that opened, each read as the
     /// reader gave it, and the count of readings behind the pauses the run asked for. The first line is written
     /// ahead of the first reading and the three reads behind the last: at each sample of the run's clock, the first
     /// of which follows the first reading, the report holds the first line alone.
     #[test]
     fn a_run_over_two_opened_inputs_waits_to_its_bound_on_x86_64_alone() {
         let waited: &[Duration] = &[PAUSE, PAUSE, PAUSE / 2];
-        for (arch, marker, expected, counts) in [
-            ("x86_64", "/dev/null", waited, "readings=4 waited-ms=25"),
-            ("aarch64", "/dev/null", &[][..], "readings=1 waited-ms=0"),
+        for (arch, marker, opened, expected, counts) in [
+            (
+                "x86_64",
+                "/dev/null",
+                "both-opened",
+                waited,
+                "readings=4 waited-ms=25",
+            ),
+            (
+                "aarch64",
+                "/dev/null",
+                "both-opened",
+                &[][..],
+                "readings=1 waited-ms=0",
+            ),
             (
                 "x86_64",
                 "/dev/null/absent",
+                "marker-unopened",
                 &[][..],
                 "readings=1 waited-ms=0",
             ),
@@ -1246,7 +1328,7 @@ mod clock_probe_tests {
             );
             let words = words(settings.split(' ').map(OsString::from))
                 .unwrap_or_else(|refusal| panic!("{refusal}"));
-            let reader = reader(&words).unwrap_or_else(|refusal| panic!("{refusal}"));
+            let (reader, inputs) = reader(&words).unwrap_or_else(|refusal| panic!("{refusal}"));
             let clock = Cell::new(Duration::ZERO);
             let pauses = RefCell::new(Vec::new());
             let out = RefCell::new(Vec::new());
@@ -1254,8 +1336,11 @@ mod clock_probe_tests {
             let status = reported(
                 &words,
                 reader,
-                arch,
-                &TimeNs::Link(TIME_NS.into()),
+                &Standing {
+                    arch,
+                    time_ns: &TimeNs::Link(TIME_NS.into()),
+                    inputs,
+                },
                 &mut Shared(&out),
                 || {
                     held.borrow_mut().push(out.borrow().clone());
@@ -1270,7 +1355,7 @@ mod clock_probe_tests {
             assert_eq!(status, 1, "{arch} {marker}");
             assert_eq!(pauses.into_inner(), expected, "{arch} {marker}");
             let first = format!(
-                "clock-probe segment=\"/dev/null\" marker=\"{marker}\" scale=utc-smeared read-attempts=4 bracket-limit-ns=1000000 max-uncertainty-ns=6 wait-ms=25 arch={arch} time-ns=\"{TIME_NS}\"\n"
+                "clock-probe segment=\"/dev/null\" marker=\"{marker}\" scale=utc-smeared read-attempts=4 bracket-limit-ns=1000000 max-uncertainty-ns=6 wait-ms=25 arch={arch} time-ns=\"{TIME_NS}\" inputs={opened}\n"
             );
             let held = held.into_inner();
             assert!(
@@ -1292,13 +1377,16 @@ mod clock_probe_tests {
         let settings = "--segment /dev/null --marker /dev/null --scale utc-smeared --read-attempts 1 --bracket-limit-ns 1000000 --max-uncertainty-ns 6 --wait-ms 0";
         let words = words(settings.split(' ').map(OsString::from))
             .unwrap_or_else(|refusal| panic!("{refusal}"));
-        let reader = reader(&words).unwrap_or_else(|refusal| panic!("{refusal}"));
+        let (reader, inputs) = reader(&words).unwrap_or_else(|refusal| panic!("{refusal}"));
         let mut out = Vec::new();
         reported(
             &words,
             reader,
-            "aarch64",
-            time_ns,
+            &Standing {
+                arch: "aarch64",
+                time_ns,
+                inputs,
+            },
             &mut out,
             || Duration::ZERO,
             |_| panic!("one reading is followed by no pause"),
@@ -1324,7 +1412,10 @@ mod clock_probe_tests {
         match std::fs::read_link(own.join("time")) {
             Ok(text) => {
                 let line = first_line(&read);
-                let word = format!(" wait-ms=0 arch=aarch64 time-ns={:?}", text.as_os_str());
+                let word = format!(
+                    " wait-ms=0 arch=aarch64 time-ns={:?} inputs=both-opened",
+                    text.as_os_str()
+                );
                 assert!(line.ends_with(&word), "{line}");
                 assert_eq!(read, TimeNs::Link(text.into_os_string()));
             }
@@ -1342,7 +1433,9 @@ mod clock_probe_tests {
         ] {
             let line = first_line(&word);
             assert!(
-                line.ends_with(&format!(" wait-ms=0 arch=aarch64 time-ns={printed}")),
+                line.ends_with(&format!(
+                    " wait-ms=0 arch=aarch64 time-ns={printed} inputs=both-opened"
+                )),
                 "{word:?}: {line}"
             );
         }
@@ -1372,6 +1465,166 @@ mod clock_probe_tests {
             listed.next().is_some(),
             "premise: the directory lists entries"
         );
+    }
+
+    /// The run for a change that supplied no bound takes one reading and never a second. Where a wait applies, on
+    /// an ordered target with both inputs open, its third line reads blocked and the run ends 1 whatever the
+    /// sample shows: a fresh trusted reading inside the width behind two passing reads, an untrusted one, and a
+    /// trusted one behind a marker that differs. Reads 1 and 2 print as observed, and the members behind the word
+    /// `blocked` are the sample's. The numeric one-shot is the control: at a bound of zero the same fresh reading
+    /// prints with no such word and ends 0. Where no wait applies, with an input unopened or on a target whose
+    /// reader trusts no reading, a run with no bound prints read 3 as failed with its cause and not as blocked.
+    #[test]
+    fn a_run_with_no_wait_bound_reads_read_3_blocked_where_a_wait_applies() {
+        let no_bound = |ordered: bool, opened: bool| Wait {
+            ordered,
+            opened,
+            max_uncertainty_ns: WIDTH,
+            bound: None,
+        };
+        let fresh = trusted(WIDTH);
+        let floor = Reading::untrusted(Untrusted::NoWriterUpdate);
+        for first in [fresh, floor] {
+            let (taken, pauses) = taken(no_bound(true, true), &[first, fresh]);
+            assert_eq!(taken, once(first));
+            assert_eq!(pauses, []);
+        }
+        let (lines, status) = report(&once(fresh), &no_bound(true, true));
+        assert_eq!(
+            lines,
+            "read=1 readable\nread=2 equal\nread=3 blocked trust=trusted cause=none earliest=1700000000000000000 latest=1700000000001000000 width=inside readings=1 waited-ms=0\n"
+        );
+        assert_eq!(status, 1);
+        let (lines, status) = report(&once(floor), &no_bound(true, true));
+        assert!(
+            lines.ends_with(
+                "read=3 blocked trust=untrusted cause=NoWriterUpdate earliest=0 latest=0 width=unjudged readings=1 waited-ms=0\n"
+            ),
+            "{lines}"
+        );
+        assert_eq!(status, 1);
+        let differs = once_over(inputs(true, MarkerRead::Mismatch), fresh);
+        let (lines, status) = report(&differs, &no_bound(true, true));
+        assert!(
+            lines.starts_with("read=1 readable\nread=2 mismatch\nread=3 blocked trust=trusted "),
+            "{lines}"
+        );
+        assert_eq!(status, 1);
+        let (lines, status) = report(&once(fresh), &numeric());
+        assert_eq!(
+            lines,
+            "read=1 readable\nread=2 equal\nread=3 trust=trusted cause=none earliest=1700000000000000000 latest=1700000000001000000 width=inside readings=1 waited-ms=0\n"
+        );
+        assert_eq!(status, 0);
+        let missing = once_over(
+            inputs(false, MarkerRead::Unreadable),
+            Reading::untrusted(Untrusted::Missing),
+        );
+        for (ordered, opened) in [(false, true), (true, false), (false, false)] {
+            let (lines, status) = report(&missing, &no_bound(ordered, opened));
+            assert_eq!(
+                lines,
+                "read=1 unreadable\nread=2 unreadable\nread=3 trust=untrusted cause=Missing earliest=0 latest=0 width=unjudged readings=1 waited-ms=0\n",
+                "ordered {ordered}, opened {opened}"
+            );
+            assert_eq!(status, 1);
+        }
+    }
+
+    /// `--no-wait-bound` is a word of its own with no value: alone it gives a run with no bound, whose wait holds
+    /// none, while `--wait-ms 0` stays a bound of zero. Beside `--wait-ms`, in either order, the command line is
+    /// refused, and so is one with neither word and one that gives the word twice. A text behind the word is the
+    /// next argument and no value of it.
+    #[test]
+    fn the_words_refuse_no_wait_bound_beside_wait_ms() {
+        let parsed = |more: &[&str]| {
+            let settings = [
+                "--scale",
+                "utc-smeared",
+                "--read-attempts",
+                "4",
+                "--bracket-limit-ns",
+                "5",
+                "--max-uncertainty-ns",
+                "6",
+            ];
+            words(settings.iter().chain(more).map(OsString::from))
+        };
+        let taken = |more: &[&str]| parsed(more).unwrap_or_else(|refusal| panic!("{refusal}"));
+        let no_bound = taken(&["--no-wait-bound"]);
+        assert_eq!(no_bound.wait_ms, None);
+        assert_eq!(wait(&no_bound, true, "x86_64").bound, None);
+        let zero = taken(&["--wait-ms", "0"]);
+        assert_eq!(zero.wait_ms, Some(0));
+        assert_eq!(wait(&zero, true, "x86_64").bound, Some(Duration::ZERO));
+        let together = "--wait-ms and --no-wait-bound are given together";
+        for (more, sentence) in [
+            (&["--wait-ms", "0", "--no-wait-bound"][..], together),
+            (&["--no-wait-bound", "--wait-ms", "7"][..], together),
+            (&[][..], "--wait-ms or --no-wait-bound is required"),
+            (
+                &["--no-wait-bound", "--no-wait-bound"][..],
+                "--no-wait-bound is given twice",
+            ),
+            (&["--no-wait-bound", "0"][..], "unknown argument 0"),
+        ] {
+            assert_eq!(parsed(more).err().as_deref(), Some(sentence), "{more:?}");
+        }
+    }
+
+    /// Two inputs that opened and gave nothing and two that did not open print the same three reads under a bound,
+    /// and differ in the first line's word `inputs`, which names each input that did not open. In a run with no
+    /// bound on x86-64 the pair that opened reads read 3 blocked, and a pair with an input unopened reads it
+    /// failed with its cause, as every pair does on AArch64 and under a bound of zero. `/dev/null` opens and gives
+    /// no byte, and no path under it opens.
+    #[test]
+    fn two_empty_inputs_and_two_absent_inputs_print_different_first_lines() {
+        let absent = "/dev/null/absent";
+        let third = "trust=untrusted cause=Missing earliest=0 latest=0 width=unjudged readings=1 waited-ms=0\n";
+        for (segment, marker, opened) in [
+            ("/dev/null", "/dev/null", "both-opened"),
+            (absent, "/dev/null", "segment-unopened"),
+            ("/dev/null", absent, "marker-unopened"),
+            (absent, absent, "both-unopened"),
+        ] {
+            for (arch, mode, bound) in [
+                ("x86_64", "--no-wait-bound", "no-wait-bound"),
+                ("aarch64", "--no-wait-bound", "no-wait-bound"),
+                ("x86_64", "--wait-ms 0", "wait-ms=0"),
+            ] {
+                let settings = format!(
+                    "--segment {segment} --marker {marker} --scale utc-smeared --read-attempts 1 --bracket-limit-ns 1000000 --max-uncertainty-ns 6 {mode}"
+                );
+                let words = words(settings.split(' ').map(OsString::from))
+                    .unwrap_or_else(|refusal| panic!("{refusal}"));
+                let (reader, inputs) = reader(&words).unwrap_or_else(|refusal| panic!("{refusal}"));
+                let mut out = Vec::new();
+                let status = reported(
+                    &words,
+                    reader,
+                    &Standing {
+                        arch,
+                        time_ns: &TimeNs::Link(TIME_NS.into()),
+                        inputs,
+                    },
+                    &mut out,
+                    || Duration::ZERO,
+                    |_| panic!("one reading is followed by no pause"),
+                )
+                .unwrap();
+                let blocked =
+                    bound == "no-wait-bound" && arch == "x86_64" && opened == "both-opened";
+                let verdict = if blocked { "blocked " } else { "" };
+                assert_eq!(
+                    String::from_utf8(out).unwrap(),
+                    format!(
+                        "clock-probe segment=\"{segment}\" marker=\"{marker}\" scale=utc-smeared read-attempts=1 bracket-limit-ns=1000000 max-uncertainty-ns=6 {bound} arch={arch} time-ns=\"{TIME_NS}\" inputs={opened}\nread=1 unreadable\nread=2 unreadable\nread=3 {verdict}{third}"
+                    ),
+                    "{settings} on {arch}"
+                );
+                assert_eq!(status, 1, "{settings} on {arch}");
+            }
+        }
     }
 
     /// The monotonic clock's sample, in nanoseconds since its origin.
@@ -1423,8 +1676,10 @@ mod clock_probe_tests {
     /// pause of the host, so neither the bracket of the reader's construction nor that of its reading rests on how
     /// soon the case's thread runs again between two clock samples. On x86-64 the reading is trusted and twice the
     /// bound wide: with that width given the run ends 0 as inside, and with a width one nanosecond short it ends 1
-    /// as wider. On AArch64 the reader withholds trust by the writer's order, and the run ends 1 behind two passing
-    /// reads.
+    /// as wider. A third run is given no bound, by `--no-wait-bound`, beside the first as its numeric control: the
+    /// same fresh reading inside the width prints behind the word `blocked`, and the run ends 1. On AArch64 the
+    /// reader withholds trust by the writer's order, and each run ends 1 behind two passing reads, the run with no
+    /// bound as failed with that cause and not as blocked.
     #[test]
     fn a_fresh_segment_with_an_equal_marker_ends_0_on_x86_64_and_1_by_the_writer_s_order_on_aarch64()
      {
@@ -1453,9 +1708,14 @@ mod clock_probe_tests {
             assert_eq!(names, 0, "{}", path.display());
         }
         let arch = std::env::consts::ARCH;
-        for (width, inside) in [(2 * BOUND, true), (2 * BOUND - 1, false)] {
+        for (width, inside, mode, bound) in [
+            (2 * BOUND, true, "--wait-ms 0", "wait-ms=0"),
+            (2 * BOUND - 1, false, "--wait-ms 0", "wait-ms=0"),
+            (2 * BOUND, true, "--no-wait-bound", "no-wait-bound"),
+        ] {
+            let blocked = mode == "--no-wait-bound";
             let settings = format!(
-                "--scale utc-smeared --read-attempts 3 --bracket-limit-ns 3600000000000 --max-uncertainty-ns {width} --wait-ms 0"
+                "--scale utc-smeared --read-attempts 3 --bracket-limit-ns 3600000000000 --max-uncertainty-ns {width} {mode}"
             );
             let paths = [
                 "--segment".into(),
@@ -1469,17 +1729,20 @@ mod clock_probe_tests {
                     .chain(settings.split(' ').map(OsString::from)),
             )
             .unwrap_or_else(|refusal| panic!("{refusal}"));
-            let reader = reader(&words).unwrap_or_else(|refusal| panic!("{refusal}"));
+            let (reader, inputs) = reader(&words).unwrap_or_else(|refusal| panic!("{refusal}"));
             std::fs::write(&segment, fresh_segment(monotonic_ns())).unwrap();
             let mut out = Vec::new();
             let status = reported(
                 &words,
                 reader,
-                arch,
-                &TimeNs::Link(TIME_NS.into()),
+                &Standing {
+                    arch,
+                    time_ns: &TimeNs::Link(TIME_NS.into()),
+                    inputs,
+                },
                 &mut out,
                 || Duration::ZERO,
-                |_| panic!("a bound of zero is followed by no pause"),
+                |_| panic!("one reading is followed by no pause"),
             )
             .unwrap();
             let out = String::from_utf8(out).unwrap();
@@ -1488,21 +1751,24 @@ mod clock_probe_tests {
             assert_eq!(
                 lines[0],
                 format!(
-                    "clock-probe segment={segment:?} marker={marker:?} scale=utc-smeared read-attempts=3 bracket-limit-ns=3600000000000 max-uncertainty-ns={width} wait-ms=0 arch={arch} time-ns=\"{TIME_NS}\""
+                    "clock-probe segment={segment:?} marker={marker:?} scale=utc-smeared read-attempts=3 bracket-limit-ns=3600000000000 max-uncertainty-ns={width} {bound} arch={arch} time-ns=\"{TIME_NS}\" inputs=both-opened"
                 )
             );
             assert_eq!(lines[1..3], ["read=1 readable", "read=2 equal"], "{out}");
             if cfg!(target_arch = "x86_64") {
                 let judged = if inside { "inside" } else { "wider" };
+                let verdict = if blocked { "blocked " } else { "" };
                 assert!(
-                    lines[3].starts_with("read=3 trust=trusted cause=none earliest="),
+                    lines[3].starts_with(&format!(
+                        "read=3 {verdict}trust=trusted cause=none earliest="
+                    )),
                     "{out}"
                 );
                 assert!(
                     lines[3].ends_with(&format!(" width={judged} readings=1 waited-ms=0")),
                     "{out}"
                 );
-                assert_eq!(status, u8::from(!inside), "{out}");
+                assert_eq!(status, u8::from(!inside || blocked), "{out}");
             } else {
                 assert_eq!(
                     lines[3],

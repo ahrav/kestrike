@@ -495,7 +495,8 @@ or, for an arrival with no ticket, at the place the Deviation names for such an 
   reading, each without waiting for another process, reads the host's clocks, and takes the contract's maximum uncertainty and the scale, the read attempts
   and the suspend-bracket limit the cache's reader takes as its words, with no more access than the cache's
   process holds, and it constructs a reader over the two opened files by `SegmentV2::from_files` and takes its `read`. It prints a first line with
-  the paths and the settings it took and one line for each read, and writes no file; the text of the module
+  the paths and the settings it took, the run's mode, the link of its time namespace and which of the two inputs
+  opened, and one line for each read, and writes no file; the text of the module
   `clock_probe` in `crates/kestrike/src/bin/kestrike-inspect.rs` states its lines and its exit statuses. The probe runs
   in the time namespace of the clock daemon and of the cache's process, shown by the links that
   RB-activation step 12 names: the link the probe printed as the word `time-ns` of its first line, which is
@@ -601,10 +602,12 @@ or, for an arrival with no ticket, at the place the Deviation names for such an 
   candidate.
 - **Timeout:** read 3 waits for a trusted verdict of the probe reader whose reading is no wider than the contract's
   maximum uncertainty, up to the bound RB-activation step 12's Timeout names, which the probe takes as `--wait-ms`;
-  where the change named no bound, the probe is given `--wait-ms 0` and read 3 is recorded as blocked on a host
-  where the wait applies, an x86-64 host on which the probe's reader opened both inputs; a trusted
+  where the change named no bound, the probe is given `--no-wait-bound` in the place of `--wait-ms`, and read 3 is recorded as blocked on a host
+  where the wait applies, an x86-64 host on which the probe's reader opened both inputs, as the probe prints it
+  there: `read=3 blocked` ahead of the reading's members, with exit status 1, and the members behind the word
+  `blocked` are what the one sample showed and pass nothing; a trusted
   reading that is wider does not end the wait, and a read that reaches the bound is recorded as failed at that bound.
-  On an AArch64 host the probe takes one reading and waits for none: at this revision no verdict of the reader reads
+  On an AArch64 host the probe takes one reading and waits for none, whatever bound it is given and with none: at this revision no verdict of the reader reads
   trusted there, so read 3 is recorded as failed at that reading, with the cause it gives: the reader's floor where no
   update of the writer stands behind the probe reader's construction, and the writer's order behind such an update,
   where every earlier check passes. Where the probe's reader cannot open the segment or the marker device at its

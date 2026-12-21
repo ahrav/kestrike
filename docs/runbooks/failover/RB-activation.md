@@ -1015,8 +1015,10 @@ file under such a name, as a staging name.
   words are `--segment` and `--marker`, the two paths, which default to `DEFAULT_SEGMENT` and `DEFAULT_MARKER`;
   `--scale` (`utc-smeared` or `utc-stepped`), `--read-attempts` and `--bracket-limit-ns`, the scale, the read
   attempts and the suspend-bracket limit the owner passes to `SegmentV2::open`; `--max-uncertainty-ns`, the maximum
-  uncertainty of the owner's clock contract; and `--wait-ms`, the bound the Timeout names; the last five have no
-  default. The word runs as the user the owner's process runs under: it opens the segment and the marker device
+  uncertainty of the owner's clock contract; and `--wait-ms`, the bound the Timeout names, or, for a change that
+  names no bound, the word `--no-wait-bound` in its place, which takes no value and which the probe refuses
+  beside `--wait-ms`; the scale, the two counts and the width have no default, and a run is given one of the
+  last two words. The word runs as the user the owner's process runs under: it opens the segment and the marker device
   for reading, each without waiting for another process, reads beside them the `ns` directory of its own process
   alone, constructs its own reader over the two opened files by `SegmentV2::from_files`, takes its `read` and writes
   no file; the access under which an operator starts it as that user is the Required access row's. It runs in
@@ -1036,16 +1038,24 @@ file under such a name, as a staging name.
   gives the same absence, and the probe prints `time-ns=unreadable` for such a directory of its own. A run
   whose printed link is not shown equal to theirs reads
   each of its three reads blocked and not passed. It prints a
-  first line with the words it took, its target architecture and the word `time-ns`, which records the paths,
-  the settings and the time namespace of the run, and then `read=1` with `readable` or `unreadable`; `read=2` with `equal`, `mismatch`, `unreadable` for a
+  first line with the words it took, its target architecture and the words `time-ns` and `inputs`, which records
+  the paths, the settings, the run's mode (`wait-ms` with its bound, or the word `no-wait-bound`), the time
+  namespace of the run and which of the two inputs opened (`inputs=both-opened`, `segment-unopened`,
+  `marker-unopened` or `both-unopened`, so two inputs that opened and gave nothing are told from two that did
+  not open), and then `read=1` with `readable` or `unreadable`; `read=2` with `equal`, `mismatch`, `unreadable` for a
   device that gives no marker, or `unjudged` for a marker with no snapshot to compare it with; and `read=3` with
   the reading's `trust`, its `cause`, its `earliest` and `latest` bounds, its `width` (`inside`, `wider`, or
   `unjudged` for an untrusted reading, whose bounds print as 0), the count of its readings and the time it waited.
   Read 1 passes at `readable`, read 2 at `equal`, and the probe's part of read 3 at `trust=trusted` with
-  `width=inside` and a waited time no greater than the bound, where the bound is above zero. It exits 0 where
-  the three pass and, at `--wait-ms 0`, where reads 1 and 2 pass and its one reading prints `trust=trusted` with
-  `width=inside`: an exit status of 0 at `--wait-ms 0` passes reads 1 and 2 alone, and read 3 stays blocked as
-  the Timeout has it. It exits 1 for every other reading, and 2 for a command line it refuses, an input that
+  `width=inside` and a waited time no greater than the bound, in a run that was given a bound by `--wait-ms`.
+  It exits 0 where the three pass. The run for a change that names no bound is given `--no-wait-bound`: the
+  probe takes one reading and prints reads 1 and 2 as that reading observed them; on a host where the wait
+  applies, an x86-64 host on which both inputs opened, it prints read 3 as `read=3 blocked` ahead of the
+  reading's members and exits 1, whatever the reading shows, and the members behind the word `blocked` are
+  what the one sample showed and pass nothing; with an input that did not open, and on an AArch64 host, it
+  prints read 3 as failed with its cause, as a run with a bound does. A bound of zero, `--wait-ms 0`, is the
+  probe's numeric one-shot, one reading that can exit 0 behind a writer's update, and this step gives it to no
+  run. It exits 1 for every other reading, and 2 for a command line it refuses, an input that
   opens as a pipe
   or a reader that refuses its construction, with no line on standard output, and for a report it cannot write.
   A path of the segment or of the marker device that opens as a pipe is refused at once, by the kind of the
@@ -1215,10 +1225,12 @@ file under such a name, as a staging name.
   contract's maximum uncertainty, up to a bound the change names, which the probe takes as `--wait-ms` and counts
   from its start across every attempt; a change that names no bound leaves read 3 blocked on a host where the wait
   applies, an x86-64 host on which the probe's reader opened both inputs, and the probe is then given
-  `--wait-ms 0`, takes one reading and prints reads 1 and 2 as they stand; a
+  `--no-wait-bound` in the place of `--wait-ms`, takes one reading, prints reads 1 and 2 as that reading observed
+  them and prints read 3 as `blocked` there, with exit status 1, whatever the reading shows: the members behind
+  the word `blocked` are what the one sample showed and pass nothing; a
   trusted reading that is wider does not end the wait, and a wait that reaches the bound with no such verdict
   fails the read. The owner reader's own observation stands outside this wait and is held to the same width. On
-  an AArch64 host the probe takes one reading and waits for none, whatever bound it is given: at this
+  an AArch64 host the probe takes one reading and waits for none, whatever bound it is given and with none: at this
   revision no verdict of the reader reads trusted there, so read 3 fails at that reading. Where the probe's
   reader cannot open the segment or the marker device at its construction, it takes one reading and waits for
   none as well: that input stays absent for the reader's life, so read 3 fails at that reading.

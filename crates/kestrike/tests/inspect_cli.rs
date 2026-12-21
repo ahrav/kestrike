@@ -420,11 +420,14 @@ mod clock_probe {
     /// [`reads`] for a run whose `--wait-ms` was `wait_ms` in the place of the settings' zero.
     fn reads_waiting(fixture: &Fixture, output: &Output, ended: i32, wait_ms: &str) -> [String; 3] {
         let paths = (fixture.segment(), fixture.marker());
-        reads_at((&paths.0, &paths.1), output, ended, wait_ms)
+        let mode = format!("wait-ms={wait_ms}");
+        reads_at((&paths.0, &paths.1), output, ended, &mode)
     }
 
-    /// [`reads_waiting`] for a run that was given the segment and the marker device at `paths`.
-    fn reads_at(paths: (&Path, &Path), output: &Output, ended: i32, wait_ms: &str) -> [String; 3] {
+    /// [`reads_waiting`] for a run that was given the segment and the marker device at `paths` and whose first
+    /// line names its mode as `mode`: `wait-ms=<n>`, or `no-wait-bound`. The first line's word `inputs` is held
+    /// to the inputs the case itself can open for reading behind the run.
+    fn reads_at(paths: (&Path, &Path), output: &Output, ended: i32, mode: &str) -> [String; 3] {
         let stdout = String::from_utf8(output.stdout.clone()).unwrap();
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert_eq!(status(output), Some(ended), "{stdout}{stderr}");
@@ -433,7 +436,16 @@ mod clock_probe {
         let [first, read_1, read_2, read_3] = lines[..] else {
             panic!("the report holds four lines: {stdout}");
         };
-        // The first line's last word names the run's time namespace; one case holds its value.
+        let opens = |path: &Path| fs::File::open(path).is_ok();
+        let opened = match (opens(paths.0), opens(paths.1)) {
+            (true, true) => "both-opened",
+            (false, true) => "segment-unopened",
+            (true, false) => "marker-unopened",
+            (false, false) => "both-unopened",
+        };
+        let (first, inputs) = first.rsplit_once(" inputs=").expect("the inputs' word");
+        assert_eq!(inputs, opened, "{stdout}");
+        // The word ahead of it names the run's time namespace; one case holds its value.
         let (first, time_ns) = first
             .rsplit_once(" time-ns=")
             .expect("the time namespace's word");
@@ -441,7 +453,7 @@ mod clock_probe {
         assert_eq!(
             first,
             format!(
-                "clock-probe segment={:?} marker={:?} scale=utc-smeared read-attempts=3 bracket-limit-ns=3600000000000 max-uncertainty-ns=10000000 wait-ms={wait_ms} arch={}",
+                "clock-probe segment={:?} marker={:?} scale=utc-smeared read-attempts=3 bracket-limit-ns=3600000000000 max-uncertainty-ns=10000000 {mode} arch={}",
                 paths.0,
                 paths.1,
                 std::env::consts::ARCH,
@@ -521,7 +533,7 @@ mod clock_probe {
                 .args(SETTINGS);
         });
         assert_eq!(
-            reads_at((&segment_path, &marker_path), &output, 1, "0"),
+            reads_at((&segment_path, &marker_path), &output, 1, "wait-ms=0"),
             floor
         );
         let stdout = String::from_utf8_lossy(&output.stdout);
@@ -594,10 +606,11 @@ mod clock_probe {
     }
 
     /// A refused command line ends 2 with one sentence and the word's usage on standard error and nothing on
-    /// standard output: each word that has no default left out, an unknown argument, a word with no value, each
-    /// of the seven words given twice, a count that is no decimal, is empty or lies one past the range of its
+    /// standard output: each word that has no default left out, the bound among them, which either of two words
+    /// gives, `--no-wait-bound` beside `--wait-ms`, an unknown argument, a word with no value, each
+    /// of the seven words that take a value given twice, a count that is no decimal, is empty or lies one past the range of its
     /// word, another scale, a width of zero and a word that is not UTF-8. The usage is the whole of the line
-    /// behind the sentence and names the seven words as the command line takes them.
+    /// behind the sentence and names the eight words as the command line takes them.
     #[test]
     fn a_missing_word_ends_2_with_the_word_s_usage_and_no_report() {
         let fixture = Fixture::new("words");
@@ -616,17 +629,27 @@ mod clock_probe {
                 "{words:?}: a refused run reports nothing"
             );
         };
-        let usage = "; give clock-probe [--segment <path>] [--marker <path>] --scale <utc-smeared|utc-stepped> --read-attempts <n> --bracket-limit-ns <n> --max-uncertainty-ns <n> --wait-ms <n>\n";
+        let usage = "; give clock-probe [--segment <path>] [--marker <path>] --scale <utc-smeared|utc-stepped> --read-attempts <n> --bracket-limit-ns <n> --max-uncertainty-ns <n> <--wait-ms <n>|--no-wait-bound>\n";
         for word in 0..SETTINGS.len() / 2 {
             let mut words = settings();
             let name = words.remove(2 * word);
             words.remove(2 * word);
-            let sentence = format!("{} is required{usage}", name.display());
+            // A run is given its bound or the word that it has none: either word serves in the last one's place.
+            let needed = match name.to_str() {
+                Some("--wait-ms") => "--wait-ms or --no-wait-bound",
+                Some(name) => name,
+                None => unreachable!("the settings are UTF-8"),
+            };
+            let sentence = format!("{needed} is required{usage}");
             refused(&words, &sentence);
         }
         for (more, sentence) in [
             (&["--bogus", "1"][..], "unknown argument --bogus"),
             (&["--segment"][..], "--segment needs a value"),
+            (
+                &["--no-wait-bound"][..],
+                "--wait-ms and --no-wait-bound are given together",
+            ),
         ] {
             refused(&settings_with(more), &format!("{sentence}{usage}"));
         }
@@ -922,12 +945,60 @@ mod clock_probe {
         let first = report.lines().next().expect("the first line");
         assert!(
             first.ends_with(&format!(
-                " arch={} time-ns={expected}",
+                " arch={} time-ns={expected} inputs=both-opened",
                 std::env::consts::ARCH
             )),
             "{report}"
         );
         assert_eq!(report.lines().count(), 4, "{report}");
+    }
+
+    /// The run for a change that supplied no bound is given `--no-wait-bound` in the place of `--wait-ms`, and its
+    /// first line names that mode. It takes one reading and prints reads 1 and 2 as that reading observed them.
+    /// Over a whole segment and its marker, written before the start, both inputs open: on x86-64, where a wait
+    /// applies, the third line opens with the word `blocked` ahead of the sample's members, and on AArch64 it is
+    /// the reading with its cause. With neither file no wait applies on either target, and the third line is the
+    /// reading with its cause, `Missing`. Each run ends 1. The same whole segment under `--wait-ms 0`, the numeric
+    /// one-shot, prints no such word on either target.
+    #[test]
+    fn a_run_with_no_wait_bound_names_its_mode_and_reads_read_3_blocked_where_a_wait_applies() {
+        let fixture = Fixture::new("no-bound");
+        let words = {
+            let mut words = settings();
+            let at = words.iter().position(|word| *word == "--wait-ms").unwrap();
+            words.splice(at..at + 2, [OsStr::new("--no-wait-bound")]);
+            words
+        };
+        let no_bound = |output: &Output| {
+            let paths = (fixture.segment(), fixture.marker());
+            reads_at((&paths.0, &paths.1), output, 1, "no-wait-bound")
+        };
+        assert_eq!(
+            no_bound(&probe(&fixture, &words)),
+            [
+                "read=1 unreadable".to_owned(),
+                "read=2 unreadable".to_owned(),
+                untrusted("Missing"),
+            ]
+        );
+        fs::write(fixture.segment(), segment()).unwrap();
+        fs::write(fixture.marker(), device(MARKER)).unwrap();
+        let floor = untrusted("NoWriterUpdate");
+        let third = if cfg!(target_arch = "x86_64") {
+            floor.replacen("read=3 ", "read=3 blocked ", 1)
+        } else {
+            floor.clone()
+        };
+        assert_eq!(
+            no_bound(&probe(&fixture, &words)),
+            [
+                "read=1 readable".to_owned(),
+                "read=2 equal".to_owned(),
+                third,
+            ]
+        );
+        let numeric = probe(&fixture, &settings());
+        assert_eq!(reads(&fixture, &numeric, 1)[2], floor);
     }
 
     /// Makes a FIFO at `path`, which no process opens for writing.
@@ -1022,7 +1093,12 @@ mod clock_probe {
             .arg(null)
             .args(SETTINGS);
         assert_eq!(
-            reads_at((&segment_path, null), &ended(command).unwrap(), 1, "0"),
+            reads_at(
+                (&segment_path, null),
+                &ended(command).unwrap(),
+                1,
+                "wait-ms=0"
+            ),
             [
                 "read=1 readable".to_owned(),
                 "read=2 unreadable".to_owned(),
