@@ -253,13 +253,23 @@ pub(crate) fn hooked(stored: Stored, hook: impl FnOnce() + 'static) -> Hooked {
     Hooked(stored, RefCell::new(Some(Box::new(hook))))
 }
 
-/// `stored` behind a hook that counts the step-2 read into the returned cell: the count stays at zero for a takeover
-/// that refuses in step 1, and reads one once step 2 ran.
-fn counting(stored: Stored) -> (Hooked, Rc<std::cell::Cell<usize>>) {
+/// A local record source that adds one to a shared count at each read of the host-local record and hands the read
+/// on to the stored record.
+struct Counting(Stored, Rc<std::cell::Cell<usize>>);
+
+impl LocalSource for Counting {
+    fn local(&self) -> Result<LocalRecord, Local> {
+        self.1.set(self.1.get() + 1);
+        self.0.local()
+    }
+}
+
+/// `stored` behind a source that counts every read of the host-local record into the returned cell: the count
+/// stays at zero for a takeover that refuses in step 1, and reads one for a takeover whose step 2 read the record
+/// once and no other step read it.
+fn counting(stored: Stored) -> (Counting, Rc<std::cell::Cell<usize>>) {
     let reads = Rc::new(std::cell::Cell::new(0));
-    let counted = reads.clone();
-    let local = hooked(stored, move || counted.set(counted.get() + 1));
-    (local, reads)
+    (Counting(stored, reads.clone()), reads)
 }
 
 /// The reservation state one controller holds across every host's commands: the registry the `Reserving` device

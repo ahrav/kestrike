@@ -1763,12 +1763,16 @@ fn refused_at_the_local_step(
 /// The records of the retaining attachment refuse `Local::Retained` with the flip of the read tenure and no
 /// recovery hint, over a record with either defect as over the one the restart completes on. The records of a
 /// replaced binding, of another key incarnation and of both refuse `Local::Binding` with neither target: the
-/// refusal they return for the same stored record with no marker beside it.
+/// refusal they return for the same stored record with no marker beside it. The fresh records judge the caller's
+/// check ahead of the marker's read as well: the records of the retaining attachment, over a volume record that
+/// enrolls no pair for the host, refuse `Local::Unenrolled` with neither target beside a marker cut short, which a
+/// read of it refuses as `Local::Unreadable`.
 #[test]
 fn a_restart_flips_only_on_a_refusal_marker_that_the_attachment_it_runs_for_retained() {
     use crate::failover::identity::{Incarnation, Key};
-    use crate::failover::restart::Check;
+    use crate::failover::records::VolumeRecord;
     use crate::failover::restart::tests::volume_record;
+    use crate::failover::restart::{Check, LocalSource};
     use crate::failover::retire::Target;
     let original = record();
     let replaced = crate::failover::record::Binding {
@@ -1831,6 +1835,32 @@ fn a_restart_flips_only_on_a_refusal_marker_that_the_attachment_it_runs_for_reta
                 );
             }
         }
+        let row =
+            format!("the retaining attachment, unenrolled, beside a marker cut short, over {over}");
+        let setup = state_of(&original, true);
+        let marker = marker_path(&setup, &original);
+        let whole = fs::read(&marker).unwrap();
+        fs::write(&marker, &whole[..whole.len() / 2]).unwrap();
+        assert_eq!(
+            setup.lock.local(),
+            Err(Local::Unreadable),
+            "{row}: premise: the marker cannot be read"
+        );
+        let unenrolled = VolumeRecord {
+            pairs: Vec::new(),
+            ..volume_record()
+        };
+        let local = super::authority::FreshRecords {
+            binding: original.binding().clone(),
+            key: retaining,
+            ..fresh_records(&setup)
+        };
+        let refused = refused_at_the_local_step(&row, &setup, (shard, unenrolled), &local);
+        assert_eq!(
+            (&refused.check, refused.flip, refused.recovery),
+            (&Check::Local(Local::Unenrolled), None, None),
+            "{row}"
+        );
     }
 }
 
