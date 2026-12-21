@@ -59,11 +59,17 @@ pub fn version() -> u32 {
 
 /// Starts the process's hosted client from the record at `config` and writes its runtime's token through `result`.
 ///
+/// The process that calls this owns the runtime, as the hosted client's own start states it: every other process the service needs is created before this call, and from it until the process exits the process is not to be forked. A refusal ahead of any native step begins no such rule: each [`REFUSED`], [`START_CONFIG_RECORD`] and a configuration the handle refuses. A start that failed behind a native step, a stop that returned and a containment each leave the rule standing. Where the port's stop stays unproven behind a refused stage, the hosted start holds the polling thread and this call does not return.
+///
 /// Returns [`OK`]; [`REFUSED`] for a `config` that is null or off a word's alignment; [`START_CONFIG_RECORD`] for head words that are not the library's own, whatever else the call was passed; behind matching head words [`REFUSED`] for a null or misplaced `result`, for a `config` off the record's alignment and for a record no configuration can be formed from; else the start error's number. Anything but [`OK`] wrote nothing.
 ///
 /// # Safety
 ///
-/// `config` is null, off a word's alignment, or points to a record whose two head words are readable; where those are the library's own size and version and `config` stands on the record's alignment, it points to a whole record; each of its lists and paths whose count or length is neither zero nor above its cap is null, off its element's alignment, or valid for reads of that count or length, and its credential is null or valid for reads of 32 bytes; nothing writes the record, or what its pointers name, while the call runs; `result` is null or, where the start comes up, valid for the write of a result.
+/// `config` is null, off a word's alignment, or points to a record whose two head words are readable and initialized; where those are the library's own size and version and `config` stands on the record's alignment, it points to a whole record whose every member is initialized, a pointer beside a count of zero among them; each of its lists and paths whose count or length is neither zero nor above its cap is null, off its element's alignment, or points to that count of initialized elements or bytes in one allocation, and its credential is null or points to 32 initialized bytes; the record and what its pointers name stay allocated, and nothing writes them, while the call runs; `result` is null or, where the start comes up, valid for the write of a result.
+///
+/// # Panics
+///
+/// With a panic of the hosted start, the polling thread's own among them where it unwound during the bring-up: nothing was written and no token was given. An exported item runs this under [`guarded`], which returns [`PANICKED`] for it.
 pub unsafe fn start(config: *const abi::Config, result: *mut abi::StartResult) -> i32 {
     // SAFETY: the caller's contract.
     unsafe { start_over(config, result, super::super::start) }
@@ -103,13 +109,19 @@ pub(super) unsafe fn start_over(
     unsafe { answer(result, started) }
 }
 
-/// Stops the runtime `runtime` names, which spends the token, and writes what the stop left through `report`. The stop runs with the tables' lock released, and returns as the handle's stop does.
+/// Stops the runtime `runtime` names, which spends the token, and writes what the stop left through `report`. The stop runs with the tables' lock released, and returns as [`Runtime::stop`] does: behind the release, and not at all where the port's stop stays unproven and the supervisor holds the polling thread.
+///
+/// The token is spent ahead of the hosted stop, which is what closes admission, so a second stop is refused without a wait. A refused stop therefore does not show that admission has closed: only the stop that returned its report shows it, and a request admitted between the two reaches its one terminal by that stop.
 ///
 /// Returns [`OK`], or [`REFUSED`] for a null or misplaced `report` and for a token that names no runtime, a stopped one among them.
 ///
 /// # Safety
 ///
 /// `report` is null or valid for the write of a report.
+///
+/// # Panics
+///
+/// With the polling thread's own panic, where it unwound, as [`Runtime::stop`] does: the token is spent, no report was written, a second stop is refused, and a handle given before still answers. An exported item runs this under [`guarded`], which returns [`PANICKED`] for it.
 pub unsafe fn stop(runtime: abi::RuntimeToken, report: *mut abi::StopReport) -> i32 {
     let stopped = || {
         let StopReport { outcome, release } = tables::spend(runtime).ok_or(REFUSED)?.stop();
