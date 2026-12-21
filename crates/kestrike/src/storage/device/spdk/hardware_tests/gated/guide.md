@@ -977,21 +977,26 @@ the case reads no report and prints the cell's verdict, whatever `cell-reading` 
 ## The crash exercise's cases
 
 A crash exercise has five cases of its own, in `storage::device::spdk::hardware_tests::gated::crash`, each
-started as the gated cases above are. They run in one of two sequences, by what the first `start` was armed
-with.
+started as the gated cases above are. They run in one of two sequences, those of an armed `start`, by the
+word that the first `start` was armed with.
 
-Behind a `start` that was armed with an instant, `fill` is started to send the cycle's pattern to that
+Behind a `start` that was armed with the word of a held instant (`payload-write-outstanding`,
+`suffix-write-outstanding`) or with `streaming`, `fill` is started to send the cycle's pattern to that
 instant, and prints `HELD` and `INSTANT` once the owner's record stands.
 `kill` is started to end the owner's unit by SIGKILL and to release the device as the cell's stop does.
-`reuse` is started behind the next `start` to read each filled key and refill the ones that kept their
-bytes, until the ranges that the interrupted start's hold recorded are covered. `check` is started behind
-`reuse`.
+`reuse` is started behind the next `start` and reads the filled keys in order, each once at most, leaving a
+key that misses, refilling a key whose hit holds the pattern's bytes and ending at the first hit with other
+bytes: behind a hold that recorded ranges it asks the owner behind each refill and ends once the owner states
+every recorded range covered, and behind `streaming`, which has no hold, as behind a hold that recorded no
+range, it makes that one pass and asks nothing. `check` is started behind `reuse`.
 
 Behind a `start` that was armed with `loss`, `fill` is started to send the cycle's pattern and prints neither
 line: the owner holds at nothing, and the fill waits until the owner's record counts every acknowledged act
-as owed, or to its limit. `loss` is started behind the forced detach: it watches for the owner's record
-`cell-loss.<ordinal>` for the seconds of `KESTRIKE_CELL_LOSS_LIMIT_S` (60 where unset), waits for the unit's
-end without stopping it, and prints `LOSS`, `MARK` and `RELEASE`. `check` is started behind the next `start`,
+as owed, or to its limit; a refused read of the record ends the wait ahead of the limit. `loss` is started
+behind the forced detach: it watches for the owner's record `cell-loss.<ordinal>` for the seconds of
+`KESTRIKE_CELL_LOSS_LIMIT_S` (60 where unset) and prints `LOSS` when it accepts the record, then waits for the
+unit's end without stopping it, and then prints `MARK` and `RELEASE`; where it is refused under the
+lifecycle lock, `LOSS` stands alone. `check` is started behind the next `start`,
 which follows the cell's reboot and attach; this sequence runs no `kill` and no `reuse`.
 
 Two cases are named `check`.
