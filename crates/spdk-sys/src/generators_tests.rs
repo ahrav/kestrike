@@ -93,28 +93,41 @@ fn made(judged: &Result<PathBuf, String>, case: &str) -> PathBuf {
 
 /// A label that holds `/` names a directory below another one than the root, which no judgment
 /// read. With the directory `generators-over` standing in a private root, the helper refuses the
-/// label `over/under` by the label's own text and makes nothing in that directory, so no missing
-/// parent explains the refusal.
+/// labels `over/under` and `over/`, each by the label's own text, and makes nothing in that
+/// directory, so no missing parent explains the refusal: its modification time, set in the past
+/// ahead of the calls, stands, which a directory made there and removed again would move.
 #[test]
 fn a_scratch_label_that_holds_a_separator_is_refused_with_nothing_made() {
+    let past = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
     let root = scratch("label");
     let over = root.join("generators-over");
     fs::create_dir(&over).unwrap();
-    let refusal = std::panic::catch_unwind(|| scratch_under(&OnceLock::new(), &root, "over/under"))
-        .expect_err("the helper made a directory for the label over/under");
-    assert_eq!(
-        refusal.downcast_ref::<String>(),
-        Some(&format!(
-            "the scratch label \"over/under\" holds '/', so its directory would not lie in {} \
-             itself; pass one fragment of a file's name",
-            root.display()
-        ))
-    );
-    assert_eq!(
-        fs::read_dir(&over).unwrap().count(),
-        0,
-        "the label's directory holds an entry"
-    );
+    let opened = fs::File::open(&over).unwrap();
+    opened.set_modified(past).unwrap();
+    for label in ["over/under", "over/"] {
+        let taken = std::panic::catch_unwind(|| scratch_under(&OnceLock::new(), &root, label));
+        let Err(refusal) = taken else {
+            panic!("the helper made a directory for the label {label}: {taken:?}");
+        };
+        assert_eq!(
+            refusal.downcast_ref::<String>(),
+            Some(&format!(
+                "the scratch label {label:?} holds '/', so its directory would not lie in {} \
+                 itself; pass one fragment of a file's name",
+                root.display()
+            ))
+        );
+        assert_eq!(
+            fs::read_dir(&over).unwrap().count(),
+            0,
+            "the directory of the label {label} holds an entry"
+        );
+        assert_eq!(
+            opened.metadata().unwrap().modified().unwrap(),
+            past,
+            "a directory was made for the label {label} and removed"
+        );
+    }
     fs::remove_dir_all(&root).unwrap();
 }
 
@@ -214,11 +227,13 @@ fn judgment_between(
 /// refused by its physical path, ahead of a root of the same mode below it and with no entry made
 /// in the root. A sticky holder of mode 1777, which the install tool's scratch rule admits, is
 /// refused the same way, and so is a root that its group can write below a holder of mode 0700.
-/// A cell keeps its refusal: with the holder and the root narrowed to mode 0700 behind it, a
-/// second call on the row's cell panics with the same text and makes nothing. Below a holder of
-/// mode 0700 a root of mode 0700 is taken: the helper returns a directory in the resolved root.
-/// Each root gets a modification time in the past ahead of the first call, which a directory
-/// made in a refused root and removed again would move.
+/// Behind each first call the holder and the root still have the row's modes. A cell keeps its
+/// refusal: with the holder and the root then narrowed to mode 0700, a second call on the row's
+/// cell panics with the same text and makes nothing. Below a holder of mode 0700 a root of mode
+/// 0700 is taken: the helper returns a directory in the resolved root, and the cell keeps that
+/// root, so with the link taken away a second call makes a second directory in it. Each root
+/// gets a modification time in the past ahead of the first call, which a directory made in a
+/// refused root and removed again would move.
 #[test]
 fn a_scratch_root_below_a_directory_that_its_group_can_write_is_refused_ahead_of_any_directory() {
     let past = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
@@ -242,6 +257,15 @@ fn a_scratch_root_below_a_directory_that_its_group_can_write_is_refused_ahead_of
         let judged = OnceLock::new();
         let taken = std::panic::catch_unwind(|| scratch_under(&judged, &link, "judged"));
         let entries = fs::read_dir(&root).unwrap().count();
+        let modes = [&root, &holder].map(|directory| {
+            let status = fs::metadata(directory).unwrap();
+            status.mode() & 0o7777
+        });
+        assert_eq!(
+            modes,
+            [root_mode, holder_mode],
+            "the helper changed a mode in the row {name}"
+        );
         if let Some(refused) = refused {
             let Err(refusal) = taken else {
                 panic!("the helper made {taken:?} in the row {name}");
@@ -286,6 +310,13 @@ fn a_scratch_root_below_a_directory_that_its_group_can_write_is_refused_ahead_of
                 directory.is_dir() && entries == 1,
                 "{}",
                 directory.display()
+            );
+            fs::remove_file(&link).unwrap();
+            let second = scratch_under(&judged, &link, "judged");
+            assert!(
+                second != directory && second.parent() == Some(root.as_path()),
+                "the cell of the row {name} did not keep its root: {}",
+                second.display()
             );
         }
     }
@@ -339,18 +370,23 @@ fn the_judgment_reads_each_directory_behind_the_judgment_of_the_one_above_it() {
 }
 
 /// The walk judges a link by its target, so its last step holds the root to the path it judged.
-/// The lineage as made passes. At the judgment of `top` the case then puts a link to `other`, a
-/// private directory, at the name of `mid`: each directory the walk then reads passes, the root
+/// The case hands the judgment a link to the leaf, and the lineage as made passes. At the
+/// judgment of `top` the case then takes that link away and puts a link to `other`, a private
+/// directory, at the name of `mid`: each directory the walk then reads passes, the judged path
 /// resolves to the leaf below `other`, and the judgment refuses a root that no longer resolves
-/// to the path it judged.
+/// to the path it judged. A second lookup of the root as the caller spelled it would fail on the
+/// link that is gone, with another text.
 #[test]
 fn the_judgment_refuses_a_root_that_resolves_elsewhere_behind_the_walk() {
     let [tree, top, mid, leaf] = lineage("moved-root");
-    assert_eq!(judgment(&leaf).as_ref(), Ok(&leaf), "the lineage as made");
-    let walked = judgment_between(&leaf, real_user(), &mut |member| {
+    let link = tree.join("link");
+    symlink(&leaf, &link).unwrap();
+    assert_eq!(judgment(&link).as_ref(), Ok(&leaf), "the lineage as made");
+    let walked = judgment_between(&link, real_user(), &mut |member| {
         if member == top {
             fs::rename(&mid, tree.join("kept")).unwrap();
             symlink(tree.join("other"), &mid).unwrap();
+            fs::remove_file(&link).unwrap();
         }
     });
     let moved = format!(
