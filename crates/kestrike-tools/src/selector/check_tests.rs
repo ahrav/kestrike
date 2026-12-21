@@ -8308,6 +8308,63 @@ fn a_command_that_the_reader_does_not_take_explains_no_name() {
     );
 }
 
+/// A Cargo test command with `--no-run` ahead of its `--` builds the test executables and runs
+/// none, and one with `--list` behind its `--` prints the tests' names and runs none. The reader
+/// takes neither. Each row holds a command's words and two lists of problems.
+/// - The first is of the command with a test of the keeper `gate.rs`. On a command that runs no
+///   test the name is refused as a path that no command explains, though the command selects the
+///   library's target, which builds it; the same command without the word places it and leaves
+///   no problem.
+/// - The second is of the command with a test of `storage::churn_tests` where the registry's
+///   rows of that keeper are gone, so the line holds the one name a lane has of it. The running
+///   command answers for the keeper and leaves no problem. On a command that runs no test the
+///   keeper keeps its problem that no lane names a test of it, beside the refusal of the path.
+///
+/// A reader that takes either command leaves no problem where its row expects one.
+#[test]
+fn a_command_that_runs_no_test_explains_no_name_and_answers_for_no_keeper() {
+    const CHURN_CASE: &str = "storage::churn_tests::a_name";
+    defined("kestrike/src/storage/gate.rs", GATE_CASE);
+    let unread = |name: &str| {
+        format!(
+            "scripts/rust-lane.sh names {name} outside a Cargo test command and a declaration that this check reads"
+        )
+    };
+    let unnamed = format!("the module storage::churn_tests:: of storage{NO_LANE}");
+    let commands = [
+        ("-p kestrike --lib -- --exact", vec![], vec![]),
+        (
+            "-p kestrike --lib --no-run -- --exact",
+            vec![unread(GATE_CASE)],
+            vec![unnamed.clone(), unread(CHURN_CASE)],
+        ),
+        (
+            "-p kestrike --lib -- --list --exact",
+            vec![unread(GATE_CASE)],
+            vec![unnamed.clone(), unread(CHURN_CASE)],
+        ),
+    ];
+    let found: Vec<_> = commands
+        .iter()
+        .map(|(command, _, _)| {
+            let scratch = Top::new();
+            scratch.edit("scripts/test-registry.json", |registry| {
+                rows(registry)
+                    .retain(|row| !field(row, "id").starts_with("storage::churn_tests::"));
+            });
+            let line =
+                format!("step extra deadline 1m cargo test --locked {command} {CHURN_CASE}\n");
+            append_to(&scratch.scratch.0.join("scripts/rust-lane.sh"), &line);
+            (
+                *command,
+                commanded(&format!("{command} {GATE_CASE}")),
+                rule(&scratch, super::storage_unit_cited),
+            )
+        })
+        .collect();
+    assert_eq!(found, commands);
+}
+
 /// The readers take a declared name with the targets of the command that runs it, from their
 /// table of the lane script's declarations and from the keyops driver's replay constant. Each row
 /// puts another name in a declaration's place.

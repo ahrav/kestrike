@@ -4399,7 +4399,10 @@ const VALUED: [&str; 7] = [
 /// word, so it counts no package short. A command with `--workspace` or
 /// `--all` tests
 /// every package whatever `-p` names, and behind a second `--` the test executable takes each
-/// word as a filter, an option's name among them: the reader takes neither command. Behind the
+/// word as a filter, an option's name among them: the reader takes neither command. A command
+/// with `--no-run` ahead of its `--` builds the test executables and runs none, and one with
+/// `--list` behind its `--` prints the tests' names and runs none: the reader takes neither, so
+/// a line that runs no test explains no name and stands for no keeper's run. Behind the
 /// command's `--` an option of [`VALUED`] takes the next word as its value, whatever that word
 /// is: the reader takes no command in which such an option stands directly ahead of a word that
 /// opens with `-`, so it reads no option's value as `--skip` or `--exact`. The command
@@ -4442,6 +4445,7 @@ fn cargo_test(words: &[Word]) -> Option<CargoTest> {
             }
             "--lib" | "--tests" | "--all-targets" => library = true,
             "--workspace" | "--all" => return None,
+            "--no-run" => return None,
             "--doc" | "--bins" | "--bin" | "--examples" | "--example" | "--benches" | "--bench" => {
                 others = true
             }
@@ -4463,6 +4467,9 @@ fn cargo_test(words: &[Word]) -> Option<CargoTest> {
         return None;
     }
     if words[names..].iter().any(|word| word.text == "--") {
+        return None;
+    }
+    if words[names..].iter().any(|word| word.text == "--list") {
         return None;
     }
     let valued = |word: &Word| VALUED.contains(&word.text.as_str());
@@ -4644,8 +4651,11 @@ const STORAGE_WITNESSES: [&str; 2] = ["storage", "storage::oracle_custody_tests"
 struct Placed {
     /// The names a lane, a record or a hardware profile places in the library's test target.
     named: BTreeSet<Text>,
-    /// The names of `named` that a source outside Loom places: every source but the inventory's
-    /// `loom` entries and the orderings record's entries of the lane `loom`.
+    /// The names of `named` that a source outside Loom places: every source of `named` but the
+    /// inventory's `loom` entries and the orderings record's entries of the lane `loom`. The
+    /// lists that [`library_lists`] reads and the registry's rows that [`bound_rows`] reads are
+    /// no source of `named`, so a test there that the Loom build alone compiles takes no refusal
+    /// by this set.
     outside: BTreeSet<Text>,
     /// The names of [`loom_named`].
     loom: BTreeSet<Text>,
