@@ -617,6 +617,52 @@ fn a_log_s_sweep_writes_back_and_syncs_the_live_log_ahead_of_a_marked_stage_s_un
 }
 
 #[test]
+fn a_log_s_sweep_writes_back_every_byte_it_read_of_the_live_log() {
+    use std::os::fd::AsFd;
+    use std::os::unix::fs::{FileExt, OpenOptionsExt};
+
+    use super::watermark::DECODED;
+
+    let marks = marked(Key::Page(Shard::new(1).unwrap(), 0), 3)
+        .encode()
+        .unwrap();
+    let directory = crate::scratch::own_dir(&std::env::temp_dir(), "watermark-whole", 0o700);
+    let (log_path, staging) = (directory.join("watermark"), directory.join("watermark.tmp"));
+    for path in [&log_path, &staging] {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)
+            .and_then(|mut file| std::io::Write::write_all(&mut file, &marks))
+            .unwrap();
+    }
+    let live = std::fs::File::options()
+        .write(true)
+        .open(&log_path)
+        .unwrap();
+    let last = (marks.len() - 64) as u64;
+    DECODED.set(Some(Box::new(move || {
+        live.write_all_at(&[0x55; 64], last).unwrap();
+    })));
+    let held = std::fs::File::open(&directory).unwrap();
+    let log = FileLog::new(log_path.clone()).unwrap();
+    let kept = log.swept(held.as_fd()).len();
+    let changed = DECODED.take().is_none();
+    let left = (std::fs::read(&log_path).unwrap() == marks, staging.exists());
+    std::fs::remove_dir_all(&directory).unwrap();
+    assert!(
+        changed,
+        "premise: the last slot changed behind the sweep's read"
+    );
+    assert_eq!(
+        (kept, left),
+        (0, (true, false)),
+        "(the kept entries, (the log holds the bytes the sweep read, the stage stands))"
+    );
+}
+
+#[test]
 fn a_log_s_sweep_keeps_a_marked_stage_whose_layout_an_in_place_raise_left() {
     use std::os::fd::AsFd;
     use std::os::unix::fs::OpenOptionsExt;
