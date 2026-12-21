@@ -2573,6 +2573,64 @@ fn a_refused_takeover_reads_refused_with_its_class_where_the_wait_goes_on_and_wh
     );
 }
 
+/// The wait over a takeover that step 1's two last checks refuse. Over a shard record whose named checkpoint lies at
+/// the layout's slot count, and over one whose page cap lies one byte below the encoded empty page, each of two
+/// nominations starts one takeover, which refuses `named` or `coverage` with the next step `stop`. The wait goes on
+/// to its stop request, sends no write to the store and no command to the device, and the record stands as it was.
+#[test]
+fn a_takeover_refused_for_a_record_it_cannot_complete_on_keeps_the_wait_with_no_write_and_no_device_command()
+ {
+    use crate::failover::report::{Recovery, RecoveryOutcome};
+    let outside = ShardRecord {
+        checkpoint: shard_record().checkpoint.map(|named| {
+            crate::failover::records::NamedCheckpoint {
+                slot: with_c().layout.slots,
+                ..named
+            }
+        }),
+        ..shard_record()
+    };
+    let narrow = ShardRecord {
+        page_cap: restart::tests::below_the_empty_page(),
+        ..shard_record()
+    };
+    for (record, check) in [
+        (outside, RecoveryCheck::Named),
+        (narrow, RecoveryCheck::Coverage),
+    ] {
+        let store = store(record, with_c());
+        let registry = own_holds();
+        let witness = witness_of(&store);
+        let now = Cell::new(0);
+        let waited = stood(
+            &store,
+            &standby(c_host(), c_record(), &registry, &now),
+            &mut |period, stop| match period {
+                2 | 3 => Some(witness),
+                5 => {
+                    stop.store(true, Ordering::Release);
+                    None
+                }
+                _ => None,
+            },
+            &no_persist,
+        );
+        assert_eq!(waited.exit, Some(Exit::Stopped), "{check:?}");
+        assert_eq!(
+            waited.recovery,
+            Recovery {
+                check: Some(check),
+                next: Some(RecoveryNext::Stop),
+                ..takeover_part(RecoveryOutcome::Refused, 2)
+            },
+            "{check:?}: each nomination's takeover is refused"
+        );
+        assert_eq!(writes(&waited.calls), [], "{check:?}: no write is sent");
+        assert!(commands(&registry).is_empty(), "{check:?}");
+        assert_eq!(shard_now(&store), record, "{check:?}");
+    }
+}
+
 /// A wait that runs no takeover marks no attempt: an expired witness and a witness for another shard start none,
 /// and the status reads as the run found it. The run finds the status earlier incarnations of the writer's boot
 /// left: no attempt, a restart refused at a bump whose reply is unknown, and a takeover left running, as after one

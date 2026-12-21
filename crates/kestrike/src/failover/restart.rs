@@ -122,9 +122,9 @@
 //!   A [`Check::Unheld`] refusal recurs on every rerun while its Report does, and a takeover's Report #1 with nobody
 //!   holding refuses `Holder(Unresolved)`, a designated fresh host's included, so no automatic step ends it: the
 //!   volume and its evidence stay retained and the shard unavailable until an operator acts or the volume is lost. A
-//!   [`Check::Coverage`] refusal of a page cap below the encoded empty page recurs the same way: every rerun refuses
-//!   it again ahead of its device, and every takeover of the record refuses it at its step 1 with no write, until an
-//!   operator rewrites the record. A
+//!   [`Check::Coverage`] refusal of a page cap below the encoded empty page recurs the same way: every rerun that
+//!   passes step 1 and the local record's step refuses it again ahead of its device, and every takeover of the
+//!   record refuses it at its step 1 with no write, until an operator rewrites the record. A
 //!   [`Check::RecordedHolder`] refusal at Report #1 recurs while its holder, a recorded pair of this host's own
 //!   earlier attach, holds. It ends by the fresh-host attach, or by a designated standby's takeover, whose Report #1
 //!   admits the holder under SUPERSEDED-TENURE-PREEMPT (`failover::takeover`). A takeover's resolution admits the
@@ -337,8 +337,8 @@ pub enum Check {
     /// the layout cannot address.
     /// The warm load would refuse the slot behind the bump and the fence, so the restart refuses before any write
     /// with no flip, no recovery hint and the record unchanged; a volume record keeps its layout, so every restart
-    /// and takeover of the record refuses the same way until an operator rewrites the record or its volume is
-    /// replaced.
+    /// of the record that passes step 1 and the local record's step, and every takeover of it, refuses the same
+    /// way until an operator rewrites the record or its volume is replaced.
     Named,
     /// Step 1, or a volume record reread in `admit` or in the lineage arm's `attached`, that ends this host's own
     /// entry (`Local::Ended`); step 2, or at step 5 or 8 the volume record reread in `admit`: the record's entry for
