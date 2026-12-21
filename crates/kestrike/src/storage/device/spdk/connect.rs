@@ -311,7 +311,12 @@ impl<'l, N: Native> Inspected<'l, N> {
             deadline,
             "the stop outlived its deadline at its proven disable",
         );
-        let (watchdog, undone) = unregistered(registration, arm)?;
+        let (watchdog, undone) = unregistered_within(registration, arm, || {
+            admit(
+                deadline,
+                "the stop outlived its deadline inside its unregistration",
+            );
+        })?;
         admit(
             deadline,
             "the stop outlived its deadline at its unregistration",
@@ -434,8 +439,16 @@ pub(crate) fn unregistered<'a>(
     registration: ArenaRegistration<'a>,
     arm: impl FnOnce() -> Result<Watchdog, String>,
 ) -> Result<(Watchdog, Unregistered<'a>), String> {
+    unregistered_within(registration, arm, || {})
+}
+
+fn unregistered_within<'a>(
+    registration: ArenaRegistration<'a>,
+    arm: impl FnOnce() -> Result<Watchdog, String>,
+    gate: impl Fn(),
+) -> Result<(Watchdog, Unregistered<'a>), String> {
     let watchdog = arm()?;
-    match registration.unregister(&watchdog) {
+    match registration.unregister_within(&watchdog, gate) {
         Ok(undone) => Ok((watchdog, undone)),
         Err(retained) => {
             let _ = watchdog.disarm();
@@ -530,6 +543,12 @@ pub(crate) struct Within<'a> {
 pub(crate) fn admit(deadline: &Watchdog, late: &str) {
     if deadline.due() {
         hold(late);
+    }
+}
+
+pub(super) fn admit_within(deadline: Option<&Watchdog>, late: &str) {
+    if let Some(deadline) = deadline {
+        admit(deadline, late);
     }
 }
 

@@ -2022,7 +2022,13 @@ and step 3 routes it by its labels. A fresh acquisition that refuses with no fli
   [RB-store-degraded](RB-store-degraded.md).
 - A coverage refusal (`fence`, `fencing`, `unresolved-page`) follows the classes of
   [a coverage fencing refusal](#a-coverage-fencing-refusal): it parks for the classes that section lists, ends
-  `Deposed` on a newer fence of an activated session, and ends `Rerun::Unactivated` otherwise.
+  `Deposed` on a newer fence of an activated session, and ends `Rerun::Unactivated` otherwise. One of those
+  parks stands ahead of the bump: a shard record whose `page_cap` is below the encoded empty page is refused by
+  the record checks, and its entry reads `entries.recovery.check` `fencing` with `entries.recovery.next` `stop`.
+  The record stays at `E = 0`, no device command and no host-local record precede the park, and the park is
+  entered again at every start over that record, so `fresh-refused` fires on the third consecutive report of
+  that entry. The act is the repair of `page_cap` in the shard record: `TBD - BLOCKS EXECUTION`; escalate to
+  `{escalation_owner}` with the entry and the record's `page_cap`.
 - Every other check ends the incarnation `Rerun::Unactivated`, and the next incarnation reads its role at the
   record's current `E`. A `retention` refusal takes the exit of the check it wraps.
 
