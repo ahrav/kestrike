@@ -274,7 +274,7 @@ counters and the bins of one that returned a page and failed with the reason in 
 none, which a file that holds no page line states of every reading, and under page_look the case's look
 where the part holds one. For a volume's file whose failed page lines hold no state the record states
 each reading as failed under one reason of the tool's and no look, and names the file under page_lines, as
-first-unit-form, between the volume's header and its parts.
+stateless, between the volume's header and its parts.
 The record holds the readings as the case took them: no difference of two, no
 queue length and no age of a page. The record holds no
 line's low and high, and none of the counts by record size that the bound on a throughput line reads: a
