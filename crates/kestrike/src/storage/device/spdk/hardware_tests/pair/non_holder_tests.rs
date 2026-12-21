@@ -650,6 +650,37 @@ fn a_register_that_ends_in_a_conflict_fails_the_registration_behind_its_detach()
     assert!(!attached().contains(bdf));
 }
 
+/// A Register the table refuses to submit fails the registration behind its stop and its detach, with the
+/// refusal in the verdict and no line of a Register's end. The driver's request pool is exhausted for the run's
+/// one submit to the I/O queue, which is the Register.
+#[test]
+fn a_register_the_table_refuses_fails_the_registration_behind_its_detach() {
+    let bdf = "0000:d2:07.0";
+    let rig = rig(bdf, left_enabled);
+    SCRIPT.with_borrow_mut(|script| script.submit_rc.push_back(-libc::ENOMEM));
+    let (lines, judged) = scripted(
+        |_| {},
+        |console| register::<Scripted>(rig.station(), &rig.found(), &Placement, console),
+    );
+    let refused = "the table refused the Register: Device(SubmitRefusal { reason: QueueFull, code: Some(12) })";
+    assert_eq!(judged, Err(refused.to_owned()));
+    assert_eq!(
+        lines.last(),
+        Some(&format!("non-holder verdict: failed: {refused}"))
+    );
+    assert!(
+        !lines.iter().any(|line| line.starts_with("non-holder end:")),
+        "{lines:?}"
+    );
+    let detached = (lines.iter()).position(|line| line.starts_with("non-holder detached:"));
+    assert!(
+        detached.is_some_and(|at| at + 1 < lines.len()),
+        "the verdict stands behind the detach: {lines:?}"
+    );
+    assert_eq!(reservation_calls(), [(Call::Register, 0)]);
+    assert!(!attached().contains(bdf));
+}
+
 /// A Register whose wait ended ahead of its terminal still prints its end. The device finishes nothing for the
 /// Register's whole wait, so the run says the Register did not end; the stop's polls then deliver its end, which
 /// prints as the Register's, and the run fails behind its detach.

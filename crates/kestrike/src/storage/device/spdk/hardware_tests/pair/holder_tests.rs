@@ -738,6 +738,39 @@ fn a_second_that_takes_no_report_fails_the_judgement() {
     assert!(judged.contains(" unheld 1 "), "{judged}");
 }
 
+/// A second whose Report the table refuses to submit prints the refusal as a Report that was not sent and counts
+/// an error, on which the judgement fails; the lanes go on and the run takes its last Report. The driver's
+/// request pool is exhausted for the one submit behind the clock's reading of the first second, which is that
+/// second's Report.
+#[test]
+fn a_second_whose_report_the_table_refuses_prints_the_refusal_and_fails_the_judgement() {
+    let ran = ran(
+        "0000:d2:06.0",
+        1,
+        |_| {},
+        |reading| {
+            if reading == 20 {
+                SCRIPT.with_borrow_mut(|script| script.submit_rc.push_back(-libc::ENOMEM));
+            }
+        },
+    );
+    assert_eq!(
+        ran.opening("holder report: n 1 "),
+        [
+            "holder report: n 1 at-ms 2000 unsent: Device(SubmitRefusal { reason: QueueFull, code: Some(12) })"
+        ]
+    );
+    assert_eq!(
+        reservation_calls().len(),
+        5,
+        "the gate's three commands, the refused Report and the last one"
+    );
+    assert_eq!(ran.opening("holder last-report: n 2 ").len(), 1);
+    assert_eq!((ran.summary.errors, ran.summary.mismatches), (1, 0));
+    let judged = ran.summary.judged().unwrap_err();
+    assert!(judged.contains(" errors 1 "), "{judged}");
+}
+
 /// A second that passed with no reading of the run's clock is unsent and fails the judgement, and no Report
 /// submitted later carries its number. The clock here steps as a scripted console's does through the first
 /// second's lines and from reading 22 on shows three seconds more: the run did not run across them, and its next
