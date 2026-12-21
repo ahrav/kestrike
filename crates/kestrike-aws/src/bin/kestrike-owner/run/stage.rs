@@ -1,7 +1,13 @@
 //! The owner role's stage of the dataplane bring-up: the volume's controller beside the port, on the one
 //! registration.
 //!
-//! Up, behind the registration and ahead of the port's attach, the stage runs the withheld attach: it resets
+//! Up, ahead of every acquisition, the stage takes the bound claim of the mapped device entry and keeps it for
+//! its attach; the mappings file's format holds no mark of the instance a bind bound, so the claim of an entry
+//! read from it is refused, and a `run` ends there on every host with `StartError::CallerClaim` and nothing
+//! acquired.
+//!
+//! Up, behind the registration and ahead of the port's attach, a stage whose claim held runs the withheld attach
+//! under it: it resets
 //! and connects this host's own controller with no authority and the medium withheld, ahead of the ownership
 //! sequence's records, and sends no reservation command and no read or write. The sequence's connect takes
 //! the handle from the stage's place and installs its authority on it, once. The attach reads no canary and
@@ -24,6 +30,7 @@ use kestrike::bind::{Host, Mappings, OwnerLock};
 use kestrike::host::lab::{LabHanded, LabPending, LabStopped, lab_withheld_attach};
 use kestrike::host::plan;
 use kestrike::native::{ArenaRegistration, CallerStage, DeviceStopped, Unregistered};
+use kestrike::storage::device::BoundClaim;
 use kestrike::storage::{BufferArena, LinuxPlatform, ReservationLimits};
 
 /// How long a stop of the controller keeps polling for its proof.
@@ -36,6 +43,8 @@ pub(crate) struct Stage<'l> {
     pub(crate) lock: &'l OwnerLock,
     pub(crate) inventory: &'l Mappings,
     pub(crate) limits: ReservationLimits,
+    /// The bound claim of the inventory's device entry, from the stage's claim until its attach takes it.
+    claim: Option<BoundClaim>,
     /// The handle of the withheld attach, until a connect or a stop takes it.
     pending: Cell<Option<LabPending<'l>>>,
     /// The controller behind its proven stop, until the release detaches it.
@@ -54,6 +63,7 @@ impl<'l> Stage<'l> {
             lock,
             inventory,
             limits,
+            claim: None,
             pending: Cell::new(None),
             stopped: RefCell::new(None),
         }
@@ -94,7 +104,20 @@ impl<'l> Stage<'l> {
 impl<'l> CallerStage<LinuxPlatform> for Stage<'l> {
     type Error = String;
 
+    fn claim(&mut self) -> Result<(), String> {
+        let Some(entry) = self.inventory.nvme.as_ref() else {
+            return Err("the bound claim: the mappings record no device entry".to_owned());
+        };
+        // An entry read from the mappings file carries no mark of the instance its bind bound.
+        let claimed = BoundClaim::acquire(self.host, entry, None);
+        self.claim = Some(claimed.map_err(|error| format!("the bound claim: {error:?}"))?);
+        Ok(())
+    }
+
     fn attach(&mut self, registration: &mut ArenaRegistration<'_>) -> Result<(), String> {
+        let Some(claim) = self.claim.take() else {
+            return Err("the withheld attach: the stage holds no bound claim".to_owned());
+        };
         let attached = lab_withheld_attach(
             self.host,
             self.lock,
@@ -102,6 +125,7 @@ impl<'l> CallerStage<LinuxPlatform> for Stage<'l> {
             plan::SPDK,
             self.inventory,
             self.limits,
+            claim,
         );
         let pending = attached.map_err(|error| format!("the withheld attach: {error:?}"))?;
         self.pending.set(Some(pending));

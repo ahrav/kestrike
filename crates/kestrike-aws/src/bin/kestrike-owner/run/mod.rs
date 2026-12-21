@@ -12,8 +12,12 @@
 //! 2. The stop guard, the state directory's owner lock, the mappings, the verified assignment, the
 //!    qualification and both lab gates, the storage and the file store's client follow. An end here is
 //!    status 1.
-//! 3. The dataplane comes up with the owner role's stage, which attaches the volume's controller with the
-//!    medium withheld, and its body calls the incarnation function over the Linux platform, the disk, the
+//! 3. The dataplane comes up with the owner role's stage. The stage takes the bound claim of the mapped device
+//!    entry ahead of every acquisition, and the claim of an entry read from the mappings file is refused, since
+//!    the file's format holds no mark of the instance a bind bound: a run ends there on every host, with status
+//!    1 and nothing of the dataplane acquired. Behind a claim that held the stage attaches the volume's
+//!    controller with the medium withheld, and the start's body calls the incarnation function over the Linux
+//!    platform, the disk, the
 //!    dataplane's transport, the file store, the configured listing, the lab clock and the boot clock, with
 //!    the incarnation `N` and the label `LABEL` of the volume's last end.
 //! 4. A SIGTERM sets the stop flag: a bring-up, a tenure and a park end on it, stopped, through the teardown.

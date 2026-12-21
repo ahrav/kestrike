@@ -7,7 +7,8 @@
 //!   device or port, and a refusal of any of them ends the run with the status of a refused configuration.
 //! - ORDER: behind them the start takes the stop guard, the state directory's owner lock, the mappings,
 //!   the verified assignment with the binding its admission checks admit, the qualification and both lab
-//!   gates, the storage, the file store's client, and only then the dataplane, whose owner stage attaches
+//!   gates, the storage, the file store's client, and only then the dataplane, whose owner stage takes its
+//!   bound claim ahead of every acquisition and, behind a claim that held, attaches
 //!   the volume's controller with the medium withheld.
 //! - HELD-NOT-ENDED: a release of the dataplane that ends held keeps the process (`hold`): its custody
 //!   stays where it stands and the run returns no status.
