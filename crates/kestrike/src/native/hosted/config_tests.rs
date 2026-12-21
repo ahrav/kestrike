@@ -15,6 +15,7 @@ use super::config::{
     Charged, Config, ConfigError, Dataplane, PrincipalKey, RESERVE_UNJUDGED, Slot, Valid,
 };
 use super::lock::{Monotonic, Shared, WAITER_BYTES};
+use super::runtime::StartError;
 use crate::net::driver::INVALIDATED_INBOX;
 use crate::net::driver::table::RECORD_BYTES;
 use crate::net::{
@@ -453,12 +454,17 @@ fn engine_s_refusal(valid: &Valid) -> Option<PacketPoolError> {
     PacketPool::new(&arena, PoolKind::PacketReceive, dataplane.reserve).err()
 }
 
-/// `row`'s change to a valid configuration is refused with the row's field. A row that passes is followed to the engine, whose own refusal of it is the failure's text.
+/// `row`'s change to a valid configuration is refused with the row's field, and the refusal's one line opens with that field, so a log that holds the line alone names it. A row that passes is followed to the engine, whose own refusal of it is the failure's text.
 fn refused(row: &Row) {
     let mut config = config();
     (row.change)(&mut config);
     match config.validate() {
-        Err(error) => assert_eq!(error.field(), row.field, "{}: {error:?}", row.bound),
+        Err(error) => {
+            assert_eq!(error.field(), row.field, "{}: {error:?}", row.bound);
+            let line = error.to_string();
+            let opens = line.starts_with(&format!("{}: ", row.field));
+            assert!(opens, "{}: {line}", row.bound);
+        }
         Ok(valid) => panic!(
             "{}: a refused row reached the engine's own refusal: {:?}",
             row.bound,
@@ -840,6 +846,65 @@ fn a_peer_list_error_names_the_peer_list_and_a_client_list_error_the_clients() {
         let refused = checked(change).expect_err("a peer list of another count than one");
         assert_eq!(refused, ConfigError::Peers);
         assert_eq!(refused.field(), "dataplane.peers");
+    }
+}
+
+/// A refusal's one line says what corrects it beside the field it opens with: a bound between two fields names the other field, a bound a constant holds states the number, and a kind that carries what its check read prints it. The start's own line ends with the configuration's whole line, and a refused start is handed on as any error. Each expected word is the guide's: the paths of `Config`, 64 INVALIDATED frames, 65,536 request slots, a window of 4,096, a fragment of 8,192 bytes, 8 source ports under the last port number, 65,535. The budget's row needs 30 + 90 bytes. A text that prints a kind's name alone, the other constant, the last charge for the bytes needed, or the start's kind for the configuration's line fails here.
+#[test]
+fn a_refusal_s_line_names_the_other_field_of_its_bound_or_states_the_owner_s_number() {
+    let exceeded = EngineBudgetExceeded {
+        limit: 100,
+        used: 30,
+        requested: 90,
+    };
+    let part = "entries";
+    let rows: [(ConfigError, &[&str]); 13] = [
+        (ConfigError::Batch, &["64"]),
+        (
+            ConfigError::Endpoint(EndpointConfigError::Batch),
+            &["dataplane.reserve"],
+        ),
+        (
+            ConfigError::Endpoint(EndpointConfigError::Receive(PacketPoolError::Reserve)),
+            &["dataplane.pools"],
+        ),
+        (
+            ConfigError::Endpoint(EndpointConfigError::RequestSlots),
+            &["clients.caps.slots", "65536"],
+        ),
+        (ConfigError::Caps, &["65536", "4096"]),
+        (
+            ConfigError::BackoffCeiling,
+            &["clients.bootstrap_attempts", "clients.bootstrap_retry_us"],
+        ),
+        (
+            ConfigError::SilenceFloor,
+            &["clients.fetch.retry_us", "clients.upload.retry_us"],
+        ),
+        (ConfigError::Entries, &["clients.caps.slots"]),
+        (ConfigError::Principal, &["clients.principal"]),
+        (ConfigError::Sources, &["8192 bytes"]),
+        (ConfigError::Port, &["8 consecutive", "65535"]),
+        (
+            ConfigError::FetchLadder(FetchLadderError::RetryUs { found: 7 }),
+            &["7 microseconds"],
+        ),
+        (
+            ConfigError::EngineBytes { exceeded, part },
+            &["120 bytes", "limit is 100", "`entries`"],
+        ),
+    ];
+    for (error, words) in rows {
+        let line = error.to_string();
+        for word in words {
+            assert!(line.contains(word), "{error:?} lacks {word:?}: {line}");
+        }
+        let start: Box<dyn std::error::Error + Send + Sync> = Box::new(StartError::Config(error));
+        let whole = start.to_string();
+        assert!(
+            whole.ends_with(&line) && whole.len() > line.len(),
+            "{whole}"
+        );
     }
 }
 

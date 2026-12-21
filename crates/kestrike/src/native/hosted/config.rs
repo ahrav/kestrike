@@ -6,6 +6,7 @@
 //! - CALLED, NOT COPIED: the arena's part is judged by [`BufferConfig::validate`], the endpoint's shape by [`EndpointConfig::validate`], the client's session caps by [`Caps::in_range`](crate::net::Caps::in_range) and the fetch ladder's two values by [`FetchConfig::check_ladder`](crate::net::FetchConfig::check_ladder), the checks the bring-up and the engine themselves state, and the session policy's two values by the request driver's own bound, the check its build runs again on the policy this runtime passes it, and the slot list by the request driver's own rule, [`slots_stand`], over the clients, which its build runs again on the list this runtime passes it; a declared number of zero is no shard number by the shard's own constructor, and this module writes no comparison of the rule. Where that bound refuses the ceiling, the same bound asked with the largest ceiling says whether any ceiling covers the client's opening time, so this module forms no opening time and writes no bound of the policy. The engine's client holds its caps to the same range in its own construction; this module's call refuses them first, and writes no bound of the range. The engine's client and its fetch core take any ladder, so this start is the caller that holds the retry time and the resend count to the engine's low ends. This module adds only the bounds no validator holds: one client for the one peer under the runtime's principal, a client's batch of 1 through the request driver's own bound, [`INVALIDATED_INBOX`], read from the driver and never copied, a bootstrap limit above the engine's CONFIRM repeats, a `ReadResponse` pool a put can send from, by the engine's own fragment length, packet buffers whose room the native code takes, by the native pool's and the port's own predicates, [`mbuf_room`] and [`holds_frame`], source ports within the port numbers, a hugepage directory in an encoding the environment takes and a retained state the burst can form from the batch, the peers and the `ReadResponse` buffers its payload descriptors reference, by the wire's, the environment's and the burst's own predicates, [`ports_in_range`], [`hugedir`] and [`Burst::charge`], each the expression by which its stage refuses the same value behind the reservation, an absolute hugepage directory, entries whose buffers hold a byte, a table of at least the request slots, and a mappings path that names a `mappings` file.
 //! - THE TABLE'S ENTRIES ARE THE START'S FIRST CHARGE, IN ONE DEBIT: [`Config::validate`] builds the start's one budget from the stated limit, `dataplane.engine_bytes`, and debits it once with the bytes of the completion table's entries, ahead of any allocation of the table or of its lock and of any native step. The debit is formed by checked arithmetic in this order: the buffers' product, `entries × (metadata_cap + body_cap)` bytes; then the entries' fixed bytes, for each entry its record in the table and its waiter in the table's lock, at the sizes this build gives the two ([`RECORD_BYTES`] and [`WAITER_BYTES`]); then their sum. A debit that cannot be formed is refused as the configuration's, naming `entries`; one that passes the limit is refused naming `dataplane.engine_bytes`, with the bytes needed, the limit and `entries` as the part past it, whether the buffers or the fixed bytes pass it. The budget's use is unchanged and nothing is allocated either way. A start builds the table only behind the debit, through [`Valid::table`], and the lock only over that table. The bring-up's stages, the client's memory and the driver charge the same budget behind it, and nothing charges an entry's bytes a second time: the request driver's own records are the driver's charge. The one block a runtime and its handles share for each start belongs to no entry and stays outside the debit. The budget limits what the runtime charges, not the memory of the process.
 //! - A [`Valid`] value exists only behind every check, and each refusal names its field through [`ConfigError::field`].
+//! - A REFUSAL'S LINE CORRECTS IT: a [`ConfigError`] prints as one line that opens with the field [`ConfigError::field`] names and states what the check holds that field to. A bound between two fields names both by their paths, since `field` names one and the edit that corrects the refusal may be the other's. Where a constant of the engine, the request driver or the dataplane states the bound's number, the line reads that constant by name, and it prints the value an error of theirs carries: the line copies no such number, as the checks copy no comparison.
 //! - A WATCHED DEADLINE IS POSITIVE: the dataplane's recovery and teardown deadlines are refused at zero, which the bring-up's watchdogs read as a deadline already passed. The check holds the zero value alone: a positive deadline is no promise that a recovery or a release ends within it.
 //! - THE CREDENTIAL IS NO OBJECT KEY: [`PrincipalKey`] is a type of its own over the credential's 32 bytes, so no call that takes an object's key takes it. Its one public constructor changes no byte and refuses no value; the bytes are read back in this crate alone, for the engine's key entry; and it compares with nothing and prints no byte, so [`Config`] compares with nothing either and its printed form holds no key.
 //!
@@ -31,7 +32,8 @@ use crate::net::driver::{
 use crate::net::ownership::Shard;
 use crate::net::{
     CONFIRM_REPEATS, ClientConfig, ClientRequest, EndpointConfig, EndpointConfigError,
-    FRAGMENT_LEN, FetchLadderError, PacketPoolError, ValidEndpointConfig,
+    FRAGMENT_LEN, FetchConfig, FetchLadderError, MAX_REQUEST_SLOTS, MAX_SLOT_CAP, MAX_WINDOW,
+    PacketPoolError, ValidEndpointConfig,
 };
 use crate::storage::{
     BufferConfig, BufferConfigError, EngineBudget, EngineBudgetExceeded, HugepageSize, NodeMask,
@@ -317,6 +319,49 @@ impl ConfigError {
         }
     }
 }
+
+/// The refusal as one line for a service's log, under A REFUSAL'S LINE CORRECTS IT of this module's invariants. A kind that carries the value its check read prints it; the others state the bound alone, since the service's own configuration holds the value.
+impl std::fmt::Display for ConfigError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        use EndpointConfigError as Endpoint;
+        write!(f, "{}: ", self.field())?;
+        match self {
+            Self::Arena(error) => write!(f, "the arena's validator refused the pools, the page size or the nodes: {error:?}"),
+            Self::Recovery => f.write_str("the deadline of a recovery of the port is zero; a watched deadline is above zero"),
+            Self::Teardown => f.write_str("the deadline of the release's watched steps is zero; a watched deadline is above zero"),
+            Self::Port => write!(f, "the last of the {SOURCE_PORTS} consecutive source ports that start at this host's base port is no port number: it lies above {}", u16::MAX),
+            Self::PeerPort => write!(f, "the last of the {SOURCE_PORTS} consecutive source ports that start at a peer's base port is no port number: it lies above {}", u16::MAX),
+            Self::HugepageDir => f.write_str("the hugepage directory is a relative path, or its bytes are no UTF-8 or hold a NUL byte; it is an absolute path in UTF-8"),
+            Self::DataplaneBatch => f.write_str("the burst cannot size its retained state for this batch, the peers and the `ReadResponse` buffers of dataplane.pools"),
+            Self::Mappings(refusal) => f.write_str(refusal),
+            Self::Clients => f.write_str("the list does not hold exactly one client, the one of the runtime's one peer in dataplane.peers"),
+            Self::Peers => f.write_str("the list does not hold exactly one peer, the one owner endpoint of the runtime's one client in clients"),
+            Self::Slots => f.write_str("the list is not one slot that holds endpoint 0 alone, the index of the one client in clients, under a shard number from 1"),
+            Self::Principal => f.write_str("the client authenticates as another principal, clients.principal, than the runtime's"),
+            Self::Batch => write!(f, "the client's batch is zero or above {INVALIDATED_INBOX}, the INVALIDATED frames the engine keeps between two turns"),
+            Self::Endpoint(Endpoint::Batch) => f.write_str("the client's batch is zero or above the reserve, dataplane.reserve"),
+            Self::Endpoint(Endpoint::Receive(PacketPoolError::Reserve)) => f.write_str("the reserve is not below the count of the `PacketReceive` pool in dataplane.pools"),
+            Self::Endpoint(Endpoint::RequestSlots) => write!(f, "the client's request slots, clients.caps.slots, are zero or above {MAX_REQUEST_SLOTS}"),
+            Self::Endpoint(error) => write!(f, "the engine's endpoint validator refused the shape the client and the dataplane give: {error:?}"),
+            Self::Caps => write!(f, "a session cap lies outside the engine's range: slots in 1..={MAX_SLOT_CAP} and window in 1..={MAX_WINDOW}"),
+            Self::FetchLadder(FetchLadderError::RetryUs { found }) => write!(f, "a retry time of {found} microseconds is below the engine's low end of {}", FetchConfig::MIN_RETRY_US),
+            Self::FetchLadder(FetchLadderError::Attempts { found }) => write!(f, "{found} resends are below the engine's low end of {}", FetchConfig::MIN_ATTEMPTS),
+            Self::BootstrapAttempts => write!(f, "the bootstrap resends do not exceed the engine's {CONFIRM_REPEATS} CONFIRM repeats"),
+            Self::BootstrapRetry => f.write_str("the client's opening time, clients.bootstrap_attempts resends and one more, each this interval apart, is zero or past the range of a count of microseconds, so no backoff_ceiling_us covers it"),
+            Self::BackoffCeiling => f.write_str("the ceiling lies below the client's opening time: clients.bootstrap_attempts resends and one more, each clients.bootstrap_retry_us microseconds apart"),
+            Self::SilenceFloor => f.write_str("the floor lies below the larger of the client's two retry intervals, clients.fetch.retry_us and clients.upload.retry_us"),
+            Self::Sources => write!(f, "the arena holds no `ReadResponse` buffer of at least one fragment, {FRAGMENT_LEN} bytes, for a put to send from"),
+            Self::PacketRoom(kind) => write!(f, "the buffers of the `{kind:?}` pool have a room the native pool or the port's start refuses"),
+            Self::EntryRoom => f.write_str("metadata_cap and body_cap are both zero, so an entry's buffer would hold no byte; one byte or more in either limit corrects it"),
+            Self::Entries => f.write_str("fewer entries than the client's request slots, clients.caps.slots"),
+            Self::EntryBytes(_) => f.write_str("the entries' bytes cannot be counted: entries × (metadata_cap + body_cap), the entries' fixed bytes or their sum overflow"),
+            Self::EngineBytes { exceeded, part } => write!(f, "the start's charges need {} bytes and the limit is {}; the first part past the limit is `{part}`", exceeded.used.saturating_add(exceeded.requested), exceeded.limit),
+        }
+    }
+}
+
+/// A refused configuration is an error of its own, with no source: a service hands it on as any error.
+impl std::error::Error for ConfigError {}
 
 /// A configuration that passed every check, with the endpoint's validated shape and the start's budget, which holds the one debit of the completion table's entries and nothing else. ONE DEBIT, ONE TABLE: the three fields are this module's alone and the value is not `Clone`, so nothing changes or copies it between the debit and the build, and [`table`](Self::table), the one way to a table from it, consumes it. The table's own constructor stays callable in the crate; what is held is that a validated value pays for one table of its own entries and caps.
 #[derive(Debug)]

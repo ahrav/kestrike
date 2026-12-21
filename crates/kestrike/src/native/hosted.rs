@@ -1556,7 +1556,7 @@ pub(crate) fn started<P: Platform, S: Stages<P>>(
                 refusal.stage
             )),
         },
-        Some(error) => unsaid.push(format!("the start failed: {error:?}")),
+        Some(error) => unsaid.push(format!("the start failed: {error}")),
         None => {}
     }
     if let Err(held) = &release {

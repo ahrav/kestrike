@@ -3256,7 +3256,9 @@ fn a_served_start_sends_and_receives_nothing_from_ready_to_its_end_record() {
 /// reserve at the receive pool's count, which
 /// the bring-up's own view stage refused behind the first stages. Words
 /// that give the arena no valid configuration read the arena's stage, as
-/// the bring-up names an invalid arena, with no stage called either.
+/// the bring-up names an invalid arena, with no stage called either. Each
+/// such start says the configuration's own line of its refusal, which opens
+/// with the refused field of `Config` and not with the refusal's kind.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -3273,18 +3275,23 @@ fn words_the_hosted_configuration_refuses_end_a_start_ahead_of_every_stage() {
     };
     type Words = Box<dyn Fn(&Path) -> (Kind, Start)>;
     let rows: [(&str, Words, &str, &str); 12] = [
-        ("two peers", Box::new(peers), "unstarted", "Config(Peers)"),
+        (
+            "two peers",
+            Box::new(peers),
+            "unstarted",
+            "the start failed: the configuration was refused ahead of any native step: dataplane.peers: ",
+        ),
         (
             "a shard number of zero",
             Box::new(|state| start_with("serve", state, ROUTED, &[("--shard", "0")])),
             "unstarted",
-            "Config(Slots)",
+            "native step: slots: ",
         ),
         (
             "a base port whose last source port is past the port numbers",
             Box::new(|state| start_with("serve", state, ROUTED, &[("--port", "65529")])),
             "unstarted",
-            "Config(Port)",
+            "native step: dataplane.port: ",
         ),
         (
             "a relative hugepage directory",
@@ -3297,19 +3304,19 @@ fn words_the_hosted_configuration_refuses_end_a_start_ahead_of_every_stage() {
                 )
             }),
             "unstarted",
-            "Config(HugepageDir)",
+            "native step: dataplane.hugepage_dir: ",
         ),
         (
             "a budget of one byte, which the one entry's debit passes",
             Box::new(|state| start_with("serve", state, ROUTED, &[("--engine-bytes", "1")])),
             "unstarted",
-            "Config(EngineBytes { exceeded: EngineBudgetExceeded { limit: 1, used: 0,",
+            "native step: dataplane.engine_bytes: ",
         ),
         (
             "no read-response pool",
             Box::new(|state| start_over("serve", state, ROUTED, &POOLS[1..], &[])),
             "unstarted",
-            "Config(Sources)",
+            "native step: dataplane.pools: the arena holds no `ReadResponse` buffer",
         ),
         (
             "read-response buffers shorter than one fragment",
@@ -3318,7 +3325,7 @@ fn words_the_hosted_configuration_refuses_end_a_start_ahead_of_every_stage() {
                 start_over("serve", state, ROUTED, &pools, &[])
             }),
             "unstarted",
-            "Config(Sources)",
+            "native step: dataplane.pools: the arena holds no `ReadResponse` buffer",
         ),
         (
             "receive buffers whose room passes an mbuf's",
@@ -3327,31 +3334,31 @@ fn words_the_hosted_configuration_refuses_end_a_start_ahead_of_every_stage() {
                 start_over("serve", state, ROUTED, &pools, &[])
             }),
             "unstarted",
-            "Config(PacketRoom(PacketReceive))",
+            "native step: dataplane.pools: the buffers of the `PacketReceive` pool",
         ),
         (
             "a reserve at the receive pool's count",
             Box::new(|state| start_with("serve", state, ROUTED, &[("--reserve", "8")])),
             "unstarted",
-            "Config(Endpoint(Receive(Reserve)))",
+            "native step: dataplane.reserve: ",
         ),
         (
             "a recovery deadline of no time",
             Box::new(|state| start_with("serve", state, ROUTED, &[("--recovery-ms", "0")])),
             "unstarted",
-            "Config(Recovery)",
+            "native step: dataplane.recovery: ",
         ),
         (
             "a teardown deadline of no time",
             Box::new(|state| start_with("serve", state, ROUTED, &[("--teardown-ms", "0")])),
             "unstarted",
-            "Config(Teardown)",
+            "native step: dataplane.teardown: ",
         ),
         (
             "no valid arena",
             Box::new(|state| start_over("serve", state, ROUTED, &["packet-receive:0x16384"], &[])),
             "Arena",
-            "Config(Arena(",
+            "native step: dataplane.pools: the arena's validator refused",
         ),
     ];
     for (bound, words, failed, refusal) in rows {
