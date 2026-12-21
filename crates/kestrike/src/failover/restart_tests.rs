@@ -495,6 +495,18 @@ fn step_one_rows() -> Vec<Case> {
             },
             ..case("records not active", 0, Check::Volume(Trigger::VolumeState))
         },
+        // HOLD-UNDER-NAMED-SHARD: the record of the active volume names another shard and is active otherwise.
+        Case {
+            volume: VolumeRecord {
+                shard: Shard::new(shard().get() + 1),
+                ..volume_record()
+            },
+            ..case(
+                "the volume record names another shard",
+                0,
+                Check::Volume(Trigger::VolumeState),
+            )
+        },
         Case {
             shard: ShardRecord {
                 owner: Host::new(host().get() + 1).unwrap(),

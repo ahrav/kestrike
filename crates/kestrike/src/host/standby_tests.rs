@@ -1777,6 +1777,84 @@ fn a_waiting_standbys_report_holds_a_standby_entry_for_its_shard_and_active_volu
     assert!(listed, "a standby entry: {:?}", report.entries);
 }
 
+/// HOLD-UNDER-NAMED-SHARD at the standby's wait, over one shard record that names C standby and one volume that
+/// enrolls C's pair. Where the volume record names another shard, each period's role read returns `Retired`: a
+/// valid witness for C's shard and target starts no takeover, and the wait persists nothing, issues no write and no
+/// device command and stays until its stop request, with both records as they were; the report sealed from the
+/// statuses the wait publishes holds the volume's entry in the role `Unrecorded`, still named, with the record's
+/// state. Where the record names no shard, as a shard's first volume has it, or its own shard, the same witness
+/// starts the one takeover, the record names C owner at `E + 1`, and the waiting report's entry reads `Standby`.
+#[test]
+fn a_standby_whose_volume_record_names_another_shard_starts_no_takeover_on_a_valid_witness() {
+    use crate::failover::records::{VolumeRecord, VolumeState};
+    use crate::failover::report::RecordedRole;
+    let another = crate::net::ownership::Shard::new(shard().get() + 1).unwrap();
+    for (named, takes_over) in [(None, true), (Some(shard()), true), (Some(another), false)] {
+        let held = VolumeRecord {
+            shard: named,
+            ..with_c()
+        };
+        let waiting = store(shard_record(), held.clone());
+        let report = reported_while_waiting(&waiting, &super::Link::default());
+        let entries: Vec<_> = (report.entries.iter())
+            .filter(|entry| entry.shard == shard() && entry.volume == volume_id())
+            .map(|entry| (entry.role, entry.named, entry.volume_state))
+            .collect();
+        let role = match takes_over {
+            true => RecordedRole::Standby,
+            false => RecordedRole::Unrecorded,
+        };
+        assert_eq!(
+            entries,
+            [(Some(role), Some(true), Some(VolumeState::Active))],
+            "naming {named:?}"
+        );
+
+        let store = store(shard_record(), held.clone());
+        let registry = own_holds();
+        let witness = witness_of(&store);
+        let now = Cell::new(999);
+        let stood = stood(
+            &store,
+            &standby(c_host(), c_record(), &registry, &now),
+            &mut |period, stop| match period {
+                2 => Some(witness),
+                4 => {
+                    stop.store(true, Ordering::Release);
+                    None
+                }
+                _ => None,
+            },
+            &no_persist,
+        );
+        assert_eq!(volume_now(&store), held, "naming {named:?}");
+        assert!(stood.persists.is_empty(), "naming {named:?}");
+        if takes_over {
+            assert_eq!(stood.exit, None, "naming {named:?}");
+            assert_eq!(
+                shard_now(&store),
+                taken(&shard_record(), c_host()),
+                "naming {named:?}"
+            );
+            assert_eq!(
+                stood.tenure,
+                Some(Target::of(&shard_now(&store))),
+                "naming {named:?}"
+            );
+            continue;
+        }
+        assert_eq!(stood.exit, Some(Exit::Stopped));
+        assert_eq!(stood.device, "unconnected", "no device call");
+        assert!(commands(&registry).is_empty());
+        assert_eq!(
+            stood.calls,
+            two_reads().repeat(3),
+            "three role reads, no step 1 of a takeover and no write"
+        );
+        assert_eq!(shard_now(&store), shard_record());
+    }
+}
+
 /// NAMED-STANDBY over a production wait: C's agent turns over the statuses C's own wait published, nominates the
 /// silent owner A, and the takeover that nomination starts commits.
 #[test]

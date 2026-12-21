@@ -23,7 +23,7 @@ use super::owner_tenure_tests::{
 };
 use super::owner_tests::PRINCIPALS;
 use super::owner_view::tenure_of;
-use super::ownership::{OwnershipBody, Validity, VolumeState as WireState};
+use super::ownership::{OwnershipBody, Shard, Validity, VolumeState as WireState};
 use super::put_tests::{Scene, scene};
 use crate::failover::records::{ShardRecord, VolumeRecord, VolumeState};
 use crate::storage::Crc32c;
@@ -243,4 +243,41 @@ fn a_lone_confirming_shard_read_keeps_the_judgment() {
              must keep REPORT, SERVING and LIVE"
         );
     });
+}
+
+/// HOLD-UNDER-NAMED-SHARD at the owner's view: an own-volume read that returns the own volume's Active record naming
+/// another shard than the view's contradicts the view, beside a confirming shard read and beside a shard read that
+/// returned no value. The Holder reply then asserts no validity bit while the tenure stands and the own volume still
+/// reads Active, so the cleared bits are the judgment's. The same record with no shard named, as a shard's first
+/// volume has it, and with the view's own shard named keeps REPORT, SERVING and LIVE under the same two
+/// observations.
+#[test]
+fn an_own_volume_record_that_names_another_shard_clears_the_judgment() {
+    for shard_read in [true, false] {
+        judged(|mut scene| {
+            let record = confirming(&scene);
+            let another = Shard::new(record.shard.get() + 1).unwrap();
+            let named = |shard| VolumeRecord {
+                shard,
+                ..volume_record(OWN, VolumeState::Active)
+            };
+            let beside = shard_read.then_some(record);
+            for kept in [None, Some(record.shard)] {
+                observation(&mut scene, beside, Some(named(kept)));
+                standing(&scene, "an own-volume record of the view's shard");
+                assert_eq!(
+                    holder(&mut scene),
+                    Ok(serving(&scene)),
+                    "naming {kept:?}, shard read {shard_read}: the record contradicts nothing"
+                );
+            }
+            observation(&mut scene, beside, Some(named(Some(another))));
+            standing(&scene, "an own-volume record that names another shard");
+            assert_eq!(
+                holder(&mut scene),
+                Ok(unjudged(&scene)),
+                "shard read {shard_read}: a volume of another shard is not this view's active volume"
+            );
+        });
+    }
 }
