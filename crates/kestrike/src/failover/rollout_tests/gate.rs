@@ -653,13 +653,12 @@ fn a_sealed_writer_is_admitted_beside_this_build_and_refused_beside_an_atomic_pe
     assert_eq!(current.versions(unread).reads, (atomic, sealed));
 }
 
-/// The writer uses the first checkpoint form beyond this build's read range, so the gate refuses it beside this build.
 fn checkpoint_builds(current: FormatSet) -> (FormatSet, FormatSet) {
     let form_0 = with_row(current, Family::CheckpointUnit, Versions::one(0));
-    let written = crate::storage::CHECKPOINT_READ_FORM + 1;
+    let version = crate::storage::CHECKPOINT_READ_FORM + 1;
     let writer = Versions {
-        reads: (0, written),
-        writes: (written, written),
+        reads: (0, version),
+        writes: (version, version),
     };
     (form_0, with_row(current, Family::CheckpointUnit, writer))
 }
