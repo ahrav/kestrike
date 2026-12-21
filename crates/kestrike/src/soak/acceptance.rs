@@ -195,11 +195,15 @@ pub fn device_acceptance(mappings: &Path, allow_no_iommu: bool) -> Result<Judged
 /// entry's address: under the device lock the PCI pair the host reads at that address reads as the recorded
 /// pair, and the step's attach then connects under the same lock. A refused claim is the step's refusal, printed
 /// as a refused attach is: a device that took the recorded address, or a lock held elsewhere, ends the step with
-/// no environment initialized.
+/// no environment initialized. A stop request that stands when the claim refuses is read ahead of that print, as
+/// [`step`] reads it ahead of its report: the step then ends as the stopped step ends, with [`STOPPED`] and no
+/// device line, so an interrupted run prints no verdict of the device. A claim that is taken reads no stop here:
+/// it goes into [`step`], which reads the request ahead of its attach.
 ///
 /// # Errors
 ///
-/// The step's end behind a refused claim: `Judged::Refused` once the refusal is printed, or the print's failure.
+/// The step's end behind a refused claim: [`STOPPED`] with nothing printed where a stop request stands, and
+/// otherwise `Judged::Refused` once the refusal is printed, or the print's failure.
 pub(super) fn claimed(
     host: &Host,
     provenance: Provenance<'_>,
@@ -207,11 +211,19 @@ pub(super) fn claimed(
     out: &mut dyn Sink,
 ) -> Result<DeviceClaim, Result<Judged, Unjudged>> {
     DeviceClaim::acquire(host, device.entry()).map_err(|error| {
+        if Serving::requested() {
+            return Err(STOPPED.into());
+        }
         let (judged, printed) = reported(out, provenance, device, Err(&error));
         printed.map(|()| judged)
     })
 }
 
+/// The mode's native half behind its checked read: the device claim first, then the environment, the
+/// registration and the step, with the teardown behind it. A claim that refuses ends the half ahead of the
+/// environment as [`claimed`] ends it: stopped where a stop request stands, and otherwise with the refusal
+/// printed. A claim that is taken goes into [`step`], which reads the stop request ahead of its attach and
+/// ahead of its report.
 fn opened(
     host: &Host,
     lock: &OwnerLock,

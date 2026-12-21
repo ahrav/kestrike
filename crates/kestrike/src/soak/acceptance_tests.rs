@@ -4243,6 +4243,87 @@ fn the_step_s_claim_ends_the_step_refused_ahead_of_its_environment_where_another
     );
 }
 
+/// The step's claim under a SIGTERM that is pending when the claim refuses, as `refuse` makes it refuse; what
+/// `refuse` returns lives across the claim. The claim ends as the stopped step ends: no device line, the mode's
+/// stopped text and status 2, with no native call. A refusal printed under the request would stand as a
+/// verdict of the device from a run that was interrupted.
+fn a_refused_claim_under_a_stop_request(
+    bdf: &str,
+    refuse: fn(&crate::bind::authority_tests::Setup, &NvmeBinding) -> Option<DeviceLock>,
+) {
+    use super::acceptance::claimed;
+    let setup = recorded_attach(0, Live::Recorded, bdf);
+    let Recorded {
+        instance,
+        boot,
+        nvme,
+    } = recorded(setup.host(), &setup.lock).unwrap();
+    let provenance = Provenance {
+        instance: &instance,
+        boot: &boot,
+    };
+    let device = Named::of(&nvme).unwrap();
+    let _refusing = refuse(&setup, &nvme);
+    let _serving = crate::net::serving::Serving::try_installed().unwrap();
+    terminate();
+    let mut out = Watched::default();
+    let ended = claimed(setup.host(), provenance, device, &mut out).err();
+    assert!(
+        out.bytes.is_empty() && out.flushed.is_none(),
+        "the claim printed {:?} under the stop request",
+        String::from_utf8_lossy(&out.bytes)
+    );
+    assert_eq!(
+        ended,
+        Some(unprinted(STOPPED)),
+        "the claim refused, and ended as the stopped step ends"
+    );
+    assert_eq!(
+        ended.map(exit_status),
+        Some((
+            2,
+            Some(
+                "kestrike-soak: SIGTERM: the acceptance mode stopped before it printed a record"
+                    .to_owned()
+            )
+        ))
+    );
+    assert!(calls().is_empty(), "{:?}", calls());
+}
+
+/// A stop request that stands while another holder has the device lock: the lock refuses the step's claim, and
+/// the step ends as stopped with no device line.
+#[test]
+fn a_stop_request_beside_a_device_lock_held_elsewhere_ends_the_step_s_claim_stopped_with_no_device_line()
+ {
+    child(
+        "a_stop_request_beside_a_device_lock_held_elsewhere_ends_the_step_s_claim_stopped_with_no_device_line",
+        || {
+            a_refused_claim_under_a_stop_request("0000:5c:1f.5", |setup, nvme| {
+                let locks = setup.host().under_root(Path::new(DEVICE_LOCKS));
+                let elsewhere = DeviceLock::acquire(&locks, &nvme.bdf);
+                Some(elsewhere.expect("another holder takes the device lock"))
+            });
+        },
+    );
+}
+
+/// A stop request that stands while another device has the recorded address: the PCI pair the host reads there
+/// refuses the step's claim, and the step ends as stopped with no device line.
+#[test]
+fn a_stop_request_beside_another_pci_pair_ends_the_step_s_claim_stopped_with_no_device_line() {
+    child(
+        "a_stop_request_beside_another_pci_pair_ends_the_step_s_claim_stopped_with_no_device_line",
+        || {
+            a_refused_claim_under_a_stop_request("0000:5c:1f.6", |setup, nvme| {
+                let file = setup.host().pci(&nvme.bdf).join("device");
+                std::fs::write(file, "0x0011\n").unwrap();
+                None
+            });
+        },
+    );
+}
+
 #[test]
 fn a_writer_that_fails_behind_any_part_of_the_record_ends_the_print_with_status_3() {
     let record = "device kind=ebs serial=vol0 volume=vol-0 verdict=refused reason=SpdkAttachError::Identity part=serial read=\"vol1\"";
