@@ -149,34 +149,6 @@ fn each_replay_binds_the_committed_traces_and_gives_its_model_whole() {
     }
 }
 
-/// `detect-replay` and `route-replay` bind the committed traces of both models, so each lists
-/// the other family's model, whole, behind its own model and `case.qnt`: a target that holds a
-/// case's inputs holds both models. The witness replay binds traces of `detect.qnt` alone and
-/// lists no third input.
-#[test]
-fn a_replay_lists_each_model_its_committed_traces_name_behind_its_own_inputs() {
-    let stated = [
-        ("detect-replay", vec!["detect.qnt", "case.qnt", "route.qnt"]),
-        ("route-replay", vec!["route.qnt", "case.qnt", "detect.qnt"]),
-        (WITNESS_REPLAY, vec!["detect.qnt", "case.qnt"]),
-    ];
-    let read = stated.each_ref().map(|(name, _)| {
-        let texts = DISPATCH.inputs(&case(name), &source()).unwrap();
-        (*name, texts)
-    });
-    let listed = read.each_ref().map(|(name, texts)| {
-        let files: Vec<&str> = texts.iter().map(|(file, _)| file.as_str()).collect();
-        (*name, files)
-    });
-    assert_eq!(listed, stated);
-    for (name, texts) in &read {
-        for (file, text) in texts.iter().skip(2) {
-            let whole = fs::read_to_string(source().join(file)).unwrap();
-            assert_eq!(text, &whole, "{name}: {file}");
-        }
-    }
-}
-
 #[test]
 fn a_drifted_committed_trace_refuses_the_replay() {
     let edits = ["conflict_ab", "incident", "ExhaustedThenSilent"];

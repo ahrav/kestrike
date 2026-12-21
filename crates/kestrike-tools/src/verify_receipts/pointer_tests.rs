@@ -605,12 +605,14 @@ fn a_text_names_the_catalog_by_its_whole_path_alone() {
 
 /// The catalog's path is matched part by part. A `.` part and an empty part, which a doubled
 /// `/` leaves, are dropped, inside the path and ahead of it, and a `..` part folds onto the part
-/// before it, so each such spelling of the catalog's file names the catalog. A spelling whose
-/// `..` part has no part to fold onto, one that opens with `/` and one whose parts fold to
-/// another directory name another file, and so does a longer name behind the folded path. Over
-/// every path of up to five parts that ends in the catalog's name, each part empty, `.`, `..`,
-/// the catalog's directory, another directory or the catalog's name, the answer is the one the
-/// tools crate's normal form of a path gives: the path names the catalog where that form is the
+/// before it, so each such spelling of the catalog's file names the catalog, a part of more
+/// bytes than characters ahead of it among them. A spelling whose `..` part has no part to fold
+/// onto, one that opens with `/`, one whose parts fold to another directory and one whose part
+/// only opens with the directory's name name another file, and so does a longer name behind the
+/// folded path, a `/` behind the catalog's name among them, which the crate's normal form of a
+/// path drops. Over every path of up to five parts that ends in the catalog's name, each part
+/// empty, `.`, `..`, the catalog's directory, another directory or the catalog's name, the
+/// answer is the one that normal form gives: the path names the catalog where that form is the
 /// catalog's path.
 #[test]
 fn a_text_names_the_catalog_under_each_spelling_of_its_path_s_parts() {
@@ -627,6 +629,7 @@ fn a_text_names_the_catalog_under_each_spelling_of_its_path_s_parts() {
         "verification/quint/../obligations.json",
         "verification/obligations.json/../obligations.json",
         "verification/./obligations.json@draft",
+        "\u{e9}/../verification/obligations.json",
     ];
     let other = [
         "verification/../obligations.json",
@@ -636,10 +639,14 @@ fn a_text_names_the_catalog_under_each_spelling_of_its_path_s_parts() {
         "docs//verification/obligations.json",
         "verification/.../obligations.json",
         "verification/x./obligations.json",
+        "verification.d/obligations.json",
+        "verification~/obligations.json",
         "verification/.obligations.json",
         "verification/./obligations.json.md",
         "verification//obligations.jsonl",
         "verification/./obligations.json/part",
+        "verification/obligations.json/",
+        "verification/obligations.json/.",
     ];
     let unnamed = named.iter().filter(|text| !names(text));
     let mut departed: Vec<String> = unnamed.map(|text| format!("{text} names none")).collect();
@@ -1215,7 +1222,9 @@ fn a_frozen_list_s_opening_line_holds_nothing_behind_the_key_but_spaces() {
 /// reader ends a line at each, so behind one the comment `# x<break>k:` reads to it as a comment
 /// and a top-level key `k:`, which ends the list ahead of the item `b`, where a YAML reader
 /// reads one comment line and both items or refuses the file. Each is refused by the sentence
-/// that names its code point. The same four lines with a space in the break's place read as both
+/// that names its code point, ahead of the scan of the lines it parts: where the part behind
+/// the break is a top-level line that is no key, which that scan refuses, the sentence still
+/// names the code point. The same four lines with a space in the break's place read as both
 /// items, whether a line feed, a carriage return or the pair of them ends each line.
 #[test]
 fn a_project_file_with_a_line_break_that_yaml_does_not_take_is_refused_by_its_code_point() {
@@ -1227,11 +1236,12 @@ fn a_project_file_with_a_line_break_that_yaml_does_not_take_is_refused_by_its_co
     for end in ["\n", "\r", "\r\n"] {
         assert_eq!(frozen_paths(&lines(" ", end)), both, "{end:?}");
     }
+    let stated = |named: &str| {
+        format!("it holds {named}, which ends a line for one of the list's two readers alone")
+    };
     let departed = |(broken, named): (&str, &str)| {
-        let stated =
-            format!("it holds {named}, which ends a line for one of the list's two readers alone");
         let read = frozen_paths(&lines(broken, "\n"));
-        (read != Err(stated)).then(|| format!("{named} reads as {read:?}"))
+        (read != Err(stated(named))).then(|| format!("{named} reads as {read:?}"))
     };
     let breaks = [
         ("\u{b}", "U+000B"),
@@ -1245,6 +1255,8 @@ fn a_project_file_with_a_line_break_that_yaml_does_not_take_is_refused_by_its_co
     ];
     let departed: Vec<String> = breaks.into_iter().filter_map(departed).collect();
     assert_eq!(departed, Vec::<String>::new());
+    let unkeyed = "frozen_paths:\n  - a\n  # x\u{2028}k\n  - b\n";
+    assert_eq!(frozen_paths(unkeyed), Err(stated("U+2028")));
 }
 
 const LIST: &str = "verification/ledgers.txt";

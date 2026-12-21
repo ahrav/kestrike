@@ -298,9 +298,10 @@ pub(super) fn linked(property: &Object) -> Option<&str> {
 /// to fold onto and one of another directory or of an address name another file, and so does
 /// one in which a `~`, a `+` or a `@` joins the directory's name to a longer part. Behind the
 /// catalog's name stands none of a longer name, an extension, a `~` and a `+` among them. A
-/// text that names another file whose path only holds the catalog's is none of the rule's.
-/// The text's bytes are read once and in place, so a long text costs no copy of it; a
-/// surrogate ends a path as a character outside one does, and joins it to nothing.
+/// text that names another file whose path only holds the catalog's is none of the rule's. A
+/// surrogate ends a path as a character outside one does, and joins it to nothing. The text's
+/// bytes are read in place, in time that grows with their count alone, so a long text costs no
+/// copy of it.
 pub(super) fn names_catalog(named: &Text) -> bool {
     let mut folders = CATALOG.split('/');
     let name = folders.next_back().unwrap_or_default();
@@ -308,12 +309,15 @@ pub(super) fn names_catalog(named: &Text) -> bool {
     let joined =
         |c: Option<char>, marks: &str| c.is_some_and(|c| c.is_alphanumeric() || marks.contains(c));
     let spelled = |path: &str| {
-        // The parts read so far that stand: their count, how many of them open the catalog's
-        // directory, and whether the path left the checkout's top ahead of them.
-        let (mut depth, mut matched, mut outside) = (0, 0, path.starts_with('/'));
+        if path.starts_with('/') {
+            return false;
+        }
+        // The parts read so far that stand: their count, and how many of them open the
+        // catalog's directory.
+        let (mut depth, mut matched) = (0, 0);
         let mut at = 0;
         for part in path.split('/') {
-            let within = !outside && depth == matched && matched == folders.len();
+            let within = depth == matched && matched == folders.len();
             if within && part.starts_with(name) {
                 let mut behind = path[at + name.len()..].chars();
                 let (next, second) = (behind.next(), behind.next());
@@ -324,7 +328,8 @@ pub(super) fn names_catalog(named: &Text) -> bool {
             }
             match part {
                 "" | "." => {}
-                ".." if depth == 0 => outside = true,
+                // The path leaves the checkout's top, and no part behind leads back into it.
+                ".." if depth == 0 => return false,
                 ".." => {
                     matched -= usize::from(matched == depth);
                     depth -= 1;
