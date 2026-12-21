@@ -171,13 +171,90 @@ fn a_text_whose_descriptor_does_not_close_is_not_printed_whole() {
     let made = |name: &str| fs::File::create(scratch.0.join(name)).expect("the file is made");
     let line = "samples_sha256 0\n";
     let refused = |_: fs::File| Err(io::Error::other("refused at the close"));
-    let printed = command::printed(made("refused"), line, refused);
+    let printed = command::printed(made("refused"), line, fs::File::sync_data, refused);
     let printed = printed.map_err(|error| error.to_string());
     assert_eq!(printed, Err("refused at the close".to_owned()));
     let held = fs::read(scratch.0.join("refused")).expect("the file reads");
     assert_eq!(held, line.as_bytes());
-    let printed = command::printed(made("closed"), line, crate::fixtures::close);
+    let close = crate::fixtures::close;
+    let printed = command::printed(made("closed"), line, fs::File::sync_data, close);
     assert!(printed.is_ok(), "{printed:?}");
+}
+
+/// The words of `plan` on the fixture workload, written into `scratch`, and the plan they
+/// print.
+#[cfg(target_os = "linux")]
+fn plan_words(scratch: &Scratch) -> (Vec<std::ffi::OsString>, String) {
+    let workload = written(&scratch.0, "workload.json", WORKLOAD);
+    let words = ["plan", "--workload"].map(std::ffi::OsString::from);
+    let rest = [workload.into_os_string(), "--run".into(), "case".into()];
+    (words.into_iter().chain(rest).collect(), PLAN.to_owned())
+}
+
+/// The command's body syncs the data of a standard output that is a regular file behind the
+/// write of its text: the close of the duplicate it writes through releases no open file, so
+/// the sync is the step that reports a write the file's storage refused. With a sync that
+/// fails, the body ends at exit 1 and names its text, the plan, though the file holds every
+/// byte of it; with the file's own sync it gives no error. A body that synced no regular file
+/// gives none for either.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_regular_file_whose_sync_fails_is_not_printed_whole() {
+    let scratch = Scratch::new("measure-drive-unsynced");
+    let (words, plan) = plan_words(&scratch);
+    let made = |name: &str| fs::File::create(scratch.0.join(name));
+    let refused = |_: &fs::File| Err(io::Error::other("refused at the sync"));
+    let close = crate::fixtures::close;
+    let told = command::told(&words, || made("unsynced"), refused, close);
+    let unsynced = "the plan is not printed whole: refused at the sync".to_owned();
+    assert_eq!(told, Err((1, unsynced)));
+    let held = fs::read_to_string(scratch.0.join("unsynced")).expect("the file reads");
+    assert_eq!(held, plan);
+    let told = command::told(&words, || made("synced"), fs::File::sync_data, close);
+    assert_eq!(told, Ok(()));
+    let held = fs::read_to_string(scratch.0.join("synced")).expect("the file reads");
+    assert_eq!(held, plan);
+}
+
+/// A pipe takes no sync: its descriptor is no regular file, and a sync of it fails where the
+/// text has been written whole. A print to the writing end of a pipe, with a sync that fails
+/// wherever it is called, gives no error, and the reading end gives the text. A print that
+/// synced whatever its descriptor names gives the sync's error.
+#[test]
+fn a_pipe_is_printed_with_no_sync() {
+    use std::io::Read as _;
+    use std::os::fd::OwnedFd;
+    let (mut reader, writer) = io::pipe().expect("a pipe");
+    let line = "samples_sha256 0\n";
+    let refused = |_: &fs::File| Err(io::Error::other("a pipe was synced"));
+    let out = fs::File::from(OwnedFd::from(writer));
+    let printed = command::printed(out, line, refused, crate::fixtures::close);
+    assert!(printed.is_ok(), "{printed:?}");
+    let mut held = String::new();
+    reader.read_to_string(&mut held).expect("the pipe reads");
+    assert_eq!(held, line);
+}
+
+/// The command's body hands its print the closer it was given and turns that closer's
+/// failure into its exit status: with a file that takes the plan and a closer that fails, the
+/// body ends at exit 1 and names the plan as not printed whole. A body that handed the print
+/// another closer, or read no result of it, ends at exit 0.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_entry_gives_exit_1_where_the_close_of_its_output_fails() {
+    let scratch = Scratch::new("measure-drive-unclosed");
+    let (words, plan) = plan_words(&scratch);
+    let path = scratch.0.join("unclosed");
+    let refused = |_: fs::File| Err(io::Error::other("refused at the close"));
+    let told = command::told(
+        &words,
+        || fs::File::create(&path),
+        fs::File::sync_data,
+        refused,
+    );
+    let unclosed = "the plan is not printed whole: refused at the close".to_owned();
+    assert_eq!(told, Err((1, unclosed)));
+    assert_eq!(fs::read_to_string(&path).expect("the file reads"), plan);
 }
 
 /// A plan names the workload file it was made from, and the tape's header the one the tape was

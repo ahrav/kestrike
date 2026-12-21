@@ -14,12 +14,14 @@ use std::path::{Path, PathBuf};
 
 use super::run::{MARKS, numbered};
 use super::{NAME, driven, gate, record, rows, schedule};
+use crate::fixtures::close;
 use crate::measure::input;
 use crate::measure::reader::{self, Value};
 use crate::measure::sha256;
 use crate::measure::targets::Targets;
 use crate::measure::workload::Workload;
 use crate::stream::{block_file_size_signal, catch_file_size_signal};
+use crate::tools::measure_drive::printed;
 
 const FILE_MAX_BYTES: u64 = 1 << 20;
 const SAMPLES_MAX_BYTES: u64 = 1 << 33;
@@ -154,7 +156,9 @@ the entry of a record the command removed.
 Exit 0 once the lines are written whole. Exit 1 for an input refused or unread and for a record
 not written, with standard output empty. Exit 2 for a usage fault, a target other than 64-bit
 Linux on x86-64 or aarch64, or a SIGXFSZ that cannot be caught. Exit 3 where a write of the lines
-returns an error; standard output may then hold part of them, and a record that --record created
+returns an error, or, where standard output is a regular file, the sync of that file's data
+behind the write or the close behind that; standard output may then hold part or all of the
+lines, and a record that --record created
 stands.
 The command catches SIGXFSZ, so a write that a soft file size limit stops returns its error: a
 record at the limit is exit 1 and lines at it are exit 3.
@@ -209,15 +213,34 @@ pub(crate) fn entered(args: &[OsString], catch: fn() -> io::Result<()>) -> u8 {
     for line in &ended.err {
         let _ = writeln!(err, "{line}");
     }
-    if ended.out.is_empty() {
-        return ended.code;
+    // The lines go to a duplicate of the descriptor, as the driver's command prints its text.
+    let out = || io::stdout().as_fd().try_clone_to_owned().map(File::from);
+    let (code, note) = settled(&ended, out, File::sync_data, close);
+    if let Some(note) = note {
+        let _ = writeln!(err, "{note}");
     }
-    let out = io::stdout().as_fd().try_clone_to_owned();
-    match out.and_then(|out| File::from(out).write_all(ended.out.as_bytes())) {
-        Ok(()) => ended.code,
+    code
+}
+
+/// The exit status of a run that ended as `ended`, behind the print of its lines: they go
+/// through the driver's command's `printed` to the file `out` gives, with `sync` and `close`
+/// as that print's two steps behind its write. A run that gives no line asks for no file and
+/// keeps its status. Lines printed whole keep it as well; where `out` gives no file or the
+/// write, the sync or the close fails, the status is 3, with the line for standard error.
+pub(super) fn settled(
+    ended: &Ended,
+    out: impl FnOnce() -> io::Result<File>,
+    sync: impl FnOnce(&File) -> io::Result<()>,
+    close: impl FnOnce(File) -> io::Result<()>,
+) -> (u8, Option<String>) {
+    if ended.out.is_empty() {
+        return (ended.code, None);
+    }
+    match out().and_then(|out| printed(out, &ended.out, sync, close)) {
+        Ok(()) => (ended.code, None),
         Err(error) => {
-            let _ = writeln!(err, "{NAME}: the lines are not written whole: {error}");
-            3
+            let note = format!("{NAME}: the lines are not written whole: {error}");
+            (3, Some(note))
         }
     }
 }

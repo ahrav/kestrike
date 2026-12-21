@@ -75,7 +75,9 @@ A workload file and a plan are read up to 1 MiB and a tape up to 4 GiB.
 Exit 0 where the plan is printed, or the samples file closed and its line is printed. Exit 1
 where the driver stopped ahead of the closing line or the samples file did not take every byte,
 with the samples file left as the driver wrote it, where the file is not synced, read for its
-digest and closed, or where the plan or the line samples_sha256 is not printed whole. Exit 2 for a
+digest and closed, or where the plan or the line samples_sha256 is not printed whole: a write of
+it fails, or, where standard output is a regular file, the sync of that file's data behind the
+write, or the close behind that. Exit 2 for a
 usage fault, an input that is
 refused or unread, a samples file that is not created (an entry at the path of --samples, or a
 directory of that path that takes no new file), a target other than 64-bit Linux on x86-64 or
@@ -229,15 +231,23 @@ fn digest(mut file: &File) -> io::Result<String> {
     }
 }
 
-/// Writes `text` to `out` and closes `out` through `close`, with both results read: a
-/// filesystem may report at a descriptor's close a write that it took and then refused, so a
-/// text is printed whole only behind a close that reports no error.
-pub(super) fn printed(
+/// Writes `text` to `out`, syncs the data of `out` through `sync` where `out` is a regular
+/// file by its descriptor's own kind, and closes `out` through `close`, with each result read.
+/// `out` is a duplicate of standard output: the descriptor it was made from still holds the
+/// open file, so the duplicate's close releases nothing and reports no write that a
+/// filesystem took and then refused, which the sync does report. A text is printed whole only
+/// behind a sync and a close that report no error. A pipe, a terminal and a device take no
+/// sync.
+pub(crate) fn printed(
     mut out: File,
     text: &str,
+    sync: impl FnOnce(&File) -> io::Result<()>,
     close: impl FnOnce(File) -> io::Result<()>,
 ) -> io::Result<()> {
     out.write_all(text.as_bytes())?;
+    if out.metadata()?.is_file() {
+        sync(&out)?;
+    }
     close(out)
 }
 
@@ -253,14 +263,36 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
         let _ = writeln!(err, "{NAME}: SIGXFSZ cannot be caught: {error}");
         return 2;
     }
-    let (os, arch) = (std::env::consts::OS, std::env::consts::ARCH);
-    let word = match input::admit(os, arch, args, arguments) {
-        Ok(word) => word,
-        Err(reason) => {
-            let _ = writeln!(err, "{NAME}: {reason}\n{USAGE}");
-            return 2;
+    // The text goes to a duplicate of the descriptor: the standard library's handle takes a
+    // write to a descriptor that is open for no writing as done.
+    let out = || io::stdout().as_fd().try_clone_to_owned().map(File::from);
+    match told(args, out, File::sync_data, close) {
+        Ok(()) => 0,
+        Err((status, reason)) => {
+            let _ = writeln!(err, "{NAME}: {reason}");
+            status
         }
-    };
+    }
+}
+
+/// What [`run`] does behind the catch of SIGXFSZ: reads the words, makes the text of the
+/// word, and prints it through [`printed`] to the file `out` gives, with `sync` and `close` as
+/// that print's two steps behind its write.
+///
+/// # Errors
+///
+/// The exit status and the reason for standard error: 2 with the usage for words outside it,
+/// the status of a text that is not made, and 1 for a text that is not printed whole, where
+/// `out` gives no file or the write, the sync or the close fails.
+pub(super) fn told(
+    args: &[OsString],
+    out: impl FnOnce() -> io::Result<File>,
+    sync: impl FnOnce(&File) -> io::Result<()>,
+    close: impl FnOnce(File) -> io::Result<()>,
+) -> Result<(), (u8, String)> {
+    let (os, arch) = (std::env::consts::OS, std::env::consts::ARCH);
+    let word = input::admit(os, arch, args, arguments);
+    let word = word.map_err(|reason| (2, format!("{reason}\n{USAGE}")))?;
     // What the word gives standard output, with the name of that text for a failed write.
     let (text, what) = match &word {
         Word::Plan { workload, run } => {
@@ -273,18 +305,7 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
             samples,
         } => (dry(plan, tape, samples), "the line samples_sha256"),
     };
-    let done = text.and_then(|text| {
-        // The text goes to a duplicate of the descriptor: the standard library's handle takes
-        // a write to a descriptor that is open for no writing as done.
-        let out = io::stdout().as_fd().try_clone_to_owned();
-        let printed = out.and_then(|out| printed(File::from(out), &text, close));
-        printed.map_err(|error| (1, format!("{what} is not printed whole: {error}")))
-    });
-    match done {
-        Ok(()) => 0,
-        Err((status, reason)) => {
-            let _ = writeln!(err, "{NAME}: {reason}");
-            status
-        }
-    }
+    let text = text?;
+    let printed = out().and_then(|out| printed(out, &text, sync, close));
+    printed.map_err(|error| (1, format!("{what} is not printed whole: {error}")))
 }

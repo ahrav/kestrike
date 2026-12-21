@@ -13,7 +13,7 @@ use super::super::fixtures::{
     held, latencies, member, number, recorded, rows, text, with, workload,
 };
 use super::super::rows::ROWS;
-use super::{cleared, created, ended};
+use super::{Ended, cleared, created, ended, settled};
 use crate::json::{self, Value};
 use crate::measure::workload::Workload;
 
@@ -1271,6 +1271,33 @@ fn a_saturation_row_that_states_one_more_than_its_stamps_admit_is_refused() {
     let mut above = wide.clone();
     above[at] = with(&wide[at], 11, 5);
     refused(&desk, &above, &off_its_bounds(at, 5, [4, 4]));
+}
+
+/// The command's body hands the print of its lines the closer it was given and turns that
+/// closer's failure into its exit status: with a file that takes the lines and a closer that
+/// fails, a run that ended at exit 0 ends at exit 3 with the line that the lines are not
+/// written whole, though the file holds them, and with the crate's own close it keeps exit 0.
+/// A body that wrote the lines and read no close keeps exit 0 for both.
+#[test]
+fn the_entry_gives_exit_3_where_the_close_of_its_output_fails() {
+    let desk = Desk::new();
+    let ended = Ended {
+        code: 0,
+        out: "MEASURE {}\n".to_owned(),
+        err: Vec::new(),
+    };
+    let path = desk.path("lines");
+    let refused = |_: File| Err(io::Error::other("refused at the close"));
+    let unclosed = settled(&ended, || File::create(&path), File::sync_data, refused);
+    let note = "measure-pair: the lines are not written whole: refused at the close";
+    assert_eq!(unclosed, (3, Some(note.to_owned())));
+    assert_eq!(
+        fs::read_to_string(&path).expect("the file reads"),
+        ended.out
+    );
+    let close = crate::fixtures::close;
+    let closed = settled(&ended, || File::create(&path), File::sync_data, close);
+    assert_eq!(closed, (0, None));
 }
 
 /// The place of the first steady miss of `lines`, whose fill stands on the row behind it.
