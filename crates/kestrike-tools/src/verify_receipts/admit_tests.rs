@@ -2,10 +2,11 @@
 //! whose root is two directories above `CARGO_MANIFEST_DIR`, beside that checkout's inventory and
 //! catalog with the case's edits.
 //! A sparse catalog keeps the scratch directory small at both `READ_LIMIT` and `READ_LIMIT + 1`.
-//! The two cases of the Quint upload, the case of its path list and the case of the `blocked`
-//! mapping, read a scratch top that holds a workflow and a Quint declaration alone, and the
-//! second removes the declaration for its last answers. The case of the path list reads the
-//! checkout's workflow first.
+//! The two cases of the Quint upload's answer, the case of its path list and the case of the
+//! `blocked` mapping, read a scratch top that holds a workflow and a Quint declaration alone,
+//! and the second removes the declaration for its last answers. The case of the path list reads
+//! the checkout's workflow first. The case of the list as the runner and the upload action read
+//! it reads a scratch top that holds a workflow alone.
 
 use std::ffi::CString;
 use std::fs::{self, File, OpenOptions};
@@ -616,6 +617,21 @@ fn quint_workflow(paths: &[&str]) -> String {
     format!("{AHEAD_OF_LIST}{listed}{BEHIND_LIST}")
 }
 
+/// A workflow whose `evidence-quint` upload lists the text `list`, each of its lines at the
+/// committed list's indentation. A list that ends with a newline has behind it what stands
+/// behind the list in the committed workflow, and a list that ends with none ends the file.
+fn listed_workflow(list: &str) -> String {
+    let mut workflow = AHEAD_OF_LIST.to_owned();
+    for line in list.split_inclusive('\n') {
+        workflow.push_str("            ");
+        workflow.push_str(line);
+    }
+    if list.ends_with('\n') {
+        workflow.push_str(BEHIND_LIST);
+    }
+    workflow
+}
+
 /// The admission reads the upload of the Quint join's evidence by the text of its path list
 /// alone: the leading run of lines that open with an expression, which every planted list is.
 /// It answers that the list names the shard runs' directory where a line names the directory
@@ -718,6 +734,55 @@ fn the_admission_lists_the_quint_records_as_saved_join_only_until_the_upload_lis
                 .to_owned()
         )
     );
+}
+
+/// The admission answers for a path list as the workflow's runner and the upload action read
+/// it, in three forms. A final entry that ends the file with no newline is an entry, behind
+/// another entry and alone. An expression ends at its first `}}` outside a single-quoted
+/// string, on whichever line that stands: a line inside a quoted string is no entry, whether
+/// the leading expression or one behind a name holds the string, and the name is what stands
+/// behind the expression's end on that end's line. The action trims a listed line as
+/// JavaScript's `trim` does, which drops U+FEFF and keeps U+0085. The row that holds a
+/// character of two bytes ahead of the `}}` holds the name to a byte offset.
+#[test]
+fn the_admission_reads_a_path_list_as_the_runner_and_the_upload_action_read_it() {
+    let scratch = Scratch::new("verify-receipts-admit");
+    let workflow = scratch.0.join(WORKFLOW);
+    fs::create_dir_all(workflow.parent().expect("a directory")).expect("the directory is made");
+    let lists = [
+        (
+            "${{ env.EVIDENCE }}/receipt.json\n${{ env.EVIDENCE }}/shards",
+            true,
+        ),
+        ("${{ env.EVIDENCE }}/shards", true),
+        (
+            "${{ format('{0}\n${{ env.EVIDENCE }}/shards\n', env.EVIDENCE) }}/receipt.json\n",
+            false,
+        ),
+        (
+            "${{ format('{0}\n${{ env.EVIDENCE }}/shards\n${{ ', env.EVIDENCE) }}/receipt.json\n",
+            false,
+        ),
+        (
+            "${{ env.EVIDENCE }}/receipt.json${{ format('\n${{ env.EVIDENCE }}/shards\n${{ ') }}\n",
+            false,
+        ),
+        ("${{ format('}}\n${{ ', env.EVIDENCE) }}/shards\n", true),
+        ("${{ env.EVIDENCE }}/shards\u{feff}\n", true),
+        ("${{ env.EVIDENCE }}/shards\u{85}\n", false),
+        ("${{ env.EVIDENCE || '\u{e9}' }}/shards\n", true),
+    ];
+    let mut differing = Vec::new();
+    for (list, answered) in lists {
+        fs::write(&workflow, listed_workflow(list)).expect("the workflow is written");
+        let said = quint_shards_uploaded(&scratch.0).map_err(|fault| fault.to_string());
+        if said != Ok(answered) {
+            differing.push(format!(
+                "{list:?} answers {said:?} where {answered} is right"
+            ));
+        }
+    }
+    assert!(differing.is_empty(), "{differing:#?}");
 }
 
 /// The admission holds the `blocked` mapping of the Quint declaration to the lane's own
