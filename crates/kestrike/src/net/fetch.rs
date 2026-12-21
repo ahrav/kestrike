@@ -953,11 +953,10 @@ impl<'p> FetchCore<'p> {
                 .map_or(fetch.base, |index| index + 1);
         }
         advance(fetch, window, &self.marked, id);
-        // Fragments held before START may stand above a missing base; binding the manifest fixes the base, so the gap opens here, and the ACK that binds the manifest names a base those fragments passed.
+        // Fragments held before START may stand above a missing base; binding the manifest fixes the base, so the gap opens here, and the ACK queued above for the binding names a base those fragments passed.
         fetch.track_gap(now_us);
         if fetch.name_passed(now_us) {
             self.report.gap_acks += 1;
-            self.marked.set(id.slot());
         }
         self.retime(id.slot(), fetch);
     }

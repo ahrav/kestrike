@@ -2761,9 +2761,8 @@ fn a_base_passed_on_its_flow_is_named_at_the_passing_fragment() {
     assert_eq!(
         (passed.kind, passed.index, passed.offset),
         (Kind::Ack, 1, 0b111),
-        "fragment 4 passed the base by GAP_PASSED places"
+        "fragment 4 lies three places above the base"
     );
-    assert_eq!(GAP_PASSED, 3);
     assert_eq!(client.report().gap_acks, 1);
     deliver_at(&mut client, &pool, crc, SESSION, &start, 5, 40);
     assert_eq!(
