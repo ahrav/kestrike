@@ -617,17 +617,20 @@ const REPORT_DETACHED: (u32, u32, u32, u32, u32) = (7, 0, 1, 1, 0);
 /// A Report timed out at its deadline keeps its slot and its quarantined buffer through a poll in which the device
 /// completes nothing and until its late terminal. The device copied a well-formed Report into the command's buffer,
 /// and the late terminal carries the status and no report error and establishes no Report evidence, before or
-/// after it.
+/// after it. The table's report counts the Report among its reservation commands from its submit to the timeout,
+/// and not behind it.
 #[test]
 fn a_report_timeout_keeps_custody_until_its_certified_late_terminal() {
     let arena = arena();
     let mut table = table(&arena, "scripted:report-deadline");
     assert_eq!(report_custody(&table, &arena), REPORT_IDLE);
+    assert_eq!(table.report().reservations, 0);
     SCRIPT.with_borrow_mut(|s| s.report_bytes = report(1));
     let token = table
         .submit_reservation(ReservationCommand::Report { not_before: 0 }, 0)
         .unwrap();
     assert_eq!(report_custody(&table, &arena), REPORT_ATTACHED);
+    assert_eq!(table.report().reservations, 1, "the attached Report");
     assert!(table.timeout_report(token));
     assert!(!table.timeout_report(token));
     assert_eq!(
@@ -636,6 +639,7 @@ fn a_report_timeout_keeps_custody_until_its_certified_late_terminal() {
     );
     assert_eq!(arena.report(PoolKind::Reservation).quarantined, 1);
     assert_eq!(report_custody(&table, &arena), REPORT_DETACHED);
+    assert_eq!(table.report().reservations, 0, "the timed-out Report");
     let mut out = Vec::with_capacity(8);
     SCRIPT.with_borrow_mut(|s| s.poll.push_back((0, false)));
     assert_eq!(
@@ -691,6 +695,7 @@ fn a_report_timeout_keeps_custody_until_its_certified_late_terminal() {
     assert!(table.refused_report(token).is_none());
     assert_eq!(table.report().free_slots, 8);
     assert_eq!(table.report().abandoned, 0);
+    assert_eq!(table.report().reservations, 0, "the late terminal");
     out.clear();
     assert_eq!(
         report_custody(&table, &arena),
@@ -702,6 +707,83 @@ fn a_report_timeout_keeps_custody_until_its_certified_late_terminal() {
         table.quiesce(&mut out),
         QuiesceProgress::Quiesced(Quiesced::AllReturned)
     );
+}
+
+/// The stopped drain ends a timed-out Report in every count of the table. The device fails with a Report
+/// outstanding, the Report times out at its deadline, and the table's report counts one abandoned command and no
+/// reservation command. The proven stop delivers the Report's terminal with no status, and the report then counts
+/// neither.
+#[test]
+fn the_stopped_drain_ends_a_timed_out_report_in_every_count_of_the_table() {
+    let arena = arena();
+    let mut table = table(&arena, "scripted:report-timeout-stop");
+    SCRIPT.with_borrow_mut(|s| s.poll.push_back((-libc::ENXIO, true)));
+    let token = table
+        .submit_reservation(ReservationCommand::Report { not_before: 0 }, 0)
+        .unwrap();
+    let mut out = Vec::with_capacity(8);
+    assert_eq!(table.poll(&mut out).delivered, 0);
+    assert!(table.timeout_report(token));
+    assert_eq!(
+        (table.report().abandoned, table.report().reservations),
+        (1, 0)
+    );
+    assert!(matches!(
+        table.quiesce(&mut out),
+        QuiesceProgress::Draining { outstanding: 1 }
+    ));
+    assert_eq!(
+        table.quiesce(&mut out),
+        QuiesceProgress::Quiesced(Quiesced::DeviceStopped)
+    );
+    assert!(
+        matches!(out.as_slice(), [Terminal::Reservation { token: ended, status: None, report_error: None }] if *ended == token),
+        "{out:?}"
+    );
+    assert_eq!(
+        (table.report().abandoned, table.report().reservations),
+        (0, 0),
+        "the drain ends the Report in both counts"
+    );
+    conservation(&table, &arena);
+}
+
+/// The table's count of timed-out Reports follows each Report by its own record. With an Acquire attached, a Report
+/// times out, and the table's report counts the Acquire alone among its reservation commands. The Acquire's
+/// terminal leaves none there and the Report abandoned. A second Report times out beside the first, and each late
+/// terminal, one a poll, ends one abandoned Report.
+#[test]
+fn each_timed_out_report_leaves_the_table_s_reservation_count_by_its_own_record() {
+    let arena = arena();
+    let mut table = table(&arena, "scripted:report-timeout-walk");
+    let counts = |table: &CommandTable<'_, SpdkDisk<'_, Scripted>>| {
+        let report = table.report();
+        (report.abandoned, report.reservations)
+    };
+    table
+        .submit_reservation(ReservationCommand::Acquire { current: key(1) }, 0)
+        .unwrap();
+    let first = table
+        .submit_reservation(ReservationCommand::Report { not_before: 1 }, 1)
+        .unwrap();
+    assert!(table.timeout_report(first));
+    assert_eq!(counts(&table), (1, 1), "the Acquire attached");
+    let mut out = Vec::with_capacity(8);
+    SCRIPT.with_borrow_mut(|s| s.finished.push_back(1));
+    assert_eq!(table.poll(&mut out).delivered, 1);
+    assert_eq!(counts(&table), (1, 0), "the Acquire's terminal");
+    let second = table
+        .submit_reservation(ReservationCommand::Report { not_before: 2 }, 2)
+        .unwrap();
+    assert!(table.timeout_report(second));
+    assert_eq!(counts(&table), (2, 0), "two timed-out Reports");
+    SCRIPT.with_borrow_mut(|s| s.finished.push_back(1));
+    assert_eq!(table.poll(&mut out).delivered, 1);
+    assert_eq!(counts(&table), (1, 0), "the first late terminal");
+    assert_eq!(table.poll(&mut out).delivered, 1);
+    assert_eq!(counts(&table), (0, 0), "the second late terminal");
+    drop(out);
+    conservation(&table, &arena);
 }
 
 #[test]
@@ -2188,6 +2270,21 @@ fn report_timeout_refuses_other_command_kinds_and_cancelled_report_recycles_at_t
         .unwrap();
     out.clear();
     assert_eq!(table.poll(&mut out).delivered, 1);
+    conservation(&table, &arena);
+    out.clear();
+    let late = table
+        .submit_reservation(ReservationCommand::Report { not_before: 3 }, 3)
+        .unwrap();
+    table.cancel(late).unwrap();
+    let counts = |table: &CommandTable<'_, SpdkDisk<'_, Scripted>>| {
+        let report = table.report();
+        (report.abandoned, report.reservations)
+    };
+    assert_eq!(counts(&table), (1, 1), "a cancelled Report");
+    assert!(table.timeout_report(late));
+    assert_eq!(counts(&table), (1, 0), "its timeout behind the cancel");
+    assert_eq!(table.poll(&mut out).delivered, 1);
+    assert_eq!(counts(&table), (0, 0), "its terminal");
     conservation(&table, &arena);
 }
 

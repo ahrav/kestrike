@@ -98,11 +98,12 @@ pub struct Header {
     /// The highest heartbeat sequence the sender received from the receiving host, in the receiving host's boot
     /// `ack_boot`.
     pub ack: u64,
-    /// Device commands the sender completed since boot.
+    /// Payload and metadata device commands that ended at the sender since boot, done or failed.
     pub io: u64,
     /// Requests the sender answered since boot.
     pub completions: u64,
-    /// Device commands and requests in flight at the sender when it built the heartbeat.
+    /// Requests, payload and metadata device commands, and Reports past their deadline, outstanding at the sender
+    /// when it built the heartbeat.
     pub pending: u64,
     /// The receiving host's boot nonce from the heartbeat `ack` names; all zero when the sender received none.
     pub ack_boot: [u8; 16],

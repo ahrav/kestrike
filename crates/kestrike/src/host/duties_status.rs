@@ -257,16 +257,22 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         let label = linking.linked.ended;
         let observed = self.observed();
         let authority = owner.authority_report();
-        let reads = owner.volume_report();
-        let commands = owner.report().retained.commands;
+        let volume = owner.volume_report();
+        let retained = owner.report().retained;
         let status = Status {
             tenure: Some(authority.tenure),
             target: self.target,
             report_age_us: authority.report_age_us,
             read_age_us: authority.freshness_age_us,
-            io: reads.reads_done + reads.reads_failed + reads.writes_done + reads.writes_failed,
+            io: volume.reads_done
+                + volume.reads_failed
+                + volume.writes_done
+                + volume.writes_failed
+                + volume.metadata_done
+                + volume.metadata_failed,
             completions: owner.answered(),
-            pending: u64::from(commands) + u64::from(owner.census().live()),
+            pending: u64::from(retained.commands - retained.reservations)
+                + u64::from(owner.census().live()),
             entry: owner.report_entry_at(authority, now, &observed),
             ended: label,
             ..Status::idle(

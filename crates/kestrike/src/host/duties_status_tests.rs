@@ -524,10 +524,11 @@ fn a_linked_turn_reads_the_serving_clock_once_for_a_status_and_never_between_sta
 }
 
 /// The status's request counts carry the heartbeat's meaning: `completions` counts answered requests and `pending`
-/// the device commands and the requests in flight. While the device holds a GET's read, the request is unanswered:
-/// `completions` reads zero, though the owner handled the session's datagrams and the GET's, and `pending` counts
-/// the request beside the commands the owner's table holds, which the owner's retained census gives at the same
-/// turn. Once the client holds the complete object, `completions` reads one.
+/// the payload and metadata commands and the requests in flight. While the device holds a GET's read, the request is
+/// unanswered: `completions` reads zero, though the owner handled the session's datagrams and the GET's, and
+/// `pending` counts the request beside the payload and metadata commands at the device, which the volume's report
+/// gives at the same turn. Once the client holds the complete object, `completions` reads one and `io` counts the
+/// read among the commands the same turn's report counts as ended.
 #[test]
 fn a_status_counts_an_answered_request_once_and_a_held_one_in_flight() {
     staged(|mut stage| {
@@ -538,9 +539,9 @@ fn a_status_counts_an_answered_request_once_and_a_held_one_in_flight() {
         });
         let control = stage.rounds.control.clone();
         let sent = Cell::new(None);
-        let held = Cell::new(None::<(Status, u32)>);
+        let held = Cell::new(None::<(Status, u64)>);
         let fetched = Cell::new(false);
-        let answered = Cell::new(None::<Status>);
+        let answered = Cell::new(None::<(Status, VolumeReport)>);
         let (served, _) = stage.serve_until(
             |rounds, _, stop| {
                 if held.get().is_none() {
@@ -566,10 +567,10 @@ fn a_status_counts_an_answered_request_once_and_a_held_one_in_flight() {
                 };
                 if held.get().is_none() {
                     if sent.get().is_some() && control.pending() > 0 {
-                        held.set(Some((status, owner.report().retained.commands)));
+                        held.set(Some((status, outstanding(&owner.volume_report()))));
                     }
                 } else if fetched.get() && answered.get().is_none() {
-                    answered.set(Some(status));
+                    answered.set(Some((status, owner.volume_report())));
                 }
                 exit
             },
@@ -577,15 +578,22 @@ fn a_status_counts_an_answered_request_once_and_a_held_one_in_flight() {
         assert_eq!(served.exit, Exit::Stopped);
         let (held, commands) = held.get().expect("a status with the read at the device");
         assert_eq!(held.completions, 0, "no request is answered yet");
+        assert!(commands > 0, "the read stands at the device");
         assert_eq!(
             held.pending,
-            u64::from(commands) + 1,
-            "the commands the owner's table holds and the one GET"
+            commands + 1,
+            "the payload and metadata commands at the device and the one GET"
         );
-        let answered = answered
+        let (answered, report) = answered
             .get()
             .expect("a status after the client's COMPLETE");
         assert_eq!(answered.completions, 1, "the one GET, answered once");
+        assert!(report.reads_done > 0, "the GET's read ended: {report:?}");
+        assert_eq!(
+            answered.io,
+            ended(&report),
+            "each payload and metadata command the same turn's report counts as ended: {report:?}"
+        );
     });
 }
 

@@ -218,13 +218,20 @@ pub struct Status {
     pub report_age_us: Option<u64>,
     /// `read_age_us` is the tenure's freshness-clock age, which a heartbeat entry carries as its read age.
     pub read_age_us: Option<u64>,
-    /// `io` counts the completed device commands of the tenure's attach.
+    /// `io` counts the payload and metadata commands of the owner's command table that ended in the tenure's
+    /// attach, done or failed, each once at its end. A reservation command (the serving machine's Report, the
+    /// reclaim's preempt, the gate's Register and Acquire) moves neither `io` nor `pending` while the table holds it
+    /// attached. The serving machine submits a Report each period whatever the owner serves, so `io` rises only
+    /// where a payload or metadata command ended, and an owner with no such command, no live request and no Report
+    /// past its deadline reads `pending` at 0.
     pub io: u64,
     /// `completions` counts the requests the owner answered in the tenure, each once at its answer, which a
     /// heartbeat header carries as its completions.
     pub completions: u64,
-    /// `pending` counts the device commands the owner's table holds pending or abandoned and the owner's live
-    /// requests, which a heartbeat header carries as its pending count.
+    /// `pending` counts the payload and metadata commands the owner's command table holds pending or abandoned and
+    /// the owner's live requests, which a heartbeat header carries as its pending count. A Report the table
+    /// detached at its deadline counts in it from the detach until its late terminal or the stop, so an idle owner
+    /// whose device answers no Report carries work pending beside counts that stand still.
     pub pending: u64,
     pub entry: Option<VolumeEntry>,
     /// `ended` labels the exit that ended the process's last incarnation.

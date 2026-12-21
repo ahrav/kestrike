@@ -414,8 +414,10 @@ pub struct RetainedCensus {
     /// among them.
     pub buffers: u32,
     /// Device commands the volume's table still owns: accepted, reserved by a submit whose driver call never
-    /// returned, or cancelled and awaiting their terminal.
+    /// returned, or cancelled and awaiting their terminal, a Report timed out at its deadline among the last.
     pub commands: u32,
+    /// The reservation commands among `commands`, less each Report timed out at its deadline.
+    pub reservations: u32,
     /// Receive-pool buffers that are not free: leased to the owner, posted to the device, or retired.
     pub packets: u32,
 }
@@ -1678,6 +1680,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             retained: RetainedCensus {
                 buffers: self.volume.held_buffers(),
                 commands: table.pending + table.abandoned,
+                reservations: table.reservations,
                 packets: self.receive.not_free(),
             },
             ..self.report
