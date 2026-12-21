@@ -673,6 +673,7 @@ impl ServeCore {
     /// Construction charges [`charge`](Self::charge) bytes beyond the namespace.
     /// A request holds at most `read_ahead` read commands beyond its current one.
     /// At most `read_backed` GET records are live at once, the count the caller's read records and response buffers back; a count of the table's slots or more leaves admission to the namespace alone.
+    /// The core alone admits and releases the GET records of its namespace, and its count of live GET records holds only under that.
     ///
     /// # Errors
     ///

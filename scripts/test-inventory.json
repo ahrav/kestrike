@@ -3325,6 +3325,7 @@
             "net::owner_tests::a_later_links_call_error_keeps_the_earlier_links_datagrams",
             "net::owner_tests::a_same_boot_session_replacement_ends_the_replaced_requests",
             "net::owner_tests::a_store_regression_observed_while_covering_withdraws_the_authority_in_that_call",
+            "net::owner_tests::a_volume_handed_over_with_a_read_waiting_for_its_grant_is_refused_with_every_response_buffer_free",
             "net::owner_tests::a_withheld_get_answers_missing_and_an_admitted_read_completes",
             "net::owner_tests::a_wrong_key_at_a_later_extent_answers_integrity_error_after_the_first_extent",
             "net::owner_tests::objects_at_every_named_size_read_back_exact_and_one_byte_over_a_cap_is_refused",
