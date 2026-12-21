@@ -565,6 +565,51 @@ fn a_report_the_driver_s_check_refused_opens_no_gate_whatever_its_rows_show() {
     assert_eq!((ran.summary.reports, ran.summary.unheld), (1, 1));
 }
 
+/// GATE-BEFORE-MEDIUM: a Report the driver's check passed opens no gate where the shared parser refuses its
+/// bytes. The Report here shows the own pair as the one holder and, under the own key, a second host identifier
+/// that holds nothing. The driver's check holds the rows of the own host identifier alone and passes it; the
+/// parser refuses a key under two host identifiers. The line prints that refusal and both rows, and the run
+/// submits no read or write.
+#[test]
+fn a_report_whose_key_stands_under_two_host_identifiers_opens_no_gate() {
+    let ran = ran(
+        "0000:d2:03.0",
+        1,
+        |own| {
+            let beside = Pair {
+                key: own.key,
+                ..foreign()
+            };
+            let rows = [(1, own), (2, beside)].map(|(cntlid, pair)| Registrant {
+                cntlid,
+                holder: pair == own,
+                pair,
+            });
+            SCRIPT.with_borrow_mut(|script| script.report_bytes = encode_report(2, &rows));
+        },
+        |_| {},
+    );
+    let reports = ran.opening("holder gate-report:");
+    assert_eq!(reports.len(), 1);
+    assert!(
+        reports[0].starts_with(
+            "holder gate-report: n 0 at-ms 800 check DuplicateKey generation 0 type 2 registrants 2 persist 0 rows 2 \
+             own-holds 1 | controller 0x0001 holds 1 host 09090909090909090909090909090909 key 0x0000000100000001 | \
+             controller 0x0002 holds 0 host 02020202020202020202020202020202 key 0x0000000100000001"
+        ),
+        "{reports:?}"
+    );
+    assert_eq!(
+        ran.summary.refused.as_deref(),
+        Some("the Report behind the Acquire does not show the own pair as the one holder")
+    );
+    SCRIPT.with_borrow(|script| {
+        assert!(script.media.is_empty(), "no write reached the medium");
+        assert_eq!(script.submits.len(), 3, "the gate's three commands alone");
+    });
+    assert_eq!((ran.summary.reports, ran.summary.unheld), (1, 1));
+}
+
 /// CHECKED-IO: a write that ends behind the run's bound is still read back. The conflict at reading 14 restarts
 /// lane 0's round with a write, so that lane's writes end where the other's reads do and its last write ends
 /// behind the bound; each write that ended in success still has its read, which matched.

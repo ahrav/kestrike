@@ -25,7 +25,7 @@ pub(super) fn named(pair: Pair) -> (String, String) {
 /// One extended Report: its bytes as the device wrote them, with the generation in bytes 0 to 3 and the
 /// persist-through-power-loss state in byte 9, and the registrants they list.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct Table {
+pub(crate) struct Table {
     pub(super) raw: Vec<u8>,
     pub(super) registrants: Vec<Registrant>,
     rtype: ReservationType,
@@ -37,7 +37,7 @@ impl Table {
     /// # Errors
     ///
     /// The refusal of the Report's parse.
-    pub(super) fn parse(
+    pub(crate) fn parse(
         raw: &[u8],
         limits: ReservationLimits,
         own: Pair,
@@ -101,7 +101,7 @@ impl Table {
 
     /// The gate value for `own` where the Report shows `own` as the one holder, its host ID on one row and every
     /// other registrant holding nothing: the check that opens a side's medium.
-    pub(super) fn fenced(&self, own: Pair, bounds: &Bounds) -> Option<Fenced> {
+    pub(crate) fn fenced(&self, own: Pair, bounds: &Bounds) -> Option<Fenced> {
         Fenced::restarted(&self.report(), own, &self.others(own), bounds).ok()
     }
 

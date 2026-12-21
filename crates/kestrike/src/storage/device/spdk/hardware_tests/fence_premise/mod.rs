@@ -154,7 +154,7 @@ mod issue;
 mod pace;
 mod reading;
 mod record;
-mod reserve;
+pub(super) mod reserve;
 mod scan;
 mod session;
 mod stamp;

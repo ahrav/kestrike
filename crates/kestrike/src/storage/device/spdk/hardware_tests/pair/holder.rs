@@ -10,10 +10,12 @@
 //!   a lane submits no further write and still reads back a write that ended, so every write that ended in
 //!   success has its read: checked, or counted as an error where the read did not end in success.
 //! - GATE-BEFORE-MEDIUM: the run submits no read or write until its own Register and Acquire ended with a success
-//!   status and a Report it took behind them passed the driver's identity check and shows its pair as the one
-//!   holder of a type-2 reservation, with one row of its host identifier. Other registrants that hold nothing are
-//!   printed and admitted: the non-holder's registration run leaves the other host's pair registered, and a later
-//!   holder run finds it there. A Report the driver's check refused prints its rows and admits nothing.
+//!   status and a Report it took behind them passed the driver's identity check and the shared parser's
+//!   validation and shows its pair as the one holder of a type-2 reservation, with one row of its host
+//!   identifier. Other registrants that hold nothing are printed and admitted: the non-holder's registration run
+//!   leaves the other host's pair registered, and a later holder run finds it there. A Report that the driver's
+//!   check or the parser refused prints its rows and admits nothing. The driver's check holds the rows of the own
+//!   host identifier alone, so the parser is what refuses a key that stands under two host identifiers.
 //! - EVERY-END-PRINTS: each command's end prints its own line with its raw status, as it is delivered. Once a
 //!   second the run prints the ends since the last such line, or since the serving began, with the longest time
 //!   that passed in them without an end, the driver's controller event and timeout reports, and submits a Report,
@@ -26,6 +28,7 @@ use std::time::Duration;
 use super::super::super::disk::SpdkDisk;
 use super::super::super::native::Native;
 use super::super::cell::tools::hex;
+use super::super::fence_premise::reserve::Table;
 use super::super::{PATIENCE, stop, teardown};
 use super::command::{Untabled, awaited, tabled};
 use super::lines::{Recorded, ending, event_field, register_fields, status_field};
@@ -33,11 +36,13 @@ use super::station::{Console, Station};
 use crate::bind::{Mappings, Metadata};
 use crate::failover::evidence::Pair;
 use crate::native::ArenaRegistration;
+use crate::storage::gate_fixture::bounds_of;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::writable_tests::bytes;
 use crate::storage::{
     BufferArena, CommandTable, CommandToken, ControllerEvent, DeviceRange, DeviceStatus, Fenced,
-    Operation, PoolKind, QuiesceProgress, Refusal, ReportError, ReservationCommand, Terminal,
+    Operation, PoolKind, QuiesceProgress, Refusal, ReportError, ReservationCommand,
+    ReservationLimits, Terminal,
 };
 
 /// The lanes of checked reads and writes, each over its own block.
@@ -198,6 +203,8 @@ struct Serving<'c, 'k, 'a, 'l, N: Native> {
     table: CommandTable<'a, SpdkDisk<'l, N>>,
     arena: &'a BufferArena<TestPlatform>,
     own: Pair,
+    /// The limits the run attached under, which the shared parser validates its Reports under.
+    limits: ReservationLimits,
     console: &'c mut Console<'k>,
     out: Vec<Terminal<'a>>,
     lanes: [Lane; LANES],
@@ -386,7 +393,7 @@ impl<'l, N: Native> Serving<'_, '_, '_, 'l, N> {
     }
 
     /// The gate (GATE-BEFORE-MEDIUM): Register, Acquire and a Report that shows the own pair as the one holder,
-    /// then the driver's medium admission for that pair.
+    /// then the driver's medium admission under the capability that Report grants the pair.
     fn gate(&mut self) -> Result<(), String> {
         let key = self.own.key;
         self.settled("register", ReservationCommand::Register { new: key })?;
@@ -395,21 +402,24 @@ impl<'l, N: Native> Serving<'_, '_, '_, 'l, N> {
         let (token, status, report_error) =
             self.settled("report", ReservationCommand::Report { not_before })?;
         let now = (self.console.clock)();
-        if !self.reported("gate-report", 0, now, token, Some((status, report_error))) {
+        let end = Some((status, report_error));
+        let Some(fenced) = self.reported("gate-report", 0, now, token, end) else {
             return Err(
                 "the Report behind the Acquire does not show the own pair as the one holder"
                     .to_owned(),
             );
-        }
-        self.table.admit_medium(&Fenced::assumed_for(self.own));
+        };
+        self.table.admit_medium(&fenced);
         Ok(())
     }
 
-    /// Prints the line of Report `n` under `word` and says whether it shows the own pair as the one holder: the
-    /// driver's identity check passed the Report and its bytes show the pair so. A Report the driver refused
-    /// prints its rows as the controller wrote them and shows nothing held, so it never opens the gate. `end`
-    /// is the Report command's status with the driver's identity refusal, or `None` for a Report that did not end
-    /// in a status.
+    /// Prints the line of Report `n` under `word` and returns the admission the Report grants the own pair, which
+    /// is `Some` exactly where the Report shows the pair as the one holder: the driver's identity check passed
+    /// it, the shared parser validated its bytes under the run's limits, and the validated Report and the rows of
+    /// its bytes both show the pair so. A Report the driver passed and the parser refused prints the parser's
+    /// refusal as its check, and one the driver refused prints that refusal; both print their rows as the
+    /// controller wrote them and show nothing held, so neither opens the gate. `end` is the Report command's
+    /// status with the driver's identity refusal, or `None` for a Report that did not end in a status.
     fn reported(
         &mut self,
         word: &str,
@@ -417,30 +427,41 @@ impl<'l, N: Native> Serving<'_, '_, '_, 'l, N> {
         now: Duration,
         token: CommandToken,
         end: Option<(DeviceStatus, Option<ReportError>)>,
-    ) -> bool {
+    ) -> Option<Fenced> {
         let succeeded = end.filter(|(status, _)| ending(*status) == "success");
         let bytes = match succeeded {
             Some((_, None)) => self.table.reservation_report(token),
             Some((_, Some(_))) => self.table.refused_report(token),
             None => None,
         };
-        // The driver checks only a Report that ended in success.
-        let check = match succeeded {
-            Some((_, None)) => "passed".to_owned(),
-            Some((_, Some(refusal))) => format!("{refusal:?}"),
-            None => "none".to_owned(),
+        // The driver checks only a Report that ended in success, and the parser reads only one that check passed.
+        let parsed = match (succeeded, bytes) {
+            (Some((_, None)), Some(bytes)) => Some(Table::parse(bytes, self.limits, self.own)),
+            _ => None,
+        };
+        let refusal = succeeded.and_then(|(_, refused)| refused).or_else(|| {
+            let parsed = parsed.as_ref()?;
+            parsed.as_ref().err().copied()
+        });
+        let check = match (succeeded, refusal) {
+            (_, Some(refusal)) => format!("{refusal:?}"),
+            (Some(_), None) => "passed".to_owned(),
+            (None, None) => "none".to_owned(),
         };
         let (fields, shown) = bytes.map_or(("unread".to_owned(), false), |bytes| {
             report_fields(bytes, self.own)
         });
-        let held = shown && matches!(succeeded, Some((_, None)));
+        let fenced = parsed
+            .and_then(Result::ok)
+            .filter(|_| shown)
+            .and_then(|table| table.fenced(self.own, &bounds_of(self.limits)));
         self.summary.reports += 1;
-        self.summary.unheld += u64::from(!held);
+        self.summary.unheld += u64::from(fenced.is_none());
         self.console.say(format!(
             "holder {word}: n {n} at-ms {} check {check} {fields}",
             now.as_millis()
         ));
-        held
+        fenced
     }
 
     /// What the driver recorded, with the table's reading of its loss.
@@ -697,6 +718,7 @@ pub(super) fn hold<N: Native>(
         table,
         arena,
         own,
+        limits,
         console,
         out: Vec::with_capacity(usize::from(depth)),
         lanes: [Lane {
