@@ -7246,3 +7246,6 @@ fn control_a_report_read_without_its_first_damage_or_hole_fails_the_attach_table
         );
     }
 }
+
+#[path = "outside_pool_tests.rs"]
+mod outside_pool_tests;
