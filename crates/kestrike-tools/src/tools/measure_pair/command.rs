@@ -70,9 +70,9 @@ driver's file is refused where two of its rows hold one order, where a row holds
 than the count of the file's rows ahead of it by their order, which counts from 0 through the
 load and the steady phase and passes over one order for each read-back of the closing line ahead
 of the saturation, where within a phase a row that
-started behind another holds a smaller order, and where a phase's greatest in_flight stands
-under the least count of requests in flight that the phase's stamps force or above the most
-that they admit.
+started behind another holds a smaller order, and where a row's in_flight stands under one more
+than the count of the rows of its phase admitted ahead of it that end behind its start, or above
+one more than the count of those that end at or behind its start.
 A driver's file is refused where its header or its rows differ from the tape of the workload
 file and the header's seed, where it holds another count of load rows or of steady GETs than
 that tape gives or other counts in its closing line than its rows give, where a row of a

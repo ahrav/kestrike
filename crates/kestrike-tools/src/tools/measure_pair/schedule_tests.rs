@@ -856,17 +856,17 @@ fn the_schedule_takes_each_file_the_form_allows() {
         .fold(base[last].clone(), |row, (place, stamp)| {
             with(&row, place, stamp)
         });
-    let lasting = edited(&base, |lines| {
+    let lasting = admitted(&edited(&base, |lines| {
         lines[last] = lasting;
         lines[closing] = counted(&base[closing], "end_us", |end| end + 10_000);
-    });
+    }));
     // In the phase that starts at `first`, the fifth row ends later, so three requests span
     // the start of the ninth, and the eighth starts and ends at that stamp.
     let ahead = |first: usize, longer: u64| {
         let stamp = |at: usize, place: usize| number(&base[at], place);
         let held = with(&base[first + 4], 2, stamp(first + 4, 2) + longer);
         let lines = edited(&base, |lines| lines[first + 4] = held);
-        instant(&lines, first + 7, stamp(first + 8, 1))
+        admitted(&instant(&lines, first + 7, stamp(first + 8, 1)))
     };
     let desk = Desk::new();
     let (fills, hit_rate) = (ROWS[4], ROWS[5]);
@@ -1268,7 +1268,7 @@ fn a_steady_get_tried_behind_the_end_of_a_retried_row_it_was_due_at_refuses_the_
         ),
         (base.clone(), "the fixture"),
     ] {
-        let ended = desk.lines(&lines, &[]);
+        let ended = desk.lines(&admitted(&lines), &[]);
         assert_eq!(ended.code, 0, "{what} is taken: {:?}", ended.err);
     }
 }
@@ -1333,7 +1333,7 @@ fn a_steady_get_tried_behind_an_end_behind_the_start_of_a_retried_row_refuses_th
         ),
         (base.clone(), "the fixture"),
     ] {
-        let ended = desk.lines(&lines, &[]);
+        let ended = desk.lines(&admitted(&lines), &[]);
         assert_eq!(ended.code, 0, "{what} is taken: {:?}", ended.err);
     }
 }
@@ -1408,7 +1408,8 @@ fn a_steady_get_first_tried_behind_two_ends_that_differ_refuses_the_file() {
         (due + 100, due + 300, "an end at the first attempt"),
         (due - 1, due + 200, "an end ahead of the intended send"),
     ] {
-        let ended = desk.lines(&ended_ahead(&base, trio, first, second), &[]);
+        let lines = admitted(&ended_ahead(&base, trio, first, second));
+        let ended = desk.lines(&lines, &[]);
         assert_eq!(ended.code, 0, "{what} is taken: {:?}", ended.err);
     }
 }
