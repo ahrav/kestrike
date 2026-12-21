@@ -1137,6 +1137,12 @@ impl Replay {
                 self.serve(run, Key::Replacement(shard_of(s)?), None)?;
             }
             ("abandon", "retire", "ok") if act == "write" => self.settle_write(run)?,
+            ("replacement", "latch", _) | ("create", "hold", _) if act == "write" => {
+                if matches!(run.op.pending(), Message::Read(key) if *key == shard) {
+                    self.serve(run, shard, None)?;
+                    self.settle_write(run)?;
+                }
+            }
             ("retire", "retire", "retire") if act == "write" => self.settle_write(run)?,
             ("retire", "settle", "settled") => self.settle_write(run)?,
             _ => {}
