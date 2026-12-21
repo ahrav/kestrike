@@ -600,11 +600,15 @@ const WHOLE: &str = r#"{"step": "rooted", "turns": [], "count": 0, "action": "st
 /// counted one in one statement: a script of one turn, a narrower action, a start of the
 /// case's own, reduced inputs, a depth nothing pins, a passed step other than the case's, a
 /// count that is not its turns', a turn the count leaves out, a member that lacks a statement,
-/// a null member, a member of another form, and no member. A case that applies a mutation,
+/// a member that holds a statement more, turns that are null beside a count of none, a null
+/// member, a member of another form, and no member. A case that applies a mutation,
 /// follows a recipe, samples or expects a violation is none whatever the listing states of its
 /// step. A reader that counts a step by its name, or by one statement of the member, counts
-/// one of the refused cases. A case that names no step counts as it did, whatever the listing
-/// states of the step the runner passes for it: a narrower action and no pinned depth here.
+/// one of the refused cases; one that reads the statements it knows and passes over a further
+/// one counts the member that holds one more, and one that takes turns that are no array as
+/// no turn counts the null turns. A case that names no step counts as it did, whatever the
+/// listing states of the step the runner passes for it: a narrower action and no pinned depth
+/// here.
 #[test]
 fn a_case_under_a_step_is_an_exhaustive_check_only_where_the_listing_states_its_search_whole() {
     let other = |old: &str, new: &str| {
@@ -612,7 +616,7 @@ fn a_case_under_a_step_is_an_exhaustive_check_only_where_the_listing_states_its_
         assert_ne!(stated, WHOLE, "{old}");
         stated
     };
-    let rows: [(&str, String, &str, bool); 16] = [
+    let rows: [(&str, String, &str, bool); 18] = [
         ("whole", WHOLE.to_owned(), "", true),
         (
             "scripted",
@@ -666,6 +670,18 @@ fn a_case_under_a_step_is_an_exhaustive_check_only_where_the_listing_states_its_
             false,
         ),
         ("partial", other(r#", "pinned": true"#, ""), "", false),
+        (
+            "further",
+            other(r#""pinned": true"#, r#""pinned": true, "fair": false"#),
+            "",
+            false,
+        ),
+        (
+            "unlisted-turns",
+            other(r#""turns": []"#, r#""turns": null"#),
+            "",
+            false,
+        ),
         ("unstated", "null".to_owned(), "", false),
         ("misstated", r#""whole""#.to_owned(), "", false),
         (

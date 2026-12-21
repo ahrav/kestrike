@@ -314,9 +314,14 @@ fn loss_safety_init() -> CaseFields {
     fields
 }
 
-/// A case that is no search states nothing, whatever wrapper it carries: the loss family's
-/// safety case over the root with no prefix, built by hand, states its member as a search, and
-/// the same fields as a type check, which the runner passes no step, state none.
+/// A case that is no search states nothing, whatever wrapper or step it carries: the loss
+/// family's safety case over the root with no prefix, built by hand, states its member as a
+/// search, and the same fields as a type check, which the runner passes no step, state none.
+/// The loss site holds a case to its generator's list, which holds no type check, so that row
+/// fails for no reading of the command. The rows that do are the detect site's, which states a
+/// case by its fields alone: a declaration that names the action `declareStep` states it as a
+/// search under `tlc` and under `simulate`, and states nothing as a type check or a replay. A
+/// member stated without a look at the case's command states the step for those two.
 #[test]
 fn a_case_that_is_no_search_states_nothing_whatever_wrapper_it_carries() {
     let mut fields = loss_safety_init();
@@ -330,6 +335,31 @@ fn a_case_that_is_no_search_states_nothing_whatever_wrapper_it_carries() {
     fields.command = Command::Typecheck;
     let typed = Case::try_from(fields).expect("the declaration is valid");
     assert_eq!(Stepped::of(&typed), None);
+
+    let declared = member("declareStep", &[], "declareStep", [true, false, false]);
+    let stated = [
+        Command::Tlc,
+        Command::Simulate,
+        Command::Typecheck,
+        Command::Replay,
+    ]
+    .map(|command| {
+        let mut fields = CaseFields::new("detect-stray");
+        fields.family = "detect".into();
+        fields.temporal = Some("declaredProgress".into());
+        fields.step = Some("declareStep".into());
+        fields.command = command;
+        let case = Case::try_from(fields).expect("the declaration is valid");
+        let stated = Stepped::of(&case).map(|stated| json::line(&stated.member(&case)));
+        (command, stated)
+    });
+    let expected = [
+        (Command::Tlc, Some(declared.clone())),
+        (Command::Simulate, Some(declared)),
+        (Command::Typecheck, None),
+        (Command::Replay, None),
+    ];
+    assert_eq!(stated, expected);
 }
 
 /// The loss site states a member for the cases the family's generator holds and for no other
