@@ -529,6 +529,57 @@ fn both_owners_hold_a_session_and_each_keys_requests_reach_its_slots_owner() {
     the_two_slot_history();
 }
 
+/// Each client poll calls the transport's reclaim once; an idle round also calls it once. A reclaim count equal to the round count therefore bounds each round to at most one client poll. Endpoint 1 identifies the client that completes the get.
+#[test]
+fn a_turn_polls_a_client_only_where_it_has_work_for_it() {
+    owners(0x2610, &two_slots(), 2, 2, |mut scene| {
+        scene.launch(0, (SHARDS[0], 1, 0));
+        scene.launch(1, (SHARDS[1], 1, 0));
+        scene.until(4_000, "both owners serve", |scene| {
+            scene.serves(0) && scene.serves(1)
+        });
+        for first in [100, 101] {
+            let put = scene.put(key(first), 1, &[first; 300]);
+            assert_eq!(put.outcome, Outcome::Published, "key {first}");
+        }
+        let reclaims = |scene: &Owners<'_>| scene.driver.transport(|mux| mux.reclaims);
+        // The puts' engine requests retire within these rounds.
+        for _ in 0..20 {
+            scene.round();
+        }
+        let before = reclaims(&scene);
+        for _ in 0..50 {
+            scene.round();
+        }
+        assert_eq!(
+            reclaims(&scene) - before,
+            50,
+            "a round with no operation polled both clients"
+        );
+        let (before, from) = (reclaims(&scene), scene.turn);
+        let get = scene.submit(key(101), Request::Get, &[], 400_000);
+        let ended = scene.end(get, 4_000);
+        assert_eq!(
+            (ended.outcome, ended.endpoint),
+            (Outcome::Complete, Some(1)),
+            "slot 1's get"
+        );
+        assert_eq!(
+            reclaims(&scene) - before,
+            scene.turn - from,
+            "a round of slot 1's get polled slot 0's client"
+        );
+        let get = scene.submit(key(100), Request::Get, &[], 400_000);
+        let ended = scene.end(get, 4_000);
+        assert_eq!(
+            (ended.outcome, ended.endpoint),
+            (Outcome::Complete, Some(0)),
+            "the get of the client that rested"
+        );
+        assert_eq!(ended.bytes(), [100; 300], "key 100 read other bytes");
+    });
+}
+
 /// The control: a router that tries the next slot's endpoints behind a slot's own sends the dark slot's requests to slot 0's owner, so they end by that owner in place of `OwnerUnavailable`.
 #[test]
 #[should_panic(expected = "a dark slot's Get ended otherwise")]

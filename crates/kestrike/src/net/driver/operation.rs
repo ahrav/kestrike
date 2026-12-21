@@ -450,6 +450,10 @@ impl Operation {
         Some(self.deadline_us)
     }
 
+    pub(super) fn engaged(&self) -> bool {
+        !matches!(self.engine, Engine::Idle)
+    }
+
     /// Whether the operation is an invalidate whose INVALIDATE no engine call has sent.
     pub(super) fn unsent(&self) -> bool {
         self.waiting() && matches!(self.request, Request::Invalidate { .. })

@@ -6,7 +6,7 @@
 //! - FILED BY PEER: a datagram reaches the [`Port`] of the endpoint whose index the transport attributed it to, and no other port. A datagram the transport attributed to no peer, or to a peer index at or above the endpoint count, is dropped at the receive and counted in the strangers.
 //! - EACH CLIENT SEES ITS ENDPOINT AS PEER 0: a port hands its client each datagram as from peer 0 and sends each of the client's datagrams to its own endpoint, so the engine client runs unchanged, one for each endpoint.
 //! - NO LEASE BEHIND A TURN: [`Hub::finish`] drops every lease a port did not take, so the hub holds no received lease between two turns, also for a client its turn did not poll.
-//! - Each client's poll calls the transport's reclaim, as a client over a transport of its own does: a port's reclaim is the transport's, one call a poll. What a call returns is the transport's to bound, so the hub gives the device's returns a call for each client's poll and no pace of its own.
+//! - Each client's poll calls the transport's reclaim, as a client over a transport of its own does: a port's reclaim is the transport's, one call a poll. What a call returns is the transport's to bound, so the hub gives the device's returns a call for each client's poll and no pace of its own. A turn that polls no client makes the call through [`Hub::reclaim`], so the device's returns have a call in every turn.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -144,6 +144,28 @@ impl<'m, D: Datagrams<'m>> Hub<'m, D> {
                 0
             }
         }
+    }
+
+    /// The iterator yields one endpoint index per filed datagram with a recorded peer.
+    pub(in crate::net) fn filed(&self) -> impl Iterator<Item = usize> + '_ {
+        let filing = &self.filing;
+        (0..filing.got)
+            .filter(|&at| filing.items[at].is_some())
+            .filter_map(|at| filing.meta[at].peer)
+            .map(|peer| usize::from(peer.0))
+    }
+
+    pub(in crate::net) fn failed(&self) -> bool {
+        self.failed.is_some()
+    }
+
+    pub(in crate::net) fn reclaim(&mut self) {
+        self.transport.reclaim();
+    }
+
+    #[cfg(test)]
+    pub(in crate::net) fn transport(&self) -> &D {
+        &self.transport
     }
 
     /// Ends the turn: drops every lease no port took.
