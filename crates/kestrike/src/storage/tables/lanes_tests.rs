@@ -6,6 +6,7 @@
 use std::sync::atomic::Ordering;
 
 use super::super::super::allocation::AllocationId;
+use super::super::super::budget::WorkBudget;
 use super::super::super::extent::ExtentLocator;
 use super::super::super::owner::{Pool, Storage};
 use super::super::super::owner_fixture::{Shape, storage_shaped_as};
@@ -94,7 +95,7 @@ fn serial(tables: &mut Tables<'_>, live: &Pool, restored: &Restored) {
     };
     tables.bind_naming(slot, restored.key, restored.expiry, naming);
     live.capture_insert(&capture, slot);
-    if tables.state.note_deadline(restored.expires_at_s) {
+    if tables.note_deadline(slot, restored.expires_at_s) {
         live.publish_deadline_bound(tables.state.earliest_deadline);
     }
     let installed =
@@ -231,6 +232,12 @@ fn snapshot(storage: &Storage<TestPlatform>) -> Vec<Vec<u64>> {
             .iter()
             .map(|&lifetime| u64::from(lifetime))
             .collect(),
+        // Each run's bound: a lane lowers its own runs as the one-at-a-time bind lowers its slot's.
+        tables
+            .deadline_runs
+            .iter()
+            .map(|&bound| u64::from(bound))
+            .collect(),
         atomics(tables.generations),
         atomics(tables.versions),
         atomics(tables.steps),
@@ -296,7 +303,7 @@ fn rounds(
 /// need the 64-slot alignment, and on 5,000 slots, whose free set has three levels, the lanes' tables equal the
 /// one-at-a-time install's in lane order: record words, locators, fingerprints, deadlines, policy links and domain,
 /// every free-set word of every level, tails, keys, portable pairs, generations, versions, insertion steps, the slot
-/// ledger, both deadline bounds, the insertion clock and the membership count.
+/// ledger, both deadline bounds, each run's deadline bound, the insertion clock and the membership count.
 #[test]
 fn a_range_split_install_equals_the_one_at_a_time_install_in_lane_order() {
     let mut rng = SplitMix64::new(0x1446a);
@@ -365,4 +372,61 @@ fn a_misaligned_lane_length_refuses_the_split() {
     let mut tables = access.tables();
     let capture = live.capture_lock().unwrap();
     let _ = tables.lanes(live, &capture, 72, &[0, 0]).count();
+}
+
+/// The expiry walk stands at slot 10 of the first run with a running least of 1,000, as a step whose allowance
+/// ended there leaves it over residents all due at second 1,000. A binding restored into slot 3, behind the
+/// cursor, is due at second 60. The fold lowers the walk's running least to the lanes' least, so the bound the
+/// walk stores on leaving the run is at most 60, and a step at second 60 comes round to slot 3 and chooses it.
+///
+/// `leave` puts the walk's running least back after the fold, as a fold that left it alone would: the walk then
+/// stores 1,000 over the run, later passes the run by that bound and never reaches slot 3.
+fn a_binding_restored_behind_the_expiry_cursor(leave: bool) {
+    let storage = storage(SLOTS);
+    let live = storage.live_pool().unwrap();
+    let mut restored = bindings(&mut SplitMix64::new(0x235), 64, 64);
+    for binding in &mut restored {
+        binding.expires_at_s = 1_000;
+    }
+    let (mut behind, earlier): (Vec<Restored>, Vec<Restored>) = (restored.into_iter())
+        .filter(|binding| binding.id.slot_index() == 3 || binding.id.slot_index() >= 10)
+        .partition(|binding| binding.id.slot_index() == 3);
+    behind[0].expires_at_s = 60;
+    {
+        let mut access = live.lock().unwrap();
+        let mut tables = access.tables();
+        parallel(&mut tables, live, &earlier, 4, Plant::None);
+        (tables.state.cursor_expiry, tables.state.run_earliest) = (10, 1_000);
+        parallel(&mut tables, live, &behind, 4, Plant::None);
+        if leave {
+            tables.state.run_earliest = 1_000;
+        }
+        access.release();
+    }
+    storage.platform.ticks(&[Some(60_000_000_000)]);
+    // The rest of the first run, the fifteen runs after it by their bounds, and the first run again from slot 0.
+    let report = storage.expire_step(&mut WorkBudget::new(1 << 16)).unwrap();
+    let mut access = live.lock().unwrap();
+    let tables = access.tables();
+    let (bound, cursor) = (tables.deadline_runs[0], tables.state.cursor_expiry);
+    access.release();
+    assert!(
+        bound <= 60,
+        "the first run's bound {bound} stands above the restored binding's deadline"
+    );
+    assert!(
+        report.commit.is_some() && cursor == 4,
+        "the step chose the binding in slot 3: {report:?}, cursor {cursor}"
+    );
+}
+
+#[test]
+fn a_binding_restored_behind_the_expiry_cursor_lowers_the_walks_running_least() {
+    a_binding_restored_behind_the_expiry_cursor(false);
+}
+
+#[test]
+#[should_panic(expected = "stands above the restored binding's deadline")]
+fn negative_control_a_fold_that_leaves_the_walks_running_least_hides_the_restored_binding() {
+    a_binding_restored_behind_the_expiry_cursor(true);
 }

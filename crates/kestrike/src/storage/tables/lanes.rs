@@ -5,7 +5,7 @@
 //! Invariants owned by this module:
 //!
 //! - DISJOINT-LANES: lane boundaries are multiples of 64 slots, so each lane's tails, keys, portable pairs, policy
-//!   links and level-0 free words are `&mut` slices no other lane holds; each lane also borrows only its own range of
+//!   links, level-0 free words and deadline runs are `&mut` slices no other lane holds; each lane also borrows only its own range of
 //!   the records and the atomic per-slot words, and refuses a slot outside its range by panic before a write.
 //! - CHECK-BEFORE-WRITE: a binding writes nothing unless the writer's session admits its record, its slot is free and
 //!   its incarnation lies above the one the slot's `Free` word last issued, so a refusal leaves the tables as the
@@ -13,7 +13,8 @@
 //! - FOLD-ONCE: [`Tables::fold_lanes`] applies every effect a lane leaves pending exactly once: the summary bits of
 //!   each level-0 word a lane emptied, the lane's policy sublist spliced at the domain head in lane order, the slot
 //!   ledger, the capture membership count, the insertion clock at the last step a lane gave and the earliest
-//!   deadline.
+//!   deadline, which the volume's bounds and the expiry walk's running least take; a lane lowers its own runs'
+//!   bounds as it installs.
 //!   A lane installs with the capture lock and the pool gate held by the caller, so the result equals installing the
 //!   same bindings one at a time in lane order.
 
@@ -30,7 +31,10 @@ use super::super::reserve::{RestoreRefusal, Restored};
 use super::super::slot::Record;
 use super::super::tables::SlotState;
 use super::super::word::{self, INCARNATION, LINKED, MARKER, POLICY};
-use super::Tables;
+use super::{DEADLINE_RUN, Tables};
+
+// A lane boundary, a multiple of 64 slots, falls between two deadline runs.
+const _: () = assert!(64usize.is_multiple_of(DEADLINE_RUN));
 
 /// One lane's share of the slot tables for slots `[start, end)`.
 pub(crate) struct Lane<'t> {
@@ -43,6 +47,8 @@ pub(crate) struct Lane<'t> {
     lifetimes: &'t mut [u32],
     next: &'t mut [u32],
     free: &'t mut [u64],
+    /// The deadline bounds of the lane's runs.
+    runs: &'t mut [u32],
     generations: &'t [AtomicU64],
     versions: &'t [AtomicU64],
     steps: &'t [AtomicU64],
@@ -95,6 +101,7 @@ impl<'t> Tables<'t> {
             (&mut *self.tails, &mut *self.keys, &mut *self.deadlines);
         let (mut lifetimes, mut next) = (&mut *self.lifetimes, &mut *self.policy_next);
         let mut free = &mut self.free_slots[..leaves];
+        let mut runs = &mut *self.deadline_runs;
         let (records, generations, versions, steps_of) =
             (self.records, self.generations, self.versions, self.steps);
         reserve.iter().enumerate().map(move |(k, &steps)| {
@@ -114,6 +121,11 @@ impl<'t> Tables<'t> {
                     n / 64
                 }
             };
+            // A boundary on a multiple of 64 slots is a boundary between runs.
+            let bounds = match end == slots {
+                true => runs.len(),
+                false => n / DEADLINE_RUN,
+            };
             let last = step
                 .checked_add(steps)
                 .expect("the caller preflights the insertion clock");
@@ -128,6 +140,7 @@ impl<'t> Tables<'t> {
                 lifetimes: cut(&mut lifetimes, n),
                 next: cut(&mut next, n),
                 free: cut(&mut free, words),
+                runs: cut(&mut runs, bounds),
                 generations: &generations[shared.clone()],
                 versions: &versions[shared.clone()],
                 steps: &steps_of[shared],
@@ -184,6 +197,9 @@ impl<'t> Tables<'t> {
         live.insert_step.store(clock, Ordering::Relaxed);
         live.eligible.fetch_add(installed, Ordering::Relaxed);
         live.member_rows.fetch_add(rows, Ordering::Relaxed);
+        // A lane names no cursor, so the walk's running least takes the lanes' least: it stays at or below every
+        // deadline a lane made resident in the cursor's run.
+        self.state.run_earliest = self.state.run_earliest.min(earliest);
         installed > 0 && self.state.note_deadline(earliest)
     }
 }
@@ -271,6 +287,8 @@ impl Lane<'_> {
         record.set_locator(restored.locator);
         record.set_fingerprint(restored.fingerprint);
         record.set_expires_at_s(restored.expires_at_s);
+        let bound = &mut self.runs[local / DEADLINE_RUN];
+        *bound = (*bound).min(restored.expires_at_s);
         self.tails[local] = restored.tail;
         self.generations[local].store(restored.session, Ordering::Relaxed);
         self.versions[local].store(restored.version, Ordering::Relaxed);

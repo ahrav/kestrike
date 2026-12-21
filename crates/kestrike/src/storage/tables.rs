@@ -45,6 +45,17 @@
 //! registered reader loads the slot's word without the gate to reject a
 //! stale copied identity, a zero count and a malformed word before reading
 //! the slot's other record fields.
+//!
+//! The deadline runs hold one bound for every [`DEADLINE_RUN`] slots, in slot
+//! order: no resident of a run has a deadline, in whole seconds, below the
+//! run's bound. `bind` and a restored install lower the bound of the run
+//! their slot lies in, in the hold that makes the slot resident, and the
+//! expiry sweep stores the least it met when its cursor leaves a run it
+//! walked, the exact least where the walk began on the run's first slot, so
+//! the sweep passes a run whose bound its sample has not reached without
+//! loading one of the run's records. A removal leaves its run's bound as it
+//! stands, at or below the remaining residents' deadlines, until the sweep
+//! next walks the run.
 
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
@@ -83,6 +94,11 @@ pub(crate) const SEQUENCE_REFUSED: &str =
 
 pub(crate) const EXTENT_REFUSED: &str =
     "a slot's extent or its ledger phase does not match its record";
+
+/// Slots one deadline bound covers: the slots of one level-0 word of the free
+/// set, so a restore lane, whose boundaries are multiples of 64 slots, owns
+/// whole runs.
+pub(crate) const DEADLINE_RUN: usize = 64;
 
 /// Returns the extent `locator` names, whose `payload` bytes sit in `phase`,
 /// to the free set.
@@ -152,6 +168,13 @@ pub(crate) struct PoolState {
     /// The least deadline bound or visited since the expiry cursor last
     /// wrapped; the wrap publishes it as `earliest_deadline`.
     pub pass_earliest: u32,
+    /// At or below the deadline of every resident behind the expiry cursor in
+    /// the run it stands in: the least deadline the walk passed since the
+    /// run's first slot, where it resets, or bound into the run since; or the
+    /// run's own bound, where a pass that passed the run by its bound ended
+    /// inside it. The cursor's leaving the run behind a walk stores it as the
+    /// run's bound.
+    pub run_earliest: u32,
     /// The number of slots the waiting set marks.
     pub waiting: usize,
     /// The durable prefix the waiting set's marks were made under.
@@ -160,8 +183,9 @@ pub(crate) struct PoolState {
 
 impl PoolState {
     /// Folds a deadline, in whole seconds, that `bind` or a restored install
-    /// is making resident into both bounds; `true` when it lowered the
-    /// published bound.
+    /// is making resident into the volume's two bounds; `true` when it
+    /// lowered the published bound. The slot's run takes the deadline through
+    /// [`Tables::note_deadline`] or its restore lane.
     #[inline(always)]
     pub(crate) fn note_deadline(&mut self, deadline: u32) -> bool {
         self.pass_earliest = self.pass_earliest.min(deadline);
@@ -338,6 +362,9 @@ pub(crate) struct TableImage {
     deadlines: Field<u64>,
     /// One portable lifetime per slot in milliseconds, written and cleared with the deadline, gate-held.
     lifetimes: Field<u32>,
+    /// One deadline bound for every [`DEADLINE_RUN`] slots, in whole seconds,
+    /// `u32::MAX` for a run that never held a resident, gate-held.
+    deadline_runs: Field<u32>,
     /// One record generation per slot: the session `g·2^32 + a` that wrote the slot's record. Reads load it without the gate.
     generations: Field<AtomicU64>,
     /// One cache version per slot: the version the slot's record header carries, written beside the record generation and cleared with it, and loaded without the gate by reads.
@@ -404,6 +431,9 @@ pub struct TableInventory {
     pub deadlines: (usize, usize),
     /// Offset and count of the `O` 4-byte portable lifetimes.
     pub lifetimes: (usize, usize),
+    /// Offset and count of the 4-byte deadline bounds, one for every
+    /// [`DEADLINE_RUN`] slots.
+    pub deadline_runs: (usize, usize),
     /// Offset and count of the `O` 8-byte record generations.
     pub generations: (usize, usize),
     /// Offset and count of the `O` 8-byte cache versions.
@@ -457,6 +487,9 @@ pub(crate) struct Tables<'a> {
     deadlines: &'a mut [u64],
     /// Every slot's portable lifetime.
     lifetimes: &'a mut [u32],
+    /// One deadline bound for every [`DEADLINE_RUN`] slots: no resident of
+    /// the run has a deadline, in whole seconds, below it.
+    pub deadline_runs: &'a mut [u32],
     /// Every slot's record generation, shared: reads load it without the gate.
     generations: &'a [AtomicU64],
     /// Every slot's cache version, shared as the generations are.
@@ -470,6 +503,21 @@ pub(crate) struct Tables<'a> {
 }
 
 impl Tables<'_> {
+    /// Folds the deadline, in whole seconds, that `bind` is making resident
+    /// in `slot` into the bound of the slot's run, into the expiry walk's
+    /// running least when the cursor stands in that run, and into the
+    /// volume's two bounds; `true` when it lowered the published bound.
+    #[inline(always)]
+    pub(crate) fn note_deadline(&mut self, slot: usize, deadline: u32) -> bool {
+        let run = slot / DEADLINE_RUN;
+        let bound = &mut self.deadline_runs[run];
+        *bound = (*bound).min(deadline);
+        if run == self.state.cursor_expiry / DEADLINE_RUN {
+            self.state.run_earliest = self.state.run_earliest.min(deadline);
+        }
+        self.state.note_deadline(deadline)
+    }
+
     /// Stores `slot`'s record generation, cache version, full key and portable pair.
     /// `Lane::install` and `Tables::fold_lanes` write the same facts for a range-split restore; a fact added here is added
     /// there, and the lane equivalence test compares both. The caller binds naming before publishing slot rights, whose release orders read validation after these stores.
@@ -875,6 +923,7 @@ impl TableImage {
         let keys = layout.field::<[u8; 32]>(slot_count)?;
         let deadlines = layout.field::<u64>(slot_count)?;
         let lifetimes = layout.field::<u32>(slot_count)?;
+        let deadline_runs = layout.field::<u32>(slot_count.div_ceil(DEADLINE_RUN))?;
         let generations = layout.field::<AtomicU64>(slot_count)?;
         let versions = layout.field::<AtomicU64>(slot_count)?;
         let steps = layout.field::<AtomicU64>(slot_count)?;
@@ -909,6 +958,7 @@ impl TableImage {
             keys,
             deadlines,
             lifetimes,
+            deadline_runs,
             generations,
             versions,
             steps,
@@ -952,6 +1002,7 @@ impl TableImage {
             keys: entry(self.keys),
             deadlines: entry(self.deadlines),
             lifetimes: entry(self.lifetimes),
+            deadline_runs: entry(self.deadline_runs),
             generations: entry(self.generations),
             versions: entry(self.versions),
             steps: entry(self.steps),
@@ -991,6 +1042,7 @@ impl TableImage {
                 cursor_expiry: 0,
                 earliest_deadline: u32::MAX,
                 pass_earliest: u32::MAX,
+                run_earliest: u32::MAX,
                 waiting: 0,
                 waiting_under: 0,
             });
@@ -1049,6 +1101,7 @@ impl TableImage {
             self.keys.init(control, |_| [0; 32]);
             self.deadlines.init(control, |_| 0);
             self.lifetimes.init(control, |_| 0);
+            self.deadline_runs.init(control, |_| u32::MAX);
             self.generations.init(control, |_| AtomicU64::new(0));
             self.versions.init(control, |_| AtomicU64::new(0));
             self.steps.init(control, |_| AtomicU64::new(0));
@@ -1397,6 +1450,7 @@ impl PoolAccess<'_> {
                 keys: &mut *image.keys.slice_ptr(control).as_ptr(),
                 deadlines: &mut *image.deadlines.slice_ptr(control).as_ptr(),
                 lifetimes: &mut *image.lifetimes.slice_ptr(control).as_ptr(),
+                deadline_runs: &mut *image.deadline_runs.slice_ptr(control).as_ptr(),
                 generations: image.generations.as_slice(control),
                 versions: image.versions.as_slice(control),
                 steps: image.steps.as_slice(control),

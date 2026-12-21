@@ -21,7 +21,11 @@
 //! as `Expired` assumes the monotonic clock is one domain across CPUs within
 //! one boot and time namespace; this is assumed, not proven.
 //!
-//! Visit. The cursor walks slot indices, not a list. A slot that is not
+//! Visit. The cursor walks slot indices, not a list, a run of
+//! [`DEADLINE_RUN`] slots at a time. A run whose bound the sample has not
+//! reached holds no expired resident: the cursor passes it for one visit,
+//! from the run's bound alone, and loads none of its records. In a run the
+//! cursor enters, a slot that is not
 //! resident costs its visit and nothing more. A resident takes the eviction
 //! visit's first three steps on one load of its lifetime word: a parked
 //! retirement of its current incarnation is detached (the observer rule),
@@ -41,15 +45,18 @@
 //! the retirement, and its pending mark counts the extent in flight as
 //! eviction's does. The cursor rests past the candidate, wraps at the end of
 //! the table, and persists across calls, so a stopped sweep resumes where it
-//! stopped and a funded loop revisits every slot.
+//! stopped and a funded loop passes every slot again, by a visit of it or by
+//! its run's bound.
 //!
 //! Bound. The volume keeps the least deadline, in whole seconds, among its
 //! residents as a lower
 //! bound: `bind` and the restored installs fold the deadline they make resident into the bound and
 //! into the running least of the current pass, and the visit that wraps
 //! the cursor publishes that running least as the bound and starts the next
-//! pass at `u32::MAX`. Every resident at a wrap was either visited in the
-//! pass that ended or bound during it, so the published value is at or
+//! pass at `u32::MAX`. Every resident at a wrap was visited in the pass that
+//! ended, stood in a run the pass passed by a bound at or below the
+//! resident's deadline, which the running least took, or was bound during
+//! the pass, so the published value is at or
 //! below every resident's deadline; a removal never raises it before the
 //! next wrap. The holder that changes the bound also publishes it in the
 //! pool's atomic copy, which the step reads before its sample and its gate
@@ -61,6 +68,25 @@
 //! follows the whole-second rule, and a funded loop still reaches every
 //! expired resident: once a sample reaches any resident's deadline it is at
 //! or past the bound, and the sweep runs.
+//!
+//! Run bounds. The volume's bound is one value for the whole table, so a
+//! table whose residents' deadlines are spread over time is at or past it at
+//! nearly every sample, and a pass under it alone would load every record to
+//! find the few that are expired. The tables keep the same lower bound for
+//! every run of [`DEADLINE_RUN`] slots, as an analytic database keeps each
+//! block's least and greatest value of a column, its zone map, to pass the
+//! blocks a predicate cannot match (Moerkotte, *Small Materialized
+//! Aggregates: A Light Weight Index Structure for Data Warehousing*, VLDB
+//! 1998): `bind` and the restored installs lower
+//! their slot's run, the cursor's leaving a run it walked stores the least
+//! the walk met,
+//! and a removal leaves its run's bound standing. A run whose least resident
+//! was removed is therefore walked once more, when a sample reaches the stale
+//! bound, and that walk stores the exact least. A pass costs one visit for
+//! each run with nothing expired and a walk of each run whose bound the
+//! sample has reached, and it reaches every expired resident as a pass over
+//! every record does: an expired resident's deadline is at or above its run's
+//! bound, so the sample has reached that bound too.
 
 use std::sync::atomic::Ordering;
 
@@ -75,13 +101,14 @@ use super::policy::{POLICY_NONE, PolicySlot};
 use super::prefetch::hint;
 use super::probe::{self, Event};
 use super::slot::{Record, expired};
-use super::tables::{SlotState, Tables};
+use super::tables::{DEADLINE_RUN, SlotState, Tables};
 use super::word::{self, ABANDONED, RESERVED, STATE};
 
 /// One expiry step's exact counts, for this call only.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct ExpiryReport {
-    /// Slots the cursor passed over.
+    /// Visits the walk made: the slots it examined and the runs it passed
+    /// by their bound, one visit each.
     pub visited: usize,
     /// Residents retained because a lease holds them.
     pub held: usize,
@@ -169,9 +196,15 @@ impl<P: Platform> Storage<P> {
 /// identity is built from its slot and current incarnation; the caller debits the
 /// visits made as one total when the run ends, as a bounded run may. The
 /// cursor is written back past the last slot visited. A sample below the
-/// volume's deadline bound visits nothing; otherwise every resident passed or
-/// stopped at folds its deadline into the pass's running least, which the
-/// wrap publishes as the bound.
+/// volume's deadline bound visits nothing. A cursor in a
+/// run of [`DEADLINE_RUN`] slots whose bound the sample has not reached passes
+/// the rest of the run for one visit and loads none of its records; the bound
+/// stands for the run's residents in the pass's running least. Otherwise
+/// every resident passed or stopped at folds its deadline into the run's
+/// running least, which the cursor's leaving the run stores as the run's
+/// bound, and into the pass's running least, which the wrap publishes as the
+/// volume's bound. A call that finds no candidate and whose allowance funds
+/// its pass rests the cursor on the slot it began at.
 ///
 /// Passes non-resident slots and only unflagged, anchored-only, unexpired
 /// residents. `retention` decides every stopped
@@ -198,44 +231,76 @@ pub(super) fn sweep(
     }
     let records = live.records();
     let count = records.len();
-    let run = visits.min(count);
-    let start = tables.state.cursor_expiry;
-    let (mut cursor, mut left) = (start, run);
+    // `left` counts the visits the allowance still funds, `span` the slots of
+    // this call's one pass the cursor has not passed.
+    let (mut cursor, mut left, mut span) = (tables.state.cursor_expiry, visits, count);
     let resident = tables.state.ledger.resident;
     let predictable = resident >= count - count / DENSE_SLACK || resident <= count / SPARSE_SLACK;
     let mut candidate = None;
     let mut pass_earliest = tables.state.pass_earliest;
-    while left > 0 {
-        let stretch = &records[cursor..count.min(cursor + left)];
-        let len = stretch.len();
-        // The stretch's first slot is tested here: a wave of expiry stops
-        // every call there, and needs no out-of-line scan.
-        let first = stop_bit(&stretch[0], sample) != 0;
-        let stop = if first {
-            Some(0)
-        } else {
-            first_stop(&stretch[1..len], predictable, sample).map(|at| at + 1)
-        };
-        let passed = stop.map_or(len, |at| at + 1);
-        // The records just scanned are in cache; the fold over them is what
-        // the bound costs the walk.
-        for record in &stretch[..passed] {
-            if is_resident(record.ident.load(Ordering::Relaxed)) {
-                pass_earliest = pass_earliest.min(record.expires_at_s());
+    let mut run_earliest = tables.state.run_earliest;
+    let mut wrapped = false;
+    while left > 0 && span > 0 {
+        let run = cursor / DEADLINE_RUN;
+        let end = count.min((run + 1) * DEADLINE_RUN);
+        let bound = tables.deadline_runs[run];
+        let stop = if !expired(sample, bound) {
+            // No resident of the run can be expired: the rest of the run
+            // costs one visit and no line of its records, and its bound
+            // stands for its residents in the pass's running least. A pass
+            // that ends inside the run rests the cursor there, as a walk of
+            // every slot would, and the bound then stands for the residents
+            // behind the cursor in the run's running least.
+            pass_earliest = pass_earliest.min(bound);
+            left -= 1;
+            let passed = span.min(end - cursor);
+            span -= passed;
+            cursor += passed;
+            if cursor != end {
+                run_earliest = bound;
             }
-        }
-        left -= passed;
-        let slot = cursor + passed - 1;
-        cursor = if slot + 1 == count {
+            None
+        } else {
+            if cursor.is_multiple_of(DEADLINE_RUN) {
+                run_earliest = u32::MAX;
+            }
+            let stretch = &records[cursor..end.min(cursor + left.min(span))];
+            let len = stretch.len();
+            // The stretch's first slot is tested here: a wave of expiry stops
+            // every call there, and needs no out-of-line scan.
+            let first = stop_bit(&stretch[0], sample) != 0;
+            let stop = if first {
+                Some(0)
+            } else {
+                first_stop(&stretch[1..len], predictable, sample).map(|at| at + 1)
+            };
+            let passed = stop.map_or(len, |at| at + 1);
+            // The records just scanned are in cache; the fold over them is
+            // what the bounds cost the walk.
+            for record in &stretch[..passed] {
+                if is_resident(record.ident.load(Ordering::Relaxed)) {
+                    let deadline = record.expires_at_s();
+                    run_earliest = run_earliest.min(deadline);
+                    pass_earliest = pass_earliest.min(deadline);
+                }
+            }
+            left -= passed;
+            span -= passed;
+            cursor += passed;
+            if cursor == end {
+                tables.deadline_runs[run] = run_earliest;
+            }
+            stop.map(|_| cursor - 1)
+        };
+        if cursor == count {
             tables.state.earliest_deadline = std::mem::replace(&mut pass_earliest, u32::MAX);
             live.publish_deadline_bound(tables.state.earliest_deadline);
-            0
-        } else {
-            slot + 1
-        };
-        if stop.is_none() {
-            continue;
+            cursor = 0;
+            wrapped = true;
         }
+        let Some(slot) = stop else {
+            continue;
+        };
         // Relaxed, as eviction's visit: the decision changes only gate-owned
         // state. The scan stops only at a resident or at a malformed word,
         // and only this gate's holder moves the state, so the word read here
@@ -256,7 +321,6 @@ pub(super) fn sweep(
             }
         }
     }
-    let visited = run - left;
     if candidate.is_some()
         && let Some(after) = records.get(cursor)
         && stop_bit(after, sample) != 0
@@ -266,11 +330,12 @@ pub(super) fn sweep(
     }
     tables.state.cursor_expiry = cursor;
     tables.state.pass_earliest = pass_earliest;
-    report.visited = visited;
-    // The run passed the table's last slot exactly when it visited one and
-    // began within `visited` slots of the end.
-    report.wrapped = visited > 0 && start + visited >= count;
-    report.budget_exhausted = candidate.is_none() && visited < count;
+    tables.state.run_earliest = run_earliest;
+    report.visited = visits - left;
+    report.wrapped = wrapped;
+    // The allowance ended the run exactly when slots of the pass remain and
+    // no candidate stopped it.
+    report.budget_exhausted = candidate.is_none() && span > 0;
     candidate
 }
 

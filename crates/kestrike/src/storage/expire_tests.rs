@@ -1,7 +1,9 @@
 //! The expiry sweep: removal never precedes the per-call sample, a missing
 //! sample skips the stage, validity stays lookup's, a replacement attempt
-//! survives the removal of its expired incumbent, and the persistent cursor
-//! resumes and wraps.
+//! survives the removal of its expired incumbent, the persistent cursor
+//! resumes and wraps, and a run of slots whose bound the sample has not
+//! reached costs one visit while every run's bound stays at or below its
+//! residents' deadlines.
 
 use super::admission::Decision;
 use super::budget::WorkBudget;
@@ -13,11 +15,12 @@ use super::lookup::LookupError;
 use super::lookup_tests::{body, hit_key, key, lookup};
 use super::owner::Storage;
 use super::publish_tests::{PAGE, RETRIES, TRIES, index_config, storage_config, storage_from};
+use super::seeded::SplitMix64;
 use super::tables::{SlotIndex, SlotState};
 use super::test_platform::TestPlatform;
 use super::volume_fixture;
 use super::{ExtentLease, FillPublishError};
-use crate::index::{IndexConfig, Ratio};
+use crate::index::{IndexConfig, Key, Ratio};
 
 /// One second on the engine's nanosecond timeline: the deadlines and samples
 /// here count whole seconds.
@@ -408,7 +411,12 @@ fn a_run_wraps_within_one_call_and_stops_at_its_funded_limit() {
     let set_cursor = |at: usize| {
         let live = storage.live_pool().unwrap();
         let mut access = live.lock().unwrap();
-        access.tables().state.cursor_expiry = at;
+        let tables = access.tables();
+        tables.state.cursor_expiry = at;
+        // A cursor planted inside a run claims nothing of the slots behind
+        // it: the walk's running least for the run starts at zero, so the
+        // run's bound stays at or below the residents the walk did not pass.
+        tables.state.run_earliest = 0;
     };
     let four = SELECT_MIN + storage.commit_bundle() + 3 * SELECT_PER_VISIT;
     // From slot 5: slots 5, 6, 7 and 0 are funded; slot 1's expired
@@ -758,4 +766,199 @@ fn negative_control_an_omitted_running_minimum_keeps_the_bind_behind_the_cursor(
 #[should_panic(expected = "call 1: the wrap published a bound above the bind's deadline")]
 fn negative_control_an_omitted_pass_minimum_raises_the_bound_at_the_wrap() {
     bind_behind_the_cursor(Omit::PassMinimum);
+}
+
+/// A key for the `serial`-th object of a table of more residents than `key`'s 255.
+fn wide_key(serial: u32) -> Key {
+    let mut key = [0x5Au8; 32];
+    key[..4].copy_from_slice(&serial.to_le_bytes());
+    key
+}
+
+/// Publishes the `serial`-th object with a deadline of `deadline` seconds.
+fn publish_wide(storage: &Storage<TestPlatform>, serial: u32, deadline: u64) -> usize {
+    super::lookup_tests::publish(storage, wide_key(serial), deadline * SECOND, &body(1))
+        .slot_index()
+}
+
+/// The deadline bound of every run of slots.
+fn run_bounds(storage: &Storage<TestPlatform>) -> Vec<u32> {
+    let live = storage.live_pool().unwrap();
+    let mut access = live.lock().unwrap();
+    access.tables().deadline_runs.to_vec()
+}
+
+/// Every resident's slot and deadline in whole seconds, read from the records alone.
+fn residents(storage: &Storage<TestPlatform>) -> Vec<(usize, u32)> {
+    use std::sync::atomic::Ordering::Relaxed;
+    let live = storage.live_pool().unwrap();
+    let _gate = live.lock().unwrap();
+    (live.records().iter().enumerate())
+        .filter(|(_, record)| super::word::state(record.ident.load(Relaxed)) == SlotState::Resident)
+        .map(|(slot, record)| (slot, record.expires_at_s()))
+        .collect()
+}
+
+/// Three runs of 64 slots, every resident due at 100 but the one in slot 70,
+/// due at 10. At sample 10 the step passes run 0 for one visit, from its
+/// bound, and walks run 1 to slot 70: eight visits where a walk of every
+/// record makes 71. The removal leaves run 1's bound at 10, so the next pass
+/// walks that run once more and stores its exact least, and then every run
+/// costs one visit until the volume's bound, republished at the wrap, ends
+/// the sweep at this sample.
+///
+/// `hide` raises run 1's bound past the sample under the pool gate before
+/// the first step, as a bind that left the run's bound alone would leave it:
+/// the step then passes run 1 too and the expired resident stays.
+fn one_expired_resident_in_the_second_run(hide: bool) {
+    const RUN: usize = super::tables::DEADLINE_RUN;
+    let storage = roomy(3 * RUN);
+    for serial in 0..3 * RUN as u32 {
+        let deadline = if serial == 70 { 10 } else { 100 };
+        assert_eq!(publish_wide(&storage, serial, deadline), serial as usize);
+    }
+    assert_eq!(run_bounds(&storage), [100, 10, 100]);
+    assert_eq!(earliest_deadline(&storage), 10);
+    if hide {
+        let live = storage.live_pool().unwrap();
+        let mut access = live.lock().unwrap();
+        access.tables().deadline_runs[1] = 100;
+    }
+    ticks(&storage, &[Some(10)]);
+    let report = expire(&storage);
+    assert_eq!(
+        removed(&report),
+        Some(70),
+        "the expired resident of the second run is the candidate: {report:?}"
+    );
+    assert_eq!(
+        report.visited,
+        1 + 7,
+        "one visit for run 0 and one for each of slots 64 to 70"
+    );
+    assert_eq!(in_flight_and_cursor(&storage), (1, 71));
+    // The rest of run 1, whose bound keeps the removed deadline; run 2 and,
+    // past the wrap, run 0 by their bounds; and run 1 again up to the slot
+    // the call began at.
+    let report = expire(&storage);
+    assert_eq!((removed(&report), report.wrapped), (None, true));
+    assert_eq!(report.visited, 57 + 1 + 1 + 7);
+    assert!(!report.budget_exhausted, "the call passed every slot once");
+    assert_eq!(in_flight_and_cursor(&storage).1, 71);
+    assert_eq!(run_bounds(&storage), [100, 10, 100]);
+    assert_eq!(earliest_deadline(&storage), 10);
+    // The walk that ends in run 1's exact least, then three runs by their
+    // bounds.
+    let report = expire(&storage);
+    assert_eq!((removed(&report), report.wrapped), (None, true));
+    assert_eq!(report.visited, 57 + 1 + 1 + 1);
+    assert_eq!(
+        in_flight_and_cursor(&storage).1,
+        71,
+        "a pass that ends in a run it passes by its bound rests where it began"
+    );
+    assert_eq!(run_bounds(&storage), [100, 100, 100]);
+    assert_eq!(earliest_deadline(&storage), 100);
+    assert_eq!(
+        expire(&storage).visited,
+        0,
+        "the volume's bound ends the sweep"
+    );
+    drain(&storage);
+}
+
+#[test]
+fn a_run_with_nothing_expired_costs_one_visit_and_a_removal_leaves_its_runs_bound() {
+    one_expired_resident_in_the_second_run(false);
+}
+
+#[test]
+#[should_panic(expected = "the expired resident of the second run is the candidate")]
+fn negative_control_a_run_bound_above_its_resident_hides_the_expired_resident() {
+    one_expired_resident_in_the_second_run(true);
+}
+
+/// Four whole runs and a partial one under a seeded schedule of binds,
+/// evictions and clock steps, with allowances that end steps inside runs.
+/// After every bind, eviction and step, each run's bound is at or below the
+/// deadline of each resident the records show in the run, and the volume's
+/// bound at or below every run's residents. At each clock step the residents
+/// whose deadline the sample has reached are read from the records alone, and
+/// the steps up to the first that passes every slot with no candidate remove
+/// exactly those: none is left behind a bound, and none goes early.
+#[test]
+fn run_bounds_stay_at_or_below_their_residents_and_the_sweep_removes_exactly_the_expired() {
+    const RUN: usize = super::tables::DEADLINE_RUN;
+    const SLOTS: usize = 4 * RUN + 44;
+    let storage = roomy(SLOTS);
+    let mut rng = SplitMix64::new(0x0F1E_1D50);
+    let bounded = |storage: &Storage<TestPlatform>, after: &str| {
+        let bounds = run_bounds(storage);
+        let volume = earliest_deadline(storage);
+        assert_eq!(bounds.len(), SLOTS.div_ceil(RUN));
+        for (slot, deadline) in residents(storage) {
+            assert!(
+                bounds[slot / RUN] <= deadline && volume <= deadline,
+                "after {after}: slot {slot} due at {deadline} under run bound {} and volume bound {volume}",
+                bounds[slot / RUN]
+            );
+        }
+    };
+    let minimum = SELECT_MIN + storage.commit_bundle();
+    let (mut serial, mut now, mut expired_total, mut skipped) = (0u32, 1u64, 0usize, 0usize);
+    for _ in 0..300 {
+        // Binds, into whichever slots the claim gives, the cursor's run among them.
+        for _ in 0..rng.below(48) {
+            let mut budget = super::publish_tests::budget();
+            let Ok(mut allocation) = storage.reserve(Some(4), Some(20), &mut budget) else {
+                break;
+            };
+            allocation.mark_written();
+            let deadline = (now + 1 + rng.below(40)) * SECOND;
+            let completed = allocation.complete(wide_key(serial), deadline, &mut budget);
+            completed.ok().unwrap().publish(TRIES, &mut budget).unwrap();
+            serial += 1;
+        }
+        bounded(&storage, "the binds");
+        // Evictions remove residents whatever their deadline, the least of a run among them.
+        for _ in 0..rng.below(12) {
+            let _ = storage.evict_step(&mut generous(), |_, _| true).unwrap();
+        }
+        bounded(&storage, "the evictions");
+        now += rng.below(6);
+        ticks(&storage, &[Some(now)]);
+        let due: Vec<usize> = (residents(&storage).into_iter())
+            .filter(|&(_, deadline)| u64::from(deadline) <= now)
+            .map(|(slot, _)| slot)
+            .collect();
+        let mut gone = Vec::new();
+        loop {
+            // Most allowances end a step inside a run; one in four can fund a whole pass.
+            let most = if rng.below(4) == 0 { 400 } else { 40 };
+            let visits = 1 + rng.below(most) as usize;
+            let allowance = minimum + (visits - 1) * SELECT_PER_VISIT;
+            let report = storage
+                .expire_step(&mut WorkBudget::new(allowance))
+                .unwrap();
+            bounded(&storage, "a step");
+            match removed(&report) {
+                Some(slot) => gone.push(slot),
+                None => {
+                    assert_eq!(report.commit, None, "{report:?}");
+                    if !report.budget_exhausted {
+                        skipped += usize::from(report.visited > 0 && report.visited < SLOTS);
+                        break;
+                    }
+                }
+            }
+        }
+        gone.sort_unstable();
+        assert_eq!(gone, due, "at second {now}");
+        expired_total += gone.len();
+        drain(&storage);
+    }
+    assert!(
+        expired_total > 500 && skipped > 50,
+        "premise: the schedule expired residents ({expired_total}) and ended passes that walked fewer slots than the table holds ({skipped})"
+    );
 }
