@@ -245,7 +245,14 @@ impl HeldDirectory {
     /// `unnamed` propagates `openat` errors, `EOPNOTSUPP` when the file system rejects `O_TMPFILE` and `EISDIR`
     /// when the kernel predates `O_TMPFILE`.
     pub(crate) fn unnamed(&self) -> io::Result<File> {
-        self.openat(c".", libc::O_TMPFILE | libc::O_WRONLY, 0o600)
+        self.unnamed_with(0o600)
+    }
+
+    /// # Errors
+    ///
+    /// `unnamed_with` propagates `openat` errors, including `EOPNOTSUPP` when the file system rejects `O_TMPFILE`.
+    pub(crate) fn unnamed_with(&self, mode: libc::mode_t) -> io::Result<File> {
+        self.openat(c".", libc::O_TMPFILE | libc::O_WRONLY, mode)
     }
 
     /// `link` creates a hard link named `name` to `file` in the held directory. It calls `linkat` on the
@@ -370,6 +377,13 @@ impl HeldDirectory {
     /// `rename_noreplace` propagates the name-validation errors of [`component`] for either name and the errors of
     /// `renameat2`, including `AlreadyExists` when `to` names an entry and `NotFound` when `from` is absent.
     /// `EINVAL` can indicate that the file system lacks support for `RENAME_NOREPLACE`.
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "the create-only record write calls it, and that module compiles in tests and in a lab build"
+        )
+    )]
     pub(crate) fn rename_noreplace(&self, from: &OsStr, to: &OsStr) -> io::Result<()> {
         let (from, to) = (component(from)?, component(to)?);
         let directory = self.0.as_raw_fd();
