@@ -6,7 +6,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use super::exercise::{
-    Ended, end_record, end_status, open_record, opening, pending_end_record, record_name,
+    Ended, end_record, end_status, open_record, open_row, opening, pending_end_record, record_name,
     start_record, started, tenure_record,
 };
 use super::exercise_tests::base;
@@ -770,6 +770,36 @@ fn the_pinned_record_lines_read_back() {
     assert_eq!(ready_record(&base, 1, &digest), confirmed);
     std::fs::write(dir.join(record_name("ready", 1)), confirmed).unwrap();
     assert_eq!(ready_digest(dir, 1, &base), Ok(Some(digest)));
+}
+
+#[test]
+fn a_warm_open_record_prints_its_peak_and_reads_back() {
+    let scratch = Scratch::new();
+    let (dir, base) = (scratch.path(), base(scratch.path()));
+    let warm = record(Opened::Warm);
+    let line = open_row(&base, 1, warm.row(Some(8)));
+    assert!(line.contains(",\"warm_reads_peak\":8}"), "{line}");
+    std::fs::write(dir.join(record_name("open", 1)), &line).unwrap();
+    let read = opening(dir, 1, &base).unwrap().unwrap();
+    assert_eq!((read.0.open, read.1), (Opened::Warm, line.clone()));
+    let bare = open_row(&base, 1, warm.row(None));
+    assert_eq!(bare, line.replace(",\"warm_reads_peak\":8}", "}"));
+    assert_eq!(bare, open_record(&base, 1, &warm));
+    std::fs::write(dir.join(record_name("open", 1)), &bare).unwrap();
+    let read = opening(dir, 1, &base).unwrap().unwrap();
+    assert_eq!((read.0.open, read.1), (Opened::Warm, bare));
+    let null = line.replace(",\"warm_reads_peak\":8}", ",\"warm_reads_peak\":null}");
+    assert_ne!(null, line);
+    std::fs::write(dir.join(record_name("open", 1)), &null).unwrap();
+    assert!(opening(dir, 1, &base).is_err(), "{null}");
+    for unwarmed in [Opened::Cold, Opened::Refused] {
+        let cold = record(unwarmed);
+        let line = open_row(&base, 1, cold.row(Some(8)));
+        assert!(line.contains(",\"warm_reads_peak\":null}"), "{line}");
+        assert_eq!(line, open_row(&base, 1, cold.row(None)));
+        let bare = line.replace(",\"warm_reads_peak\":null}", "}");
+        assert_eq!(bare, open_record(&base, 1, &cold));
+    }
 }
 
 /// A start's wait admits the ready record and the open record of its own launch alone. A ready record of another launch, or one of no launch, ends the wait with an error that names the ready record, and so does an open record of another launch or of none beside a ready record of the launch. A reader of no launch reads the records of every launch.
