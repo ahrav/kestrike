@@ -212,7 +212,11 @@ file under such a name, as a staging name.
     `reset`. A stop sends SIGTERM to the unit's control group (`KillMode=control-group`,
     `KillSignal=SIGTERM`); the supervisor forwards it through the child's descriptor, sends no SIGKILL and
     exits behind the child's end, and the unit's stop time is the bound on a child that does not end. The
-    unit sets `LimitMEMLOCK=infinity`, `LimitCORE=1` and `UMask=0077`. A `run` on this tree gives its
+    unit sets `LimitMEMLOCK=infinity`, `LimitCORE=1` and `UMask=0077`. For a diagnosis an operator raises
+    the core limit by a drop-in of the unit on an isolated host whose data and credentials are disposable and
+    are thrown away afterward: a dump of an owner carries the wire key ring, the store client's credentials
+    and cached object bytes. The override changes no step's marking and stands outside this runbook's timing
+    and confidentiality claims. A `run` on this tree gives its
     supervisor no status, so the supervisor counts each end as one that did not serve and its backoff
     stands at the cap from the fourth end on. A held end is outside the bound: the agent reads the
     process held from its final status, or from the exit label `held` that its successor's statuses carry,
