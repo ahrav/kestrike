@@ -190,6 +190,74 @@ fn every_other_ending_exits_1_with_one_line_that_names_each_fault() {
     }
 }
 
+/// Behind the word `pair` the tool takes the line as the head of the first line and holds, behind it to the
+/// line's end, a pair of digests to its form: a start that states the head and a pair passes with its
+/// standard error copied, for an install's digest and for an install that gave none, and a start that states
+/// the head alone, as a program without the pair does, or a pair outside the form exits 1 with the fault that
+/// names the head and the pair.
+#[test]
+fn behind_the_word_pair_the_first_line_is_the_given_head_and_a_pair_of_digests() {
+    const HEAD: &str = "owner: a lab build patches=";
+    let digest = "a5".repeat(32);
+    let pairs = [
+        format!(r#"{{"install":"{digest}","commit":"{digest}"}}"#),
+        format!(r#"{{"install":null,"commit":"{digest}"}}"#),
+    ];
+    for pair in &pairs {
+        let program = format!("echo '{HEAD}{pair}' >&2; echo refused >&2; echo out; exit 2");
+        let ran = probed(&["pair", "2", "", HEAD, "bash", "-c", &program]);
+        let (out, err) = (text(&ran.stdout), text(&ran.stderr));
+        assert_eq!(ran.status.code(), Some(0), "{pair}: {out}{err}");
+        assert_eq!(
+            (out.as_str(), err),
+            ("", format!("{HEAD}{pair}\nrefused\n")),
+            "{pair}"
+        );
+    }
+    let fault = format!(
+        "lane-probe: the first line of its standard error is not '{HEAD}' and a pair of digests behind it"
+    );
+    let other = [
+        ("the head alone", HEAD.to_owned()),
+        (
+            "a digest of uppercase digits",
+            format!("{HEAD}{}", pairs[0].replace("a5", "A5")),
+        ),
+        (
+            "a pair with a space",
+            format!("{HEAD}{}", pairs[1].replacen(',', ", ", 1)),
+        ),
+        (
+            "the pair on the second line",
+            format!("refused\n{HEAD}{}", pairs[0]),
+        ),
+    ];
+    for (row, stated) in other {
+        let program = format!("echo '{stated}' >&2; exit 2");
+        let ran = probed(&["pair", "2", "", HEAD, "bash", "-c", &program]);
+        let (out, err) = (text(&ran.stdout), text(&ran.stderr));
+        assert_eq!(ran.status.code(), Some(1), "{row}: {out}{err}");
+        assert_eq!(
+            (out.as_str(), err),
+            ("", format!("{stated}\n{fault}\n")),
+            "{row}"
+        );
+    }
+    let program = format!("echo '{HEAD}{}' >&2; exit 2", pairs[0]);
+    let ran = probed(&["2", "", HEAD, "bash", "-c", &program]);
+    assert_eq!(
+        (ran.status.code(), text(&ran.stderr)),
+        (
+            Some(1),
+            format!(
+                "{HEAD}{}\nlane-probe: the first line of its standard error is not '{HEAD}'\n",
+                pairs[0]
+            )
+        ),
+        "without the word, the head alone is the line"
+    );
+}
+
 /// A command that does not start exits 1 with the system's reason and no other line.
 #[test]
 fn a_command_that_does_not_start_exits_1_with_the_reason() {
@@ -206,12 +274,16 @@ fn a_command_that_does_not_start_exits_1_with_the_reason() {
 }
 
 /// Words the tool cannot read exit 2 with the usage and start no command: fewer than a status, a
-/// prefix, a line and a command, and a status that is no number of 0 to 255 in decimal digits.
+/// prefix, a line and a command, behind the word `pair` as without it, and a status that is no number of 0 to
+/// 255 in decimal digits.
 #[test]
 fn words_the_tool_cannot_read_exit_2_with_the_usage_and_start_no_command() {
-    let rows: [&[&str]; 6] = [
+    let rows: [&[&str]; 9] = [
         &[],
         &["2", "", LAB],
+        &["pair"],
+        &["pair", "2", "", LAB],
+        &["pair", "two", "", LAB, "bash", "-c", "echo started >&2"],
         &["two", "", LAB, "bash", "-c", "echo started >&2"],
         &["256", "", LAB, "bash", "-c", "echo started >&2"],
         &["-1", "", LAB, "bash", "-c", "echo started >&2"],

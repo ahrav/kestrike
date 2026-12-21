@@ -174,4 +174,21 @@ fn a_first_line_other_than_the_given_one_is_a_fault_that_names_the_prefix_and_th
         line(Found::None, word(""), word("lab"), false).as_deref(),
         Some("its standard error holds no line, where the first is 'lab'")
     );
+    assert_eq!(
+        line(Found::Line, word(""), word("lab patches="), true),
+        None
+    );
+    assert_eq!(
+        line(Found::Other, word(""), word("lab patches="), true).as_deref(),
+        Some(
+            "the first line of its standard error is not 'lab patches=' and a pair of digests behind it"
+        )
+    );
+    assert_eq!(
+        line(Found::None, word(""), word("lab patches="), true).as_deref(),
+        Some(
+            "its standard error holds no line, where the first is 'lab patches=' and a pair of digests \
+             behind it"
+        )
+    );
 }
