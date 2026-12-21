@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 42 |
+| Revision | 43 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -112,13 +112,26 @@ the device acceptance record, so no hold stands on that record's refusal.
   `S4 SupplyRefusal::NoMechanism` is the cause of no `driver` hold. The soak's acceptance mode (`KESTRIKE_DEVICE_ACCEPTANCE=1` of
   `kestrike-soak`) forms and prints a record of the mapped device by an attach of its own, with slot lines `S1`
   to `S4`, each starting with its verdict. Running it beside a held owner reads `TBD - BLOCKS EXECUTION`: no step
-  names its target proof and lock order there. The mode prints the record, or its attach's refusal, ahead of its
+  names its target proof and lock order there. The mode first takes the device claim of the mapped entry, ahead
+  of its arena and of its environment's initialization, which is given the recorded address: it holds the entry
+  to the identity table's row of its kind, takes the address's device lock without waiting, and under that lock
+  holds the PCI pair the host reads at the recorded address to the recorded pair (`claimed` in
+  `soak/acceptance.rs`, which takes the driver's `DeviceClaim`). It keeps that lock through its
+  attach. A claim that is refused, by a device lock another process holds, by another pair at the address or by
+  an entry that is no row of its kind, is printed as a refused attach is and ends the mode with status 1: no
+  environment was initialized, no native call was made and the device lock is free. Under a pending stop request
+  a refused claim ends as the stopped step ends, with the stop's error on standard error, no device line and
+  status 2. The mode prints the record, or its attach's refusal, ahead of its
   stop and its teardown, so a printed record can stand while the mode still runs and holds the device. The mode
   has ended once its process exits: with status 0 behind a record that accepts every supply, 1 behind a refused
   attach or supply, 2 behind an error and 3 behind a failed print (`device_acceptance` in `soak/acceptance.rs`).
   The attach, the stop and the teardown each run under a deadline of 30 seconds, and one that outlives its
   deadline keeps the process parked with no exit status and with the custody its owner thread holds where it
-  stops, which can be the device lock and the attached controller. The watchdog thread writes its notice at the
+  stops, which can be the device lock and the attached controller. The claim stands ahead of those deadlines and
+  under none of its own. An attach that is due at its first check parks with the claim's device lock held and
+  with no native call of the attach, and its notice reads
+  `the attach outlived its deadline under its caller's device claim, ahead of its connect` ahead of the words
+  every notice ends with. The watchdog thread writes its notice at the
   expiry, and the owner thread stops at its next check of the deadline or stays inside a native call that does not
   return, so a notice does not show the device lock free. A parked thread makes at most one attempt at a notice on
   standard error, a line that ends `custody stays held until the host is contained` (`hold` in
@@ -199,7 +212,7 @@ the device acceptance record, so no hold stands on that record's refusal.
   open's. Behind `Unsupplied` the attach refused a record whose own lines refuse no supply, and the device
   line's verdict is the open's there as well. Every other `reason=SpdkAttachError::<code>` stands with no record line above it: the mode's attach
   refused ahead of the record, and the code names the check of the driver's attach that refused, with the value
-  it read where the check read one. A serial or a model the attach read from the controller stands between
+  it read where the check read one. A refused claim prints the same line with the code of its check, and the code alone does not tell the two apart: `DeviceLock`, `Identity part=pci` and `Identity part=row` are each a check of the claim and of the attach. A serial or a model the attach read from the controller stands between
   double quotes, as `read="<text>"`, with the text's blanks and with a backslash ahead of a quote or a backslash
   of the text, so read `supply=`, `reason=` and `verdict=` only outside the quotes. A whole output holds one of
   two forms. Under status 1, a device line with one `reason=SpdkAttachError::<code>` other than `Qpair` and
