@@ -1863,19 +1863,23 @@ fn the_lab_step_sets_the_lab_cfg_in_three_commands_and_requires_each_lab_case_an
 /// binary under the step's environment, through `step` under `noclobber` behind a removal of the log's name, and
 /// has Cargo start it under that environment through a target runner
 /// that empties the program's environment, with no argument, and requires exit status 2 and the lab line as the
-/// first line of its standard error. It then runs three builds of the owner binary's package: with the marker
+/// first line of its standard error: the line's words, which end with ` patches=`, and behind them a pair of
+/// digests, which the tool holds to its form behind the word `pair`, so the lane's text states no digest.
+/// It then runs three builds of the owner binary's package: with the marker
 /// unset and the step's flags in `RUSTFLAGS`, with the marker unset and those flags in
 /// `CARGO_ENCODED_RUSTFLAGS`, and with the marker empty, and requires of each Cargo's status for a failed build
 /// and its own error line as the first error the build states. The start and the three builds each run as the
 /// command of the tool `lane-probe`, through `step` under a deadline and under `noclobber` behind a removal of
 /// the log's name: the lane gives the tool the status, the prefix a line starts with (none for the start, `error`
 /// for a build) and the line, and the tool's cases hold what it does with them. Every Cargo command names the
-/// one package and the step's directory. The lab line and the
+/// one package and the step's directory. The lab line's words and the
 /// guard's message the lane expects are the ones the sources hold: the lane takes the cfg's name from the
-/// step's flags and the marker's name from the step's marker, and with those names its two texts are the owner
-/// binary's lab line and the message the gate's file holds for `env!` and for the assertion, inside the guard's
-/// item. The owner binary's file holds one `main` and one lab line, and its `main`, the file's last item, is the
-/// write of the lab line under the lab cfg and the default build's two statements behind it, by its text.
+/// step's flags and the marker's name from the step's marker, and with those names its two texts are the words
+/// of the owner binary's lab line and the message the gate's file holds for `env!` and for the assertion,
+/// inside the guard's item.
+/// The owner binary's file holds one `main` and one lab line, and its `main`, the file's last item, is the
+/// write, under the lab cfg, of the lab line's words and of the pair the lab module renders from the kernel
+/// crate's item, and the default build's two statements behind it, by its text.
 /// Between that write and those two statements `main` holds, under the lab cfg, the call of the lab module's
 /// `invoked`, which answers `init` and `reset`, and the literal below holds those four lines as well.
 #[test]
@@ -1892,12 +1896,12 @@ fn the_lane_case_of_the_lab_guard_starts_the_lab_built_binary_and_requires_three
         "  set +o noclobber\n",
         "  lab_cfg=${lab_flags#--cfg }\n",
         "  lab_cfg=${lab_cfg%% *}\n",
-        "  lab_line=\"kestrike-owner: lab build: this binary was compiled under the cfg $lab_cfg; it stays on the lab host that built it and is no release artifact\"\n",
+        "  lab_line=\"kestrike-owner: lab build: this binary was compiled under the cfg $lab_cfg; it stays on the lab host that built it and is no release artifact patches=\"\n",
         "  lab_guard=\"kestrike lab guard: the cfg $lab_cfg reached this build with no setter named in ${lab_marker%%=*}\"\n",
         "  lab_encoded=${lab_flags// /$'\\037'}\n",
         "  set -o noclobber\n",
         "  rm -f -- \"$EVIDENCE/lab-line.txt\" 2> /dev/null || true\n",
-        "  step lab-line deadline Nm bash scripts/tool.sh lane-probe 2 '' \"$lab_line\" env \"$RUNNER=env -i nice -n 0\" \"${lab[@]}\" run --quiet --locked -p kestrike-aws --bin kestrike-owner\n",
+        "  step lab-line deadline Nm bash scripts/tool.sh lane-probe pair 2 '' \"$lab_line\" env \"$RUNNER=env -i nice -n 0\" \"${lab[@]}\" run --quiet --locked -p kestrike-aws --bin kestrike-owner\n",
         "  rm -f -- \"$EVIDENCE/lab-refused-flags.txt\" 2> /dev/null || true\n",
         "  step lab-refused-flags deadline Nm bash scripts/tool.sh lane-probe 101 error \"error: $lab_guard\" env -u \"${lab_marker%%=*}\" -u CARGO_ENCODED_RUSTFLAGS RUSTFLAGS=\"$lab_flags\" \"${lab_cargo[@]}\" build --locked -p kestrike-aws\n",
         "  rm -f -- \"$EVIDENCE/lab-refused-encoded.txt\" 2> /dev/null || true\n",
@@ -1928,7 +1932,11 @@ fn the_lane_case_of_the_lab_guard_starts_the_lab_built_binary_and_requires_three
     let whole = concat!(
         "fn main() -> ExitCode {\n",
         "    #[cfg(kestrike_lab)]\n",
-        "    let _ = writeln!(std::io::stderr().lock(), \"{LAB}\");\n",
+        "    let _ = writeln!(\n",
+        "        std::io::stderr().lock(),\n",
+        "        \"{LAB}{}\",\n",
+        "        lab::pair(kestrike::native::PATCHES)\n",
+        "    );\n",
         "    #[cfg(kestrike_lab)]\n",
         "    if let Some(status) = lab::invoked() {\n",
         "        return status;\n",
