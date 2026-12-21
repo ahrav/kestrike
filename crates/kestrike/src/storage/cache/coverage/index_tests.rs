@@ -532,8 +532,9 @@ fn below(at: u16, value: &CoveragePage, was: &CoveragePage) -> bool {
 /// `history`'s interval bound and page cap, through a client of its own, in at most four passes, the most the
 /// tenure's own fence takes.
 fn successor(store: &Shared, history: &History) -> Result<Fencing, FenceRefused> {
-    // A lowered size limit is a fault of the history's steps. Under it the store rejects the fence write of a page
-    // it holds above the limit, a refusal that says nothing of what the page blocks.
+    // A lowered size limit is a fault that a step of the history injects, and it lies below the tenure's page cap.
+    // Under it the store rejects the fence write of a page it holds above the limit, a refusal that says nothing of
+    // what the page blocks or of whether the page is well formed.
     store.0.borrow_mut().limit = ITEM_LIMIT;
     let (record, session) = (history.record(), session_at(3, 1));
     Fencing::fenced(&mut client(store), &record, &session, history.intervals, 4)
