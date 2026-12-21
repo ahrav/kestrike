@@ -78,14 +78,18 @@ Required variables:
   KESTRIKE_CELL_BYTES        the bytes the owner may write: a multiple of 4096, sizes.volume_gib * 2^30,
                              and at least 4096 below the device's size
   KESTRIKE_CELL_STATE        the state directory: mode 0700 under root-only ancestors, outside /run and
-                             /var/run as spelled and as resolved, on a file system other than tmpfs and
-                             ramfs, which a reboot discards;
+                             /var/run as spelled and as resolved;
                              its path spelled as its components, with no parent step, no final link,
                              no white space;
                              its path with /owner.sock fits a Unix socket address, 107 bytes at most;
                              for start, on a file system that gives an unnamed file (O_TMPFILE), with
                              /proc mounted: start links the identity record from such a file and takes
-                             its lifecycle lock through /proc/thread-self/fd;
+                             its lifecycle lock through /proc/thread-self/fd; start also holds it, behind
+                             the owner lock and ahead of the device probe, to the soak store's rule for
+                             its state directory, outside the volatile roots by identity and on a file
+                             system whose type reads other than tmpfs and ramfs, and the owner's store
+                             holds it to that rule at each draw; stop, fill and check apply no such rule
+                             of their own;
                              a scan of its records counts each of its entries but its two lock files,
                              cell-lifecycle.lock and bind.lock, and refuses past 16384:
                              start, fill and check then exit 2, and stop exits 1 behind the unit's end

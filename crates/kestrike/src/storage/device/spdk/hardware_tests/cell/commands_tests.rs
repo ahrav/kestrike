@@ -13565,7 +13565,8 @@ fn home_base(home: Option<std::path::PathBuf>) -> Result<std::path::PathBuf, Str
 pub(super) fn state_scratch() -> Scratch {
     let scratch = Scratch::new();
     let text = scratch.path().to_str().is_some();
-    match text && state_socket_room(scratch.path()).is_ok() {
+    let room = text && state_socket_room(scratch.path()).is_ok();
+    match room && chained(scratch.path()).is_ok() {
         true => scratch,
         false => private_scratch(),
     }
@@ -16347,6 +16348,9 @@ fn each_full_out_case_passes_under_a_long_temporary_directory_and_leaves_no_root
         let width = scratch.path().as_os_str().len() + 1;
         match 59_usize.checked_sub(width).filter(|pad| *pad > 0) {
             None => eprintln!("skipped: the row under a shared TMPDIR: {width} bytes"),
+            Some(_) if home.is_err() => {
+                eprintln!("skipped: the row under a shared TMPDIR: no base under HOME")
+            }
             Some(pad) => {
                 let shared = scratch.path().join("s".repeat(pad));
                 let held = scratch.held_at(&shared);
@@ -16368,7 +16372,7 @@ fn each_full_out_case_passes_under_a_long_temporary_directory_and_leaves_no_root
                     linked.as_path(),
                     shared.as_path(),
                 );
-                passed(run(row, Home::Set(&away), HAND_BACK));
+                passed(run(row, Home::Inherited, HAND_BACK));
             }
         }
         let row = (

@@ -835,6 +835,77 @@ fn record_discarded(lock: &OwnerLock) -> io::Result<()> {
     Mappings::discard(&bind::mappings_path(lock.0.state_dir()))
 }
 
+pub(crate) fn state_admitted(lock: &OwnerLock) -> Result<(), String> {
+    (lock.0.check_authority_directory()).map_err(|error| format!("{error:?}"))?;
+    match state_type(lock.0.state_dir()) {
+        Ok(kind) if !matches!(kind, libc::TMPFS_MAGIC | RAMFS_MAGIC) => Ok(()),
+        Ok(_) | Err(_) => Err("StateDirectory".to_owned()),
+    }
+}
+
+/// The kernel defines `RAMFS_MAGIC` in `include/uapi/linux/magic.h`.
+const RAMFS_MAGIC: libc::c_long = 0x8584_58f6;
+
+fn state_type(dir: &Path) -> io::Result<libc::c_long> {
+    let flags = libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW;
+    let held = OpenOptions::new()
+        .read(true)
+        .custom_flags(flags)
+        .open(dir)?;
+    #[cfg(test)]
+    if let Some((at, answer)) = TYPED.get() {
+        let meta = held.metadata()?;
+        if at == (meta.dev(), meta.ino()) {
+            return answer.map_err(io::Error::from_raw_os_error);
+        }
+    }
+    let mut found = std::mem::MaybeUninit::<libc::statfs>::zeroed();
+    // SAFETY: `held` keeps its descriptor open across the call, and `found` is writable for one `statfs` record.
+    if unsafe { libc::fstatfs(held.as_raw_fd(), found.as_mut_ptr()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `statfs` holds integers alone, so the zeroed record is initialized whatever the call wrote.
+    Ok(unsafe { found.assume_init() }.f_type)
+}
+
+#[cfg(test)]
+type Answer = ((u64, u64), Result<libc::c_long, i32>);
+
+#[cfg(test)]
+thread_local! {
+    static TYPED: Cell<Option<Answer>> = const { Cell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn scratch_base(base: PathBuf) -> PathBuf {
+    base
+}
+
+#[cfg(test)]
+pub(crate) struct Roots(());
+
+#[cfg(test)]
+pub(crate) fn volatile_at(_root: PathBuf) -> Roots {
+    Roots(())
+}
+
+#[cfg(test)]
+pub(crate) struct Typed(());
+
+#[cfg(test)]
+impl Drop for Typed {
+    fn drop(&mut self) {
+        TYPED.set(None);
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn typed_as(dir: &Path, answer: Result<libc::c_long, i32>) -> Typed {
+    let meta = fs::metadata(dir).unwrap();
+    TYPED.set(Some(((meta.dev(), meta.ino()), answer)));
+    Typed(())
+}
+
 pub(crate) fn spawn_quiet() -> MutexGuard<'static, u32> {
     bind::fixture::spawn_quiet()
 }

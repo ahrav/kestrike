@@ -3423,6 +3423,26 @@ fn state_dir(base: &Path, mode: u32) -> std::path::PathBuf {
 const RULE: &str = "state directory: a 0700 directory of this user under ancestors only root or this user can write, outside /run and /var/run, on ext2, ext3, ext4, XFS, Btrfs, F2FS, bcachefs or overlayfs";
 
 #[test]
+fn the_owner_lock_refuses_a_tmpfs_state_directory_ahead_of_its_lock_entry() {
+    let base = owner_lock_scratch("tmpfs");
+    let state = state_dir(&base, 0o700);
+    let locked = |kind: crate::bind::local_fs::Magic| {
+        let _typed = crate::bind::authority_tests::Typed::new(&state, Ok(kind));
+        let locked = super::bound::owner_lock(&state.join("mappings")).map(drop);
+        (locked, state.join("bind.lock").exists())
+    };
+    assert_eq!(
+        [locked(libc::TMPFS_MAGIC), locked(libc::XFS_SUPER_MAGIC)],
+        [
+            (Err(format!("{RULE}: StateDirectory")), false),
+            (Ok(()), true)
+        ],
+        "(the owner lock, a lock file behind it) with the state directory read as tmpfs, then as XFS"
+    );
+    std::fs::remove_dir_all(&base).unwrap();
+}
+
+#[test]
 fn the_owner_lock_refuses_a_supplied_path_through_a_link_under_proc() {
     use std::os::fd::AsRawFd;
     let base = owner_lock_scratch("proc");

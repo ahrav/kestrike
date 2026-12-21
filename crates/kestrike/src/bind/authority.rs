@@ -157,8 +157,8 @@ pub(crate) fn authority_directory(state_dir: &Path) -> Result<u32, AdmissionErro
     Ok(owner)
 }
 
-/// `durable_type` rejects failed type reads and file system types that [`tmpfs_or_ramfs`] identifies. In a test
-/// build, on a thread that sets `STAND_IN_ROOTS`, `durable_type` passes every type.
+/// `durable_type` rejects failed type reads and file system types that [`tmpfs_or_ramfs`] identifies. In test
+/// builds, `durable_type` returns `Ok(())` for every input while the calling thread's `STAND_IN_ROOTS` is `Some`.
 pub(super) fn durable_type(
     kind: std::io::Result<super::local_fs::Magic>,
 ) -> Result<(), AdmissionError> {
@@ -166,10 +166,7 @@ pub(super) fn durable_type(
     if STAND_IN_ROOTS.with_borrow(Option::is_some) {
         return Ok(());
     }
-    match kind {
-        Ok(kind) if !tmpfs_or_ramfs(kind) => Ok(()),
-        Ok(_) | Err(_) => Err(AdmissionError::StateDirectory),
-    }
+    durable(kind.map(tmpfs_or_ramfs))
 }
 
 /// `tmpfs_or_ramfs` classifies the supplied `f_type`. An overlay reports its own file system type, and a disk file
@@ -516,9 +513,9 @@ impl OwnerLock {
 
     /// `check_authority_directory` applies [`authority_directory`]'s rule to the locked directory. The check reads
     /// the file system type, owner and mode from the held descriptor and requires the state directory path's own
-    /// final entry to match the held directory by device and inode. The check rejects the directory before record
-    /// access if the type read fails or `local_fs::local` rejects the type, and rejects a held directory whose type
-    /// [`durable_type`] rejects, from the same read. These checks establish the directory and
+    /// final entry to match the held directory by device and inode. The locality and durability checks use the
+    /// same file system type reading. A failed read or a type that `local_fs::local` rejects yields
+    /// `StateDirectory` before the durability check. These checks establish the directory and
     /// path conditions only at the time of the reads. The lock's record reads, writes and removals that follow the
     /// check resolve their names in the held directory, whatever directory the path names by then.
     ///
@@ -530,11 +527,8 @@ impl OwnerLock {
     pub(crate) fn check_authority_directory(&self) -> Result<u32, AdmissionError> {
         let refused = |_| AdmissionError::StateDirectory;
         let held = self.directory().metadata().map_err(refused)?;
-        let kind = self.directory().file_system_type();
-        if !kind
-            .as_ref()
-            .is_ok_and(|kind| super::local_fs::local(*kind))
-        {
+        let kind = self.directory().file_system_type().map_err(refused)?;
+        if !super::local_fs::local(kind) {
             return Err(AdmissionError::StateDirectory);
         }
         durable(volatile(self.state_dir()))?;
@@ -548,15 +542,12 @@ impl OwnerLock {
         if (named.dev(), named.ino()) != (held.dev(), held.ino()) {
             return Err(AdmissionError::StateDirectory);
         }
-        durable_type(kind)?;
+        durable_type(Ok(kind))?;
         #[cfg(test)]
         super::replay_control::act_ahead_of("directoryChecked");
         Ok(owner)
     }
-    #[cfg(any(test, feature = "measure"))]
-    pub(crate) fn check_durable_type(&self) -> Result<(), AdmissionError> {
-        durable_type(self.directory().file_system_type())
-    }
+
     /// The state directory's owner and its verified assignment.
     fn assignment(&self) -> Result<(u32, AuthenticatedAssignment), AdmissionError> {
         let owner = self.check_authority_directory()?;

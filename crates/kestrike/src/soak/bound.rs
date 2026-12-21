@@ -687,7 +687,8 @@ pub fn names_mappings(mappings: &Path) -> bool {
 }
 
 /// The returned lock guards the parent of `mappings`: a 0700 directory of the current user, outside `/run` and
-/// `/var/run`, whose ancestors only root or that user can write.
+/// `/var/run`, whose ancestors only root or that user can write. The checks reject a parent whose `fstatfs` type
+/// reads tmpfs or ramfs.
 ///
 /// # Errors
 ///
