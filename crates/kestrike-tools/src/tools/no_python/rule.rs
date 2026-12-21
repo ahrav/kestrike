@@ -182,8 +182,18 @@ fn pieces(held: &[u8]) -> Vec<(usize, Piece<'_>)> {
     let word = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_' || byte >= 0x80;
     // The length of the word that opens `text`, which ends at white space outside ASCII as well.
     let run = |text: &[u8]| {
-        let goes_on = |at: &usize| word(text[*at]) && blank(&text[*at..]) == 0;
-        (0..text.len()).take_while(goes_on).count()
+        let mut wide = false;
+        let goes_on = |byte: &&u8| {
+            wide |= **byte >= 0x80;
+            word(**byte)
+        };
+        let length = text.iter().take_while(goes_on).count();
+        let ends = || (0..length).find(|&at| blank(&text[at..]) > 0);
+        if wide {
+            ends().unwrap_or(length)
+        } else {
+            length
+        }
     };
     let mut found = Vec::new();
     let mut at = 3 * usize::from(held.starts_with(b"\xef\xbb\xbf"));
@@ -217,7 +227,7 @@ fn pieces(held: &[u8]) -> Vec<(usize, Piece<'_>)> {
                 }
                 1 + name
             });
-        } else if blank(rest) > 0 {
+        } else if byte >= 0x80 && blank(rest) > 0 {
             at += blank(rest);
         } else if word(byte) {
             let length = run(rest);
@@ -470,11 +480,13 @@ pub fn launches(held: &[u8]) -> Vec<&[u8]> {
         closed.map_or(index, |end| end + 1)
     };
     for index in 0..pieces.len() {
+        if at(index) != Some(Piece::Word(b"Command")) {
+            continue;
+        }
         // `<Command>::new` is the plain form with its type in angle brackets, and a generic
         // list may stand between `new` and the call's parenthesis.
         let colons = index + 1 + usize::from(mark(index + 1, b'>'));
-        let opens = at(index) == Some(Piece::Word(b"Command"))
-            && mark(colons, b':')
+        let opens = mark(colons, b':')
             && mark(colons + 1, b':')
             && at(colons + 2) == Some(Piece::Word(b"new"));
         let open = generics(colons + 3);
