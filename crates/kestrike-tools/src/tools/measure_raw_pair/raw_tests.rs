@@ -3339,7 +3339,11 @@ fn a_file_whose_failed_lines_hold_no_state_is_taken_for_its_rows() {
 /// open part's open reading, asked at 994 and returned at 995 ahead of the part's begin at 1,000; in its
 /// close reading at the lines 3,007 to 3,009, asked at 6,021,001 behind the part's end at 6,021,000; or in the
 /// open reading of the part `read-1` at line 3,010, asked at 6,021,004. A line of bins holds 64 bins at the
-/// most, and one of 64 bins of the longest figures stands inside the line bound and is read. A page returned
+/// most, and one of 64 bins of the longest figures stands inside the line bound and is read. A stamp out of
+/// its order is refused at the line that holds it and not at a line behind its reading's: the close reading's
+/// request at line 3,007, ahead of the reading's two lines of bins, the open reading's request of `read-1`
+/// at line 3,010, ahead of its bins and the part's opening line, and a look's stamp at the look's line,
+/// 3,006; a begin ahead of the stamp before it is refused at the part's opening line. A page returned
 /// inside the case's bound of a reading, which is strict: the file's last reading, asked at 10,021,041, is
 /// taken where it returned 999,999 microseconds behind and refused where it returned 1,000,000 behind, which
 /// the case writes as a reading that did not return.
@@ -3460,13 +3464,13 @@ fn a_page_line_is_held_to_its_form_and_its_stamps_to_the_case_s_order() {
         (
             "{\"page\":\"close\",\"asked_us\":6021001,\"returned_us\":6021002,",
             "{\"page\":\"close\",\"asked_us\":6020999,\"returned_us\":6021002,",
-            3009,
+            3007,
             "the part open: its close reading's request stands ahead of its end",
         ),
         (
             "{\"page\":\"open\",\"asked_us\":6021004,",
             "{\"page\":\"open\",\"asked_us\":6021001,",
-            3013,
+            3010,
             "the part read-1: its open reading's request stands ahead of the part before it and its close reading",
         ),
     ] {
@@ -3515,7 +3519,7 @@ fn a_page_line_is_held_to_its_form_and_its_stamps_to_the_case_s_order() {
         ),
         (
             "{\"page_look\":{\"at_us\":6020999,\"command\":\"ended\"}}\n",
-            3008,
+            3006,
             "the part read-1: its look stands ahead of the part before it and its close reading",
         ),
         (
