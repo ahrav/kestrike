@@ -22,9 +22,11 @@
 //!   nothing behind its `Starting` status, so the agent's
 //!   silence rule reads the host as it reads a process that holds no tenure; the two exceptions publish a parked
 //!   status with the exit's label and no entry: a request to retire that a fresh acquisition or a bring-up short
-//!   of `Live` ended with, and a retired role read behind a volume record that names another shard while the
-//!   shard record still names this host owner and that volume active ([`Unbegun::foreign`]), since a known
-//!   local refusal is no silence on the host's detector. A standby's wait that ends ahead of a tenure ends
+//!   of `Live` ended with, and a volume record that names another shard while the shard record still names this
+//!   host owner and that volume active ([`Unbegun::foreign`]), read at the role read, which returns a retired
+//!   role behind it, or at one more read of the two records at the end of a restart's recovery whose exit
+//!   parks, since a known local refusal is no silence on the host's detector. A standby's wait that ends ahead
+//!   of a tenure ends
 //!   through an exit that does not park. A park reads the role through the store client: an exit that parks
 //!   behind a lane whose end unwound has no client left and runs no park, which the result shows as an exit
 //!   that parks beside no park's end and no client. An unwind of the caller's `stop` or `park`, or of
@@ -121,6 +123,7 @@ use crate::failover::flip::{VolumeMismatch, volume_state};
 use crate::failover::fresh::Refusals;
 use crate::failover::identity::Key as ReservationKey;
 use crate::failover::planned::{Deadline, RequestKey};
+use crate::failover::poll::Holder;
 use crate::failover::reconcile::StandbyGate;
 use crate::failover::record::LocalRecord;
 use crate::failover::records::{Execution, Host, Reach, ShardRecord, VolumeId, VolumeRecord};
@@ -294,9 +297,13 @@ pub struct Unbegun<'a, D: Disk> {
     /// through no exit that parks.
     pub parking: Option<Parking>,
     /// Whether the role read returned a volume record that names another shard than the shard record's while the
-    /// shard record names this host owner and the volume active (HOLD-UNDER-NAMED-SHARD in `failover::flip`).
-    /// The retired role of such a read is a refusal this host knows, so the park behind it publishes a parked
-    /// status (ONE-EXIT). False for every other end, a retired role of any other cause among them.
+    /// shard record names this host owner and the volume active (HOLD-UNDER-NAMED-SHARD in `failover::flip`), or
+    /// one more read of the two records at the end of a restart's recovery whose exit parks returned such a
+    /// pair: a name that lands behind the role read refuses the restart at one of its own reads of the volume's
+    /// record. The end behind such a read is a refusal this host knows, so the park behind it publishes a parked
+    /// status (ONE-EXIT). False for every other end: a retired role of any other cause, a restart whose read at
+    /// its end returned any other pair, failed or unwound, and a restart refused ahead of its sequence, which
+    /// makes no such read.
     pub foreign: bool,
     /// The [`held_status`] of a restart held behind its bump, whether the bump's reply is unknown or the bump was
     /// refused as unsent, where its hand-over failed on every
@@ -487,8 +494,7 @@ where
     }
     // HOLD-UNDER-NAMED-SHARD: the two records of the role read decide whether its retired role is the refusal of
     // another shard's name on a volume that the shard record still names this host owner of, as its active one.
-    let foreign = (record.owner, record.active) == (holder.host, holder.volume)
-        && volume_state(&record, &volume) == Err(VolumeMismatch::ForeignShard);
+    let foreign = named_elsewhere(&holder, &record, &volume);
     // The fencer below is the reserving one. A record of another reach selects a sequence of single reach, whose
     // fresh arm persists its local record and writes the volume's records ahead of the statement check that
     // would refuse this fencer, so such a record is refused here, ahead of every write and of the connect.
@@ -531,15 +537,15 @@ where
     let reached = Reached::of(&record, execution);
     let selected = (role, reached);
     let dated = (&mut *recovery, started);
-    match recover(
-        gate,
-        selected,
-        (inputs, &peers),
-        sources,
-        fencer,
-        clock,
-        dated,
-    ) {
+    // The sequence borrows the record sources, so the end of a refused restart reads the two records through
+    // the same client.
+    let lent = Sources {
+        client: &mut *sources.client,
+        local: &mut *sources.local,
+        plane: &mut *sources.plane,
+        refusals: &mut *sources.refusals,
+    };
+    match recover(gate, selected, (inputs, &peers), lent, fencer, clock, dated) {
         Recovery::Tenure(tenure) => Begun::Tenure { tenure, role },
         Recovery::Ended(ended) => {
             let Ended {
@@ -558,6 +564,18 @@ where
             let last = held_status(key, &exit, recovery, started)
                 .map(|_| contain(&mut now_us).unwrap_or(started))
                 .and_then(|at| held_status(key, &exit, recovery, at));
+            // HOLD-UNDER-NAMED-SHARD: a name that lands behind the role read refuses the restart at one of its
+            // own reads of the volume's record, and the park behind that refusal reads its role retired and so
+            // stays. The two records are read once more here, at the end of a restart's recovery whose exit
+            // parks and inside an unwind boundary: where they show the name on the volume this host still owns
+            // as active, the park publishes as the park behind a role read of the name does. What the read
+            // returns decides, and not the refusal's check: a read that returns any other pair, a retired
+            // volume's among them, carries nothing, and neither does a read that fails or unwinds.
+            let late = matches!(role, Role::Restart)
+                && exit.parks()
+                && contain(|| survey(sources.client, shard, &holder)).is_ok_and(|read| {
+                    read.is_ok_and(|(_, volume, record)| named_elsewhere(&holder, &record, &volume))
+                });
             Begun::Ended(Box::new(Unbegun {
                 cause: cause.unwrap_or_else(|| Cause::Exit(exit.clone())),
                 exit,
@@ -565,12 +583,20 @@ where
                 device,
                 role: Some(role),
                 parking: Parking::behind(role, bumped),
-                foreign,
+                foreign: foreign || late,
                 unpublished: last.and_then(|status| hand_over(cell, status, tries).err()),
             }))
         }
         Recovery::Waits => Begun::Waits(role),
     }
+}
+
+/// HOLD-UNDER-NAMED-SHARD: whether `volume`, the record of `holder`'s volume, names another shard than `record`'s
+/// while `record` names `holder`'s host owner and that volume active. A host that reads such a pair refuses the
+/// volume and knows why, so the park behind that read publishes a parked status ([`Unbegun::foreign`]).
+fn named_elsewhere(holder: &Holder, record: &ShardRecord, volume: &VolumeRecord) -> bool {
+    (record.owner, record.active, volume.volume) == (holder.host, holder.volume, holder.volume)
+        && volume_state(record, volume) == Err(VolumeMismatch::ForeignShard)
 }
 
 /// The standby branch of [`begin`]: the wait of a host the records name standby and the takeover a nomination
@@ -1606,7 +1632,8 @@ where
                     Release::Unconnected => Err(transport),
                 };
                 // With no served tenure a park publishes nothing, but for a fresh acquisition's request to
-                // retire and for a retired role read behind another shard's name on the volume's record.
+                // retire and for another shard's name on the volume's record, read at the role read or at the
+                // end of a restart's recovery that parks.
                 let retiring = matches!(exit, Exit::Retire(_)) && role == Some(Role::Fresh);
                 break 'ended Unstopped {
                     exit,
@@ -1931,7 +1958,8 @@ struct Unstopped<'s, 'a, 'm, 'l, P: Platform, D: Disk, T, S, L> {
     store: Kept<'l, S, L, P>,
     /// The status a park behind this end publishes as its parked status: the status of the turn that ended a
     /// served tenure, or the `Starting` status for a request to retire of a fresh acquisition or of a bring-up
-    /// short of `Live`, for a retired role read behind another shard's name ([`Unbegun::foreign`]), and for a
+    /// short of `Live`, for another shard's name read at the role read or at the end of a restart's recovery
+    /// that parks ([`Unbegun::foreign`]), and for a
     /// served tenure whose duties hold no status link. A linked tenure that ended
     /// ahead of its first recorded view has an ending status with no entry. `None` for every other end with no
     /// served tenure, whose park publishes nothing.
