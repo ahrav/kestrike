@@ -399,7 +399,7 @@ const PAUSE: Duration = Duration::from_secs(2);
 /// The wait of a request whose deadline falls inside that pause: one second, in microseconds.
 const WAIT_US: u64 = 1_000_000;
 
-/// The runtime's clock at the two ends of the pause that `told` reports, once the pause is over. The pause began ahead of `deadline_us` and ended behind it; `answered`, the completion its turn decided, was published ahead of the pause, so the reclaim ran behind that turn's publication; and the caller's wait returned at `returned_us`, ahead of its deadline, which a pause that holds the table's lock when the wait takes it does not allow.
+/// The runtime's clock at the end of the pause that `told` reports, once the pause is over. The pause began ahead of `deadline_us` and ended behind it; `answered`, the completion its turn decided, was published ahead of the pause, so the reclaim ran behind that turn's publication; and the caller's wait returned at `returned_us`, ahead of its deadline, which a pause that holds the table's lock when the wait takes it does not allow.
 fn paused_behind(
     told: &mpsc::Receiver<(u64, u64)>,
     answered: &Completion,
@@ -3005,7 +3005,7 @@ fn a_get_answered_in_the_turn_that_recovers_the_port_reads_its_hit_through_its_w
     assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
 }
 
-/// ONE RECLAIM A TURN, BEHIND THE TURN'S PUBLICATION: over a transport that counts its reclaims, the body's loop makes one behind each of sixteen turns the case steps, with a get outstanding, in the turn that decides it and with none. The count is read while the polling thread waits in its hook, so each turn's reclaim stands ahead of the thread's wait. Inside the reclaim behind the turn whose receive hands in the owner's answer to that get, a miss, another thread takes the get's completion from the table: the turn had published it, and the reclaim holds no lock of the table's. The table refused no report. Behind the stop the transport counts as many reclaims as the runtime's turns that returned a time: the turn that found admission closed made none, and the loop ended with none owed.
+/// ONE RECLAIM A TURN, BEHIND THE TURN'S PUBLICATION: over a transport that counts its reclaims, the body's loop makes one behind each of sixteen turns the case steps, with a get outstanding, in the turn that decides it and with none. The count is read while the polling thread waits in its hook, so each turn's reclaim stands ahead of the thread's wait. Inside the reclaim behind the turn whose receive hands in the owner's answer to that get, a miss, another thread takes the get's completion from the table: the turn had published it, and the reclaim holds no lock of the table's. The table refused no report. Behind the stop the transport counts as many reclaims as the runtime's turns that returned a time: the turn that found admission closed made none more.
 ///
 /// The case rejects a turn that reclaims inside its poll and again behind its publication, which counts two; one that reclaims ahead of its publication, whose reclaim finds the get pending; one that reclaims under the table's lock, where the take does not return inside its bound; and one that reclaims behind the thread's wait or at the next turn's first call, whose count stands one short at each step.
 #[cfg_attr(
@@ -3058,7 +3058,7 @@ fn each_turn_makes_one_reclaim_behind_its_publication_and_outside_the_table_s_lo
     assert_eq!(runtime.refused_reports(), 0);
     gate.open();
     assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
-    // The runtime's whole life: one reclaim behind each turn that called the driver and none behind the turn that found admission closed, so the loop ended with none owed.
+    // The runtime's whole life: as many reclaims as turns that returned a time, so none more behind the turn that found admission closed.
     assert_eq!(
         gate.reclaims.load(Ordering::SeqCst),
         gate.passes.load(Ordering::SeqCst),
