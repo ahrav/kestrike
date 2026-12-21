@@ -39,6 +39,7 @@ use super::requests::RequestId;
 use super::rules::{Chain, Effect, MANIFEST, Message, Rule, Selector};
 use crate::failover::route::HighWater;
 
+mod occupied;
 mod owners;
 mod session_limits;
 mod sessions;

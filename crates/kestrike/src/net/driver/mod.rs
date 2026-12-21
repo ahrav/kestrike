@@ -3,8 +3,9 @@
 //! Invariants owned by this module:
 //!
 //! - CALLER-DRIVEN: the driver reads no clock, starts no thread and touches no device. The caller passes the time to every call that needs one, the boot-nonce source and the key function at construction, and calls [`Driver::turn`] in its own loop.
-//! - BOUNDED: the table's entries and its waiting queue are allocated at construction and charged to the caller's budget with the hub and its one receive batch, what the driver holds of each endpoint (its client, its policy record and its place in its slot's list), and each client's request table and the client's own tables; a refused construction leaves the budget unchanged. A submit, a cancel, a take and a turn allocate nothing, and a full table refuses a submit. An entry whose count of operations reached its last value retires with its operation and takes no other.
+//! - BOUNDED: the table's entries, the set of its occupied entries and its waiting queue are allocated at construction and charged to the caller's budget with the hub and its one receive batch, what the driver holds of each endpoint (its client, its policy record and its place in its slot's list), and each client's request table and the client's own tables; a refused construction leaves the budget unchanged. A submit, a cancel, a take and a turn allocate nothing, and a full table refuses a submit. An entry whose count of operations reached its last value retires with its operation and takes no other.
 //! - EVERY OPERATION ENDS ONCE: a submitted operation gets exactly one [`Terminal`], written by the first turn at or after its deadline at the latest, and a terminal stays as written. [`Counters::late_results`] counts the results dropped behind one.
+//! - A PASS READS THE OPERATIONS THE TABLE HOLDS: the driver keeps the set of the entries that hold an operation (`occupied`), one bit an entry, set where a submit takes an entry and cleared where a take or a turn's step releases one. The four passes of a turn over every operation, its step, the pass behind an activating READY, the pass behind an unsent INVALIDATE and the read of the operations' wake times, walk that set from the lowest entry up, so each reads the operations the table holds, in entry order, and no entry that holds none, however high the table's high-water mark stands. The walk takes a run of adjacent occupied entries at a time and counts through it, so over a table whose entries all hold an operation a pass counts from entry to entry as a walk of every entry does, beside one read of the set for each 64 entries.
 //! - A put is begun with the engine at most once. One a send call was offered a frame of ends `Expired` or in the outcome the engine settled, `Unknown` where no reply settled it.
 //! - An invalidate ends `Acknowledged` only on the INVALIDATED that names the request field its own engine call returned with the key and the interval it sent, taken no later than the turn that takes the next session's activating READY, which under CONFIRM UNCHALLENGED, the premise below, ends every invalidate sent before it. The engine's INVALIDATED names no session, so within that one turn the tie to the session of the call rests on the owner, which seals each INVALIDATED under the session of its INVALIDATE, and on the engine's request fields, which never repeat over the client's life.
 //! - CONFIRM UNCHALLENGED, a premise apart from the two on an acknowledgment's session: the engine takes no CHALLENGE that echoes a CONFIRM, which rests on an owner that answers a CONFIRM with a READY alone and on a client boot nonce that no earlier client bore. Under it the engine's state leaves `Active` only where this driver opens a session and returns to it only where an activating READY is accepted, which answers a CONFIRM a poll sent after its receive batch, so the driver sees each activation the engine accepted as a turn that began in another engine state and ended `Active`. Where the engine takes one, a poll's receive batch can hold an activation that the turn's two reads of the state do not show: a READY with the CHALLENGE behind it, which leaves the state outside `Active` at both ends, or the CHALLENGE with, behind it, the READY that echoes the number the engine took for its next CONFIRM, which leaves the state `Active` at both ends. The driver then sees no activation in that turn: it counts no generation and leaves the invalidates sent before that READY pending, to end `Failed` in the turn of the next activation it sees, else by their deadline or a cancel. The session generation counts the activations the driver saw, up to its last value, where it stands. The count is a reading for the caller and for the session policy, which counts the ending of a get or a put only under the generation of its admission and counts none admitted at the last value: what ties an acknowledgment to the session of its invalidate is the order of a turn's passes, not this number. A session the engine ends with no activating READY behind it, one whose send sequence is spent, changes neither the engine's state nor this count: its invalidates end by their deadline or a cancel, unless a later activation comes first.
@@ -49,6 +50,9 @@ use super::fetch::{FetchReport, OutcomeCounts};
 
 mod config;
 pub(in crate::net) mod hub;
+mod occupied;
+#[cfg(test)]
+mod occupied_tests;
 mod operation;
 mod policy;
 mod router;
@@ -69,6 +73,7 @@ pub use config::{
     boxes_fit, key_number, routes_needed, slots_stand,
 };
 use hub::{Hub, Port};
+use occupied::{Occupied, Walk};
 pub use operation::{
     Limits, Object, OperationId, Outcome, Refusal, Refused, Request, Submit, Taken, Terminal,
 };
@@ -84,6 +89,28 @@ use router::Router;
 
 /// The most datagrams a client of this driver receives in one poll: the INVALIDATED frames the engine keeps until [`Client::take_invalidated`] takes them. The engine drops the INVALIDATED that arrives while it holds this many, and a turn empties them once, behind its poll, so a larger batch could bring acknowledgments the turn never reads. The number is the engine client's own bound, which its case `an_inbox_filled_to_its_bound_drops_nothing` pins at 64; the driver's case `a_batch_at_the_inbox_bound_acknowledges_every_invalidate_of_one_receive` fails where the engine keeps fewer than this. The hosted start reads the same constant, so it refuses a client's batch above it ahead of any native step and this build's refusal stays the driver's own.
 pub(crate) const INVALIDATED_INBOX: u32 = 64;
+
+#[cfg(test)]
+thread_local! {
+    /// The entries whose operations a turn's passes read on this thread, in the order read, once a case has asked for them.
+    static READ: RefCell<Option<Vec<u32>>> = const { RefCell::new(None) };
+}
+
+/// Notes for a case that a pass read the operation of entry `at`, where a case on this thread asked for the record; the record's own growth stays out of the thread's count of allocations.
+#[cfg(test)]
+fn note_read(at: u32) {
+    READ.with_borrow_mut(|record| {
+        if let Some(record) = record {
+            crate::instrument::unmeasured(|| record.push(at));
+        }
+    });
+}
+
+/// Starts a case's record of the entries the passes read on this thread, and returns what the record held.
+#[cfg(test)]
+pub(super) fn take_read() -> Vec<u32> {
+    READ.replace(Some(Vec::new())).unwrap_or_default()
+}
 
 /// One owned snapshot of the driver's counters.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -116,6 +143,8 @@ pub struct Driver<'m, D> {
     key_function: KeyFunction,
     /// The table: each operation under its entry and the count of the entry's earlier operations, which its handle carries.
     operations: Records<Operation>,
+    /// The entries of `operations` that hold an operation: an entry is a member from the submit that takes it to the take or the step that releases it. A turn's passes over every operation walk it.
+    occupied: Occupied,
     /// The entries whose operations wait for the engine to admit them, in submit order. A turn's last pass over it keeps exactly those, so it never holds an entry twice and never grows past the table.
     waiting: VecDeque<u32>,
     late_results: u64,
@@ -168,8 +197,9 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
         // ONE RECEIVE A TURN: the hub receives the least batch of the clients, so each client's own poll takes everything filed for it.
         let batch = (config.clients.iter().map(|client| client.batch).min()).unwrap_or(0);
         let mut staged = *budget;
-        // The table, each entry's place in the waiting queue, the hub with its one receive batch, and what the driver holds of each endpoint: its client and its row of the router.
+        // The table, the set of its occupied entries, each entry's place in the waiting queue, the hub with its one receive batch, and what the driver holds of each endpoint: its client and its row of the router.
         let table = Records::<Operation>::metadata_bytes(config.entries)
+            .saturating_add(Occupied::bytes(config.entries))
             .saturating_add(entries.saturating_mul(size_of::<u32>()))
             .saturating_add(Hub::<D>::bytes(batch))
             .saturating_add(endpoints.saturating_mul(size_of::<Client<'m, Port<'m, D>>>()))
@@ -223,6 +253,7 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
             limits: config.limits,
             key_function: config.key_function,
             operations: Records::new(config.entries),
+            occupied: Occupied::new(config.entries),
             waiting: VecDeque::with_capacity(entries),
             late_results: 0,
             failed_polls: 0,
@@ -260,6 +291,7 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
         let Ok((entry, generation)) = self.operations.insert(Operation::new(submit, slot)) else {
             unreachable!("a free entry takes the operation")
         };
+        self.occupied.set(entry);
         self.waiting.push_back(entry);
         Ok(OperationId { entry, generation })
     }
@@ -276,7 +308,7 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
         };
         let taken = operation.take();
         if operation.released() {
-            self.operations.remove(id.entry);
+            self.release(id.entry);
         }
         taken
     }
@@ -342,7 +374,8 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
         let high = self.operations.high_water();
         // Whether a sent invalidate is pending, read behind each step and each offer, and whether an INVALIDATE this turn offered stayed unsent.
         let (mut sent, mut unsent) = (false, false);
-        for at in 0..high {
+        let mut walk = Walk::default();
+        while let Some(at) = self.read(&mut walk) {
             let Some((_, operation)) = self.operations.slot_mut(at) else {
                 continue;
             };
@@ -357,7 +390,7 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
             self.late_results += u64::from(dropped);
             sent |= operation.invalidation().is_some();
             if operation.released() {
-                self.operations.remove(at);
+                self.release(at);
             }
             if let Some(shown) = shown {
                 opened |= (self.router).signal(&mut self.clients, endpoint, shown, now_us);
@@ -366,7 +399,8 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
         self.acknowledge(now_us);
         // The acknowledgments come first, the offers last: every invalidate still sent and pending here at an endpoint whose poll took an activating READY went out before that READY, and no INVALIDATED the engine admitted ahead of that READY named it.
         if any_activated {
-            for at in 0..high {
+            let mut walk = Walk::default();
+            while let Some(at) = self.read(&mut walk) {
                 if let Some((_, operation)) = self.operations.slot_mut(at)
                     && self.router.peer(operation.endpoint()).activated
                 {
@@ -419,7 +453,8 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
         });
         // An INVALIDATE the engine did not send may have spent its session's send sequence, which ends that session's gets and puts inside the engine behind this turn's step: each operation is read once more, and what its ending shows the session policy with it.
         if unsent {
-            for at in 0..high {
+            let mut walk = Walk::default();
+            while let Some(at) = self.read(&mut walk) {
                 let Some((_, operation)) = self.operations.slot_mut(at) else {
                     continue;
                 };
@@ -450,9 +485,29 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
             .min()
     }
 
+    /// Drops the operation of `entry` from the table and takes the entry out of the occupied set: the one removal, which a take and a turn's step share.
+    fn release(&mut self, entry: u32) {
+        self.operations.remove(entry);
+        self.occupied.clear(entry);
+    }
+
+    /// The next entry `walk` reads: the next that holds an operation. A PASS READS THE OPERATIONS THE TABLE HOLDS: each pass over every operation takes its entries here, from a walk of its own. A walk gives a run of entries as they stood when it reached the run, so each entry it gives still holds its operation while a pass releases no entry but the one its walk gave last, which is the one release a pass makes.
+    #[inline]
+    fn read(&self, walk: &mut Walk) -> Option<u32> {
+        let at = self.occupied.next(walk)?;
+        debug_assert!(
+            self.operations.generation_of(at).is_some(),
+            "entry {at} holds no operation: its release left it in the occupied set, or a pass released it ahead of its walk"
+        );
+        #[cfg(test)]
+        note_read(at);
+        Some(at)
+    }
+
     /// The operations in entry order.
     fn each(&self) -> impl Iterator<Item = &Operation> {
-        (0..self.operations.high_water()).filter_map(|at| {
+        let mut walk = Walk::default();
+        std::iter::from_fn(move || self.read(&mut walk)).filter_map(|at| {
             let generation = self.operations.generation_of(at)?;
             self.operations.get(at, generation)
         })
