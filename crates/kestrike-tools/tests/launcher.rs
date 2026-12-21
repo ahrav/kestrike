@@ -1027,45 +1027,45 @@ fn ended_behind_a_look(pin: Pinned) -> io::Result<(u64, Option<(i32, i32)>)> {
 /// [`ended_behind_a_look`] reads both, and it sends nothing to a process that is no child of the
 /// row's thread, which the row holds by its own process.
 ///
-/// The leader writes its id under `set -C`, as [`LEAVER`] does: the write makes its file and
-/// leaves a regular file that stands under the name as it is. The row makes the same write once
-/// more, on the file that then holds the leader's id, and requires that it fails and that the
-/// file keeps that id.
+/// The rows hold no marker file: the leader writes its id to a pipe that the row made ahead of the
+/// spawn, whose write end it inherits under that end's number, and the filter reads it there.
 fn a_first_look_that_fails(errno: libc::c_int) {
-    let tree = Tree::new(workflow_text("\n").as_bytes());
-    let id_file = tree.at("leader");
+    let (ids, sink) = io::pipe().expect("the row makes its pipe");
+    let (inherited, mut sink) = (sink.as_raw_fd(), Some(sink));
     let (hand, pinned) = std::sync::mpsc::channel();
     drop(answering(libc::SYS_waitid, move |index| match index {
         0 => {
             // The helper's thread stands in its first look, so the leader is unreaped and the
             // number that it wrote names it: the pin that is opened here is the leader's.
-            let mut pin = None;
-            waited(|| {
-                let id = marker(&id_file)
-                    .ok()
-                    .and_then(|id| String::from_utf8(id).ok());
-                pin = id
-                    .and_then(|id| id.strip_suffix('\n')?.parse().ok())
-                    .map(Pinned::unreaped);
-                pin.is_some()
-            });
-            let _ = hand.send(pin);
+            drop(sink.take());
+            let mut id = String::new();
+            let _ = io::BufRead::read_line(&mut io::BufReader::new(&ids), &mut id);
+            let pin = id.strip_suffix('\n').and_then(|id| id.parse().ok());
+            let _ = hand.send(pin.map(Pinned::unreaped));
             failure(libc::EINTR)
         }
         1 => failure(errno),
         _ => continued(),
     }));
-    let write = r#"set -C; echo "$$" > "$1""#;
     let mut command = Command::new(bash());
     command
         .args([
             "-c",
-            &format!("{write}; exec sleep 30 > /dev/null 2>&1"),
+            r#"echo "$$" >&"$1"; exec sleep 30 > /dev/null 2>&1"#,
             "bash",
         ])
-        .arg(tree.at("leader"))
+        .arg(inherited.to_string())
         .env_clear()
         .env("PATH", PATH_TAIL);
+    // SAFETY: between fork and exec the child makes the one `fcntl` call, which is
+    // async-signal-safe, and the closure allocates nothing and takes no lock. The call keeps the
+    // write end of the row's pipe open across the exec.
+    unsafe {
+        command.pre_exec(move || match libc::fcntl(inherited, libc::F_SETFD, 0) {
+            -1 => Err(io::Error::last_os_error()),
+            _ => Ok(()),
+        });
+    }
     let ended = catch_unwind(AssertUnwindSafe(|| {
         finish_within(command, b"", LIMIT, |group| {
             panic!("the limit of {LIMIT:?} signals the group {group}")
@@ -1092,21 +1092,6 @@ fn a_first_look_that_fails(errno: libc::c_int) {
         taken,
         Ok((0, Some((libc::CLD_KILLED, libc::SIGKILL)))),
         "the signals that stand sent to the leader {id} behind the helper's panic, and the report of its end by the row's own signal"
-    );
-    let again = Command::new(bash())
-        .args(["-c", write, "bash"])
-        .arg(tree.at("leader"))
-        .env_clear()
-        .env("PATH", PATH_TAIL)
-        .stdin(Stdio::null())
-        .output();
-    assert_eq!(
-        (
-            again.ok().map(|output| output.status.code()),
-            written(&tree, "leader").ok()
-        ),
-        (Some(Some(1)), Some(id)),
-        "the exit code of the stand-in's write on a name that holds a file, and the id that the file then holds"
     );
     assert_eq!(
         ended_behind_a_look(Pinned::unreaped(std::process::id()))
