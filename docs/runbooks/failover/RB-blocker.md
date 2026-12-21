@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 81 |
+| Revision | 82 |
 | Status | DRAFT |
 | Outcome | The operator knows which check holds the shard, the hold ends by the event the code names for it, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume retained. For a host that serves below the record's tenure, the stale process stops serving or the procedure ends at its blocked stop; for a host that suspects itself, the reach of the suspicion is read and the network repair is escalated. For a tenure withdrawn on an unverified registrant, the poll's judgment is watched to one of its three ends, or the wait is escalated at its timeout. For a tenure withdrawn with no flip request and no hold, the operator knows how the tenure ended: a retirement request, a later tenure, the next incarnation's restart, or a stop, which only a planned transfer brings: its commit, or a stop request that finds it outstanding. For a lost owner whose standby cannot gather a quorum, the operator knows the premise the loop read, and the return of the standby's probers is escalated. For a held owner whose volume's stored format this build refuses, the refusal and its reach are read; a volume another build formatted (`foreign-format`) on a shard of shared reach whose root version step M1 read, other than `0x8005`, is retired to the spare through [RB-retirement](RB-retirement.md) exit B under step M1's rollback check; a `foreign-format` entry whose root version reads `0x8005`, this build's sealed encoding, or cannot be read is held and escalated, and every other refusal is escalated, with the volume retained and unchanged. For a held single-reach open that ends `other-device`, `blank-device` or `format-mismatch`, the operator retains both root slots (on an atomic area the whole root area, the device's first 32,768 bytes) and the shard record and escalates to `{escalation_owner}` with the owner entry and the shard record item, and for `format-mismatch` also with the device's persistence unit where read and the last serving build's `build.digest`. Reading the record's label and a root's format ID waits for their commands (`TBD - BLOCKS EXECUTION`), as [the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one) states. |
 | Applies to / excludes | A restart or takeover that refused and holds or parks, a tenure withdrawn on an unverified registrant, a lost owner whose standby cannot gather a quorum, a tenure withdrawn with no flip request and no hold under a foreign registrant label or under an attachment listing that reads `foreign` or `duplicate`, a shard the reconciler reads blocked, a stopped takeover, a held owner on a live host, a held owner whose volume's stored format this build refuses, an owner that stalls while its health bit reads true, a host that serves below the record's tenure and a host that suspects itself. Excludes a device hold or an impaired volume ([RB-hold-device](RB-hold-device.md)), a retirement request ([RB-retirement](RB-retirement.md)) and a write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). It also applies to a held single-reach open whose owner entry reads `entries.metadata` `other-device` or `blank-device` ([the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one)). No alarm row reads the label; at `E > 0` a held owner entry at the record's tenure on a fresh owner report classes its shard blocked, so `shard-blocked` can ticket it through step 1. |
@@ -780,11 +780,15 @@ The drop is issued exactly when all of these hold (`decide` and `fall_back`, mod
   block-write encoding are issued once more; a failed block behind its suffix's first hole is read once. Where
   the second read verifies, the load goes on with those bytes. A unit whose second read fails another check,
   fails on other bytes or returns fewer bytes counts as unread and holds. A block whose second read fails a
-  check on other bytes than its first read's has its read issued a third time: the block takes its class where
-  the third read returns the second read's bytes, or where both fail the header's magic check, as reads of a
-  block that was never written do, and it loads where the third read verifies. It counts as unread and holds
-  where the second and third reads fail on other bytes, where a read verified the block and its third read
-  fails, and where no round of `CONFIRM_ROUNDS` is left for the third
+  check on other bytes than its first read's has its read issued a third time, and it loads where the third
+  read verifies. Where the third read fails a check, the block takes its class where the third read returns
+  the first read's bytes; a block whose first read failed its header check, its chunk check or the decoding
+  of its parts takes it as well where the third read returns the second read's bytes, or where the second and
+  third reads both fail the header's magic check, as reads of a block that was never written do. It counts as
+  unread and holds where the three reads return three different byte strings and the second or the third
+  passes the magic check, where the first read decoded the block and the third read returns other bytes than
+  the first and fails its header, its chunk or its records, and where no round of `CONFIRM_ROUNDS` is left
+  for the third
   read; a first hole in a read issued once behind the last round counts as unread as well
   (CONFIRM-BEFORE-COUNT in `storage/recovery/checkpoint.rs`). The class of a first hole at or above its
   suffix's certified end, damage or tail, rests on one read of each block behind it. The tenure's recovery line
