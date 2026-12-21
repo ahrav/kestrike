@@ -66,7 +66,7 @@ fn planted<R>(plant: Plant, body: impl FnOnce() -> R) -> R {
 
 /// D's local record, the record of a fresh host the reconciler attached: its key is the key of the attach entry
 /// [`record_d`] appends to [`with_c`] (KEY-PER-ATTACH).
-fn d_record() -> LocalRecord {
+pub(super) fn d_record() -> LocalRecord {
     let key = crate::failover::records::attachment_key(with_c().next).unwrap();
     successor_record(d_host(), key.encode(), 0x5d)
 }
@@ -881,7 +881,7 @@ fn an_owner_role_read_ends_the_arm_in_its_first_period() {
 }
 
 /// Records D's attach as the reconciler does, with no enrolled pair.
-fn record_d(store: &Shared) {
+pub(super) fn record_d(store: &Shared) {
     // The fixture instance of every attached host, so the write binds each unbound live entry to it.
     let peers = [owner_host(), c_host(), b_host()].map(|host| crate::failover::attachments::Peer {
         host,
