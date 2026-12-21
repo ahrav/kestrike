@@ -1113,6 +1113,37 @@ fn run() {
 }
 "#;
     assert_eq!(launched(assigned), ["        Command::new(P);"]);
+    // A bound that opens with `::` puts three colons behind the type parameter it declares, so
+    // the parameter `T` is no word of a path, and `T::NAME` is not the module's constant. A
+    // `static` tells nothing of what it holds at a start, so a path to one places nothing.
+    let bound = r#"mod T {
+    pub const NAME: &str = "git";
+}
+
+struct Py;
+
+impl ::tools::Tool for Py {
+    const NAME: &'static str = "python3";
+}
+
+fn run<T: ::tools::Tool>() {
+    Command::new(T::NAME);
+}
+"#;
+    assert_eq!(launched(bound), ["    Command::new(T::NAME);"]);
+    let kept = r#"mod fixture {
+    pub const PROGRAM: &str = "python3";
+}
+
+mod vcs {
+    pub static PROGRAM: &str = "git";
+}
+
+fn run() {
+    Command::new(vcs::PROGRAM);
+}
+"#;
+    assert_eq!(launched(kept), ["    Command::new(vcs::PROGRAM);"]);
 }
 
 /// A fault shows a line within a bound and counts the bytes it leaves out. The line holds 31

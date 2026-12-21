@@ -1964,7 +1964,8 @@ The rule reads text, and these pass it. Each stays the reviewer's, as
   can add a finding and takes none away. The path opens with `self`, with `super` words or with
   a module's name, and goes on by modules' names. A word names a module where the module it is
   looked up in holds one `mod` block of that name at its own depth, no `use` there brings the
-  word or every name, and the source spells the word nowhere but behind `mod` or beside `::`. A
+  word or every name, and the source spells the word nowhere but behind `mod` or beside `::`,
+  two colons and no third behind it. A
   `use` brings the last word of each of its paths, every name by a `*` and by braces that no
   word stands ahead of, and by a `self` in braces the word ahead of them; a `mod` with no block
   counts as bringing its name. The module reached tells the name where no `use` there brings it

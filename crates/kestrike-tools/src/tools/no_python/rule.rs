@@ -590,7 +590,10 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
             (0..pieces.len()).filter(spells).all(|index| {
                 let behind = index > 0 && at(index - 1) == Some(Piece::Word(b"mod"));
                 let ahead = index > 1 && mark(index - 1, b':') && mark(index - 2, b':');
-                behind || ahead || (mark(index + 1, b':') && mark(index + 2, b':'))
+                // Two colons behind the word and no third: a bound that opens with `::`, as
+                // `T: ::a::Tool`, puts three behind the word it declares.
+                let far = mark(index + 1, b':') && mark(index + 2, b':') && !mark(index + 3, b':');
+                behind || ahead || far
             })
         };
         // The one module that `word` names inside the module `from`.
