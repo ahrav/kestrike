@@ -383,7 +383,7 @@ fn fixture_programs(words: &[&str]) -> BTreeMap<String, Program> {
     BTreeMap::from([
         (
             "kestrike-inspect".to_owned(),
-            program("crates/kestrike/src/bin/kestrike-inspect/main.rs", words),
+            program("crates/kestrike/src/bin/kestrike-inspect.rs", words),
         ),
         (
             "campaign".to_owned(),
@@ -507,7 +507,7 @@ fn a_fixture_runbook_that_names_an_absent_word_is_refused_by_its_step() {
     assert_eq!(found.commands, owned(&names));
     let refusal = |place: &str, line: usize, word: &str| {
         format!(
-            "RB-fixture.md{place} line {line}: `kestrike-inspect {word}` names a word that crates/kestrike/src/bin/kestrike-inspect/main.rs does not list: no arm on `Some(..)` of that file holds \"{word}\""
+            "RB-fixture.md{place} line {line}: `kestrike-inspect {word}` names a word that crates/kestrike/src/bin/kestrike-inspect.rs does not list: no arm on `Some(..)` of that file holds \"{word}\""
         )
     };
     assert_eq!(

@@ -1597,10 +1597,10 @@
       "controls": [
         {
           "test": "runbook_commands::a_fixture_runbook_that_names_an_absent_word_is_refused_by_its_step",
-          "violation": "names a word that crates/kestrike/src/bin/kestrike-inspect/main.rs does not list"
+          "violation": "names a word that crates/kestrike/src/bin/kestrike-inspect.rs does not list"
         }
       ],
-      "reference": "the arms on Some(..) of the match on the first argument in crates/kestrike/src/bin/kestrike-inspect/main.rs and the match arms on a text of the free function parse in crates/kestrike/src/native/hosted.rs, which the tools case reads as text, beside the built program's own answer to the word in the cases of inspect_cli"
+      "reference": "the arms on Some(..) of the match on the first argument in crates/kestrike/src/bin/kestrike-inspect.rs and the match arms on a text of the free function parse in crates/kestrike/src/native/hosted.rs, which the tools case reads as text, beside the built program's own answer to the word in the cases of inspect_cli"
     },
     {
       "id": "a-second-open-refused",

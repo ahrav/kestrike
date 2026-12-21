@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 39 |
+| Revision | 40 |
 | Status | DRAFT |
 | Outcome | The operator knows what the recovery alarm means and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `recovery` and whose `runbook` is this guide. The rows `hold-no-holder`, `suffix-only`, `recovery-stuck`, `shard-blocked`, `replacement-held` and `volume-unnamed` name their procedures directly. An owner entry that reads `entries.metadata` `unsupported`, `foreign-format`, `format-mismatch` or `slot-unreadable` fires no row of this guide; [the section below](#an-owner-entry-that-reads-entriesmetadata-unsupported) routes it. An owner entry that reads `other-device` or `blank-device` fires no row either; [its section below](#an-owner-entry-that-reads-entriesmetadata-other-device-or-blank-device) routes it. An owner entry with `entries.metadata` `unloadable` that RB-blocker's step 3 sends to the row `load-refused` enters at that row. |
@@ -495,8 +495,8 @@ or, for an arrival with no ticket, at the place the Deviation names for such an 
   reading, reads the host's clocks, and takes the contract's maximum uncertainty and the scale, the read attempts
   and the suspend-bracket limit the cache's reader takes as its words, with no more access than the cache's
   process holds, and it constructs a reader by `SegmentV2::open` and takes its `read`. It prints a first line with
-  the paths and the settings it took and one line for each read, and writes no file; the module text of
-  `crates/kestrike/src/bin/kestrike-inspect/clock_probe.rs` states its lines and its exit statuses. The probe runs
+  the paths and the settings it took and one line for each read, and writes no file; the text of the module
+  `clock_probe` in `crates/kestrike/src/bin/kestrike-inspect.rs` states its lines and its exit statuses. The probe runs
   in the time namespace of the clock daemon and of the cache's process, shown by the reads of the links that
   RB-activation step 12 names: `ns/time` of the probe's shell and of the clock daemon and, where the cache's
   process runs, that process's own `ns/time`, read under its process directory; the `ns/time_for_children` of

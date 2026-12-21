@@ -222,7 +222,7 @@
      "sha256": null
     },
     {
-     "path": "crates/kestrike/src/bin/kestrike-inspect/clock_probe.rs",
+     "path": "crates/kestrike/src/bin/kestrike-inspect.rs",
      "symbol": "pub(crate) fn run",
      "sha256": null
     }
@@ -2261,7 +2261,7 @@
      "sha256": null
     },
     {
-     "path": "crates/kestrike/src/bin/kestrike-inspect/clock_probe.rs",
+     "path": "crates/kestrike/src/bin/kestrike-inspect.rs",
      "symbol": "pub(crate) fn run",
      "sha256": null
     }
