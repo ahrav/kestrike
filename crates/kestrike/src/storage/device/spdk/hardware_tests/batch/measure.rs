@@ -261,6 +261,7 @@ pub(super) fn bound(var: Var<'_>, host: Host, given: &Given, kind: Kind<'_>) -> 
                 phases::Ran {
                     samples: Samples::bounded(0),
                     opens: ran.opens,
+                    peaks: Vec::new(),
                     drained: Vec::new(),
                     written: Vec::new(),
                     restart_wait_us: None,

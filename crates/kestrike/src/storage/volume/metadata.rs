@@ -3,7 +3,8 @@
 //! Invariants owned by this module:
 //!
 //! - ONE-WRITER: the owner thread submits every metadata command in the tick's metadata step, once the tick applied every terminal it took; applying a terminal records its outcome and submits nothing.
-//! - The owner holds the root cell, the journal cell and the read cells starting at [`READS`], counted by [`cells`]. Each cell holds at most one staged or outstanding command, so each block has at most one outstanding command. Attach reserves table slots for up to `metadata_commands` outstanding metadata commands alongside reads and fills; a fill write submits into a reserved slot only while no cell claims it, and a staged command can submit only while the writes and the outstanding metadata commands together hold fewer slots than the write and metadata shares, so writes already in claimed slots and, on the `ebs` kind (`ReadShare::Lent`), in lent read slots keep it staged until enough of them reach their terminals, and the step's submit quota, authority, outstanding-command limit, recovery I/O share, table and device queue still apply (WRITE-ROOM, the `write` module). Each metadata step submits at most the tick's `submit_burst` commands, root and journal cells first. The bootstrap probes and RESETs through the root cell; a warm bootstrap probes through the root cell and then reads through every free cell, at most `metadata_commands` outstanding.
+//! - The owner holds the root and journal cells and the read cells starting at [`READS`], counted by [`cells`]. Each cell holds at most one staged or outstanding command. Attach reserves `metadata_commands` table slots for metadata. A fill write can take an unclaimed reserved slot and holds it until its terminal. Except for a warm bootstrap's slot reads, a metadata command stays staged while `write_held + outstanding >= write_commands + metadata_commands`. On `ebs` (`ReadShare::Lent`), `write_held` includes writes in lent read slots (WRITE-ROOM, the `write` module). Each metadata step submits at most `submit_burst` commands, root and journal cells first, subject to authority, the outstanding-command limit, the recovery I/O share, the table and the device queue. The bootstrap probes and RESETs through the root cell. After its probes, a warm bootstrap's reads take any free cell, subject to WARM-DEPTH.
+//! - WARM-DEPTH: while `metadata.reading` holds the warm read, `metadata_step` stages only the reader's `Target::Slot` reads (slot and suffix reads). `submit` admits these reads independently of the `metadata_commands` test and the write-room sum. For every other metadata command, both tests count outstanding warm reads. `Loading` blocks data-read leases, fill reservations and payload writes (READ-READY and ALLOCATION-READY in the `warm` module). The table reserves `report_commands` slots for reservation commands, so table capacity and the reader's [`READ_DEPTH`] cap outstanding warm reads at `min(READ_DEPTH, depth - report_commands)`. A busy refusal leaves the read staged and refunds its recovery I/O charge. Each outstanding read holds a cell, a maintenance buffer and its window's helper charge until its terminal. Each submit charges the read's bytes to the recovery I/O share. The share drains with time, so it spaces the submits and bounds the bytes submitted in a window; the other bounds set the count of outstanding reads. On `ebs` (`ReadShare::Lent`), `write_room` lends read slots only once every warm read's cell is free.
 //! - EVIDENCE-ORDER: a RESET's second write is staged only after the first write's [`Persisted`], and the outcome becomes `Open` only after the second's.
 //! - A `Failed` write terminal stages the same buffer, with its bytes unchanged, for the next metadata step, at most `metadata_retries` times; a table or device queue refusing the submit as full leaves the command staged and spends no retry. A write whose `Failed` terminals exceed `metadata_retries`, for every `metadata_retries` up to `u32::MAX`, or that the table refuses for good while the device stays live, records `MetadataFailed`. A checkpoint-unit command runs once: its failed terminal, a refusal for good, or the volume's end, stop, close, loss or withdrawal yields `UnitDone::Failed`; a failed terminal and a refusal for good leave the metadata open, and the capture retires its checkpoint. A suffix block write's refusal for good or any terminal other than `Written` parks a failed result and leaves the metadata open: the log keeps the block's bytes, the next delta stage stages them again in a new buffer, and more than `metadata_retries` failures of one block record `MetadataFailed`.
 //!   `stage_delta` restages the bytes when the log's `tenure()` is `Some(self.tenure_pair())`, or `None` with no record held, and its `layout()` is `None` or a layout `Volume::admits_layout` admits.
@@ -18,6 +19,7 @@ use std::sync::atomic::Ordering;
 
 #[cfg(test)]
 use super::super::cache::coverage::Coverage;
+use super::super::checkpoint::READ_DEPTH;
 use super::super::device::{
     BlockWrite, Buffer, CommandToken, DeviceRange, Disk, PoolKind, Rejected, Terminal,
 };
@@ -99,9 +101,13 @@ enum Deadline {
     Expired(u64),
 }
 
-/// The root and journal cells and the read cells: one read cell per metadata command past the first, and at least one.
-pub(super) fn cells(metadata_commands: u32) -> usize {
-    READS + (metadata_commands as usize).saturating_sub(1).max(1)
+/// `cells` counts the root and journal cells and the read cells. A warm read can use any free cell, so beside a warm
+/// source whose maintenance pool holds `warm_buffers` free buffers the read cells number at least
+/// `min(READ_DEPTH, warm_buffers)` (WARM-DEPTH).
+pub(super) fn cells(metadata_commands: u32, warm_buffers: Option<u32>) -> usize {
+    let reads = (metadata_commands as usize).saturating_sub(1).max(1);
+    let warm = warm_buffers.map_or(0, |free| (free as usize).min(READ_DEPTH));
+    READS + reads.max(warm)
 }
 
 /// The metadata owner's state; see the module documentation.
@@ -535,7 +541,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             }
     }
 
-    /// The tick's metadata step: before the gate, submits the gate's next reservation command, or passes a restart's fencing-boundary value, and nothing else; from the gate on, stages the bootstrap's next command, with the journal cell's suffix block write staged by `stage_delta` ahead of the checkpoint-unit command `stage_unit` stages, then submits staged cells in cell order, root and journal first, while fewer than `metadata_commands` are outstanding and at most `quota` a call; returns the commands it submitted.
+    /// Before the gate, the tick's metadata step either submits the gate's next reservation command or passes a restart's fencing-boundary value. From the gate onward, the step stages the bootstrap's next command. `stage_delta` stages the journal cell's suffix block write before `stage_unit` stages the checkpoint-unit command. The step offers staged cells to `submit` in cell order, root and journal first. Each call submits at most `quota` commands and returns the commands it submitted.
     /// A submit refused `DeviceLost` or `DeviceGone` loses the volume.
     /// A gate whose serving machine lost authority ends `Unfenced(AuthorityLost)`; a gate whose `Register` or `Acquire` is overdue ends `Unfenced(CommandFailed(step))`.
     /// An outstanding bootstrap metadata command expires when, in a tick whose `pick_drained` holds, the deadline check's monotonic clock sample exceeds its stamp by more than [`BOOTSTRAP_COMMAND_BOUND_US`]. On expiry, `metadata_step` withholds readiness and stops the bootstrap. A check whose sample stands at or above `sample_floor` and finds no expiry gives that sample to each outstanding command that has no stamp.
@@ -677,7 +683,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
     }
 
-    /// Submits `cell`'s staged command once the gate passed, while fewer than `metadata_commands` are outstanding and the fill writes and the outstanding metadata commands together hold fewer slots than the write and metadata shares. Writes that hold those slots, a full table or a full device queue keep it staged; any other refusal of a checkpoint-unit command yields `UnitDone::Failed`, of a suffix block write parks its failed result for the next delta stage, and of any other command ends the metadata, a probe as `unprobed` ends it and a write as `MetadataFailed`.
+    /// `submit` requires `metadata.fenced.is_some()` and `metadata_authorized(kind)`. A command other than a warm `Target::Slot` read stays staged while `outstanding >= metadata_commands` or `write_held + outstanding >= write_commands + metadata_commands`; `outstanding` counts outstanding slot reads. A full table or a full device queue also leaves the command staged. On any other refusal, `submit` reports `UnitDone::Failed` for a checkpoint-unit command, saves a suffix block write's failed result for the next delta stage, or ends metadata processing with `unprobed` for a probe or `MetadataFailed` for a write. After accepting a slot read, `submit` includes that read in the count it passes to `record_warm_reads`.
     fn submit(&mut self, cell: usize) -> u32 {
         use crate::failover::serving::MetadataKind;
         let Some(target) = self.metadata.commands[cell].as_ref().map(|c| c.target) else {
@@ -694,24 +700,25 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
         let bootstrap = self.metadata.running();
         let metadata = &mut self.metadata;
-        let outstanding = metadata
-            .commands
-            .iter()
-            .flatten()
+        let warm_read = target == Target::Slot && metadata.reading.is_some();
+        let (outstanding, slot_reads) = (metadata.commands.iter().flatten())
             .filter(|command| command.buffer.is_none())
-            .count();
+            .fold((0u32, 0u32), |(all, slots), command| {
+                (all + 1, slots + u32::from(command.target == Target::Slot))
+            });
         let Some(command) = metadata.commands[cell].as_mut() else {
             return 0;
         };
-        if outstanding >= self.storage.metadata_commands as usize {
-            return 0;
-        }
-        // WRITE-ROOM: a write that took this command's slot while no cell claimed it holds the slot until its terminal.
-        // On the `ebs` kind (`ReadShare::Lent`), writes above `write_commands + metadata_commands` hold lent read slots, and this command waits for those writes' terminals too.
-        if self.write_held + outstanding as u32
-            >= self.write_commands + self.storage.metadata_commands
-        {
-            return 0;
+        if !warm_read {
+            if outstanding >= self.storage.metadata_commands {
+                return 0;
+            }
+            // WRITE-ROOM: a write that took this command's slot while no cell claimed it holds the slot until its terminal.
+            // On the `ebs` kind (`ReadShare::Lent`), writes above `write_commands + metadata_commands` hold lent read slots, and this command waits for those writes' terminals too.
+            if self.write_held + outstanding >= self.write_commands + self.storage.metadata_commands
+            {
+                return 0;
+            }
         }
         // SHARE-BEFORE-ISSUE: `Volume::submit` charges the recovery I/O share before issuing the command.
         // At submission, slot commands, checkpoint-unit commands and probe reads marked `charged` charge their byte
@@ -755,6 +762,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 }
                 #[cfg(test)]
                 self.record_bound(token, super::attach::Bound::Metadata { block });
+                if warm_read {
+                    self.recovery.record_warm_reads(slot_reads + 1);
+                }
                 self.report.metadata_submitted += 1;
                 1
             }

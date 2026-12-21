@@ -577,7 +577,7 @@ fn the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file() {
         ("exercise_tests.rs".to_owned(), 1),
         ("measure_tests.rs".to_owned(), 1),
         ("merge_tests.rs".to_owned(), 1),
-        ("owner_tests.rs".to_owned(), 4),
+        ("owner_tests.rs".to_owned(), 5),
         ("owner_tests/reach.rs".to_owned(), 1),
         ("phases_tests.rs".to_owned(), 2),
         ("shape_tests.rs".to_owned(), 1),
@@ -739,6 +739,52 @@ fn the_volume_on_the_thread_s_own_cpus_is_the_fixture_s_volume() {
     let spare = crate::storage::CpuSet::from_cpus(&[3, 200]).unwrap();
     let placed = super::binding::volume_on(spare, 1 << 20, 64, 4);
     assert_eq!(placed.recovery.cpus, spare);
+}
+
+#[test]
+fn the_recovery_report_s_peak_of_warm_reads_is_read_in_the_binding_file_alone() {
+    let read = concat!("recovery_report().warm_reads", "_peak");
+    let names = |text: &str| {
+        let dense: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+        dense.contains(read)
+    };
+    let (report, member) = read.split_once('.').unwrap();
+    for sample in [
+        format!("let peak = Some(volume.{read});"),
+        format!("let peak = volume\n    .{report}\n    .{member};"),
+    ] {
+        assert!(names(&sample), "{sample}");
+    }
+    for sample in [
+        "super::binding::warm_reads_peak(warm.volume())",
+        "let warm = volume.recovery_report().warm;",
+        "assert_eq!((record.open, peak), (Opened::Warm, Some(reads)));",
+    ] {
+        assert!(!names(sample), "{sample}");
+    }
+    let cell = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src/storage/device/spdk/hardware_tests/cell");
+    let mut tree = Vec::new();
+    crate::oracle::guard_tests::sources(&cell, &cell, &mut tree);
+    for read in ["owner.rs", "owner_tests.rs", "binding_tests.rs"] {
+        let found = tree.iter().filter(|(path, _)| path == read).count();
+        assert_eq!(found, 1, "premise: the scan reads {read}");
+    }
+    let forms = ["binding.rs", "binding_start.rs"];
+    let naming = tree
+        .iter()
+        .filter(|(path, text)| !forms.contains(&path.as_str()) && names(text));
+    let naming: Vec<&str> = naming.map(|(path, _)| path.as_str()).collect();
+    assert_eq!(naming, Vec::<&str>::new());
+    let (head, start) = (include_str!("binding.rs"), include_str!("binding_start.rs"));
+    for (form, text) in [("binding.rs", head), ("binding_start.rs", start)] {
+        let defined = text.matches("fn warm_reads_peak<").count();
+        assert_eq!(defined, 1, "{form}");
+    }
+    let recipe = include_str!("start-commit-recipe.md");
+    assert_eq!(recipe.matches("| `warm_reads_peak` | ").count(), 1);
+    assert!(!names(start), "binding_start.rs");
+    assert_eq!(names(head), head != start, "binding.rs");
 }
 
 #[test]
@@ -909,6 +955,7 @@ const HELD: &str = "held";
 const RUN: &str = "run";
 const RECORD: &str = "record";
 const TENURE: &str = "tenure";
+const PEAK: &str = "peak";
 
 /// The start form supplies stand-ins for the soak items the head form re-exports.
 const SOAK_START: &str = concat!(
@@ -1859,6 +1906,11 @@ const REPLACEMENTS: [(&str, &str, &str); 62] = [
             "_on(cpus, payload, units, slots)\n",
         ),
         FIXTURE_START,
+    ),
+    (
+        PEAK,
+        concat!("    Some(volume.recovery_report().warm_reads", "_peak)\n",),
+        concat!("    let _ = volume;\n", "    None\n"),
     ),
     (
         SOAK,

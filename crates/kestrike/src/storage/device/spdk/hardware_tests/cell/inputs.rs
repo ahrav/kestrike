@@ -107,9 +107,11 @@ with exactly the members read_ops, read_commands, read_ahead, buffer_bytes, tabl
 and optionally write_join, each a whole number of digits inside its type (u32, u32, u8, u32, u16, u32, u32); an
 absent write_join reads 0. A tenure's plan takes read_ops, read_commands, read_ahead, metadata_commands and
 write_join, and each of its recovery limits holds at least one read window:
-buffer_bytes, at most 256 KiB, in, and 24 times that out. The read, receive and maintenance pools hold buffers of
+buffer_bytes, at most 256 KiB, in, and 24 times that out; a warm plan's limits hold the smaller of 16 and
+table_depth such windows, beside two guards in. The read, receive and maintenance pools hold buffers of
 buffer_bytes, the read pool the larger of read_ops * (1 + read_ahead) and 4, plus 4, the receive pool twice that,
-and the maintenance pool metadata_commands. A clean stop writes its checkpoint in runs of consecutive units, one
+and the maintenance pool the larger of metadata_commands and the smaller of 16 and table_depth. A clean stop writes
+its checkpoint in runs of consecutive units, one
 command a run of at most the volume's checkpoint run: one unit at write_join 0, and otherwise the least of
 write_join, buffer_bytes and the recovery I/O share's bulk room, in 4096-byte units, at least one. Each attach's
 command table is table_depth deep over a requested SPDK
