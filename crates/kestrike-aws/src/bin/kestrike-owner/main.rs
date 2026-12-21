@@ -18,6 +18,13 @@
 //! A lab build reads its arguments to tell the two words from every other invocation. With that read apart,
 //! what the first paragraph says of every invocation holds for each one whose first word is neither: a lab
 //! build prints its lab line and the refusal and exits with status 2.
+//! A lab build answers a third word, which the last two sentences count beside the two: an invocation whose
+//! first word is `run` is told from every other as well and is not refused.
+//! `run`, the word of its module `run`, runs one incarnation of an owner: it constructs both gates from the
+//! qualification of the state directory's verified assignment and serves the volume of its mappings, behind the
+//! bound claim of the mapped device entry. The mappings file's format holds no mark of the instance a bind
+//! bound, so that claim is refused for an entry read from the file: a `run` ends there on every host, behind
+//! its gates and ahead of the dataplane's first acquisition.
 
 use std::io::Write;
 use std::process::ExitCode;
@@ -26,6 +33,8 @@ use std::process::ExitCode;
 mod lab;
 #[cfg(all(test, kestrike_lab))]
 mod lab_tests;
+#[cfg(kestrike_lab)]
+mod run;
 
 /// The refusal's line: the one line a default build prints, and the line a build under the lab cfg prints behind
 /// its lab line.
@@ -36,12 +45,30 @@ const REFUSAL: &str = "kestrike-owner: refused: this build constructs no host ga
 #[cfg(kestrike_lab)]
 const LAB: &str = "kestrike-owner: lab build: this binary was compiled under the cfg kestrike_lab; it stays on the lab host that built it and is no release artifact";
 
+/// The status of the lab word that `words`, the process's words behind its name, open with: `init`, `reset` or
+/// `run`. `None` where the first word is none of the three, which the binary refuses.
+///
+/// The three signals a write to a descriptor can be answered with are set ignored ahead of all three words
+/// (`ignore_write_signals`): `init` writes its provisioning files and `reset` its status line, each to a file
+/// that can stand at its size limit, and `run` its lines, so such a write fails as a write and no signal ends
+/// a process that holds the owner lock. Where a signal's action cannot be set, no word is tried: the line
+/// that says so goes to standard error and the status is the lab module's for a command that ended short.
+#[cfg(kestrike_lab)]
+fn answered(words: &[std::ffi::OsString]) -> Option<u8> {
+    if let Err(error) = kestrike::native::ignore_write_signals() {
+        let line = format!("kestrike-owner: the write signals: {error}");
+        let _ = writeln!(std::io::stderr().lock(), "{line}");
+        return Some(lab::FAILED);
+    }
+    lab::invoked(words).or_else(|| run::invoked(words))
+}
+
 fn main() -> ExitCode {
     #[cfg(kestrike_lab)]
     let _ = writeln!(std::io::stderr().lock(), "{LAB}");
     #[cfg(kestrike_lab)]
-    if let Some(status) = lab::invoked() {
-        return status;
+    if let Some(status) = answered(&std::env::args_os().skip(1).collect::<Vec<_>>()) {
+        return ExitCode::from(status);
     }
     let _ = writeln!(std::io::stderr().lock(), "{REFUSAL}");
     ExitCode::from(2)

@@ -502,6 +502,7 @@ macro_rules! unit_test {
 }
 
 mod block_order;
+pub(crate) use block_order::{ROOT_BYTES, block_bytes, block_order};
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod blocked_reading_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]

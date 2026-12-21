@@ -44,7 +44,6 @@
 use std::ffi::OsString;
 use std::io::{self, Write};
 use std::path::Path;
-use std::process::ExitCode;
 
 use kestrike::bind::{Host, Imds, Metadata, OwnerLock};
 use kestrike::failover::identity::is_az;
@@ -70,7 +69,7 @@ const SESSION: u32 = 60;
 
 /// The instance's metadata service, by a session opened at each read: `reset` and a refused command line
 /// open none.
-struct Service;
+pub(crate) struct Service;
 
 impl Metadata for Service {
     fn get(&self, path: &str) -> io::Result<String> {
@@ -81,7 +80,7 @@ impl Metadata for Service {
 /// What a subcommand reads and writes beside its files: the host, whose mount table the admission of the
 /// configuration's places reads, the read of the host's instance and boot, the host's metadata, which names
 /// its zone, and the two streams it prints to. The process's own invocation gives the reader the binder
-/// stamps by (`Host::shown_instance_and_boot`) as that read, and `init` reads the pair nowhere else. That
+/// stamps by ([`shown`]) as that read, and `init` reads the pair nowhere else. That
 /// reader takes a file for the kernel's text only where the host's `sys` stands on a `sysfs` mount and its
 /// `proc` on a `proc` mount, so the module's cases, which mount nothing, give the pair they name.
 pub(crate) struct Lab<'a> {
@@ -92,19 +91,26 @@ pub(crate) struct Lab<'a> {
     pub(crate) err: &'a mut dyn Write,
 }
 
-/// The process's own invocation: the status of `init` or `reset`, or `None` for an invocation whose first word
-/// is neither, which the binary refuses.
-pub(crate) fn invoked() -> Option<ExitCode> {
+/// The read of `host`'s instance and boot that the process's own invocation gives its subcommands: the reader
+/// the binder stamps its record by and a start compares it by (`Host::shown_instance_and_boot`). The
+/// selection of that reader stands here alone.
+pub(crate) fn shown(host: &Host) -> impl Fn() -> Option<(String, String)> + '_ {
+    || host.shown_instance_and_boot()
+}
+
+/// The process's own invocation, whose words behind its name are `words`: the status of `init` or `reset`,
+/// or `None` where the first word is neither, which the binary refuses or its word `run` answers.
+pub(crate) fn invoked(words: &[OsString]) -> Option<u8> {
     let host = Host::system();
     let (mut out, mut err) = (io::stdout().lock(), io::stderr().lock());
     let mut lab = Lab {
         host: &host,
-        identity: &|| host.shown_instance_and_boot(),
+        identity: &shown(&host),
         metadata: &Service,
         out: &mut out,
         err: &mut err,
     };
-    lab.invoked(std::env::args_os().skip(1)).map(ExitCode::from)
+    lab.invoked(words.iter().cloned())
 }
 
 impl Lab<'_> {

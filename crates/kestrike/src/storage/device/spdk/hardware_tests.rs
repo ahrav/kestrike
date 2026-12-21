@@ -41,6 +41,10 @@
 //! which the host judges by observed completions, and overwrites the
 //! volume's second 64 KiB. Its schedule runs by default over the scripted
 //! driver, with its failed-stop and early-drain controls.
+//!
+//! The module `pair` holds the two sides of the observation on a pair of
+//! hosts over one Multi-Attach io2 volume, the holder's and the non-holder's;
+//! its documentation states their commands, their inputs and their lines.
 
 #[cfg(test)]
 macro_rules! unit_test {
@@ -58,6 +62,8 @@ mod gated;
 mod io2;
 #[cfg(test)]
 mod io2_journal;
+#[cfg(test)]
+mod pair;
 #[cfg(test)]
 mod raw_volume;
 #[cfg(test)]
@@ -579,16 +585,26 @@ fn address(bdf: &str) -> PciAddress {
     }
 }
 
-/// The owner lock over the volume `KESTRIKE_MAPPINGS` names and an environment allowing only its controller.
+/// The mappings file `KESTRIKE_MAPPINGS` names, read and held to the running instance and boot, with its path.
 #[cfg(test)]
-fn bound() -> (OwnerLock, Environment) {
+fn mapped() -> (std::path::PathBuf, Mappings) {
     let path =
         std::env::var("KESTRIKE_MAPPINGS").expect("set KESTRIKE_MAPPINGS; see the module docs");
-    let path = Path::new(&path);
-    let mappings = Mappings::read(path).unwrap();
+    let path = std::path::PathBuf::from(path);
+    let mappings = Mappings::read(&path).unwrap();
     let (instance, boot) = Host::system().instance_and_boot().unwrap();
     mappings.check_current(&instance, &boot).unwrap();
+    (path, mappings)
+}
+
+/// The owner lock over the volume `KESTRIKE_MAPPINGS` names and an environment allowing only its controller. The
+/// mappings read through the variable's path, ahead of the lock, are held to the ones the lock reads
+/// ([`locked_as_read`]) before the environment is given their address.
+#[cfg(test)]
+fn bound() -> (OwnerLock, Environment) {
+    let (path, mappings) = mapped();
     let lock = OwnerLock::acquire(path.parent().unwrap()).unwrap();
+    locked_as_read(&lock, &mappings).unwrap_or_else(|why| panic!("{why}"));
     // SAFETY: reads this thread's CPU.
     let core = u32::try_from(unsafe { libc::sched_getcpu() }).unwrap();
     let allowed = [address(
@@ -605,6 +621,30 @@ fn bound() -> (OwnerLock, Environment) {
     })
     .unwrap();
     (lock, env)
+}
+
+/// Holds the mappings a case read by the path `KESTRIKE_MAPPINGS` names, ahead of its owner lock, to the ones
+/// `lock` reads from its state directory. The environment's allowed address, a claim and a read of the function
+/// ahead of the lock come from the first; the records, the attach and the lines come from the second. They
+/// differ where the variable names another file than the state directory's own, or the file changed between the
+/// two reads.
+///
+/// # Errors
+///
+/// In words: the lock's mappings do not read, or are not the ones read ahead of the lock.
+#[cfg(test)]
+fn locked_as_read(lock: &OwnerLock, read: &Mappings) -> Result<(), String> {
+    let locked = lock
+        .mappings()
+        .map_err(|error| format!("the owner lock's mappings file does not read: {error:?}"))?;
+    if &locked == read {
+        return Ok(());
+    }
+    Err(
+        "the mappings KESTRIKE_MAPPINGS names are not the ones the owner lock holds: the variable names the \
+         state directory's own mappings file, and nothing changes it between the two reads"
+            .to_owned(),
+    )
 }
 
 /// Aborts the process when dropped during an unwind, so a failed check never
@@ -2555,27 +2595,19 @@ fn arena_on<P: crate::storage::Platform>(platform: P, read: u32, receive: u32) -
     BufferArena::initialize(&config, platform, &mut EngineBudget::new(usize::MAX)).unwrap()
 }
 
-/// A production attach reaches Live and round-trips a record on the bound volume: the state directory holds a host
-/// key, a signed assignment naming this instance, volume and zone, and the local record the fresh path writes;
-/// `SpdkDisk::attach` admits them and closes the medium gate; a read before the volume's gate refuses
-/// `NotVerified`; the volume's gate passes on the device's own Register, Acquire and Report, opens the driver's
-/// medium gate, formats and replays to Live. Serving comes from the test's fixture authority over the recorded
-/// pair, the stand-in for the restart sequence's authority. The volume must be Multi-Attach io2, which carries NVMe
-/// reservations and the extended host identifier, bound as a disposable test binding under a state directory
-/// outside `/run`: the test writes the host key and assignment there when absent. The attach sets the recorded
-/// host identifier on the controller, which keeps it across reconnects, so no qualification profile attaches the
-/// same attachment in the same boot.
-#[test]
-#[ignore = "needs a disposable Multi-Attach io2 volume that scripts/bind-holders.sh showed no process holds and kestrike-bind then bound under /var/lib, named by KESTRIKE_MAPPINGS, that no qualification profile attaches in the same boot"]
-fn a_production_attach_reaches_live_and_serving_on_the_volume() {
+/// The owner's records a production attach admits for the volume's attach entry `entry`, written where the state
+/// directory lacks them: a host key, an assignment signed under it that names this instance, the bound volume and
+/// its zone and carries the entry's key incarnation, and the local record the fresh path writes at attempt 0. The
+/// state directory is the owner lock's: a 0700 directory of this user outside `/run`. Records that stood before
+/// the call are kept, and the directory's local record is then held to `entry` ([`held_to_entry`]): a directory
+/// that another attach entry's run filled would give this attach that entry's pair.
+#[cfg(test)]
+fn recorded(lock: &mut OwnerLock, host: &Host, entry: u32) {
     use crate::bind::Metadata;
     use crate::failover::assignment::{Assignment, Content};
     use crate::failover::identity::Incarnation;
-    use crate::storage::ReservationLimits;
     use std::fs;
     use std::os::unix::fs::OpenOptionsExt;
-    let (mut lock, env) = bound();
-    let host = Host::system();
     let (instance, _) = host.instance_and_boot().unwrap();
     let volume = lock.mappings().unwrap().nvme.unwrap().volume;
     let az = crate::bind::Imds::connect(60)
@@ -2616,7 +2648,7 @@ fn a_production_attach_reaches_live_and_serving_on_the_volume() {
         volume: volume.clone(),
         az,
         attachment: volume.clone(),
-        incarnation: Incarnation::new(1).unwrap(),
+        incarnation: Incarnation::new(entry + 1).unwrap(),
         content: Content::Format,
         delete_on_termination: Some(false),
         ..crate::failover::assignment_tests::sample()
@@ -2624,13 +2656,56 @@ fn a_production_attach_reaches_live_and_serving_on_the_volume() {
     private("assignment", &assignment.sign(&key).unwrap());
     if !state.join("authority").exists() {
         lock.prepare_fresh(
-            &host,
+            host,
             0,
-            crate::failover::records::attachment_key(0).unwrap(),
+            crate::failover::records::attachment_key(entry).unwrap(),
             || Ok::<(), ()>(()),
         )
-        .unwrap();
+        .expect("the state directory's assignment is of this attach entry");
     }
+    held_to_entry(lock, entry).unwrap_or_else(|why| panic!("{why}"));
+}
+
+/// Holds the local record of `lock`'s state directory to the attach entry `entry`: the key of the record's pair
+/// carries that entry's key incarnation, `entry + 1`, as the entry's assignment does.
+///
+/// # Errors
+///
+/// In words: a local record that does not read, or the incarnation its key carries where that is not the
+/// entry's.
+#[cfg(test)]
+fn held_to_entry(lock: &OwnerLock, entry: u32) -> Result<(), String> {
+    use crate::failover::restart::LocalSource;
+    let record = lock
+        .local()
+        .map_err(|error| format!("the state directory's local record does not read: {error:?}"))?;
+    let held = record.pair().key.incarnation().get();
+    if entry.checked_add(1) == Some(held) {
+        return Ok(());
+    }
+    Err(format!(
+        "the state directory's records carry key incarnation {held}, and this run attaches as entry {entry}, \
+         whose key incarnation is one above its number"
+    ))
+}
+
+/// A production attach reaches Live and round-trips a record on the bound volume: the state directory holds a host
+/// key, a signed assignment naming this instance, volume and zone, and the local record the fresh path writes;
+/// `SpdkDisk::attach` admits them and closes the medium gate; a read before the volume's gate refuses
+/// `NotVerified`; the volume's gate passes on the device's own Register, Acquire and Report, opens the driver's
+/// medium gate, formats and replays to Live. Serving comes from the test's fixture authority over the recorded
+/// pair, the stand-in for the restart sequence's authority. The volume must be Multi-Attach io2, which carries NVMe
+/// reservations and the extended host identifier, bound as a disposable test binding under a state directory
+/// outside `/run`: the test writes the host key and assignment there when absent. The attach sets the recorded
+/// host identifier on the controller, which keeps it across reconnects, so no qualification profile attaches the
+/// same attachment in the same boot.
+#[test]
+#[ignore = "needs a disposable Multi-Attach io2 volume that scripts/bind-holders.sh showed no process holds and kestrike-bind then bound under /var/lib, named by KESTRIKE_MAPPINGS, that no qualification profile attaches in the same boot"]
+fn a_production_attach_reaches_live_and_serving_on_the_volume() {
+    use crate::storage::ReservationLimits;
+    let (mut lock, env) = bound();
+    let host = Host::system();
+    recorded(&mut lock, &host, 0);
     let authority = crate::soak::recorded_tenure_authority(&mut lock, &host);
     let limits = ReservationLimits::new(2, 2, 10, 10).unwrap();
     let storage = hardware_storage_on(RAW, 3 * 16384, 64);

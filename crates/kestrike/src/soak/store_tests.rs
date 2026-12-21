@@ -4216,6 +4216,202 @@ fn a_reset_over_a_store_with_no_shard_record_refuses_a_plan_that_removes_a_first
     plan_refused("reset-plan-mode", closed, page, unsent);
 }
 
+/// The look's read of the watermark fails once, for a cause that is no refusal of the watermark's file, over
+/// a store with no shard record, an unmarked watermark and a first page the create refuses, beside a local
+/// record. The reset ends with a line that names the read, reaches no removal and leaves every entry. A look
+/// that took the failed read for a refusal the watermark keeps would go on and remove the page, the only
+/// reason for which the next open refuses the store. The open refuses the store as before, and a further
+/// reset, whose look reads the watermark, refuses the plan for the page.
+#[test]
+fn a_reset_whose_read_of_the_watermark_fails_at_the_look_removes_nothing() {
+    let (state, mut lock) = shardless("reset-look-read");
+    let store = state.join(STORE_DIR);
+    fs::write(state.join("authority"), b"a local record").unwrap();
+    plant_first_page(&store, &[0xff; 64], 0o600);
+    let stood = [names(&store), names(&state)];
+    super::LOOKED.set(Some(io::Error::from_raw_os_error(libc::EIO)));
+    let (ended, removal) = reset_stopped_behind_its_first_removal(&mut lock);
+    assert!(
+        super::LOOKED.take().is_none(),
+        "the look read the watermark"
+    );
+    assert_eq!(
+        [names(&store), names(&state)],
+        stood,
+        "every entry stands; the reset ended: {ended:?}"
+    );
+    let ended = ended.unwrap_err();
+    assert!(
+        ended.contains("a reset reads the watermark ahead of its first removal")
+            && ended.contains("so nothing is removed")
+            && ended.ends_with(&io::Error::from_raw_os_error(libc::EIO).to_string()),
+        "{ended}"
+    );
+    assert!(!removal, "the reset reached no removal");
+    let refused = volume_session(&mut lock, "vol-0a").unwrap_err();
+    assert!(refused.contains("soak store: Refused(Unsent)"), "{refused}");
+    let plan = emptied(&mut lock, &[]).unwrap_err();
+    assert!(
+        plan.contains("its first coverage page \"page-1-0\""),
+        "{plan}"
+    );
+    assert_eq!([names(&store), names(&state)], stood, "every entry stands");
+    drop(lock);
+    fs::remove_file(state.join("authority")).unwrap();
+    remove(&state);
+}
+
+/// A staging entry of the watermark that the log's sweep keeps, over a store with no shard record and an
+/// unmarked watermark, beside a local record. The log's open refuses over the entry, for the next open of
+/// the store and for the reset's look alike, and no code removes it. The reset ends refused and reaches no
+/// removal: the watermark, the staging entry with its bytes and the local record stand, and the line names
+/// the entry and the step, to look at it, remove it by hand and run the reset again. A look that took the
+/// refused open for a refusal the watermark keeps would go on and remove the store beside the entry and the
+/// entry with it. A line that told the operator to run the reset again would send them into the same
+/// refusal, which a second reset shows: it ends as the first. With the entry removed by hand, as the line
+/// says, the reset completes and the next run is a first run.
+#[test]
+fn a_reset_over_a_watermark_s_staging_entry_that_the_sweep_keeps_refuses_and_names_the_entry_and_the_step()
+ {
+    let (state, mut lock) = shardless("reset-kept-staging");
+    let store = state.join(STORE_DIR);
+    fs::write(state.join("authority"), b"a local record").unwrap();
+    let staging = store.join("watermark.tmp");
+    staged(&staging, b"a cut watermark");
+    let stood = [names(&store), names(&state)];
+    let before = volume_session(&mut lock, "vol-0a").unwrap_err();
+    assert!(
+        before.contains("\"watermark.tmp\""),
+        "before the reset: {before}"
+    );
+    for reset in ["the first reset", "a second reset"] {
+        let (ended, removal) = reset_stopped_behind_its_first_removal(&mut lock);
+        assert_eq!(
+            [names(&store), names(&state)],
+            stood,
+            "{reset}: every entry stands; it ended: {ended:?}"
+        );
+        assert_eq!(fs::read(&staging).unwrap(), b"a cut watermark", "{reset}");
+        let ended = ended.unwrap_err();
+        assert!(
+            ended.contains("\"watermark.tmp\"")
+                && ended.contains("so nothing is removed")
+                && ended.contains("remove it by hand, and run the reset again"),
+            "{reset}: {ended}"
+        );
+        assert!(
+            !ended.contains("a further reset reads it again")
+                && !ended.contains("no refusal of the watermark's file"),
+            "{reset}: {ended}"
+        );
+        assert!(!removal, "{reset} reached no removal");
+    }
+    let refused = volume_session(&mut lock, "vol-0a").unwrap_err();
+    assert_eq!(refused, before, "the open refuses the store as before");
+    fs::remove_file(&staging).unwrap();
+    let left = names(&store).len() + names(&state).len() - ["bind.lock", STORE_DIR].len();
+    assert_eq!(emptied(&mut lock, &[]), Ok(left), "the reset completes");
+    assert_eq!(names(&store), [""; 0]);
+    let first = volume_session(&mut lock, "vol-0a").unwrap();
+    assert_eq!(first.epoch().get(), 2, "a first run behind the reset");
+    drop(lock);
+    remove(&state);
+}
+
+/// A first coverage page that reads as the create's own, a complete empty page at its first version of the
+/// owner's mode 0600, and that does not open for writing, which the session's create asks of a page it
+/// finds: a read lease stands on it, under which an open for reading passes and an open for writing that
+/// does not block, as the store's is, fails. The session's open refuses the store for the page, the reset's
+/// order removes the page first, and the reset refuses the plan with nothing removed; a look that judged the
+/// page by a read alone would take it and remove it. On a file system that grants no lease the case makes no
+/// such page and runs nothing.
+#[test]
+fn a_reset_over_a_store_with_no_shard_record_refuses_a_plan_that_removes_a_first_page_that_does_not_open_for_writing()
+ {
+    use crate::host::config::tests::leased;
+    let probe = state("reset-plan-lease-probe");
+    fs::write(probe.join("leased"), b"a file").unwrap();
+    let granted = leased(
+        &fs::File::open(probe.join("leased")).unwrap(),
+        libc::F_RDLCK,
+    );
+    remove(&probe);
+    if !granted {
+        use std::io::Write;
+        let _written = writeln!(
+            io::stderr(),
+            "not run: the file system grants no read lease, so the case makes no page that reads and does not open for writing"
+        );
+        return;
+    }
+    let holder = std::cell::Cell::new(None);
+    let held = |state: &Path, store: &Path| {
+        use std::os::unix::fs::OpenOptionsExt;
+        fs::write(state.join("authority"), b"a local record").unwrap();
+        plant_first_page(store, &empty_first_page(), 0o600);
+        let page = store.join("page-1-0");
+        let read = fs::File::open(&page).unwrap();
+        assert!(leased(&read, libc::F_RDLCK), "premise: a read lease");
+        holder.set(Some(read));
+        assert_eq!(
+            (fs::OpenOptions::new().read(true).write(true))
+                .custom_flags(libc::O_NONBLOCK)
+                .open(&page)
+                .map(drop)
+                .map_err(|error| error.kind()),
+            Err(io::ErrorKind::WouldBlock),
+            "premise: the page does not open for writing"
+        );
+        assert_eq!(fs::read(&page).unwrap(), empty_first_page());
+        page
+    };
+    plan_refused(
+        "reset-plan-leased",
+        held,
+        "its first coverage page \"page-1-0\"",
+        ("soak store: Refused(Unsent)", false),
+    );
+}
+
+/// A second store value stands over the store directory, as the client of another start of the owner holds
+/// one, over a store with its shard record beside a local record. The reset asks the store directory's lock
+/// ahead of its listing: it refuses with a line that names the lock, reaches no removal and leaves every
+/// entry of both directories. A reset that asked the lock for its look over a store with no shard record
+/// alone would remove this store's records under the store value that stands over them. With that store
+/// value dropped the reset completes.
+#[test]
+fn a_reset_under_a_second_store_value_over_the_store_directory_refuses_with_nothing_removed() {
+    let state = state("reset-locked");
+    let mut lock = lock(&state);
+    volume_session(&mut lock, "vol-0a").unwrap();
+    let store = state.join(STORE_DIR);
+    fs::write(state.join("authority"), b"a local record").unwrap();
+    let stood = [names(&store), names(&state)];
+    assert!(stood[0].contains(&"shard-1".to_owned()), "{stood:?}");
+    let (dir, owner) = store_dir(&lock).unwrap();
+    let second = LocalStore::over(dir, owner).unwrap();
+    let (refused, reached) = scripted_run(&[], |_| {}, || emptied(&mut lock, &[]));
+    assert_eq!(
+        [names(&store), names(&state)],
+        stood,
+        "every entry stands; the reset ended: {refused:?}"
+    );
+    let refused = refused.unwrap_err();
+    assert!(
+        refused.starts_with("soak store: the store directory's lock is not free for a reset")
+            && refused.contains("nothing is removed"),
+        "{refused}"
+    );
+    let removals = (reached.iter()).filter(|(step, _)| *step == RecordStep::Unlink);
+    assert_eq!(removals.count(), 0, "the reset reached no removal");
+    drop(second);
+    let left = stood[0].len() + stood[1].len() - ["bind.lock", STORE_DIR].len();
+    assert_eq!(emptied(&mut lock, &[]), Ok(left), "the reset completes");
+    assert_eq!(names(&store), [""; 0]);
+    drop(lock);
+    remove(&state);
+}
+
 /// The control: a complete empty first page of the owner's mode 0600 beside an unmarked watermark and no
 /// shard record, the store a first run leaves when it stops between its first page and its shard record. The
 /// next open takes that store, so no refusal rests on the page: a reset over it is no refused plan, a reset
