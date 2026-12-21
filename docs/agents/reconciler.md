@@ -6,6 +6,58 @@ reconciler loop. It observes and plans: it reads the store and the EC2
 control plane, and it writes no store record and makes no mutating provider
 call.
 
+## A first `init`
+
+The way from a checkout to a state directory that `run` accepts. The
+sections below state each file and each check in full.
+
+1. Build the program on 64-bit Linux:
+
+   ```sh
+   cargo build --locked --release -p kestrike-reconciler   # target/release/kestrike-reconciler
+   ```
+
+   The service opens no device, and its program still links the cache
+   crate's native layer. So the build needs the pinned SPDK install that
+   `crates/spdk-sys/src/lib.rs` states under "Prerequisite install", and
+   on a host without one it stops at `spdk-sys` with a line that names the
+   install. The host that runs the program needs the shared libraries that
+   `readelf -d` lists for the program as `NEEDED`: for an aarch64 build,
+   `libnuma`, `libuuid` and OpenSSL 3 among them. The unit
+   starts `/usr/local/bin/kestrike-reconciler`, and no step of the
+   repository puts the program there: copy it, for example with
+   `install -m 0755 target/release/kestrike-reconciler /usr/local/bin/`.
+2. Write the three files `init` reads. One set that loads stands in
+   `crates/kestrike-reconciler/tests/fixtures/config.json`,
+   `crates/kestrike-reconciler/tests/fixtures/directory.json` and
+   `crates/kestrike-reconciler/tests/fixtures/status.key`, and the crate's
+   cases run `init` over it. Copy the three into one directory and write
+   that directory's absolute path for each `@DIR@` of `config.json`: the
+   configuration then names the two other files there and a state
+   directory `state` beside them. The unit's configuration names
+   `/var/lib/kestrike-reconciler` for `state` instead
+   ([Deployment](#deployment)). The set shows each file's shape and each
+   value's type. Its values are the cases' own and no zone's, and the
+   times of its `owner` are small numbers in no unit. Write your
+   zone's in their place, and keys of your own first: the set's keys are
+   published with the repository.
+   [Configuration file](#configuration-file) states what `owner` and
+   `replacement` hold, and [Directory file](#directory-file) what a
+   shard's `layout` holds.
+3. As the service's user, give the directory file and the status key file
+   mode 0600. The loader refuses either one that grants its group or
+   others a permission, with
+   `a key file must belong to this process's user and grant no group or other permission`.
+   The configuration file holds no key, and mode 0644 passes for it
+   ([Commands](#commands) has the rule of every input file).
+4. Run `init` as the service's user. It prints
+   `kestrike-reconciler: recorded the empty watermark in <state>` on
+   standard output and exits 0. It sends no request, so a first `init`
+   needs neither the store table nor a credential.
+
+[Deployment](#deployment) has the unit, its directories and the role's
+actions for the first `run`.
+
 ## Commands
 
 Each command takes one argument, the absolute path of the configuration
@@ -206,11 +258,12 @@ so is a `null` in place of any field's value.
 | `pages` | The most pages one zone listing reads per describe action, 1 to 65535. It must cover every volume and instance the account holds in the zone. The volume listing asks for at most 100 volumes a page and EC2 may return fewer, so the zone's volume count divided by 100 is a lower bound. Every page of one listing also shares EC2's 10 s deadline for that read: the volume listing spends one deadline on the pages of both `DescribeVolumes` and `DescribeVolumeStatus`, and the instance listing has its own. A listing whose pages do not arrive within its deadline leaves its source out of `complete` on that tick, whatever `pages` is. |
 | `writer` | The nonzero host number the reconciler status names as its writer. |
 | `status_key` | The absolute path of the status key file. |
-| `zone`, `name` | The zone's number and its EC2 availability-zone name, such as `us-east-1a`. |
+| `zone` | The zone's number. |
+| `name` | The zone's EC2 availability-zone name, such as `us-east-1a`. |
 | `directory` | The absolute path of the fleet directory file. |
-| `report_period_us` | The host report producers' sealing period. |
-| `owner` | The owners' serving bounds: `registrant_max`, `retry_max`, `window`, `report_deadline`, `report_period`, `clock_error`. |
-| `replacement` | The replacement volume layout: `units`, `slots`, `slot_units`, `entries`. |
+| `report_period_us` | The host report producers' sealing period, in microseconds. With the timer defaults it lies from `tick_us`, 10 s, to below `standby_target_us` divided by `silent_periods`, 100 s: the service refuses to start on a shorter period with `zone configuration refused: Tick` and on one of 100 s or more with `zone configuration refused: Silence`. |
+| `owner` | The owners' serving bounds, the arguments of `Bounds::new` in `crates/kestrike/src/failover/bounds.rs`: the counts `registrant_max` and `retry_max`, and the times `window`, `report_deadline`, `report_period` (the device Report period, apart from the host report period `report_period_us`) and `clock_error`, in the owners' serving-clock unit, which `kestrike-soak` takes in microseconds. Write the running owners' settings: the service checks the values among themselves alone, and the loop's attach rule reads them through the pair cap. Each value but `clock_error` is above zero (`Bounds(Zero(..))`, which names the value), `window` is above `report_period + report_deadline + clock_error` (`Bounds(WindowTooShort { .. })`, whose `needed_above` is that sum), and `registrant_max` is 3 or more (`PairCap`). |
+| `replacement` | The layout of the zone's replacement volumes, in 4 KiB units of a volume's prefix: `units`, the prefix's metadata units; `slots`, the checkpoint slots; `slot_units`, the units of one slot; `entries`, a checkpoint's entry cap. `slots` is 3 or more (`Layout(TooFewSlots { .. })`). `slot_units` is 1 plus the units that hold `entries` at 41 entries a unit, so 3 for 64 entries (`Layout(SlotUnits { .. })`, whose `required` is that value). `units` is above `9 + slots × slot_units` (`Layout(BelowFloor { .. })`, whose `floor` is that sum, and `Layout(NoDeltaBlock { .. })` at the sum itself) and at most the widest prefix a validated volume holds (`Layout(TooWide { .. })`, whose `max` is that width). `Layout` in `crates/kestrike/src/failover/records.rs` states the rules. |
 
 Every other field of `ZoneConfig` in
 `crates/kestrike/src/failover/zone_loop/config.rs` but `controller` may be
@@ -259,13 +312,33 @@ permissions), since it holds keys. It lists `version`, `zone`, `zone_hold`,
 `color`, `state` as `active`, `draining` or `retired`), `shards` (`shard`,
 `layout`), `report_keys` and `request_keys` (each `host`, `key` as 64
 lowercase hexadecimal digits): the report key and the planned-request key of
-every listed host, and no other kind of key. A file of format 1, which holds
+every listed host, and no other kind of key.
+`crates/kestrike-reconciler/tests/fixtures/directory.json` shows the
+shape: `hosts`, `shards`, `report_keys` and `request_keys` are each a
+list of objects with the members named above. `zone_hold` is `true` or
+`false`. `host_roles_max` is the roles one
+host holds, owned shards and census entries together: an operator writes
+10, `HOST_ROLES_MAX` of `crates/kestrike/src/failover/zone_loop/config.rs`.
+A host's `instance` is its EC2 instance ID, a string; its `partition`, the
+placement partition, and its `color`, the deploy color, are numbers. A
+shard's `layout` is the layout of the shard's existing volumes: it has the
+four members of the configuration's `replacement` and meets that layout's
+rules for `slots` and for `slot_units`, and its `units` is
+`9 + slots × slot_units` or more. One that
+does not is refused with the shard's number, as
+`directory file: refused: Layout(Shard(1), TooFewSlots { slots: 2 })`.
+A file of format 1, which holds
 report keys alone, is refused by its format. Its
 `zone` must be the configuration's. The directory checks of
-`zone_loop::directory` apply. An error about the file quotes none of its
+`Directory::new` in `crates/kestrike/src/failover/zone_loop/directory.rs`
+apply, and `DirectoryRefusal` there lists them: among them, no two keys of
+the file are equal (`SharedKey`). An error about the file quotes none of its
 text: a parse error names the line and column, and for a missing or repeated
 field its name, so an unknown field is refused by its line and column; a
-value error names the field and its host or shard number.
+value error names the field and its host or shard number. A start's line
+opens with the configuration file's path, as
+`kestrike-reconciler: /etc/kestrike-reconciler/config.json: directory file: ...`,
+and the line and the column it names count in the directory file.
 
 Replace the file whole: write a new file with mode 0600, owned by the
 service's user, and rename it over the old one, so no reader sees it half
@@ -275,7 +348,9 @@ written.
 
 64 lowercase hexadecimal digits, optionally followed by a newline: the
 reconciler key, from which the service derives the key that seals its
-status records. The file is private to the service's user.
+status records. The file is private to the service's user: it belongs to
+that user and grants its group and others no permission, as mode 0600
+does.
 
 ## State directory
 
