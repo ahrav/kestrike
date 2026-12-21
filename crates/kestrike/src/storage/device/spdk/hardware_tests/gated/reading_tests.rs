@@ -36,7 +36,7 @@ use super::hold::{
 };
 use super::instant::Instant;
 use super::instants::Given;
-use super::owner::{BOUNDS, Inside, Tenured};
+use super::owner::{BOUNDS, Inside, REFUSAL, Tenured};
 use super::owner_tests::{
     Doubled, Run, rig, shape, shard_record, stepped_clock, stepped_ticks, tenured_by,
 };
@@ -8496,6 +8496,7 @@ fn hung(setup: &Setup, rig: &mut Sim<'_>, instant: Instant, armed: bool) -> Hung
     let (pattern, dir) = (counted(&acts), setup.state.clone());
     let elapsed = Rc::new(Cell::new(0));
     let (ticks, clock) = (|| stepped_ticks(&elapsed), || stepped_clock(&elapsed));
+    REFUSAL.set(None);
     let (tenured, filled) = std::thread::scope(|threads| {
         let client = (!instant.opens()).then(|| {
             threads.spawn(|| {
@@ -8525,8 +8526,10 @@ fn hung(setup: &Setup, rig: &mut Sim<'_>, instant: Instant, armed: bool) -> Hung
     if let Some(Err(why)) = filled {
         assert!(
             at_park.is_some(),
-            "a fill that ended short, and no hold at {}: {why}; the tenure {tenured:?}",
-            instant.name()
+            "a fill that ended short, and no hold at {}: {why}; the tenure {tenured:?}; the serving \
+             authority's first refusal {:?}",
+            instant.name(),
+            REFUSAL.get()
         );
     }
     Hung {

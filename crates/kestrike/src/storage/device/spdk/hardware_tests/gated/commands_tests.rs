@@ -19,7 +19,7 @@ use super::super::cell::rules::{
 use super::super::cell::sim::{CYCLE, RUN, Sim};
 use super::super::cell::state;
 use super::ops::{Link, PLANT, Plant};
-use super::owner::{BOUNDS, Inside, SERVICING, Tenured};
+use super::owner::{BOUNDS, Inside, REFUSAL, SERVICING, Tenured};
 use super::owner_tests::{
     Doubled, Run, SEED, rig, shape, stepped_clock, stepped_ticks, tenured_by,
 };
@@ -187,6 +187,7 @@ pub(super) fn killed<'a, W: Inside<'a, Sim<'a>>>(
     let pattern = super::commands::counted(&acts);
     let held = Held::default();
     held.hook(rig, delta_region(&acts));
+    REFUSAL.set(None);
     let invalidated = invalidations(&acts);
     let gone = |act: &Act| acts.fate(act.key) == Fate::Invalidated;
     let first = invalidated
@@ -252,7 +253,9 @@ pub(super) fn killed<'a, W: Inside<'a, Sim<'a>>>(
     crate::storage::page_coverage::SHRINKS.with(|plant| plant.set(false));
     assert!(
         held.killed.get(),
-        "the kill's request reached the owner: the fill ended {filled:?} and the tenure {tenured:?}"
+        "the kill's request reached the owner: the fill ended {filled:?}, the tenure {tenured:?} and the \
+         serving authority's first refusal {:?}",
+        REFUSAL.get()
     );
     let shard = super::owner_tests::shard_record(setup);
     let (mut client, _) = crate::soak::gated_client(&setup.lock).unwrap();

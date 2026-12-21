@@ -82,8 +82,9 @@ use crate::storage::portable::scripted::ScriptedClock;
 use crate::storage::recovery::suffix::SuffixLimits;
 use crate::storage::store::{Client, ITEM_LIMIT, Key, Store, StoreError, WatermarkLog};
 use crate::storage::{
-    BootClock, BufferArena, CaptureConfig, Disk, DomainReport, EngineBudget, OpenReason, PoolKind,
-    ReservationLimits, ServingAuthority, ServingClock, SpdkAttachError, Storage,
+    AuthorityRefusal, BootClock, BufferArena, CaptureConfig, Disk, DomainReport, EngineBudget,
+    OpenReason, PoolKind, ReservationLimits, ServingAuthority, ServingClock, SpdkAttachError,
+    Storage,
 };
 
 const START_FORM: u64 = 1;
@@ -144,6 +145,10 @@ thread_local! {
     /// if the incarnation ran no park) with the status in the link's cell when the incarnation returned. An
     /// incarnation that waits, and a tenure that ends ahead of its incarnation, leave it as it was.
     pub(super) static PARKED: Cell<Option<(Option<Exit>, Option<Status>)>> = const { Cell::new(None) };
+    /// The first refusal that a serving turn of a gated owner on this thread found recorded by its serving
+    /// authority, since a case last cleared the cell. A tenure whose authority recorded none leaves it as it
+    /// was.
+    pub(super) static REFUSAL: Cell<Option<AuthorityRefusal>> = const { Cell::new(None) };
 }
 
 pub(crate) const BOUNDS: SuffixBounds = SuffixBounds {
@@ -1685,6 +1690,9 @@ where
             |owner, duties, now| {
                 dutied.set(true);
                 installed.set(owner.recovery_report().warm.installed);
+                if REFUSAL.get().is_none() {
+                    REFUSAL.set(owner.authority_refusal());
+                }
                 let mut serving = serving.borrow_mut();
                 let mut write = write.borrow_mut();
                 let mut ran = || {
