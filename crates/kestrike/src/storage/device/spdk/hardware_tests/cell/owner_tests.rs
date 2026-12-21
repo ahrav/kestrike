@@ -23,13 +23,14 @@ use crate::storage::{
 /// A cell case's build directory. In the head's tree `new` makes it under the base that the crate's selection
 /// returns, `select` of `crates/kestrike/src/scratch.rs`: the canonical form of the temporary directory where the
 /// crate's rule admits it, and otherwise the checked fallback under the home directory. Where the selection
-/// refuses, `new` panics with its refusal: the rule admits neither candidate, or the selection refuses the
-/// effective user by its reading of the kernel's overflow user ID. In a start tree, whose crate holds no
-/// selection, `new` makes it under the temporary directory as the environment spells it, a relative value joined
-/// to the working directory. `under` makes it under the directory its caller names and checks nothing of the way
-/// to that directory. `new` and `under` panic where the directory cannot be made or held under their base. This
-/// `Scratch` stays apart from the tools crate's checked helper: that helper is test-build code of the tools
-/// crate, and this crate has no dependency edge to it.
+/// refuses, `new` panics with its refusal: the rule admits neither candidate, the rule refuses the temporary
+/// directory and `HOME` names no absolute fallback, or the selection refuses the effective user by its reading
+/// of the kernel's overflow user ID. In a start tree, whose crate holds no selection, `new` makes it under the
+/// temporary directory as the environment spells it, a relative value joined to the working directory. `under`
+/// makes it under the directory its caller names and checks nothing of the way to that directory. `new` and
+/// `under` panic where the directory cannot be made or held under their base. This `Scratch` stays apart from
+/// the tools crate's checked helper: that helper is test-build code of the tools crate, and this crate has no
+/// dependency edge to it.
 pub(crate) struct Scratch(super::device_tests::BuildScratch);
 
 impl Scratch {
@@ -1508,9 +1509,10 @@ super::binding::head_form! {
         ///
         /// # Panics
         ///
-        /// `selected` panics with the selection's refusal: the crate's rule admits neither candidate, or the
-        /// selection refuses the effective user by its reading of the kernel's overflow user ID. It panics as
-        /// `under` does where the directory cannot be made or held under the selected base.
+        /// `selected` panics with the selection's refusal: the crate's rule admits neither candidate, the rule
+        /// refuses `temp` and `home` names no absolute fallback, or the selection refuses the effective user by its
+        /// reading of the kernel's overflow user ID. It panics as `under` does where the directory cannot be made
+        /// or held under the selected base.
         fn selected(temp: &std::path::Path, home: Option<&std::path::Path>) -> Self {
             match crate::scratch::select(temp, home, super::commands_tests::euid()) {
                 Ok(base) => Self::under(&base),
@@ -1520,11 +1522,11 @@ super::binding::head_form! {
     }
 
     /// The crate's rule refuses a directory of mode 0777 at its own level on every host: its group and others can
-    /// write it, and it is not sticky. With a home the selection makes the fallback under it, so `selected` makes
-    /// its root there, and so does `Scratch::new` in a child whose temporary directory is the refused one; with
-    /// no home the selection refuses, and `selected` panics with that refusal, as `Scratch::new` does in a child
-    /// whose home is relative. Throughout, the refused directory holds no entry and keeps its pinned modification
-    /// time, which an entry made there and removed would move.
+    /// write it, and it is not sticky. With an absolute home whose fallback the rule admits, the selection makes
+    /// the fallback under it, so `selected` makes its root there, and so does `Scratch::new` in a child whose
+    /// temporary directory is the refused one; with no home the selection refuses, and `selected` panics with
+    /// that refusal, as `Scratch::new` does in a child whose home is relative. Throughout, the refused directory
+    /// holds no entry and keeps its pinned modification time, which an entry made there and removed would move.
     #[test]
     fn the_fixture_makes_no_entry_in_a_refused_temporary_directory_and_takes_the_home_fallback_or_panics_with_the_refusal() {
         use std::os::unix::fs::PermissionsExt;
