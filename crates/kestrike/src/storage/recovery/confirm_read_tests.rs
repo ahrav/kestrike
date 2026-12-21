@@ -8,7 +8,7 @@ use super::checkpoint_tests::{
 use super::delta::{BlockHole, Cause, Record, identity_of};
 use super::delta_replay::Hole;
 use super::delta_tests::{block, packed_at, packed_sectored_at};
-use super::{GuardedLoad, LoadRefusal};
+use super::{GuardedLoad, LoadCause, LoadRefusal};
 use crate::failover::records::{FIRST_SLOT_UNIT, Layout, Suffix};
 use crate::storage::device::BlockWrite;
 use crate::storage::record::Crc32c;
@@ -34,16 +34,18 @@ fn land(decode: &mut SlotDecode, first: usize, units: &[Unit]) {
     settle(decode, Some(job));
 }
 
-fn chunk_torn(unit: &Unit) -> Unit {
+fn torn_at(unit: &Unit, at: usize) -> Unit {
     let mut torn = unit.clone();
-    torn[UNIT_LEN - 1] ^= 1;
+    torn[at] ^= 1;
     torn
 }
 
+fn chunk_torn(unit: &Unit) -> Unit {
+    torn_at(unit, UNIT_LEN - 1)
+}
+
 fn header_torn(unit: &Unit) -> Unit {
-    let mut torn = unit.clone();
-    torn[0] ^= 1;
-    torn
+    torn_at(unit, 0)
 }
 
 #[test]
@@ -51,11 +53,11 @@ fn a_unit_that_fails_its_check_waits_for_a_second_read_that_decides_it() {
     let entries = entries(100);
     let units = encode(Crc32c::detect(), checkpoint(5), &entries, u32::MAX).unwrap();
     assert!(units.len() >= 4, "a slot of several data units");
-    let read = |second: &[Unit]| {
+    let read_from = |first: Unit, second: &[Unit]| {
         let mut decode = decode_over(units.len(), no_suffix(), &[]);
         land(&mut decode, 0, &units[..2]);
         land(&mut decode, 3, &units[3..]);
-        land(&mut decode, 2, &[chunk_torn(&units[2])]);
+        land(&mut decode, 2, &[first]);
         let again = Reread::Units { first: 2, count: 1 };
         assert_eq!(decode.pending_reread(), Some(again));
         assert!(
@@ -73,6 +75,7 @@ fn a_unit_that_fails_its_check_waits_for_a_second_read_that_decides_it() {
         assert!(decode.done());
         decode.finish().expect("no helper failed")
     };
+    let read = |second: &[Unit]| read_from(chunk_torn(&units[2]), second);
     let verified = read(&units[2..3]);
     assert_eq!(verified.reread_units, 1);
     assert_eq!(
@@ -90,8 +93,17 @@ fn a_unit_that_fails_its_check_waits_for_a_second_read_that_decides_it() {
     );
     assert_eq!(load, GuardedLoad::Warm(canonical(outside(&entries, 2))));
 
+    let other = torn_at(&units[2], UNIT_LEN - 2);
+    let (damage, _) = damaged(read_from(other.clone(), std::slice::from_ref(&other)));
+    assert_eq!(
+        (damage.first, &damage.failed[..], &damage.unread[..]),
+        (UnitDamage::Chunk { unit: 2 }, &[2][..], &[][..]),
+        "control: the other torn copy fails the chunk check as the first does"
+    );
+
     for (what, second) in [
         ("another check", vec![header_torn(&units[2])]),
+        ("the same check on other bytes", vec![other]),
         ("a short read", Vec::new()),
     ] {
         let (damage, load) = damaged(read(&second));
@@ -125,6 +137,91 @@ fn one_read_that_fails_two_units_is_requested_whole_and_each_unit_is_judged_on_t
     let load = decode.finish().expect("no helper failed");
     assert_eq!(load.reread_units, 2);
     assert_eq!(whole(load), GuardedLoad::Warm(canonical(entries)));
+}
+
+#[test]
+fn a_unit_that_its_first_read_verified_and_its_second_read_fails_is_unread() {
+    let entries = entries(100);
+    let units = encode(Crc32c::detect(), checkpoint(5), &entries, u32::MAX).unwrap();
+    let mut decode = decode_over(units.len(), no_suffix(), &[]);
+    land(&mut decode, 0, &units[..1]);
+    land(&mut decode, 1, &[header_torn(&units[1]), units[2].clone()]);
+    land(&mut decode, 3, &units[3..]);
+    let again = Reread::Units { first: 1, count: 2 };
+    assert_eq!(decode.take_reread(true), Some(again));
+    land(&mut decode, 1, &[units[1].clone(), chunk_torn(&units[2])]);
+    assert_eq!(decode.take_reread(true), None, "one second read a window");
+    assert!(decode.done());
+    let load = decode.finish().expect("no helper failed");
+    assert_eq!(load.reread_units, 1, "unit 1 verifies on the second read");
+    let (damage, load) = damaged(load);
+    assert_eq!(damage.alarm(), LoadRefusal::Unreadable);
+    assert_eq!(
+        (&damage.failed[..], &damage.unread[..]),
+        (&[][..], &[2][..]),
+        "unit 2 fails on the second read alone"
+    );
+    assert_eq!(load, GuardedLoad::Warm(canonical(outside(&entries, 2))));
+}
+
+#[test]
+fn a_unit_whose_two_reads_verify_differently_under_the_other_encoding_is_unread() {
+    let entries = entries(100);
+    let units = encode(Crc32c::detect(), checkpoint(5), &entries, u32::MAX).unwrap();
+    assert!(units.len() >= 4, "a slot of several data units");
+    let torn = chunk_torn(&units[2]);
+    let read = |first: &Unit, second: &Unit| {
+        let mut decode = SlotDecode::new(
+            (Crc32c::detect(), BlockWrite::Sealed),
+            checkpoint(5),
+            units.len() as u32,
+            SESSION,
+            limits(),
+            routing(4),
+            (no_suffix(), 0, &[]),
+        )
+        .unwrap();
+        land(&mut decode, 0, &units[..2]);
+        land(&mut decode, 2, std::slice::from_ref(first));
+        land(&mut decode, 3, &units[3..]);
+        let mut second_reads = 0;
+        while let Some(Reread::Units { first: at, count }) = decode.take_reread(true) {
+            let (at, count) = (at as usize, count as usize);
+            match at {
+                2 => land(&mut decode, 2, std::slice::from_ref(second)),
+                _ => land(&mut decode, at, &units[at..at + count]),
+            }
+            second_reads += 1;
+        }
+        assert_eq!(second_reads, 3, "each window is read a second time");
+        assert!(decode.done());
+        damaged(decode.finish().expect("no helper failed")).0
+    };
+    let every: Vec<u32> = (0..units.len() as u32).collect();
+    let intact = read(&units[2], &units[2]);
+    assert_eq!(
+        (&intact.failed[..], &intact.unread[..], intact.cause()),
+        (&every[..], &[][..], LoadCause::Limit),
+        "control: two reads of the atomic unit agree, and a sealed reader fails each atomic unit"
+    );
+    let alike = read(&torn, &torn);
+    assert_eq!(
+        (&alike.failed[..], &alike.unread[..], alike.cause()),
+        (&every[..], &[][..], LoadCause::Saved),
+        "control: two reads of the torn unit agree"
+    );
+    let others: Vec<u32> = every.iter().copied().filter(|&unit| unit != 2).collect();
+    for (what, first, second) in [
+        ("intact then torn", &units[2], &torn),
+        ("torn then intact", &torn, &units[2]),
+    ] {
+        let damage = read(first, second);
+        assert_eq!(
+            (&damage.failed[..], &damage.unread[..]),
+            (&others[..], &[2][..]),
+            "{what}"
+        );
+    }
 }
 
 fn removals(count: usize) -> (Vec<super::CaptureEntry>, Vec<Unit>, Vec<Unit>) {
@@ -171,14 +268,34 @@ fn confirm_rest(decode: &mut SlotDecode, blocks: &[Vec<u8>]) {
     }
 }
 
+/// Each `issues` entry supplies bytes for the same `end` blocks starting at LSN 0.
+fn issued(units: &[Unit], (certified, end): (u64, u64), issues: &[&[u8]]) -> SlotLoad {
+    let mut decode = suffix_decode(units, (certified, end));
+    let again = Reread::Blocks { lsn: 0, count: end };
+    for (at, bytes) in issues.iter().enumerate() {
+        let asked = (at > 0).then(|| decode.take_reread(true));
+        assert_eq!(asked.unwrap_or(Some(again)), Some(again), "issue {at}");
+        decode.blocks(0, end, bytes.to_vec());
+        settle(&mut decode, None);
+    }
+    let issues = issues.len();
+    assert_eq!(decode.take_reread(true), None, "{issues} issues settle");
+    assert!(decode.done());
+    decode.finish().expect("no helper failed")
+}
+
+fn misread(bytes: &[u8]) -> Vec<u8> {
+    bytes.iter().map(|byte| byte ^ 0x5A).collect()
+}
+
 #[test]
-fn a_first_hole_takes_its_class_from_the_second_read_of_its_block() {
+fn a_first_hole_takes_its_class_from_the_reads_of_its_block_that_agree() {
     let (entries, units, written) = removals(1);
     let kept: Vec<_> = entries[1..].to_vec();
     let medium = [written[0].to_vec(), vec![0; UNIT_LEN]];
     let chunk = chunk_torn(&written[0]).to_vec();
     let header = header_torn(&written[0]).to_vec();
-    let read = |certified: u64, second: &[u8]| {
+    let read = |certified: u64, later: &[&[u8]]| {
         let mut decode = suffix_decode(&units, (certified, 2));
         feed(&mut decode, 1, &medium[1]);
         feed(&mut decode, 0, &chunk);
@@ -192,54 +309,291 @@ fn a_first_hole_takes_its_class_from_the_second_read_of_its_block() {
             !decode.done(),
             "the replay waits for the block's second read"
         );
-        assert_eq!(decode.take_reread(true), Some(again));
-        feed(&mut decode, 0, second);
-        confirm_rest(&mut decode, &medium);
+        for issue in later {
+            assert_eq!(
+                decode.take_reread(true),
+                Some(again),
+                "certified {certified}"
+            );
+            feed(&mut decode, 0, issue);
+        }
+        while let Some(Reread::Blocks { lsn, count }) = decode.take_reread(true) {
+            assert_eq!((lsn, count), (1, 1), "block 0 is settled");
+            feed(&mut decode, 1, &medium[1]);
+        }
         assert!(decode.done(), "certified {certified}");
         decode.finish().expect("no helper failed")
     };
     for certified in [0, 1] {
-        let verified = read(certified, &medium[0]);
-        let tail = Hole {
-            lsn: 1,
-            cause: BlockHole::Header(header_of(&medium[1], 1)),
-        };
-        assert_eq!(verified.suffix.tails, [tail], "certified {certified}");
-        assert_eq!(verified.reread_tails, 1, "certified {certified}");
-        assert!(verified.suffix.installable(), "certified {certified}");
-        assert_eq!(
-            whole(verified),
-            GuardedLoad::Warm(canonical(kept.clone())),
-            "certified {certified}: the removal in the block applies"
-        );
+        for (what, later) in [
+            ("the second read verifies", &[&medium[0][..]][..]),
+            ("the third read verifies", &[&header[..], &medium[0][..]]),
+        ] {
+            let verified = read(certified, later);
+            let tail = Hole {
+                lsn: 1,
+                cause: BlockHole::Header(header_of(&medium[1], 1)),
+            };
+            assert_eq!(
+                verified.suffix.tails,
+                [tail],
+                "certified {certified}, {what}"
+            );
+            assert_eq!(verified.reread_tails, 1, "certified {certified}, {what}");
+            assert!(
+                verified.suffix.installable(),
+                "certified {certified}, {what}"
+            );
+            assert_eq!(
+                whole(verified),
+                GuardedLoad::Warm(canonical(kept.clone())),
+                "certified {certified}, {what}: the removal in the block applies"
+            );
+        }
 
-        let alike = read(certified, &chunk);
+        let torn = Hole {
+            lsn: 0,
+            cause: BlockHole::Header(header_of(&header, 0)),
+        };
         let hole = Hole {
             lsn: 0,
             cause: BlockHole::Chunk,
         };
-        let (damage, tails) = match certified {
-            0 => (vec![], vec![hole]),
-            _ => (vec![hole], vec![]),
-        };
-        assert_eq!(
+        for (what, later, hole) in [
             (
-                &alike.suffix.damage,
-                &alike.suffix.tails,
-                alike.reread_tails
+                "the second read returns the first's bytes",
+                &[&chunk[..]][..],
+                hole,
             ),
-            (&damage, &tails, 0),
-            "certified {certified}"
-        );
-        assert_eq!(alike.suffix.missed, 0, "certified {certified}");
+            (
+                "the second and third reads fail the same check",
+                &[&header[..], &header[..]],
+                torn,
+            ),
+        ] {
+            let alike = read(certified, later);
+            let (damage, tails) = match certified {
+                0 => (vec![], vec![hole]),
+                _ => (vec![hole], vec![]),
+            };
+            assert_eq!(
+                (&alike.suffix.damage, &alike.suffix.tails),
+                (&damage, &tails),
+                "certified {certified}, {what}"
+            );
+            assert_eq!(alike.suffix.missed, 0, "certified {certified}, {what}");
+        }
 
-        let another = read(certified, &header);
+        let another = read(certified, &[&header[..], &chunk[..]]);
         assert_eq!(
             (&another.suffix.unread[..], another.suffix.missed),
             (&[0][..], 1),
-            "certified {certified}: a second read that fails another check leaves the block unread"
+            "certified {certified}: a third read that fails another check than the second leaves the block unread"
         );
         assert!(!another.installable(), "certified {certified}");
+    }
+}
+
+#[test]
+fn a_misread_of_the_read_that_holds_the_suffix_end_loads_at_its_third_issue() {
+    let (entries, units, written) = removals(1);
+    let kept: Vec<_> = entries[1..].to_vec();
+    let read_of = |behind: &[u8]| [&written[0][..], behind].concat();
+    let unwritten = vec![0; UNIT_LEN];
+    let earlier_lap = written[0].to_vec();
+    assert_ne!(
+        std::mem::discriminant(&header_of(&misread(&earlier_lap), 1)),
+        std::mem::discriminant(&header_of(&earlier_lap, 1)),
+        "block 0's bytes at LSN 1, a block of an earlier lap, fail another header check than their misread"
+    );
+    for certified in [0, 1] {
+        for (what, behind) in [("unwritten", &unwritten), ("an earlier lap", &earlier_lap)] {
+            let medium = read_of(behind);
+            let ended = issued(
+                &units,
+                (certified, 2),
+                &[&misread(&medium), &medium, &medium],
+            );
+            let tail = Hole {
+                lsn: 1,
+                cause: BlockHole::Header(header_of(behind, 1)),
+            };
+            assert_eq!(ended.suffix.tails, [tail], "certified {certified}, {what}");
+            assert_eq!(
+                (ended.suffix.unread.len(), ended.suffix.missed),
+                (0, 0),
+                "certified {certified}, {what}"
+            );
+            assert_eq!(ended.reread_tails, 1, "certified {certified}, {what}");
+            assert!(ended.installable(), "certified {certified}, {what}");
+            assert_eq!(
+                whole(ended),
+                GuardedLoad::Warm(canonical(kept.clone())),
+                "certified {certified}, {what}: the removal in the written block applies"
+            );
+        }
+
+        let (second, third) = (read_of(&[0x11; UNIT_LEN]), read_of(&[0x22; UNIT_LEN]));
+        let unstable = issued(
+            &units,
+            (certified, 2),
+            &[&misread(&read_of(&unwritten)), &second, &third],
+        );
+        let tail = Hole {
+            lsn: 1,
+            cause: BlockHole::Header(header_of(&[0x22; UNIT_LEN], 1)),
+        };
+        assert_eq!(unstable.suffix.tails, [tail], "certified {certified}");
+        assert_eq!(
+            whole(unstable),
+            GuardedLoad::Warm(canonical(kept.clone())),
+            "certified {certified}: a second and a third read with other bytes that fail one header check agree"
+        );
+
+        let disputed = issued(
+            &units,
+            (certified, 2),
+            &[
+                &misread(&read_of(&unwritten)),
+                &read_of(&unwritten),
+                &read_of(&earlier_lap),
+            ],
+        );
+        assert_eq!(
+            (&disputed.suffix.unread[..], disputed.suffix.missed),
+            (&[1][..], 1),
+            "certified {certified}: a third read that fails another check than the second leaves the block unread"
+        );
+        assert!(!disputed.installable(), "certified {certified}");
+    }
+}
+
+#[test]
+fn two_reads_of_a_block_that_fail_one_check_on_other_bytes_are_settled_by_a_third_read() {
+    let (entries, units, written) = removals(1);
+    let kept: Vec<_> = entries[1..].to_vec();
+    let medium = written[0].to_vec();
+    let torn = [UNIT_LEN - 1, UNIT_LEN - 2, UNIT_LEN - 3].map(|at| torn_at(&written[0], at));
+    let hole = Hole {
+        lsn: 0,
+        cause: BlockHole::Chunk,
+    };
+    for certified in [0, 1] {
+        let class = |load: &SlotLoad| {
+            let report = &load.suffix;
+            let holes = match certified {
+                0 => (&report.tails, &report.damage),
+                _ => (&report.damage, &report.tails),
+            };
+            assert_eq!(
+                (&holes.0[..], holes.1.len(), report.missed),
+                (&[hole][..], 0, 0),
+                "certified {certified}"
+            );
+        };
+        class(&issued(
+            &units,
+            (certified, 1),
+            &[&torn[0][..], &torn[0][..]],
+        ));
+
+        let loaded = issued(
+            &units,
+            (certified, 1),
+            &[&torn[0][..], &torn[1][..], &medium],
+        );
+        assert_eq!(
+            (loaded.suffix.damage.len(), loaded.suffix.tails.len()),
+            (0, 0),
+            "certified {certified}: two misreads of an intact block give it no class"
+        );
+        assert_eq!(
+            whole(loaded),
+            GuardedLoad::Warm(canonical(kept.clone())),
+            "certified {certified}: the removal in the block applies"
+        );
+
+        for third in [1, 2] {
+            let issues = [&torn[0][..], &torn[1][..], &torn[third][..]];
+            class(&issued(&units, (certified, 1), &issues));
+        }
+    }
+}
+
+#[test]
+fn a_block_that_opens_on_its_second_read_and_fails_its_records_is_settled_by_a_third_read() {
+    let (_, units, _) = removals(1);
+    let past = Record::Insert(super::delta_tests::wide(limits().slot_count, 0, 1));
+    let packed = packed_at(block(0), [(0, &past)]);
+    assert_eq!(packed.len(), 1, "one block a record");
+    let medium = packed[0].to_vec();
+    let chunk = chunk_torn(&packed[0]).to_vec();
+    let header = header_torn(&packed[0]).to_vec();
+    let hole = Hole {
+        lsn: 0,
+        cause: BlockHole::Content,
+    };
+    for certified in [0, 1] {
+        let alike = issued(&units, (certified, 1), &[&medium, &medium]);
+        assert_eq!(
+            (&alike.suffix.damage[..], alike.suffix.missed),
+            (&[hole][..], 0),
+            "certified {certified}, control: two reads that open fail the insert's limits"
+        );
+
+        let agreed = issued(&units, (certified, 1), &[&chunk, &medium, &medium]);
+        assert_eq!(
+            (&agreed.suffix.damage[..], agreed.suffix.missed),
+            (&[hole][..], 0),
+            "certified {certified}"
+        );
+        assert_eq!(
+            agreed.suffix.damage_cause(),
+            Some(LoadCause::Limit),
+            "certified {certified}: the second and third reads agree on the limits failure"
+        );
+
+        for (what, third) in [("the chunk check", &chunk), ("a header check", &header)] {
+            let disputed = issued(&units, (certified, 1), &[&chunk, &medium, third]);
+            assert_eq!(
+                (&disputed.suffix.unread[..], disputed.suffix.missed),
+                (&[0][..], 1),
+                "certified {certified}: a third read that fails {what} leaves the block unread"
+            );
+            assert!(!disputed.installable(), "certified {certified}, {what}");
+        }
+    }
+}
+
+#[test]
+fn a_block_that_its_first_read_verified_and_its_second_read_fails_is_settled_by_a_third_read() {
+    let (entries, units, written) = removals(1);
+    let kept: Vec<_> = entries[1..].to_vec();
+    let medium = [&written[0][..], &[0; UNIT_LEN][..]].concat();
+    let torn = [&chunk_torn(&written[0])[..], &[0; UNIT_LEN][..]].concat();
+    for certified in [0, 1] {
+        let loaded = issued(&units, (certified, 2), &[&medium, &torn, &medium]);
+        assert_eq!(loaded.suffix.tails.len(), 1, "certified {certified}");
+        assert_eq!(
+            whole(loaded),
+            GuardedLoad::Warm(canonical(kept.clone())),
+            "certified {certified}: the third read verifies the block"
+        );
+
+        let failed = issued(&units, (certified, 2), &[&medium, &torn, &torn]);
+        let hole = Hole {
+            lsn: 0,
+            cause: BlockHole::Chunk,
+        };
+        let holes = match certified {
+            0 => &failed.suffix.tails,
+            _ => &failed.suffix.damage,
+        };
+        assert_eq!(
+            (&holes[..], failed.suffix.missed),
+            (&[hole][..], 0),
+            "certified {certified}: the second and third reads fail the chunk check"
+        );
     }
 }
 
@@ -290,27 +644,15 @@ fn a_replay_requests_second_reads_for_a_bounded_count_of_rounds_and_then_reads_t
     assert!(!load.installable());
 }
 
-/// When both reads of a block above the certified end verify under the other block-write encoding, the reader
-/// classifies the block as `other` and refuses installation. When the second read fails the same header check as the
-/// first and fails the other encoding's chunk check, the block counts as unread.
 #[test]
-fn a_block_of_the_other_encoding_that_its_second_read_does_not_verify_is_unread() {
+fn a_block_of_the_other_encoding_that_its_later_reads_dispute_is_unread() {
     let (entries, units, _) = removals(1);
     let record = Record::Remove {
         identity: identity_of(&entries[0]),
         cause: Cause::Evict,
     };
     let sealed = packed_sectored_at(block(0), 0, std::slice::from_ref(&record))[0].to_vec();
-    let read = |second: &[u8]| {
-        let mut decode = suffix_decode(&units, (0, 1));
-        feed(&mut decode, 0, &sealed);
-        let again = Reread::Blocks { lsn: 0, count: 1 };
-        assert_eq!(decode.take_reread(true), Some(again));
-        feed(&mut decode, 0, second);
-        assert!(decode.done());
-        decode.finish().expect("no helper failed")
-    };
-    let alike = read(&sealed);
+    let alike = issued(&units, (0, 1), &[&sealed, &sealed]);
     assert_eq!(
         (&alike.suffix.other[..], &alike.suffix.unread[..]),
         (&[0][..], &[][..]),
@@ -325,11 +667,23 @@ fn a_block_of_the_other_encoding_that_its_second_read_does_not_verify_is_unread(
         header_of(&sealed, 0),
         "both reads fail the same header check"
     );
-    let differs = read(&torn);
+    let agreed = issued(&units, (0, 1), &[&sealed, &torn, &torn]);
+    let tail = Hole {
+        lsn: 0,
+        cause: BlockHole::Header(header_of(&torn, 0)),
+    };
+    assert_eq!(
+        (&agreed.suffix.tails[..], &agreed.suffix.other[..]),
+        (&[tail][..], &[][..]),
+        "the second and third reads agree that the block fails both encodings"
+    );
+    assert_eq!(agreed.suffix.missed, 0);
+
+    let differs = issued(&units, (0, 1), &[&sealed, &torn, &sealed]);
     assert_eq!(
         (&differs.suffix.unread[..], differs.suffix.missed),
         (&[0][..], 1),
-        "the second read contradicts the first"
+        "the third read verifies under the other encoding, which the second did not"
     );
     assert!(!differs.installable());
 }

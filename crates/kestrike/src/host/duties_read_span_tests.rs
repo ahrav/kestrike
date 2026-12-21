@@ -195,7 +195,7 @@ fn one_misread_of_a_journal_read_of_one_two_or_four_blocks_costs_no_record() {
     let held = &base.world.held;
     let blocks: Vec<u64> = (base.certified.iter().copied())
         .chain(base.later.iter().copied())
-        .chain([base.last])
+        .chain([base.last, base.unwritten])
         .collect();
     let mut over_the_tail = 0;
     for units in READS {
@@ -213,41 +213,42 @@ fn one_misread_of_a_journal_read_of_one_two_or_four_blocks_costs_no_record() {
             longest = longest.max(read.len());
             assert!(read.contains(&unit), "{what}: {read:?}");
             assert_eq!(first.applied, 1, "{what}");
+            let tail = !covered(hit, &[base.unwritten]).is_empty();
+            let thrice = issues(first, read[0]) == 3;
+            over_the_tail += usize::from(thrice);
+            assert!(
+                tail || !thrice,
+                "{what}: a read of written blocks alone settles at its second issue"
+            );
+            assert!(
+                thrice || !(tail && matches!(bad, Bad::Lying)),
+                "{what}: a lie that changes the first unwritten block's bytes is settled by a third issue"
+            );
             for block in &read {
-                assert_eq!(issues(first, *block), 2, "{what}: block {block}");
+                assert_eq!(
+                    issues(first, *block),
+                    2 + usize::from(thrice),
+                    "{what}: block {block}"
+                );
             }
             assert_eq!(first.after.checkpoint, first.before.checkpoint, "{what}");
-            let tail = !covered(hit, &[base.unwritten]).is_empty();
-            let held_once = matches!(first.opened, Opened::Short(_));
-            over_the_tail += usize::from(held_once);
             assert!(
-                tail || !held_once,
-                "{what}: a read of written blocks alone loads at its second issue"
+                !matches!(first.opened, Opened::Short(_)),
+                "{what}: a read that lied once holds no incarnation"
             );
-            assert_eq!(incs.len(), 1 + usize::from(held_once), "{what}");
-            if held_once {
-                assert!(
-                    first.held_on("Unloadable(Unreadable)", ("Hold(Cause)", "Held(Cause)")),
-                    "{what}: {:?} {}",
-                    first.end().outcome,
-                    first.end().fell
-                );
-                let fired = firing(&first.end().entries);
-                assert!(fired.contains(&("load-refused", 1)), "{what}: {fired:?}");
-            } else {
-                let warm = first.ran().warm.as_ref().expect("the tenure's report").warm;
-                assert_eq!(
-                    (
-                        warm.suffix_damage,
-                        warm.suffix_unread,
-                        warm.suffix_tails,
-                        warm.reread_tails
-                    ),
-                    (0, 0, 1, 1),
-                    "{what}"
-                );
-                assert_eq!(firing(&first.ran().entries), NONE, "{what}");
-            }
+            assert_eq!(incs.len(), 1, "{what}");
+            let warm = first.ran().warm.as_ref().expect("the tenure's report").warm;
+            assert_eq!(
+                (
+                    warm.suffix_damage,
+                    warm.suffix_unread,
+                    warm.suffix_tails,
+                    warm.reread_tails
+                ),
+                (0, 0, 1, 1),
+                "{what}"
+            );
+            assert_eq!(firing(&first.ran().entries), NONE, "{what}");
             let ran = incs.last().unwrap().ran();
             assert_eq!(tally(ran, held, &base.ever), whole(held), "{what}");
         }
@@ -259,7 +260,7 @@ fn one_misread_of_a_journal_read_of_one_two_or_four_blocks_costs_no_record() {
     }
     assert!(
         over_the_tail > 0,
-        "a read that lied over the first unwritten block held its incarnation"
+        "a read that lied over the first unwritten block was issued a third time"
     );
 }
 

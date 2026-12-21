@@ -19,14 +19,24 @@
 //!   Incorrect bytes in a device read can invalidate checks for multiple units and blocks in that read.
 //!   The decode defers a window whose read failed a unit's check and requests the whole read again ([`Reread`]).
 //!   The decode uses the second read to decode the deferred window.
-//!   A unit counts as failed when both reads fail the same check, and it loads when the second read verifies.
-//!   A unit counts as unread when the second read fails a different check or returns fewer bytes.
-//!   The replay applies the same rule to each suffix's first hole and to each block that verifies under the other
-//!   block-write encoding: it requests the read that held the block again and runs over the second read.
-//!   Two reads of a block fail the same check when their `BlockHole` values match and verification under the other
-//!   encoding succeeds for both reads or fails for both.
-//!   The replay runs at most [`CONFIRM_ROUNDS`] such rounds; after the last, such a block in a read issued once
-//!   counts as unread.
+//!   A unit counts as failed when both reads fail the same check and their unit checksums match, and it loads when
+//!   the second read verifies.
+//!   A unit counts as unread when the second read fails a different check, fails with another unit checksum, or
+//!   returns fewer than `UNIT_LEN` bytes for the unit.
+//!   The replay requests the containing read again for each suffix's first hole and for each block that verifies
+//!   under the other block-write encoding, and it runs over each read's latest bytes.
+//!   A block loads when its latest read verifies.
+//!   A block is disputed when its second read returns other bytes than its first and fails a check of its header,
+//!   its chunk or its records. The replay requests a disputed block's read a third time.
+//!   A disputed block takes its class from the third read when the second and third reads fail checks of the same
+//!   [`CheckKind`] and agree on verification under the other encoding.
+//!   A disputed block counts as unread when its third read fails a check of another kind or verifies differently
+//!   under the other encoding, and when the replay's rounds are spent before its third read.
+//!   The replay requests reads in at most [`CONFIRM_ROUNDS`] rounds. After the last round, a first hole or a block
+//!   of the other encoding in a read issued once counts as unread.
+//!   One read of each later block decides whether a first hole at or above its suffix's certified end is damage or
+//!   the tail. Damage at rest in the hole's block, combined with a misread of every later block that passes its
+//!   checks, classes the hole as the tail.
 //! - The checkpoint's ancestry suffixes replay as one job beside the slot's windows, and each destination gives its
 //!   whole entries their fate under the replay's [`Patch`] and withholds those of a session the reader does not admit,
 //!   as the replay withholds them; the load is the destination's kept entries and the suffix's live entries routed to
@@ -50,6 +60,7 @@ use crate::index::{Key, KeyHasher, LANES, reduce};
 use crate::net::ownership::Shard;
 
 use std::collections::{BTreeMap, VecDeque};
+use std::mem::{Discriminant, discriminant};
 use std::sync::Arc;
 
 use super::super::IO_UNIT;
@@ -1543,8 +1554,11 @@ pub struct Window {
     count: u32,
     bytes: Vec<u8>,
     patch: Option<Arc<Patch>>,
-    confirms: Option<Arc<[(u32, UnitDamage)]>>,
+    confirms: Option<Arc<[(u32, Failed)]>>,
 }
+
+/// `Failed` pairs a unit's failed check with the checksum of the full unit.
+type Failed = (UnitDamage, u32);
 
 /// A decoded window: each undecoded unit with its failed check or `None` when unread, and its regroup, tally and facts.
 #[derive(Debug)]
@@ -1552,7 +1566,7 @@ pub struct WindowOut {
     context: Arc<Context>,
     first: u32,
     count: u32,
-    damage: Vec<(u32, Option<UnitDamage>)>,
+    damage: Vec<(u32, Option<Failed>)>,
     regroup: Regroup,
     tally: Tally,
     facts: Vec<Facts>,
@@ -1587,23 +1601,68 @@ pub struct ReplayJob {
     /// Maps each suffix read's first LSN to its block count and bytes.
     blocks: BTreeMap<u64, (u64, Vec<u8>)>,
     rounds: u32,
+    /// The first LSN of each read requested a second time, in ascending order.
     confirmed: Vec<u64>,
+    /// The first LSN of each read requested a third time, in ascending order.
+    thirds: Vec<u64>,
     tails: Option<Vec<Hole>>,
     kept: Option<Kept>,
-    /// `changed` pairs each read's starting LSN with its original bytes when the second read differs.
+    /// `changed` pairs a read's first LSN with the bytes its previous issue returned, for each read whose latest
+    /// issue returned other bytes.
     changed: Vec<(u64, Vec<u8>)>,
-    /// The LSNs whose two reads fail different checks, in ascending order. The replay reads them as unread.
+    /// The disputed LSNs that count as unread, in ascending order.
     withheld: Vec<u64>,
 }
 
-/// The maximum number of second-read rounds one replay requests.
+/// The maximum number of rounds of second and third reads one replay requests.
 pub const CONFIRM_ROUNDS: u32 = super::super::checkpoint::READ_DEPTH as u32;
+
+/// The check a block fails: the variant of its [`BlockHole`] and, for a header failure, the variant of its
+/// [`HeaderMismatch`]. Two failures of matching variants have the same kind for any bytes their checks found.
+type CheckKind = (
+    Discriminant<BlockHole>,
+    Option<Discriminant<HeaderMismatch>>,
+);
+
+fn check_kind(hole: &BlockHole) -> CheckKind {
+    let mismatch = match hole {
+        BlockHole::Header(mismatch) => Some(discriminant(mismatch)),
+        _ => None,
+    };
+    (discriminant(hole), mismatch)
+}
+
+/// A disputed LSN with the `(first LSN, block count)` of the read that holds it.
+type Disputed = (u64, (u64, u64));
 
 /// The replay result retained while its requested second reads are pending.
 type Kept = (Vec<CaptureEntry>, SuffixReport, Arc<Patch>);
 
 /// A replay job and the `(first LSN, block count)` reads it requests again.
 type Again = (Box<ReplayJob>, Vec<(u64, u64)>);
+
+/// A replay job that waits for the reads it requests again, each by its `(first LSN, block count)`. The fields are
+/// private, so a caller hands the value to [`SlotDecode::landed`] as [`run`] returned it:
+///
+/// ```compile_fail,E0616
+/// use kestrike::storage::checkpoint::Done;
+/// fn emptied(done: Done) {
+///     if let Done::Reread(mut waiting) = done {
+///         waiting.reads.clear();
+///     }
+/// }
+/// ```
+///
+/// ```compile_fail,E0624
+/// fn take(decode: &mut kestrike::storage::checkpoint::SlotDecode) {
+///     let _ = decode.take_reread(true);
+/// }
+/// ```
+#[derive(Debug)]
+pub struct Waiting {
+    job: Box<ReplayJob>,
+    reads: Vec<(u64, u64)>,
+}
 
 /// A read the decode requests again, whole (CONFIRM-BEFORE-COUNT).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1642,8 +1701,7 @@ pub enum Done {
     Window(Box<WindowOut>),
     Dest(Box<DestJob>),
     Replay(Box<Replayed>),
-    /// A replay job that waits for second reads, with the `(first LSN, block count)` of each read it requests.
-    Reread(Box<ReplayJob>, Vec<(u64, u64)>),
+    Reread(Waiting),
 }
 
 impl Done {
@@ -1691,7 +1749,7 @@ pub fn run(work: Work) -> Done {
         }
         Work::Replay(job) => match job.replay() {
             Ok(replayed) => Done::Replay(Box::new(replayed)),
-            Err((job, reads)) => Done::Reread(job, reads),
+            Err((job, reads)) => Done::Reread(Waiting { job, reads }),
         },
     }
 }
@@ -1702,27 +1760,44 @@ impl ReplayJob {
     ///
     /// # Errors
     ///
-    /// If a read issued once contains a first hole or a block of the other encoding and
-    /// `self.rounds < CONFIRM_ROUNDS`, `replay` returns `Err((self, reads))` so the caller can reread each affected
-    /// range once. The job keeps the replay's result, and the next call returns that result when every reread
-    /// returned its first read's bytes.
+    /// When `self.rounds < CONFIRM_ROUNDS` and at least one read qualifies for another issue, `replay` returns
+    /// `Err((self, reads))` with each such read. A read qualifies when it was issued once and contains a first hole
+    /// or a block of the other encoding, or when it was issued twice and contains a disputed block
+    /// ([`disputed`](Self::disputed)). The job keeps the replay's result, and the next call returns that result when
+    /// every requested read returned the bytes of its previous issue.
     fn replay(mut self: Box<Self>) -> Result<Replayed, Again> {
         #[cfg(test)]
         assert!(!REPLAY_PANIC.with(std::cell::Cell::get));
         let context = Arc::clone(&self.context);
         let changed = std::mem::take(&mut self.changed);
         let kept = self.kept.take().filter(|_| changed.is_empty());
-        let (live, mut report, patch) = kept.unwrap_or_else(|| {
-            self.withhold(changed);
-            self.patched()
-        });
+        let (mut live, mut report, mut patch) = kept.unwrap_or_else(|| self.patched());
+        let (mut reads, held) = (Vec::new(), self.withheld.len());
+        for (lsn, read) in self.disputed(&changed, &report) {
+            if self.rounds < CONFIRM_ROUNDS && self.thirds.binary_search(&read.0).is_err() {
+                reads.push(read);
+            } else {
+                self.withheld.push(lsn);
+            }
+        }
+        if self.withheld.len() > held {
+            self.withheld.sort_unstable();
+            (live, report, patch) = self.patched();
+        }
+        reads.sort_unstable();
+        reads.dedup();
+        self.thirds.extend(reads.iter().map(|read| read.0));
+        self.thirds.sort_unstable();
         let holes = self.unconfirmed_holes(&report);
-        if !holes.is_empty() && self.rounds < CONFIRM_ROUNDS {
-            let mut reads: Vec<(u64, u64)> = holes.into_iter().map(|(_, read)| read).collect();
-            reads.sort_unstable();
+        if self.rounds < CONFIRM_ROUNDS && !(holes.is_empty() && reads.is_empty()) {
+            let thirds = reads.len();
+            reads.extend(holes.into_iter().map(|(_, read)| read));
+            reads[thirds..].sort_unstable();
             reads.dedup();
             self.rounds += 1;
-            self.confirmed.extend(reads.iter().map(|read| read.0));
+            self.confirmed
+                .extend(reads[thirds..].iter().map(|read| read.0));
+            self.confirmed.sort_unstable();
             self.tails.get_or_insert_with(|| report.tails.clone());
             self.kept = Some((live, report, patch));
             return Err((self, reads));
@@ -1789,28 +1864,36 @@ impl ReplayJob {
         (live, report, Arc::new(patch))
     }
 
-    /// Marks a block withheld when its two reads returned different bytes, the second read fails a check, and the
-    /// first read gave a different verdict ([`judged`](Self::judged)). `changed` holds the bytes from the first read
-    /// of each range whose second read differed.
-    fn withhold(&mut self, changed: Vec<(u64, Vec<u8>)>) {
-        for (read, first) in changed {
-            let Some((count, second)) = self.blocks.get(&read) else {
+    /// Returns each disputed block of the reads in `changed`, paired with its read. `changed` holds the bytes each
+    /// read's previous issue returned, and `report` is the replay over the latest issues.
+    fn disputed(&self, changed: &[(u64, Vec<u8>)], report: &SuffixReport) -> Vec<Disputed> {
+        let kind = |lsn: u64, bytes: Option<&[u8]>| {
+            let (hole, crossed) = self.judged(lsn, bytes)?;
+            Some((check_kind(&hole), crossed))
+        };
+        let mut disputed = Vec::new();
+        for (read, earlier) in changed {
+            let Some((count, later)) = self.blocks.get(read) else {
                 continue;
             };
+            let third = self.thirds.binary_search(read).is_ok();
             for at in 0..*count {
                 let range = at as usize * UNIT_LEN..(at as usize + 1) * UNIT_LEN;
-                let (first, second) = (first.get(range.clone()), second.get(range));
-                if first == second {
+                let (earlier, later) = (earlier.get(range.clone()), later.get(range));
+                if earlier == later {
                     continue;
                 }
                 let lsn = read + at;
-                let second = self.judged(lsn, second);
-                if second.is_some() && second != self.judged(lsn, first) {
-                    self.withheld.push(lsn);
+                let cause = BlockHole::Content;
+                let records = || report.damage.contains(&Hole { lsn, cause });
+                let later =
+                    kind(lsn, later).or_else(|| records().then_some((check_kind(&cause), false)));
+                if later.is_some() && (!third || later != kind(lsn, earlier)) {
+                    disputed.push((lsn, (*read, *count)));
                 }
             }
         }
-        self.withheld.sort_unstable();
+        disputed
     }
 
     fn unit(&self, lsn: u64) -> Option<&[u8]> {
@@ -1849,7 +1932,7 @@ impl ReplayJob {
             .chain(report.other.iter().copied());
         let held = lsns.filter_map(|lsn| {
             let (&first, &(count, _)) = self.blocks.range(..=lsn).next_back()?;
-            (lsn - first < count && !self.confirmed.contains(&first))
+            (lsn - first < count && self.confirmed.binary_search(&first).is_err())
                 .then_some((lsn, (first, count)))
         });
         held.collect()
@@ -1873,14 +1956,15 @@ impl Window {
                     Some(bytes) => context
                         .unit(context.write, unit, bytes, &mut tally, &mut rows)
                         .map_err(|failed| {
+                            let seen = (unit, (failed, context.crc.checksum(bytes)));
                             let first = self.confirms.as_deref();
-                            if first.is_some_and(|first| !first.contains(&(unit, failed))) {
+                            if first.is_some_and(|first| !first.contains(&seen)) {
                                 tally.unit_0 &= unit != 0;
                                 return None;
                             }
                             let other = context.write.other();
                             tally.damaged |= !context.verifies(other, unit, bytes, &mut rows);
-                            Some(failed)
+                            Some(seen.1)
                         }),
                     None => Err(None),
                 };
@@ -2007,7 +2091,7 @@ pub struct SlotDecode {
     damage: Option<UnitDamage>,
     failed: Vec<u32>,
     unread: Vec<u32>,
-    confirming: BTreeMap<u32, Arc<[(u32, UnitDamage)]>>,
+    confirming: BTreeMap<u32, Arc<[(u32, Failed)]>>,
     rereads: VecDeque<Reread>,
     reread_units: u32,
     /// The whole entries the stitched windows routed.
@@ -2091,6 +2175,7 @@ impl SlotDecode {
                 blocks: BTreeMap::new(),
                 rounds: 0,
                 confirmed: Vec::new(),
+                thirds: Vec::new(),
                 tails: None,
                 kept: None,
                 changed: Vec::new(),
@@ -2141,7 +2226,7 @@ impl SlotDecode {
         let window_row = size_of::<Row>() + size_of::<CaptureEntry>() + 2 * size_of::<u64>();
         let facts_row = 4 * (size_of::<u64>() + pieces * size_of::<(u64, u64)>());
         let window_unit = 3 * size_of::<(usize, Option<Vec<Row>>)>()
-            + 2 * size_of::<(u32, Option<UnitDamage>)>()
+            + 2 * size_of::<(u32, Option<Failed>)>()
             + ROWS * (window_row + facts_row);
         let per_dest = 2 * size_of::<Facts>() + size_of::<Vec<Facts>>();
         let (window_len, window_unit) = (window_len as u128, window_unit as u128);
@@ -2273,8 +2358,8 @@ impl SlotDecode {
                 if self.spares.len() < SPARES {
                     self.spares.push(std::mem::take(&mut out.bytes));
                 }
-                let failed = |&(unit, damage): &(u32, Option<UnitDamage>)| Some((unit, damage?));
-                let failed: Vec<(u32, UnitDamage)> = out.damage.iter().filter_map(failed).collect();
+                let failed = |&(unit, damage): &(u32, Option<Failed>)| Some((unit, damage?));
+                let failed: Vec<(u32, Failed)> = out.damage.iter().filter_map(failed).collect();
                 let deferred = self.confirming.contains_key(&out.first);
                 match (out.confirms, deferred) {
                     (false, false)
@@ -2303,7 +2388,7 @@ impl SlotDecode {
                 self.homes[job.dest] = Some(job.guard);
             }
             Done::Replay(replayed) if ours(&replayed.context) => self.replayed = Some(replayed),
-            Done::Reread(job, reads) if ours(&job.context) => {
+            Done::Reread(Waiting { job, reads }) if ours(&job.context) => {
                 self.left = reads.iter().map(|read| read.1).sum();
                 self.replay = Some(job);
                 let reads = reads.into_iter();
@@ -2317,7 +2402,7 @@ impl SlotDecode {
             self.regroup.append(out.regroup);
             self.tally.add(out.tally);
             for (unit, damage) in out.damage {
-                if let Some(damage) = damage {
+                if let Some((damage, _)) = damage {
                     self.failed.push(unit);
                     if (self.damage).is_none_or(|held| matches!(held, UnitDamage::Unread { .. })) {
                         self.damage = Some(damage);
@@ -2342,14 +2427,14 @@ impl SlotDecode {
 
     /// Removes and returns the first queued reread the caller can issue. A slot reread reuses its first read's
     /// window. A suffix reread takes a window, so it stays queued unless `window` is true.
-    pub fn take_reread(&mut self, window: bool) -> Option<Reread> {
+    pub(in crate::storage) fn take_reread(&mut self, window: bool) -> Option<Reread> {
         let issuable = |reread: &Reread| window || matches!(reread, Reread::Units { .. });
         let at = self.rereads.iter().position(issuable)?;
         self.rereads.remove(at)
     }
 
     /// Returns a queued reread request and leaves the queue unchanged.
-    pub fn pending_reread(&self) -> Option<Reread> {
+    pub(in crate::storage) fn pending_reread(&self) -> Option<Reread> {
         self.rereads.front().copied()
     }
 
