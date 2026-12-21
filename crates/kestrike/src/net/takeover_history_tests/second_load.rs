@@ -551,7 +551,8 @@ fn first_successor(world: &mut World, arm: Arm) -> Ended {
 /// - when D's load ends other than open with no failed and no unread unit and no damage named;
 /// - when D's device capture is cut short, or holds for a block that C's suffix reserves, whole on the media or
 ///   not, no read delivered with success whose byte range covers the block's unit;
-/// - in `Kept`, when the insert supersedes no object of the cut beside the asked one, when D holds no slot of the
+/// - in `Kept`, when the insert supersedes no object of the cut beside the asked one, or supersedes one with its
+///   row off the faulted unit, which C's load did not lose, when D holds no slot of the
 ///   filled object or holds it elsewhere than on the asked object's payload unit, or holds a slot or the payload
 ///   unit of an object of the cut whose entry names that unit or the insert's slot, the insert's own unit apart
 ///   ([`INSERT_LEAVES`]), and when D holds a slot of the object whose INVALIDATE C took, D's allocator holds that
@@ -758,6 +759,14 @@ fn second_load(arm: Arm, ends: impl FnOnce(u8, Fetched, &[u8])) -> u8 {
                 superseded.iter().any(|&(n, _)| n != asked),
                 "premise: the insert names the slot of another object of the cut than object {asked}, so that \
                  it supersedes one entry by its payload unit and one by its slot: {superseded:?}"
+            );
+            // C holds the slot of each entry that its load installed, so an entry of the cut in the slot that C's
+            // fill took is one that C's load lost, as the asked one is: its row lies on the faulted unit.
+            let faulted = row_unit(world.a.named, 0);
+            assert!(
+                (superseded.iter()).all(|&(n, _)| world.units(n).0 == faulted),
+                "premise: each object of the cut that the insert supersedes is one that C's load lost, with its \
+                 row on unit {faulted}: {superseded:?}"
             );
         }
     }
