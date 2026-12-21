@@ -12216,6 +12216,27 @@
       "reference": "select-tests.py's verdict, the cut library of the lane's selection judge, rerun on the bound raw files; credit-trusts-stored-selection"
     },
     {
+      "id": "lane-lost-tries-of-the-capture-mutex-count-by-kind",
+      "property": "lane-lost-tries-of-the-capture-mutex-count-by-kind",
+      "transition": "checkpoint::suffix_step and checkpoint::open_suffix over the store double and an attached storage, with the capture mutex taken by a store hook once the call's first write of the shard record committed and kept until the call returned, held across the whole call, free, and poisoned; and Duties::turn over the owner scene with an inline lane, where the first Open and the first Step of the opened tenure are submitted in a turn that runs under the capture mutex",
+      "invariant": "a store job of the lane counts each of its tries of the capture mutex that finds the mutex held, once and under the try's own kind: a step's sample, its apply of a continuation, of a certified end and of a reserved end behind the store's commit, and an open's placement and its write of the log behind the committed reservation; a try that lands and a try over a poisoned mutex count nothing. A lost try changes no result: the step returns its last committed read, the log keeps the ends its sample read, below the ends the store committed, and the next step's tries, with the mutex free, bring the log's ends to the store's; an open whose placement lost its try sends no reservation, an open whose write lost its try returns the committed read with the log closed, and its repeat opens the log over that reservation with no store write. The completion of a Step and of an Open carries the job's counts, the duties hand them to the owner at the completion's adoption, and OwnerReport::lane_lost holds their sum from that turn on, which a job that ran with the mutex free leaves as it was",
+      "job": "workspace",
+      "tests": [
+        "storage::volume::warm::suffix_sim_tests::lost_tries::a_step_whose_applies_find_the_capture_mutex_held_counts_each_and_the_next_step_lands_the_ends",
+        "storage::volume::warm::suffix_sim_tests::lost_tries::an_open_counts_its_lost_placement_and_its_lost_write_and_its_repeat_opens_the_log",
+        "storage::volume::warm::suffix_sim_tests::lost_tries::a_step_and_an_open_count_nothing_over_a_free_or_a_poisoned_capture_mutex",
+        "storage::volume::warm::suffix_sim_tests::a_store_step_that_finds_the_capture_mutex_held_returns_no_signal",
+        "host::duties::step_tests::the_owner_s_report_holds_the_lost_tries_of_each_open_and_step_it_adopted"
+      ],
+      "controls": [
+        {
+          "test": "storage::volume::warm::suffix_sim_tests::lost_tries::negative_control_a_step_whose_applies_land_fails_the_lost_try_check",
+          "violation": "a count of 1 for each kind tried behind the commit"
+        }
+      ],
+      "reference": "the ends of the tenure's suffix in the shard record the store double holds and its count of commits, read beside the log's recorded ends under the capture mutex's own guard; the expected counts are the tries each history makes behind the point where the hook or the case takes the mutex, and the expected ends follow from the one appended block and the reservation of two blocks; the owner's report is read at each turn of the serve-loop stage"
+    },
+    {
       "id": "lane-outputs-replace-only-regular-files",
       "property": "regular-file-outputs",
       "transition": "bash scripts/tool.sh verify-receipts credit writing receipt.json and credit.json, the tool scan-barriers writing identity.json, report.json and extents.json, the rc11, genmc, kani, tlc, quint and verus judges writing identity.json, pins.txt, report.json, receipt.json and the Kani run record and Quint shard manifest, and the tool scan-tag-compare writing its identity, extents.json, report.json and receipt.json",

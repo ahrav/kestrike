@@ -834,8 +834,11 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 }
             }
             Done::Open {
-                possible, opened, ..
+                possible,
+                opened,
+                lost,
             } => {
+                owner.lane_lost(lost);
                 self.returned(possible);
                 let ended = write_withdrew(owner, &opened, now);
                 self.settle(opened, Open::Opened, now);
@@ -847,8 +850,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 possible,
                 stepped,
                 due,
-                ..
+                lost,
             } => {
+                owner.lane_lost(lost);
                 let ended = write_withdrew(owner, &stepped, now);
                 self.stepped(possible, stepped, due);
                 if ended {

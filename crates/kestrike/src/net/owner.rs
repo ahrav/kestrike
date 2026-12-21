@@ -1687,6 +1687,12 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         }
     }
 
+    /// Adds `lost`, the tries of the capture mutex that one store job of the lane lost, to the owner's report. The
+    /// serving duties call it once for each completion of a step or an open, at the completion's adoption.
+    pub fn lane_lost(&mut self, lost: crate::storage::checkpoint::LostTries) {
+        self.report.lane_lost.add(lost);
+    }
+
     /// Checks `peer`'s configured PUT grant, which stays fixed across re-key.
     /// The check preserves request, session and storage state.
     ///
