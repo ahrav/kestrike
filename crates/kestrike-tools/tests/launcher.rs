@@ -20,14 +20,15 @@
 //! The cases start the first `bash` on `PATH`, so a run under another release puts that release's
 //! directory first there.
 //!
-//! A case runs each launcher call through [`finish`], which at a limit signals the call's process
-//! group, kills the leader it holds and panics. Six cases start stand-ins of their own through
-//! [`finish_within`], the loop of [`finish`]: one holds that the limit's group signal finds an ended
-//! leader unreaped, one that the helper kills and waits through its handle and sends nothing where
-//! a look through it finds no child, one that a call that hangs still ends in the limit's kill and
-//! panic, one that a leader that no group signal reaches ends in the helper's own kill of it, one
-//! that a member of the call's group that the signal function spares outlives the call, and one
-//! that a call whose leader ends ahead of a late writer returns the leader's status and every byte.
+//! A case runs each launcher call through [`finish`], which at a limit panics, behind a signal to
+//! the call's process group and a kill of the leader it holds where it finds that leader unreaped.
+//! Six cases start stand-ins of their own through [`finish_within`], the loop of [`finish`]: one
+//! holds that the limit's group signal finds an ended leader unreaped, one that the helper kills
+//! and waits through its handle and sends nothing where a look through it finds no child, one that
+//! a call that hangs still ends in the limit's kill and panic, one that a leader that no group
+//! signal reaches ends in the helper's own kill of it, one that a member of the call's group that
+//! the signal function spares outlives the call, and one that a call whose leader ends ahead of a
+//! late writer returns the leader's status and every byte.
 //!
 //! [`kept`] is the part of a test process's environment that a case of another module hands a launcher
 //! of the checkout that it starts under a cleared environment. Its case starts the launcher's copy with
@@ -270,10 +271,11 @@ fn kill_group(group: u32) {
 }
 
 /// Runs `command` in a process group of its own with `stdin` on its standard input and both streams
-/// captured. If the call is still running or a stream remains open at [`LIMIT`], `finish` sends
-/// `SIGKILL` to the whole group, kills the leader it holds and panics. A group signal that is not
-/// sent, or that misses a leader that has left its group, leaves the members it did not reach
-/// running; the leader ends either way, by the helper's kill of the leader it holds.
+/// captured. If the call is still running or a stream remains open at [`LIMIT`], `finish` panics.
+/// Where it then finds the leader unreaped, it first sends `SIGKILL` to the whole group and to the
+/// leader it holds, and waits for that leader. A group signal that is not sent, or that misses a
+/// leader that has left its group, leaves the members it did not reach running; the helper's own
+/// kill of the leader it holds follows either way.
 ///
 /// `finish` holds the leader by a handle that names one process, whatever becomes of that process's
 /// number, and its kill and its waits go through the handle. The handle is opened by the leader's
@@ -284,8 +286,8 @@ fn kill_group(group: u32) {
 /// nothing of that group's members: it also passes a leader that has left its group. Ahead of the
 /// limit no call of the helper reaps an ended leader until the writer and both readers have ended,
 /// and a process that keeps one of the three running holds the call to its limit. At the limit the
-/// helper looks, signals the group, kills the leader and waits for it, also while one of the three
-/// still runs.
+/// helper looks and, where it finds the leader unreaped, signals the group, sends the leader
+/// `SIGKILL` and waits for it, also while one of the three still runs.
 ///
 /// Other waits than the helper's can take the leader. Where `SIGCHLD` is ignored or carries
 /// `SA_NOCLDWAIT`, the kernel reaps an ended leader itself. A wait of another thread can take its
@@ -398,12 +400,14 @@ fn status((code, status): (i32, i32)) -> ExitStatus {
 /// it finds no child where the leader was reaped outside the helper. At the limit [`held`] looks
 /// first, and panics with the limit and the leader's number where the leader was reaped. Behind a
 /// look that finds the leader unreaped, whether it still runs or has ended, `signal` runs and the
-/// helper kills the leader through the handle, so the wait behind that returns also where `signal`
-/// reached nobody: a leader that has left its group, or a signal that could not be sent. The wait
-/// reaps the leader, and the panic follows it with no further signal. Behind that wait, and behind
-/// the poll that ends the loop, the helper releases the handle, whose drop then sends nothing. The
-/// child is one that the test process does not trace: to the poll, a traced child's stop reads as
-/// its end.
+/// helper sends the leader `SIGKILL` through the handle, so the wait behind that returns once the
+/// leader has ended, which that kill brings about also where `signal` reached nobody: a leader
+/// that has left its group, or a signal that could not be sent. The wait has no limit of its own,
+/// and the helper drops what the send and the wait return. The wait reaps the leader unless a wait
+/// outside the helper has taken it behind the look, and the panic follows with no further signal
+/// and with the same words in both cases. Behind that wait, and behind the poll that ends the
+/// loop, the helper releases the handle, whose drop then sends nothing. The child is one that the
+/// test process does not trace: to the poll, a traced child's stop reads as its end.
 fn finish_within(
     mut command: Command,
     stdin: &[u8],
