@@ -275,9 +275,10 @@ struct Run<'f> {
     gone_behind: Option<Behind>,
     latch: Option<(usize, &'f std::rc::Rc<std::cell::Cell<usize>>)>,
     health_at_reading: Option<(usize, &'f std::sync::Arc<std::sync::atomic::AtomicUsize>)>,
-    /// Ahead of the bring-up another writer moves the record by this edit, and the tenure's read is replaced by a
-    /// read of the moved record. The tenure's warm source stays as its restart built it.
-    renamed: Option<fn(ShardRecord) -> ShardRecord>,
+    /// Ahead of the bring-up another writer moves the record to name the checkpoint this edit gives, and the
+    /// tenure's read is replaced by a read of the moved record, taken by a client that first observes the record
+    /// there. The tenure's warm source stays as its restart built it.
+    renamed: Option<fn(NamedCheckpoint) -> NamedCheckpoint>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -417,9 +418,15 @@ fn incarnation_through<S: Store, R>(
     ));
     armed.set(latch.map(|(at, _)| (0, at)));
     if let Some(edit) = renamed {
-        crate::failover::takeover::tests::rewrite(store, edit);
+        crate::failover::takeover::tests::rewrite(store, |record| ShardRecord {
+            checkpoint: record.checkpoint.map(edit),
+            ..record
+        });
         let key = Key::Shard(crate::storage::store_tests::shard());
-        tenure.named = Some(client.read::<ShardRecord>(key).expect("the moved record"));
+        // A client of its own: one that adopted the restart's checkpoint refuses that checkpoint under another
+        // slot or unit count on its read.
+        let moved = crate::storage::store_tests::client(store).read::<ShardRecord>(key);
+        tenure.named = Some(moved.expect("the moved record"));
     }
     let named = tenure.named().cloned();
     let given = tenure.warm().map(WarmSource::named);
@@ -1025,9 +1032,10 @@ fn negative_control_a_drop_that_conditions_on_a_fresh_read_clears_a_record_moved
 /// The fallback clears the checkpoint its caller hands it and no other, here on a record of Shared reach. Over a
 /// load refused with cause `Saved` and a verdict of drop, a caller with no value, and one whose value differs from
 /// the checkpoint the read names in its slot, its session, its capture or its unit count, ends
-/// `Refused(Stale(Target))`: the store receives no request, the record stands as it stood and the held final
-/// status comes back for the supervisor's hand-over. The caller that hands the checkpoint its tenure's warm source
-/// named clears it with one request, and stands in the table as a row beside the refusals. Behind either end a
+/// `Refused(Stale(Target))`: the store receives no request, the record stands as it stood, the recovery status
+/// records no cold fallback and the held final status comes back for the supervisor's hand-over. The caller that
+/// hands the checkpoint its tenure's warm source named clears it with one request, which records the load's
+/// refusal and cause, and stands in the table as a row beside the refusals. Behind either end a
 /// client reopened from the restart's log still refuses, on its first read, a record that names an older
 /// checkpoint.
 #[test]
@@ -1078,6 +1086,11 @@ fn the_fallback_clears_the_callers_checkpoint_alone_and_refuses_another_before_a
     // every key.
     let asked = |store: &Shared| (asked_of_every_key(store), store.0.borrow().received());
     let floor = Err(StoreError::Regression(Regression::Checkpoint(shard)));
+    // The refusal and the cause of the load over the damaged suffix block, which a committed clear records.
+    let damaged = crate::failover::report::FellBack {
+        refusal: LoadRefusal::StaleWrite,
+        cause: LoadCause::Saved,
+    };
     for (row, handed, clears) in rows {
         let (store, media, _) = warm_volume_with(true);
         let registry = own_holds();
@@ -1119,6 +1132,11 @@ fn the_fallback_clears_the_callers_checkpoint_alone_and_refuses_another_before_a
                         "the clear is one write"
                     );
                     assert_eq!(shard_now(&store).checkpoint, None);
+                    assert_eq!(
+                        status.fallen_back(),
+                        Some(damaged),
+                        "the clear records the refused load"
+                    );
                     assert!(
                         unbrought.unpublished.is_none(),
                         "a clear releases no status"
@@ -1129,6 +1147,7 @@ fn the_fallback_clears_the_callers_checkpoint_alone_and_refuses_another_before_a
                 assert_eq!(fallen, refused, "{row}");
                 assert_eq!(asked(&store), at, "{row}: the store received no request");
                 assert_eq!(shard_now(&store), record, "{row}: the record as it stood");
+                assert_eq!(status.fallen_back(), None, "{row}: no cold fallback");
                 let released = unbrought.unpublished.is_some();
                 assert!(released, "{row}: the held status comes back");
             },
@@ -1159,19 +1178,14 @@ struct Renamed {
 }
 
 /// One restart over the damaged suffix whose read is written ahead of its bring-up, on a record of Shared reach:
-/// another writer names a later capture under the tenure's `(g, owner, E)`, and the tenure's read is replaced by a
-/// read of that record. The load is given the checkpoint its warm source named, refuses it with cause `Saved`,
-/// and the verdict, taken on the read, drops. The caller hands the fallback the checkpoint its read names where
-/// `from_read`, and the one its warm source named otherwise.
-fn a_renamed_read_falls_back(from_read: bool) -> Renamed {
-    let later = |record: ShardRecord| ShardRecord {
-        checkpoint: record.checkpoint.map(|named| NamedCheckpoint {
-            slot: named.slot ^ 1,
-            capture: named.capture + 1,
-            ..named
-        }),
-        ..record
-    };
+/// another writer names the checkpoint `renamed` gives under the tenure's `(g, owner, E)`, and the tenure's read
+/// is replaced by a read of that record. The load is given the checkpoint its warm source named, refuses it with
+/// cause `Saved`, and the verdict, taken on the read, drops. The caller hands the fallback the checkpoint its read
+/// names where `from_read`, and the one its warm source named otherwise.
+fn a_renamed_read_falls_back(
+    renamed: fn(NamedCheckpoint) -> NamedCheckpoint,
+    from_read: bool,
+) -> Renamed {
     let (store, media, _) = warm_volume_with(true);
     let registry = own_holds();
     let gate = HostGate::qualified();
@@ -1182,7 +1196,7 @@ fn a_renamed_read_falls_back(from_read: bool) -> Renamed {
         "premise: a record of Shared reach"
     );
     let run = Run {
-        renamed: Some(later),
+        renamed: Some(renamed),
         ..Run::owner()
     };
     let world = (&store, &registry, &media);
@@ -1199,7 +1213,7 @@ fn a_renamed_read_falls_back(from_read: bool) -> Renamed {
         );
         assert!(
             renamed.is_some() && renamed != given,
-            "premise: a later capture"
+            "premise: the read names another checkpoint"
         );
         assert_eq!(before.checkpoint, renamed, "premise: the record names it");
         let reason = owner(unbrought).open_reason().to_string();
@@ -1221,6 +1235,15 @@ fn a_renamed_read_falls_back(from_read: bool) -> Renamed {
     })
 }
 
+/// The later capture two cases below write into the tenure's read: the other slot and the next capture.
+fn a_later_capture(named: NamedCheckpoint) -> NamedCheckpoint {
+    NamedCheckpoint {
+        slot: named.slot ^ 1,
+        capture: named.capture + 1,
+        ..named
+    }
+}
+
 /// The two sources a caller could take the refused checkpoint from differ where the tenure's read is written ahead
 /// of its bring-up ([`a_renamed_read_falls_back`]). The caller that hands the checkpoint its warm source named is
 /// refused before any store request: the record stands as it stood, with the later capture named, and the held
@@ -1228,7 +1251,7 @@ fn a_renamed_read_falls_back(from_read: bool) -> Renamed {
 #[test]
 fn a_read_written_ahead_of_the_bring_up_names_another_checkpoint_than_the_load_was_given() {
     use crate::failover::retire::Stale;
-    let seen = a_renamed_read_falls_back(false);
+    let seen = a_renamed_read_falls_back(a_later_capture, false);
     let refused = Fallback::Refused(StoreError::Stale(Stale::Target));
     assert_eq!(seen.fallen, refused);
     assert_eq!(seen.asked, 0, "the store received no request");
@@ -1245,7 +1268,7 @@ fn a_read_written_ahead_of_the_bring_up_names_another_checkpoint_than_the_load_w
 /// clear of the later capture, which no load was given and none refused.
 #[test]
 fn negative_control_a_caller_that_hands_its_reads_checkpoint_clears_a_capture_no_load_refused() {
-    let seen = a_renamed_read_falls_back(true);
+    let seen = a_renamed_read_falls_back(a_later_capture, true);
     assert!(
         matches!(seen.fallen, Fallback::Dropped(_)),
         "{:?}",
@@ -1257,6 +1280,59 @@ fn negative_control_a_caller_that_hands_its_reads_checkpoint_clears_a_capture_no
         (1, None),
         "the read's own checkpoint clears a capture no load refused"
     );
+}
+
+/// The refusal holds where the caller's value stands below the read's as it holds above it. The tenure's read is
+/// written ahead of the bring-up to name one slot above the checkpoint the load was given, the next activated
+/// session, the next capture or one unit more, in that member alone, so the caller that hands its warm source's
+/// checkpoint hands a value below the read's in that member. Each is refused before any store request: the
+/// record keeps the checkpoint it names and the held final status comes back. On each row the caller that hands
+/// the read's own checkpoint commits the clear, so the row's read is one a drop clears and the refusal is of the
+/// value. A comparison that admits a value at or below the read's in one member clears the record on that
+/// member's row.
+#[test]
+fn a_callers_value_below_the_reads_in_one_member_is_refused_before_any_request() {
+    use crate::failover::retire::Stale;
+    type Above = fn(NamedCheckpoint) -> NamedCheckpoint;
+    let rows: [(&str, Above); 4] = [
+        ("slot", |named| {
+            let slot = named.slot + 1;
+            NamedCheckpoint { slot, ..named }
+        }),
+        ("session", |named| {
+            let session = named.session + 2;
+            NamedCheckpoint { session, ..named }
+        }),
+        ("capture", |named| {
+            let capture = named.capture + 1;
+            NamedCheckpoint { capture, ..named }
+        }),
+        ("units", |named| {
+            let units = named.units + 1;
+            NamedCheckpoint { units, ..named }
+        }),
+    ];
+    for (row, above) in rows {
+        let seen = a_renamed_read_falls_back(above, false);
+        let refused = Fallback::Refused(StoreError::Stale(Stale::Target));
+        assert_eq!(seen.fallen, refused, "{row}");
+        assert_eq!(seen.asked, 0, "{row}: the store received no request");
+        let [before, after] = seen.records;
+        assert_eq!(after, before, "{row}: the record as it stood");
+        assert!(seen.released, "{row}: the held status comes back");
+        let cleared = a_renamed_read_falls_back(above, true);
+        assert!(
+            matches!(cleared.fallen, Fallback::Dropped(_)),
+            "{row}: {:?}",
+            cleared.fallen
+        );
+        let [_, after] = cleared.records;
+        assert_eq!(
+            (cleared.asked, after.checkpoint),
+            (1, None),
+            "{row}: the read's own checkpoint clears"
+        );
+    }
 }
 
 fn reopened(store: &Shared, log: &MemLog) -> Client<Shared, MemLog> {

@@ -2480,8 +2480,8 @@ fn settle_ends_unwound_where_the_last_driver_call_of_its_release_unwinds() {
 /// checkpoint its tenure's warm source names ahead of the bring-up, as [`incarnate`] does. Behind a bring-up held
 /// on a refused warm load, the settlement that is handed that checkpoint commits its one clear and hands no
 /// status over; the settlement that is handed another checkpoint, and the one that is handed none, is refused
-/// before any store request, the record keeps its checkpoint, and the held final status, which the bring-up
-/// retained under its verdict of drop, reaches the cell.
+/// before any store request, the record keeps its checkpoint, the recovery status records no cold fallback, and
+/// the held final status, which the bring-up retained under its verdict of drop, reaches the cell.
 #[test]
 fn settle_hands_the_fallback_the_checkpoint_its_caller_gave_it() {
     use crate::failover::records::NamedCheckpoint;
@@ -2560,6 +2560,11 @@ fn settle_hands_the_fallback_the_checkpoint_its_caller_gave_it() {
         assert!(settled.unpublished.is_none(), "{row}");
         let (asked, after) = (asked(), shard_now(&world.store));
         let handed_over = link.status.take().is_some();
+        // The refusal and the cause of the load over the damaged suffix block, which a committed clear records.
+        let damaged = crate::failover::report::FellBack {
+            refusal: LoadRefusal::StaleWrite,
+            cause: LoadCause::Saved,
+        };
         if handed == given {
             assert!(
                 matches!(settled.fallback, Fell::Back(Fallback::Dropped(_))),
@@ -2567,12 +2572,14 @@ fn settle_hands_the_fallback_the_checkpoint_its_caller_gave_it() {
                 settled.fallback
             );
             assert_eq!((asked, after.checkpoint), (at + 1, None), "one clear");
+            assert_eq!(status.fallen_back(), Some(damaged), "the clear's record");
             assert!(!handed_over, "a committed clear hands no status over");
         } else {
             let refused = Fallback::Refused(StoreError::Stale(Stale::Target));
             assert_eq!(settled.fallback, Fell::Back(refused), "{row}");
             assert_eq!(asked, at, "{row}: the store received no request");
             assert_eq!(after, record, "{row}: the record as it stood");
+            assert_eq!(status.fallen_back(), None, "{row}: no cold fallback");
             assert!(handed_over, "{row}: the held final status reaches the cell");
         }
     }
