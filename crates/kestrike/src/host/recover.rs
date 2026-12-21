@@ -870,6 +870,7 @@ where
                 });
                 #[cfg(test)]
                 let kept = kept.filter(|_| !NO_RETRY.with(Cell::get));
+                let armed = kept.map(|(_, at)| at);
                 let marked = kept
                     .filter(|(_, target)| volume.deposed(target.owner).is_some())
                     .map(|(_, target)| Revalidated {
@@ -877,8 +878,11 @@ where
                         target,
                         until_us: 0,
                     });
+                let newer = |fresh: &Revalidated, at: Target| {
+                    (fresh.target.generation, fresh.target.attempts) > (at.generation, at.attempts)
+                };
                 let fresh = witness()
-                    .filter(|fresh| marked.is_none_or(|marked| fresh.target == marked.target));
+                    .filter(|fresh| armed.is_none_or(|at| fresh.target == at || newer(fresh, at)));
                 if fresh.is_none() && marked.is_none() {
                     return None;
                 }
@@ -1120,7 +1124,13 @@ impl Publisher<'_> {
         };
         let due = published.is_none_or(|at| now.saturating_sub(at) >= STATUS_US);
         if due && now.saturating_sub(read_at) < STALE_US {
-            let published = self.cell.publish(status).then_some(now).or(published);
+            let mut aged = status;
+            if let Some(entry) = aged.entry.as_mut() {
+                let held = now.saturating_sub(read_at);
+                let age = entry.recovery.age_us;
+                entry.recovery.age_us = age.and_then(|age| age.checked_add(held));
+            }
+            let published = self.cell.publish(aged).then_some(now).or(published);
             self.last.set(Some((status, read_at, published)));
         }
     }

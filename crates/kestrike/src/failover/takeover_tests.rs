@@ -189,10 +189,14 @@ pub(crate) fn fence_of(store: &Shared, shard: crate::net::ownership::Shard) {
     let record = restart_tests::shard_now_of(store, shard);
     let standby = record.standby.expect("the fenced shard names a standby");
     let target = Target::of(&record);
-    let witness = steps.deposition(&gate, shard, target, standby).unwrap();
+    let witness = steps
+        .deposition(&gate, shard, target, standby, &[])
+        .unwrap();
     let lookup = Some(instance_of(record.owner));
     steps.end_deposed(&gate, &witness, lookup).unwrap();
-    let witness = steps.deposition(&gate, shard, target, standby).unwrap();
+    let witness = steps
+        .deposition(&gate, shard, target, standby, &[])
+        .unwrap();
     let listings = [1, 2].map(|at| Listing { at, instances: &[] });
     let timing = Settle {
         requested: 0,
@@ -717,6 +721,22 @@ fn a_takeover_refuses_unfenced_while_the_predecessor_holds_a_live_attach() {
     let store = restart_tests::store(shard_record(), with_c());
     assert!(volume_now(&store).live(owner_host()).is_some());
     unfenced_at_step_1(&store);
+}
+
+#[test]
+fn a_standby_whose_local_record_refuses_refuses_local_ahead_of_unfenced() {
+    let store = restart_tests::store(shard_record(), with_c());
+    let before = (stored(&store), volume_now(&store));
+    let mut card = Card::new(c_pair(), &a_holds_c_registered());
+    let refused = takeover_of(&store, c_host())
+        .run(&mut client(&store), &Stored(Err(Local::Absent)), &mut card)
+        .unwrap_err();
+    assert_eq!(
+        (refused.check, refused.recovery),
+        (Check::Local(Local::Absent), None)
+    );
+    assert!(card.log.is_empty());
+    assert_eq!((stored(&store), volume_now(&store)), before);
 }
 
 /// TAKEOVER-FENCE: when A's latest event is an `Ended` entry bound to A's instance and recording A's pair, C's
@@ -2717,11 +2737,10 @@ fn a_late_commit_of_an_earlier_takeover_cas_mints_no_session() {
 
 /// The volume record receives a second detach of A during Report #1, after the CAS commits. That detach follows the
 /// fence's mark, so the reread after Report #1 returns `Unfenced` with C's tenure as the recovery, before any
-/// preempt. C's same-host restart follows. The volume record retains A's pair on its ended attach, so the restart's
-/// lineage arm preempts A's key at its Report #1 and reaches its fencing boundary with A's pair among the recorded
-/// pairs.
+/// preempt. A's pair stays recorded on the ended attach, so C's same-host restart holds at its Report #1 with
+/// `RecordedHolder`, returns `None` for `held.flip`, and preserves the shard record and reservation table.
 #[test]
-fn a_predecessor_detached_after_step_1_is_preempted_at_report_1() {
+fn a_predecessor_detached_after_step_1_holds_the_successor_s_restart_at_report_1() {
     let store = restart_tests::store(shard_record(), with_c());
     fence_owner(&store);
     let reservation = a_holds_c_registered();
@@ -2750,24 +2769,20 @@ fn a_predecessor_detached_after_step_1_is_preempted_at_report_1() {
     };
     let mut restarting = restart_tests::Card::new();
     restarting.entries = reservation.borrow().entries.clone();
-    let restarted = restart
+    let before = shard_now(&store);
+    let held = restart
         .run(&mut client(&store), &stored_c(), &mut restarting)
-        .unwrap();
-    assert!(restarted.lineage());
-    assert_eq!(restarting.log, restart_tests::ARM);
-    assert_eq!(restarting.preempted, [owner_pair().key]);
+        .unwrap_err();
     assert_eq!(
-        restarted.session().target(),
-        Target {
-            attempts: own_target().attempts + 1,
-            ..own_target()
-        }
+        (held.check, held.flip),
+        (crate::failover::restart::Check::RecordedHolder, None)
     );
-    let (_, fenced, (recorded, _), _, _, _) = restarted.into_parts();
-    assert_eq!(fenced.own(), c_pair());
-    assert_eq!(recorded, volume_now(&store).recorded_pairs());
+    assert_eq!(shard_now(&store), before, "no bump");
+    assert!(restarting.preempted.is_empty(), "no preempt");
+    assert_eq!(restarting.log, restart_tests::FULL[..4], "no Register");
     assert!(volume_now(&store).records_pair_of(owner_host()));
     assert!(volume_now(&store).live(owner_host()).is_none());
+    assert_eq!(volume_now(&store).deposed(owner_host()), None);
 }
 
 /// A predecessor whose attach is live, bound as a peer, and whose pair a fence raise dropped has no enrolled pair: no

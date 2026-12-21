@@ -120,6 +120,7 @@ pub struct HostView {
     /// `plan` reads it for a retired host.
     pub down: bool,
     pub held_us: u64,
+    pub gap_us: Option<u64>,
 }
 
 #[derive(Debug, Clone)]
@@ -665,6 +666,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 report: self.reports.latest(host).cloned(),
                 down: answers_no_probe(&rule, silence, answered_us, instance),
                 held_us: silence.silent_us,
+                gap_us: self.reports.gap_us(host),
             }
         };
         directory.zone_hosts().map(view).collect()

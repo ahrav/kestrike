@@ -122,7 +122,7 @@ pub(crate) enum Kind {
 }
 
 impl Kind {
-    pub(super) fn of(step: &Step) -> Self {
+    pub(crate) fn of(step: &Step) -> Self {
         match step {
             Step::Reserve { .. } => Self::Reserve,
             Step::RecordAttach { .. } => Self::RecordAttach,
@@ -196,7 +196,7 @@ pub(crate) struct Logged {
 }
 
 impl Logged {
-    pub(super) fn of(survey: &Survey) -> Self {
+    pub(crate) fn of(survey: &Survey) -> Self {
         let plan = survey.plan();
         let logged = |step: &Step| (Kind::of(step), step.shard().get());
         let owner = |shard| {
@@ -212,7 +212,11 @@ impl Logged {
         };
         Self {
             steps: plan.steps.iter().map(logged).collect(),
-            refused: plan.refused.iter().map(logged).collect(),
+            refused: (plan.refused.iter())
+                .chain(&plan.capped)
+                .chain(&plan.relisted)
+                .map(logged)
+                .collect(),
             fenced: plan.steps.iter().filter(fenced).map(logged).collect(),
         }
     }
