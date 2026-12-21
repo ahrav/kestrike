@@ -1679,6 +1679,46 @@ fn the_measure_cuts_its_own_unresolved_claim_and_refuses_another_run_s() {
 }
 
 #[test]
+fn the_measure_refuses_a_tmpfs_state_directory_ahead_of_its_device_probe() {
+    use std::os::fd::AsFd;
+    let _quiet = super::binding::spawn_quiet();
+    let shm = Path::new("/dev/shm");
+    let tmpfs = std::fs::File::open(shm)
+        .and_then(|held| crate::bind::local_fs::type_of(held.as_fd()))
+        .is_ok_and(|kind| kind == libc::TMPFS_MAGIC);
+    if !tmpfs {
+        use std::io::Write;
+        let _written = writeln!(std::io::stderr(), "not run: /dev/shm is no tmpfs here");
+        return;
+    }
+    let dir = crate::scratch::own_dir(shm, "cell-tmpfs-state", 0o700);
+    let inputs = inputs(&dir);
+    let probed = std::cell::Cell::new(false);
+    let probe = |_: &OwnerLock| {
+        probed.set(true);
+        Ok(device(&inputs, Binding::Bind))
+    };
+    let admitted = admit_by(&inputs.base(), owner(&dir), probe, claimed).map(drop);
+    let left = entries(&dir);
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(
+        admitted,
+        Err(format!(
+            "KESTRIKE_CELL_STATE: {}",
+            super::measure::TMPFS_STATE
+        ))
+    );
+    assert!(
+        !probed.get(),
+        "the device probe ran behind a tmpfs state directory"
+    );
+    assert!(
+        left.iter().all(|name| name == "bind.lock"),
+        "the refused admission wrote {left:?}"
+    );
+}
+
+#[test]
 fn an_identity_the_admission_refuses_outranks_a_mark_that_alone_reads_left() {
     let _quiet = super::binding::spawn_quiet();
     let scratch = Scratch::new();

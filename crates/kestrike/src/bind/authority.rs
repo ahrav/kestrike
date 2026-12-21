@@ -187,8 +187,7 @@ fn hold_name(record: &LocalRecord) -> String {
 
 /// Checks that the state directory is a 0700 directory of this process's
 /// user that passes `private_canonical`, with a canonical form outside
-/// `/run` and `/var/run`, on a file system that `kept_across_reboot` classifies as reboot-persistent, and returns
-/// that user's ID.
+/// `/run` and `/var/run`, and returns that user's ID when [`durable_type`] accepts the file system type result.
 ///
 /// [`volatile`] checks the canonical path against `/run` and `/var/run` by path prefix and directory identity.
 /// The held descriptor ties the file system type check to the checked directory even if `state_dir` changes after
@@ -203,48 +202,51 @@ fn hold_name(record: &LocalRecord) -> String {
 /// lookup fails: of the directory, of `/proc/self`, or of the canonical path or a directory above it. After a
 /// prefix miss, `authority_directory` returns `StateDirectory` if either root lookup fails with an error other
 /// than `NotFound`. `authority_directory` also returns `StateDirectory` if the open or descriptor metadata lookup
-/// fails, the directory identity changes, or [`kept`] rejects the file system type result.
+/// fails, the directory identity changes, or [`durable_type`] rejects the file system type result.
 pub(crate) fn authority_directory(state_dir: &Path) -> Result<u32, AdmissionError> {
     use std::os::fd::AsFd;
-    use std::os::unix::fs::OpenOptionsExt;
     let meta = fs::symlink_metadata(state_dir).map_err(|_| AdmissionError::StateDirectory)?;
     let owner = admitted_directory(state_dir, &meta)?;
-    let held = fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_PATH | libc::O_NOFOLLOW | libc::O_DIRECTORY)
-        .open(state_dir)
-        .map_err(|_| AdmissionError::StateDirectory)?;
+    let held =
+        super::lock::open_directory(state_dir).map_err(|_| AdmissionError::StateDirectory)?;
     let opened = held
         .metadata()
         .map_err(|_| AdmissionError::StateDirectory)?;
     if (opened.dev(), opened.ino()) != (meta.dev(), meta.ino()) {
         return Err(AdmissionError::StateDirectory);
     }
-    kept(super::binder::file_system_type(held.as_fd()))?;
+    durable_type(super::binder::file_system_type(held.as_fd()))?;
     Ok(owner)
 }
 
-fn kept(kind: std::io::Result<super::local_fs::Magic>) -> Result<(), AdmissionError> {
+/// `durable_type` rejects failed type reads and file system types that [`tmpfs_or_ramfs`] identifies. In a test
+/// build, on a thread that sets `STAND_IN_ROOTS`, `durable_type` passes every type.
+pub(super) fn durable_type(
+    kind: std::io::Result<super::local_fs::Magic>,
+) -> Result<(), AdmissionError> {
     #[cfg(test)]
     if STAND_IN_ROOTS.with_borrow(Option::is_some) {
         return Ok(());
     }
     match kind {
-        Ok(kind) if kept_across_reboot(kind) => Ok(()),
+        Ok(kind) if !tmpfs_or_ramfs(kind) => Ok(()),
         Ok(_) | Err(_) => Err(AdmissionError::StateDirectory),
     }
 }
 
-/// A reboot discards tmpfs and ramfs contents.
-pub(super) fn kept_across_reboot(kind: super::local_fs::Magic) -> bool {
-    !matches!(kind, libc::TMPFS_MAGIC | RAMFS_MAGIC)
+/// `tmpfs_or_ramfs` classifies the supplied `f_type`. An overlay reports its own file system type, and a disk file
+/// system on a RAM block device reports the disk file system's type. The operator must verify backing durability
+/// in both cases.
+pub(super) fn tmpfs_or_ramfs(kind: super::local_fs::Magic) -> bool {
+    matches!(kind, libc::TMPFS_MAGIC | RAMFS_MAGIC)
 }
 
 /// The kernel defines `RAMFS_MAGIC` in `include/uapi/linux/magic.h`.
 pub(super) const RAMFS_MAGIC: super::local_fs::Magic = 0x8584_58f6;
 
-/// [`authority_directory`]'s rule with the directory's type, owner and mode taken from `meta`; the ancestors and
-/// the canonical form are those of `state_dir`.
+/// `admitted_directory` checks the type, owner, and mode in `meta`, checks the ancestors of `state_dir`, and
+/// compares its canonical path with the volatile roots. Each caller applies [`durable_type`] to its own
+/// descriptor's file system type.
 pub(super) fn admitted_directory(
     state_dir: &Path,
     meta: &fs::Metadata,
@@ -578,7 +580,7 @@ impl OwnerLock {
     /// the file system type, owner and mode from the held descriptor and requires the state directory path's own
     /// final entry to match the held directory by device and inode. The check rejects the directory before record
     /// access if the type read fails or `local_fs::local` rejects the type, and rejects a held directory whose type
-    /// [`kept_across_reboot`] rejects. These checks establish the directory and
+    /// [`durable_type`] rejects, from the same read. These checks establish the directory and
     /// path conditions only at the time of the reads. The lock's record reads, writes and removals that follow the
     /// check resolve their names in the held directory, whatever directory the path names by then.
     ///
@@ -590,7 +592,11 @@ impl OwnerLock {
     pub(crate) fn check_authority_directory(&self) -> Result<u32, AdmissionError> {
         let refused = |_| AdmissionError::StateDirectory;
         let held = self.directory().metadata().map_err(refused)?;
-        if !self.directory().is_local() {
+        let kind = self.directory().file_system_type();
+        if !kind
+            .as_ref()
+            .is_ok_and(|kind| super::local_fs::local(*kind))
+        {
             return Err(AdmissionError::StateDirectory);
         }
         durable(volatile(self.state_dir()))?;
@@ -604,10 +610,14 @@ impl OwnerLock {
         if (named.dev(), named.ino()) != (held.dev(), held.ino()) {
             return Err(AdmissionError::StateDirectory);
         }
-        kept(self.directory().file_system())?;
+        durable_type(kind)?;
         #[cfg(test)]
         super::replay_control::act_ahead_of("directoryChecked");
         Ok(owner)
+    }
+    #[cfg(any(test, feature = "measure"))]
+    pub(crate) fn check_durable_type(&self) -> Result<(), AdmissionError> {
+        durable_type(self.directory().file_system_type())
     }
     /// The state directory's owner and its verified assignment.
     fn assignment(&self) -> Result<(u32, AuthenticatedAssignment), AdmissionError> {

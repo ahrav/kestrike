@@ -78,7 +78,8 @@ Required variables:
   KESTRIKE_CELL_BYTES        the bytes the owner may write: a multiple of 4096, sizes.volume_gib * 2^30,
                              and at least 4096 below the device's size
   KESTRIKE_CELL_STATE        the state directory: mode 0700 under root-only ancestors, outside /run and
-                             /var/run as spelled and as resolved;
+                             /var/run as spelled and as resolved, on a file system other than tmpfs and
+                             ramfs, which a reboot discards;
                              its path spelled as its components, with no parent step, no final link,
                              no white space;
                              its path with /owner.sock fits a Unix socket address, 107 bytes at most;

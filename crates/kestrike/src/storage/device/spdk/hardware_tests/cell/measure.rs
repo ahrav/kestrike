@@ -1091,6 +1091,8 @@ pub(crate) fn admitted_alone(
     Ok((cycle, admitted))
 }
 
+pub(crate) const TMPFS_STATE: &str = "a state directory on a file system other than tmpfs and ramfs, whose contents a reboot discards";
+
 pub(crate) fn admit_by(
     inputs: &Base,
     owner: u32,
@@ -1102,6 +1104,9 @@ pub(crate) fn admit_by(
     let lock = OwnerLock::acquire(&inputs.state)
         .map_err(|error| stated(format!("the owner lock: {:?}", error.kind())))?;
     held_dir(&lock, &inputs.state).map_err(|cut| stated(cut.what))?;
+    lock.0
+        .check_durable_type()
+        .map_err(|_| stated(TMPFS_STATE.to_owned()))?;
     // A launch's base spells the directory its start holds, so the identity record is read and claimed in that
     // directory, whatever the path the lock resolved names behind the check above.
     let state = match inputs.launch {
