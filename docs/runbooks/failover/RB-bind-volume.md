@@ -822,8 +822,8 @@ What the read does not see:
   A client with either line in that read wrote that it keeps custody. A line of a park, or an `end`
   record of the client's run whose `held` names a stage, has the operator leave the holder alone
   and run no release; a `held` stage alone does not prove a park, since a release that held at the
-  port's close or a later stage, behind the registration's undo, and a start refused ahead of the
-  port's attach each end the process with status 1.
+  port's close or a later stage, behind the registration's undo, and the held release of a start
+  refused ahead of the port's attach each end the process with status 1.
   In each case the client's stop is unresolved. Leave that process as it is, and stop no unit: a
   stop of the unit can end the process at the unit's stop timeout with the device uncontained.
   Start nothing on `{bind_host}`, run no
@@ -1058,15 +1058,19 @@ What the read does not see:
   unit's stop timeout can end with the device uncontained. The Rollback stops no hosted client's
   unit: where a client holds the lock, leave it as it is, run no release, stop no unit, and escalate
   to `{escalation_owner}` for the host's containment with the reads. A holder that is not shown to
-  be a bind or a release is left the same way: stop no process, and run no release. A client that
-  keeps this directory's lock behind its admission, as a client whose `--mappings` names this
-  directory's mappings file does, shows that the directory's record is an inventory of a network
+  be a bind or a release is left the same way: stop no process, and run no release. A client whose
+  `--mappings` names this directory's mappings file, and no other client, shows by the lock it
+  keeps behind its admission that the directory's record is an inventory of a network
   interface alone and not the volume's binding: a start refuses mappings that record a storage
-  controller. Ahead of its read of the mappings a start holds the lock as well, whatever they
+  controller. Ahead of its read of the mappings such a start holds the lock as well, whatever they
   record. A release there, behind that client's end, would restore the client's network
   interface, remove its record and touch no volume. Escalate that case to `{escalation_owner}` for
   the host's containment and as a
-  wrong target, and run no later release in this directory. The two lines of a
+  wrong target, and run no later release in this directory. A client whose `--state` is this
+  directory and whose mappings stand in another directory keeps the lock whatever this
+  directory's record holds, and that client's end licenses no release here either: stop nothing,
+  run no release and no later release in this directory, and escalate to `{escalation_owner}`
+  for the host's containment. The two lines of a
   park are read as the Deviation reads them. The first is
   `kestrike: a stop of the client's dataplane stayed unproven or passed its deadline; custody stays held until the host is contained`,
   and the second is
