@@ -1082,9 +1082,10 @@ fn the_fallback_clears_the_callers_checkpoint_alone_and_refuses_another_before_a
         ("the warm source's checkpoint", Some, true),
     ];
     let shard = crate::storage::store_tests::shard();
-    // The requests the store received on every key that holds a version, reads among them, and its writes of
-    // every key.
-    let asked = |store: &Shared| (asked_of_every_key(store), store.0.borrow().received());
+    let asked = |store: &Shared| {
+        let store = store.0.borrow();
+        (store.asked(), store.received())
+    };
     let floor = Err(StoreError::Regression(Regression::Checkpoint(shard)));
     // The refusal and the cause of the load over the damaged suffix block, which a committed clear records.
     let damaged = crate::failover::report::FellBack {
@@ -1158,16 +1159,10 @@ fn the_fallback_clears_the_callers_checkpoint_alone_and_refuses_another_before_a
     }
 }
 
-/// The requests `store` received on every key that holds a version, reads among them.
-fn asked_of_every_key(store: &Shared) -> u64 {
-    let store = store.0.borrow();
-    store.keys().map(|key| store.requests(key)).sum()
-}
-
 /// What [`a_renamed_read_falls_back`] saw of its one fallback.
 struct Renamed {
     fallen: Fallback,
-    /// The requests the store received in the call, on every key that holds a version.
+    /// The requests the store received in the call, including requests on keys with no version.
     asked: u64,
     /// The checkpoint the tenure's written read named.
     renamed: Option<NamedCheckpoint>,
@@ -1222,9 +1217,9 @@ fn a_renamed_read_falls_back(
         let handed = if from_read { renamed } else { given };
         let status = &mut { crate::failover::report::RecoveryStatus::NO_ATTEMPT };
         let falling = &mut client(&store);
-        let at = asked_of_every_key(&store);
+        let at = store.0.borrow().asked();
         let fallen = fall_back(&gate, unbrought, falling, handed, status);
-        let asked = asked_of_every_key(&store) - at;
+        let asked = store.0.borrow().asked() - at;
         Renamed {
             fallen,
             asked,

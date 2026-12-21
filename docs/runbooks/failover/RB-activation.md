@@ -133,9 +133,13 @@ coverage page stands, that page's; an entry that such a record's staging name re
 spelling; or a first coverage page that the create of the shard refuses. Where they would, it ends with
 status 1 and removes nothing, and its line names the entry and the step that lets a reset run; a reset that
 stopped behind such an entry's removal would otherwise leave a store the open takes for a first run beside
-the volume's local records. That step is the operator's removal of the named entry, with no owner started
-over the store between that removal and the reset's next run; for a second name of the watermark's file it
-is the removal of the watermark's other names, which `find -samefile` lists on its mount. `reset` also
+the volume's local records. That step is the operator's removal of the named entry. No owner is started
+over the store from that removal until a `reset` has ended with status 0: with the entry gone the open can
+take the store for a first run, and a `reset` that ends with status 1 can leave local records beside it.
+For a second name of the watermark's file the line asks for the removal of the watermark's other names,
+which `find -samefile` lists on its mount. Of those names `reset` reads the ones in the store directory and
+among the local records alone: their removal is what its refusal waits on, and a name elsewhere on the
+mount is no ground of that refusal and may stay. `reset` also
 compares each entry it is about to remove, in the store directory and among the local records, with the
 configuration and the key file by device and inode, and removes nothing where an entry is one of them under
 another name, as a hard link or a file system's second spelling gives one; a key file that does not stand at

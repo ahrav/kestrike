@@ -2517,11 +2517,7 @@ fn settle_hands_the_fallback_the_checkpoint_its_caller_gave_it() {
         let mut ticks = turns(&control);
         let handover = crate::host::serve::tests::unread(&link);
         let mut client = Client::open(world.store.clone(), MemLog::default()).unwrap();
-        // The requests the store received on every key that holds a version, reads among them.
-        let asked = || {
-            let store = world.store.0.borrow();
-            store.keys().map(|key| store.requests(key)).sum::<u64>()
-        };
+        let asked = || world.store.0.borrow().asked();
         let (settled, record, at) = inline(|| {
             let (attached, ended) = (attachment(&volume), endpoint(&wire, &receive));
             let brought = bring_up(

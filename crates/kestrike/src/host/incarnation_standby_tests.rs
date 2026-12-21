@@ -900,8 +900,9 @@ fn a_standby_s_takeover_held_on_a_refused_warm_load_is_followed_by_exactly_one_f
         "the seed, the takeover's write and the fallback's one clear"
     );
     assert!(
-        ending.unpublished.is_none(),
-        "a committed clear releases no status"
+        ending.unpublished.is_none() && !ran.events.contains(&"handed"),
+        "a committed clear releases no status, to the caller or to the cell: {:?}",
+        ran.events
     );
 }
 
