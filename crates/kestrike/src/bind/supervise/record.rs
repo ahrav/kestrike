@@ -28,7 +28,7 @@
 //!
 //! The record is written with no sync and holds times of one boot's clock: it is what an operator and a
 //! starter read of a running supervisor, and nothing of it is read back into a start. It grows by its lines
-//! until a reset of the state directory empties it.
+//! until a reset of the state directory empties it ([`reset_files`], [`emptied_in_place`]).
 
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
@@ -37,7 +37,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
-use super::super::mappings::{Mappings, STAGING_SUFFIX};
+use super::super::{HeldDirectory, Mappings, STAGING_SUFFIX};
 use crate::failover::records::VolumeId;
 use crate::failover::report::Ended;
 use crate::host::link::Incarnation;
@@ -239,4 +239,67 @@ impl Record {
         whole.push(b'\n');
         Mappings::write_private(&path, &whole).map(drop)
     }
+}
+
+/// The two record files of the state directory `state` that stand, each opened for writing, for a reset to
+/// empty behind its removals: the supervisor's record and the open file. Each name is read through the held
+/// directory with no link followed, and `kept` names the files a reset keeps, by device and inode.
+///
+/// # Errors
+///
+/// As text for the caller's operator, with nothing emptied: an entry under one of the two names that cannot
+/// be read or opened, that is no regular file, or that is a file of `kept` under another name.
+pub(crate) fn reset_files(
+    state: &HeldDirectory,
+    kept: &[((u64, u64), &str)],
+) -> Result<Vec<(&'static str, File)>, String> {
+    use std::os::unix::fs::MetadataExt;
+    let mut records = Vec::new();
+    for name in [RECORD_NAME, OPEN_NAME] {
+        let entry = match state.link_metadata(name.as_ref()) {
+            Ok(entry) => entry,
+            Err(absent) if absent.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => {
+                return Err(format!(
+                    "supervisor's records: the entry {name:?} cannot be read, and nothing is removed: {error}"
+                ));
+            }
+        };
+        if !entry.file_type().is_file() {
+            return Err(format!(
+                "supervisor's records: the entry {name:?} of the state directory is no regular file, and a \
+                 reset empties records alone; nothing is removed"
+            ));
+        }
+        let numbers = (entry.dev(), entry.ino());
+        if let Some((_, what)) = kept.iter().find(|(file, _)| *file == numbers) {
+            return Err(format!(
+                "supervisor's records: the entry {name:?} of the state directory is {what} under another name, \
+                 which a reset keeps; nothing is removed"
+            ));
+        }
+        let file = state.regular(name.as_ref(), true).map_err(|error| {
+            format!(
+                "supervisor's records: the entry {name:?} does not open, and nothing is removed: {error}"
+            )
+        })?;
+        records.push((name, file));
+    }
+    Ok(records)
+}
+
+/// Empties each file of `records`, which [`reset_files`] opened, in place: the file keeps its name, its inode
+/// and a supervisor's lock on it, and a supervisor that still appends to it writes on from its new end.
+///
+/// # Errors
+///
+/// As text for the caller's operator: the first file that did not empty, with the files behind it as they
+/// stood, which a further reset empties.
+pub(crate) fn emptied_in_place(records: Vec<(&'static str, File)>) -> Result<(), String> {
+    for (name, file) in records {
+        file.set_len(0).map_err(|error| {
+            format!("supervisor's records: the entry {name:?} was not emptied: {error}")
+        })?;
+    }
+    Ok(())
 }

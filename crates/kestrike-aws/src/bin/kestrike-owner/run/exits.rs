@@ -6,6 +6,8 @@
 //! rerun, so the table holds no status for a label that parks.
 
 use kestrike::bind::supervise;
+use kestrike::bind::supervise::Exited;
+use kestrike::failover::report::Ended as Label;
 use kestrike::host::Exit;
 
 /// The words of `--ended`, each with the label it names: `none` for a first start, and the eight labels. The
@@ -104,6 +106,38 @@ impl End {
             (Exit::Fault(_), _) => Self::Fault,
             (Exit::Rerun(_) | Exit::Retire(_) | Exit::Refused(_) | Exit::Retired, _) => Self::Rerun,
         }
+    }
+}
+
+/// What the supervisor makes of the status a `run` it started ended with, where that start carried the label
+/// `carried`: the label of the end, which the supervisor's record states and the next start carries, and
+/// whether the supervisor starts no next child.
+///
+/// - A stop, a rerun, a hold, a deposal and a fault name their labels, and the end of a store cycle names a
+///   fault, which is the exit its turn ends the tenure with.
+/// - A start that ended short and a refused command line or configuration ran no incarnation, so the label
+///   of the volume's last end stands: the label that start carried.
+/// - A waiting role ended with no exit of the closed set, the status of a line that was not written whole
+///   hides the exit, and a status outside the table is no end of `run`: each names no label.
+/// - The end of a store cycle is the volume's last end under its supervisor: the start behind it follows a
+///   reset, which is an operator's.
+pub(crate) fn exited(status: i32, carried: Option<Label>) -> Exited {
+    let listed = ENDS
+        .iter()
+        .find(|(_, listed, _)| i32::from(*listed) == status);
+    let end = listed.map(|(end, ..)| *end);
+    let label = match end {
+        Some(End::Stopped) => Some(Label::Stopped),
+        Some(End::Failed | End::Refused) => carried,
+        Some(End::Rerun) => Some(Label::Rerun),
+        Some(End::Held) => Some(Label::Held),
+        Some(End::Deposed) => Some(Label::Deposed),
+        Some(End::Fault | End::Cycle) => Some(Label::Fault),
+        Some(End::Waits | End::Unwritten) | None => None,
+    };
+    Exited {
+        label,
+        last: end == Some(End::Cycle),
     }
 }
 

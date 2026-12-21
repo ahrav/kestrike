@@ -25,6 +25,12 @@
 //! bound claim of the mapped device entry. The mappings file's format holds no mark of the instance a bind
 //! bound, so that claim is refused for an entry read from the file: a `run` ends there on every host, behind
 //! its gates and ahead of the dataplane's first acquisition.
+//! A lab build answers two further words, which the sentences above count beside the three: `supervise` and
+//! `status`, the words of its module `supervise`. `supervise` is the owner's supervisor, the command of the unit
+//! `kestrike-owner@.service`: a parent process that starts each incarnation of one volume's owner as its
+//! child `run`, reads each end through the child's process descriptor and restarts behind every end, after a
+//! backoff, until it is asked to stop. It constructs no gate, opens no device and holds no key. `status`
+//! prints the newest start and the newest end of the supervisor's record.
 
 use std::io::Write;
 use std::process::ExitCode;
@@ -35,6 +41,8 @@ mod lab;
 mod lab_tests;
 #[cfg(kestrike_lab)]
 mod run;
+#[cfg(kestrike_lab)]
+mod supervise;
 
 /// The refusal's line: the one line a default build prints, and the line a build under the lab cfg prints behind
 /// its lab line.
@@ -45,14 +53,15 @@ const REFUSAL: &str = "kestrike-owner: refused: this build constructs no host ga
 #[cfg(kestrike_lab)]
 const LAB: &str = "kestrike-owner: lab build: this binary was compiled under the cfg kestrike_lab; it stays on the lab host that built it and is no release artifact";
 
-/// The status of the lab word that `words`, the process's words behind its name, open with: `init`, `reset` or
-/// `run`. `None` where the first word is none of the three, which the binary refuses.
+/// The status of the lab word that `words`, the process's words behind its name, open with: `init`, `reset`,
+/// `run`, `supervise` or `status`. `None` where the first word is none of the five, which the binary refuses.
 ///
-/// The three signals a write to a descriptor can be answered with are set ignored ahead of all three words
+/// The three signals a write to a descriptor can be answered with are set ignored ahead of every word
 /// (`ignore_write_signals`): `init` writes its provisioning files and `reset` its status line, each to a file
-/// that can stand at its size limit, and `run` its lines, so such a write fails as a write and no signal ends
-/// a process that holds the owner lock. Where a signal's action cannot be set, no word is tried: the line
-/// that says so goes to standard error and the status is the lab module's for a command that ended short.
+/// that can stand at its size limit, `run` its lines and `supervise` its record, so such a write fails as a
+/// write and no signal ends a process that holds the owner lock or a child. Where a signal's action cannot
+/// be set, no word is tried: the line that says so goes to standard error and the status is the lab module's
+/// for a command that ended short.
 #[cfg(kestrike_lab)]
 fn answered(words: &[std::ffi::OsString]) -> Option<u8> {
     if let Err(error) = kestrike::native::ignore_write_signals() {
@@ -60,7 +69,9 @@ fn answered(words: &[std::ffi::OsString]) -> Option<u8> {
         let _ = writeln!(std::io::stderr().lock(), "{line}");
         return Some(lab::FAILED);
     }
-    lab::invoked(words).or_else(|| run::invoked(words))
+    lab::invoked(words)
+        .or_else(|| run::invoked(words))
+        .or_else(|| supervise::invoked(words))
 }
 
 fn main() -> ExitCode {

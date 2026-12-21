@@ -68,6 +68,21 @@ impl Words {
             ended: *ended,
         })
     }
+
+    /// The command line of these words behind the binary's name, `run` first: the words [`read`](Self::read)
+    /// reads back, with the label by its word of [`LABELS`]. The supervisor starts each incarnation with it.
+    pub(crate) fn written(&self) -> Vec<OsString> {
+        let (config, incarnation) = (self.config.as_os_str(), self.incarnation.get());
+        vec![
+            "run".into(),
+            "--config".into(),
+            config.to_owned(),
+            "--incarnation".into(),
+            incarnation.to_string().into(),
+            "--ended".into(),
+            word(self.ended).into(),
+        ]
+    }
 }
 
 /// What one run reads and writes beside its files and devices: the host, its metadata, the stream that takes

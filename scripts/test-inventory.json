@@ -5549,7 +5549,8 @@
         "doc:kestrike_aws",
         "kestrike_aws",
         "kestrike_owner",
-        "owner_cli"
+        "owner_cli",
+        "owner_service"
       ],
       "required": {
         "kestrike_aws": {
@@ -5581,6 +5582,15 @@
           ],
           "tests": [
             "refusal::a_default_build_asked_to_serve_exits_2_with_the_refusal_and_leaves_an_empty_state_directory_empty"
+          ]
+        },
+        "owner_service": {
+          "modules": [
+            "unit"
+          ],
+          "tests": [
+            "unit::the_unit_file_holds_the_supervisor_s_settings_and_no_limit_on_its_starts",
+            "unit::control_a_unit_with_a_start_limit_fails_the_supervisor_s_settings"
           ]
         }
       }

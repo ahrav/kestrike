@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 43 |
+| Revision | 44 |
 | Status | DRAFT |
 | Outcome | Every condition of activation that no code enforces is confirmed and recorded before the change that opens the production gate or a production gate of a sealed kind (step 9), that ships or enables an owner process or its supervisor under a gate an earlier change opened, that wires or enables the reconciler service, a caller of `ZoneLoop::open_deploy` or a request transport under a gate an earlier change opened, that ships or enables a production build that seals a host report under a gate an earlier change opened, or that gives an ungated pairing write a caller outside the zone loop's actuation (step 8), ships; or the gate stays closed and no such owner process, supervisor, service, transport, report-sealing build or caller ships, or is wired or enabled. Behind step 13's signature, a change of an input that step 12's retake rule names ships once step 12 is taken again and step 13 is signed again, or no owner process starts, restarts or takes over a shard warm on a host it bears on. On an open gate, whether or not such a change is proposed, step 11's per-release entry passes for a release and its send, its `Resume` or its move of a host outside the gate goes on at the step of RB-wave or RB-rollback that asked for the entry; or the entry records why it failed and RB-wave or RB-rollback withholds the send, the `Resume` or the move at that step. |
 | Applies to / excludes | A change that gives one of `HostGate`, `StandbyGate` and `OperatorRelease` a production constructor, ships an owner process or its supervisor, or lets the reconciler service actuate, alone or with the others; a change that ships or enables an owner process or its supervisor under a gate an earlier change opened; a change that wires or enables the reconciler service, a caller of `ZoneLoop::open_deploy` or a request transport under a gate an earlier change opened; a change that ships or enables a production build that seals a host report under a gate an earlier change opened; a change that opens a production gate of a sealed kind (step 9); and a change that gives an ungated pairing write a caller outside the zone loop's actuation, an operator's retire command among them. Behind step 13's signature it applies also to a change of an input that step 12's retake rule names, on a host that runs an owner process or on which a supervisor can start one; such a change enters at step 12 where no clause ahead of this sentence admits it, and a change that one of them admits runs from step 1. The ungated pairing writes are the four that take no gate and take a volume and a shard from their caller as separate inputs: `Reconciler::retire`, `Reconciler::retire_spare`, `Reconciler::add_spare` and `Reconciler::create_shard` (step 8). On an open gate it applies also to a release sent through [RB-wave](RB-wave.md) step 2 or [RB-rollback](RB-rollback.md) step 2, to an installed release ahead of its `Resume` (RB-wave step 6, RB-rollback step 3) and to one ahead of a move of a host outside the gate (RB-wave step 3, RB-rollback step 3), whether or not such a change is proposed: that release takes step 11's per-release entry alone. Excludes the readiness gates of `verification/readiness/failover.json`, which `bash scripts/tool.sh readiness judge` judges through `judge` of `crates/kestrike-tools/src/readiness/receipt.rs`. Excludes also a constructor of `HostGate` or `StandbyGate` that compiles only under the lab cfg `kestrike_lab`, which is no production constructor, and a binary whose default build holds its refusal alone, which is no shipped owner process or supervisor. The exclusion of a build made with the lab cfg holds under three conditions. A setter of the cfg built it: on this tree that is the lab step of the `workspace` lane alone, and a lab run of the hardware sweep becomes a setter when a role's lab build names the owner binary's package with a target directory of its own. Every artifact of the build stays on the test host that built it and runs there alone. None is shipped, released or enabled as a production artifact. A build made with the lab cfg that does not meet all three, or is not known to meet them, is moved, released and run nowhere. Step 13 decides the change that would open a default build, and it waives none of the three for a lab build. The change that makes such a constructor, or such a binary's serving path, compile in a default build gives a gate a production constructor or ships an owner process: this procedure applies to it, and step 13 decides it. |
@@ -37,7 +37,7 @@ reconciler unit or edit its configuration or the directory file run on this tree
 and approvals. A lab build is no production path: `HostGate::lab` and `StandbyGate::lab` compile only under the
 lab cfg `kestrike_lab`, which no manifest, Cargo configuration, workflow or unit file sets, so a constructor
 compiled only under that cfg is no production constructor. The binary `kestrike-owner` holds its refusal alone
-in a default build, so it is no shipped owner process or supervisor. Under the lab cfg it answers three words.
+in a default build, so it is no shipped owner process or supervisor. Under the lab cfg it answers five words.
 `run` judges its words and its start values, takes the state directory's owner lock and its verified
 assignment, builds both gates through `HostGate::lab` and
 `StandbyGate::lab` from the qualification of that assignment, the one caller of the
@@ -48,7 +48,11 @@ module) over the lab items and runs one incarnation of an owner on a lab host; i
 it. `init` and `reset` construct no gate and reach no owner process, device or reconciler write: `init`
 writes a lab host's principal key file, its host key and an assignment the host signs itself, through a signer
 that compiles for tests and under the lab cfg alone, and `reset` empties a volume's
-store records, their watermark and its local records and seeds nothing. `reset` runs at the start of a lab
+store records, their watermark and its local records, empties in place the supervisor's record and the open
+file of the state directory where they stand, and seeds nothing. `supervise` and `status` construct no gate
+and open no device either: `supervise` is the owner's supervisor, a parent process that starts `run` as its
+child for each incarnation and starts the next behind every end (step 1 states its policy and its unit's
+settings), and `status` prints the newest start and the newest end of the supervisor's record. `reset` runs at the start of a lab
 cycle alone: a restart and a takeover run no `reset`. It neither wipes nor reads the volume, and the store's
 sessions start again behind it. The wipe of a volume ahead of a lab cycle is its operator's precondition, and
 no code checks it: the refusal of a bootstrap over roots that hold a session at or above the store's next one
@@ -76,7 +80,7 @@ read back, it publishes nothing. That rename replaces no entry: where a file too
 publication, `init` ends with status 1, says that a file took the name during the run and is kept, leaves it
 byte for byte as it stood, unlinks its own staging file where the staging name still links it, and writes nothing behind it. It refuses a configuration whose own path or whose `keys` line names, in the owner's
 state directory, a name the owner uses there (the lock's file, the host key, the assignment, the authority
-record, the mappings, the store directory or a retained record; of the other names in that directory, one
+record, the mappings, the store directory, the supervisor's record, the open file or a retained record; of the other names in that directory, one
 of plain ASCII with no period or space at its end is admitted, and another spelling is refused, since a
 directory that folds names could read it as one of the owner's),
 names a staging name anywhere, stands at or below the store directory, whose files `reset`
@@ -189,7 +193,28 @@ file under such a name, as a staging name.
     and the incarnation function publishes a `Starting` status, a parked one and a held final one (`begin`,
     `incarnate` and `settle` of the host module) and runs no standby wait: it returns a waiting role to
     its caller. Its one caller outside the test build is a lab build of the owner binary, so no production
-    caller publishes any of the three. A held end is outside the bound: the agent reads the
+    caller publishes any of the three. The supervisor on this tree is a lab build's as well:
+    `kestrike-owner supervise`, the command of the unit `crates/kestrike-aws/kestrike-owner@.service`, runs the
+    supervisor core (`host/supervise.rs`) in a parent process (`bind/supervise/shell.rs`) that starts each
+    incarnation as its child and reads each end through the child's process descriptor. Its policy is the
+    core's backoff of 1 s, which doubles to 8 s, with no retry limit, and it states 42 s for the time an
+    incarnation runs behind its last status and 10 s for a start up to its first status, a sum at the 60 s of
+    the grace; both are working values until a run on hardware records the times. Without a core dump the
+    42 s derive from the status period (`STATUS_US` of `host/duties_status.rs`, 1 s) and the unit's stop time
+    (`TimeoutStopSec=40`), 41 s together. A core dump's collector, where one runs under the unit's core limit
+    of 1 byte, adds a term of its own to the supervisor's wait for a child's end: whether a dump is written
+    or collected under that limit on a host of the kind is read on such a host, and until that read stands
+    the bound names the collector's term and states no time for it. The unit starts the supervisor directly
+    (`Type=exec`) and restarts an ended one a second later with no limit on its starts (`Restart=always`,
+    `RestartSec=1`, `StartLimitIntervalSec=0`), except behind its statuses 2 and 9
+    (`RestartPreventExitStatus=2 9`): a refused command line or configuration, and the end of the owner's
+    store cycle, behind which the supervisor starts no child and the next start is an operator's, behind a
+    `reset`. A stop sends SIGTERM to the unit's control group (`KillMode=control-group`,
+    `KillSignal=SIGTERM`); the supervisor forwards it through the child's descriptor, sends no SIGKILL and
+    exits behind the child's end, and the unit's stop time is the bound on a child that does not end. The
+    unit sets `LimitMEMLOCK=infinity`, `LimitCORE=1` and `UMask=0077`. A `run` on this tree gives its
+    supervisor no status, so the supervisor counts each end as one that did not serve and its backoff
+    stands at the cap from the fourth end on. A held end is outside the bound: the agent reads the
     process held from its final status, or from the exit label `held` that its successor's statuses carry,
     until a successor serves.
 - **Expected invariant:** a backoff value is named and is above zero; the policy has no retry limit; one

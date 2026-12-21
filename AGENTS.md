@@ -505,7 +505,10 @@ reconciler's unit file
 `crates/kestrike-reconciler/kestrike-reconciler.service`, update
 `docs/runbooks/failover/RB-control-plane.md` and
 `docs/runbooks/failover/RB-store-degraded.md` in the same change: both state
-its restart settings, and no check anchors a unit file. When you change
+its restart settings, and no check anchors a unit file. When you change the
+owner supervisor's unit file `crates/kestrike-aws/kestrike-owner@.service`,
+update `docs/runbooks/failover/RB-activation.md` in the same change and raise
+its revision: step 1 of that runbook states the unit's restart settings. When you change
 `scripts/bind-holders.sh`, update `docs/runbooks/failover/RB-bind-volume.md`
 in the same change and raise its revision: step 2 of that runbook is the
 script's run and states what the script prints and how it exits, and no check

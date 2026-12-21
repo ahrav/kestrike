@@ -21,7 +21,8 @@ use super::super::fixture::temp_base;
 use super::record::Record;
 use super::shell::{LEFT, PLANT, Plant};
 use super::{
-    Exited, Failed, OPEN_NAME, POLICY, Program, RECORD_NAME, Stopped, Supervision, supervise, word,
+    Exited, Failed, OPEN_NAME, POLICY, Program, RECORD_NAME, Stopped, Supervision, Waited, newest,
+    supervise, word,
 };
 use crate::exact_child;
 use crate::failover::records::VolumeId;
@@ -332,6 +333,15 @@ fn a_killed_child_s_end_is_read_as_signal_9_and_one_child_starts_with_the_next_i
             assert!(second.incarnation <= at_us(restart), "{record:#?}");
             assert_eq!(one_at_a_time(&stage), Ok(()));
             assert_eq!(no_child_stands(&stage), Ok(()));
+            // The reader takes the same record for its newest start and end.
+            let reading = newest(&stage.state).unwrap();
+            let started = reading
+                .start
+                .map(|start| (start.incarnation.get(), start.pid));
+            assert_eq!(started, Some((second.incarnation, second.pid)));
+            let ended = (reading.end).map(|end| (end.incarnation.get(), end.waited, end.label));
+            let stop = (second.incarnation, Waited::Exit(0), Some(Ended::Stopped));
+            assert_eq!(ended, Some(stop));
             let opened = fs::read_to_string(stage.state.join(OPEN_NAME)).unwrap();
             let line = format!(
                 "open volume=vol-0a incarnation={} opened-cold tenure=1.1\n",
@@ -621,12 +631,13 @@ fn signals_by_id(source: &str) -> Vec<&str> {
 }
 
 /// Outside its cases the shell names no signal by process ID, no wait by process ID and no `SIGKILL`: its
-/// three sources hold none of those words outside comments, and the one signal they name is `SIGTERM`. A
+/// four sources hold none of those words outside comments, and the one signal they name is `SIGTERM`. A
 /// planted source that kills by process ID is told.
 #[test]
 fn the_shell_s_sources_signal_by_no_process_id_and_name_no_sigkill() {
     let sources = [
         include_str!("child.rs"),
+        include_str!("reader.rs"),
         include_str!("record.rs"),
         include_str!("shell.rs"),
     ];

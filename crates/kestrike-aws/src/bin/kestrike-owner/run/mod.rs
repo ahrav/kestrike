@@ -39,9 +39,11 @@
 //!   that reads it, the run ends with the cycle's status, and the next start follows a reset.
 //! - The statuses stand in one table (`exits`), which the usage text prints.
 //!
-//! What this build leaves out: the status link and the two record files, the standby's wait (a waiting role
+//! What this build leaves out: the status link, the standby's wait (a waiting role
 //! ends the run with its own status and no recovery), the retirement intake, a capture policy, and the mark of
-//! the boot. No peer of a restart is bound, since the lookup of a standby's instance answers none.
+//! the boot. No peer of a restart is bound, since the lookup of a standby's instance answers none. The two
+//! record files of the state directory are the supervisor's (`supervise`), which takes each open's line from
+//! this run's standard output.
 
 mod exits;
 mod hold;
@@ -50,7 +52,10 @@ mod stage;
 mod start;
 mod tenure;
 
-pub(crate) use start::invoked;
+pub(crate) use exits::exited;
+#[cfg(test)]
+pub(crate) use exits::{ENDS, LABELS};
+pub(crate) use start::{Words, invoked};
 
 #[cfg(test)]
 #[path = "../run_tests.rs"]

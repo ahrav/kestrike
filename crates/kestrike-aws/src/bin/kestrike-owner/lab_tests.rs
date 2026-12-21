@@ -1357,7 +1357,7 @@ fn a_bad_configuration_or_command_line_exits_2_ahead_of_the_owner_lock() {
     // A key path whose last component is a link to a file under a directory another user can write: the
     // admission judged the link's own directory, and the loader follows no final link.
     let ended: &dyn Fn(&Path) -> PathBuf = &|state| {
-        let open = state.join("open");
+        let open = state.join("exposed");
         std::fs::create_dir(&open).expect("a directory");
         let wide = <std::fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o777);
         std::fs::set_permissions(&open, wide).expect("the directory's mode");

@@ -225,6 +225,16 @@
      "path": "crates/kestrike/src/bin/kestrike-inspect.rs",
      "symbol": "pub(crate) fn run",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/supervise.rs",
+     "symbol": "pub struct Core",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/bind/supervise/shell.rs",
+     "symbol": "pub fn supervise",
+     "sha256": null
     }
    ],
    "alarms": [],
