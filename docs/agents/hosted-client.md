@@ -384,7 +384,7 @@ A ticket is valid with the runtime that issued it alone, and the runtime does no
 | 7 | `Pressure` | get | The owner refused under pressure before the engine handed out any byte | Refused; a fresh get may be submitted later |
 | 8 | `Unknown` | put | A frame may have reached the owner, and no reply settled the attempt | It may be published; the runtime never sends it again |
 | 9 | `OwnerUnavailable` | all | The engine's admission refused it unsent: no session, or no route that admits the session's tenure | No send call reported a frame of it taken |
-| 10 | `Expired` | all | The deadline, ahead of any published engine result | Get: no byte. Put, invalidate: it may have applied |
+| 10 | `Expired` | all | The deadline, ahead of any published engine result, but a put that still waited in its entry, or that the engine never admitted where the polling thread's turn wrote the terminal first, which ends `NotStarted` | Get: no byte. Put, invalidate: it may have applied |
 | 11 | `Cancelled` | get, invalidate | The driver's ending of a cancelled get or invalidate | The handle's `cancel` discards the answer, so no completion read through a handle carries it. A cancelled put ends in a put's outcome |
 | 12 | `Stopped` | all | The stop, for a request that had no terminal, but a put that still waited in its entry, which ends `NotStarted` | A put the engine admitted, or whose admission is not known, may be published; an invalidate may have applied |
 | 13 | reserved | | The number is kept for a containment | |
