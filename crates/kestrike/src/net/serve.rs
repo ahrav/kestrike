@@ -67,8 +67,9 @@ pub struct ServeConfig {
     /// Client request slots tracked per peer: the negotiated slot cap.
     pub slots: u32,
     /// Capacity of each peer's reply ring, which queues refusals, cached-terminal replays, PUT replies, PARKED answers and the
-    /// INVALIDATED acknowledgments the owner queues between polls, which occupy the ring when a receive step starts.
-    /// A full ring drops the reply and counts it. One receive step of the owner, the part of a poll that handles one receive
+    /// INVALIDATED acknowledgments the owner queues between polls and behind a poll's send, which occupy the ring when a
+    /// receive step starts. A full ring drops the reply and counts it, an INVALIDATED excepted: a full ring refuses it
+    /// uncounted, and the owner keeps it and offers it again behind each poll's send. One receive step of the owner, the part of a poll that handles one receive
     /// call's datagrams, handles up to `OwnerConfig::batch * MAX_PACKED_GETS` GET frames. A peer's ring drops none of
     /// that step's replies when the step starts with the ring empty and `replies` is at least the replies that peer's
     /// frames in the step can draw: refusals, replays, PUT replies and one queued PARKED answer for each parked
@@ -1196,8 +1197,16 @@ impl ServeCore {
         }
     }
 
-    /// Queues INVALIDATED answering request `request` of key `key` under session `epoch`, for the interval `interval`.
-    pub(super) fn queue_invalidated(&mut self, asker: Asker, (key, interval): CoverageEntry) {
+    /// Offers INVALIDATED answering request `request` of key `key` under session `epoch`, for the interval `interval`, to `asker`'s reply ring and returns whether the ring took it. A full ring takes nothing and counts no drop, so the caller keeps the answer and offers it again. `asker` names a peer of the core, as every admitted session does.
+    pub(super) fn queue_invalidated(
+        &mut self,
+        asker: Asker,
+        (key, interval): CoverageEntry,
+    ) -> bool {
+        let heads = self.reply_heads.get(usize::from(asker.peer.0));
+        if heads.is_some_and(|&(_, len)| len == self.config.replies) {
+            return false;
+        }
         self.queue_reply(Reply {
             table: None,
             peer: asker.peer,
@@ -1206,7 +1215,7 @@ impl ServeCore {
             key,
             terminal: Terminal::Invalidated(interval.low().0, interval.high().0),
             first: false,
-        });
+        })
     }
 
     /// Queues an ERROR of `status` answering `ask`, which holds no request.
