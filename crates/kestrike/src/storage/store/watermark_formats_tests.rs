@@ -1008,7 +1008,7 @@ fn a_file_another_party_publishes_at_the_path_during_the_record_s_publication_is
     use crate::bind::Unconfirmed;
     use crate::bind::record_step::{RecordStep, SCRIPT, Script};
 
-    let directory = crate::scratch::own_dir(&std::env::temp_dir(), "watermark-exchange", 0o700);
+    let directory = crate::scratch::own_dir(&temp_base(), "watermark-exchange", 0o700);
     let [path, other, staged, displaced] =
         ["mark", "other", "mark.tmp", "mark.displaced"].map(|name| directory.join(name));
     let (theirs, bytes) = another_log();
@@ -1075,7 +1075,7 @@ fn a_converting_reload_whose_exchange_is_refused_leaves_the_file_read_and_falls_
     use crate::bind::record_step::{RecordStep, SCRIPT, Script, Scripted};
     use crate::bind::{EXCHANGE_ERRNO, Unconfirmed};
 
-    let directory = crate::scratch::own_dir(&std::env::temp_dir(), "watermark-refused", 0o700);
+    let directory = crate::scratch::own_dir(&temp_base(), "watermark-refused", 0o700);
     let [path, other, staged, displaced] =
         ["mark", "other", "mark.tmp", "mark.displaced"].map(|name| directory.join(name));
     let expected = watermark(&committed());
@@ -1211,7 +1211,7 @@ fn a_crash_at_each_step_of_the_converting_record_leaves_the_image_the_writer_nam
     use crate::bind::record_step::{RecordStep, SCRIPT, Script};
     use crate::bind::{CLEANUP_UNLINK_ERRNO, Unconfirmed};
 
-    let directory = crate::scratch::own_dir(&std::env::temp_dir(), "watermark-images", 0o700);
+    let directory = crate::scratch::own_dir(&temp_base(), "watermark-images", 0o700);
     let names = ["mark", "mark.tmp", "mark.displaced"].map(|name| directory.join(name));
     let [path, _, displaced] = names.clone();
     let other = directory.join("other");
@@ -1428,7 +1428,7 @@ fn a_path_unlinked_behind_the_record_s_publication_is_a_lost_log_and_a_failed_sy
         Replaced,
         Kept,
     }
-    let directory = crate::scratch::own_dir(&std::env::temp_dir(), "watermark-absent", 0o700);
+    let directory = crate::scratch::own_dir(&temp_base(), "watermark-absent", 0o700);
     let [path, staged, displaced, other] =
         ["mark", "mark.tmp", "mark.displaced", "other"].map(|name| directory.join(name));
     let (theirs, bytes) = another_log();
@@ -1537,7 +1537,7 @@ fn a_path_unlinked_behind_the_record_s_publication_is_a_lost_log_and_a_failed_sy
 fn the_sweep_of_a_log_s_open_leaves_a_whole_file_at_the_log_s_displaced_name_and_reports_nothing() {
     use std::os::fd::AsFd;
 
-    let directory = crate::scratch::own_dir(&std::env::temp_dir(), "watermark-displaced", 0o700);
+    let directory = crate::scratch::own_dir(&temp_base(), "watermark-displaced", 0o700);
     let [path, staged, displaced] =
         ["mark", "mark.tmp", "mark.displaced"].map(|name| directory.join(name));
     let empty = Watermark::default().encode().unwrap();
@@ -2122,7 +2122,7 @@ fn a_log_file_of_another_user_is_not_private() {
 /// read back there.
 #[test]
 fn the_log_s_rule_of_owner_and_mode_admits_mode_0600_and_no_special_bit() {
-    let directory = crate::scratch::own_dir(&std::env::temp_dir(), "watermark-mode", 0o700);
+    let directory = crate::scratch::own_dir(&temp_base(), "watermark-mode", 0o700);
     let path = directory.join("mark");
     put(&path, V3);
     let file = std::fs::File::open(&path).unwrap();
@@ -2158,7 +2158,7 @@ fn a_log_file_with_a_special_bit_is_refused_by_the_load_the_reload_and_the_sweep
     use std::io::ErrorKind::InvalidData;
     use std::os::fd::AsFd;
 
-    let directory = crate::scratch::own_dir(&std::env::temp_dir(), "watermark-special", 0o700);
+    let directory = crate::scratch::own_dir(&temp_base(), "watermark-special", 0o700);
     let (path, staged) = (directory.join("mark"), directory.join("mark.tmp"));
     let expected = watermark(&committed());
     let kind = |error: std::io::Error| error.kind();
@@ -2271,8 +2271,7 @@ fn a_record_whose_lookup_of_the_log_s_user_fails_is_refused_ahead_of_its_write_w
 {
     use crate::bind::record_step::{SCRIPT, Script};
 
-    let directory =
-        crate::scratch::own_dir(&std::env::temp_dir(), "watermark-record-lookup", 0o700);
+    let directory = crate::scratch::own_dir(&temp_base(), "watermark-record-lookup", 0o700);
     let path = directory.join("mark");
     let (theirs, bytes) = another_log();
     let page = Key::Page(shard(9), 0);
