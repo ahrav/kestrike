@@ -17,15 +17,16 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
-use super::run::numbered;
+use super::run::{MARKS, numbered};
 use super::{NAME, arrivals, driven, gate, record, rows, schedule};
+use crate::fixtures::close;
 use crate::measure::input;
 use crate::measure::reader::{self, Value};
 use crate::measure::sha256;
 use crate::measure::targets::Targets;
 use crate::measure::workload::Workload;
 use crate::stream::{block_file_size_signal, catch_file_size_signal};
-use crate::tools::measure_drive::Plan;
+use crate::tools::measure_drive::{Plan, printed};
 
 const FILE_MAX_BYTES: u64 = 1 << 20;
 const SAMPLES_MAX_BYTES: u64 = 1 << 33;
@@ -64,6 +65,30 @@ throughput line, and one note: the driver ran with debug assertions, and its lin
 of the kind; beside --targets it gives that note alone as well. The exit status is 0 and
 --record still states the file's counts. A driver's file
 whose header holds no member debug_assertions is refused, and the refusal names the member.
+A driver's header states the patch set of the program that ran the driver as its member patches:
+null where that program linked no native install, and otherwise the client's pair and the owner's,
+each the patch set's digest as the install gave it and as the commit gives it, with null in the
+owner's place where the run's order stated none. A driver's file is refused, with the digests it
+states, where its header holds no member patches, where a pair holds null for the install's
+digest, where a pair's two digests differ and where the owner's pair differs from the client's.
+Each line carries its file's mark as a member of the line's members, under the mark's name at
+the number 1, behind the members the run names: no_install from a driver's file whose patches is
+null, owner_unstated from one whose owner's pair is null, and no_digests from the hit gate's
+file, whose form states no digests. A line from a driver's file that states both pairs carries no
+mark. A driver's header whose members name a mark is refused, and a --member word that names one
+is a usage fault.
+A driver's row holds, behind its owner, order, the count of the run's calls that the client
+admitted ahead of it, in_flight, the count of requests the client held admitted directly behind
+its admission, itself among them, and engine_us, the instant of the engine's admission as the
+client reported it or null, which the command holds to its form and reads for nothing. A
+driver's file is refused where two of its rows hold one order, where a row holds another order
+than the count of the file's rows ahead of it by their order, which counts from 0 through the
+load and the steady phase and passes over one order for each read-back of the closing line ahead
+of the saturation, where within a phase a row that
+started behind another holds a smaller order, and where a row's in_flight stands under one more
+than the count of the rows of its phase admitted ahead of it that end behind its start, or above
+one more than the count of those that end at or behind its start, the miss that a steady fill
+answers not among them.
 A driver's header may state, as caller, how the driver takes the client's decisions, which a
 measuring driver states as polling: the command holds the member to a text and decides nothing
 on it, and a header without it is read.
@@ -92,14 +117,16 @@ that tape gives or other counts in its closing line than its rows give, where a 
 load or of the saturation phase, a closed loop, holds an intended send earlier than its start,
 which the refusal names by its line and its phase, where a row of a
 closed loop starts ahead of the row before
-it or the loop holds more requests in flight than the
-workload file's concurrency, where the saturation phase spans less than its saturation_s or a
+it or holds a smaller order than it, or the loop holds more requests in flight than the
+workload file's concurrency, by its stamps or by the greatest in_flight of its rows, where the
+saturation phase spans less than its saturation_s or a
 row of it starts at or behind its begin plus saturation_s in microseconds, where
 it holds no closing line, and where it ends in a failed line, which the refusal names. How many
 requests the saturation phase made is the file's word: its rows follow the tape's saturation
 section in order, from its start again where it ends. A steady
-fill is refused unless it stands directly behind a miss of its key and intended send and is
-first tried at or behind that miss's end, and a steady miss unless a fill row stands directly
+fill is refused unless it stands directly behind a miss of its key and intended send, is
+first tried at or behind that miss's end and holds a greater order than that miss, and a steady
+miss unless a fill row stands directly
 behind it. A steady GET first tried ahead of the steady GET before it is refused, since the
 driver's open loop offers its calls in the tape's order; a fill's first attempt and a steady
 row's start are held to no such order. A steady GET behind a fill is refused where it is first
@@ -169,7 +196,8 @@ driver's file, whose header names the run's members. --record creates FILE new, 
 0644 at most so that no group and no other account can write it, ahead of the
 lines, with one JSON object of the run's counts, its table by object size, the two counts of
 each latency row, its closed-loop rates and, for a driver's file, each closed-loop phase's mean
-count of requests in flight, under held_share the share of each such phase's slot time that its
+count of requests in flight, the steady phase's greatest in_flight as that phase's count in
+flight, under held_share the share of each closed-loop phase's slot time that its
 requests of another outcome held, a number of at most three decimals rounded up, and null for
 a phase that spans no time, written also
 where the phase's throughput row gives no line, the header's debug_assertions and, where the
@@ -205,7 +233,9 @@ Exit 0 once the lines are written whole. Exit 1 for an input refused or unread, 
 written and for one whose writing is unknown, with standard output empty. Exit 2 for a usage
 fault, a target other than 64-bit
 Linux on x86-64 or aarch64, or a SIGXFSZ that cannot be caught. Exit 3 where a write of the lines
-returns an error; standard output may then hold part of them, and a record that --record created
+returns an error, or, where standard output is a regular file, the sync of that file's data
+behind the write or the close behind that; standard output may then hold part or all of the
+lines, and a record that --record created
 stands.
 The command catches SIGXFSZ, so a write that a soft file size limit stops returns its error: a
 record at the limit is exit 1 and lines at it are exit 3.
@@ -259,8 +289,10 @@ pub(crate) fn entered(args: &[OsString], catch: fn() -> io::Result<()>) -> u8 {
         return 2;
     }
     let (ended, observed) = observed(args);
+    // The lines go to a duplicate of the descriptor, as the driver's command prints its text.
     let out = || io::stdout().as_fd().try_clone_to_owned().map(File::from);
-    written(&ended, &observed, &mut Behind(err, one()), out)
+    let mut err = Behind(err, one());
+    written(&ended, &observed, &mut err, out, File::sync_data, close)
 }
 
 /// Standard error for [`written`], behind what standard output holds where the two are one
@@ -296,24 +328,29 @@ impl Write for Behind {
 
 /// Writes an ending and the observation beside it, and returns the run's exit status: the
 /// ending's lines for standard error on `err`, then its text for standard output on the
-/// stream that `out` opens, then the observation's lines on `err`. The observation so stands
+/// file that `out` gives, then the observation's lines on `err`. The observation so stands
 /// behind the ending's own lines on standard error and behind the lines on standard output:
 /// where the two streams are one file under a size limit, no byte of the observation takes
-/// the room of a line. A write on `err` that fails is passed over. A text for standard output
-/// that is not written whole gives one more line on `err` and the status 3, in place of the
-/// ending's.
-fn written<Out: Write>(
+/// the room of a line. A write on `err` that fails is passed over. The text for standard
+/// output goes through the driver's command's `printed`, with `sync` and `close` as that
+/// print's two steps behind its write, and an ending that holds no such text asks for no
+/// file. A text for standard output that is not written whole, where `out` gives no file or
+/// the write, the sync or the close fails, gives one more line on `err` and the status 3, in
+/// place of the ending's.
+fn written(
     ended: &Ended,
     observed: &[String],
     err: &mut impl Write,
-    out: impl FnOnce() -> io::Result<Out>,
+    out: impl FnOnce() -> io::Result<File>,
+    sync: impl FnOnce(&File) -> io::Result<()>,
+    close: impl FnOnce(File) -> io::Result<()>,
 ) -> u8 {
     for line in &ended.err {
         let _ = writeln!(err, "{line}");
     }
     let mut code = ended.code;
     if !ended.out.is_empty()
-        && let Err(error) = out().and_then(|mut out| out.write_all(ended.out.as_bytes()))
+        && let Err(error) = out().and_then(|out| printed(out, &ended.out, sync, close))
     {
         let _ = writeln!(err, "{NAME}: the lines are not written whole: {error}");
         code = 3;
@@ -373,6 +410,10 @@ fn arguments(args: &[OsString]) -> Result<Asked, String> {
         let named = named.ok_or("--member takes NAME=NUMBER, a name and a whole number")?;
         if members.iter().any(|(name, _)| *name == named.0) {
             return Err(format!("--member names {:?} twice", named.0));
+        }
+        if MARKS.contains(&named.0.as_str()) {
+            let name = &named.0;
+            return Err(format!("--member names {name:?}, a mark of this command"));
         }
         members.push(named);
     }
@@ -480,7 +521,7 @@ fn judged(asked: &Asked) -> Result<(Ended, Vec<String>), String> {
     };
     let ended = Ended {
         code: 0,
-        out: membered(&verdict.text(), &run.members),
+        out: membered(&verdict.text(), &run.members, run.mark),
         err: prefixed(verdict.notes(), ""),
     };
     let observed = prefixed(&arrivals::observed(&run), "observed: ");
@@ -700,12 +741,16 @@ fn linked(file: &File, held: &File, name: &CStr) -> io::Result<()> {
     }
 }
 
-/// `text` with `members` as the last member of each line's object, where the run names any.
-fn membered(text: &str, members: &[(String, u64)]) -> String {
+/// `text` with `members` as the last member of each line's object, where the run names any or
+/// its file gives a mark: the run's members in the order the run names them and, behind them,
+/// `mark` at the whole number 1. A line of a run with neither is `text`'s own.
+fn membered(text: &str, members: &[(String, u64)], mark: Option<&str>) -> String {
+    let marked = mark.map(|mark| (mark.to_owned(), 1));
+    let members: Vec<(String, u64)> = members.iter().cloned().chain(marked).collect();
     if members.is_empty() {
         return text.to_owned();
     }
-    let members = numbered(members);
+    let members = numbered(&members);
     let lines = text.lines().map(|line| {
         let body = line.strip_suffix('}').unwrap_or(line);
         format!("{body}, \"members\": {members}}}\n")

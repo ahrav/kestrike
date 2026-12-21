@@ -1,7 +1,7 @@
 //! The stand-in client of the dry run and of the driver's cases: an in-memory store that admits
 //! every request, decides it at the next turn in the order of admission, steps its own clock by
-//! [`TURN_US`] a turn, names the owner 0, holds no member and reads the wall clock as 0. It keeps
-//! every published object in memory.
+//! [`TURN_US`] a turn, names the owner 0, reports no instant of an engine's admission, holds no
+//! member and reads the wall clock as 0. It keeps every published object in memory.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -50,6 +50,7 @@ impl Client for StandIn {
                 token,
                 decision,
                 owner: Some(0),
+                engine_us: None,
             });
         }
     }
