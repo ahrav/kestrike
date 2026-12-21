@@ -777,7 +777,8 @@ fn the_helper_kills_and_waits_through_its_handle_and_sends_nothing_where_a_look_
 
 /// The row of the `kill` calls. At its limit the helper sends nothing by the number of a leader
 /// that another wait has taken: it calls no signal function, its panic names the limit and that
-/// leader, and its thread makes no `kill` call. The leader of [`LEAVER`] reads its standard input
+/// leader, and its thread makes no `kill` call. The panic comes no sooner than the limit, on the
+/// row's clock, which starts ahead of the call. The leader of [`LEAVER`] reads its standard input
 /// to the end, which the helper's writer gives it behind the helper's first look, writes its own
 /// id and ends, while its sleeper holds the call's standard output open, so the call runs to
 /// [`SHORT`]. Another thread reads the id, pins the leader, which the helper holds unreaped, and
@@ -819,7 +820,7 @@ fn kills_through_the_handle() {
         .env(TOKEN, &tree.root);
     let begun = Instant::now();
     let mut signalled = None;
-    let (ended, planted, met) = thread::scope(|scope| {
+    let (ended, took, planted, met) = thread::scope(|scope| {
         let other = scope.spawn(|| {
             let mut leader = None;
             waited(|| {
@@ -836,7 +837,7 @@ fn kills_through_the_handle() {
         let ended = catch_unwind(AssertUnwindSafe(|| {
             finish_within(command, b"", SHORT, |group| signalled = Some(group))
         }));
-        (ended, other.join().ok().flatten(), met)
+        (ended, begun.elapsed(), other.join().ok().flatten(), met)
     });
     let own = libc::pid_t::try_from(std::process::id()).expect("a process id fits pid_t");
     // The `kill` calls that the filter has met behind the first `from`, whether it refuses one of
@@ -875,6 +876,10 @@ fn kills_through_the_handle() {
     assert_eq!(
         payload.downcast_ref::<String>().map(String::as_str),
         Some(format!("the call ran past {SHORT:?}; {tail}").as_str())
+    );
+    assert!(
+        took >= SHORT,
+        "the helper's panic for the leader {leader} comes {took:?} behind the call's start, at its limit of {SHORT:?} and no sooner"
     );
     assert_eq!(
         taken,
