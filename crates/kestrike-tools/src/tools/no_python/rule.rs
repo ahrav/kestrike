@@ -391,10 +391,10 @@ fn spells(held: &[u8]) -> (bool, bool) {
 /// - the one argument of a `Command::new`, behind any `&` and with or without a comma behind it:
 ///   a string literal that spells the name,
 ///   alone or as the last part of a path, or a constant or static of this source whose value is
-///   such a literal, named alone or by a path. The words of the path place the constant, each
-///   at a module this source holds, and `Self` at the block around the start; a constant so
-///   placed passes where each value of its name there is a literal other than the name, and
-///   every other constant counts as any constant of this source under that name. `<Command>::new` is the same
+///   such a literal, named alone or by a path. A path of module words places the constant at
+///   a module this source holds; a constant so placed passes where each constant of its name
+///   there is a `const` whose value is a literal other than the name, and every other
+///   constant counts as any constant of this source under that name. `<Command>::new` is the same
 ///   start, and so is one with a generic list behind `new` or in the constant's path;
 /// - the value of a constant or static: a string literal that spells an absolute path whose last
 ///   part is the name;
@@ -434,37 +434,18 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
         Some(Piece::Text(text, _)) => Some(text),
         _ => None,
     };
-    // A named scope is the block of a `mod` or of an `impl`. `opened` holds each one with the
-    // scope around it, its name, the module's or the implemented type's, and whether an `impl`
-    // opens it, behind the source itself at index 0; `open` holds the brace depth and the index
-    // of each one that stands open.
+    // A named scope is the block of a `mod`. `opened` holds each one with the scope around it,
+    // its name and whether it stands deeper than that scope's own braces, as in a function's
+    // body, behind the source itself at index 0; `open` holds the brace depth and the index of
+    // each one that stands open.
     let mut opened: Vec<(usize, &[u8], bool)> = vec![(0, b"", false)];
     let mut open: Vec<(usize, usize)> = Vec::new();
     let (mut braces, mut opening) = (0_usize, None);
-    // The opening brace of each block that stands open, and the closing brace of each.
-    let (mut blocks, mut closes) = (Vec::new(), BTreeMap::new());
-    // The type that the `impl` at `index` implements: the last word outside angle brackets
-    // ahead of its block, behind a `for` where one stands.
-    let implemented = |index: usize| {
-        let (mut angles, mut name) = (0_usize, None);
-        for (_, piece) in &pieces[index + 1..] {
-            match piece {
-                Piece::Mark(b'<') => angles += 1,
-                Piece::Mark(b'>') => angles = angles.saturating_sub(1),
-                Piece::Mark(b'{' | b';') => break,
-                Piece::Word(b"where") if angles == 0 => break,
-                Piece::Word(b"for") if angles == 0 => name = None,
-                Piece::Word(word) if angles == 0 => name = Some(*word),
-                _ => {}
-            }
-        }
-        name
-    };
-    // Each constant and static with its scope, whether its value names the interpreter, `None`
-    // for a value that is no string literal alone, whether it stands deeper than its scope's
-    // own braces, as in a function's body, and the opening brace of the block around it; each
-    // name that a `use` brings into a scope, `*` where it brings every name; and the scope of
-    // each word `Command`.
+    // Each constant and static with its scope, whether its value names the interpreter, and
+    // whether it tells a start what it names: a `const` at its scope's own depth whose value
+    // is one string literal with no backslash that is not the interpreter's. Each name that a
+    // `use` brings into a scope, `*` where it brings every name. The scope of each word
+    // `Command`.
     let mut declared = Vec::new();
     let mut brought: Vec<(usize, &[u8])> = Vec::new();
     let mut sites = BTreeMap::new();
@@ -474,9 +455,8 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
         match piece {
             Piece::Mark(b'{') => {
                 braces += 1;
-                blocks.push(index);
-                if let Some((name, block)) = opening.take() {
-                    opened.push((scope, name, block));
+                if let Some((name, deep)) = opening.take() {
+                    opened.push((scope, name, deep));
                     open.push((braces, opened.len() - 1));
                 }
             }
@@ -484,39 +464,33 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
                 if open.last().is_some_and(|(depth, _)| *depth == braces) {
                     open.pop();
                 }
-                closes.extend(blocks.pop().map(|opens| (opens, index)));
                 braces = braces.saturating_sub(1);
             }
-            Piece::Mark(b';') => opening = None,
+            // A `mod` with no block names a module that this source does not hold: its name
+            // has no place, as a name that a `use` brings.
+            Piece::Mark(b';') => brought.extend(opening.take().map(|(name, _)| (scope, name))),
             Piece::Word(b"mod") => {
                 if let Some(Piece::Word(name)) = at(index + 1) {
-                    opening = Some((name, false));
+                    opening = Some((name, braces > level));
                 }
-            }
-            // An `impl` opens an item where an item can open; elsewhere it writes a type.
-            Piece::Word(b"impl")
-                if index == 0
-                    || matches!(
-                        at(index - 1),
-                        Some(
-                            Piece::Mark(b'}' | b';' | b'{' | b']')
-                                | Piece::Word(b"unsafe" | b"default")
-                        )
-                    ) =>
-            {
-                opening = implemented(index).map(|name| (name, true));
             }
             Piece::Word(b"Command") => drop(sites.insert(index, scope)),
             // A `use` holds words, `::`, braces, commas and `*` up to its `;`. It brings the
             // last word of each path, behind an `as` where one stands, every name by a `*`,
-            // and by a `self` in braces the word ahead of those braces.
+            // by a `self` in braces the word ahead of those braces, and every name by braces
+            // that no word stands ahead of.
             Piece::Word(b"use") => {
                 let (mut groups, mut last) = (Vec::new(), &b""[..]);
                 for (ahead, (_, piece)) in pieces.iter().enumerate().skip(index + 1) {
                     let ends = matches!(at(ahead + 1), Some(Piece::Mark(b',' | b';' | b'}')));
                     match piece {
                         Piece::Mark(b'*') => brought.push((scope, b"*")),
-                        Piece::Mark(b'{') => groups.push(last),
+                        Piece::Mark(b'{') => {
+                            if !mark(ahead - 1, b':') {
+                                brought.push((scope, b"*"));
+                            }
+                            groups.push(last);
+                        }
                         Piece::Mark(b'}') => drop(groups.pop()),
                         Piece::Word(b"self") if ends => {
                             brought.extend(groups.last().map(|group| (scope, *group)));
@@ -529,7 +503,7 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
                 }
             }
             // `'static` names a lifetime and declares nothing.
-            Piece::Word(b"const" | b"static") if index == 0 || !mark(index - 1, b'\'') => {
+            Piece::Word(kind @ (b"const" | b"static")) if index == 0 || !mark(index - 1, b'\'') => {
                 let name = index + 1 + usize::from(at(index + 1) == Some(Piece::Word(b"mut")));
                 let Some(Piece::Word(constant)) = at(name) else {
                     continue;
@@ -555,9 +529,11 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
                     continue;
                 }
                 let literal = text(value).filter(|_| mark(value + 1, b';'));
-                let block = blocks.last().copied();
-                declared.push((scope, constant, literal.map(program), braces > level, block));
-                if literal.is_some_and(|path| program(path) && path.starts_with(b"/")) {
+                let python = literal.is_some_and(program);
+                let plain = literal.is_some_and(|text| !program(text) && !text.contains(&b'\\'));
+                let tells = *kind == b"const" && braces == level && plain;
+                declared.push((scope, constant, python, tells));
+                if python && literal.is_some_and(|path| path.starts_with(b"/")) {
                     named.insert(pieces[value].0);
                 }
             }
@@ -589,89 +565,67 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
             .flatten();
         closed.map_or(index, |end| end + 1)
     };
-    // Whether the constant that a start in the scope `site` names by `name`, behind the words
+    // Whether the constant that a start in the module `site` names by `name`, behind the words
     // `path`, holds the interpreter's name. It does where a constant of any scope of the
-    // source under that name does, unless the reader has placed the constant the start names
-    // and every value of the name there is a string literal other than the interpreter's: a
-    // name that only matches by its spelling can add a finding and takes none away. The
-    // path's words place the constant, each at a module the source holds: `crate` at the
-    // source itself, `self` at the module around the start, `super` at the module above,
-    // another first word at a module of that name that the scope or the module around the
-    // start holds, and each further word at a module of that name inside the last. `Self`
-    // alone places it at the block around the start, where no block of that type's name
-    // gives the name another value. A bare name is placed in the scope and in the module
-    // around the start. The constant has no place where a word names no module there or
-    // names a type, whose blocks stand in any module; where a `use` in a scope the reader
-    // looks in brings the word, the name or every name; where the scopes reached declare no
-    // such name; and, for a path, where they declare it only in a function's body, which is
-    // no constant of the scope itself.
-    let resolved = |start: usize, site: usize, path: &[&[u8]], name: &[u8]| {
-        // The module around a scope: the scope itself, or the one around an `impl`'s block.
-        let module = |mut scope: usize| {
-            while opened[scope].2 {
-                scope = opened[scope].0;
-            }
-            scope
-        };
-        let brings = |within: &[usize], word: &[u8]| {
+    // source under that name does, unless a path of module words places the constant and the
+    // module it reaches tells what the name is: a name that only matches by its spelling can
+    // add a finding and takes none away. The path opens with `self`, with `super` words or
+    // with a module's name, and goes on by modules' names; a bare name, `Self`, `crate` and a
+    // type's word place nothing. A word names a module where the module it is looked up in
+    // holds one `mod` block of that name, at its own depth, where no `use` there brings the
+    // word or every name, and where the source spells the word nowhere but behind `mod` or
+    // beside `::`. The module reached tells the name where no `use` there brings it or every
+    // name and each constant of the name there is a `const` at the module's own depth whose
+    // value is one string literal with no backslash that is not the interpreter's.
+    let resolved = |site: usize, path: &[&[u8]], name: &[u8]| {
+        let brings = |within: usize, word: &[u8]| {
             let here = |(scope, name): &(usize, &[u8])| {
-                within.contains(scope) && (*name == word || *name == b"*")
+                *scope == within && (*name == word || *name == b"*")
             };
             brought.iter().any(here)
         };
-        // Whether the source holds a block of the type `name`.
-        let block = |name: &[u8]| opened.iter().any(|scope| scope.2 && scope.1 == name);
-        // The modules that `word` names inside the scopes `around`.
-        let inside = |around: &[usize], word: &[u8]| -> Vec<usize> {
-            if brings(around, word) || block(word) {
-                return Vec::new();
-            }
-            let names = |at: &usize| {
-                let (above, name, block) = opened[*at];
-                !block && name == word && around.contains(&above)
-            };
-            (1..opened.len()).filter(names).collect()
+        // Whether the source spells `word` only as a module's name or as a word of a path.
+        let pathed = |word: &[u8]| {
+            let spells = |index: &usize| at(*index) == Some(Piece::Word(word));
+            (0..pieces.len()).filter(spells).all(|index| {
+                let behind = index > 0 && at(index - 1) == Some(Piece::Word(b"mod"));
+                let ahead = index > 1 && mark(index - 1, b':') && mark(index - 2, b':');
+                behind || ahead || (mark(index + 1, b':') && mark(index + 2, b':'))
+            })
         };
-        let (home, own) = (module(site), opened[site]);
-        let mut reached = match path.first().copied() {
-            None => vec![site, home],
-            Some(b"crate") => vec![0],
-            Some(b"self") => vec![home],
-            Some(b"super") if home != 0 => vec![module(opened[home].0)],
-            Some(b"Self") if own.2 && path.len() == 1 => vec![site],
-            Some(b"super" | b"Self") => Vec::new(),
-            Some(first) => inside(&[site, home], first),
+        // The one module that `word` names inside the module `from`.
+        let inside = |from: usize, word: &[u8]| {
+            let names = |at: &usize| opened[*at].0 == from && opened[*at].1 == word;
+            let mut found = (1..opened.len()).filter(names);
+            match (found.next(), found.next()) {
+                (Some(at), None) if !opened[at].2 && !brings(from, word) && pathed(word) => {
+                    Some(at)
+                }
+                _ => None,
+            }
         };
-        for word in path.iter().skip(1) {
-            let above = |at: &usize| (*at != 0).then(|| module(opened[*at].0));
-            reached = match *word {
-                b"super" => reached.iter().filter_map(above).collect(),
-                word => inside(&reached, word),
+        let mut reached = (!path.is_empty()).then_some(site);
+        for (index, word) in path.iter().enumerate() {
+            let leads = path[..index]
+                .iter()
+                .all(|word| matches!(*word, b"self" | b"super"));
+            reached = reached.and_then(|from| match *word {
+                b"self" if index == 0 => Some(from),
+                b"super" if leads && from != 0 => Some(opened[from].0),
+                b"self" | b"super" | b"Self" | b"crate" => None,
+                word => inside(from, word),
+            });
+        }
+        let named = |module: &usize| {
+            let own = |(scope, constant, _, _): &&(usize, &[u8], bool, bool)| {
+                scope == module && *constant == name
             };
-        }
-        // `stated`: a scope reached declares the name as its own. `sound`: no value of the
-        // name there, or in a block of the type behind `Self`, leaves the start in doubt. A
-        // bare name means a constant of a block around the start, and none of an `impl`'s own.
-        let typed = matches!(path, [b"Self"]);
-        let (mut stated, mut sound, mut anywhere) = (false, !brings(&reached, name), false);
-        for (scope, constant, value, deep, block) in &declared {
-            let within = reached.contains(scope);
-            let beside = typed && opened[*scope].2 && opened[*scope].1 == own.1;
-            if *constant != name {
-                continue;
-            }
-            anywhere |= *value == Some(true);
-            if within || beside {
-                let body = *deep && !path.is_empty();
-                let around = block.is_none_or(|opens| {
-                    opens < start && closes.get(&opens).is_none_or(|close| start < *close)
-                });
-                let meant = !path.is_empty() || (around && (*deep || !opened[*scope].2));
-                sound &= *value == Some(false) && !body;
-                stated |= within && !body && meant;
-            }
-        }
-        anywhere && !(stated && sound)
+            let mut own = declared.iter().filter(own).peekable();
+            own.peek().is_some() && own.all(|constant| constant.3) && !brings(*module, name)
+        };
+        let anywhere =
+            |(_, constant, python, _): &(usize, &[u8], bool, bool)| *constant == name && *python;
+        declared.iter().any(anywhere) && !reached.as_ref().is_some_and(named)
     };
     for index in 0..pieces.len() {
         if at(index) != Some(Piece::Word(b"Command")) {
@@ -704,7 +658,7 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
         }
         let site = sites.get(&index).copied().unwrap_or_default();
         let started = match at(given) {
-            Some(Piece::Word(constant)) => resolved(index, site, &path, constant),
+            Some(Piece::Word(constant)) => resolved(site, &path, constant),
             _ => text(given).is_some_and(program),
         };
         // A comma may stand behind the one argument, as rustfmt writes a call it breaks.

@@ -830,11 +830,13 @@ fn the_reader_keeps_its_place_at_a_lifetime_a_bracketed_type_a_continuation_and_
     assert_eq!(lost, [] as [&str; 0]);
 }
 
-/// The words of a path place its constant, each at a scope the source holds, and a bare name
-/// stands in the scope and the module around the start. Each source holds a constant that names
-/// the interpreter beside one of the same name that names another program, and the expected
-/// lines are written by hand: a reader that takes a constant by the last word of its path alone
-/// refuses the starts of `git` as well.
+/// A start by a constant draws its line where a constant of the source under that name holds
+/// the interpreter's name, unless a path of module words places the constant at a module that
+/// tells the name another program's. Each source holds a constant that names the interpreter
+/// beside one of the same name that names another program, and the expected lines are written
+/// by hand: a reader that takes a constant by the last word of its path alone refuses the
+/// starts of `git` by `vcs::PROGRAM` and `vcs::names::P` as well, and a reader that lets a
+/// name's spelling place a constant passes the starts of the interpreter below.
 #[test]
 fn a_start_names_the_constant_of_the_scope_its_path_names() {
     let modules = "mod fixture {\n    pub const PROGRAM: &str = \"python3\";\n}\n\nmod vcs {\n    pub \
@@ -844,14 +846,19 @@ fn a_start_names_the_constant_of_the_scope_its_path_names() {
     let impls = "impl Git {\n    const NAME: &'static str = \"git\";\n\n    fn run() {\n        \
                  Command::new(Self::NAME);\n    }\n}\n\nimpl Fixture {\n    const NAME: &'static str = \
                  \"python3\";\n\n    fn run() {\n        Command::new(Self::NAME).arg(\"-V\");\n    }\n}\n";
+    // `Self` and a bare name place nothing, so the start of `Git` and the bare start in `vcs`
+    // count by the constant of the other block and of the source itself.
     assert_eq!(
         launched(impls),
-        ["        Command::new(Self::NAME).arg(\"-V\");"]
+        [
+            "        Command::new(Self::NAME);",
+            "        Command::new(Self::NAME).arg(\"-V\");"
+        ]
     );
     let nearer = "const PROGRAM: &str = \"python3\";\n\nmod vcs {\n    const PROGRAM: &str = \
                   \"git\";\n\n    fn run() {\n        Command::new(PROGRAM);\n    }\n}\n";
-    assert_eq!(launched(nearer), [] as [&str; 0]);
-    // A name that no scope around the start declares is a constant that a `use` may bring.
+    assert_eq!(launched(nearer), ["        Command::new(PROGRAM);"]);
+    // A bare name is a constant that a `use` may bring as well.
     let brought = "use fixture::PROGRAM;\n\nmod fixture {\n    pub const PROGRAM: &str = \
                    \"python3\";\n}\n\nfn run() {\n    Command::new(PROGRAM);\n}\n";
     assert_eq!(launched(brought), ["    Command::new(PROGRAM);"]);
@@ -961,6 +968,151 @@ fn a_start_names_the_constant_of_the_scope_its_path_names() {
                       const NAME: &'static str = \"git\";\n\n    fn run(NAME: &str) {\n        \
                       Command::new(NAME);\n    }\n}\n";
     assert_eq!(launched(associated), ["        Command::new(NAME);"]);
+    // Nine more starts of the interpreter that a place by a name's spelling passed. Only a path
+    // of module words places a constant: a bare name beside a trait's member, `Self` in a trait
+    // inside a method, `Self` behind an alias of the type, a type parameter of a module's name,
+    // a module in a function's body beside one with no block, `crate` in a file that is no
+    // crate's root, a group of a `use` with no word of its own, a literal with an escape, and a
+    // `static` that the function assigns.
+    let member = r#"mod fixture {
+    pub const NAME: &str = "python3";
+}
+
+trait Runner {
+    const NAME: &'static str = "git";
+
+    fn run(NAME: &str) {
+        Command::new(NAME);
+    }
+}
+"#;
+    assert_eq!(launched(member), ["        Command::new(NAME);"]);
+    let inner = r#"impl Outer {
+    const NAME: &'static str = "git";
+
+    fn method() {
+        trait Run {
+            const NAME: &'static str;
+
+            fn start() {
+                Command::new(Self::NAME);
+            }
+        }
+        struct Py;
+        impl Run for Py {
+            const NAME: &'static str = "python3";
+        }
+    }
+}
+"#;
+    assert_eq!(
+        launched(inner),
+        ["                Command::new(Self::NAME);"]
+    );
+    let aliased = r#"use self::Runner as Alias;
+
+impl Runner {
+    const NAME: &'static str = "python3";
+}
+
+impl Tool for Alias {
+    const NAME: &'static str = "git";
+
+    fn run() {
+        Command::new(Self::NAME);
+    }
+}
+"#;
+    assert_eq!(launched(aliased), ["        Command::new(Self::NAME);"]);
+    let parameter = r#"mod T {
+    pub const NAME: &str = "git";
+}
+
+trait Tool {
+    const NAME: &'static str = "python3";
+}
+
+fn run<T: Tool>() {
+    Command::new(T::NAME);
+}
+"#;
+    assert_eq!(launched(parameter), ["    Command::new(T::NAME);"]);
+    let buried = r#"const P: &str = "python3";
+
+mod tool;
+
+fn other() {
+    mod tool {
+        pub const P: &str = "git";
+    }
+}
+
+fn run() {
+    Command::new(self::tool::P);
+}
+"#;
+    assert_eq!(launched(buried), ["    Command::new(self::tool::P);"]);
+    let rooted = r#"pub mod fixture {
+    pub const P: &str = "python3";
+}
+
+const P: &str = "git";
+
+fn run() {
+    Command::new(crate::P);
+}
+"#;
+    assert_eq!(launched(rooted), ["    Command::new(crate::P);"]);
+    let nested = r#"mod fixture {
+    pub mod tool {
+        pub const PROGRAM: &str = "python3";
+    }
+}
+
+mod tool {
+    pub const PROGRAM: &str = "git";
+}
+
+fn run() {
+    use crate::fixture::tool::{PROGRAM as OTHER, {self}};
+    Command::new(tool::PROGRAM);
+}
+"#;
+    assert_eq!(launched(nested), ["    Command::new(tool::PROGRAM);"]);
+    let escaped = r#"mod fixture {
+    pub const PROGRAM: &str = "python3";
+}
+
+mod vcs {
+    pub const PROGRAM: &str = "\x70ython3";
+}
+
+fn run() {
+    Command::new(vcs::PROGRAM);
+    Command::new(fixture::PROGRAM);
+}
+"#;
+    assert_eq!(
+        launched(escaped),
+        [
+            "    Command::new(vcs::PROGRAM);",
+            "    Command::new(fixture::PROGRAM);"
+        ]
+    );
+    let assigned = r#"mod fixture {
+    pub const P: &str = "python3";
+}
+
+static mut P: &str = "git";
+
+fn run() {
+    unsafe {
+        P = fixture::P;
+        Command::new(P);
+    }
+}
+"#;
+    assert_eq!(launched(assigned), ["        Command::new(P);"]);
 }
 
 /// A fault shows a line within a bound and counts the bytes it leaves out. The line holds 31

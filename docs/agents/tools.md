@@ -1959,24 +1959,19 @@ The rule reads text, and these pass it. Each stays the reviewer's, as
   a start through an alias of `Command`. Two texts are refused though they may start nothing: an
   `exec` of such a path in a comment of a script's text, and a constant that the reader cannot
   place. A start by a constant is refused where a constant of any scope of the source under that
-  name holds the interpreter's name, unless the reader has placed the constant the start names
-  and every value of the name there is a string literal other than the interpreter's: a name
-  that only matches by its spelling can add a finding and takes none away. The words of a path
-  place its constant, each at a module the same source holds: `crate` at the source itself,
-  `self` at the module around the start, `super` at the module above, another first word at a
-  module of that name that the scope or the module around the start holds, and each further
-  word at a module of that name inside the last. `Self` alone places it at the block around the
-  start, and two blocks of one type's name, wherever the source holds them, refuse the start
-  where either gives the name another value than such a literal. A bare name means a constant of
-  a block around the start, in the scope or the module around it, and none of an `impl` block's
-  own. A constant has no place, so the rule fails closed
-  there: behind a path one of whose words names no module the source holds at its place, or
-  names a type, whose blocks stand in any module; in a scope that declares no constant of the
-  name, as a module that brings it by a `use`; behind a word or a name that a `use` in a scope
-  the reader looks in brings, by itself, by a `*` or by a `self` in braces behind it; where a
-  value of the name there is no string literal alone, as another constant's; and behind a path
-  to a scope in which a function's body declares the name, since that is no constant of the
-  scope and the path may name another, as a trait's. The tool `measurement-frame` holds one such start: `python_declarations` of
+  name holds the interpreter's name, unless a path of module words places the constant and the
+  module it reaches tells the name another program's: a name that only matches by its spelling
+  can add a finding and takes none away. The path opens with `self`, with `super` words or with
+  a module's name, and goes on by modules' names. A word names a module where the module it is
+  looked up in holds one `mod` block of that name at its own depth, no `use` there brings the
+  word or every name, and the source spells the word nowhere but behind `mod` or beside `::`. A
+  `use` brings the last word of each of its paths, every name by a `*` and by braces that no
+  word stands ahead of, and by a `self` in braces the word ahead of them; a `mod` with no block
+  counts as bringing its name. The module reached tells the name where no `use` there brings it
+  and each constant of the name there is a `const` at the module's own depth whose value is one
+  string literal with no backslash that is not the interpreter's. So a bare name, `Self`,
+  `crate` and a type's word are refused where any constant of the source under that name holds
+  the interpreter's name; a source that meets that renames one of the two. The tool `measurement-frame` holds one such start: `python_declarations` of
   `crates/kestrike-tools/src/measurement_frame/declarations.rs` starts the path a lookup gives for the
   name `Sources` holds, for an anchor whose path ends in `.py`. The built tool ends that start at
   once: the `Sources` it makes name no Python command, and it refuses such an anchor with
