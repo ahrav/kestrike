@@ -1316,9 +1316,9 @@ pub(crate) use recovery::unwritten_tests::armed as unwritten_armed;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use recovery::{
     AreaRefusal, CaptureConfig, CaptureEntry, CaptureError, CapturePolicy, CaptureStarted,
-    EvictCause, FormatId, GuardedLoad, HostShare, LoadCause, LoadEvent, LoadLimits, LoadRefusal,
-    MetadataOutcome, Session, SessionRefusal, SideMark, Slot, TileRefusal, Unvisited, guarded_load,
-    load_guard,
+    EvictCause, FormatId, GuardedLoad, HostPool, HostShare, LoadCause, LoadEvent, LoadLimits,
+    LoadRefusal, MetadataOutcome, Session, SessionRefusal, SideMark, Slot, TileRefusal, Unvisited,
+    guarded_load, load_guard,
 };
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::{LSN_LIMIT, LSN_READ_LIMIT, Labeled};
