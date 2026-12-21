@@ -1468,10 +1468,11 @@ fn rewrite_volume(world: &World, edit: impl FnOnce(&mut VolumeRecord)) {
     assert!(matches!(written, Outcome::Committed(_)), "{written:?}");
 }
 
-/// `make_room` readies `record` for one more entry, an attach of `host`. A record of [`MAX_EVENTS`] entries loses the
-/// first gone entry [`VolumeRecord::removable_gone`] yields for `host` whose instance `listed` omits, the entry
-/// `record_standby` removes before the same append; a shorter record stays as it is. Panics when a full record holds
-/// no such entry.
+/// `make_room` makes room for an attach of `host` only when `record` is full.
+/// A record of [`MAX_EVENTS`] entries loses the gone entry `record_standby` removes before the same append.
+/// Among candidates whose instances `listed` omits, [`VolumeRecord::preferred_shed`] sheds an entry behind another
+/// host's mark only when shedding any candidate would close a host.
+/// Panics when a full record holds no such entry.
 ///
 /// [`MAX_EVENTS`]: crate::failover::records::MAX_EVENTS
 fn make_room(record: &mut VolumeRecord, host: Host, listed: &[String]) {
@@ -1483,7 +1484,7 @@ fn make_room(record: &mut VolumeRecord, host: Host, listed: &[String]) {
         (record.events[*at].instance)
             .is_some_and(|gone| listed.iter().all(|row| row != gone.as_str()))
     };
-    let shed = record.removable_gone(host).find(unlisted);
+    let shed = record.preferred_shed(Some(host), record.removable_gone(host).filter(unlisted));
     let shed = shed.expect("a full volume record holds a removable gone entry no listing shows");
     record.events.remove(shed);
 }
