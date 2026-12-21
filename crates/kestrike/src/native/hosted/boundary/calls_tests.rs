@@ -281,6 +281,17 @@ const UNFORMED: &[Unformed] = &[
     ("a null list of clients beside a count", |stated| {
         stated.record.clients = std::ptr::null();
     }),
+    ("a null list of slots beside a count", |stated| {
+        stated.record.slots = std::ptr::null();
+    }),
+    ("a slot's null list of endpoints beside a count", |stated| {
+        stated.slots[0].endpoints = std::ptr::null();
+        stated.record.slots = stated.slots.as_ptr();
+    }),
+    ("a slot's count of endpoints above the cap", |stated| {
+        stated.slots[0].endpoints_count = abi::LIST_CAP + 1;
+        stated.record.slots = stated.slots.as_ptr();
+    }),
     ("a null hugepage directory beside a length", |stated| {
         stated.record.hugepage_dir = std::ptr::null();
     }),
@@ -551,7 +562,7 @@ fn each_start_error_has_a_number_of_its_own() {
         let numbered = *names.entry(name).or_insert(number);
         assert_eq!(numbered, number, "{refused:?}: two numbers for {name}");
     }
-    assert_eq!(names.len(), 23, "the field names the handle gives");
+    assert_eq!(names.len(), 24, "the field names the handle gives");
     let up = UP.map(Stage::Dataplane);
     let stages = [Stage::Thread, Stage::Memory, Stage::Driver];
     for stage in stages.into_iter().chain(up) {
@@ -567,7 +578,7 @@ fn each_start_error_has_a_number_of_its_own() {
         assert_eq!(numbers.insert(kind, "a kind"), None, "{kind} is used twice");
     }
     assert_eq!(abi::start_error(&StartError::Started), START_STARTED);
-    assert_eq!(numbers.len(), 23 + 19 + 5);
+    assert_eq!(numbers.len(), 24 + 19 + 5);
 }
 
 /// A start error for a refusal at `stage`, with a cause and a release no number reads.
