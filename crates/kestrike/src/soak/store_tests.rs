@@ -4658,6 +4658,90 @@ fn a_reset_refuses_a_plan_where_the_watermark_s_staging_name_resolves_to_no_entr
     remove(&state);
 }
 
+/// A record of the store is staged under one exact name, which the directory resolves, and the store's sweep
+/// removes an entry under that exact name alone: an entry under another spelling of a staging name stands
+/// behind it, whatever the entry holds. On a directory that folds case the exact staging name of a record a
+/// first run creates can resolve to an entry that the listing holds under another spelling. The reset's look
+/// counts the entry the name resolves to as kept unless the listing holds the opened file's device and inode
+/// under exactly the staging name. This case has no such directory. It hands the look the listing that one
+/// gives, with a row for each name the look reads: an empty file stands under the exact staging name, the
+/// shard record's and the first coverage page's with no page standing, and the listing holds that file under
+/// the spelling whose suffix is in capitals. The look refuses the plan for the entry, reaches no step but a
+/// look, and every entry stands with its bytes. Handed the image's own listing, which holds the file under
+/// the exact name, the look passes the plan. Each expected look is the sweep's over the same file: renamed
+/// to the listed spelling the entry is one the store's sweep keeps for its spelling, and under the exact
+/// name the sweep removes it. No open is run: on this directory a create finds no entry under its staging
+/// name where the entry stands under the other spelling, so the case holds the look to the listing and to
+/// the sweep, and not the open's refusal.
+#[test]
+fn the_reset_s_look_refuses_a_plan_where_a_first_run_record_s_staging_name_resolves_to_no_entry_listed_under_it()
+ {
+    let unmarked = Watermark::default().encode().unwrap();
+    let rows = [
+        ("shard-1.tmp", "shard-1.TMP"),
+        ("page-1-0.tmp", "page-1-0.TMP"),
+    ];
+    // For each row, whether the look refuses the plan for the row's entry: over the listing that holds the
+    // file under the other spelling, and over the image's own.
+    let mut looks = Vec::new();
+    for (staging, respelled) in rows {
+        let state = state("look-respelled-stage");
+        let lock = lock(&state);
+        let (dir, owner) = store_dir(&lock).unwrap();
+        let directory = state.join(STORE_DIR);
+        staged(&directory.join("watermark"), &unmarked);
+        staged(&directory.join(staging), b"");
+        let held = contents(&directory);
+        let store = LocalStore::over(dir.clone(), owner).unwrap();
+        let file = |name: &str| {
+            let entry = fs::symlink_metadata(dir.at(name)).ok()?;
+            Some((entry.dev(), entry.ino()))
+        };
+        let names = dir.names().unwrap();
+        let listed: Vec<_> = names.iter().map(|name| file(name).unwrap()).collect();
+        let respell = |name: &String| match name == staging {
+            true => respelled.to_owned(),
+            false => name.clone(),
+        };
+        let folded: Vec<String> = names.iter().map(respell).collect();
+        let entry = format!("the staging entry {staging:?} of a record its first run creates");
+        let look = |names: &[String]| {
+            let look = || unguarded(&store, file("watermark"), (names, &listed[..]), &[]);
+            let (looked, steps) = scripted_run(&[], |_| (), look);
+            let read_only = steps.iter().all(|(step, _)| *step == RecordStep::Probe);
+            assert!(read_only, "{staging}: the look's steps: {steps:?}");
+            looked.map_err(|refusal| {
+                refusal.contains(&entry) && refusal.contains("so nothing is removed")
+            })
+        };
+        looks.push((staging, look(&folded), look(&names)));
+        assert!(
+            contents(&directory) == held,
+            "{staging}: every entry stands with its bytes"
+        );
+        // The sweep of the store's records over the same file, under the listed spelling and under the
+        // exact name.
+        let swept = || -> Vec<String> { store.swept().iter().map(ToString::to_string).collect() };
+        fs::rename(directory.join(staging), directory.join(respelled)).unwrap();
+        let spelling = "another spelling of a record's staging name";
+        assert_eq!(
+            swept(),
+            [format!("kept the staging entry {respelled:?}: {spelling}")]
+        );
+        fs::rename(directory.join(respelled), directory.join(staging)).unwrap();
+        assert_eq!(swept(), [""; 0], "{staging}: the sweep over the exact name");
+        assert!(!directory.join(staging).exists(), "{staging}: removed");
+        drop(store);
+        drop(lock);
+        remove(&state);
+    }
+    let expected = rows.map(|(staging, _)| (staging, Err(true), Ok(())));
+    assert_eq!(
+        looks, expected,
+        "(the staging name, the look over the other spelling, the look over the exact name)"
+    );
+}
+
 /// The reset looks the store's two names up ahead of its first removal, and a look that does not tell the
 /// entry ends it with every entry as it stood: a look at the shard record's name or at the watermark's that
 /// fails otherwise than by finding nothing, and a name that resolves to an entry the listing did not hold,

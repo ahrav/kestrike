@@ -1513,7 +1513,8 @@ fn local_record(name: &std::ffi::OsStr) -> bool {
 /// before the reset and behind a cut of it alike, where it refused the store for no other entry. A refusal
 /// that rests on another entry, a second name of the watermark's file, a staging entry of the watermark's
 /// that the open's sweep keeps, an entry its staging name resolves to under another spelling, a staging
-/// entry the open's sweep keeps of a record a first run creates, or a first coverage page the create of the
+/// entry the open's sweep keeps of a record a first run creates, an entry that record's staging name
+/// resolves to under another spelling, or a first coverage page the create of the
 /// shard refuses, is none this order
 /// keeps, since it removes that entry ahead of the watermark: over
 /// such a store [`emptied`] refuses the plan ahead of its first removal ([`unguarded`]). Where
@@ -1578,7 +1579,7 @@ fn reset_order(
 /// The refusal of a reset's plan over a store with no shard record, ahead of its first removal. With no
 /// shard record the store's last entry is the watermark, which stands until the local records are gone and
 /// so keeps every refusal of the next open that rests on the watermark's own file: one that holds the
-/// absent shard's mark, and one that does not load. The look reads five refusals of the next open that rest
+/// absent shard's mark, and one that does not load. The look reads six refusals of the next open that rest
 /// on another entry,
 /// which the plan removes ahead of the local records or among them: a second name of the watermark's file,
 /// in the store directory or under a local record's name, for which the client refuses to open over the
@@ -1588,7 +1589,9 @@ fn reset_order(
 /// resolves to and that the listing holds under another spelling, which a record of the watermark cannot
 /// stage over; a staging entry that the sweep of the store's records keeps under the exact staging name of
 /// a record a first run creates (the look's `stage_kept`), the shard record's, and the first coverage
-/// page's where no page stands, over which the create of that record answers `Unknown`; and a first
+/// page's where no page stands, over which the create of that record answers `Unknown`; an entry that the
+/// exact staging name of such a record resolves to and that the listing holds under another spelling, which
+/// that sweep does not remove and over which that create answers `Unknown` as well; and a first
 /// coverage page that the session's create
 /// of the shard refuses, which is one the
 /// store does not open for reading and writing, as the create opens it, or does not load, its owner, its
@@ -1604,7 +1607,8 @@ fn reset_order(
 ///   beside its own and holds no mark of the shard where it loads, and an entry of `stored` is a staging
 ///   entry of the watermark's that the open's sweep keeps, or the watermark's staging name resolves to an
 ///   entry listed under another spelling, or the store's sweep keeps the staging entry of the shard record
-///   or, with no page standing, of the first coverage page, or the first coverage page is one the create
+///   or, with no page standing, of the first coverage page, or that record's staging name resolves to an
+///   entry listed under another spelling, or the first coverage page is one the create
 ///   refuses.
 ///
 /// The watermark is read by the log's own load, which sweeps no staging entry: the look unlinks nothing,
@@ -1679,8 +1683,16 @@ fn unguarded(
     /// its staging name over such an entry and answers `Unknown`. The judgment is that sweep's, by the proof
     /// of its family, with nothing unlinked: the sweep removes the entry that is a file of the store's user
     /// with one link, no longer than a staged record, and that is empty or a whole staged record of that
-    /// name. The look counts an entry it cannot open or read as kept.
-    fn stage_kept(store: &LocalStore, record: &str) -> Option<String> {
+    /// name. The look counts an entry it cannot open or read as kept. The sweep removes an entry under the
+    /// exact staging name alone, and an entry under another spelling of it stands behind the sweep whatever
+    /// it holds, so the look counts the entry the name resolves to as kept unless the store directory's
+    /// listing, `names` with the device and inode of each in `listed`, holds the opened file's device and
+    /// inode under exactly that name.
+    fn stage_kept(
+        store: &LocalStore,
+        record: &str,
+        (names, listed): (&[String], &[(u64, u64)]),
+    ) -> Option<String> {
         let [family] = &STORE_RECORDS;
         let name = format!("{record}{STAGING_SUFFIX}");
         let file = match crate::bind::HeldDirectory::regular_at(&store.dir.at(&name), false) {
@@ -1689,8 +1701,11 @@ fn unguarded(
             Ok(file) => file,
         };
         let removed = file.metadata().and_then(|entry| {
+            let opened = (entry.dev(), entry.ino());
+            let exact = |(held, at): (&String, &(u64, u64))| *held == name && *at == opened;
+            let spelled = names.iter().zip(listed).any(exact);
             let own = entry.uid() == store.owner && entry.nlink() == 1;
-            let whole = own && entry.len() <= family.bound;
+            let whole = spelled && own && entry.len() <= family.bound;
             Ok(whole && (entry.len() == 0 || (family.whole)(record.as_bytes(), &file)?))
         });
         (!removed.unwrap_or(false)).then_some(name)
@@ -1767,7 +1782,7 @@ fn unguarded(
     }
     // The records a first run creates, each through its exact staging name: the shard record, which is
     // absent here, and the first coverage page where no page stands.
-    let staged = |key: Key| match stage_kept(store, &name_of(&key)) {
+    let staged = |key: Key| match stage_kept(store, &name_of(&key), stored) {
         None => Ok(()),
         Some(name) => Err(format!(
             "soak store: with no shard record the next open refuses this store for the staging entry {name:?} of a record its first run creates, which the sweep of that open keeps; {stopped}: remove that entry, with no owner started over the store meanwhile, and run the reset again"
@@ -1823,7 +1838,8 @@ fn unguarded(
 /// where it refused the store for no other entry. Where it refused the store for another entry, a second
 /// name of the watermark's file in the store directory or among the local records, a staging entry of the
 /// watermark's that the open's sweep keeps, an entry the watermark's staging name resolves to under another
-/// spelling, a staging entry the store's sweep keeps of a record a first run creates, or a first coverage
+/// spelling, a staging entry the store's sweep keeps of a record a first run creates, an entry that record's
+/// staging name resolves to under another spelling, or a first coverage
 /// page that the create of the shard refuses, the reset's order would remove that entry ahead of the
 /// local records or among them, and a reset that stopped behind it would leave a store the open takes for
 /// a first run beside the local records it had not reached: over such a store the reset reads, ahead of its
