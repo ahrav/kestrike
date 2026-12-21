@@ -4719,14 +4719,34 @@ fn a_parked_status_the_cell_takes_leaves_no_final_status_unpublished() {
 /// A park whose first role read ends it passes no period. The caller's stop moves the shard record, so the
 /// park's first read raises the watermark: with a log whose write unwinds the park ends [`Rerun::Unwound`], and
 /// with a log whose write fails the client is withdrawn and the park ends [`Rerun::Records`]. Neither issues a
-/// store request behind that read.
+/// store request behind that read, and neither publishes a parked status: a retired role's park has none, and
+/// the park of a restart that met another shard's name at step 1 takes none from a read that returned it
+/// nothing. The cell still holds the `Starting` status, and no status comes back unpublished.
 #[test]
 fn a_park_whose_first_role_read_unwinds_or_fails_on_a_withdrawn_client_passes_no_period() {
-    for unwinds in [true, false] {
-        let (world, link, log) = (World::retired(), Link::default(), MemLog::default());
-        let (armed, store) = (log.clone(), world.store.clone());
+    let (shard, holder) = (inputs().shard(), *inputs().holder());
+    let another = crate::net::ownership::Shard::new(shard.get() + 1).unwrap();
+    // Whether the log's write unwinds, where it otherwise fails; and whether the park stands behind a restart
+    // that met the name, where it otherwise stands behind a retired role.
+    for (unwinds, named) in [(true, false), (false, false), (true, true), (false, true)] {
+        let world = match named {
+            true => World::warm(false),
+            false => World::retired(),
+        };
+        let (link, log) = (Link::default(), MemLog::default());
+        let (armed, store, lands) = (log.clone(), world.store.clone(), world.store.clone());
+        // A restart's vetting step lands the name ahead of step 1; a retired role calls no vetting step.
+        let vet: Vet = Box::new(move |_, _, _, _| {
+            let key = Key::Volume(holder.volume);
+            crate::host::duties::tests::rewrite::<VolumeRecord>(&lands, key, |held| VolumeRecord {
+                shard: Some(another),
+                ..held
+            });
+            Ok(())
+        });
         let drive = Drive {
             log,
+            vet,
             stopping: Box::new(move || {
                 rewrite(&store, |record| record);
                 armed.unwind.set(unwinds);
@@ -4735,24 +4755,47 @@ fn a_park_whose_first_role_read_unwinds_or_fails_on_a_withdrawn_client_passes_no
             ..Drive::plain()
         };
         let ran = incarnation(&world, &link, drive);
-        let ending = ran.ending.expect("a retired role ends its incarnation");
+        let ending = ran
+            .ending
+            .expect("a retired role ends its incarnation, and a restart its sequence");
         let left = match unwinds {
             true => Rerun::Unwound,
             false => Rerun::Records,
         };
-        assert_eq!(
-            (ending.exit, ending.left),
-            (Exit::Retired, Some(Exit::Rerun(left))),
-            "{unwinds}"
-        );
-        assert_eq!(ran.events, ["told", "stop"], "{unwinds}: no period passed");
+        let row = (unwinds, named);
+        match named {
+            true => {
+                assert!(
+                    matches!(ending.exit, Exit::Retire(target) if target.attempts == 4),
+                    "{row:?}: {:?}",
+                    ending.exit
+                );
+                assert_eq!(
+                    first_word(&ending.open),
+                    "restart::Check::Volume",
+                    "{row:?}: step 1 refuses the volume under the name"
+                );
+            }
+            false => assert_eq!(ending.exit, Exit::Retired, "{row:?}"),
+        }
+        assert_eq!(ending.left, Some(Exit::Rerun(left)), "{row:?}");
+        assert_eq!(ran.events, ["told", "stop"], "{row:?}: no period passed");
         let requests = ran.recorder.take();
         assert!(
             matches!(
                 requests[..],
                 [Request::Read(Key::Volume(_)), Request::Read(Key::Shard(_))]
             ),
-            "{unwinds}: the one role read behind the stop: {requests:?}"
+            "{row:?}: the one role read behind the stop: {requests:?}"
+        );
+        let last = link
+            .status
+            .take()
+            .map(|status| (status.phase, status.ended));
+        assert_eq!(
+            (last, ending.unpublished),
+            (Some((Phase::Starting, None)), None),
+            "{row:?}: the park published nothing behind the Starting status"
         );
     }
 }
