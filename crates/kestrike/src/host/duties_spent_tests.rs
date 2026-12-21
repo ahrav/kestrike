@@ -18,8 +18,8 @@ use crate::storage::checkpoint::WriteRefused;
 use crate::storage::device::sim::Media;
 
 use crate::storage::page_coverage::{Entry, Interval};
-use crate::storage::store::sim::{MemLog, Shared};
-use crate::storage::store::{Client, Key};
+use crate::storage::store::sim::{Arm, MemLog, Shared};
+use crate::storage::store::{Client, Key, Refusal, StoreError};
 use crate::storage::store_tests::shard;
 use crate::storage::warm_sim::{block_unit, invalidation_of, object_key, storage};
 use crate::storage::{
@@ -56,6 +56,29 @@ fn spent_volume_certified(certified: u64) -> (Shared, Media) {
 
 type Early = (Result<(), InvalidateError>, bool, Vec<Entry>, usize);
 
+/// What a case plants at the spent open's certification write.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Lapse {
+    /// The store answers the tenure's fourth request, the certification write behind the View's two reads and the
+    /// Confirm, under this arm.
+    Arm(Arm),
+    /// A designation of the record's own standby commits between the Confirm and the certification write.
+    Designation,
+}
+
+/// The designation of the record's own standby over the tenure the record names: the write moves the record's
+/// version and keeps every field.
+fn designate_standby(store: &Shared) {
+    use crate::failover::records::ShardRecord;
+    let mut writer = crate::storage::store_tests::client(store);
+    let read = writer.read::<ShardRecord>(Key::Shard(shard()));
+    let read = read.expect("the shard record");
+    let target = crate::failover::retire::Target::of(read.value());
+    let standby = read.value().standby.expect("premise: C is named");
+    let designated = writer.designate(&read, target, standby);
+    designated.expect("the designation commits");
+}
+
 #[derive(Debug)]
 pub(super) struct Spent {
     pub(super) opens: Vec<Result<bool, WriteRefused>>,
@@ -67,6 +90,9 @@ pub(super) struct Spent {
     /// The `invalidate_interval` result for object 9, a key outside the warm load's residents.
     pub(super) absent: Option<Result<(), InvalidateError>>,
     pub(super) direct: Option<Result<(), InvalidateError>>,
+    /// The direct and the interval INVALIDATE of object 9 on the turn that adopted the tenure's first open, where
+    /// that open left the tenure's open short of `Stopped`; `None` where the first open stopped it.
+    pub(super) meanwhile: Option<(Result<(), InvalidateError>, Result<(), InvalidateError>)>,
     pub(super) wire_sent: Option<bool>,
     pub(super) invalidated: bool,
     pub(super) held: usize,
@@ -131,18 +157,25 @@ fn duties_on<'w>(
 
 fn spent_tenure(volume: (Shared, Media), capture: bool, early: bool) -> (Spent, (Shared, Media)) {
     let registry = crate::host::recover_tests::own_holds();
-    let (spent, volume, _) = spent_tenure_as(None, (volume, registry), capture, early);
+    let (spent, volume, _) = spent_tenure_as(None, (volume, registry), (capture, early), None);
     (spent, volume)
+}
+
+/// [`spent_tenure`] with no capture policy and no early INVALIDATE, under `lapse` at its certification write.
+fn spent_tenure_lapsing(volume: (Shared, Media), lapse: Lapse) -> (Spent, (Shared, Media)) {
+    let registry = crate::host::recover_tests::own_holds();
+    let tenure = spent_tenure_as(None, (volume, registry), (false, false), Some(lapse));
+    (tenure.0, tenure.1)
 }
 
 /// [`spent_tenure`] over the reservation table `registry`. With `successor`, the tenure is the restart of that host,
 /// which the record names owner, under duties that hold that host's records. The third value is the reservation
-/// table as the tenure left it.
+/// table as the tenure left it. With `lapse`, the tenure's certification write meets that lapse.
 fn spent_tenure_as(
     successor: Option<crate::host::recover_tests::Identity>,
     (volume, registry): ((Shared, Media), crate::storage::gate_fixture::Control),
-    capture: bool,
-    early: bool,
+    (capture, early): (bool, bool),
+    lapse: Option<Lapse>,
 ) -> (
     Spent,
     (Shared, Media),
@@ -157,6 +190,11 @@ fn spent_tenure_as(
             duties.records = super::tests::records_for(identity.host);
         }
         let (store, storage) = (stage.store.clone(), stage.storage);
+        if let Some(Lapse::Arm(arm)) = lapse {
+            (0..3).for_each(|_| store.schedule(Arm::Pass));
+            store.schedule(arm);
+        }
+        let (mut meanwhile, mut designated) = (None, false);
         let stopped = Cell::new(None::<(u64, usize)>);
         let gets = RefCell::new(GetRun::new(&[1, 2, 3, 9]));
         let (mutated, got, ended) = (Cell::new(false), Cell::new(false), Cell::new(false));
@@ -202,6 +240,30 @@ fn spent_tenure_as(
                     held = held.max(owner.held_invalidations());
                 }
                 let exit = duties.turn(owner, now);
+                let confirmed = duties.open == Open::Confirming && duties.writing;
+                if lapse == Some(Lapse::Designation) && confirmed && !designated {
+                    designate_standby(&store);
+                    designated = true;
+                }
+                let opens = duties.lane.inline_mut().opens().len();
+                let goes_on = opens == 1 && !duties.writing && duties.open != Open::Stopped;
+                if goes_on && meanwhile.is_none() {
+                    let mut budget = WorkBudget::new(1 << 20);
+                    let direct = owner.invalidate(&object_key(9), 4, &mut budget).map(drop);
+                    let interval = owner.invalidate_interval(
+                        &object_key(9),
+                        absent_interval(),
+                        4,
+                        &mut budget,
+                    );
+                    let (interval, history) = (interval.map(drop), Err(InvalidateError::History));
+                    assert_eq!(
+                        (direct, interval),
+                        (history, history),
+                        "the latch stands on the turn that adopted the first open"
+                    );
+                    meanwhile = Some((direct, interval));
+                }
                 if duties.open == Open::Stopped && stopped.get().is_none() {
                     stopped.set(Some((now, commits(&store))));
                     let fencing = owner.coverage_mut().expect("the fencing");
@@ -244,6 +306,7 @@ fn spent_tenure_as(
             invalidate,
             absent,
             direct,
+            meanwhile,
             wire_sent: wired.get(),
             invalidated: acknowledged.get(),
             held,
@@ -262,7 +325,14 @@ fn spent_tenure_as(
 }
 
 fn assert_stopped_on_spent(spent: &Spent, attempts: u32, case: &str) {
-    assert_eq!(spent.opens, [Err(WriteRefused::Spent)], "{case}: one open");
+    assert_stopped(spent, &[Err(WriteRefused::Spent)], attempts, case);
+}
+
+/// Asserts that the tenure ran the opens `opens`, the last of which refused `Spent`, and stands as a spent stop
+/// does: the open stopped and the entry reading `spent`, every mutation refused `History` with no write behind the
+/// stop, and the hits served from the warm load.
+fn assert_stopped(spent: &Spent, opens: &[Result<bool, WriteRefused>], attempts: u32, case: &str) {
+    assert_eq!(spent.opens, opens, "{case}: the opens");
     assert_eq!(
         (spent.open, spent.observed.spent),
         (Open::Stopped, true),
@@ -355,6 +425,64 @@ fn a_spent_open_certifies_the_block_its_load_read_and_a_later_hole_in_it_holds_t
     );
 }
 
+/// The certified end and the reserved end of the record's last suffix.
+fn last_ends(store: &Shared) -> Option<(u64, u64)> {
+    let last = shard_record(store).ancestry.as_slice().last().copied();
+    last.map(|suffix| (suffix.certified, suffix.end))
+}
+
+/// A spent tenure over a record that certifies no block of the predecessor's suffix, under `lapse` at the open's
+/// certification write. The first open ends in `first`. On the turn that adopts it the tenure refuses the direct and
+/// the interval INVALIDATE of object 9, an absent key that the mutation latch alone refuses. The next round's open
+/// refuses `Spent` with the block certified, and the tenure stands as every spent stop does.
+fn assert_latched_behind(lapse: Lapse, first: WriteRefused, case: &str) {
+    let volume = spent_volume_certified(0);
+    let before = shard_record(&volume.0).attempts;
+    let (spent, (store, _)) = spent_tenure_lapsing(volume, lapse);
+    assert_eq!(
+        spent.opens.first(),
+        Some(&Err(first)),
+        "{case}: the first open"
+    );
+    let history = Err(InvalidateError::History);
+    assert_eq!(
+        spent.meanwhile,
+        Some((history, history)),
+        "{case}: the latch stands from the first open's adoption"
+    );
+    let opens = [Err(first), Err(WriteRefused::Spent)];
+    assert_stopped(&spent, &opens, before + 1, case);
+    assert_eq!(
+        last_ends(&store),
+        Some((LSN_LIMIT + 1, LSN_LIMIT + 1)),
+        "{case}: the block stands certified at the stop"
+    );
+}
+
+#[test]
+fn a_spent_open_whose_certification_the_store_refuses_sets_the_latch_and_refuses_an_invalidate_meanwhile()
+ {
+    let refused = WriteRefused::Store(StoreError::Refused(Refusal::Unsent));
+    assert_latched_behind(Lapse::Arm(Arm::Unsent), refused, "refused");
+}
+
+#[test]
+fn a_spent_open_whose_certification_reply_is_lost_sets_the_latch_and_refuses_an_invalidate_meanwhile()
+ {
+    let unknown = WriteRefused::Store(StoreError::Unknown);
+    for commit in [true, false] {
+        let lost = Lapse::Arm(Arm::Timeout { commit });
+        assert_latched_behind(lost, unknown, &format!("lost reply, commit {commit}"));
+    }
+}
+
+#[test]
+fn a_spent_open_whose_certification_loses_its_version_to_a_designation_sets_the_latch_and_the_next_round_settles_spent()
+ {
+    let lost = WriteRefused::Store(StoreError::Refused(Refusal::Condition));
+    assert_latched_behind(Lapse::Designation, lost, "designation");
+}
+
 /// The coverage page acknowledges object 8's INVALIDATE before any open, and the entry stands covered at the `Spent`
 /// stop and behind the restart's fence.
 #[test]
@@ -397,7 +525,7 @@ fn a_spent_refusal_settles_the_open_stopped_with_and_without_a_capture_policy_an
             for capture in [true, false] {
                 let mut duties = duties_on(&stage, capture);
                 (duties.open, duties.writing) = (Open::Opening, true);
-                duties.settle(Err(WriteRefused::Spent), Open::Opened, 0);
+                duties.settle((Err(WriteRefused::Spent), true), Open::Opened, 0);
                 let owed = (duties.capture.as_ref()).is_some_and(|capture| capture.publish_due);
                 assert_eq!(
                     (duties.open, duties.open_again, owed, duties.writing),
@@ -408,7 +536,7 @@ fn a_spent_refusal_settles_the_open_stopped_with_and_without_a_capture_policy_an
             }
             let mut chain = capture_duties_under(&stage, policy_every(1_000_000));
             (chain.open, chain.writing) = (Open::Opening, true);
-            chain.settle(Err(WriteRefused::Chain), Open::Opened, 0);
+            chain.settle((Err(WriteRefused::Chain), false), Open::Opened, 0);
             let owed = (chain.capture.as_ref()).is_some_and(|capture| capture.publish_due);
             assert_eq!(
                 (chain.open, chain.open_again, owed, chain.observed().spent),
@@ -666,7 +794,8 @@ fn a_takeover_behind_a_spent_stop_keeps_the_record_s_manifest_and_its_successor_
         let before = shard_record(&volume.0);
         assert_eq!(before.standby, Some(c_host()), "premise: C is named");
         let registry = crate::host::recover_tests::own_holds();
-        let (first, volume, registry) = spent_tenure_as(None, (volume, registry), capture, false);
+        let tenure = spent_tenure_as(None, (volume, registry), (capture, false), None);
+        let (first, volume, registry) = tenure;
         let case = format!("capture {capture}");
         assert_stopped_on_spent(&first, before.attempts + 1, &format!("{case}, the owner"));
         let stopped = shard_record(&volume.0);
@@ -679,7 +808,7 @@ fn a_takeover_behind_a_spent_stop_keeps_the_record_s_manifest_and_its_successor_
         );
         let standby = crate::host::recover_tests::Identity::standby();
         let (second, volume, _) =
-            spent_tenure_as(Some(standby), (volume, registry), capture, false);
+            spent_tenure_as(Some(standby), (volume, registry), (capture, false), None);
         assert_stopped_on_spent(
             &second,
             written.attempts + 1,

@@ -3848,6 +3848,7 @@ fn a_tenure_over_a_full_chain_publishes_past_it_and_then_opens_its_suffix() {
             (&s, &[]),
             open_bounds()
         )
+        .0
         .map(|_| ()),
         Err(WriteRefused::Chain),
         "a full chain refuses the tenure's own suffix"
@@ -3878,6 +3879,7 @@ fn a_tenure_over_a_full_chain_publishes_past_it_and_then_opens_its_suffix() {
         (&s, &[]),
         open_bounds(),
     )
+    .0
     .unwrap();
     assert!(opened, "the emptied chain admits the tenure's suffix");
     let mine = suffix(session, 40, 40, 44);
@@ -3913,6 +3915,7 @@ fn open_suffix_reserves_up_to_the_last_lsn() {
         (&s, &[]),
         open_bounds(),
     )
+    .0
     .expect("a reservation step past the last LSN is cut to the end the record admits");
     assert!(opened);
     let mine = suffix(SESSION, cut, cut, LSN_LIMIT + 1);
@@ -3937,7 +3940,7 @@ fn a_successor_behind_a_chain_that_ends_at_the_last_lsn_opens_no_suffix() {
         let mut possible = PossiblyNamed::new((shard(), session), layout, Some(prior()));
         let current = read(&mut host);
         let requests = store.0.borrow().requests(&Key::Shard(shard()));
-        let opened = open_suffix(&mut host, &mut possible, (current, own), (&s, &[]), bounds);
+        let opened = open_suffix(&mut host, &mut possible, (current, own), (&s, &[]), bounds).0;
         let opened = opened.map(|(read, opened)| (read.value().ancestry, opened));
         let sent = store.0.borrow().requests(&Key::Shard(shard())) - requests;
         let head = s.with_suffix(|log| log.head());
@@ -3993,7 +3996,7 @@ fn spent_open(
     let version = current.version();
     let requests = store.0.borrow().requests(&Key::Shard(shard()));
     let bounds = open_bounds();
-    let opened = open_suffix(&mut host, &mut possible, (current, own), (&s, ends), bounds);
+    let opened = open_suffix(&mut host, &mut possible, (current, own), (&s, ends), bounds).0;
     let opened = opened.map(|(read, opened)| (read.value().ancestry, opened));
     let sent = store.0.borrow().requests(&Key::Shard(shard())) - requests;
     let stored = read(&mut client(&store));
@@ -4080,6 +4083,119 @@ fn the_spent_check_reads_the_cut_and_follows_the_tenure_check_and_the_certificat
     );
 }
 
+/// One opening as [`spent_open`] runs it, whose first store request, the certification write where `ends` names an
+/// end to raise, meets `arm`: the result with its read dropped, the opening's decision, and the stored ancestry if
+/// the record's version moved.
+fn spent_decision(
+    record: ShardRecord,
+    (attached, layout): (u64, Layout),
+    (ends, arm): (&[(u64, u64)], Option<crate::storage::store::sim::Arm>),
+) -> (
+    Result<bool, WriteRefused>,
+    bool,
+    Option<crate::failover::records::Ancestry>,
+) {
+    let s = suffix_storage();
+    s.set_attached_pair((shard(), attached)).unwrap();
+    s.set_block_write(crate::storage::device::BlockWrite::Atomic)
+        .unwrap();
+    let store = Shared::new();
+    client(&store).create_shard(record).unwrap();
+    let own = Target {
+        attempts: record.attempts,
+        ..own()
+    };
+    let mut host = client(&store);
+    let mut possible = PossiblyNamed::new((shard(), SESSION + 2), layout, record.checkpoint);
+    let current = read(&mut host);
+    let version = current.version();
+    if let Some(arm) = arm {
+        store.schedule(arm);
+    }
+    let (opened, spent) = open_suffix(
+        &mut host,
+        &mut possible,
+        (current, own),
+        (&s, ends),
+        open_bounds(),
+    );
+    let stored = read(&mut client(&store));
+    let moved = (stored.version() != version).then(|| stored.value().ancestry);
+    (opened.map(|(_, opened)| opened), spent, moved)
+}
+
+/// The opening returns its decision that the record leaves no LSN for a suffix of the tenure beside its result. The
+/// decision reads `true` beside `Spent` and beside a certification write that the store refused or left
+/// unanswered, with or without the commit. It reads `false` beside a tenure, a layout and a manifest refusal over
+/// the same exhausted record, and beside an opening over a record with one LSN left.
+#[test]
+fn the_opening_returns_its_spent_decision_beside_a_failed_certification_and_false_ahead_of_its_checks()
+ {
+    use crate::failover::records::Ancestry;
+    use crate::storage::LSN_LIMIT;
+    use crate::storage::store::sim::Arm;
+    use crate::storage::store::{Refusal, StoreError};
+    let session = SESSION + 2;
+    let end = LSN_LIMIT + 1;
+    let uncertified = Ancestry::new(&[suffix(SESSION, end - 4, end - 2, end)]).unwrap();
+    let certified = Ancestry::new(&[suffix(SESSION, end - 4, end, end)]).unwrap();
+    let behind = ShardRecord {
+        attempts: 2,
+        checkpoint: Some(prior()),
+        cut: end - 4,
+        ancestry: uncertified,
+        ..record()
+    };
+    let loaded = *suffix_set(2).layout();
+    let ends = [(SESSION, end)];
+    let unsent = WriteRefused::Store(StoreError::Refused(Refusal::Unsent));
+    let unknown = WriteRefused::Store(StoreError::Unknown);
+    for (arm, result, moved) in [
+        (None, WriteRefused::Spent, Some(certified)),
+        (Some(Arm::Unsent), unsent, None),
+        (
+            Some(Arm::Timeout { commit: true }),
+            unknown,
+            Some(certified),
+        ),
+        (Some(Arm::Timeout { commit: false }), unknown, None),
+    ] {
+        let opened = spent_decision(behind, (session, loaded), (&ends, arm));
+        assert_eq!(
+            opened,
+            (Err(result), true, moved),
+            "{arm:?}: the decision stands beside the certification's result"
+        );
+    }
+    let wider = Layout {
+        units: loaded.units + 1,
+        ..loaded
+    };
+    let past = ShardRecord {
+        checkpoint: Some(named(loaded.slots, 0)),
+        ..behind
+    };
+    for (record, tenure, refusal) in [
+        (behind, (session + 2, loaded), WriteRefused::Tenure),
+        (behind, (session, wider), WriteRefused::Layout),
+        (past, (session, loaded), WriteRefused::Manifest),
+    ] {
+        let opened = spent_decision(record, tenure, (&ends, None));
+        assert_eq!(
+            opened,
+            (Err(refusal), false, None),
+            "{refusal:?}: a record that failed a check gives no decision"
+        );
+    }
+    let one_left = ShardRecord {
+        cut: LSN_LIMIT,
+        ancestry: Ancestry::new(&[]).unwrap(),
+        ..behind
+    };
+    let opened = spent_decision(one_left, (session, loaded), (&[], None));
+    assert_eq!((opened.0, opened.1), (Ok(true), false), "one LSN left");
+}
+
 #[test]
 fn an_own_suffix_that_ends_at_the_last_lsn_opens_past_the_spent_check() {
     use crate::storage::LSN_LIMIT;
@@ -4100,7 +4216,8 @@ fn an_own_suffix_that_ends_at_the_last_lsn_opens_past_the_spent_check() {
         (current, own),
         (&s, &[]),
         open_bounds(),
-    );
+    )
+    .0;
     let opened = opened.map(|(read, opened)| (read.value().ancestry, opened));
     let sent = store.0.borrow().requests(&Key::Shard(shard())) - requests;
     let chain = crate::failover::records::Ancestry::new(&[mine]).unwrap();
@@ -4135,6 +4252,7 @@ fn open_suffix_over_a_storage_with_no_verdict_sends_no_request_and_leaves_the_re
             (&s, &[(predecessor.session, 4)]),
             open_bounds(),
         )
+        .0
         .expect("the open returns a read under either verdict");
         let requests = store.0.borrow().requests(&Key::Shard(shard()));
         let recorded = s.with_suffix(|log| log.recorded());
@@ -5496,7 +5614,8 @@ fn an_opening_over_an_earlier_tenures_read_and_set_is_refused_on_a_later_tenures
             current,
             (&earlier, &[]),
             open_bounds(),
-        );
+        )
+        .0;
         let (retained, opened) = opened.expect("premise: the earlier tenure opens its suffix");
         assert!(opened, "premise: the earlier tenure's log opens");
         let mine = suffix(SESSION, 40, 40, 44);
@@ -5509,7 +5628,8 @@ fn an_opening_over_an_earlier_tenures_read_and_set_is_refused_on_a_later_tenures
             (retained.clone(), own()),
             (&later, &[]),
             open_bounds(),
-        );
+        )
+        .0;
         assert_eq!(refused.map(|_| ()), Err(WriteRefused::Tenure), "{write:?}");
         assert_eq!(record_state(&store, shard()), before, "{write:?}");
         assert_eq!(log_state(&later), (false, suffix(0, 0, 0, 0)), "{write:?}");
@@ -5519,7 +5639,8 @@ fn an_opening_over_an_earlier_tenures_read_and_set_is_refused_on_a_later_tenures
             (retained.clone(), own()),
             (&later, &[(SESSION, 42)]),
             open_bounds(),
-        );
+        )
+        .0;
         assert_eq!(refused.map(|_| ()), Err(WriteRefused::Tenure), "{write:?}");
         assert_eq!(record_state(&store, shard()), before, "{write:?}");
         assert_eq!(log_state(&later), (false, suffix(0, 0, 0, 0)), "{write:?}");
@@ -5531,7 +5652,8 @@ fn an_opening_over_an_earlier_tenures_read_and_set_is_refused_on_a_later_tenures
             (retained.clone(), own()),
             (&elsewhere, &[]),
             open_bounds(),
-        );
+        )
+        .0;
         assert_eq!(refused.map(|_| ()), Err(WriteRefused::Tenure), "{write:?}");
         assert_eq!(record_state(&store, shard()), before, "{write:?}");
         assert_eq!(
@@ -5546,7 +5668,8 @@ fn an_opening_over_an_earlier_tenures_read_and_set_is_refused_on_a_later_tenures
             (retained, own()),
             (&later, &[]),
             open_bounds(),
-        );
+        )
+        .0;
         assert!(control.expect("the control opens").1, "{write:?}");
         assert_eq!(log_state(&later), (true, mine), "{write:?}");
     }
@@ -5567,7 +5690,8 @@ fn a_later_storage_that_publishes_the_earlier_pair_opens_the_earlier_tenures_rea
             current,
             (&earlier, &[]),
             open_bounds(),
-        );
+        )
+        .0;
         let (retained, _) = opened.expect("premise: the earlier tenure opens its suffix");
         let later = attached_as(write, Some((shard(), SESSION)));
         let before = record_state(&store, shard());
@@ -5577,7 +5701,8 @@ fn a_later_storage_that_publishes_the_earlier_pair_opens_the_earlier_tenures_rea
             (retained, own()),
             (&later, &[]),
             open_bounds(),
-        );
+        )
+        .0;
         let opened = reopened.expect("the earlier pair admits the open").1;
         assert!(opened, "{write:?}: the earlier pair opens the log");
         assert_eq!(record_state(&store, shard()), before, "{write:?}");
@@ -5607,7 +5732,8 @@ fn an_opening_with_a_set_and_a_record_of_another_shard_is_refused() {
             (current.clone(), own()),
             (&attached, &[]),
             open_bounds(),
-        );
+        )
+        .0;
         assert_eq!(refused.map(|_| ()), Err(WriteRefused::Tenure), "{write:?}");
         assert_eq!(record_state(&store, other), before, "{write:?}");
         assert_eq!(
@@ -5622,7 +5748,8 @@ fn an_opening_with_a_set_and_a_record_of_another_shard_is_refused() {
             (current, own()),
             (&matching, &[]),
             open_bounds(),
-        );
+        )
+        .0;
         assert!(control.expect("the control opens").1, "{write:?}");
         assert_eq!(
             log_state(&matching),
@@ -5650,7 +5777,8 @@ fn an_opening_under_the_attached_pair_over_a_read_its_set_does_not_hold_is_refus
             (foreign, own()),
             (&attached, &[]),
             open_bounds(),
-        );
+        )
+        .0;
         assert_eq!(refused.map(|_| ()), Err(WriteRefused::Tenure), "{write:?}");
         assert_eq!(format!("{possible:?}"), set, "{write:?}: the set stays");
         assert_eq!(record_state(&store, other), before, "{write:?}");
@@ -5682,7 +5810,8 @@ fn an_opening_under_the_attached_pair_over_its_own_suffix_under_another_owners_t
             current,
             (&earlier, &[]),
             open_bounds(),
-        );
+        )
+        .0;
         let (retained, _) = opened.expect("premise: the tenure reserves its suffix");
         let mine = suffix(SESSION, 40, 40, 44);
         assert_eq!(retained.value().ancestry.as_slice(), &[mine], "premise");
@@ -5696,7 +5825,8 @@ fn an_opening_under_the_attached_pair_over_its_own_suffix_under_another_owners_t
             (retained.clone(), other_owner),
             (&unused, &[]),
             open_bounds(),
-        );
+        )
+        .0;
         assert_eq!(refused.map(|_| ()), Err(WriteRefused::Tenure), "{write:?}");
         assert_eq!(format!("{possible:?}"), set, "{write:?}: the set stays");
         assert_eq!(record_state(&store, shard()), before, "{write:?}");
@@ -5711,7 +5841,8 @@ fn an_opening_under_the_attached_pair_over_its_own_suffix_under_another_owners_t
             (retained, own()),
             (&unused, &[]),
             open_bounds(),
-        );
+        )
+        .0;
         assert!(control.expect("the control opens").1, "{write:?}");
         assert_eq!(record_state(&store, shard()), before, "{write:?}");
         assert_eq!(log_state(&unused), (true, mine), "{write:?}");
@@ -5735,7 +5866,8 @@ fn an_opening_on_a_storage_with_a_verdict_and_no_attached_pair_is_refused() {
             (current.clone(), own()),
             (&bare, &[]),
             open_bounds(),
-        );
+        )
+        .0;
         assert_eq!(refused.map(|_| ()), Err(WriteRefused::Tenure), "{write:?}");
         assert_eq!(record_state(&store, shard()), before, "{write:?}");
         assert_eq!(log_state(&bare), (false, suffix(0, 0, 0, 0)), "{write:?}");
@@ -5746,7 +5878,8 @@ fn an_opening_on_a_storage_with_a_verdict_and_no_attached_pair_is_refused() {
             (current, own()),
             (&bare, &[]),
             open_bounds(),
-        );
+        )
+        .0;
         assert!(control.expect("the control opens").1, "{write:?}");
     }
 }
@@ -5779,7 +5912,8 @@ fn an_opening_over_a_later_tenures_read_and_set_is_refused_on_an_earlier_tenures
                 (current.clone(), second),
                 (&attached, &[]),
                 open_bounds(),
-            );
+            )
+            .0;
             let refused = refused.map(|_| ());
             assert_eq!(refused, Err(WriteRefused::Tenure), "{write:?} {earlier:#x}");
             let after = record_state(&store, shard());
@@ -5794,7 +5928,8 @@ fn an_opening_over_a_later_tenures_read_and_set_is_refused_on_an_earlier_tenures
             (current, second),
             (&matching, &[]),
             open_bounds(),
-        );
+        )
+        .0;
         assert!(control.expect("the control opens").1, "{write:?}");
         assert_eq!(
             log_state(&matching),
@@ -5819,7 +5954,8 @@ fn an_opening_over_the_log_its_tenure_opened_returns_unopened_with_no_request() 
             current,
             (&attached, &[]),
             open_bounds(),
-        );
+        )
+        .0;
         let (retained, opened) = first.expect("premise: the tenure opens its suffix");
         assert!(opened, "premise: the log opens");
         let before = (record_state(&store, shard()), log_state(&attached));
@@ -5830,7 +5966,8 @@ fn an_opening_over_the_log_its_tenure_opened_returns_unopened_with_no_request() 
             (retained, own()),
             (&attached, &[]),
             open_bounds(),
-        );
+        )
+        .0;
         let (_, opened) = again.expect("the open over the tenure's open log is unrefused");
         assert!(!opened, "{write:?}: the call opens nothing");
         let after = (record_state(&store, shard()), log_state(&attached));
@@ -5878,7 +6015,8 @@ fn an_opening_over_an_own_suffix_that_starts_below_the_cut_is_refused_with_the_l
                 (current, own()),
                 (&attached, &[]),
                 open_bounds(),
-            );
+            )
+            .0;
             let opened = opened.map(|(_, opened)| opened);
             let after = (record_state(&store, shard()), log_state(&attached));
             let case = format!("{write:?}, busy {busy}, start {start}");
@@ -5947,7 +6085,8 @@ fn an_opening_refused_for_its_layout_or_its_checkpoints_coordinates_certifies_no
                 (current, second),
                 (&attached, &ends),
                 open_bounds(),
-            );
+            )
+            .0;
             let opened = opened.map(|(read, opened)| (read.value().ancestry, opened));
             let after = (record_state(&store, shard()), log_state(&attached));
             let case = format!("{write:?}, {refused:?}");
@@ -6015,7 +6154,8 @@ fn an_opening_over_a_checkpoint_whose_coordinates_do_not_fit_the_layout_reserves
                 (current, own()),
                 (&attached, &[]),
                 open_bounds(),
-            );
+            )
+            .0;
             let opened = opened.map(|(_, opened)| opened);
             let after = (record_state(&store, shard()), log_state(&attached));
             let reserved = chain.len();
@@ -6095,7 +6235,8 @@ fn an_opening_under_a_layout_the_attached_volume_does_not_admit_is_refused_befor
                 (current.clone(), own()),
                 (&attached, &[]),
                 open_bounds(),
-            );
+            )
+            .0;
             let opened = opened.map(|(_, opened)| opened);
             assert_eq!(opened, Err(WriteRefused::Layout), "{write:?} {row}");
             let after = (record_state(&store, shard()), log_state(&attached));
@@ -6116,7 +6257,8 @@ fn an_opening_under_a_layout_the_attached_volume_does_not_admit_is_refused_befor
                 (current, own()),
                 (&admitting, &[]),
                 open_bounds(),
-            );
+            )
+            .0;
             let control = control.map(|(_, opened)| opened);
             assert_eq!(control, Ok(true), "{write:?} {row}: the control opens");
         }
@@ -6211,7 +6353,8 @@ fn an_opening_over_the_tenures_open_log_is_unrefused_once_the_cut_passed_its_suf
             current,
             (&attached, &[]),
             open_bounds(),
-        );
+        )
+        .0;
         let (retained, opened) = first.expect("premise: the tenure opens its suffix");
         assert!(opened, "premise: the log opens");
         let own_suffix = suffix(SESSION, 40, 40, 44);
@@ -6250,7 +6393,8 @@ fn an_opening_over_the_tenures_open_log_is_unrefused_once_the_cut_passed_its_suf
             (published, own()),
             (&attached, &[]),
             open_bounds(),
-        );
+        )
+        .0;
         assert_eq!(again.map(|(_, opened)| opened), Ok(false), "{write:?}");
         let after = (record_state(&store, shard()), log_state(&attached));
         assert_eq!(after, (before, (true, own_suffix)), "{write:?}");
@@ -6281,7 +6425,7 @@ fn a_second_opening_after_a_publish_at_the_reserved_end_reserves_nothing_and_the
         let mut host = client(&store);
         let mut possible = PossiblyNamed::new((shard(), SESSION), layout, Some(prior()));
         let current = (read(&mut host), own());
-        let first = open_suffix(&mut host, &mut possible, current, (&attached, &[]), bounds);
+        let first = open_suffix(&mut host, &mut possible, current, (&attached, &[]), bounds).0;
         let (retained, opened) = first.expect("premise: the tenure opens its suffix");
         let end = 40 + step;
         assert!(opened, "premise: {case}: the log opens");
@@ -6328,7 +6472,8 @@ fn a_second_opening_after_a_publish_at_the_reserved_end_reserves_nothing_and_the
             (published.clone(), own()),
             (&attached, &[]),
             bounds,
-        );
+        )
+        .0;
         let second = again.map(|(read, opened)| (*read.value(), opened));
         let after = (record_state(&store, shard()), log_state(&attached));
         let (stepped, due) = suffix_step(
@@ -6359,7 +6504,8 @@ fn a_second_opening_after_a_publish_at_the_reserved_end_reserves_nothing_and_the
             (started, target),
             (&later, &[]),
             bounds,
-        );
+        )
+        .0;
         let opening =
             opening.map(|(read, opened)| (read.value().ancestry.as_slice().to_vec(), opened));
         let (kept, handoff, admitted, mine) = if step == region {
@@ -6431,7 +6577,8 @@ fn an_opening_over_an_own_suffix_longer_than_the_delta_region_is_refused_before_
                 (current, own()),
                 (&attached, ends),
                 open_bounds(),
-            );
+            )
+            .0;
             let opened = opened.map(|(read, opened)| (read.value().ancestry, opened));
             let after = (record_state(&store, shard()), log_state(&attached));
             let case = format!("{write:?}, {over} past the region, ends {ends:?}");

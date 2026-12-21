@@ -53,7 +53,9 @@ pub struct Observed {
     pub roll_due: Option<bool>,
     /// A planned same-host restart runs.
     pub roll_active: Option<bool>,
-    /// `spent` is `true` when `WriteRefused::Spent` stops the tenure's suffix open.
+    /// `spent` is `true` once the tenure's suffix open stands stopped behind an opening's decision that the record
+    /// leaves no LSN for a suffix of the tenure: on `WriteRefused::Spent`, or on a stop that followed a certification
+    /// write that failed under that decision.
     pub spent: bool,
 }
 

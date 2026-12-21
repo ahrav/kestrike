@@ -31,6 +31,13 @@
 //! withdrawn ends the tenure with [`Rerun::Withdrawn`]: the client issues no further request, so the next
 //! incarnation opens one from the durable watermark.
 //!
+//! An Open's completion carries the opening's decision that the record leaves no LSN for a suffix of the tenure
+//! ([`Done::Open`]). The turn that adopts a completion under that decision sets the owner's mutation latch,
+//! whatever the opening's certification write returned, and each later adoption sets it again. The opening certifies
+//! the predecessor ends before it refuses `Spent`, which stops the open. A certification write the store refused or
+//! left unanswered returns the open to its View with the latch set, and the next Open sends the certification
+//! writes the viewed record still lacks and no other request before it refuses `Spent`.
+//!
 //! The record view runs once per view period: the duties snapshot the last Report the authority evaluated and the
 //! last listing, then submit a [`Job::View`]. Its completion feeds [`Owner::observe_shard_view`], refreshes the
 //! freshness clock or marks a failed read, using the view's send time on the serving clock for either outcome, and
@@ -491,7 +498,9 @@ pub struct Duties<'l, S, L, P: Platform> {
     rolling: Option<Box<roll::Roll>>,
     /// The open settled with the log closed; the next committed Publish runs the open again.
     open_again: bool,
-    /// `settle` sets it together with `Open::Stopped` when the opening returned [`WriteRefused::Spent`].
+    /// `settle` sets it when the opening decided that the record leaves no LSN for a suffix of the tenure, beside
+    /// [`WriteRefused::Spent`], which stops the open, and beside a failed certification, behind which the open runs
+    /// again. Once set it stays set, and each turn that adopts a completion sets the owner's mutation latch under it.
     spent: bool,
 }
 
@@ -839,16 +848,21 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                     self.resettled(possible, confirmed);
                 } else {
                     self.returned(possible);
-                    self.settle(confirmed.map(|read| (read, false)), Open::Opening, now);
+                    let confirmed = confirmed.map(|read| (read, false));
+                    self.settle((confirmed, false), Open::Opening, now);
                 }
                 if ended {
                     return Some(Exit::Rerun(Rerun::Withdrawn));
                 }
             }
-            Done::Open { possible, opened } => {
+            Done::Open {
+                possible,
+                opened,
+                spent,
+            } => {
                 self.returned(possible);
                 let ended = write_withdrew(owner, &opened, now);
-                self.settle(opened, Open::Opened, now);
+                self.settle((opened, spent), Open::Opened, now);
                 if ended {
                     return Some(Exit::Rerun(Rerun::Withdrawn));
                 }
@@ -1245,13 +1259,22 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     }
 
     /// In `Open::Confirming` or `Open::Opening`, an acknowledged write replaces `self.read` and clears `self.unsettled`.
+    ///
+    /// `spent` is the decision of the job's opening that the record leaves no LSN for a suffix of the tenure
+    /// ([`Done::Open`]), and `false` for a Confirm. It sets `self.spent` in every state of the open and whatever
+    /// `written` holds, so the turn that adopts the completion sets the owner's mutation latch. `WriteRefused::Spent`
+    /// then stops the open. A store error beside the decision is a certification the store refused or left
+    /// unanswered: the open runs again from the next view as after every such error, and its next Open sends the
+    /// certification writes the record still lacks and nothing else, since an opening under the decision places no
+    /// log and requests no reservation.
     fn settle(
         &mut self,
-        written: Result<(Read<ShardRecord>, bool), WriteRefused>,
+        (written, spent): (Result<(Read<ShardRecord>, bool), WriteRefused>, bool),
         next: Open,
         now: u64,
     ) {
         self.writing = false;
+        self.spent |= spent;
         if !matches!(self.open, Open::Confirming | Open::Opening) {
             return;
         }
