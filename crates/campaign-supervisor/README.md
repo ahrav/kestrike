@@ -94,7 +94,8 @@ reboot, and start the scope again. `Delegate=` applies when the
 user manager starts, and with lingering enabled a logout does not stop it, so
 logging out and in is not enough.
 
-Run every `campaign` command below from that shell. The scope belongs to
+Run every `campaign` command below from that shell; the commands of
+[Run one seed](#run-one-seed) run from any shell. The scope belongs to
 your systemd user manager. `loginctl enable-linger` keeps the user manager
 running after you log out. Without it, systemd stops the user manager after
 your last session ends, and the scope and everything in it stop too. For
