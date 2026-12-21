@@ -16,7 +16,7 @@ fn a_rename_over_the_path_during_the_record_keeps_the_raise_out_of_the_other_fil
 
     use crate::bind::record_step::{RecordStep, SCRIPT, Script};
 
-    let directory = crate::scratch::own_dir(&temp_base(), "watermark-reopen", 0o777);
+    let directory = crate::scratch::own_dir(&temp_base(), "watermark-reopen", 0o700);
     let (path, other) = (directory.join("mark"), directory.join("other"));
     let ours_key = Key::Page(Shard::new(1).unwrap(), 0);
     let theirs_key = Key::Page(Shard::new(2).unwrap(), 0);
@@ -106,7 +106,7 @@ fn a_rename_over_the_path_during_the_reload_refuses_the_reload() {
 
     use crate::bind::record_step::{RecordStep, SCRIPT, Script};
 
-    let directory = crate::scratch::own_dir(&temp_base(), "watermark-reload", 0o777);
+    let directory = crate::scratch::own_dir(&temp_base(), "watermark-reload", 0o700);
     let (path, other) = (directory.join("mark"), directory.join("other"));
     let marked = |shard, version| {
         let mut mark = Watermark::default();

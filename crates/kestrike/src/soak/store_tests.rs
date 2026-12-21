@@ -378,8 +378,12 @@ fn a_failed_lookup_of_the_log_s_user_at_the_seed_arm_refuses_the_open_and_seeds_
     OWNER_ERRNO.set(Some(libc::ENOENT));
     let refused = volume_session(&mut lock, "vol-0a").unwrap_err();
     assert_eq!(OWNER_ERRNO.take(), None, "the seed arm ran the lookup");
+    // The refusal carries the lookup's own error, as the operating system words the scripted errno.
+    let lookup = std::io::Error::from_raw_os_error(libc::ENOENT).to_string();
     assert!(
-        refused.starts_with("soak watermark: ") && !refused.contains(RESTORE),
+        refused.starts_with("soak watermark: ")
+            && refused.contains(&lookup)
+            && !refused.contains(RESTORE),
         "{refused}"
     );
     let stands = (fs::read(&watermark).unwrap(), file());
@@ -4237,7 +4241,14 @@ fn a_reset_over_a_whole_staged_watermark_beside_an_unmarked_format_3_log_unlinks
             seen.borrow_mut().push(names(&listed));
         }
     };
-    let (ended, _) = scripted_run(&[], observe, || emptied(&mut lock, &[]));
+    let (ended, reached) = scripted_run(&[], observe, || emptied(&mut lock, &[]));
+    // The reset looks names up, unlinks and syncs directories: it reaches no step of a record's write.
+    let written = |step: &RecordStep| {
+        use RecordStep::{Create, FileSync, Link, Rename, Write};
+        matches!(step, Create | Write | FileSync | Link | Rename)
+    };
+    let wrote = reached.iter().any(|(step, _)| written(step));
+    assert!(!wrote, "the reset's steps: {reached:?}");
     assert_eq!(
         ended,
         Ok(3),

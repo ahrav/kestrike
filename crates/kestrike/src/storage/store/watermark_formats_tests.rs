@@ -487,21 +487,21 @@ fn body_of_free() -> [u8; BODY] {
 
 /// The decode returns each mark's slot index for a file of the format this build writes in place, which a reload
 /// keeps for in-place raises, and no index for a file of the other format it reads, which a reload replaces
-/// whole. The two committed files hold the same marks; the marks of a file fill a prefix of its slots, so the
-/// indices of the written format's file are the slots below its number of marks, one each.
+/// whole. The two committed files hold the same marks. The committed file of the written format is this
+/// build's encoding of them, as the case on that file holds, and an encoding lays its marks in key order from
+/// the first slot, so each key's index there is its place in key order.
 #[test]
 fn the_decode_keeps_slot_indices_for_a_file_of_the_written_format_alone() {
     let marks = committed().len();
     for file in [V2, V3] {
         let (decoded, indices, _, version) = Watermark::decode_slots(file).unwrap();
         assert_eq!(decoded.marks.len(), marks, "format {version}: its marks");
-        let mut slots: Vec<usize> = indices.into_values().collect();
-        slots.sort_unstable();
-        let kept: Vec<usize> = match version == FORMAT {
-            true => (0..marks).collect(),
+        let slots: Vec<(Entry, usize)> = indices.into_iter().collect();
+        let kept: Vec<(Entry, usize)> = match version == FORMAT {
+            true => decoded.marks.keys().copied().zip(0..).collect(),
             false => Vec::new(),
         };
-        assert_eq!(slots, kept, "format {version}: the slot indices kept");
+        assert_eq!(slots, kept, "format {version}: each key's slot index");
     }
 }
 
@@ -1054,13 +1054,14 @@ fn the_reload_of_the_largest_format_3_file_that_loads_keeps_every_mark_in_a_tabl
     assert!(expected.encode() == Err(CodecError::Length));
 }
 
-/// The sweep of an open holds a staged watermark's bytes no longer than their decode: it frees them, and the
-/// watermark they decode to, ahead of its load of the log beside them. The staged file and the log here hold one
+/// The sweep of an open holds a staged watermark's bytes no longer than their decode: it frees them ahead of
+/// its load of the log beside them. The staged file and the log here hold one
 /// mark each in a table of 131,071 slots, 8 MiB a file, so a sweep that kept the staged bytes through the log's
 /// load would hold both files at once. The thread's peak of live bytes during the sweep is held against that
 /// sum, a bound the two files' lengths give, and against no figure of one run: it stays below the sum where the
-/// staged bytes are freed first and reaches it where they are not. The sweep removes the staged file, whose
-/// marks the log beside it answers for by loading.
+/// staged bytes are freed first and reaches it where they are not. The case reads the staged bytes alone: the
+/// watermark they decode to holds one mark, too little for this bound to see. The sweep removes the staged
+/// file, whose marks the log beside it answers for by loading.
 #[test]
 fn the_sweep_holds_a_marked_staged_watermark_no_longer_than_its_decode() {
     use std::os::fd::AsFd;
@@ -1253,9 +1254,10 @@ fn a_crash_or_a_failure_inside_the_reload_s_record_leaves_a_whole_file_that_load
     // staging name to it only then: one cut inside its first slot and one still empty, as a stop inside the
     // write leaves them in a build whose record writer creates its staging file by name, a whole file of no
     // mark, and a whole file of another log's mark, which the log holds none of and no load may take for the
-    // log's. Each with whether the sweep of an open takes the staged file away, and whether it syncs the log
-    // on the way: it keeps a file that is not empty and does not decode, and it takes a file that holds marks
-    // away only behind a load and a sync of the log beside it.
+    // log's. Each with whether the sweep of an open takes the staged file away, and whether it reaches its
+    // file sync on the way, the one step by which a sweep syncs a file, which is the log's (the order of that
+    // sync and the unlink is held by the sweep's own cases): it keeps a file that is not empty and does not
+    // decode, and it takes a file that holds marks away only behind a load and a sync of the log beside it.
     let mut foreign = Watermark::default();
     let page = Key::Page(shard(9), 0);
     let theirs = (Version::new(5).unwrap(), (7, 0));
@@ -1302,7 +1304,7 @@ fn a_crash_or_a_failure_inside_the_reload_s_record_leaves_a_whole_file_that_load
         let log_synced = (reached.iter()).any(|(step, _)| *step == RecordStep::FileSync);
         assert_eq!(
             log_synced, synced,
-            "{what}: whether the sweep synced the log"
+            "{what}: whether the sweep reached its file sync"
         );
         if removed {
             assert_eq!(kept, 0, "{what}: the entries the sweep kept");
