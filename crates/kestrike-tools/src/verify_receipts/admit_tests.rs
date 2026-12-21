@@ -1,6 +1,7 @@
 //! Each case that calls `planted` reads a scratch top that holds the registry of the checkout
-//! this crate stands in, whose root is two directories above `CARGO_MANIFEST_DIR`, beside that
-//! checkout's inventory and catalog with the case's edits.
+//! this crate stands in, whose root is two directories above `CARGO_MANIFEST_DIR`, beside the
+//! inventory and the catalog that the case gives it, most often that checkout's with the
+//! case's edits.
 //! A sparse catalog keeps the scratch directory small at both `READ_LIMIT` and `READ_LIMIT + 1`.
 //! The cases of a citation's place read the checkout itself.
 //! The case of the `saved-join-only` list and the case of the `blocked` mapping read a scratch
@@ -584,8 +585,9 @@ fn each_citation_of_the_checkout_is_placed_in_one_target_or_is_a_checker_s_case(
     }
 }
 
-/// An `evidence-quint` upload step up to its path list, with the name and the `path: |` line the
-/// admission reads, in the committed workflow's form and at its indentation.
+/// A stand-in for the `evidence-quint` upload step up to its path list: the name and the
+/// `path: |` line, which the admission reads, in the committed workflow's form and at its
+/// indentation.
 const AHEAD_OF_LIST: &str = "      - name: Evidence
         uses: actions/upload-artifact@v4
         with:
@@ -595,9 +597,9 @@ const AHEAD_OF_LIST: &str = "      - name: Evidence
           path: |
 ";
 
-/// What stands behind the path list in the committed workflow, at its indentation: the step's
-/// next key, and the step that uploads the raw shards of a refused judgment, whose own path is
-/// the shards directory.
+/// A stand-in for what stands behind the path list in the committed workflow: a next key of
+/// the step at the `path` key's indentation, and a later step that uploads the raw shards of a
+/// refused judgment, whose own path is the shards directory.
 const BEHIND_LIST: &str = "          retention-days: 90
       - name: Raw shards of a refused judgment
         uses: actions/upload-artifact@v4
@@ -609,18 +611,24 @@ const BEHIND_LIST: &str = "          retention-days: 90
 ";
 
 /// A workflow whose `evidence-quint` upload lists each of `paths` below the join's evidence
-/// directory, as [`listed_workflow`] writes a list.
+/// directory, as [`listed_workflow`] writes a list, with [`BEHIND_LIST`] behind the list also
+/// where `paths` holds no path.
 fn quint_workflow(paths: &[&str]) -> String {
     let list: String = paths
         .iter()
         .map(|path| format!("${{{{ steps.prepare.outputs.path }}}}/{path}\n"))
         .collect();
-    listed_workflow(&list)
+    let mut workflow = listed_workflow(&list);
+    if paths.is_empty() {
+        workflow.push_str(BEHIND_LIST);
+    }
+    workflow
 }
 
-/// A workflow whose `evidence-quint` upload lists the text `list`, each of its lines at the
-/// committed list's indentation. A list that ends with a newline has [`BEHIND_LIST`] behind
-/// it, and a list that ends with none ends the file.
+/// A workflow whose `evidence-quint` upload lists the text `list`, with the committed list's
+/// indentation ahead of each of its lines, so a line that opens with blanks stands deeper
+/// than that list. A list that ends with a newline has [`BEHIND_LIST`] behind it, and a list
+/// that ends with none ends the file.
 fn listed_workflow(list: &str) -> String {
     let mut workflow = AHEAD_OF_LIST.to_owned();
     for line in list.split_inclusive('\n') {
@@ -745,18 +753,24 @@ fn the_admission_lists_the_quint_records_as_saved_join_only_until_the_upload_lis
 /// expression or one behind a name holds the string and whether or not that expression ends
 /// in the list, and the name is what stands behind the leading expression's end on that
 /// end's line. The action trims each listed line as JavaScript's `trim` does, which drops
-/// U+FEFF and keeps U+0085.
-/// The answers are of the list's text: the list ends at the first line that opens with no
-/// expression or stands shallower than its first line, and no line break but the line feed
-/// is modelled.
-/// Eight lists hold the read to its rule beside those forms: the name starts at a byte
-/// offset, a quote opens a string only inside an expression, a blank inside the line stays
-/// part of the name, a name ahead of an expression with no end in the list stays a name, the
-/// name runs to the end of its line, through an expression behind it, a line end inside an
-/// expression gives the expression that opens behind it no listed line, a comment ends the
-/// list, and so does a line that stands shallower than the first.
-/// A list whose first line opens with no expression is no upload step of the form the
-/// admission reads.
+/// U+FEFF, behind a final entry and behind one ahead of another, and keeps U+0085.
+/// The answers are of the list's text. The list ends at the first line that opens with no
+/// expression or stands shallower than its first line: a key of the step at the `path` key's
+/// depth ends it, with the directory in the key's value and a final newline or none behind
+/// that value. A line ends at a line feed, which the read also gives for a carriage return,
+/// and at no other character; each list here is written with line feeds alone.
+/// Thirteen lists hold the read to its rule beside those: the name starts at a byte offset,
+/// a quote opens a string only inside an expression, a blank inside the line stays part of
+/// the name, a blank outside ASCII behind the name does not, a name ahead of an expression
+/// with no end in the list stays a name, the name runs to the end of its line, through an
+/// expression behind it, a line end inside an expression gives the expression that opens
+/// behind it no listed line, the walk goes on behind a line that holds a second expression
+/// and behind a name whose expression ends on a later line, a comment or an exclusion that
+/// names the directory is no entry, a comment ends the list ahead of an entry behind it, and
+/// a line deeper than the list's first line stays in the list.
+/// A `path` key with no list behind it, and a list whose first line is blank, a comment, an
+/// exclusion or a path behind no expression, is no upload step of the form the admission
+/// reads.
 #[test]
 fn the_admission_reads_a_path_list_as_the_runner_and_the_upload_action_read_it() {
     let scratch = Scratch::new("verify-receipts-admit");
@@ -764,13 +778,15 @@ fn the_admission_reads_a_path_list_as_the_runner_and_the_upload_action_read_it()
     fs::create_dir_all(workflow.parent().expect("a directory")).expect("the directory is made");
     let lists = [
         // A final entry with no newline: the directory behind another entry, the directory
-        // alone, and another name alone.
+        // alone, another name alone, and a name below another directory that ends in
+        // `/shards`.
         (
             "${{ env.EVIDENCE }}/receipt.json\n${{ env.EVIDENCE }}/shards",
             true,
         ),
         ("${{ env.EVIDENCE }}/shards", true),
         ("${{ env.EVIDENCE }}/receipt.json", false),
+        ("${{ env.EVIDENCE }}/archive/shards", false),
         // A second line inside a quoted string: of a leading expression that ends on a line
         // that opens otherwise, of one that ends on a third line that opens with `${{`, and of
         // an expression behind a name, whose own end has `/shards` behind it or stands on a
@@ -798,13 +814,17 @@ fn the_admission_reads_a_path_list_as_the_runner_and_the_upload_action_read_it()
             true,
         ),
         // The action's trim of each line drops a run of U+FEFF and a blank, ahead of another
-        // entry too, and it keeps U+0085. The no of the second row follows that trim: the line
-        // break that a YAML reader of the workflow makes of U+0085 is not modelled.
+        // entry and behind the list's last name, and it keeps U+0085. The no of the third row
+        // follows that trim: the line break that a YAML reader of the workflow makes of U+0085
+        // is not modelled.
         (
             "${{ env.EVIDENCE }}/shards\u{feff} \u{feff}\n${{ env.EVIDENCE }}/receipt.json\n",
             true,
         ),
+        ("${{ env.EVIDENCE }}/shards\u{feff} \u{feff}\n", true),
         ("${{ env.EVIDENCE }}/shards\u{85}\n", false),
+        // U+00A0 behind the list's last name, a blank outside ASCII.
+        ("${{ env.EVIDENCE }}/shards\u{a0}\n", true),
         // A character of two bytes ahead of the `}}`.
         ("${{ env.EVIDENCE || '\u{e9}' }}/shards\n", true),
         // A quote in a name, outside every expression.
@@ -823,32 +843,83 @@ fn the_admission_reads_a_path_list_as_the_runner_and_the_upload_action_read_it()
         ("${{ env.EVIDENCE }}/shards${{ github.run_id }}\n", false),
         // An expression that opens behind the end of one that runs over a line end.
         ("${{ format('\n${{ ') }}${{ env.EVIDENCE }}/shards\n", false),
+        // The directory on a line of its own behind a line that holds a second expression, and
+        // behind a name whose expression ends on a later line than it opens.
+        (
+            "${{ env.EVIDENCE }}/receipt-${{ github.run_id }}.json\n${{ env.EVIDENCE }}/shards\n",
+            true,
+        ),
+        (
+            "${{ env.EVIDENCE != '}}\n${{ ' && env.EVIDENCE }}/receipt.json\n${{ env.EVIDENCE }}/shards\n",
+            true,
+        ),
         // A comment that names the directory, behind a listed line.
         (
             "${{ env.EVIDENCE }}/receipt.json\n# ${{ env.EVIDENCE }}/shards\n",
             false,
         ),
-        // The first and third lines stand two blanks deeper than the second, so the second
-        // stands shallower than the list's first line and ends its block, with the directory
-        // on the line behind it.
+        // An entry that names the directory behind a comment. The no is the read's own: it
+        // ends the list at the comment, where the upload action passes over a comment and
+        // reads the entry behind it.
         (
-            "  ${{ env.EVIDENCE }}/receipt.json\n${{ 'note' }}: >-\n  ${{ env.EVIDENCE }}/shards",
+            "${{ env.EVIDENCE }}/receipt.json\n# a note\n${{ env.EVIDENCE }}/shards\n",
             false,
         ),
+        // An exclusion that names the directory, behind a listed line.
+        (
+            "${{ env.EVIDENCE }}/receipt.json\n!${{ env.EVIDENCE }}/shards\n",
+            false,
+        ),
+        // A line two blanks deeper than the list's first line, and the directory on a line
+        // back at the first line's depth.
+        (
+            "${{ env.EVIDENCE }}/receipt.json\n  ${{ env.EVIDENCE }}/pins.txt\n${{ env.EVIDENCE }}/shards\n",
+            true,
+        ),
     ];
+    // Each list stands at its own depths behind the `path` key, which stands ten blanks deep.
+    let stepped: [(&str, Result<bool, &str>); 2] = [
+        // A key of the step's inputs at the `path` key's depth, behind a list of one entry at
+        // the committed list's depth. The key's value names the directory, and the list ends
+        // ahead of the key, with a final newline behind the value and with none.
+        (
+            "            ${{ env.EVIDENCE }}/receipt.json\n          ${{ 'note' }}: >-\n            ${{ env.EVIDENCE }}/shards\n",
+            Ok(false),
+        ),
+        (
+            "            ${{ env.EVIDENCE }}/receipt.json\n          ${{ 'note' }}: >-\n            ${{ env.EVIDENCE }}/shards",
+            Ok(false),
+        ),
+    ];
+    let no_step = "Crash: the committed workflow holds no evidence-quint upload step of the shape this checkout reads";
     let mut differing = Vec::new();
-    for (list, answered) in lists {
-        fs::write(&workflow, listed_workflow(list)).expect("the workflow is written");
+    let mut held = |written: String, list: &str, wanted: Result<bool, &str>| {
+        fs::write(&workflow, written).expect("the workflow is written");
         let said = quint_shards_uploaded(&scratch.0).map_err(|fault| fault.to_string());
-        if said != Ok(answered) {
-            differing.push(format!("{list:?} answers {said:?}, not Ok({answered})"));
+        if said != wanted.map_err(str::to_owned) {
+            differing.push(format!("{list:?} answers {said:?}, not {wanted:?}"));
         }
+    };
+    for (list, answered) in lists {
+        held(listed_workflow(list), list, Ok(answered));
+    }
+    for (list, wanted) in stepped {
+        held(format!("{AHEAD_OF_LIST}{list}"), list, wanted);
+    }
+    // The step's next key stands behind a `path` key with no list, and a valid entry that
+    // names the directory stands behind each first line that is no entry.
+    assert_eq!(quint_workflow(&[]), format!("{AHEAD_OF_LIST}{BEHIND_LIST}"));
+    held(quint_workflow(&[]), "", Err(no_step));
+    for first in [
+        "",
+        "# a note",
+        "!${{ env.EVIDENCE }}/pins.txt",
+        "receipt.json",
+    ] {
+        let list = format!("{first}\n${{{{ env.EVIDENCE }}}}/shards\n");
+        held(listed_workflow(&list), &list, Err(no_step));
     }
     assert!(differing.is_empty(), "{}", differing.join("\n"));
-    let unlisted = listed_workflow("receipt.json\n${{ env.EVIDENCE }}/shards\n");
-    fs::write(&workflow, unlisted).expect("the workflow is written");
-    let crash = quint_shards_uploaded(&scratch.0).expect_err("no upload step is read");
-    assert!(crash.to_string().starts_with("Crash: "), "{crash}");
 }
 
 /// The admission holds the `blocked` mapping of the Quint declaration to the lane's own
