@@ -742,10 +742,14 @@ fn the_built_tool_s_sources_refuse_a_python_anchor_and_start_no_interpreter() {
     assert_eq!(starts(&log), Vec::<String>::new());
 }
 
-/// A producer and a campaign anchor on a path that ends in `.py` each get the one sentence, for a
-/// file the tree holds and for a path to no file. A check that read the source ahead of its suffix
-/// would give the read's refusal for the path to no file, and one that still parsed the file would
-/// find `def real` in `tool.py` and call both of its anchors valid.
+/// A producer and a campaign anchor on a path that ends in `.py` each get the one sentence: for a
+/// file the tree holds, for a path to no file, for an absolute path outside the root and for a name
+/// that is `.py` alone, at the root and below a directory. The case plants no file at the last
+/// four. A check that read the source ahead of its suffix would give the read's refusal for the
+/// path to no file, and one that still parsed the file would find `def real` in `tool.py` and call
+/// both of its anchors valid. A check that resolved the path ahead of judging its text would give
+/// the absolute path the resolution's refusal, and one that asked for a last name longer than
+/// `.py` would give it to both names that are `.py` alone.
 #[test]
 fn a_python_anchor_is_refused_for_a_producer_and_a_campaign_whether_or_not_its_file_exists() {
     let scratch = Scratch::new("sources");
@@ -773,6 +777,18 @@ fn a_python_anchor_is_refused_for_a_producer_and_a_campaign_whether_or_not_its_f
             "gone.py",
             "source gone.py is a Python file, and this check reads Rust sources alone",
         ),
+        (
+            "/outside/tool.py",
+            "source /outside/tool.py is a Python file, and this check reads Rust sources alone",
+        ),
+        (
+            ".py",
+            "source .py is a Python file, and this check reads Rust sources alone",
+        ),
+        (
+            "a/.py",
+            "source a/.py is a Python file, and this check reads Rust sources alone",
+        ),
     ] {
         for kind in ["producer", "campaign"] {
             let found = source_problem(&mut sources, &source(kind, path));
@@ -783,4 +799,38 @@ fn a_python_anchor_is_refused_for_a_producer_and_a_campaign_whether_or_not_its_f
             );
         }
     }
+}
+
+/// A producer's call that gives the anchor's target, as the sizing worksheet's does, gets the one
+/// sentence for a cited path that ends in `.py` though the target names a Rust source that declares
+/// the symbol, and starts no lister. The tree holds no file at the cited path. A check that judged
+/// a producer's anchor through its target first would read the Rust source and call the anchor
+/// valid, as the same call is for the path `src/lib.rs`.
+#[test]
+fn a_producer_s_python_path_is_refused_ahead_of_the_target_its_caller_gives() {
+    let (planted, mut sources) = given();
+    let target = spelled(&planted.root.join("src/lib.rs"));
+    assert!(!planted.root.join("src/lib.py").exists());
+    let found = resolve(
+        &mut sources,
+        &anchor("src/lib.py", "pub fn real"),
+        true,
+        None,
+        Some(&target),
+    );
+    assert_eq!(
+        found.expect("the refusal is no fault"),
+        Some(Text::from(
+            "source src/lib.py is a Python file, and this check reads Rust sources alone"
+        ))
+    );
+    assert_eq!(starts(&planted.stand_ins.rust_log), Vec::<String>::new());
+    let found = resolve(
+        &mut sources,
+        &anchor("src/lib.rs", "pub fn real"),
+        true,
+        None,
+        Some(&target),
+    );
+    assert_eq!(found.expect("the Rust path resolves"), None);
 }
