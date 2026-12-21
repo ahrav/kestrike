@@ -21,6 +21,9 @@
 //! offers each open's outcome once, as one line, to a writer its caller passes.
 //! [`cycle`] reads from a store client's tally whether a request ended unknown or failed as unavailable, which
 //! ends the cycle of an owner whose store ties a value to no cycle.
+//! [`plan`] builds, from an owner's configuration and ahead of any device, store or port, the values of a start
+//! that have a constructor of their own: the storage's sizing, the arena's pools, the wire's addressing and the
+//! endpoint's caps.
 //! [`link`] is the owner-agent codec, the status cell an owner publishes to and the inbox that queues inbound
 //! `Nominate`, `Peer`, and `Request` messages for the owner.
 //! [`agent`] is the host agent's turn: it sends heartbeats and indirect probes, answers other hosts' probes, seals
@@ -80,6 +83,7 @@ pub mod keys;
 pub mod lab;
 pub mod lane;
 pub mod link;
+pub mod plan;
 #[cfg(any(test, kestrike_lab))]
 mod provision;
 pub mod recover;
