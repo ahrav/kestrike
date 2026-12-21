@@ -53,8 +53,4 @@ mod scratch;
 
 #[cfg(test)]
 #[path = "../../kestrike/src/bind/local_fs.rs"]
-#[allow(
-    dead_code,
-    reason = "`scratch` reads the file system type only in the base walks, which this target leaves unused"
-)]
 mod local_fs;
