@@ -139,7 +139,7 @@ patterns! {
     SUMMARY = r"\A[ \t]*(?:[^\s]+[ \t]+)?states[ \t]+generated";
     DEPTH = r"\AThe depth of the complete state graph search is (\d+)\.?\z";
     SEARCHED = r"\A[ \t]*The[ \t]+depth[ \t]+of[ \t]+the[ \t]+complete[ \t]+state[ \t]+graph[ \t]+search[ \t]+is\b";
-    TRAILER = r"\A(?:Back to state \d|Error:|Finished (?:in|checking) |\[(?:ok|violation)\]|Progress\(|Trace exploration spec path:|The coverage statistics at |<[^>\n]+>: \d+:\d+|End of statistics\.|The[ \t]+depth[ \t]+of[ \t]+the[ \t]+complete[ \t]+state[ \t]+graph[ \t]+search[ \t]+is\b|(?:[^\s]+[ \t]+)?states[ \t]+generated|State [^\s:]+: )";
+    TRAILER = r"\A(?:Back to state \d|Error:|Finished (?:in|checking) |\[(?:ok|violation)\]|Progress\(|Trace exploration spec path:|The coverage statistics at |<[^>\n]+>: \d+:\d+|End of statistics(?:\.| \()|The[ \t]+depth[ \t]+of[ \t]+the[ \t]+complete[ \t]+state[ \t]+graph[ \t]+search[ \t]+is\b|(?:[^\s]+[ \t]+)?states[ \t]+generated|State [^\s:]+: )";
     LABEL = r"\AState ([^\s:]+): ";
     HEADING = r"\A[ \t]*State[ \t]+(?:[^\s:]+[ \t]*:.?|:(?:[ \t]|\z)|\d+(?:[^:]|\z))";
 }

@@ -2085,3 +2085,20 @@ fn a_last_line_that_starts_with_states_generated_opens_as_the_log_s_summary() {
     assert_eq!(under(""), empty(2));
     assert_eq!(under("/\\ x = 1\n"), length(2));
 }
+
+const FOOTER: &str = "End of statistics (please note that for performance reasons large models\nare best \
+                      checked with coverage and cost statistics disabled).\n";
+
+#[test]
+fn a_state_s_text_ends_at_the_long_footer_of_tlc_s_coverage_statistics() {
+    let case = stray(true);
+    let depth = "The depth of the complete state graph search is 2.\n";
+    let under = |state: &str| {
+        let states = format!("{FIRST}State 2: <step>\n{state}{FOOTER}{COUNTS}{depth}");
+        traced(&case, &states)
+    };
+    assert_eq!(under(""), empty(2));
+    assert_eq!(under("\n"), empty(2));
+    assert_eq!(under("/\\ x = 1\n"), length(2));
+    assert_eq!(under("  "), length(2));
+}
