@@ -375,6 +375,23 @@ pub(crate) fn boundary(
     registry: &Registry,
     lenses: &mut Lenses,
 ) -> Result<usize, Failure> {
+    boundary_found(media, registry, lenses, |_| None::<()>)?;
+    Ok(lenses.bindings.len())
+}
+
+/// Runs [`boundary`]'s checks and returns the first value `found` returns
+/// over the bound records' payloads. `found` takes a payload once its
+/// record verified and `registry` holds it, in the bindings' order, and
+/// takes none after it returned a value, so a caller with a rule of its own
+/// over the bound payloads reads and verifies each record once. When the
+/// result is an error, `found` took at most the payloads ahead of the
+/// failing binding.
+pub(crate) fn boundary_found<T>(
+    media: &Media<'_>,
+    registry: &Registry,
+    lenses: &mut Lenses,
+    mut found: impl FnMut(&[u8]) -> Option<T>,
+) -> Result<Option<T>, Failure> {
     if registry.overflow {
         return Err(Failure::Unsuccessful(
             "the content registry passed its bound",
@@ -401,6 +418,7 @@ pub(crate) fn boundary(
         return Err(Failure::Violation(Obligation::History, DUPLICATE));
     }
     lenses.routes.clear();
+    let mut first = None;
     for &binding in &lenses.bindings {
         let (key, metadata, payload) =
             media.bound_record(binding, &lenses.facts, &mut lenses.media)?;
@@ -413,6 +431,9 @@ pub(crate) fn boundary(
         if !registry.holds(&key, metadata, payload) {
             return Err(Failure::Violation(Obligation::Bytes, UNREGISTERED_BYTES));
         }
+        if first.is_none() {
+            first = found(payload);
+        }
         let fingerprint = lenses.facts[binding.identity.slot as usize].fingerprint;
         lenses.routes.push((binding.shard, fingerprint));
     }
@@ -424,7 +445,7 @@ pub(crate) fn boundary(
         ));
     }
     judge_tables(storage, lenses)?;
-    Ok(lenses.bindings.len())
+    Ok(first)
 }
 
 /// Judges `storage`'s tables and index bindings with

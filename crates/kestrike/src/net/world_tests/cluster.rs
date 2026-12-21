@@ -119,7 +119,7 @@ use super::super::client::SessionState;
 use super::super::fetch::Outcome as Fetched;
 use super::super::geometry::FRAGMENT_LEN;
 use super::super::link::{Draws, Faults, LinkLimits, TxRelease};
-use super::super::observe::{Failure, FirstFailure, Lenses, Registry, boundary, conserved};
+use super::super::observe::{Failure, FirstFailure, Lenses, Registry, boundary_found, conserved};
 use super::super::owner_tests::{OWNER, PRINCIPALS, key, payload};
 use super::super::put_tests::{Drawn, Scene, fenced_coverage, scenes_drawn};
 use super::super::requests::RequestId;
@@ -2350,23 +2350,23 @@ impl Cell for Part<'_, '_> {
 
     fn check(&mut self, checker: &Checker) {
         let media = self.scene.media();
-        if let Err(failure) = boundary(&media, &self.registry, &mut self.lenses) {
-            checker.first.record(failure);
-        }
-        self.accounts_due = true;
-        // The header names the upload, so only an object whose header
-        // names a binding a rule refuses is rebuilt in full. The plant's
-        // late effect is read from each header before the rule is, from
-        // this partition's own acknowledgments. A refused binding ends the
-        // walk, and the run then has a failure and reads no effect.
+        // One walk of the bound records serves the registry and media
+        // check and the binding rule. The header names the upload, so only
+        // an object whose header names a binding a rule refuses is rebuilt
+        // in full. The plant's late effect is read from each header before
+        // the rule is, from this partition's own acknowledgments. A refused
+        // binding ends the rule's reading. A failure of the registry and
+        // media check is recorded in a refusal's place. Either way the run
+        // then has a failure and reads no effect.
         let mut late = self.late;
-        let refused = self.find_bound(|_, _, payload| {
+        let refused = boundary_found(&media, &self.registry, &mut self.lenses, |payload| {
             let (key, owner, version) = header(payload)?;
             late |= owner == self.cell && names(&self.unremoved, key, version);
             checker
                 .binding_rule(key, version, owner)
                 .filter(|_| decoded(payload).is_some())
         });
+        self.accounts_due = true;
         self.late = late;
         if let Some(Some(rule)) = checker.settled(refused) {
             checker.violation(rule);

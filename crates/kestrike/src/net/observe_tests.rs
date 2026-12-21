@@ -20,7 +20,7 @@ use crate::storage::owner_fixture::{
 use super::adapters::{Attempt, bound, get, tenures};
 use super::observe::{
     Cuts, FREE_RUNS, Failure, FirstFailure, LEDGER, Lenses, MALFORMED, OVERLAP, Observer, Registry,
-    Tables, UNBOUND, Witnesses, boundary, conservation_failure, conserved, tables,
+    Tables, UNBOUND, Witnesses, boundary, boundary_found, conservation_failure, conserved, tables,
 };
 use super::owner_tests::{PRINCIPALS, key, payload};
 use super::put_tests::{Scene, scene};
@@ -102,15 +102,40 @@ fn uploaded(scene: &mut Scene<'_, '_>, name: u8, label: Label) -> (Recorder, Vec
 }
 
 /// The index bindings and raw media of a fresh scene and of one after a live
-/// upload agree with the registry.
+/// upload agree with the registry. A boundary hands its caller the payload
+/// of each bound record the registry holds, once each, none of a record
+/// the registry lacks, and none after the caller returned a value.
 #[test]
 fn bindings_and_raw_media_agree_with_the_registry() {
     scene(&PRINCIPALS, |mut scene| {
         let mut registry = registry();
         assert_eq!(checked(&scene, &registry), Ok(1));
         let (_, object) = uploaded(&mut scene, 6, Label(6));
-        registry.register(key(6), Label(6), 0, object);
+        let handed = |registry: &Registry, stop: bool| {
+            let mut seen = Vec::new();
+            let found = boundary_found(
+                &scene.media(),
+                registry,
+                &mut Lenses::default(),
+                |payload| {
+                    seen.push(payload.to_vec());
+                    stop.then_some(seen.len())
+                },
+            );
+            seen.sort();
+            (found, seen)
+        };
+        let (unregistered, ahead) = handed(&registry, false);
+        assert_eq!(unregistered, Err(UNEXPECTED));
+        assert!(ahead.is_empty() || ahead == [payload(1000, 1)]);
+        registry.register(key(6), Label(6), 0, object.clone());
         assert_eq!(checked(&scene, &registry), Ok(2));
+        let mut both = vec![payload(1000, 1), object];
+        both.sort();
+        assert_eq!(handed(&registry, false), (Ok(None), both.clone()));
+        let (found, first) = handed(&registry, true);
+        assert_eq!((found, first.len()), (Ok(Some(1)), 1));
+        assert!(both.contains(&first[0]));
     });
 }
 
