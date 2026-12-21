@@ -18,6 +18,10 @@
 //! A lab build reads its arguments to tell the two words from every other invocation. With that read apart,
 //! what the first paragraph says of every invocation holds for each one whose first word is neither: a lab
 //! build prints its lab line and the refusal and exits with status 2.
+//! A lab build answers a third word, which the last two sentences count beside the two: an invocation whose
+//! first word is `run` is told from every other as well and is not refused.
+//! `run`, the word of its module `run`, runs one incarnation of an owner: it constructs both gates from the
+//! qualification of the state directory's verified assignment and serves the volume of its mappings.
 
 use std::io::Write;
 use std::process::ExitCode;
@@ -26,6 +30,8 @@ use std::process::ExitCode;
 mod lab;
 #[cfg(all(test, kestrike_lab))]
 mod lab_tests;
+#[cfg(kestrike_lab)]
+mod run;
 
 /// The refusal's line: the one line a default build prints, and the line a build under the lab cfg prints behind
 /// its lab line.
@@ -40,7 +46,7 @@ fn main() -> ExitCode {
     #[cfg(kestrike_lab)]
     let _ = writeln!(std::io::stderr().lock(), "{LAB}");
     #[cfg(kestrike_lab)]
-    if let Some(status) = lab::invoked() {
+    if let Some(status) = lab::invoked().or_else(run::invoked) {
         return status;
     }
     let _ = writeln!(std::io::stderr().lock(), "{REFUSAL}");
