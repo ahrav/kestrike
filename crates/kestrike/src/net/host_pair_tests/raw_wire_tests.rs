@@ -5200,23 +5200,23 @@ fn a_read_that_gives_none_and_an_answer_that_does_not_arrive_are_written_null() 
 }
 
 /// COUNTERS: a rate part whose opening ask got no answer inside its second is not started. Over the
-/// in-memory link, with a script of each port's reads that fails the case on a read behind its last, the
+/// in-memory link, with a script of a whole run's eight reads for each port, the
 /// run's fifth bound, the opening of `fill-1`, its fourth part, gets no answer inside its second in two
 /// runs. In the first the responder's transport does not take the answer. In the second the responder takes
 /// no turn from the clock read that follows the ask's offer until the read a second behind it, on which it
 /// reads its port and sends its answer: the read stands where the part's clocks would have stood. Each run
 /// ends with the refusal, which names the part, its place among the run's five, the bound and the second.
 /// The last clock read is the one a second behind the read that followed the ask's offer, so the run made
-/// no begin read; the pinger read its own port at the four bounds before and not at this one, whose read
-/// the script still holds; and the samples text ends with the closing line of `hit` and holds no line of
-/// `fill-1`.
+/// no begin read; the pinger's script holds four reads still, so it read its own port at the four bounds
+/// before and not at this one, and the responder's holds three, the fifth read made for the ask; and the
+/// samples text ends with the closing line of `hit` and holds no line of `fill-1`.
 #[test]
 fn a_rate_part_whose_opening_ask_got_no_answer_inside_its_second_is_not_started() {
     for late in [false, true] {
         let ((mut pinger, mut responder), probes, net) = wired(64);
         responder.count_by(finite);
         for (probe, port) in [(&probes[0], 100), (&probes[1], 200)] {
-            let reads = (0..5).map(|read| read_of(port + 10 * read));
+            let reads = (0..8).map(|read| read_of(port + 10 * read));
             probe.reads.borrow_mut().extend(reads);
         }
         let responder = RefCell::new(responder);
@@ -5240,10 +5240,8 @@ fn a_rate_part_whose_opening_ask_got_no_answer_inside_its_second_is_not_started(
         let inputs = (&plan(), &tape(), COMMIT);
         let rows = reserved(&plan(), &tape()).unwrap();
         let ended = run(&mut pinger, inputs, rows, &clock, finite, &mut out);
-        assert_eq!(
-            ended.unwrap_err(),
-            "the part fill-1, part 4 of the run's 5, is not started: the ask of its opening bound, bound 5 of the run's 8, got no answer within 1 second"
-        );
+        let refusal = "the part fill-1, part 4 of the run's 5, is not started: the ask of its opening bound, bound 5 of the run's 8, got no answer within 1 second";
+        assert_eq!(ended, Err(refusal.to_owned()));
         let asked_us = asked_us.get().expect("the fifth ask left");
         assert_eq!(
             last_us.get(),
@@ -5253,7 +5251,7 @@ fn a_rate_part_whose_opening_ask_got_no_answer_inside_its_second_is_not_started(
         let left = |probe: &Probe| probe.reads.borrow().len();
         assert_eq!(
             (left(&probes[0]), left(&probes[1])),
-            (1, 0),
+            (4, 3),
             "the pinger's own port read at four bounds, and the responder's for the fifth ask"
         );
         // The answer that left behind the second stands on the way to the pinger, which took none of it.
@@ -5357,12 +5355,13 @@ fn turn(
 /// eight bytes each in little-endian order, each count whole, where the read gave them, and zero in both
 /// places where it gave none, as an end does that was given no read. A read of five zeros is a read: its
 /// answer holds the mark. FLOW: the answer leaves from the port of slot 0. The answer stands under the ask's
-/// word, the word of the held exchange on slot 0, whose pinger the end serves. An ask moves no run: two held
+/// word, the word of the held exchanges, whose pinger the end serves. An ask moves no run: two held
 /// exchanges at their windows,
 /// one on the ask's slot, keep their sequences, their windows and their order of sending through the asks,
 /// and a receipt behind the asks opens its run's window as before. Each bound is answered once: a second
 /// copy of an ask and an ask of an earlier bound get no read and no answer. An ask out of its form gets
-/// none either: one with a byte behind its header, on another slot, with object bytes, with a place, of a
+/// none either: one with a byte behind its header, on another slot, which holds an exchange of the ask's
+/// pinger as well, with object bytes, with a place, of a
 /// bound above the run's eight and of the bound zero, the last two also ahead of the first answer, where
 /// the end keeps no bound under the word. Of two asks in one receive the responder answers the
 /// higher bound, by one read, and the script's last read is spent: a further read would fail the case.
@@ -5371,8 +5370,15 @@ fn an_ask_is_answered_by_one_read_of_the_port_and_moves_no_run_of_its_slot() {
     let total = 241_059;
     let word: u64 = 0x1122_3344_5566_7788;
     let ((mut near, mut far), probes) = ends_over(128);
-    bare(&mut near, (HELD, 7, 1), (total, 0));
-    hands(&mut near, (HELD, 0, 1, total), word, (0, [0; COUNTERS]), 0);
+    for slot in [7, 0] {
+        hands(
+            &mut near,
+            (HELD, slot, 1, total),
+            word,
+            (0, [0; COUNTERS]),
+            0,
+        );
+    }
     far.answer();
     far.answer();
     let held = |far: &End<'static, 'static, Counted<LinkEnd<'static>>>| {
@@ -5433,7 +5439,7 @@ fn an_ask_is_answered_by_one_read_of_the_port_and_moves_no_run_of_its_slot() {
         ((0, 4, 0), (0, 0)),
         ((0, 2, 0), (0, 0)),
         ((0, 5, 0), (0, 1)),
-        ((3, 5, 0), (0, 0)),
+        ((7, 5, 0), (0, 0)),
         ((0, 5, 1), (0, 0)),
         ((0, 9, 0), (0, 0)),
         ((0, 0, 0), (0, 0)),

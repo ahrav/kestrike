@@ -220,12 +220,10 @@
 //!   its sequence, which of the run's eight bounds it is, counted from one. The responder answers the asks
 //!   of the pinger whose requests it serves and of no other: the pinger of the exchange that slot 0 holds.
 //!   An ask stands under slot 0 and leaves on that slot's flow, and a run's first request takes slot 0, so
-//!   a run's asks follow a request of their pinger on that slot, on a path that keeps a slot's order. Where
-//!   no request of a pinger on slot 0 reached the responder ahead of its ask, as where a run's first
-//!   request is dropped on the way and its open part ends before it takes slot 0 again, the ask gets none.
-//!   The
+//!   a run's asks follow a request of their pinger on that slot, on a path that keeps a slot's order. The
 //!   responder reads its port on
-//!   the turn that takes such an ask in that form, by the function its case gave its end, and answers on that
+//!   the turn that takes an ask of the pinger it serves, in that form, by the function its case gave its
+//!   end, and answers on that
 //!   turn by one send of its own: a header alone under slot 0 and the ask's bound and word, which says at
 //!   its place whether the read gave the counts and holds them at [`COUNTS_AT`]. It answers each bound once:
 //!   it keeps the word and the highest bound of each pinger it answered an ask of and forgets none,
@@ -233,7 +231,9 @@
 //!   slot changes hands and back. An ask gets no read and no answer where
 //!   its bound is not above the bound kept under its word, and where slot 0 holds no exchange of its
 //!   pinger: at an end that took no request on slot 0, as a copy of an ended run's ask finds the next
-//!   run's responder; behind another pinger's request that took the slot, whichever of the two one receive
+//!   run's responder, and as a run's own ask does where its first request was dropped on the way and its
+//!   open part ended before it took slot 0 again; behind another pinger's request that took the slot,
+//!   whichever of the two one receive
 //!   returns first; and under the word of a pinger whose requests slot 0 drops, a fifth pinger's among
 //!   them, whose asks get none because its requests on that slot get no run. Of the asks one receive
 //!   returns, the turn answers one at the most, an ask of the pinger slot 0 serves behind that receive:
