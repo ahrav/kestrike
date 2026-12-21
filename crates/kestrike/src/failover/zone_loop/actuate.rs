@@ -34,6 +34,8 @@
 //!   `zone_loop::replace`). A `Replace` step whose shard's fence `ZoneLoop::fence_overdue` reads past its deadline
 //!   also runs on such a tick, to raise its `Fence` alarm. Each write and call of such a step checks its budget, the
 //!   barrier's write-backs excepted.
+//!   When the attempt still awaits its fence and `ZoneLoop::stage_past` (FENCE-STAGE in `zone_loop::replace`)
+//!   returns true, the shard's `Replace` step can run even when the tick's write and call budgets are both zero.
 //! - WRITE-YIELD: a write step that was charged a write and did not advance is tried; a create step that raises its
 //!   alarm ahead of its spend is charged none. In a call whose plan holds
 //!   more write steps than `writes_per_tick`, a shard that holds a tried write step yields from its first such
@@ -341,7 +343,8 @@ pub enum Reason {
     /// The replacement's attaching host reads other than live, or the directory lists it retired, or draining while
     /// it does not own the shard, or the host stands under a move outside the deploy gate at the replacement's flip.
     Attacher,
-    /// The fence reached its deadline, `ZoneBounds::fence_us` (`FENCE_PERIODS × detach_settle_us`) after its start.
+    /// The fence reached its deadline, `ZoneBounds::fence_us` (`FENCE_PERIODS × detach_settle_us`) after its start,
+    /// or `ZoneLoop::stage_past` returned true (FENCE-STAGE in `zone_loop::replace`).
     Fence,
     /// TAKEOVER-FENCE: when the volume record reaches its fence-mark capacity (`reconcile::mark_room`), the plan
     /// refuses the owner's `End` (`Plan::capped`).
@@ -926,6 +929,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let steps = &survey.plan().steps;
         let admitted = self.keep_refusals(view, &*effects);
         self.keep_rejections(view);
+        self.keep_stages(&tick);
         let mut outcomes: Vec<Option<Outcome>> = vec![None; steps.len()];
         let listed = (&self.volumes, self.ticks, &self.rejected, &self.owed);
         // An incomplete survey preserves every mark in `self.tried` for the affected shard.
@@ -966,6 +970,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     let overdue = (records(view, shard)).is_some_and(|held| {
                         self.fence_overdue(&tick, shard, held)
                             || self.fence_sighted(&tick, shard, held).is_some()
+                            || (self.stage_past(&tick, shard, held)
+                                && !self.fence_stands(shard, held))
                     });
                     exhausted && !self.free(view, shard) && !overdue
                 }

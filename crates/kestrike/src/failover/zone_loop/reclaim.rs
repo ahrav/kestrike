@@ -1267,6 +1267,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         (surveyed || sighted) && self.fence_overdue(tick, shard, held)
     }
 
+    pub(super) fn fence_stands(&self, shard: Shard, held: &ShardRecords) -> bool {
+        (self.fences.get(&shard)).is_some_and(|fencing| fencing.stands(held))
+    }
+
     pub(super) fn fence_overdue(&self, tick: &Tick<'_>, shard: Shard, held: &ShardRecords) -> bool {
         let fencing = self.fences.get(&shard);
         fencing.is_some_and(|fencing| fencing.stands(held)) && self.fence_past(tick, shard)
@@ -1309,6 +1313,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
 
     pub(crate) fn fence_origin(&self, shard: Shard) -> Option<u64> {
         Some(self.fences.get(&shard)?.origin)
+    }
+
+    pub(crate) fn fence_attempt(&self, shard: Shard) -> Option<u32> {
+        Some(self.fences.get(&shard)?.witness.attempt())
     }
 
     pub(crate) fn keep_clean(
