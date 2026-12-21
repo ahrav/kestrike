@@ -1281,11 +1281,14 @@ fn a_call_returns_its_leader_s_status_and_a_late_writer_s_bytes() {
 /// [`held`] looks through a handle on the child in the same way: on another thread the look finds
 /// no child, so `held` releases the handle and panics, and the released handle's drop sends the
 /// running child no signal. The case reads the signals sent to the child with [`pending`], from
-/// the child's record in the process file system, by the number of the child that it holds
-/// unreaped.
+/// the child's record in the process file system, by the child's number. The look under test can
+/// end the child, and a wait of another case can then take it and free its number, so the thread
+/// that started the child keeps a pin of its own across that read. It ends the child and takes
+/// its status through that pin behind the read: the child then stood unreaped at the read, and
+/// the record was its own.
 #[test]
 fn a_leader_is_read_by_the_thread_that_started_it_alone() {
-    let mut child = Command::new(bash())
+    let child = Command::new(bash())
         .args(["-c", "exec sleep 60"])
         .env_clear()
         .env("PATH", PATH_TAIL)
@@ -1295,14 +1298,23 @@ fn a_leader_is_read_by_the_thread_that_started_it_alone() {
     let id = child.id();
     let own = leader(id);
     let other = thread::scope(|scope| scope.spawn(|| leader(id)).join());
-    let handle = Pinned::child(&child);
+    let (handle, kept) = (Pinned::child(&child), Pinned::child(&child));
+    // The standard child kills and waits by its number, so the case keeps its two pins alone.
+    drop(child);
     let refused = thread::scope(|scope| scope.spawn(|| held(handle, "").released()).join());
     let sent = pending(libc::pid_t::try_from(id).expect("a process id fits pid_t"));
-    child.kill().expect("the sleeper is killed");
-    child.wait().expect("the sleeper is reaped");
+    kept.signal(libc::SIGKILL)
+        .expect("the sleeper is signalled");
+    let taken = through(&kept, 0).map_err(|error| error.to_string());
+    kept.released();
     assert_eq!(
         (own, other.expect("the other thread reads")),
         (Leader::Running, Leader::Reaped)
+    );
+    assert_eq!(
+        taken,
+        Ok(Some((libc::CLD_KILLED, libc::SIGKILL))),
+        "premise: the case's wait through its own pin takes the child {id} behind the read of the child's record"
     );
     let said = refused
         .err()
