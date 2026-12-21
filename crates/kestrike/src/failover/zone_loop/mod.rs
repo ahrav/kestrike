@@ -24,7 +24,7 @@ use std::collections::BTreeMap;
 
 use crate::failover::reconcile::Reconciler;
 use crate::failover::records::Host;
-use crate::failover::report::status::{Builder, Clock, Memory as StatusMemory, ZonePart};
+use crate::failover::report::status::{Builder, Class, Clock, Memory as StatusMemory, ZonePart};
 use crate::failover::report::{Reader, TAG_LEN};
 use crate::failover::zone_loop::config::ZoneBounds;
 use crate::failover::zone_loop::directory::{Directory, ReconcilerProjection};
@@ -128,11 +128,15 @@ pub struct ZoneLoop<S, L> {
     unserved: bool,
 }
 
-/// One tick's result: the survey and the tick's part of the reconciler status.
+/// One tick's result: the survey, the tick's part of the reconciler status, and the class that part counted for each
+/// row of the survey's status.
 #[derive(Debug, Clone)]
 pub struct Tick {
     pub survey: Survey,
     pub part: ZonePart,
+    /// One class for each row of the survey's status, in the rows' order: the class the status builder counted for
+    /// the row's shard into `part.classes` on this tick.
+    pub classes: Vec<Class>,
 }
 
 impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
@@ -182,7 +186,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     }
 
     /// Surveys the zone and builds the tick's status part from the survey's rows, the records and reports the
-    /// survey read and the store client's alarm and outcomes; the tick makes the survey's reads only.
+    /// survey read and the store client's alarm and outcomes, and keeps the class the builder counted for each row;
+    /// the tick makes the survey's reads only.
     pub fn tick(
         &mut self,
         directory: Result<Directory<ReconcilerProjection>, Unreachable>,
@@ -222,15 +227,20 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 _ => None,
             })
             .collect();
+        let mut classes = Vec::with_capacity(survey.status().shards.len());
         for row in &survey.status().shards {
             let records = (shards
                 .binary_search_by_key(&row.shard, |shard| shard.shard)
                 .ok())
             .and_then(|at| shards[at].records.as_ref().ok()?.as_ref());
-            builder.shard(row, records, reserved.contains(&row.shard));
+            classes.push(builder.shard(row, records, reserved.contains(&row.shard)));
         }
         let part = builder.finish();
-        Tick { survey, part }
+        Tick {
+            survey,
+            part,
+            classes,
+        }
     }
 }
 

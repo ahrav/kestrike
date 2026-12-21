@@ -61,7 +61,7 @@ fn the_header_states_the_patch_set_the_caller_of_the_driver_states_and_no_other_
     let client_text = format!("{{\"install\":\"{install}\",\"commit\":\"{commit}\"}}");
     let owner_text = format!("{{\"install\":null,\"commit\":\"{other}\"}}");
     let none = run(None);
-    let null = ",\"patches\":null,\"debug_assertions\":false}\n";
+    let null = ",\"patches\":null,\"caller\":\"polling\",\"debug_assertions\":false}\n";
     assert_eq!(none.matches(null).count(), 1, "the header states null once");
     for (owner, owner_text) in [(Some(owner), owner_text.as_str()), (None, "null")] {
         let patches = Patches {
@@ -69,7 +69,7 @@ fn the_header_states_the_patch_set_the_caller_of_the_driver_states_and_no_other_
             owner,
         };
         let member = format!(
-            ",\"patches\":{{\"client\":{client_text},\"owner\":{owner_text}}},\"debug_assertions\":false}}\n"
+            ",\"patches\":{{\"client\":{client_text},\"owner\":{owner_text}}},\"caller\":\"polling\",\"debug_assertions\":false}}\n"
         );
         assert_eq!(run(Some(&patches)), none.replacen(null, &member, 1));
     }
@@ -107,7 +107,7 @@ fn the_file_of_a_run_holds_the_three_phases_one_row_for_each_request_and_fill_an
     let digest = sha256::hex(WORKLOAD.as_bytes());
     let (member, number) = MEMBER;
     let header = format!(
-        "{{\"form\":2,\"kind\":\"io2\",\"seed\":1,\"workload_sha256\":\"{digest}\",\"run\":\"case\",\"members\":{{\"{member}\":{number}}},\"zero_unix_us\":{UNIX_US},\"patches\":null,\"debug_assertions\":false}}"
+        "{{\"form\":2,\"kind\":\"io2-served\",\"seed\":1,\"workload_sha256\":\"{digest}\",\"run\":\"case\",\"members\":{{\"{member}\":{number}}},\"zero_unix_us\":{UNIX_US},\"patches\":null,\"caller\":\"polling\",\"debug_assertions\":false}}"
     );
     assert_eq!(file.lines[0], header);
     let names: Vec<&str> = file.spans.iter().map(|span| span.name.as_str()).collect();

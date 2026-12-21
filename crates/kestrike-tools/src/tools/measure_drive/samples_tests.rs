@@ -8,7 +8,7 @@ use super::samples::{Op, Outcome, Pair, Patches, Phase, Row, Samples};
 /// The fixture rows of the form, with 64 digits in the place of the workload's digest. The run's
 /// fifth admitted call is the read-back of the steady fill, which writes no row, so the rows'
 /// `order` passes over 4.
-const FIXTURE: &str = r#"{"form":2,"kind":"io2","seed":1,"workload_sha256":"0000000000000000000000000000000000000000000000000000000000000000","run":"fixture","members":{},"zero_unix_us":0,"patches":null,"debug_assertions":false}
+const FIXTURE: &str = r#"{"form":2,"kind":"io2-served","seed":1,"workload_sha256":"0000000000000000000000000000000000000000000000000000000000000000","run":"fixture","members":{},"zero_unix_us":0,"patches":null,"caller":"polling","debug_assertions":false}
 {"phase":"load","begin_us":0}
 [0,0,40,"fill",0,8192,"acked",null,0,0,0,1,null]
 {"phase":"load","end_us":50}
@@ -61,7 +61,7 @@ fn the_samples_writer_writes_the_fixture_lines_byte_for_byte() {
     let mut samples = Samples::new(&mut out, false, None);
     let digest = "0".repeat(64);
     let lines = [
-        samples.header("io2", 1, &digest, "fixture", &BTreeMap::new(), 0),
+        samples.header("io2-served", 1, &digest, "fixture", &BTreeMap::new(), 0),
         samples.begin(Phase::Load, 0),
         samples.row(&acked([0, 0, 40, 0], 0)),
         samples.end(Phase::Load, 50),
@@ -79,7 +79,8 @@ fn the_samples_writer_writes_the_fixture_lines_byte_for_byte() {
     assert_eq!(String::from_utf8(out).expect("UTF-8"), FIXTURE);
     // A header with members, written by a driver built with debug assertions whose caller
     // states both pairs of the patch set, and a row that no owner answered, admitted beside two
-    // others, which the fixture leaves out.
+    // others, which the fixture leaves out. Under either word on the build the header states
+    // the caller's form, `polling`, ahead of it.
     let (install, commit) = ("1a".repeat(32), "2b".repeat(32));
     let client = Pair::new(Some(&install), &commit).expect("two digests");
     let owner = Pair::new(None, &commit).expect("a commit's digest");
@@ -99,14 +100,21 @@ fn the_samples_writer_writes_the_fixture_lines_byte_for_byte() {
         )
     };
     let lines = [
-        samples.header("io2", 2, &digest, "r-1", &members, 1_797_300_000_000_000),
+        samples.header(
+            "io2-served",
+            2,
+            &digest,
+            "r-1",
+            &members,
+            1_797_300_000_000_000,
+        ),
         samples.row(&refused),
     ];
     assert!(lines.iter().all(Result::is_ok), "{lines:?}");
     let text = String::from_utf8(out).expect("UTF-8");
     let (header, row) = text.split_once('\n').expect("two lines");
     let members = format!(
-        r#""run":"r-1","members":{{"a \"b\"":7,"window":8}},"zero_unix_us":1797300000000000,"patches":{{"client":{{"install":"{install}","commit":"{commit}"}},"owner":{{"install":null,"commit":"{commit}"}}}},"debug_assertions":true}}"#
+        r#""run":"r-1","members":{{"a \"b\"":7,"window":8}},"zero_unix_us":1797300000000000,"patches":{{"client":{{"install":"{install}","commit":"{commit}"}},"owner":{{"install":null,"commit":"{commit}"}}}},"caller":"polling","debug_assertions":true}}"#
     );
     assert!(header.ends_with(&members), "{header}");
     assert_eq!(
@@ -124,7 +132,7 @@ fn the_samples_writer_writes_the_fixture_lines_byte_for_byte() {
     assert!(written.is_ok(), "{written:?}");
     let header = String::from_utf8(out).expect("UTF-8");
     let patches = format!(
-        r#""patches":{{"client":{{"install":"{install}","commit":"{commit}"}},"owner":null}},"debug_assertions":false}}"#
+        r#""patches":{{"client":{{"install":"{install}","commit":"{commit}"}},"owner":null}},"caller":"polling","debug_assertions":false}}"#
     );
     assert!(header.trim_end().ends_with(&patches), "{header}");
 }

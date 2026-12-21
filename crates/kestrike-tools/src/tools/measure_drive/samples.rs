@@ -7,8 +7,15 @@
 //! crate that compiles the driver was built with debug assertions on. The command that starts
 //! the driver, a file of the same crate, reads that of the crate's build and hands it over as a
 //! value, since no file of the driver names a build configuration; a reader of the file tells
-//! a rehearsal from a run of the kind by it. The member ahead of it, `patches`, reaches the
-//! header the same way: `null` where the caller states that its program linked no native
+//! a rehearsal from a run of the kind by it.
+//!
+//! The member ahead of it, `caller`, states how the driver takes the client's decisions: the
+//! word `polling`, since the driver's own thread turns the client's poll in a loop that neither
+//! sleeps nor waits blocked between two turns. The word is [`CALLER`], one constant that no
+//! option and no caller sets.
+//!
+//! The member ahead of `caller`, `patches`, reaches the header as `debug_assertions` does, a
+//! value of the caller's: `null` where the caller states that its program linked no native
 //! install, and otherwise the [`Patches`] the caller states.
 //!
 //! A row holds thirteen members: `[intended_us,start_us,end_us,op,key,bytes,outcome,compared,
@@ -29,6 +36,11 @@ use std::io::{self, Write};
 use super::plan::{DIGEST_DIGITS, digest_formed};
 
 pub const FORM: u64 = 2;
+
+/// The header's `caller`, how the driver takes the client's decisions: its own thread turns the
+/// client's poll, in the closed loops and in the steady loop alike, and neither sleeps nor
+/// waits blocked between two turns.
+const CALLER: &str = "polling";
 
 /// The two digests of the patch set that one program states: `install`, the one its native
 /// install gave, `None` where the install gave none, and `commit`, the one of the commit the
@@ -219,7 +231,7 @@ impl<W: Write> Samples<W> {
             .collect();
         writeln!(
             self.out,
-            "{{\"form\":{FORM},\"kind\":{},\"seed\":{seed},\"workload_sha256\":{},\"run\":{},\"members\":{{{}}},\"zero_unix_us\":{zero_unix_us},\"patches\":{},\"debug_assertions\":{}}}",
+            "{{\"form\":{FORM},\"kind\":{},\"seed\":{seed},\"workload_sha256\":{},\"run\":{},\"members\":{{{}}},\"zero_unix_us\":{zero_unix_us},\"patches\":{},\"caller\":\"{CALLER}\",\"debug_assertions\":{}}}",
             quoted(kind),
             quoted(workload_sha256),
             quoted(run),

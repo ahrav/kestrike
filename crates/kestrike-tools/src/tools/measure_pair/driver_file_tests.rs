@@ -16,7 +16,7 @@ use crate::tools::measure_drive::{Pair, Patches, Plan, StandIn, Tape, drive};
 /// 30 requests a second for 2 seconds, a tenth of them misses, over 64 keys of four small
 /// classes, with 4 requests in flight in a closed loop and one second of saturation.
 const WORKLOAD: &str = r#"{
- "kind": "io2",
+ "kind": "io2-served",
  "inputs": [],
  "sizes": {"object_bytes": [64, 123, 1883, 63], "metadata_bytes": [48, 48, 48, 0],
   "weights": [1, 1, 1, 1], "large_object_bytes": 1883, "volume_gib": 1,
@@ -33,7 +33,7 @@ const WORKLOAD: &str = r#"{
 /// the one member of its `members`.
 /// The stand-in admits every request and decides it at its next turn, so each closed loop holds
 /// the workload's 4 requests in flight through its whole span, and the record states a mean of
-/// 4 for both.
+/// 4 for both. The record states the caller's form that the driver's header states, `polling`.
 ///
 /// The load runs at the workload's concurrency, and its rows say so where its stamps do not:
 /// each turn's four fills end at the stamp at which the next four start, so the stamps admit
@@ -74,7 +74,7 @@ fn a_file_the_measuring_driver_writes_on_its_stand_in_is_read_at_exit_0() {
     desk.put("workload.json", WORKLOAD);
     let (ended, record) = recorded(&desk, &lines, "record.json");
     for row in ["hit-throughput", "fill-throughput"] {
-        let target = format!("\"io2.{row}\"");
+        let target = format!("\"io2-served.{row}\"");
         assert!(ended.out.contains(&target), "{row}: {:?}", ended.err);
     }
     let mark = ", \"members\": {\"no_install\": 1}}";
@@ -86,6 +86,7 @@ fn a_file_the_measuring_driver_writes_on_its_stand_in_is_read_at_exit_0() {
     let means = r#"{"load": 4.0, "saturation": 4.0}"#;
     assert_eq!(held(&record, &["in_flight_mean"]), means);
     assert_eq!(held(&record, &["debug_assertions"]), "false");
+    assert_eq!(held(&record, &["caller"]), "\"polling\"");
     let stated = |phase: &str| {
         let stated = lines[rows(&lines, phase)].iter().map(|row| number(row, 11));
         stated.max().expect("the phase holds a row")

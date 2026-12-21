@@ -2,10 +2,10 @@
 //!
 //! Invariants owned by this module:
 //!
-//! - NO NATIVE MEMORY: a [`Handle`] shares the table and its heap buffers with the runtime and every other handle, and the table lives until the last of them is gone. Completions, the clock and the counters stay readable through it behind a stop.
-//! - A CALL WAITS FOR THE TABLE'S LOCK ALONE, whose sections are bounded, and [`Handle::counters`] beside it for the lock of the engine's last report, which is held for one copy; [`Handle::wait`] alone blocks, and no longer than its request's deadline.
+//! - NO NATIVE MEMORY: a [`Handle`] shares the table and its heap buffers with the runtime and every other handle, and so does each [`Lent`] and each [`Completion`]: the whole table, with every entry's buffer, lives until the last of them all is gone, whatever the stop released. Completions, the clock and the counters stay readable through a handle behind a stop.
+//! - A CALL WAITS FOR THE TABLE'S LOCK ALONE, whose sections are bounded, and [`Handle::counters`] beside it for the lock of the polling thread's last report, which is held for one copy; [`Handle::wait`] alone blocks, and no longer than its request's deadline.
 //! - A BUFFER MOVES: a [`Lent`] and a [`Completion`] each hold one entry's buffer and return it once, in their drop, a put by handing it on. No call copies an object byte under the lock: the caller writes a `Lent` and reads a `Completion` outside it.
-//! - A WRITTEN PREFIX ALONE IS PUBLISHED: a [`Lent`] is written through [`Lent::write`] alone, which counts the bytes of this loan from zero, and it hands out no slice and no pointer. A put whose declared lengths pass that count is refused ahead of its queueing, so no byte an earlier loan left in the buffer leaves with a later put.
+//! - THE WRITTEN BYTES ARE WHAT A PUT PUBLISHES: a [`Lent`] is written through [`Lent::write`] alone, which counts the bytes of this loan from zero, and it hands out no slice and no pointer. A put whose declared lengths, summed by a checked addition, differ from that count, above it or below it, is refused ahead of its queueing. So a put publishes exactly the bytes written on its loan: no byte an earlier loan left in the buffer leaves with a later put, and no object leaves cut short of what its caller wrote, as two numbers passed in each other's place would cut it.
 //! - A REFUSAL CHANGES NOTHING but the count of `Busy` refusals: it starts no request and issues no ticket, and a refused put returns its entry. Its cause is numbered as the contract numbers it: 1 `Busy`, 2 `Invalid`, 3 `Stopped`.
 //! - THE HANDLE IS THE TABLE'S ONE PUBLIC SURFACE: the completion table of `net::driver` is visible in the crate alone, and no caller outside the crate reaches its raw loan, whose buffer shows what an earlier request left. This module exports by name the items its signatures name, [`Ticket`], [`Submitted`], [`Refused`], [`Refusal`] and [`Outcome`], and a service writes an entry's buffer through [`Lent::write`] alone and reads it through [`Completion::bytes`] alone.
 //!
@@ -22,10 +22,36 @@ pub use super::lock::{Refused, Submitted};
 pub use crate::net::driver::table::Ticket;
 pub use crate::net::driver::{Outcome, Refusal};
 
-/// What a runtime and its handles share: the completion table under its lock, and the engine's counters as the last finished turn of the polling thread left them, under a lock of their own that no section of the table's takes.
+/// What a runtime and its handles share: the completion table under its lock, and what the polling thread's finished turns left, under a lock of their own that no section of the table's takes: the engine's counters as the last turn left them, and the count of the reports the table refused.
 pub(crate) struct Shell {
     pub(crate) lock: Shared<Monotonic>,
-    engine: Mutex<Option<driver::Counters>>,
+    turns: Mutex<Turns>,
+}
+
+/// What the polling thread's finished turns left.
+#[derive(Clone, Copy, Default)]
+struct Turns {
+    /// The engine's counters as the last finished turn left them, recorded ahead of that turn's terminals; absent until one has recorded them.
+    engine: Option<driver::Counters>,
+    /// The reports the table refused over every finished turn: zero for a polling side that answers each start once under the start's key.
+    refused_reports: u64,
+    /// The starts the polling side's driver did not take and the table took back.
+    #[cfg(test)]
+    returned_starts: u64,
+    /// The data leases of the receive view as the last finished turn left them: the received fragments the engine still held.
+    #[cfg(test)]
+    leases_held: u32,
+    /// What the polling side's body left behind its return, once it returned.
+    #[cfg(test)]
+    left_behind: Option<LeftBehind>,
+}
+
+/// What a case reads behind the return of the polling side's body, with the driver dropped and ahead of the pools' release: the data leases the receive view still counts, and the receive boxes the release board still counts as reserved, `None` where the board took no fresh fetch core to read them through.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct LeftBehind {
+    pub(crate) data_leases: u32,
+    pub(crate) reserved: Option<u32>,
 }
 
 impl Shell {
@@ -33,13 +59,70 @@ impl Shell {
     pub(crate) fn new(table: table::Table) -> Arc<Self> {
         Arc::new(Self {
             lock: Shared::new(table, Monotonic::start()),
-            engine: Mutex::new(None),
+            turns: Mutex::default(),
         })
     }
 
-    /// Records the driver's counters at the end of a polling turn.
-    pub(crate) fn report(&self, counters: driver::Counters) {
-        *self.engine.lock().unwrap_or_else(PoisonError::into_inner) = Some(counters);
+    /// Records a polling turn's report: the driver's counters as the turn left them, and `refused`, a count of reports that the table refused, added to the count of the turns before it. The polling side calls it ahead of the turn's publication of its terminals, so no caller holds a completion of a turn whose counters it cannot read yet, and passes here the starts the table would not take back.
+    pub(crate) fn report(&self, counters: driver::Counters, refused: usize) {
+        let mut turns = self.turns.lock().unwrap_or_else(PoisonError::into_inner);
+        turns.engine = Some(counters);
+        turns.refused_reports = (turns.refused_reports).saturating_add(refused as u64);
+    }
+
+    /// Adds `refused`, the count of the reports the table refused in a turn's publication, to the count of the turns before it. The polling side calls it behind that publication, and only for a turn the table refused a report of.
+    pub(crate) fn refused(&self, refused: usize) {
+        let mut turns = self.turns.lock().unwrap_or_else(PoisonError::into_inner);
+        turns.refused_reports = (turns.refused_reports).saturating_add(refused as u64);
+    }
+
+    /// The reports the table refused over every finished turn.
+    #[cfg(test)]
+    pub(crate) fn refused_reports(&self) -> u64 {
+        let turns = self.turns.lock().unwrap_or_else(PoisonError::into_inner);
+        turns.refused_reports
+    }
+
+    /// Notes a start that the polling side's driver did not take and the table took back: the request waits in its entry again, and nothing of it is lost.
+    #[cfg(test)]
+    pub(crate) fn returned(&self) {
+        let mut turns = self.turns.lock().unwrap_or_else(PoisonError::into_inner);
+        turns.returned_starts += 1;
+    }
+
+    /// The starts the table took back from the polling side.
+    #[cfg(test)]
+    pub(crate) fn returned_starts(&self) -> u64 {
+        let turns = self.turns.lock().unwrap_or_else(PoisonError::into_inner);
+        turns.returned_starts
+    }
+
+    /// Notes the data leases of the receive view as a polling turn left them.
+    #[cfg(test)]
+    pub(crate) fn leased(&self, held: u32) {
+        let mut turns = self.turns.lock().unwrap_or_else(PoisonError::into_inner);
+        turns.leases_held = held;
+    }
+
+    /// The data leases of the receive view at the end of the last finished turn.
+    #[cfg(test)]
+    pub(crate) fn leases_held(&self) -> u32 {
+        let turns = self.turns.lock().unwrap_or_else(PoisonError::into_inner);
+        turns.leases_held
+    }
+
+    /// Notes what the polling side's body left behind its return.
+    #[cfg(test)]
+    pub(crate) fn left(&self, left: LeftBehind) {
+        let mut turns = self.turns.lock().unwrap_or_else(PoisonError::into_inner);
+        turns.left_behind = Some(left);
+    }
+
+    /// What the polling side's body left behind its return, or `None` while it runs.
+    #[cfg(test)]
+    pub(crate) fn left_behind(&self) -> Option<LeftBehind> {
+        let turns = self.turns.lock().unwrap_or_else(PoisonError::into_inner);
+        turns.left_behind
     }
 
     /// A handle to this shell's requests.
@@ -65,7 +148,7 @@ pub enum Taken {
 /// One owned snapshot of the runtime's counters.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Counters {
-    /// The engine's fetch counters over the client's life, as the last finished turn left them; absent until a turn has finished.
+    /// The engine's fetch counters over the client's life, as the last finished turn left them; absent until a turn has finished. A turn records them ahead of the terminals it publishes for the driver, so a caller that holds a completion the driver decided reads counters that hold that turn. A terminal the table wrote itself, at a deadline or at the stop, stands behind no such record: its completion can be in hand while the counters are absent or hold an earlier turn.
     pub fetch: Option<FetchReport>,
     /// The engine's refusals of a get at admission, as the last finished turn left them; absent until a turn has finished. Each field counts refused offers of a get for that cause, repeat offers of one waiting get among them: neither requests nor callers, nor `Busy` calls that got no ticket, lost packets or the peer's refusals.
     pub refusals: Option<AdmissionRefusals>,
@@ -95,6 +178,24 @@ impl std::fmt::Debug for Handle {
 }
 
 impl Handle {
+    /// The reports the table refused over the polling thread's finished turns, which stays readable behind the runtime's stop.
+    #[cfg(test)]
+    pub(crate) fn refused_reports(&self) -> u64 {
+        self.shell.refused_reports()
+    }
+
+    /// The data leases of the receive view at the end of the polling thread's last finished turn, which stays readable behind the runtime's stop.
+    #[cfg(test)]
+    pub(crate) fn leases_held(&self) -> u32 {
+        self.shell.leases_held()
+    }
+
+    /// What the polling side's body left behind its return, which stays readable behind the runtime's stop.
+    #[cfg(test)]
+    pub(crate) fn left_behind(&self) -> Option<LeftBehind> {
+        self.shell.left_behind()
+    }
+
     /// The time on the runtime's one monotonic clock, in microseconds since the runtime's start.
     pub fn now_us(&self) -> u64 {
         self.shell.lock.now_us()
@@ -146,11 +247,15 @@ impl Handle {
     }
 
     /// Reads and removes the completion of `ticket`'s request without waiting. At or after the request's deadline, with no terminal written, it writes the request's terminal and returns it: `Expired`, or `NotStarted` for a put that still waits in its entry, of which no send call was offered a frame.
+    ///
+    /// A put the polling thread has taken has two writers at its deadline, and either can come first. Where this call or a [`wait`](Self::wait) at or after the deadline writes the terminal, the put reads `Expired` whether or not a frame of it was offered: the table does not learn at a deadline that the engine never admitted a put. Where the polling thread's turn ends the put first, it reads the request driver's ending. The table writes `NotStarted` for a put only while it still waits in its entry, at its deadline and at a proven stop. A service treats each expired put as possibly published.
     pub fn take(&self, ticket: Ticket) -> Taken {
         self.taken(self.shell.lock.take(ticket))
     }
 
-    /// Blocks until `ticket`'s request has its terminal or reaches its deadline, then answers as [`take`](Self::take) does; it never answers `Pending`.
+    /// Blocks until `ticket`'s request has its terminal or reaches its deadline, then answers as [`take`](Self::take) does; it never answers `Pending`. So a put the polling thread has taken reads `Expired` here where this call writes its terminal at the deadline, whether or not a frame of it was offered, and the request driver's ending where the polling thread's turn ended it first; the table writes `NotStarted` only where the put still waited in its entry. A service treats each expired put as possibly published.
+    ///
+    /// The wait does not spin ahead of its sleep. A ticket whose completion is already published returns at once, with no sleep; otherwise the caller's thread sleeps on its entry's condition and is woken at the completion, so a completion it slept for costs one wake of the caller's thread. A caller held to the product's latency polls [`take`](Self::take).
     pub fn wait(&self, ticket: Ticket) -> Taken {
         self.taken(self.shell.lock.wait(ticket))
     }
@@ -163,7 +268,9 @@ impl Handle {
     /// An owned snapshot of the counters: the table's at this call, and the engine's as the last finished turn left them.
     pub fn counters(&self) -> Counters {
         let table = self.shell.lock.counters();
-        let engine = *(self.shell.engine.lock()).unwrap_or_else(PoisonError::into_inner);
+        let engine = (self.shell.turns.lock())
+            .unwrap_or_else(PoisonError::into_inner)
+            .engine;
         let late = engine.map_or(0, |engine| engine.late_results);
         Counters {
             fetch: engine.map(|engine| engine.fetch),
@@ -218,11 +325,13 @@ impl Lent {
         self.written
     }
 
-    /// Submits a put of the first `metadata_len + body_len` bytes written on this loan for `key` at cache `version`, to live `ttl_ms` milliseconds. Declared lengths below the written count are admitted: the put publishes that prefix.
+    /// Submits a put of the bytes written on this loan for `key` at cache `version`, to live `ttl_ms` milliseconds. The three numbers stand in this order: the metadata's length, the body's length, the time to live. The two lengths sum to exactly the bytes written, which [`written`](Self::written) reads ahead of the put: the put publishes all of them and no others.
+    ///
+    /// The check holds the sum alone. A metadata length and a body length passed in each other's place keep the sum and are not refused.
     ///
     /// # Errors
     ///
-    /// `Stopped` behind a stop, also for a buffer lent ahead of it; else `Invalid` for declared lengths whose sum passes the bytes written on this loan, a length above its cap, a zero time to live or a deadline not after the call. A refused put starts no request, its entry returns to the table, and the bytes written into the loan are gone with it.
+    /// `Stopped` behind a stop, also for a buffer lent ahead of it; else `Invalid` for declared lengths whose checked sum differs from the bytes written on this loan, above them or below them, a length above its cap, a zero time to live or a deadline not after the call. A refused put starts no request, its entry returns to the table, and the bytes written into the loan are gone with it.
     #[expect(
         clippy::too_many_arguments,
         reason = "the contract's put: the key, the version, both lengths, the time to live and both instants"
@@ -240,8 +349,8 @@ impl Lent {
         // The buffer stands until this call or the drop takes it, and this call consumes the loan.
         let lent = self.lent.take().expect("a lent buffer is put once");
         let declared = u64::from(metadata_len).checked_add(u64::from(body_len));
-        // A WRITTEN PREFIX ALONE IS PUBLISHED: the declared bytes lie within what this loan wrote.
-        if declared.is_none_or(|declared| declared > self.written as u64) {
+        // THE WRITTEN BYTES ARE WHAT A PUT PUBLISHES: the declared lengths sum to exactly what this loan wrote.
+        if declared != Some(self.written as u64) {
             return Err(self.shell.lock.refuse(lent));
         }
         let request = Request::Put {

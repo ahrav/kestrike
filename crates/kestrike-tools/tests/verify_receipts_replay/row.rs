@@ -38,7 +38,7 @@ use kestrike_tools::python::hexdigest;
 
 use super::json::{self, Object, Value};
 use super::pointer::{QUINT_JOB, REAL};
-use super::runner::{Seam, beneath, document, git, plant, planted, snapshot};
+use super::runner::{Seam, beneath, document, git, manifests, plant, planted, snapshot};
 use super::{CREDIT, CommandLine, row_selection};
 use crate::pre_push_checks::push::BINARY;
 use crate::stand_in::executable;
@@ -387,7 +387,8 @@ fn ledger(mutant: [&str; 2]) -> String {
         plain(NAMED, project(NAMED, PROJECTS[1].0)),
         plain(UNFROZEN, project(UNFROZEN, PROJECTS[2].0)),
         plain(UNTRACKED, record(UNTRACKED, "unit-one")).replace(STATEMENT, LATER),
-        plain(OTHER_ARM, record(OTHER_ARM, "unit-one")).replace("--job workspace", "--job loom"),
+        plain(OTHER_ARM, record(OTHER_ARM, "unit-one"))
+            .replace("--job workspace", "--job loom --module credit_model"),
         plain(FORMLESS, record(FORMLESS, "unit-one;id")),
         plain(OF_OTHER, tests(OF_OTHER, "--test unit::one"))
             .replace("--target lib", "--target replay_it"),
@@ -1185,7 +1186,11 @@ fn modelled(top: &Path) {
 /// [`modelled`] adds. Behind the commit it writes a statement
 /// file that no commit holds. It returns the commit. Each path it plants is written through
 /// [`plant`] or [`planted`] and read through [`beneath`], so a link that a recorded checkout
-/// holds leads no read and no write of the fixture out of the scratch checkout.
+/// holds leads no read and no write of the fixture out of the scratch checkout. The recorded
+/// checkout's crate gets its manifest ahead of the commit, by which the verifier roots the
+/// library that a record of a lane that runs one crate's library is read from. Where the case
+/// commits [`IT_RECORD`], the checkout also holds [`IT_SOURCE`], the root that the verifier
+/// reads the record's test of the integration test from.
 fn built(
     case: &Case,
     top: &Path,
@@ -1194,6 +1199,7 @@ fn built(
     files: &Object,
 ) -> String {
     plant(top, checkout).expect("the recorded checkout is written");
+    manifests(top).expect("the checkout's crate gets its manifest");
     let evidence = beneath(top, "fixture", true);
     plant(&evidence, files).expect("the stand-in lane's evidence is written");
     let write = |path: &str, text: &str| planted(top, path, Value::String(text.into()));
@@ -1228,6 +1234,9 @@ fn built(
             ".cargo/config.toml",
             "[env]\nCARGO_RESOLVER_LOCKFILE_PATH = \"\"\n",
         );
+    }
+    if case.committed == IT_RECORD {
+        write(IT_SOURCE.0, IT_SOURCE.1);
     }
     if let Some(shared) = row_selection::shared(case.standin) {
         row_selection::workspace(top, shared);
@@ -2064,6 +2073,14 @@ const IT_RECORD: &[Edit] = &[
         "\"tests\": [\n        \"it::binds\"\n      ],",
     ),
 ];
+/// The source of the package's integration test, at the file that the lane's run of
+/// [`SECOND_RAN`] names, with the one test that run reports and a record of [`IT_RECORD`]
+/// cites. The verifier reads a cited test of the target `replay_it` from this file of the
+/// crate, and refuses a catalog that cites one where the crate holds no such file.
+const IT_SOURCE: (&str, &str) = (
+    "crates/replay/tests/replay_it.rs",
+    "mod it {\n    #[test]\n    fn binds() {}\n}\n",
+);
 const APART_RAN: &[Edit] = &[
     SECOND_RAN[0],
     SECOND_RAN[1],
@@ -2316,6 +2333,29 @@ const CASES: &[Case] = &[
     Case { name: "a lane no arm serves",
         shows: "exit 2 for a job with no arm: no fallback judge",
         row: OTHER_ARM, said: "no arm of row serves the job loom", ..REFUSED },
+    Case { name: "a keyed job's judge with no module",
+        shows: "exit 2 and no receipt for words of a keyed job that name no module, ahead of the row's read and of the arm's lookup",
+        words: &["row", "--ledger", LEDGER, "--row", OTHER_ARM, "--job", "loom", "--record", "unit-one"],
+        said: "row takes --module by the job: the job loom takes --module with a value, the module that keys its records, and the command's words name none", ..REFUSED },
+    Case { name: "a keyed job's judge with an empty module",
+        shows: "exit 2 and no receipt for an empty module, which names none",
+        words: &["row", "--ledger", LEDGER, "--row", OTHER_ARM, "--job", "loom", "--module", "", "--record", "unit-one"],
+        said: "row takes --module by the job: the job loom takes --module with a value, the module that keys its records, and the command's words name none", ..REFUSED },
+    Case { name: "a module given twice",
+        shows: "exit 2 and no receipt for two modules: the last is not taken for the judge's",
+        row: OTHER_ARM, words: &["{judge}", "--module", "credit_model"], said: "row takes --module once", ..REFUSED },
+    Case { name: "a module other than the row's",
+        shows: "exit 2 and no receipt for a module that the row's judge does not name: the row is judged on no run of another module",
+        words: &["row", "--ledger", LEDGER, "--row", OTHER_ARM, "--job", "loom", "--module", "grace_model", "--record", "unit-one"],
+        said: "the judge of the row e-names-a-lane-with-no-arm is `scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-names-a-lane-with-no-arm --job loom --module credit_model --record unit-one`, not the command's words", ..REFUSED },
+    Case { name: "a module for a record of the workspace lane",
+        shows: "exit 2 and no receipt for a module on a job that no module keys, for a record",
+        words: &["{judge}", "--module", "credit_model"],
+        said: "row takes --module by the job: the job workspace takes no --module, which keys the records of another job, and the command's words name the module \"credit_model\"", ..REFUSED },
+    Case { name: "a module for exact tests of the workspace lane",
+        shows: "exit 2 and no receipt for a module on a job that no module keys, for exact tests",
+        row: UNITS, words: &["{judge}", "--module", "credit_model"],
+        said: "row takes --module by the job: the job workspace takes no --module, which keys the records of another job, and the command's words name the module \"credit_model\"", ..REFUSED },
     Case { name: "the judge's words in another order, one abbreviated",
         shows: "equal keys: the key holds the judge's words in their one order, however the command line spells them",
         words: &["row", "--record=unit-one", "--job", "workspace", "--row", ONE, "--ledg", LEDGER],

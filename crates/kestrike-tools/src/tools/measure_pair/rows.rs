@@ -43,6 +43,18 @@
 //! record. The steady phase's count in flight follows from its offered rate, and no latency row
 //! reads it.
 //!
+//! A throughput row also stands on the slot time its phase's other outcomes held. The bound by
+//! record size counts requests and holds no time, and the width counts a row of every outcome:
+//! one request that ends otherwise can hold one of the phase's `concurrency` slots through the
+//! whole span, and the phase passes both while its rate is the rate of the slots that were
+//! left. A phase's slot time is the workload file's `concurrency` times its span, and a row
+//! that ended otherwise than the row expects held its end less its start of it. Where those
+//! rows together held more than a twentieth of the slot time, as [`OTHERS_HELD`] states it,
+//! the row gives a note with both figures and no line; a phase at the bound gives the line. A
+//! phase that breaks the bound by record size or stands under its width gives that bound's
+//! note alone. The record states the share that those rows held of each closed phase's slot
+//! time as `held_share`, rounded up to a thousandth, also where the line is withheld.
+//!
 //! A driver's file whose header states `debug_assertions` as `true` gives no line of either
 //! kind and one note: the driver ran with debug assertions, and its lines are no lines of the
 //! kind. Its verdict names no row, so a targets file adds no note of a row left out. Such a
@@ -52,7 +64,7 @@
 
 use std::collections::BTreeMap;
 
-use super::run::{Form, Request, Run, Stage, thousandths};
+use super::run::{Form, Request, Run, Stage, thousandths, thousandths_up};
 use crate::measure::bounds::{self, COUNT_MAX, P50, P90, P99, Quantile};
 use crate::measure::judge::{Line, Unit, Verdict};
 use crate::measure::samples::Outcome;
@@ -80,6 +92,24 @@ const WIDTH_HELD: (u128, u128) = (19, 20);
 // The record states a mean rounded down to a thousandth, which reads on the bound's side of the
 // comparison only where the bound is a whole count of thousandths.
 const _: () = assert!((WIDTH_HELD.0 * 1_000).is_multiple_of(WIDTH_HELD.1));
+
+/// The most of a closed phase's slot time, the workload file's `concurrency` times the phase's
+/// span, that the phase's rows that ended otherwise than its throughput row expects hold under
+/// the row's line, as a numerator and a denominator: a twentieth, the share at which the raw
+/// pair's reader passes the lost exchanges of a wire part. It is the value the kind's
+/// measurement adopted for this bound.
+const OTHERS_HELD: (u128, u128) = (1, 20);
+
+// The record states the share rounded up to a thousandth, which reads on the bound's side of
+// the comparison only where the bound is a whole count of thousandths.
+const _: () = assert!((OTHERS_HELD.0 * 1_000).is_multiple_of(OTHERS_HELD.1));
+
+/// The two throughput rows of a driver's file, in the order of their lines: each row's name,
+/// its closed phase and the outcome it expects of each request the phase started.
+const RATES: [(&str, Stage, Outcome); 2] = [
+    (ROWS[5], Stage::Saturation, Outcome::Hit),
+    (ROWS[6], Stage::Load, Outcome::Acked),
+];
 
 /// The one note of a driver's file whose header states `debug_assertions` as `true`.
 const REHEARSAL: &str = "the driver ran with debug assertions, and its lines are no lines of \
@@ -146,6 +176,22 @@ pub(super) fn tallies(workload: &Workload, run: &Run) -> [Tally; 3] {
     ]
 }
 
+/// The share of the slot time of `stage`, a closed phase that spans `span` microseconds, that
+/// its rows held which ended otherwise than its throughput row expects, as the record states
+/// it: a JSON number of at most three decimals rounded up, so a share above [`OTHERS_HELD`]
+/// never reads at it. `None` for a phase that spans no time, which has no slot time, and for
+/// a phase with no throughput row.
+pub(super) fn held_share(
+    workload: &Workload,
+    run: &Run,
+    stage: Stage,
+    span: u128,
+) -> Option<String> {
+    let (_, _, outcome) = RATES.iter().find(|(_, phase, _)| *phase == stage)?;
+    let slots = u128::from(workload.concurrency()) * span;
+    thousandths_up(run.held_us(stage, *outcome), slots)
+}
+
 /// # Errors
 ///
 /// A latency row that counts more samples than [`COUNT_MAX`], also in a driver's file whose
@@ -156,7 +202,7 @@ pub(super) fn lines(workload: &Workload, run: &Run) -> Result<Verdict, String> {
 
 /// [`lines`] with `limit`, at most [`COUNT_MAX`], as the most samples a latency row counts.
 fn lines_within(workload: &Workload, run: &Run, limit: u64) -> Result<Verdict, String> {
-    let [p50, p90, p99, large_p99, fill_p99, hit_rate, fill_rate] = ROWS;
+    let [p50, p90, p99, large_p99, fill_p99, ..] = ROWS;
     let uncounted = run.requests.iter().filter(|request| !request.counts());
     let uncounted = uncounted.count();
     let mut figures = Figures {
@@ -181,8 +227,9 @@ fn lines_within(workload: &Workload, run: &Run, limit: u64) -> Result<Verdict, S
                 let note = vec![REHEARSAL.to_owned()];
                 return Ok(Verdict::new(workload.kind(), &[], Vec::new(), note));
             }
-            figures.throughput(hit_rate, workload, run, Stage::Saturation, Outcome::Hit);
-            figures.throughput(fill_rate, workload, run, Stage::Load, Outcome::Acked);
+            for (name, stage, outcome) in RATES {
+                figures.throughput(name, workload, run, stage, outcome);
+            }
             &ROWS
         }
     };
@@ -264,10 +311,12 @@ impl Figures {
 
     /// The line of `name` over the requests that the phase `stage` started, where each record
     /// size of positive weight holds one or more, at most one in a thousand of each record
-    /// size's ended otherwise than as `outcome`, and the phase's mean count of requests in
-    /// flight is at or above [`WIDTH_HELD`] of the workload file's `concurrency`; a note with
+    /// size's ended otherwise than as `outcome`, the phase's mean count of requests in
+    /// flight is at or above [`WIDTH_HELD`] of the workload file's `concurrency`, and the rows
+    /// that ended otherwise held at most [`OTHERS_HELD`] of the phase's slot time; a note with
     /// the counts by record size past the first bound, a note for a phase under it that spans
-    /// no time, and a note with the mean for a phase under its width.
+    /// no time, a note with the mean for a phase under its width, and a note with the slot
+    /// time the other outcomes held for a phase past the last bound.
     fn throughput(
         &mut self,
         name: &'static str,
@@ -324,6 +373,20 @@ impl Figures {
             self.notes.push(format!(
                 "{name}: phase {word} held a mean of {held} requests in flight, under the \
                  {least} that the workload file's concurrency of {width} asks"
+            ));
+            return;
+        }
+        // The microseconds in flight of the rows that ended otherwise against a twentieth of
+        // the phase's slot time. Both products stand in 128 bits, as the width's do.
+        let held = run.held_us(stage, outcome);
+        let (share, of) = OTHERS_HELD;
+        if held * of > share * width * span {
+            let allowed = share * width * span / of;
+            self.notes.push(format!(
+                "{name}: the requests of phase {word} that ended with another outcome held \
+                 {held} microseconds in flight, above the {allowed} that a twentieth of the \
+                 phase's slot time, its span times the workload file's concurrency of {width}, \
+                 allows"
             ));
             return;
         }

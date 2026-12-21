@@ -1,4 +1,4 @@
-//! The two commands on a workload of kind `io2`: `plan` gives the seven lines of the workload's
+//! The two commands on a workload of kind `io2-served`: `plan` gives the seven lines of the workload's
 //! plan, and `dry` on that plan and the workload's tape creates a samples file that holds the three
 //! phases and the closing line, the same bytes at a second run, and gives the line of the
 //! file's digest behind its close alone: the digest of the file it created, whatever the
@@ -492,13 +492,14 @@ fn a_dry_run_on_a_plan_and_a_tape_of_kind_io2_closes_and_a_second_run_writes_the
     assert_eq!(mode & !0o644, 0, "the samples file's mode {mode:o}");
     // The header, then each phase opened and closed in its order, then the closing line.
     let lines: Vec<&str> = text.lines().collect();
-    let header = "{\"form\":2,\"kind\":\"io2\",\"seed\":1,\"workload_sha256\":\"";
+    let header = "{\"form\":2,\"kind\":\"io2-served\",\"seed\":1,\"workload_sha256\":\"";
     assert!(lines[0].starts_with(header), "{}", lines[0]);
     // The header's last member is the build's own: these cases and the command are one build.
-    // The member ahead of it states that the command's program linked no native install.
+    // Its `patches` states that the command's program linked no native install.
     let built = cfg!(debug_assertions);
     let run = format!(
-        "\",\"run\":\"dry-1\",\"members\":{{}},\"zero_unix_us\":0,\"patches\":null,\"debug_assertions\":{built}}}"
+        "\",\"run\":\"dry-1\",\"members\":{{}},\"zero_unix_us\":0,\"patches\":null,\
+         \"caller\":\"polling\",\"debug_assertions\":{built}}}"
     );
     assert!(lines[0].ends_with(&run), "{}", lines[0]);
     let phases: Vec<&str> = lines

@@ -3,9 +3,9 @@
 //! gate's form, in a child with SIGXFSZ unblocked at its default action and both streams on
 //! pipes. The limited arm sets the child's soft file size limit to `LIMIT` bytes, fewer than the
 //! record holds: the tool's entry has caught SIGXFSZ, so the record's write returns `EFBIG`, and
-//! the command removes the entry it created and exits 1 with no line and the record's
-//! diagnostic. The control arm keeps the test process's soft file size limit: the command exits
-//! 0 with its four lines, and the record stands with more than `LIMIT` bytes.
+//! the command, which makes no entry ahead of a record written whole, exits 1 with no line and
+//! the record's diagnostic. The control arm keeps the test process's soft file size limit: the
+//! command exits 0 with its four lines, and the record stands with more than `LIMIT` bytes.
 //!
 //! A second case gives the child standard output opened for append on a file already at the
 //! child's soft file size limit, which the record stays under: the record is written whole, the
@@ -18,6 +18,13 @@
 //! stated digest, and a dry run whose standard output takes no byte, the full device, a
 //! descriptor open for reading alone or a file at the child's soft file size limit, exits 1,
 //! as does one whose samples file that limit stops.
+//!
+//! A fourth case starts the command in a scratch working directory with a record of one name:
+//! the record stands in that directory.
+//!
+//! A fifth case starts the command on a driver's file with standard output and standard error
+//! on one file, in four forms of the two opens: each line stands whole in the file, with the
+//! observation behind them.
 
 use std::ffi::OsStr;
 use std::fs;
@@ -46,10 +53,10 @@ const RATE: u64 = 400;
 const STEADY_S: u64 = 8;
 const SEED: u64 = 1;
 
-/// A workload file of the kind `io2`: `RATE` requests a second for `STEADY_S` seconds over four
+/// A workload file of the kind `io2-served`: `RATE` requests a second for `STEADY_S` seconds over four
 /// classes of the weights `WEIGHTS`.
 const WORKLOAD: &str = r#"{
- "kind": "io2",
+ "kind": "io2-served",
  "inputs": [],
  "sizes": {"object_bytes": [8192, 15743, 241011, 8076], "metadata_bytes": [48, 48, 48, 0],
   "weights": [1, 1, 1, 1], "large_object_bytes": 241011, "volume_gib": 1,
@@ -146,7 +153,7 @@ fn a_record_past_the_file_size_limit_exits_1_with_no_line_and_without_a_limit_is
     assert_eq!(
         entry.kind(),
         std::io::ErrorKind::NotFound,
-        "the entry of a record not written is removed: {entry}"
+        "a record not written leaves no entry: {entry}"
     );
 
     let (output, record) = ran(&scratch.0, "control.json", None);
@@ -166,6 +173,41 @@ fn a_record_past_the_file_size_limit_exits_1_with_no_line_and_without_a_limit_is
     let written = fs::read_to_string(&record).expect("the control arm's record reads");
     let longer = u64::try_from(written.len()).expect("a length") > LIMIT;
     assert!(longer, "the record holds more bytes than the limit");
+    assert!(written.starts_with("{\"form\": \"hit-gate\""), "{written}");
+    assert!(written.ends_with("}\n"), "{written}");
+    assert_eq!(written.lines().count(), 1, "{written}");
+}
+
+/// A record named by one name lies in the command's working directory: started in the scratch
+/// directory with `--record bare.json`, the command exits 0 and the record stands there, one
+/// JSON object on one line.
+///
+/// The case rejects a command that opens the directory of a path of one name as the empty
+/// path. It writes no file larger than its samples file, and it fails ahead of its first
+/// file where the test process's soft file size limit is below that file's length.
+#[test]
+fn a_record_of_one_name_stands_in_the_working_directory() {
+    let samples = samples();
+    soft_file_size_at_least(u64::try_from(samples.len()).expect("a length"));
+    let scratch = Scratch::within(scratch_root(), "measure-pair");
+    fs::write(scratch.0.join("workload.json"), WORKLOAD).expect("the workload file is written");
+    fs::write(scratch.0.join("samples.jsonl"), samples).expect("the samples file is written");
+    let mut command = Command::new(BINARY);
+    command
+        .current_dir(&scratch.0)
+        .arg(tree())
+        .args(["measure-pair", "lines", "--workload", "workload.json"])
+        .args(["--samples", "samples.jsonl", "--record", "bare.json"]);
+    started(&mut command, libc::SIG_DFL, None);
+    let output = bounded(command, WITHIN);
+    let status = output.status;
+    assert_eq!(
+        (status.signal(), status.code()),
+        (None, Some(0)),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let written = fs::read_to_string(scratch.0.join("bare.json")).expect("the record reads");
     assert!(written.starts_with("{\"form\": \"hit-gate\""), "{written}");
     assert!(written.ends_with("}\n"), "{written}");
     assert_eq!(written.lines().count(), 1, "{written}");
@@ -473,4 +515,121 @@ fn a_samples_file_and_a_record_created_under_a_mask_of_000_hold_no_bit_outside_0
         bytes[..bytes.len() - 1],
         "the file is cut at the limit"
     );
+}
+
+/// `printed` runs `kestrike-tools <checkout>` with `words` and returns its standard output. The
+/// run exits 0; [`bounded`] ends a run past [`WITHIN`].
+fn printed(words: &[&OsStr]) -> String {
+    let mut command = Command::new(BINARY);
+    command.arg(tree()).args(words);
+    let output = bounded(command, WITHIN);
+    let notes = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert_eq!(output.status.code(), Some(0), "{words:?}: {notes}");
+    String::from_utf8(output.stdout).expect("standard output is UTF-8")
+}
+
+/// With standard output and standard error on one file, a run on a driver's file that exits 0
+/// leaves every `MEASURE` line whole in the file and the observation whole behind them, in
+/// four forms of the two streams: two opens of the file that each hold an offset of their
+/// own, both truncating (`>log 2>log`) and the first for append (`>>log 2>log`); one open
+/// file description for both (`>log 2>&1`); and two opens for append (`>>log 2>>log`). The
+/// file holds the notes, the lines and the observation in that order, but for the first
+/// form, where the lines are written from the file's start over the notes and the file
+/// holds the lines, the notes' bytes past the lines' length and the observation.
+///
+/// The samples file is the one `measure-drive dry` writes for [`SMALL`] with the binary's own
+/// tape and plan, with its header's `debug_assertions` stated as `false`, as a build without
+/// debug assertions states it, since the command prints no line and no observation for the
+/// file of another build. The expected text of each form is put together from the two
+/// streams of a run of the same words with each stream on a pipe of its own.
+///
+/// The case rejects a command that writes the observation at standard error's own offset
+/// where that stands short of standard output's, which overwrites the lines in the first
+/// two forms. It fails ahead of each file it writes where the test process's soft file size
+/// limit is below that file's length.
+#[test]
+fn both_streams_on_one_file_hold_each_line_whole_and_the_observation_behind_them() {
+    let scratch = Scratch::within(scratch_root(), "measure-pair");
+    let at = |name: &str| scratch.0.join(name);
+    let (workload, plan, tape) = (at("workload.json"), at("plan.txt"), at("tape.jsonl"));
+    let (dry, samples) = (at("dry.jsonl"), at("samples.jsonl"));
+    let put = |path: &Path, text: &str| {
+        soft_file_size_at_least(u64::try_from(text.len()).expect("a length"));
+        fs::write(path, text).expect("the file is written");
+    };
+    put(&workload, SMALL);
+    let mut taped = vec![OsStr::new("measure-tape"), OsStr::new("tape")];
+    taped.extend(words(&["--workload"], &[&workload]));
+    taped.extend([OsStr::new("--seed"), OsStr::new("1")]);
+    put(&tape, &printed(&taped));
+    let mut planned = vec![OsStr::new("measure-drive"), OsStr::new("plan")];
+    planned.extend(words(&["--workload"], &[&workload]));
+    planned.extend([OsStr::new("--run"), OsStr::new("streams-1")]);
+    put(&plan, &printed(&planned));
+    let mut dried = vec![OsStr::new("measure-drive"), OsStr::new("dry")];
+    dried.extend(words(
+        &["--plan", "--tape", "--samples"],
+        &[&plan, &tape, &dry],
+    ));
+    printed(&dried);
+    let stated = "\"debug_assertions\":false}";
+    let text = fs::read_to_string(&dry).expect("the dry run's file reads");
+    let text = text.replacen("\"debug_assertions\":true}", stated, 1);
+    let header = text.lines().next().expect("a header");
+    assert!(header.ends_with(stated), "{header}");
+    put(&samples, &text);
+
+    let lines = |out: Stdio, err: Stdio| {
+        let mut command = Command::new(BINARY);
+        command
+            .arg(tree())
+            .args(["measure-pair", "lines", "--workload"])
+            .arg(&workload)
+            .arg("--samples")
+            .arg(&samples)
+            .process_group(0)
+            .stdin(Stdio::null())
+            .stdout(out)
+            .stderr(err);
+        waitable().unwrap_or_else(|reason| panic!("the run is not started: {reason}"));
+        let output = bounded_started(command.spawn().expect("the run starts"), WITHIN);
+        assert_eq!(output.status.code(), Some(0), "{}", output.status);
+        output
+    };
+    let apart = lines(Stdio::piped(), Stdio::piped());
+    let text = |bytes: Vec<u8>| String::from_utf8(bytes).expect("the stream is UTF-8");
+    let (out, err) = (text(apart.stdout), text(apart.stderr));
+    let observed = |line: &&str| line.starts_with("measure-pair: observed: ");
+    let (reading, notes): (Vec<&str>, Vec<&str>) = err.split_inclusive('\n').partition(observed);
+    let (notes, reading) = (notes.concat(), reading.concat());
+    assert_eq!(err, format!("{notes}{reading}"), "the notes stand first");
+    assert!(out.starts_with("MEASURE ") && out.ends_with('\n'), "{out}");
+    assert!(!notes.is_empty() && !reading.is_empty(), "{err}");
+
+    let in_turn = format!("{notes}{out}{reading}");
+    let over = notes.get(out.len()..).unwrap_or_default();
+    let over = format!("{out}{over}{reading}");
+    let forms = [
+        (">log 2>log", false, Some(false), &over),
+        (">>log 2>log", true, Some(false), &in_turn),
+        (">log 2>&1", false, None, &in_turn),
+        (">>log 2>>log", true, Some(true), &in_turn),
+    ];
+    for (at_form, (form, appended, second, expected)) in forms.into_iter().enumerate() {
+        let log = at(&format!("log-{at_form}"));
+        let opened = |append: bool| {
+            let mut options = fs::OpenOptions::new();
+            options.create(true).append(append);
+            options.write(true).truncate(!append);
+            options.open(&log).expect("the log opens")
+        };
+        let out = opened(appended);
+        let err = match second {
+            Some(append) => opened(append),
+            None => out.try_clone().expect("the descriptor is copied"),
+        };
+        lines(out.into(), err.into());
+        let held = fs::read_to_string(&log).expect("the log reads");
+        assert_eq!(held, **expected, "{form}");
+    }
 }

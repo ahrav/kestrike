@@ -1,4 +1,4 @@
-//! The fixtures of the tool's cases: a small workload file of the kind `io2`, a samples file in
+//! The fixtures of the tool's cases: a small workload file of the kind `io2-served`, a samples file in
 //! the hit gate's form and one in the driver's form made from the workload's tape, each as the
 //! file's lines so that a case changes one point of it, a scratch directory for a case's
 //! files, and the readers of the record the command writes.
@@ -13,7 +13,7 @@ use std::ops::Range;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 
-use super::command::{Ended, ended};
+use super::command::{Ended, observed};
 use crate::hit_gate;
 use crate::json::{self, Value};
 use crate::measure::tape;
@@ -25,7 +25,7 @@ pub(crate) const SEED: u64 = 1;
 /// 400 requests a second for 8 seconds, a quarter of them misses, over 64 keys of the kind's
 /// four classes, with 4 requests in flight in a closed loop.
 pub(crate) const WORKLOAD: &str = r#"{
- "kind": "io2",
+ "kind": "io2-served",
  "inputs": [],
  "sizes": {"object_bytes": [8192, 15743, 241011, 8076], "metadata_bytes": [48, 48, 48, 0],
   "weights": [1, 1, 1, 1], "large_object_bytes": 241011, "volume_gib": 1,
@@ -38,6 +38,11 @@ pub(crate) const WORKLOAD: &str = r#"{
 
 pub(crate) fn workload() -> Workload {
     Workload::read(WORKLOAD.as_bytes()).expect("the fixture workload reads")
+}
+
+/// The command's ending on the words `args`, without the observation it prints behind it.
+pub(crate) fn ended(args: &[OsString]) -> Ended {
+    observed(args).0
 }
 
 /// The text of a file whose lines are `lines`.
@@ -207,6 +212,18 @@ impl Desk {
     /// The tool's ending on a samples file of the bytes `samples`, which need be no UTF-8, with
     /// `more` as the words behind the two files'.
     pub(crate) fn bytes(&self, samples: &[u8], more: &[&str]) -> Ended {
+        ended(&self.words(samples, more))
+    }
+
+    /// The tool's ending on `samples` as its samples file and, apart from it, the lines of the
+    /// observation it prints behind that ending's own on standard error.
+    pub(crate) fn observed(&self, samples: &[String]) -> (Ended, Vec<String>) {
+        observed(&self.words(text(samples).as_bytes(), &[]))
+    }
+
+    /// The tool's words for a samples file of the bytes `samples`, which this writes, with
+    /// `more` behind the two files'.
+    fn words(&self, samples: &[u8], more: &[&str]) -> Vec<OsString> {
         let path = self.path("samples.jsonl");
         fs::write(&path, samples).expect("the fixture file is written");
         let samples = path;
@@ -217,7 +234,7 @@ impl Desk {
             samples.into(),
         ]);
         args.extend(more.iter().map(OsString::from));
-        ended(&args)
+        args
     }
 
     /// Holds that the command, given the bytes `samples` it refused with the ending `refused`,
@@ -367,7 +384,7 @@ pub(crate) fn driver_of(seed: u64) -> Vec<String> {
 }
 
 /// The lines of [`driver_of`] for `workload`, a workload file of [`WORKLOAD`]'s rates, spans
-/// and population, and `seed`.
+/// and population, and `seed`; the header names the workload's kind and digest.
 pub(crate) fn driver_for(workload: &Workload, seed: u64) -> Vec<String> {
     let mut tape_text = Vec::new();
     tape::write(workload, seed, &mut tape_text).expect("the tape is written");
@@ -396,10 +413,10 @@ pub(crate) fn driver_for(workload: &Workload, seed: u64) -> Vec<String> {
     };
     let phase =
         |name: &str, edge: &str, at: u64| format!("{{\"phase\":\"{name}\",\"{edge}_us\":{at}}}");
-    let digest = workload.sha256();
+    let (kind, digest) = (workload.kind(), workload.sha256());
     let patches = patches();
     let mut lines = vec![format!(
-        "{{\"form\":2,\"kind\":\"io2\",\"seed\":{seed},\"workload_sha256\":\"{digest}\",\
+        "{{\"form\":2,\"kind\":\"{kind}\",\"seed\":{seed},\"workload_sha256\":\"{digest}\",\
          \"run\":\"fixture\",\"members\":{{}},\"zero_unix_us\":1700000000000000,\
          \"patches\":{patches},\"debug_assertions\":false}}"
     )];
