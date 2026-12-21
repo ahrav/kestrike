@@ -41,7 +41,7 @@ fn valid() -> (Watermark, Vec<u8>) {
         .marks
         .insert(Entry::Page(shard(1), 4), mark(9, (6, 0), None));
     assert_eq!(watermark.marks.len(), MARKS);
-    let file = watermark.encode();
+    let file = watermark.encode().unwrap();
     assert_eq!(file.len(), SLOT * (1 + MIN_SLOTS));
     assert_eq!(MIN_SLOTS, 64);
     assert_eq!(Watermark::decode(&file).as_ref(), Ok(&watermark));
@@ -205,14 +205,14 @@ fn a_page_value_whose_second_word_is_nonzero_is_refused_at_its_observation_and_e
     let mut watermark = Watermark::default();
     let refused = watermark.observe(key, (Version::FIRST, (6, 1)));
     let held = watermark.held(&key);
-    let loaded = Watermark::decode(&watermark.encode());
+    let loaded = Watermark::decode(&watermark.encode().unwrap());
     assert_eq!(
         (refused, held, loaded),
         (Err(Regression::Value(key)), None, Ok(Watermark::default())),
         "the observation, the mark behind it, and the decode of the watermark's encoding"
     );
     let admitted = watermark.observe(key, (Version::FIRST, (6, 0)));
-    let loaded = Watermark::decode(&watermark.encode());
+    let loaded = Watermark::decode(&watermark.encode().unwrap());
     assert_eq!(
         (admitted, loaded.as_ref()),
         (Ok(true), Ok(&watermark)),
