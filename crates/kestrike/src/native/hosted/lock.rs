@@ -22,6 +22,8 @@ use crate::net::driver::{Refusal, Request, Submit, Terminal};
 
 #[cfg(all(test, loom))]
 mod hosted_model;
+#[cfg(all(test, not(loom)))]
+pub(crate) mod probe;
 
 /// The handle's clock and its timed wait, bound when the table's lock is built. The lock's sections call both methods with the table locked, and `wait` is the one point that releases it.
 pub(crate) trait Timer: Send + Sync + 'static {
@@ -98,6 +100,23 @@ pub(crate) enum Report {
     },
     /// The engine's request behind a published terminal retired.
     Retired { started: Started },
+}
+
+impl Report {
+    /// The key the report is made under.
+    fn started(&self) -> Started {
+        let (Self::Admitted { started, .. }
+        | Self::Ended { started, .. }
+        | Self::Retired { started }) = self;
+        *started
+    }
+}
+
+/// Releases `table`, the guard of the publish section, which makes its wakes behind this call. The test build then tells the wake probe of the release, with the table unlocked. Every build releases that guard by this one call, so the probe's record of the release stands where the release is made.
+fn unlock(table: MutexGuard<'_, Table>) {
+    drop(table);
+    #[cfg(all(test, not(loom)))]
+    probe::released();
 }
 
 /// The completion table under its lock, shared by every handle and the polling thread.
@@ -345,16 +364,15 @@ impl<T: Timer> Shared<T> {
         (now_us, table.closed())
     }
 
-    /// The end of a polling turn: one section that publishes every report of the turn, in order, with one clock read as the `end_us` of its terminals, and wakes the waiters of each request that got its terminal. Returns the count of the reports the table refused: a terminal or a retirement whose key names no request its entry holds, or an entry that owes none. A REFUSED REPORT COMES BACK WHOLE: every report the table took is consumed, and each refused one is left in `reports`, in order, a terminal with the buffer it carries, so the polling side can report it again under its right key or stop, and no entry loses its one buffer in this call. A polling thread that reports each start once reads zero here and finds `reports` empty. The section allocates nothing: a refused report is written back into a place of `reports` this call already emptied.
+    /// The end of a polling turn: one section that publishes every report of the turn, in order, with one clock read as the `end_us` of its terminals, and behind the section one wake for each entry that got its terminal while a caller was parked on it, so a call that waits for the lock behind a publish waits for the table's writes alone. Returns the count of the reports the table refused: a terminal or a retirement whose key names no request its entry holds, or an entry that owes none, and a terminal over another buffer than the one its request was started with. A REFUSED REPORT COMES BACK WHOLE: every report the table took is consumed, and each refused one is left in `reports`, in order, a terminal with the buffer it carries, so the polling side can report it again under its right key or stop, and no entry loses its one buffer in this call. A polling thread that reports each start once, under the start's key and over the start's buffer, reads zero here and finds `reports` empty. The call allocates nothing: a refused report, and the note of each wake the section owes, is written into a place of `reports` this call already emptied. The wakes are made where the section ends by its last report: a section that panics, as it does only on a broken invariant of the table, makes none of them, and a caller parked on an entry it wrote stays parked until its deadline or another signal.
     pub(crate) fn publish(&self, reports: &mut Vec<Report>) -> usize {
         let mut table = self.lock();
         let end_us = self.timer.now_us();
-        let mut refused = 0;
+        // The refused reports stand first in `reports`, in order, and the notes behind them: a retirement that names each entry the section wrote a terminal to and read as parked. A report gives at most one of the two, so both stand in places the section already emptied.
+        let (mut refused, mut noted) = (0, 0);
         for at in 0..reports.len() {
-            let (Report::Admitted { started, .. }
-            | Report::Ended { started, .. }
-            | Report::Retired { started }) = reports[at];
-            // The report leaves its place whole; the place holds a retirement of the same start until a refused report is written back or the tail is cut.
+            let started = reports[at].started();
+            // The report leaves its place whole; the place holds a retirement of the same start until a refused report or a note is written there or the tail is cut.
             let back = match std::mem::replace(&mut reports[at], Report::Retired { started }) {
                 Report::Admitted {
                     started,
@@ -367,7 +385,8 @@ impl<T: Timer> Shared<T> {
                     match table.publish(started, terminal, end_us) {
                         Ok(wrote) => {
                             if wrote && self.entry_parked(&table, started.entry) {
-                                self.waiters[started.entry as usize].notify_all();
+                                reports[refused + noted] = Report::Retired { started };
+                                noted += 1;
                             }
                             None
                         }
@@ -379,9 +398,19 @@ impl<T: Timer> Shared<T> {
                 }
             };
             if let Some(report) = back {
-                reports[refused] = report;
+                // The refused report takes the first note's place, and that note moves behind the last.
+                reports[refused + noted] = report;
+                reports.swap(refused, refused + noted);
                 refused += 1;
             }
+        }
+        // NO LOST WAKE behind the release: a caller the section read as parked is signalled here, and one that comes behind the section reads its terminal ahead of its wait.
+        unlock(table);
+        for note in &reports[refused..refused + noted] {
+            let entry = note.started().entry;
+            #[cfg(all(test, not(loom)))]
+            probe::woke(entry);
+            self.waiters[entry as usize].notify_all();
         }
         reports.truncate(refused);
         refused
