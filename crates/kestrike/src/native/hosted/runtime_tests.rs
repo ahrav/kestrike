@@ -91,7 +91,14 @@ struct Gate {
     readies: AtomicUsize,
     /// What a case asks of the owner's side, which the polling thread's hook carries out once, ahead of the owner's turn, with this lock held.
     order: Mutex<Option<Order>>,
+    /// The reclaims the driver's transport was asked for.
+    reclaims: AtomicU64,
+    /// What a case armed for one turn's reclaim: a kind, and the act that the reclaim of the turn whose receive hands in the first frame of that kind runs.
+    armed: Mutex<Option<(Kind, AtReclaim)>>,
 }
+
+/// What an armed turn's reclaim runs on the polling thread, ahead of the link's own reclaim, where the port's burst runs its recovery.
+type AtReclaim = Box<dyn FnOnce() + Send>;
 
 /// What a case asks of a link's owner side, each by a shard number.
 #[derive(Debug, Clone, Copy)]
@@ -129,6 +136,8 @@ struct Cutting<'t, D> {
     gate: &'t Gate,
     /// Whether an uncertain post set a frame aside that no reclaim has settled: the transport then refuses each send, as a poisoned burst does.
     poisoned: bool,
+    /// The armed act, from the receive that handed in the armed kind's first frame until the reclaim that runs it.
+    due: Option<AtReclaim>,
 }
 
 impl<D> Cutting<'_, D> {
@@ -146,14 +155,22 @@ impl<'a, D: Datagrams<'a>> Datagrams<'a> for Cutting<'_, D> {
         meta: &mut [Received],
     ) -> Result<usize, DatagramError> {
         let received = self.end.receive(pool, into, meta)?;
-        // A case's witness of the owner's READY: each READY frame among the datagrams the link handed in.
-        let ready = |lease: &&Option<PacketLease<'_>>| {
+        let carries = |lease: &Option<PacketLease<'_>>, kind: Kind| {
             let header =
                 (lease.as_ref()).and_then(|lease| Message::decode(0, 0, 0, lease.bytes()).header);
-            header.is_some_and(|header| header.kind == Kind::Ready)
+            header.is_some_and(|header| header.kind == kind)
         };
+        // A case's witness of the owner's READY: each READY frame among the datagrams the link handed in.
+        let ready = |lease: &&Option<PacketLease<'_>>| carries(lease, Kind::Ready);
         let readies = into[..received].iter().filter(ready).count();
         self.gate.readies.fetch_add(readies, Ordering::SeqCst);
+        // A case's armed turn: the first frame of the armed kind among the datagrams the link handed in gives this turn's reclaim the armed act.
+        let mut armed = self.gate.armed.lock().unwrap();
+        let handed = |kind| into[..received].iter().any(|lease| carries(lease, kind));
+        if armed.as_ref().is_some_and(|(kind, _)| handed(*kind)) {
+            self.due = armed.take().map(|(_, act)| act);
+        }
+        drop(armed);
         if !self.gate.cuts() {
             return Ok(received);
         }
@@ -175,6 +192,10 @@ impl<'a, D: Datagrams<'a>> Datagrams<'a> for Cutting<'_, D> {
     }
 
     fn reclaim(&mut self) {
+        self.gate.reclaims.fetch_add(1, Ordering::SeqCst);
+        if let Some(act) = self.due.take() {
+            act();
+        }
         // The next turn's reclaim settles a frame set aside, as the burst's recovery does.
         self.poisoned = false;
         self.end.reclaim();
@@ -350,6 +371,45 @@ impl Gate {
         let cut = self.cut.lock().unwrap();
         (cut.crossed.clone(), cut.withheld.clone())
     }
+
+    /// Arms one turn's reclaim: the turn whose receive hands in the first frame of `kind` runs `act` in its reclaim, on the polling thread.
+    fn arm(&self, kind: Kind, act: impl FnOnce() + Send + 'static) {
+        *self.armed.lock().unwrap() = Some((kind, Box::new(act)));
+    }
+
+    /// Arms a recovery of the client's own port: the reclaim of the turn whose receive hands in the first frame of `kind` holds the polling thread for [`PAUSE`], as the burst's recovery holds it inside its reclaim. Returns where the runtime's clock at the pause's two ends arrives once the pause is over.
+    fn recovers(&self, kind: Kind, handle: &Handle) -> mpsc::Receiver<(u64, u64)> {
+        let (tell, told) = mpsc::channel();
+        let handle = handle.clone();
+        self.arm(kind, move || {
+            let began_us = handle.now_us();
+            thread::sleep(PAUSE);
+            let _ = tell.send((began_us, handle.now_us()));
+        });
+        told
+    }
+}
+
+/// The pause of an armed recovery of the client's own port: two seconds.
+const PAUSE: Duration = Duration::from_secs(2);
+
+/// The wait of a request whose deadline falls inside that pause: one second, in microseconds.
+const WAIT_US: u64 = 1_000_000;
+
+/// The runtime's clock at the two ends of the pause that `told` reports, once the pause is over. The pause began ahead of `deadline_us` and ended behind it, and `answered`, the completion its turn decided, was published ahead of the pause: the reclaim ran behind that turn's publication.
+fn paused_behind(
+    told: &mpsc::Receiver<(u64, u64)>,
+    answered: &Completion,
+    deadline_us: u64,
+) -> u64 {
+    let (began_us, ended_us) = (told.recv_timeout(PROMPT))
+        .expect("the reclaim of the turn that took the armed frame held the polling thread");
+    assert!(
+        answered.end_us() <= began_us && began_us < deadline_us && deadline_us < ended_us,
+        "{answered:?} published at {} beside a pause from {began_us} to {ended_us} and a deadline of {deadline_us}",
+        answered.end_us()
+    );
+    ended_us
 }
 
 /// One scripted process: the latch its starts share, the gate of its polling threads, and the starts whose polling thread reached its stages.
@@ -553,6 +613,7 @@ fn link_start(
                 end: &mut end,
                 gate: &gate,
                 poisoned: false,
+                due: None,
             };
             let served = serve(
                 &charged,
@@ -2860,6 +2921,177 @@ fn an_invalidate_whose_post_the_device_may_have_taken_reaches_the_owner_once() {
     );
     assert_eq!(handle.counters().late_results, 0);
     assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
+}
+
+/// AN ANSWER COMES AHEAD OF THE PORT'S RECOVERY, for a put: the client takes a put's PUT RESULT in the turn whose reclaim then holds the polling thread for two seconds, and the put's caller, whose wait is one second, reads `Published`, published ahead of the pause. A get with the same deadline that the turn did not decide, every reply of its owner withheld, waits out the pause and reads `Expired`, decided behind it. No result is counted late.
+///
+/// The case rejects a turn whose poll runs the port's recovery ahead of the turn's publication: the put's caller then reads the table's `Expired` at its deadline, and the `Published` that the turn publishes behind the pause is dropped and counted late.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_put_answered_in_the_turn_that_recovers_the_port_reads_published_through_its_wait() {
+    let gate: Arc<Gate> = Arc::default();
+    let runtime = link_up(None, &gate, Custody::Lent);
+    let handle = runtime.handle();
+    // The owner's answers to a get of the key reach no turn, so nothing decides that get.
+    gate.cut(|_, _| true);
+    let told = gate.recovers(Kind::PutResult, &handle);
+    let mut lent = handle.lend().expect("an entry is free");
+    assert!(lent.write(b"answered"), "the object fits the caps");
+    let deadline_us = handle.now_us() + WAIT_US;
+    let undecided = handle.get(KEY, 0, deadline_us);
+    let undecided = undecided.expect("the table takes the get").ticket;
+    let submitted = lent
+        .put([0x51; 32], 1, 0, 8, 60_000, 0, deadline_us)
+        .expect("the table takes the put");
+    let published = done(handle.wait(submitted.ticket));
+    assert_eq!(published.outcome(), Outcome::Published, "{published:?}");
+    in_order(&published, submitted.attempted_us, deadline_us);
+    let ended_us = paused_behind(&told, &published, deadline_us);
+    drop(published);
+    let expired = done(handle.wait(undecided));
+    assert_eq!(expired.outcome(), Outcome::Expired, "{expired:?}");
+    assert!(
+        expired.decided_us() >= ended_us,
+        "the get the turn did not decide ended behind the pause, which ended at {ended_us}: {expired:?}"
+    );
+    drop(expired);
+    // The turns behind the pause end the get with the driver and read what the owner still sends for it.
+    gate.passed(8);
+    assert_eq!(handle.counters().late_results, 0);
+    assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
+}
+
+/// AN ANSWER COMES AHEAD OF THE PORT'S RECOVERY, for a get: the client takes a get's COMPLETE in the turn whose reclaim then holds the polling thread for two seconds, and the get's caller, whose wait is one second, reads `Complete` with the object's bytes, published ahead of the pause. No result is counted late.
+///
+/// The case rejects a turn whose poll runs the port's recovery ahead of the turn's publication: the caller then reads the table's `Expired` at its deadline, and the hit that the turn publishes behind the pause is dropped and counted late.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_get_answered_in_the_turn_that_recovers_the_port_reads_its_hit_through_its_wait() {
+    let gate: Arc<Gate> = Arc::default();
+    let runtime = link_up(None, &gate, Custody::Lent);
+    let handle = runtime.handle();
+    let stored = put(&handle, KEY, 1, b"answered", 0);
+    assert_eq!(stored.outcome(), Outcome::Published);
+    drop(stored);
+    let told = gate.recovers(Kind::Complete, &handle);
+    let deadline_us = handle.now_us() + WAIT_US;
+    let submitted = handle.get(KEY, 0, deadline_us);
+    let submitted = submitted.expect("the table takes the get");
+    let read = done(handle.wait(submitted.ticket));
+    assert_eq!(
+        (read.outcome(), read.bytes()),
+        (Outcome::Complete, &b"answered"[..]),
+        "{read:?}"
+    );
+    in_order(&read, submitted.attempted_us, deadline_us);
+    paused_behind(&told, &read, deadline_us);
+    drop(read);
+    gate.passed(8);
+    assert_eq!(handle.counters().late_results, 0);
+    assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
+}
+
+/// ONE RECLAIM A TURN, BEHIND THE TURN'S PUBLICATION: over a transport that counts its reclaims, the body's loop makes one behind each of sixteen turns the case steps, with a get outstanding, in the turn that decides it and with none. The reclaim behind the turn whose receive hands in the owner's answer to that get, a miss, takes the get's completion from the table on the polling thread: the turn had published it, and the reclaim holds no lock of the table's. The table refused no report. Behind the stop the transport counts as many reclaims as the runtime's turns that returned a time: the turn that found admission closed made none, and the loop ended with none owed.
+///
+/// The case rejects a turn that reclaims inside its poll and again behind its publication, which counts two, one that reclaims ahead of its publication, whose reclaim finds the get pending, and one that reclaims at the next turn's first call, whose count stands one short behind each step and behind the stop.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn each_turn_makes_one_reclaim_behind_its_publication_and_outside_the_table_s_lock() {
+    let gate: Arc<Gate> = Arc::default();
+    let runtime = link_up(None, &gate, Custody::Lent);
+    let handle = runtime.handle();
+    // The turns behind the session's first answer retire it, so every entry is free.
+    gate.passed(8);
+    let _shut = gate.stall();
+    let ticket = get(&handle, KEY);
+    let (tell, told) = mpsc::channel();
+    let taker = handle.clone();
+    gate.arm(Kind::Error, move || {
+        let read = match taker.take(ticket) {
+            Taken::Done(completion) => Some(completion.outcome()),
+            Taken::Pending | Taken::Gone => None,
+        };
+        let _ = tell.send(read);
+    });
+    let before = gate.reclaims.load(Ordering::SeqCst);
+    let mut read = None;
+    for turn in 1..=16 {
+        gate.step();
+        let reclaims = gate.reclaims.load(Ordering::SeqCst) - before;
+        assert_eq!(reclaims, turn, "the reclaims behind turn {turn}");
+        read = read.or(told.try_recv().ok());
+    }
+    let read = read.expect("the owner's answer came in within sixteen turns");
+    assert_eq!(
+        read,
+        Some(Outcome::Missing),
+        "the reclaim of the deciding turn took the completion that turn published"
+    );
+    assert_eq!(runtime.refused_reports(), 0);
+    gate.open();
+    assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
+    // The runtime's whole life: one reclaim behind each turn that called the driver and none behind the turn that found admission closed, so the loop ended with none owed.
+    assert_eq!(
+        gate.reclaims.load(Ordering::SeqCst),
+        gate.passes.load(Ordering::SeqCst),
+        "the reclaims beside the turns that returned a time"
+    );
+}
+
+/// A transport that counts its reclaims and carries no datagram.
+struct Counting<'c>(&'c std::cell::Cell<u32>);
+
+impl<'a> Datagrams<'a> for Counting<'_> {
+    fn receive<'p>(
+        &mut self,
+        _: &'p PacketPool<'a>,
+        _: &mut [Option<PacketLease<'p>>],
+        _: &mut [Received],
+    ) -> Result<usize, DatagramError> {
+        Ok(0)
+    }
+
+    fn rx_ring(&self) -> u32 {
+        0
+    }
+
+    fn reclaim(&mut self) {
+        self.0.set(self.0.get() + 1);
+    }
+
+    fn send(&mut self, _: &[Outgoing<'_, 'a>]) -> Result<usize, DatagramError> {
+        Ok(0)
+    }
+}
+
+/// ONE RECLAIM A TURN, WHATEVER THE COUNT OF POLLS: three polls ask the loan for a reclaim, as three clients' polls ask through the driver's hub in one turn, and the transport makes none. The body's call behind the turn makes one, a second call makes none, and so does a call behind a turn in which no poll asked.
+///
+/// The case rejects a loan that passes each poll's reclaim on, which counts three ahead of the body's call, and one that counts the asks and makes as many behind the turn.
+#[test]
+fn a_loan_makes_one_reclaim_behind_a_turn_whatever_the_count_of_polls_that_asked() {
+    let reclaims = std::cell::Cell::new(0);
+    let mut counting = Counting(&reclaims);
+    let loan = OnLoan::plain(&mut counting);
+    loan.reclaim_owed();
+    assert_eq!(reclaims.get(), 0, "no poll asked");
+    let mut polled = &loan;
+    for _ in 0..3 {
+        Datagrams::reclaim(&mut polled);
+    }
+    assert_eq!(reclaims.get(), 0, "the polls of a turn make none");
+    loan.reclaim_owed();
+    assert_eq!(reclaims.get(), 1, "the body's call behind the turn");
+    loan.reclaim_owed();
+    assert_eq!(reclaims.get(), 1, "a second call with none owed");
 }
 
 /// One client's private directory for a start on the public start's own path: the directory a binding leaves, with the scripted process's inventory as its `mappings` file.
