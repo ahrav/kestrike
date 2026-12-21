@@ -92,12 +92,13 @@
 //!
 //!   Every other value a caller lends drops outside those boundaries, in the frame that holds it, as that frame
 //!   returns or as an unwind passes it, and drops without unwinding: the driver, a fencer's table and the
-//!   transport, in a custody, in a result or in a frame that unwound; a serving clock inside a volume, on every
-//!   path but the one named above; the nonce fill of a start-up; the view period, the nominations, the witness
-//!   clock and the persist step of a standby's wait; and every other closure, writer and source these
-//!   functions take. A caller whose value cannot hold to that lends a reference to it, or a closure that owns
-//!   nothing. The rule withdraws no guarded drop, stop, typed refusal or payload that the text of one of these
-//!   functions states.
+//!   transport, in a custody, in a result or in a frame that unwound; a connect closure that was called, which
+//!   drops what it holds as its call ends, while its frame still holds the driver it built; a serving clock
+//!   inside a volume, on every path but the one named above; the nonce fill of a start-up; the view period,
+//!   the nominations, the witness clock and the persist step of a standby's wait; and every other closure,
+//!   writer and source these functions take. A caller whose value cannot hold to that lends a reference to it,
+//!   or a closure that owns nothing. The rule withdraws no guarded drop, stop, typed refusal or payload that the
+//!   text of one of these functions states.
 
 pub mod agent;
 pub mod cause;
