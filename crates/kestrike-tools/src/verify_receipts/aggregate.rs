@@ -546,8 +546,8 @@ pub fn aggregate(
     Ok(verdict)
 }
 
-/// `unbound` is the codes of a lane for which no judgment returned a list of refusals: the
-/// lane's own `unbound-input`, alone.
+/// `unbound` is the codes of a lane for which the aggregate takes no judgment's list of
+/// refusals: the lane's own `unbound-input`, alone.
 fn unbound() -> Vec<Text> {
     vec![Text::from("unbound-input")]
 }

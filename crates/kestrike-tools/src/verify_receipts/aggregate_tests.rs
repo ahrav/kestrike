@@ -1,9 +1,8 @@
 //! Each case plants lane artifacts in a scratch directory and judges them with children that
-//! answer from the planted receipts, under a clock the case sets. The three cases of the Quint
-//! join's artifact, the case of the four states of its shard runs, the case of a shard run
-//! removed and the case of the lone artifact, judge with children that run in the case's own
-//! process: they read an artifact with `ingest`, and where the aggregate reaches a second
-//! judgment they judge with `recredit`.
+//! answer from the planted receipts, under a clock the case sets. The two cases of the Quint
+//! join's artifact, the case of the four states of its shard runs and the case of the lone
+//! artifact, judge with children that run in the case's own process: they read an artifact
+//! with `ingest`, and where the aggregate reaches a second judgment they judge with `recredit`.
 
 use std::cell::Cell;
 use std::collections::BTreeMap;
@@ -392,19 +391,22 @@ fn judged_from_a_document(job: &'static str, refusals: &str) -> (Verdict, Plante
 }
 
 /// A lane other than the barrier lane is complete only behind a judgment. The read child
-/// judges the barrier lane's scan alone, so its empty list for a Quint receipt is no judgment
-/// of the receipt's shard runs: the lane is refused under the code of a judgment that returned
-/// no list, and no second judgment starts. A crashed second judgment gives the same reason, so
-/// the case also holds that the aggregate asked for none.
+/// judges the barrier lane's scan alone, so its empty list is no judgment of a Quint receipt's
+/// shard runs or of the cases of a lane that has no checker: each lane is refused under the
+/// code of a judgment that returned no list, and no second judgment starts. A crashed second
+/// judgment gives the same reason, so the case also holds that the aggregate asked for none.
 #[test]
 fn an_empty_list_of_the_read_child_leaves_a_lane_other_than_the_barrier_lane_incomplete() {
-    let (verdict, children) = judged_from_a_document("quint", "[]");
-    assert_eq!(
-        reason(&verdict, "quint"),
-        "credit refused: ['unbound-input']"
-    );
-    assert!(!verdict.complete);
-    assert!(children.judged.is_empty());
+    for job in ["quint", "campaigns"] {
+        let (verdict, children) = judged_from_a_document(job, "[]");
+        assert_eq!(
+            reason(&verdict, job),
+            "credit refused: ['unbound-input']",
+            "{job}"
+        );
+        assert!(!verdict.complete, "{job}");
+        assert!(children.judged.is_empty(), "{job}");
+    }
 }
 
 /// A null list marks a receipt that credit has yet to judge. The same Quint receipt in the
@@ -1126,10 +1128,10 @@ fn plant_shard_runs(lanes: &Path, shards: &str, cases: [&str; 2]) {
 /// the receipt of both lists with that manifest bound among its `inputs`, which is the saved
 /// receipt only where the runs list the cases the join saved and the manifest is the one the
 /// join bound, and answers each time that the saved report is the derived one. Where it cannot
-/// read the list of one of the two runs it derives no receipt and returns a crash. The crash
-/// is this stand-in's choice: for a `shards/` that holds one of the two runs the Quint judge
-/// ends at exit 0 and derives a receipt of no execution whose completion is `exhausted`.
-/// `credit` refuses nothing.
+/// read the list of one of the two runs, or the manifest, it derives no receipt and returns a
+/// crash. The crash for a missing run is this stand-in's choice: for a `shards/` that holds one
+/// of the two runs the Quint judge ends at exit 0 and derives a receipt of no execution whose
+/// completion is `exhausted`. `credit` refuses nothing.
 /// `derived` counts the calls of `derive`, and `completed` those of them that returned a
 /// receipt.
 struct ShardJudges {
@@ -1246,7 +1248,11 @@ impl Children for InProcess<'_> {
 /// returns a crash, its own choice where the Quint judge derives an exhausted receipt. With
 /// shard runs that derive another receipt than the saved one the two receipts differ. The
 /// lane is incomplete under `unbound-input` in both. With the shard runs the join judged, the
-/// derived receipt is the saved one and the lane is complete.
+/// derived receipt is the saved one and the lane is complete. In every state the saved receipt
+/// binds the join's shard manifest among its `inputs`, by the SHA-256 of the manifest's two
+/// bytes, `{}`. With one raw shard run then removed from the credited artifact, the receipt
+/// and the manifest it binds stay, the artifact is in the state of one shard run alone again,
+/// and the lane is incomplete under `unbound-input`.
 #[test]
 fn the_quint_lane_is_credited_only_where_the_shard_runs_its_artifact_carries_derive_the_saved_receipt()
  {
@@ -1254,6 +1260,14 @@ fn the_quint_lane_is_credited_only_where_the_shard_runs_its_artifact_carries_der
     let lanes = scratch.0.join("lanes");
     let artifact = "evidence-quint-77-2";
     plant_join(&lanes, artifact);
+    let saved = fs::read_to_string(lanes.join(artifact).join("receipt.json")).unwrap();
+    let Value::Object(saved) = json::parse(&saved).unwrap() else {
+        panic!("the saved receipt is an object");
+    };
+    assert_eq!(
+        json::line(saved.get("inputs").expect("the receipt binds inputs")),
+        r#"{"quint-shards.json": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"}"#
+    );
     let domains = domains(&[("quint", None, Some(NAMES), None)]);
     let judges = ShardJudges::new();
     let mut children = InProcess {
@@ -1294,47 +1308,14 @@ fn the_quint_lane_is_credited_only_where_the_shard_runs_its_artifact_carries_der
         r#"{"lane": "quint", "complete": true, "reason": null, "blocked": {}, "executions": 2, "executed": 2, "artifact": "evidence-quint-77-2"}"#
     );
     assert_eq!(judges.counted(), (3, 2));
-}
-
-/// The join's receipt binds the shard manifest among its `inputs`, and the manifest stays in
-/// the artifact when a raw shard run leaves it. An artifact whose two shard runs derive the
-/// saved receipt is credited. With one of the two runs removed, the same receipt and the same
-/// manifest earn no credit: the second judgment derives no receipt from the one run left, and
-/// the lane is incomplete under `unbound-input`. The bound digest is the SHA-256 of the
-/// manifest's two bytes, `{}`.
-#[test]
-fn a_quint_receipt_that_binds_the_shard_manifest_earns_no_credit_with_one_raw_shard_run_removed() {
-    let scratch = Scratch::new("aggregate");
-    let lanes = scratch.0.join("lanes");
-    let artifact = "evidence-quint-77-2";
-    plant_join(&lanes, artifact);
-    let shards = format!("{artifact}/shards");
-    plant_shard_runs(&lanes, &shards, ["a::one", "a::two"]);
-    let saved = fs::read_to_string(lanes.join(artifact).join("receipt.json")).unwrap();
-    let Value::Object(saved) = json::parse(&saved).unwrap() else {
-        panic!("the saved receipt is an object");
-    };
-    assert_eq!(
-        json::line(saved.get("inputs").expect("the receipt binds inputs")),
-        r#"{"quint-shards.json": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"}"#
-    );
-    let domains = domains(&[("quint", None, Some(NAMES), None)]);
-    let judges = ShardJudges::new();
-    let mut children = InProcess {
-        top: &scratch.0,
-        judges: &judges,
-    };
-    let verdict = judged(&lanes, &domains, &mut children).unwrap();
-    assert_eq!(reason(&verdict, "quint"), "complete");
-    fs::remove_dir_all(lanes.join(&shards).join(SHARD_RUNS[1])).unwrap();
+    // One raw shard run leaves the credited artifact, and the judge derives no receipt again.
+    fs::remove_dir_all(lanes.join(&second)).unwrap();
     let verdict = judged(&lanes, &domains, &mut children).unwrap();
     assert_eq!(
         reason(&verdict, "quint"),
         "credit refused: ['unbound-input']"
     );
-    assert!(!verdict.complete);
-    // The judge was called for each state and derived a receipt from the two runs alone.
-    assert_eq!(judges.counted(), (2, 1));
+    assert_eq!(judges.counted(), (4, 2));
 }
 
 /// Where one evidence artifact alone matches the attempt, the gate's download leaves its files
