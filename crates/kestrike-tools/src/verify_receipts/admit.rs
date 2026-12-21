@@ -344,9 +344,10 @@ pub(crate) fn quint_blocks(top: &Path, catalog: &Value) -> Result<Object, Fault>
 /// glob, and it leaves unread which directory the leading expression names. False therefore
 /// means that those lines name no such directory, and an upload whose list a glob or a later
 /// line completes can still carry the shard runs: an expression that runs on to a line that
-/// opens otherwise ends on no line this reads. A line ends at a line feed alone, so a name
-/// with U+0085 behind it answers false, as the action's trim leaves it, also where a YAML
-/// reader ends the line at that character.
+/// opens otherwise ends on no line this reads. A line ends at a line feed, which the read also
+/// gives for a carriage return, and at no other character, so a name with U+0085 behind it
+/// answers false, as the action's trim leaves it, also where a YAML reader ends the line at
+/// that character.
 ///
 /// # Errors
 ///

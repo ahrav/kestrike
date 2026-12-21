@@ -2,11 +2,11 @@
 //! whose root is two directories above `CARGO_MANIFEST_DIR`, beside that checkout's inventory and
 //! catalog with the case's edits.
 //! A sparse catalog keeps the scratch directory small at both `READ_LIMIT` and `READ_LIMIT + 1`.
-//! The two cases of the Quint upload's answer, the case of its path list and the case of the
-//! `blocked` mapping, read a scratch top that holds a workflow and a Quint declaration alone,
-//! and the second removes the declaration for its last answers. The case of the path list reads
-//! the checkout's workflow first. The case of the list as the runner and the upload action read
-//! it reads a scratch top that holds a workflow alone.
+//! The case of the `saved-join-only` list and the case of the `blocked` mapping read a scratch
+//! top that holds a workflow and a Quint declaration alone, and the second removes the
+//! declaration for its last answers. The first reads the checkout's workflow first. The case of
+//! the path list as the runner and the upload action read it reads a scratch top that holds a
+//! workflow alone.
 
 use std::ffi::CString;
 use std::fs::{self, File, OpenOptions};
@@ -741,20 +741,28 @@ fn the_admission_lists_the_quint_records_as_saved_join_only_until_the_upload_lis
 /// another entry and alone. An expression ends at its first `}}` outside a single-quoted
 /// string, on whichever line that stands: a line inside a quoted string is no entry, whether
 /// the leading expression or one behind a name holds the string, and the name is what stands
-/// behind the expression's end on that end's line. The action trims a listed line as
-/// JavaScript's `trim` does, which drops U+FEFF and keeps U+0085. The row that holds a
-/// character of two bytes ahead of the `}}` holds the name to a byte offset.
+/// behind the leading expression's end on that end's line. The action trims a listed line as
+/// JavaScript's `trim` does, which drops U+FEFF and keeps U+0085.
+/// Six lists hold the read to its rule beside those forms: the name starts at a byte offset,
+/// a quote opens a string only inside an expression, a blank inside the line stays part of
+/// the name, a name ahead of an expression with no end in the list stays a name, the trim
+/// drops a blank outside ASCII, and the name runs to the end of its line, through an
+/// expression behind it.
 #[test]
 fn the_admission_reads_a_path_list_as_the_runner_and_the_upload_action_read_it() {
     let scratch = Scratch::new("verify-receipts-admit");
     let workflow = scratch.0.join(WORKFLOW);
     fs::create_dir_all(workflow.parent().expect("a directory")).expect("the directory is made");
     let lists = [
+        // A final entry with no newline, behind another entry and alone.
         (
             "${{ env.EVIDENCE }}/receipt.json\n${{ env.EVIDENCE }}/shards",
             true,
         ),
         ("${{ env.EVIDENCE }}/shards", true),
+        // A second line inside a quoted string: of a leading expression that ends on a line
+        // that opens otherwise, of one that ends on a third listed line, and of an expression
+        // behind a name, whose own end has `/shards` behind it.
         (
             "${{ format('{0}\n${{ env.EVIDENCE }}/shards\n', env.EVIDENCE) }}/receipt.json\n",
             false,
@@ -764,25 +772,44 @@ fn the_admission_reads_a_path_list_as_the_runner_and_the_upload_action_read_it()
             false,
         ),
         (
-            "${{ env.EVIDENCE }}/receipt.json${{ format('\n${{ env.EVIDENCE }}/shards\n${{ ') }}\n",
+            "${{ env.EVIDENCE }}/receipt.json${{ format('\n${{ env.EVIDENCE }}/shards\n${{ ') }}/shards\n",
             false,
         ),
+        // An expression that ends on its second line, behind a quoted `}}`.
         ("${{ format('}}\n${{ ', env.EVIDENCE) }}/shards\n", true),
+        // The action's trim drops U+FEFF and keeps U+0085. The no of the second row follows
+        // that trim: the line break that a YAML reader of the workflow makes of U+0085 is not
+        // modelled.
         ("${{ env.EVIDENCE }}/shards\u{feff}\n", true),
         ("${{ env.EVIDENCE }}/shards\u{85}\n", false),
+        // A character of two bytes ahead of the `}}`.
         ("${{ env.EVIDENCE || '\u{e9}' }}/shards\n", true),
+        // A quote in a name, outside every expression.
+        (
+            "${{ env.EVIDENCE }}/it's.json\n${{ env.EVIDENCE }}/shards\n",
+            true,
+        ),
+        // A blank between the expression's end and the separator.
+        ("${{ env.EVIDENCE }} /shards\n", false),
+        // The directory ahead of an expression that ends on a line that opens otherwise.
+        (
+            "${{ env.EVIDENCE }}/shards\n${{ format('{0}\n', env.EVIDENCE) }}/receipt.json\n",
+            true,
+        ),
+        // U+00A0 behind the name.
+        ("${{ env.EVIDENCE }}/shards\u{a0}\n", true),
+        // An expression behind the name, on the name's line.
+        ("${{ env.EVIDENCE }}/shards${{ github.run_id }}\n", false),
     ];
     let mut differing = Vec::new();
     for (list, answered) in lists {
         fs::write(&workflow, listed_workflow(list)).expect("the workflow is written");
         let said = quint_shards_uploaded(&scratch.0).map_err(|fault| fault.to_string());
         if said != Ok(answered) {
-            differing.push(format!(
-                "{list:?} answers {said:?} where {answered} is right"
-            ));
+            differing.push(format!("{list:?} answers {said:?}, not Ok({answered})"));
         }
     }
-    assert!(differing.is_empty(), "{differing:#?}");
+    assert!(differing.is_empty(), "{}", differing.join("\n"));
 }
 
 /// The admission holds the `blocked` mapping of the Quint declaration to the lane's own
