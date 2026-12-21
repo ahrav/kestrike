@@ -11,8 +11,8 @@ use crate::tools::measure_raw_pair::derive::tests::{
     lossy, lost, nearest, tenthed, waited,
 };
 use crate::tools::measure_raw_pair::raw::tests::{
-    COMMIT, PATCHES, UNASKED, armed, counted, drained, paged, read, read_for, samples, samples_at,
-    silent, taped, with_part, workload, workload_at,
+    COMMIT, PATCHES, UNASKED, armed, counted, drained, overdue, paged, read, read_for, samples,
+    samples_at, silent, taped, unstated, with_part, workload, workload_at,
 };
 use crate::tools::measure_raw_pair::raw::{Counts, Part, Raw, Snapshot, Which};
 
@@ -849,7 +849,9 @@ fn the_record_names_a_made_part_s_regime_or_says_why_it_names_none() {
 /// end, the sequence numbers 1 to 10 in the file's order, the counters with reads and writes apart, the four
 /// exceeded times and each histogram's bins, with no member for a queue length and none that is a difference
 /// of two readings. For a file whose first reading did not return each member holds its reason, and each part
-/// behind the first holds its look as `page_look` behind them.
+/// behind the first holds its look as `page_look` behind them. For that file in the form the case wrote
+/// ahead of the member `state` the record states no reading and no look of the file and names the file's
+/// form under `page_lines`.
 #[test]
 fn each_part_of_the_volume_holds_its_readings_of_the_statistics_page() {
     let (bare, wire) = fixture();
@@ -883,11 +885,18 @@ fn each_part_of_the_volume_holds_its_readings_of_the_statistics_page() {
     }
     let held = read(Which::Volume, &paged(&samples(Which::Volume, 3))).unwrap();
     assert_eq!(text(&workload(), &held, &wire), expected);
+    // The file whose first reading did not return holds its rows a second on, behind that reading's
+    // deadline: `late` is the record of those rows without page lines.
     let unanswered = "the reading asked at 994 did not return inside 1000000 microseconds";
     let words = ["not ended", "ended", "ended", "ended"];
-    let quiet = silent(&samples(Which::Volume, 3), unanswered, words);
-    let quiet = read(Which::Volume, &quiet).unwrap();
-    let mut expected = plain.clone();
+    let stated = silent(&overdue(), ("unanswered", unanswered), words);
+    let quiet = read(Which::Volume, &stated).unwrap();
+    let late = text(
+        &workload(),
+        &read(Which::Volume, &overdue()).unwrap(),
+        &wire,
+    );
+    let mut expected = late.clone();
     for (place, (begin_us, _)) in spans.into_iter().enumerate() {
         let (open, look) = match place {
             0 => (unanswered, String::new()),
@@ -895,7 +904,7 @@ fn each_part_of_the_volume_holds_its_readings_of_the_statistics_page() {
                 UNASKED,
                 format!(
                     "\"page_look\":{{\"at_us\":{},\"command\":\"{}\"}},",
-                    begin_us - 3,
+                    begin_us + 1_000_000 - 3,
                     words[place - 1]
                 ),
             ),
@@ -906,4 +915,20 @@ fn each_part_of_the_volume_holds_its_readings_of_the_statistics_page() {
         expected = expected.replacen(unheld, &members, 1);
     }
     assert_eq!(text(&workload(), &quiet, &wire), expected);
+    // The same file with no `state` in its failed lines, the form the case wrote ahead of that member: each
+    // of the ten members states the reader's one reason, no part holds a look, and the volume names the
+    // file's form between its header and its parts. No other record of this case holds that member.
+    let unread = "the file's failed page lines hold no state, the form the raw volume case wrote ahead of that member, and no reading is read from it";
+    let members = format!(
+        "\"page_open\":{{\"failed\":\"{unread}\"}},\"page_close\":{{\"failed\":\"{unread}\"}},\"ops\":"
+    );
+    let named = ",\"page_lines\":\"first-unit-form\",\"parts\":[";
+    let older = late
+        .replace(unheld, &members)
+        .replacen(",\"parts\":[", named, 1);
+    let read_older = read(Which::Volume, &unstated(&stated)).unwrap();
+    assert_eq!(text(&workload(), &read_older, &wire), older);
+    for record in [&plain, &expected, &text(&workload(), &held, &wire)] {
+        assert!(!record.contains("page_lines"));
+    }
 }

@@ -34,8 +34,9 @@
 //! The raw cases start the rows of a rate part only on turns that begin inside its first `saturation_s`, and no
 //! row on a later turn, so that
 //! span is what a rate and its ten parts are taken over: a row that ends at or behind the span's end counts for no
-//! rate. The raw volume case holds a part at its depth through that span, and so does the raw wire case in a
-//! part of fills. A part of hits of the wire has at most its depth in flight there: its pinger starts no
+//! rate. The raw volume case holds a part at its depth through that span. On the wire the depth is a target
+//! and an upper bound that the pinger refills toward: a send that the transport refuses leaves that turn
+//! below it, in a part of fills and in a part of hits. A part of hits has a rule more: its pinger starts no
 //! exchange on a turn on which a receipt still waits for the transport, and
 //! starts toward the depth again on the first turn on which none waits. The reader holds a part to that span or
 //! longer and to at most its depth of rows in flight; how far the
