@@ -689,10 +689,7 @@ fn a_nomination_whose_takeover_fails_leaves_the_shard_at_a_named_blocker_then_a_
 }
 
 fn bystander(cell: &Cell) -> Host {
-    let record = cell.shard(1);
-    let named = |host: Host| host == record.owner || Some(host) == record.standby;
-    let mut hosts = (1..=6).filter_map(Host::new);
-    hosts.find(|&host| !named(host)).unwrap()
+    free_host(cell, &[])
 }
 
 fn fill(cell: &Cell, host: Host) {
@@ -881,11 +878,6 @@ fn fenced_takeover_cycles_on_one_volume_end_at_a_named_refusal_and_no_silent_blo
             "cycle {cycles}: the fence of {owner:?} stopped with no mark and no named refusal"
         );
     }
-    let named = matches!(
-        refused,
-        Some(Verdict::Alarm(Reason::EntryCap | Reason::Fence))
-    );
-    assert!(named, "{cycles} cycles: {refused:?}");
     assert!(cycles > 1, "{cycles}");
     assert_eq!(
         refused,
