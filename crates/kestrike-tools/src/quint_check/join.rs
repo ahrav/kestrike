@@ -234,9 +234,11 @@ pub(crate) fn projection_module(case: &Case) -> Result<&'static str, Refusal> {
 pub(super) fn stepped(case: &Case) -> Option<Stepped> {
     let row = row_of(case, PROJECTIONS).ok()?;
     let generated = projection_cases("join", row.name, &projection(row)).ok()?;
-    let step = case.fields().step.clone();
+    if !generated.contains(case) {
+        return None;
+    }
     Some(Stepped {
-        step: step.filter(|_| generated.contains(case))?,
+        step: case.fields().step.clone()?,
         turns: steps(row.prefix),
         action: row.step.into(),
         model_init: true,

@@ -683,7 +683,7 @@ fn the_tree_s_cases_under_a_step_that_count_are_the_two_whose_search_the_runner_
     let real = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."));
     let listed = listed_fields(real).expect("the tree's cases list");
     let scratch = Scratch::new("quint-cases-stepped-tree");
-    let runner = listing(&scratch, &json::dump(&Value::Array(listed)));
+    let runner = answering(&scratch, &json::dump(&Value::Array(listed)), "[]");
     let counted: Vec<&str> = runner
         .cases()
         .unwrap()

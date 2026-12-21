@@ -9,7 +9,7 @@ use std::sync::LazyLock;
 use super::{Stepped, pinned};
 use crate::json::{self, Integer, Value};
 use crate::quint_check::listing::listed_fields;
-use crate::quint_check::{Case, CaseFields, Depth};
+use crate::quint_check::{Case, CaseFields, Command, Depth};
 
 /// The member `stepped` of each case of the fields listing, as one line of JSON, under the
 /// case's name. Each name here stands once in the listing.
@@ -143,7 +143,8 @@ fn the_detect_command_states_the_step_it_passes_also_where_the_case_names_none()
 
 /// The join family's projections state the row's prefix as the turns of the generated wrapper
 /// ahead of the row's step, and reduced inputs for the row that replaces a text of a source:
-/// eight turns and a reduction for `capture-suffix`, five turns and none for
+/// eight turns and a reduction for `capture-suffix`, for its safety case and for a mutant of
+/// it, which declares no depth; five turns and none for
 /// `coverage-preserve`, and for `prefix-saturation` the projection's `step` itself with no turn
 /// and no reduction.
 #[test]
@@ -161,6 +162,10 @@ fn the_join_projections_state_the_row_s_prefix_and_its_reduced_inputs() {
     assert_eq!(
         stated("join-capture-suffix-safety"),
         member("component", &captured, "step", [true, true, true])
+    );
+    assert_eq!(
+        stated("join-capture-suffix-mutant-release-ignores-hold"),
+        member("component", &captured, "step", [true, true, false])
     );
     let preserved = ["fill(0)", "fill(1)", "capture", "publish", "settle"];
     assert_eq!(
@@ -229,10 +234,12 @@ fn a_depth_is_pinned_only_as_the_case_s_own_bound_and_one_more() {
 }
 
 /// The join site states a member for the cases its rows' projections generate and for no other
-/// case under a row's name: a case named under the row with no prefix that brings a wrapper of
+/// case under a row's name. A case named under the row with no prefix that brings a wrapper of
 /// its own, with a scripted turn, states nothing, where a site that reads the name alone would
-/// state no turn and the row's step for it. The row's own safety case, built by hand with the
-/// fields the projection gives it, states its member.
+/// state no turn and the row's step for it; and neither does a case under the safety case's
+/// own name and step that adds a definition, where a site that reads names and steps would.
+/// The row's own safety case, built by hand with the fields the projection gives it, states
+/// its member.
 #[test]
 fn a_join_case_that_its_row_s_projection_does_not_generate_states_nothing() {
     let mut fields = CaseFields::new("join-prefix-saturation-scripted");
@@ -248,6 +255,9 @@ fn a_join_case_that_its_row_s_projection_does_not_generate_states_nothing() {
 
     fields.name = "join-prefix-saturation-safety".into();
     fields.step = Some("step".into());
+    let redefined = Case::try_from(fields.clone()).expect("the declaration is valid");
+    assert_eq!(Stepped::of(&redefined), None);
+
     fields.extra = String::new();
     let generated = Case::try_from(fields).expect("the declaration is valid");
     let stated = Stepped::of(&generated).expect("the row's own safety case");
@@ -255,4 +265,30 @@ fn a_join_case_that_its_row_s_projection_does_not_generate_states_nothing() {
         json::line(&stated.member(&generated)),
         member("step", &[], "step", [true, false, true])
     );
+}
+
+/// A case that is no search states nothing, whatever wrapper it carries: the loss family's
+/// safety case over the root with no prefix, built by hand, states its member as a search, and
+/// the same fields as a type check, which the runner passes no step, state none.
+#[test]
+fn a_case_that_is_no_search_states_nothing_whatever_wrapper_it_carries() {
+    let mut fields = CaseFields::new("loss-safety-init");
+    fields.family = "loss".into();
+    fields.invariant = Some("rootSafety".into());
+    fields.settings.insert("BOUND".into(), "13".into());
+    fields.depth = Some(Depth::from(Integer::from(14u64)));
+    fields.step = Some("rooted".into());
+    fields.extra =
+        "  action rooted = any {\n    all { turn >= 0, step },\n  }\n  val rootSafety = safety\n"
+            .into();
+    let search = Case::try_from(fields.clone()).expect("the declaration is valid");
+    let stated = Stepped::of(&search).expect("the search states its member");
+    assert_eq!(
+        json::line(&stated.member(&search)),
+        member("rooted", &[], "step", [true, false, true])
+    );
+
+    fields.command = Command::Typecheck;
+    let typed = Case::try_from(fields).expect("the declaration is valid");
+    assert_eq!(Stepped::of(&typed), None);
 }
