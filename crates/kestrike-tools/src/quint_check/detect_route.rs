@@ -559,8 +559,10 @@ fn passed(f: &CaseFields) -> Option<String> {
 #[cfg(target_os = "linux")]
 pub(super) fn stepped(case: &Case) -> Option<Stepped> {
     let f = case.fields();
-    let own = !f.extra.is_empty() || !f.recipe.is_empty();
-    let step = passed(f).filter(|_| !own)?;
+    if !f.extra.is_empty() || !f.recipe.is_empty() {
+        return None;
+    }
+    let step = passed(f)?;
     Some(Stepped {
         action: step.clone(),
         step,
