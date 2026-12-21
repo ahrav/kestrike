@@ -204,7 +204,7 @@ const SESSION_MODEL: (&str, &str) = (
 /// recorded rows.
 const SESSION_RUNNER: (&str, &str) = ("quint/check.py", "230d4d0529bf55b8725792539aa968c8ade51fa6");
 const RECORDED: &str = "tests/judge_quint_replay_recorded.json";
-const RECORDED_SHA256: &str = "b09ba38a31e11218fbfd0d4fe47ba21db2a10e709811605ad5e5af5e058f7f5e";
+const RECORDED_SHA256: &str = "e116a09b2ced4da80bc6938db473a3584ce8c384e21db81d986332c780c085e1";
 
 const START: &str = "KESTRIKE_TOOLS_JUDGE_QUINT_REPLAY_START_";
 
