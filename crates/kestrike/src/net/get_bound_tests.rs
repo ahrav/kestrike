@@ -172,7 +172,7 @@ fn negative_control_a_lifted_get_bound_admits_a_fifth_get_that_ends_read_ops_pre
     the_fifth_get_meets_request_pressure_beside_four_backed_gets(&seen);
 }
 
-/// A cancelled GET's record counts toward the bound until its release. With four reads in flight on a device no turn ticks, a CANCEL ends one GET; its record stands while the device holds its command, so the next GET ends request pressure. Once the device ran, the record is released and a GET is admitted again. A count lowered where a GET ends would admit that next GET over the cancelled read's operation record.
+/// A cancelled GET's record counts toward the bound until its release. With four reads in flight on a device no turn ticks, a CANCEL ends one GET; its record stands while the device holds its command, so the next GET ends request pressure. Once the device ran, the record is released: the refused GET offered again under its own generation replays its refusal, since the refusal settled its identity, and a GET under the next generation is admitted. A count lowered where a GET ends would admit that next GET over the cancelled read's operation record, and a refusal at the bound that left its identity unsettled would admit the resent GET.
 #[test]
 fn a_cancelled_get_counts_toward_the_bound_until_its_record_is_released() {
     scene_with(WIDER, &PRINCIPALS, |mut scene: Scene<'_, '_>| {
@@ -214,6 +214,24 @@ fn a_cancelled_get_counts_toward_the_bound_until_its_record_is_released() {
             (scene.live(), scene.owner.live_gets()),
             (3, 3),
             "the record is released once its read drained"
+        );
+        let resent = scene.get(1, request(2, 1), 1);
+        scene.inject(1, &resent);
+        scene.polls(2);
+        assert_eq!(
+            errors(&scene.sent(1), request(2, 1)),
+            [Status::RequestPressure],
+            "the refused identity replays its refusal with a record's room under the bound"
+        );
+        assert_eq!(
+            (scene.live(), scene.owner.live_gets()),
+            (3, 3),
+            "the replay admits no record"
+        );
+        assert_eq!(
+            scene.owner.serve_report().refused_pressure.reads,
+            1,
+            "the replay counts no second refusal at the bound"
         );
         let again = scene.get(1, request(2, 2), 1);
         scene.inject(1, &again);
