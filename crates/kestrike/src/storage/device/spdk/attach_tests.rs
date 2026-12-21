@@ -3464,6 +3464,44 @@ fn a_mapped_attach_handed_the_claim_of_another_address_refuses_binding_before_an
     drop(held);
 }
 
+/// A claim holds the recorded pair to the identity table's row of the entry's kind ahead of its lock. The entry
+/// records, as its own kind, the pair a network adapter shows, and the function at its address shows that pair,
+/// so the live pair reads as the recorded one. The test holds the address's device lock across the first call, so
+/// a claim that took the lock ahead of the row would answer `DeviceLock`; behind the refusal the lock is free.
+#[test]
+fn a_claim_refuses_a_recorded_pair_that_is_no_row_of_its_kind_ahead_of_its_lock() {
+    use crate::storage::device::DeviceClaim;
+    let setup = crate::bind::authority_tests::Setup::new();
+    let (bdf, adapter) = ("0000:ab:1e.5", (0x1d0f, 0xec20));
+    let host = setup.host().clone();
+    bind_driver(&host, bdf, crate::bind::VFIO);
+    stamp_pci(&host, bdf, adapter);
+    let entry = NvmeBinding {
+        bdf: bdf.into(),
+        pci: adapter,
+        ..setup.lock.mappings().unwrap().nvme.unwrap()
+    };
+    assert_eq!(
+        host.pci_id(bdf),
+        Some(entry.pci),
+        "premise: the live pair is the recorded one"
+    );
+    let locks = host.under_root(Path::new(DEVICE_LOCKS));
+    let row = Some(SpdkAttachError::Identity(IdentityPart::Row));
+    let held = DeviceLock::acquire(&locks, bdf).unwrap();
+    assert_eq!(
+        DeviceClaim::acquire(&host, &entry).err(),
+        row,
+        "the row is refused ahead of the lock another holder keeps"
+    );
+    drop(held);
+    assert_eq!(DeviceClaim::acquire(&host, &entry).err(), row);
+    assert!(
+        DeviceLock::acquire(&locks, bdf).is_ok(),
+        "the refused claim holds no lock"
+    );
+}
+
 /// The test holds the mapped entry's device lock in the attach's lock directory across `attach_mapped`, so an attempt
 /// to acquire that lock before claim validation returns `DeviceLock`.
 #[test]

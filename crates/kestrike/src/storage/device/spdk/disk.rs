@@ -1145,7 +1145,10 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
 }
 
 /// The claim of a recorded device ahead of every access to it: the host-wide lock of its PCI address, under which
-/// the PCI pair the host reads at that address read as the recorded pair. A caller takes the claim ahead of the
+/// the PCI pair the host reads at that address read as the recorded pair. The recorded pair is first held to the
+/// identity table's row of the entry's kind, ahead of the lock: an entry that records the pair of another kind of
+/// device, as a network adapter's, would read equal to that device's live pair, and gives the environment no
+/// address. A caller takes the claim ahead of the
 /// environment's initialization, which is given the recorded address, and passes it into its attach, so one lock
 /// spans the look, the environment's stage and the connect, and a device that took the recorded address is
 /// refused before it is touched. The claims of this tree's roads are the bound soak's and the acceptance step's,
@@ -1162,13 +1165,16 @@ pub struct DeviceClaim {
 }
 
 impl DeviceClaim {
-    /// Takes the device lock of `nvme`'s address and holds the live PCI pair to the recorded one under it.
+    /// Holds `nvme` to the identity table's row of its kind, then takes the device lock of its address and holds
+    /// the live PCI pair to the recorded one under it.
     ///
     /// # Errors
     ///
-    /// The lock's refusal; `Identity(IdentityPart::Pci)` with the pair the host read, or none, where it is not
-    /// the recorded pair, with the lock released.
+    /// `Identity` with the part [`recorded_identity`] refuses, `IdentityPart::Row` for a recorded pair that is no
+    /// row of the entry's kind, ahead of the lock; the lock's refusal; `Identity(IdentityPart::Pci)` with the
+    /// pair the host read, or none, where it is not the recorded pair, with the lock released.
     pub fn acquire(host: &Host, nvme: &NvmeBinding) -> Result<Self, SpdkAttachError> {
+        recorded_identity(nvme).map_err(SpdkAttachError::Identity)?;
         let dir = host.under_root(Path::new(DEVICE_LOCKS));
         let lock = DeviceLock::acquire(&dir, &nvme.bdf).map_err(SpdkAttachError::of_device_lock)?;
         let live = host.pci_id(&nvme.bdf);

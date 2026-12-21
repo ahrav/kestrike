@@ -1976,8 +1976,9 @@ fn a_second_single_reach_soak_of_one_mapping_ends_at_the_device_lock_ahead_of_it
 /// The run's claim stands ahead of its environment for every reach. The store's open takes no claim for a shared
 /// reach, so the run takes it then. Another device took the recorded address: the claim refuses under the device
 /// lock with the pair the host read, in the words of the run's attach, and the lock is free behind it, so the run
-/// ends with no environment initialized. With the recorded pair the claim is taken and holds the device lock,
-/// and a claim the store's open took is the run's as it stands.
+/// ends with no environment initialized. An entry whose recorded pair is no row of its kind is refused ahead of
+/// the lock, though the live pair reads as the recorded one. With the recorded pair the claim is taken and holds
+/// the device lock, and a claim the store's open took is the run's as it stands.
 #[test]
 fn the_run_s_claim_holds_the_live_pci_pair_to_the_recorded_one_ahead_of_its_environment() {
     use super::bound::claimed;
@@ -2001,6 +2002,23 @@ fn the_run_s_claim_holds_the_live_pci_pair_to_the_recorded_one_ahead_of_its_envi
         claimed(&host, &nvme, None).err(),
         Some(format!("attach: {pair}"))
     );
+    // An entry that records the pair a network adapter shows, at an address whose function shows that pair: the
+    // pairs read equal, and the claim refuses the entry as no row of its kind. Another holder keeps the device
+    // lock across the call, so a claim that took the lock ahead of the row would answer for the lock.
+    let adapter = (0x1d0f, 0xec20);
+    let misrecorded = crate::bind::NvmeBinding {
+        pci: adapter,
+        ..nvme.clone()
+    };
+    stamp(adapter);
+    let locks = host.under_root(std::path::Path::new(crate::bind::DEVICE_LOCKS));
+    let held = crate::bind::DeviceLock::acquire(&locks, &nvme.bdf).unwrap();
+    let row = SpdkAttachError::Identity(IdentityPart::Row);
+    assert_eq!(
+        claimed(&host, &misrecorded, None).err(),
+        Some(format!("attach: {row}"))
+    );
+    drop(held);
     stamp(nvme.pci);
     let claim = claimed(&host, &nvme, None).unwrap_or_else(|refused| panic!("{refused}"));
     assert!(
