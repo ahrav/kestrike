@@ -432,6 +432,41 @@ Evidence goes to `{evidence_store}`. Record versions, digests, times and the
 names of the persons who acted. Never copy key material: for a key in the
 directory file, record its host and a SHA-256 of the key.
 
+## Times in the evidence
+
+One shipped program writes a time. Each tick of a run of `kestrike-reconciler`
+writes `observed_at_us`, the tick's start in microseconds since the Unix
+epoch on the host's wall clock, into `status.json`, stamps the sealed status
+with the same reading, and the next tick replaces both. `kestrike-bind`,
+`kestrike-soak`, `kestrike-client` and `kestrike-inspect` write no time into
+a record or a line. So take the time of each act and each read yourself: run
+`date -u +%Y-%m-%dT%H:%M:%S.%3NZ` on the host ahead of the command and behind
+it, and keep both lines with the command's output.
+
+For an act that nobody timed, these hold a time:
+
+| Act | What holds a time | What that time is |
+| --- | --- | --- |
+| The latest tick of the reconciler | `observed_at_us` in `status.json` | The tick's start. |
+| An earlier tick; a start, a stop or a failed process of a unit | The journal's stamp on the status line or on the service manager's line | The moment the journal took the line, for a status line behind the tick's end. Read it with `journalctl -u <unit> -o short-iso-precise --utc`: the default output prints whole seconds in the host's zone and no year. A status line counts shards by state and names no shard, so which shard changed stands in that tick's `status.json` alone. |
+| The `init` of `kestrike-reconciler` | The birth time of `watermark` | The init. A run writes the file in place, at its start among other times, so its modification time is no time of the init. |
+| A bind | The modification time of `mappings` | The bind. The first command that takes the lock in a state directory makes `bind.lock`, a refused one included, and no later command writes it. |
+| A soak run | The birth time of its receipt; `soak-store/shard-<n>` | The run's start. The receipt's modification time is the run's last write to it. The volume's first run makes the shard entry and each later run writes it. |
+| A start of a hosted client | The modification times of `ready` and `end` | When the latest start reported ready and when it ended. A start removes the records of the start before. |
+| An edit of the fleet directory file | The file's modification time; the stamp of the first status line that shows the edit | The latest edit's write of the new file, ahead of its rename. An earlier edit stands between the tick of the first status line that shows it and the tick before. |
+| A release, a refused bind, the device acceptance mode, `kestrike-client check`, `kestrike-inspect`, a command `kestrike-reconciler` refused | Nothing | These write no record and print no time. |
+
+`exposure_us` of a shard's row is the age of the shard's exposure clock in
+the run that wrote the document. A run opens that clock at its first tick at
+the earliest, so the age restarts with the service.
+
+A file system stamps a file from a coarse clock, so a file's time can stand
+some milliseconds ahead of the act. A copy changes a file's times. `cp -a`,
+`cp -p` and `rsync -a` keep the modification time, and `tar` keeps it to the
+second. `cp -r`, `rsync -r` and a redirect give the copy the time of the
+copy. Every copy has a birth time of its own. Ahead of copying a file into
+`{evidence_store}`, record `LC_ALL=C stat -c '%n %y %w' -- <file>` beside it.
+
 ## Editing the directory file
 
 Several procedures change the fleet directory file `{directory_file}` (a host's
