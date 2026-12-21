@@ -433,7 +433,7 @@ pub(super) fn native(config: &Config) -> Result<Rig<bringup::Native, LinuxPlatfo
 ///
 /// # A first program
 ///
-/// A service's whole use of the runtime, written from outside the crate as a service writes it: one configuration, the start, one get and the stop. Its configuration passes every check of `config` and names a mappings' directory that does not stand, so the start is refused as `Config`, naming `mappings`, ahead of any native step: the answer a start gives on a host whose network device `kestrike-bind` has not bound. So the program runs as an ordinary user on a host with no bound device, where the lines behind the refusal are compiled only. The values are an example held to those checks alone; `docs/agents/hosted-client.md` states each field.
+/// A service's whole use of the runtime, written from outside the crate as a service writes it: one configuration, the start, one get and the stop. Its configuration passes every check of `config` and names a mappings' directory that does not stand, so the start, once its polling thread stands on a CPU the native environment can name, is refused as `Config`, naming `mappings`, ahead of any native step: the answer a start gives on a host whose network device `kestrike-bind` has not bound. So the program runs as an ordinary user on a host with no bound device, where the lines behind the refusal are compiled only. The values are an example held to those checks alone; `docs/agents/hosted-client.md` states each field.
 ///
 /// ```
 /// use std::net::Ipv4Addr;
