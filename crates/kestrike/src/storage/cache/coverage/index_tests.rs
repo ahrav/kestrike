@@ -678,14 +678,15 @@ fn a_merge_that_keeps_the_new_entry_alone_loses_acknowledged_entries_in_the_stor
 
 /// Under an index one write stale that names the current version and chunk count, which changes the page bytes of
 /// some histories, no acknowledged entry is lost to the stored pages, to the fencing's coverage or to a successor
-/// that fenced, and no committed page value lies below the value it replaced or reads saturated beside entries. A
-/// refused successor covers nothing to judge, so the loss at a successor is read over the successors that fenced.
-/// Every successor ends fenced or refused, and the run acknowledges entries. Each history is judged alone, so a
-/// history that fails its judgment is named by its case. The test prints, and does not assert, the count of
-/// histories that committed a page value past the interval bound and the count of successors refused.
+/// that fenced, and no committed page value lies below the value it replaced, passes the page cap or reads saturated
+/// beside entries. A refused successor covers nothing to judge, so the loss at a successor is read over the
+/// successors that fenced. Every successor ends fenced or refused, at least one fences, and the run acknowledges
+/// entries. Each history is judged alone, so a history that fails its judgment is named by its case. The test
+/// prints, and does not assert, the count of histories that committed a page value past the interval bound and the
+/// count of successors refused.
 #[test]
 fn an_index_one_write_stale_under_the_current_version_loses_no_acknowledged_entry() {
-    let (mut acknowledged, mut histories_past_bound, mut refused) = (0, 0, 0);
+    let (mut acknowledged, mut histories_past_bound, mut refused, mut fenced) = (0, 0, 0, 0);
     for case in 0..100 {
         let judgment = judged(case..case + 1, IndexPlant::Restamped);
         let losses = (
@@ -698,20 +699,26 @@ fn an_index_one_write_stale_under_the_current_version_loses_no_acknowledged_entr
             (
                 losses,
                 judgment.shrunk,
+                judgment.past_cap,
                 judgment.saturated_beside_entries,
                 judgment.unresolved
             ),
-            ((0, 0, 0, 0), 0, 0, 0),
+            ((0, 0, 0, 0), 0, 0, 0, 0),
             "case {case}: {judgment:?}"
         );
         acknowledged += judgment.acknowledged;
         histories_past_bound += usize::from(judgment.past_bound > 0);
         refused += judgment.refused;
+        fenced += usize::from(judgment.refused == 0);
     }
     println!(
         "histories with a page value past the interval bound: {histories_past_bound}, successors refused: {refused}"
     );
     assert!(acknowledged > 0, "no entry was acknowledged");
+    assert!(
+        fenced > 0,
+        "no successor fenced, so no loss at a successor was read"
+    );
 }
 
 fn stored(entries: &[Entry]) -> Read<CoveragePage> {
