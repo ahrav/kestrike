@@ -2241,7 +2241,9 @@ the entry and the page, or for `Fencing(PageCap)`, which names no page, with the
 `page_cap`. A page also refuses as `Malformed` where it holds more intervals of one key than the
 host's fencing bound (`intervals` of its host inputs, or 1 where that input reads 0), as on a successor host of a single-reach
 shard that runs a smaller bound than an earlier tenure did ([RB-retirement](RB-retirement.md#a-single-reach-shard)): that page's bytes are valid, the
-remedy is the host's setting, and the page stays as it is; name the bound in the escalation. A coverage refusal that
+remedy is the host's setting, and the page stays as it is; name the bound in the escalation. A page that reads
+saturated and also holds entries refuses as `Malformed` whatever the host's bound: it is a damaged page, and its
+remedy is the rewrite of the page that this section states, under the same escalation. A coverage refusal that
 carries a store error pages `hold-store` only where its entry reaches a report: a hold that ended `Exit::Held`
 leaves the host's reports none ([the store hold](#a-restart-held-on-a-store-error)).
 
