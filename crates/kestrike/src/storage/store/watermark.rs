@@ -1004,10 +1004,10 @@ impl WatermarkLog for FileLog {
                 }
             }
             false => {
-                // The record reads the marks and the source's slot count alone. The file's bytes end here, so
-                // they do not stand beside the encoding the record lays out; the decode kept no slot index of a
-                // file of this format.
-                drop(bytes);
+                // The record reads the marks and the source's slot count alone. The file's bytes end here, with the
+                // decoder's slot map, which holds no index of a file of this format, so they do not stand beside
+                // the encoding the record lays out.
+                drop((bytes, slots));
                 written(&self.path, &mark, capacity, Some(&file)).map_err(unconverted)?
             }
         };
