@@ -357,6 +357,40 @@ fn an_absent_shard_beside_a_watermark_refuses_with_no_write() {
     remove(&state);
 }
 
+/// A lookup of the user the log runs as that fails at the opener's seed arm refuses the open. With the shard
+/// record absent the opener loads the log ahead of the client's open, and it seeds an empty watermark where
+/// that load finds no log. A lookup that fails `ENOENT` there, over a watermark that holds the shard's mark,
+/// reads as no lost log: the open refuses with the lookup's error and names no restore, the watermark keeps
+/// its bytes and its file, and no shard record appears. With the lookup passing, the next open refuses the
+/// store for the mark.
+#[test]
+fn a_failed_lookup_of_the_log_s_user_at_the_seed_arm_refuses_the_open_and_seeds_nothing() {
+    use crate::storage::store::OWNER_ERRNO;
+
+    let state = state("seed-lookup");
+    let mut lock = lock(&state);
+    volume_session(&mut lock, "vol-0a").unwrap();
+    let shard = state.join("soak-store/shard-1");
+    let watermark = state.join("soak-store/watermark");
+    fs::remove_file(&shard).unwrap();
+    let file = || fs::metadata(&watermark).unwrap().ino();
+    let held = (fs::read(&watermark).unwrap(), file());
+    OWNER_ERRNO.set(Some(libc::ENOENT));
+    let refused = volume_session(&mut lock, "vol-0a").unwrap_err();
+    assert_eq!(OWNER_ERRNO.take(), None, "the seed arm ran the lookup");
+    assert!(
+        refused.starts_with("soak watermark: ") && !refused.contains(RESTORE),
+        "{refused}"
+    );
+    let stands = (fs::read(&watermark).unwrap(), file());
+    assert!(stands == held, "the watermark keeps its bytes and its file");
+    assert!(!shard.exists(), "no shard record appears");
+    let marked = volume_session(&mut lock, "vol-0a").unwrap_err();
+    assert!(marked.contains("holds its mark"), "{marked}");
+    drop(lock);
+    remove(&state);
+}
+
 /// The refusal of the run after the first one, whose stored shard record `rewrite` replaced, asserting that the
 /// refusal left the record's bytes.
 fn refusal_after_rewrite(name: &str, rewrite: impl FnOnce(&[u8]) -> Vec<u8>) -> String {
