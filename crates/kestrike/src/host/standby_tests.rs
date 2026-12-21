@@ -486,6 +486,102 @@ fn a_retry_at_the_mark_whose_step_one_read_fails_retries_at_the_next_role_read()
 }
 
 #[test]
+fn a_witness_of_an_older_target_leaves_the_kept_refusal_armed_before_and_after_the_mark() {
+    for before_mark in [true, false] {
+        let store = store(shard_record(), with_c());
+        let registry = own_holds();
+        let witness = witness_of(&store);
+        let older = Revalidated {
+            target: Target {
+                attempts: witness.target.attempts - 1,
+                ..witness.target
+            },
+            ..witness
+        };
+        let fenced = store.clone();
+        let now = Cell::new(999);
+        let stood = stood(
+            &store,
+            &standby(c_host(), c_record(), &registry, &now),
+            &mut |period, stop| match (period, before_mark) {
+                (2, _) => Some(witness),
+                (3, true) | (4, false) => Some(older),
+                (4, true) | (3, false) => {
+                    fence_owner(&fenced);
+                    None
+                }
+                (9, _) => {
+                    stop.store(true, Ordering::Release);
+                    None
+                }
+                _ => None,
+            },
+            &no_persist,
+        );
+        assert_eq!(stood.exit, None, "before the mark {before_mark}");
+        assert_eq!(shard_now(&store), taken(&shard_record(), c_host()));
+        assert_eq!(stood.tenure, Some(Target::of(&shard_now(&store))));
+    }
+}
+
+#[test]
+fn a_live_witness_of_a_newer_tenure_takes_over_ahead_of_the_retry_at_the_mark() {
+    let store = store(shard_record(), with_c());
+    let registry = own_holds();
+    let witness = witness_of(&store);
+    let newer = Revalidated {
+        target: Target {
+            attempts: witness.target.attempts + 1,
+            ..witness.target
+        },
+        ..witness
+    };
+    let fenced = store.clone();
+    let armed = Cell::new(false);
+    let bump = || {
+        if armed.replace(false) {
+            rewrite(&fenced, |record| ShardRecord {
+                attempts: record.attempts + 1,
+                ..record
+            });
+        }
+        None
+    };
+    let now = Cell::new(999);
+    let stood = stood(
+        &store,
+        &Standby {
+            behind: Some(&bump),
+            ..standby(c_host(), c_record(), &registry, &now)
+        },
+        &mut |period, stop| match period {
+            2 => Some(witness),
+            3 => {
+                fence_owner(&fenced);
+                armed.set(true);
+                Some(newer)
+            }
+            9 => {
+                stop.store(true, Ordering::Release);
+                None
+            }
+            _ => None,
+        },
+        &no_persist,
+    );
+    let bumped = ShardRecord {
+        attempts: shard_record().attempts + 1,
+        ..shard_record()
+    };
+    assert_eq!(
+        stood.exit, None,
+        "the newer witness ends the wait in a tenure"
+    );
+    assert_eq!(shard_now(&store), taken(&bumped, c_host()));
+    assert_eq!(stood.tenure, Some(Target::of(&shard_now(&store))));
+}
+
+#[test]
 fn a_standby_the_loop_fenced_no_owner_for_refuses_unfenced_with_no_write_and_no_retry() {
     use crate::failover::report::{RecoveryCheck, RecoveryOutcome};
     let store = store(shard_record(), with_c());
@@ -2149,6 +2245,38 @@ fn a_refused_publication_is_retried_and_a_stale_read_is_published_no_more() {
     assert_eq!(link.status.take(), Some(standing));
     publisher.again(100 + STALE_US);
     assert_eq!(link.status.take(), None, "the read is STALE_US old");
+}
+
+#[test]
+fn a_republished_takeover_attempt_carries_its_age_grown_by_the_time_since_the_role_read() {
+    use super::duties::STATUS_US;
+    use super::recover::Publisher;
+    use crate::failover::report::{RecoveryKind, RecoveryOutcome};
+    let store = store(shard_record(), with_c());
+    let link = super::Link::default();
+    let publisher = Publisher {
+        cell: &link.status,
+        last: Cell::new(None),
+    };
+    let mut standing = c_standing(&store);
+    let entry = standing.entry.as_mut().unwrap();
+    entry.recovery = Recovery {
+        kind: Some(RecoveryKind::Takeover),
+        outcome: Some(RecoveryOutcome::Refused),
+        attempts: Some(1),
+        age_us: Some(1_000),
+        ..Recovery::UNAVAILABLE
+    };
+    publisher.publish(standing, 100);
+    assert_eq!(
+        link.status.take(),
+        Some(standing),
+        "the role read's own sample"
+    );
+    publisher.again(100 + STATUS_US);
+    let again = link.status.take().expect("one status period later");
+    let age = again.entry.map(|entry| entry.recovery.age_us);
+    assert_eq!(age, Some(Some(1_000 + STATUS_US)));
 }
 
 /// A witness that arrives within a long view period ends the period: the role read and the takeover follow at the

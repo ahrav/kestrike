@@ -1313,3 +1313,31 @@ fn a_transfer_whose_enrollment_read_fails_or_finds_no_pair_on_the_active_volume_
         );
     }
 }
+
+#[test]
+fn a_transfer_refuses_while_the_owner_s_entry_reads_ended_and_commits_once_the_fence_marks_it() {
+    use crate::failover::records::EventKind;
+    use crate::failover::retire::Stale;
+    use crate::failover::takeover::tests::{
+        c_host, fence_owner, instance_of, shard_record, volume_now, with_c,
+    };
+    let owner = crate::failover::restart::tests::host();
+    let mut ended = with_c();
+    let at = ended.live(owner).unwrap();
+    let entry = ended
+        .events
+        .iter_mut()
+        .find(|event| event.seq == at)
+        .unwrap();
+    (entry.kind, entry.instance) = (EventKind::Ended, Some(instance_of(owner)));
+    let deposing = crate::failover::restart::tests::store(shard_record(), ended);
+    let (refused, keys) = transfer_on_lane(&deposing, None);
+    assert_eq!(refused.err(), Some(StoreError::Stale(Stale::Target)));
+    assert_eq!(keys, [(false, Key::Volume(volume_id()))], "no shard write");
+    let marked = crate::failover::restart::tests::store(shard_record(), with_c());
+    fence_owner(&marked);
+    assert!(volume_now(&marked).deposed(owner).is_some());
+    let (transferred, _) = transfer_on_lane(&marked, None);
+    let committed = transferred.expect("the transfer behind the mark");
+    assert_eq!(committed.committed().value().owner, c_host());
+}

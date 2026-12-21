@@ -1884,6 +1884,31 @@ impl VolumeRecord {
             .map(|(at, _)| at)
     }
 
+    /// `candidates` yields the indices of removable gone entries in a full record, and `attaching` names the host whose
+    /// attach the same write appends (`None` for the takeover fence's mark). `preferred_shed` returns the first
+    /// candidate for which [`VolumeRecord::shed_closes`] reads false, or the first candidate when it reads true for
+    /// every one. The write sheds an entry behind another host's mark only when every candidate's shed closes a host.
+    pub(crate) fn preferred_shed(
+        &self,
+        attaching: Option<Host>,
+        candidates: impl Iterator<Item = usize>,
+    ) -> Option<usize> {
+        candidates.min_by_key(|&at| self.shed_closes(at, attaching))
+    }
+
+    /// `shed_closes` reads true for the gone entry at `at` when it stands directly behind its host's takeover-fence mark,
+    /// as the entry [`VolumeRecord::latest_entry`] reads for that host in place of the mark, and its host differs from
+    /// `attaching`. Shedding such an entry leaves the bare mark as the host's latest event, which `latest_entry` then
+    /// reads as a detach, closing the host on this volume to new attaches. The attaching host's own entry reads false:
+    /// the same write appends that host's attach behind its mark, and the attach is its latest event.
+    fn shed_closes(&self, at: usize, attaching: Option<Host>) -> bool {
+        let gone = &self.events[at];
+        let seq = |found: Option<(u32, &AttachmentEvent)>| found.map(|(seq, _)| seq);
+        let entry = seq(self.latest_entry(gone.host));
+        let behind = entry == Some(gone.seq) && seq(self.latest(gone.host)) != entry;
+        behind && Some(gone.host) != attaching
+    }
+
     /// Whether a caller binds `host` as a peer through its own instance lookup: `host`'s newest retained attach,
     /// ended or gone entry is an attach or ended entry that binds no instance, as every attach of a format-2 record
     /// is, its later detach or force detach markers included. A newest entry that binds an instance gives the

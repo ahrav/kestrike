@@ -246,6 +246,7 @@ impl Scene {
                 // A scene's lost host stands for one whose instance ended.
                 down: self.verdicts[&entry.host.get()] == HostEvidence::Lost,
                 held_us: 0,
+                gap_us: None,
             })
             .collect();
         let shards = (self.shards.iter())

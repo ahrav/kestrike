@@ -304,8 +304,8 @@ use crate::failover::attachments::InstanceId;
 use crate::failover::loss::{self, Decision, Health, Phase, Receipt, Request};
 use crate::failover::reconcile::{self, end_binds, end_ready, relist_ready, reservable};
 use crate::failover::records::{
-    EventKind, Host, LayoutRefusal, MAX_ATTACHED, MAX_EVENTS, MIN_ERA, Reach, RecordedPair,
-    ShardRecord, VolumeId, VolumeRecord, VolumeState,
+    EventKind, Host, LayoutRefusal, MAX_ATTACHED, MIN_ERA, Reach, RecordedPair, ShardRecord,
+    VolumeId, VolumeRecord, VolumeState,
 };
 use crate::failover::report::{
     Gauge, Health as HostHealth, HostReport, Metadata, Phase as OwnerPhase, RecordedRole,
@@ -440,9 +440,8 @@ pub struct Plan {
     /// step for such an entry, and `ZoneLoop::actuate` reports each of these with `Alarm(Binding)`, the line that
     /// names the entry's host, and runs nothing for it.
     pub refused: Vec<Step>,
-    /// TAKEOVER-FENCE: `Plan::capped` collects fence `End` steps when the volume record contains at least
-    /// `MAX_EVENTS` events and `removable_gone(owner)` is empty.
     pub capped: Vec<Step>,
+    pub relisted: Vec<Step>,
     pub shards: Vec<ShardPlan>,
     pub holds: Holds,
     pub inflight: usize,
@@ -664,16 +663,17 @@ pub(crate) fn owner_hold(records: &ShardRecords) -> Option<Blocker> {
 
 fn nominates(entry: &VolumeEntry, record: &ShardRecord, bound_us: u64) -> bool {
     let attempt = &entry.recovery;
-    let current = matches!(
-        attempt.outcome,
-        Some(RecoveryOutcome::Running | RecoveryOutcome::Refused)
-    );
+    let current = match attempt.outcome {
+        Some(RecoveryOutcome::Running) => true,
+        Some(RecoveryOutcome::Refused) => attempt.check == Some(RecoveryCheck::Unfenced),
+        _ => false,
+    };
     entry.shard == record.shard
         && entry.volume == record.active
+        && entry.phase == Some(OwnerPhase::Standby)
         && entry.waiting_takeover()
         && held_tenure(Target::of(record)).is_some_and(|tenure| entry.tenure == Some(tenure))
         && entry.role == Some(RecordedRole::Standby)
-        && attempt.kind == Some(RecoveryKind::Takeover)
         && current
         && attempt.age_us.is_some_and(|age_us| age_us <= bound_us)
 }
@@ -851,6 +851,7 @@ struct Zone<'a> {
     /// inside `plan`.
     refused: Vec<Step>,
     capped: Vec<Step>,
+    relisted: Vec<Step>,
 }
 
 impl<'a> Zone<'a> {
@@ -915,6 +916,7 @@ impl<'a> Zone<'a> {
             moving: context.moving,
             refused: Vec::new(),
             capped: Vec::new(),
+            relisted: Vec::new(),
         }
     }
 
@@ -952,6 +954,11 @@ impl<'a> Zone<'a> {
         let Some(view) = self.hosts.get(&standby) else {
             return false;
         };
+        let config = self.bounds.config();
+        let period_us = config.report_period_us.saturating_add(config.tick_us);
+        if view.gap_us.is_none_or(|gap_us| gap_us > period_us) {
+            return false;
+        }
         let bound_us = self.bounds.silent_us().saturating_sub(view.held_us);
         let report = view.report.as_ref();
         let mut entries = report.into_iter().flat_map(|report| report.entries.iter());
@@ -1786,9 +1793,15 @@ impl<'a> Zone<'a> {
             return None;
         }
         let (seq, event) = volume.latest(owner)?;
+        let shared = reconcile::owner_shares_instance(volume, owner, &self.view.directory.peers());
         if let Some((_, instance)) = volume.deposed(owner) {
+            let detach = Step::Detach { shard, host: owner };
             return match self.shows(records, instance)? {
-                true => Some(Step::Detach { shard, host: owner }),
+                true if shared => {
+                    self.refused.push(detach);
+                    None
+                }
+                true => Some(detach),
                 false => None,
             };
         }
@@ -1797,9 +1810,12 @@ impl<'a> Zone<'a> {
         let listed = || self.view.directory.host(owner);
         let binds = event.instance.is_some()
             || listed().is_some_and(|row| !reconcile::bound(volume, row.instance));
-        let shared = reconcile::owner_shares_instance(volume, owner);
-        let full =
-            volume.events.len() >= MAX_EVENTS && volume.removable_gone(owner).next().is_none();
+        let own = event.instance.or_else(|| listed().map(|row| row.instance));
+        let listing = self
+            .view
+            .listing(record.active)
+            .unwrap_or(reconcile::UNREAD);
+        let full = !reconcile::mark_room(volume, owner, own, &[listing]);
         let awaits = flip_awaits(records);
         match event.kind {
             EventKind::Attach if awaits => None,
@@ -1829,6 +1845,28 @@ impl<'a> Zone<'a> {
                 }
             }
             _ => None,
+        }
+    }
+
+    fn sightings(&mut self, records: &ShardRecords, planned: Option<Step>) {
+        let volume = &records.active;
+        let shard = records.record.shard;
+        let marks = volume
+            .events
+            .iter()
+            .filter(|event| event.kind == EventKind::Detach);
+        for host in marks
+            .filter(|event| event.instance.is_none())
+            .map(|event| event.host)
+        {
+            let Some((_, instance)) = volume.deposed(host) else {
+                continue;
+            };
+            let detach = Step::Detach { shard, host };
+            let new = planned != Some(detach) && !self.relisted.contains(&detach);
+            if new && self.shows(records, instance) == Some(true) {
+                self.relisted.push(detach);
+            }
         }
     }
 
@@ -2720,6 +2758,7 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
         steps: Vec::new(),
         refused: Vec::new(),
         capped: Vec::new(),
+        relisted: Vec::new(),
         shards,
         holds,
         inflight,
@@ -2825,7 +2864,9 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
                     reclaims.push(Step::End { shard, host });
                 }
                 reclaims.extend(zone.unwinds(records));
-                reclaims.extend(zone.fences(records));
+                let fenced = zone.fences(records);
+                zone.sightings(records, fenced);
+                reclaims.extend(fenced);
                 if !plan.protected && records.record.attempts > 0 {
                     *unprotected.entry(records.record.owner).or_default() += 1;
                 }
@@ -2966,6 +3007,7 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
         steps,
         refused: std::mem::take(&mut zone.refused),
         capped: std::mem::take(&mut zone.capped),
+        relisted: std::mem::take(&mut zone.relisted),
         shards,
         holds,
         inflight,

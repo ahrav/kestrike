@@ -310,6 +310,16 @@ fn a_replay_whose_choices_differ_is_refused_before_the_differing_choice_applies(
     assert_ne!(scripted.identity, outage.identity());
     let stopped = replay(&outage, &scripted).unwrap_err();
     assert!(matches!(stopped, Stopped::Identity { .. }), "{stopped:?}");
+    // `replay` reports `Stopped::Identity` for the fleet-v108 recording even when its tape is malformed.
+    let fenceless = Recording {
+        identity: config.identity_tagged(
+            b"fleet-v108-a-supervisor-core-numbers-each-run-and-a-host-s-agent-receives-the-statuses-its-incarnations-publish",
+        ),
+        tape: vec![0xff; 3],
+    };
+    assert_ne!(fenceless.identity, config.identity());
+    let stopped = replay(&config, &fenceless).unwrap_err();
+    assert!(matches!(stopped, Stopped::Identity { .. }), "{stopped:?}");
 
     let mut wider = config;
     wider.shape.hosts = 7;

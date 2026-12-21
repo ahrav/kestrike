@@ -10253,6 +10253,177 @@ fn a_full_record_sheds_its_oldest_unlisted_gone_entry() {
     );
 }
 
+/// In the full `MAX_EVENTS` history, exactly the hosts in `entries` have `Gone` events with unlisted instances.
+/// A marked host's `Detach` event immediately follows its `Gone` event. The returned listing contains
+/// `OWNER_INSTANCE` and the instances used to fill the remaining history slots.
+fn marked_gone_history(entries: &[(u64, bool)]) -> (VolumeRecord, Vec<String>) {
+    use crate::failover::attachments::InstanceId;
+    use crate::failover::records::MAX_EVENTS;
+    use crate::failover::sim::instance_of_host;
+    let mut held = stored_volume(&activated(), record().active);
+    held.events[0].instance = InstanceId::new(OWNER_INSTANCE);
+    let gone_entry = |held: &mut VolumeRecord, h: u64| {
+        let seq = held.push(EventKind::Attach, host(h), ERA).unwrap();
+        let entry = held
+            .events
+            .iter_mut()
+            .find(|entry| entry.seq == seq)
+            .unwrap();
+        (entry.kind, entry.instance) = (EventKind::Gone, Some(instance_of_host(host(h))));
+    };
+    for &(h, marked) in entries {
+        gone_entry(&mut held, h);
+        if marked {
+            held.push(EventKind::Detach, host(h), ERA).unwrap();
+        }
+    }
+    let mut listing = vec![OWNER_INSTANCE.to_owned()];
+    let mut further = SPARE + 20;
+    while held.events.len() < MAX_EVENTS {
+        gone_entry(&mut held, further);
+        listing.push(instance_of_host(host(further)).as_str().to_owned());
+        further += 1;
+    }
+    assert_eq!(VolumeRecord::decode(&held.encode()), Ok(held.clone()));
+    (held, listing)
+}
+
+fn gone_seq(held: &VolumeRecord, h: u64) -> u32 {
+    let gone = |entry: &&AttachmentEvent| entry.host == host(h) && entry.kind == EventKind::Gone;
+    held.events.iter().find(gone).unwrap().seq
+}
+
+/// The full record contains both an unlisted `Gone` and a takeover-fence `Detach` for the marked host.
+/// The unmarked host's unlisted `Gone` has a higher `seq` than the marked host's `Gone`.
+/// A new standby's attach sheds the unmarked entry, and the marked host keeps its `Gone` and stays open.
+/// When the listing includes the unmarked instance, the attach sheds the marked host's `Gone` and commits.
+/// The bare mark is then that host's latest event and closes it to new attaches.
+#[test]
+fn a_full_record_sheds_an_unmarked_gone_entry_ahead_of_one_behind_its_host_s_mark() {
+    use crate::failover::sim::instance_of_host;
+    use crate::failover::standbys::own_entry_closed;
+    let gate = StandbyGate::qualified();
+    let active = record().active;
+    let (marked, unmarked, newcomer) = (SPARE + 9, SPARE + 10, SPARE + 40);
+    let (held, listing) = marked_gone_history(&[(marked, true), (unmarked, false)]);
+    let (behind, clear) = (gone_seq(&held, marked), gone_seq(&held, unmarked));
+    assert!(behind < clear, "{held:?}");
+    assert!(!own_entry_closed(&held, host(marked)), "{held:?}");
+    let attach = |store: &Shared, listing: &[String]| {
+        reconciler(store).record_standby(
+            &gate,
+            sid(),
+            active,
+            host(newcomer),
+            ERA,
+            &wide(),
+            &binding_of(newcomer, &owner_peer(), Some(listing)),
+        )
+    };
+
+    let store = seeded_with(held.clone());
+    let before = commits(&store, Key::Volume(active));
+    attach(&store, &listing).unwrap();
+    assert_eq!(commits(&store, Key::Volume(active)), before + 1);
+    let shed = stored_volume(&store, active);
+    assert_eq!(
+        shed,
+        shed_into(&held, clear, newcomer),
+        "the unmarked gone entry leaves"
+    );
+    assert_eq!(
+        shed.event(behind).map(|entry| entry.kind),
+        Some(EventKind::Gone)
+    );
+    assert!(!own_entry_closed(&shed, host(marked)), "{shed:?}");
+    assert_eq!(shed.live(host(newcomer)), Some(16));
+
+    let unmarked_listed: Vec<String> = (listing.iter().cloned())
+        .chain([instance_of_host(host(unmarked)).as_str().to_owned()])
+        .collect();
+    let store = seeded_with(held.clone());
+    let before = commits(&store, Key::Volume(active));
+    attach(&store, &unmarked_listed).unwrap();
+    assert_eq!(commits(&store, Key::Volume(active)), before + 1);
+    let shed = stored_volume(&store, active);
+    assert_eq!(
+        shed,
+        shed_into(&held, behind, newcomer),
+        "the only shed is the marked entry"
+    );
+    let (latest, mark) = shed.latest(host(marked)).unwrap();
+    assert_eq!((mark.kind, mark.instance), (EventKind::Detach, None));
+    assert_eq!(
+        shed.latest_entry(host(marked)).map(|(seq, _)| seq),
+        Some(latest)
+    );
+    assert!(own_entry_closed(&shed, host(marked)), "{shed:?}");
+    assert_eq!(Attach::of(&shed, host(marked), &wide()), Attach::Closed);
+    assert_eq!(shed.live(host(newcomer)), Some(16));
+}
+
+/// Each reclaimed host has an unlisted `Gone` before its takeover-fence `Detach`. The earlier host's `Gone` has the
+/// lower `seq`. Together, these two entries account for all unlisted `Gone` entries in the full record.
+/// The later host's standby attach sheds its own `Gone`, because the same write appends its `Attach` after its mark.
+/// A third host's attach on the same record can shed only an entry behind another host's mark.
+/// That attach sheds the lower-numbered `Gone` and leaves the earlier host closed by its bare mark.
+#[test]
+fn a_standby_attach_at_the_cap_sheds_its_own_gone_entry_behind_its_mark_ahead_of_another_host_s() {
+    use crate::failover::standbys::own_entry_closed;
+    let gate = StandbyGate::qualified();
+    let active = record().active;
+    let (earlier, later, third) = (SPARE + 9, SPARE + 10, SPARE + 40);
+    let (held, listing) = marked_gone_history(&[(earlier, true), (later, true)]);
+    let (first, own) = (gone_seq(&held, earlier), gone_seq(&held, later));
+    assert!(first < own, "{held:?}");
+    for h in [earlier, later] {
+        assert!(!own_entry_closed(&held, host(h)), "{held:?}");
+    }
+    assert_eq!(Attach::of(&held, host(later), &wide()), Attach::Open);
+    let attach = |store: &Shared, h: u64| {
+        reconciler(store).record_standby(
+            &gate,
+            sid(),
+            active,
+            host(h),
+            ERA,
+            &wide(),
+            &binding_of(h, &owner_peer(), Some(&listing)),
+        )
+    };
+
+    let store = seeded_with(held.clone());
+    let before = commits(&store, Key::Volume(active));
+    attach(&store, later).unwrap();
+    assert_eq!(commits(&store, Key::Volume(active)), before + 1);
+    let shed = stored_volume(&store, active);
+    assert_eq!(
+        shed,
+        shed_into(&held, own, later),
+        "the attaching host's own gone entry leaves"
+    );
+    assert_eq!(
+        shed.event(first).map(|entry| entry.kind),
+        Some(EventKind::Gone)
+    );
+    assert!(!own_entry_closed(&shed, host(earlier)), "{shed:?}");
+    assert_eq!(shed.live(host(later)), Some(16));
+
+    let store = seeded_with(held.clone());
+    let before = commits(&store, Key::Volume(active));
+    attach(&store, third).unwrap();
+    assert_eq!(commits(&store, Key::Volume(active)), before + 1);
+    let shed = stored_volume(&store, active);
+    assert_eq!(
+        shed,
+        shed_into(&held, first, third),
+        "the lower-numbered marked entry leaves"
+    );
+    assert!(own_entry_closed(&shed, host(earlier)), "{shed:?}");
+    assert!(!own_entry_closed(&shed, host(later)), "{shed:?}");
+    assert_eq!(shed.live(host(third)), Some(16));
+}
+
 /// A store holding the shard created from [`empty`] and `held` as its active volume's record, with page 0 fenced and
 /// `E = 1`.
 fn seeded_with(held: VolumeRecord) -> Shared {
