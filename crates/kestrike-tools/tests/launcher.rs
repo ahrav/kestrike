@@ -280,7 +280,8 @@ fn kill_group(group: u32) {
 /// number, and [`held`] states the one case in which it then names another process than the
 /// leader. Its group signal goes by the group's number, which is the leader's, and only behind a
 /// look through the handle that finds the leader unreaped: an ended process that no wait has taken
-/// keeps its number, so at that look the number names the call's group and no other. Ahead of the
+/// keeps its number, so at that look the number names no group but the call's. The look shows
+/// nothing of that group's members: it also passes a leader that has left its group. Ahead of the
 /// limit no call of the helper reaps an ended leader until the writer and both readers have ended,
 /// and a process that keeps one of the three running holds the call to its limit. At the limit the
 /// helper looks, signals the group, kills the leader and waits for it, also while one of the three
@@ -295,8 +296,9 @@ fn kill_group(group: u32) {
 /// the leader's group, and `reaped` of `pre_push_checks::row_unit` waits so for one process. Where
 /// the look at the limit finds the leader reaped, `finish` sends no signal and its panic names the
 /// leader. The look narrows the limit that those waits set and does not close it: a wait that
-/// takes the leader between the look and the group signal frees the number, which can then name
-/// another group to that signal.
+/// takes the leader between the look and the group signal frees the number once no process holds
+/// it as the number of its group or of its session, and the number can then name another group to
+/// that signal.
 ///
 /// The call is one that the test process does not trace: to the helper's poll a traced child's stop
 /// reads as its end, and `finish` would return that stop as the call's status.
