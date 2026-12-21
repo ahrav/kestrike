@@ -644,8 +644,8 @@ const TIGHT: usize = 120 << 20;
 /// Without that variable glibc gives each thread that allocates an arena of its own. It asks
 /// for 128 MiB with no access, which `L` refuses, and then for 64 MiB, which `L` grants while
 /// the tool holds 57,344 KiB or less. glibc unmaps those 64 MiB again unless they start at a
-/// multiple of 64 MiB. While they stand, the kernel refuses the stack of the tool's next
-/// thread, and the tool ends with another sentence before it reads the blob.
+/// multiple of 64 MiB. While they stand in a dev-profile build, the kernel refuses the stack of
+/// the tool's next thread, and the tool ends with another sentence before it reads the blob.
 #[test]
 fn a_file_within_the_bound_that_fits_no_memory_has_no_verdict_in_one_line() {
     assert!(u64::try_from(TIGHT).is_ok_and(|tight| tight < WHOLE));
