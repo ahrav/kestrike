@@ -38,6 +38,9 @@ struct Turns {
     /// The starts the polling side's driver did not take and the table took back.
     #[cfg(test)]
     returned_starts: u64,
+    /// The records the polling side read over every finished turn: the listed ones its pass reads, and every record where a turn listed its requests anew.
+    #[cfg(test)]
+    visited_records: u64,
     /// The data leases of the receive view as the last finished turn left them: the received fragments the engine still held.
     #[cfg(test)]
     leases_held: u32,
@@ -95,6 +98,20 @@ impl Shell {
     pub(crate) fn returned_starts(&self) -> u64 {
         let turns = self.turns.lock().unwrap_or_else(PoisonError::into_inner);
         turns.returned_starts
+    }
+
+    /// Adds `visited`, the records a turn read, to the count of the turns before it.
+    #[cfg(test)]
+    pub(crate) fn visited(&self, visited: u64) {
+        let mut turns = self.turns.lock().unwrap_or_else(PoisonError::into_inner);
+        turns.visited_records += visited;
+    }
+
+    /// The records the polling side read over every finished turn.
+    #[cfg(test)]
+    pub(crate) fn visited_records(&self) -> u64 {
+        let turns = self.turns.lock().unwrap_or_else(PoisonError::into_inner);
+        turns.visited_records
     }
 
     /// Notes the data leases of the receive view as a polling turn left them.
