@@ -12,8 +12,10 @@ use crate::storage::device::{CommandToken, QuiesceProgress};
 enum End {
     Fault(Fault),
     Written,
+    WrittenUnderALaterTenure,
     WrittenOnLostDevice,
     LostAheadOfTheFlush,
+    WithdrawnAheadOfTheFlush,
     RefusedAtTheFlush,
     Closed,
     Unwound,
@@ -78,6 +80,11 @@ fn marks_behind(end: End) -> [bool; 2] {
             submit(&mut volume, &control, &mut out);
             settle(&mut volume, &control);
         }
+        End::WrittenUnderALaterTenure => {
+            submit(&mut volume, &control, &mut out);
+            volume.serve_later_tenure();
+            settle(&mut volume, &control);
+        }
         End::WrittenOnLostDevice => {
             submit(&mut volume, &control, &mut out);
             control.tick(64);
@@ -96,6 +103,11 @@ fn marks_behind(end: End) -> [bool; 2] {
         End::LostAheadOfTheFlush => {
             control.set_gone();
             assert!(volume.is_lost(), "premise: the receive path reads the loss");
+            poll(&mut volume, &mut out);
+            assert_eq!(accepted_writes(&control), [], "premise: nothing is written");
+        }
+        End::WithdrawnAheadOfTheFlush => {
+            let _ = storage.withdraw();
             poll(&mut volume, &mut out);
             assert_eq!(accepted_writes(&control), [], "premise: nothing is written");
         }
@@ -148,8 +160,10 @@ fn a_device_or_short_failure_marks_every_member_and_each_other_ending_marks_none
         (End::Fault(Fault::Short { units: 1 }), true),
         (End::Fault(Fault::Status(deposed)), false),
         (End::Written, false),
+        (End::WrittenUnderALaterTenure, false),
         (End::WrittenOnLostDevice, false),
         (End::LostAheadOfTheFlush, false),
+        (End::WithdrawnAheadOfTheFlush, false),
         (End::RefusedAtTheFlush, false),
         (End::Closed, false),
         (End::Unwound, false),
