@@ -6466,6 +6466,97 @@ fn a_park_whose_first_role_read_fails_takes_its_parked_status_at_a_later_read_of
     );
 }
 
+/// A park judges each of its role reads for another shard's name until one returns it, and keeps the status it
+/// took. In the first row nobody holds the reservation, so the restart refuses `Unheld` behind its first Report
+/// and parks; the park's first role read returns the two records with no name, and the name lands in the first
+/// call of `park`. The read behind that period returns it: the two calls of the first period find the `Starting`
+/// status and then nothing, and the two of the second find the parked status with the label `refused`. In the
+/// second row the name lands in the vetting step, as in the restart's case, and the park's first read returns it.
+/// In the first call of `park` the shard record takes another active volume, so the read behind that period
+/// returns no volume this host still owns as active under the name, and the park still publishes the parked
+/// status it took, with the label `retire`, ahead of each later call.
+#[test]
+fn a_park_takes_its_parked_status_at_its_first_role_read_of_another_shard_s_name_and_keeps_it() {
+    let (shard, holder) = (inputs().shard(), *inputs().holder());
+    let another = crate::net::ownership::Shard::new(shard.get() + 1).unwrap();
+    let starting = Status::idle(shard, holder.volume, run(2), Phase::Starting);
+    let parked = |label| Status {
+        ended: Some(label),
+        ..Status::idle(shard, holder.volume, run(2), Phase::Parked)
+    };
+    let refused = parked(Label::Refused);
+    // Whether the name lands in the first call of `park`, behind a first role read that returned none, where it
+    // otherwise lands in the vetting step; and what each of the four calls of `park` finds in the cell.
+    let rows = [
+        (true, [Some(starting), None, Some(refused), Some(refused)]),
+        (false, [Some(parked(Label::Retire)); 4]),
+    ];
+    for (late, found) in rows {
+        let world = match late {
+            true => unheld(),
+            false => World::warm(false),
+        };
+        let link = Link::default();
+        let named = move |store: &Shared| {
+            let key = Key::Volume(holder.volume);
+            crate::host::duties::tests::rewrite::<VolumeRecord>(store, key, |held| VolumeRecord {
+                shard: Some(another),
+                ..held
+            });
+        };
+        let lands = world.store.clone();
+        let vet: Vet = Box::new(move |_, _, _, _| {
+            if !late {
+                named(&lands);
+            }
+            Ok(())
+        });
+        let (behind, took) = (world.store.clone(), RefCell::new(Vec::new()));
+        let mut turn = || {
+            took.borrow_mut().push(link.status.take());
+            if took.borrow().len() > 1 {
+                return;
+            }
+            match late {
+                true => named(&behind),
+                false => rewrite(&behind, |record| ShardRecord {
+                    active: VolumeId::new("vol-0c").unwrap(),
+                    ..record
+                }),
+            }
+        };
+        let drive = Drive {
+            vet,
+            park: &mut turn,
+            park_calls: 2,
+            ..Drive::plain()
+        };
+        let ran = incarnation(&world, &link, drive);
+        let ending = ran.ending.expect("a restart role runs its sequence");
+        match late {
+            true => {
+                let check = restart::Check::Unheld;
+                assert_eq!(ending.exit, Exit::Refused(Refusal::Restart(check)));
+            }
+            false => assert!(
+                matches!(ending.exit, Exit::Retire(target) if target.attempts == 4),
+                "{:?}",
+                ending.exit
+            ),
+        }
+        assert_eq!(
+            ending.left,
+            Some(Exit::Stopped),
+            "name lands late {late}: the park ends on its stop"
+        );
+        assert_eq!(
+            took.take(),
+            found,
+            "name lands late {late}: what each call of `park` found in the cell"
+        );
+    }
+}
+
 /// A park keeps its parked status in the host's reports under a view period longer than the agent's staleness
 /// bound. The caller's view period is five status periods here. The host's agent turns once in each call of
 /// `park`, a status period apart, over the status the link's cell holds, and seals a report a status period:
