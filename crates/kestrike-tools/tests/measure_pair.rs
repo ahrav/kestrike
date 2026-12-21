@@ -386,6 +386,14 @@ fn printed(words: &[&OsStr]) -> String {
 /// where that stands short of standard output's, which overwrites the lines in the first
 /// two forms. It fails ahead of each file it writes where the test process's soft file size
 /// limit is below that file's length.
+///
+/// The form `>>log 2>log` is run twice more behind a shell that sets the descriptor limit to
+/// the three standard streams and one further descriptor, and to two further: the run takes
+/// no descriptor for its look at the two streams, so it exits 0 under each limit, as the run
+/// without the look does, and the file holds the notes, the lines and the observation. The
+/// second half rejects a command that holds a duplicate of each stream, which under the
+/// first limit cannot tell that the two are one file and overwrites the lines, and under the
+/// second leaves no descriptor for the write of the lines.
 #[test]
 fn both_streams_on_one_file_hold_each_line_whole_and_the_observation_behind_them() {
     let scratch = Scratch::within(scratch_root(), "measure-pair");
@@ -418,8 +426,16 @@ fn both_streams_on_one_file_hold_each_line_whole_and_the_observation_behind_them
     assert!(header.ends_with(stated), "{header}");
     put(&samples, &text);
 
-    let lines = |out: Stdio, err: Stdio| {
-        let mut command = Command::new(BINARY);
+    let lines = |out: Stdio, err: Stdio, descriptors: Option<u32>| {
+        let mut command = match descriptors {
+            None => Command::new(BINARY),
+            Some(limit) => {
+                let mut shell = Command::new("/bin/sh");
+                shell.args(["-c", "ulimit -n \"$0\" && exec \"$@\""]);
+                shell.arg(limit.to_string()).arg(BINARY);
+                shell
+            }
+        };
         command
             .arg(tree())
             .args(["measure-pair", "lines", "--workload"])
@@ -435,7 +451,7 @@ fn both_streams_on_one_file_hold_each_line_whole_and_the_observation_behind_them
         assert_eq!(output.status.code(), Some(0), "{}", output.status);
         output
     };
-    let apart = lines(Stdio::piped(), Stdio::piped());
+    let apart = lines(Stdio::piped(), Stdio::piped(), None);
     let text = |bytes: Vec<u8>| String::from_utf8(bytes).expect("the stream is UTF-8");
     let (out, err) = (text(apart.stdout), text(apart.stderr));
     let observed = |line: &&str| line.starts_with("measure-pair: observed: ");
@@ -467,8 +483,21 @@ fn both_streams_on_one_file_hold_each_line_whole_and_the_observation_behind_them
             Some(append) => opened(append),
             None => out.try_clone().expect("the descriptor is copied"),
         };
-        lines(out.into(), err.into());
+        lines(out.into(), err.into(), None);
         let held = fs::read_to_string(&log).expect("the log reads");
         assert_eq!(held, **expected, "{form}");
+    }
+
+    for free in [1, 2] {
+        let log = at(&format!("log-free-{free}"));
+        let out = fs::OpenOptions::new().create(true).append(true).open(&log);
+        let err = fs::File::create(&log).expect("the log opens");
+        lines(
+            out.expect("the log opens").into(),
+            err.into(),
+            Some(3 + free),
+        );
+        let held = fs::read_to_string(&log).expect("the log reads");
+        assert_eq!(held, in_turn, "{free} free descriptors");
     }
 }

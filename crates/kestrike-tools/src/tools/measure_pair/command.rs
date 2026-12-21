@@ -12,6 +12,7 @@
 use std::ffi::{CStr, CString, OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Seek, SeekFrom, Write};
+use std::mem::ManuallyDrop;
 use std::os::fd::{AsFd, AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
@@ -260,7 +261,8 @@ pub(crate) fn entered(args: &[OsString], catch: fn() -> io::Result<()>) -> u8 {
     }
     let (ended, observed) = observed(args);
     let out = || io::stdout().as_fd().try_clone_to_owned().map(File::from);
-    written(&ended, &observed, &mut Behind(err, one()), out)
+    let (one, observed) = one().map_or((None, Vec::new()), |one| (one, observed));
+    written(&ended, &observed, &mut Behind(err, one), out)
 }
 
 /// Standard error for [`written`], behind what standard output holds where the two are one
@@ -268,23 +270,26 @@ pub(crate) fn entered(args: &[OsString], catch: fn() -> io::Result<()>) -> u8 {
 /// them: ahead of each write, an offset of standard error that is short of standard output's
 /// is moved up to it, so no byte of standard error overwrites a line. Streams of one open
 /// file description share one offset, and nothing moves.
-struct Behind(io::Stderr, Option<(File, File)>);
+/// A write whose place does not read or does not move is not made.
+struct Behind(io::Stderr, Option<(ManuallyDrop<File>, ManuallyDrop<File>)>);
 
 /// The descriptors of standard error and standard output, where the two are one regular file.
-fn one() -> Option<(File, File)> {
-    let held = |stream: &dyn AsFd| stream.as_fd().try_clone_to_owned().map(File::from).ok();
-    let (err, out) = (held(&io::stderr())?, held(&io::stdout())?);
-    let (on, of) = (err.metadata().ok()?, out.metadata().ok()?);
-    (on.is_file() && (on.dev(), on.ino()) == (of.dev(), of.ino())).then_some((err, out))
+/// Each is a file that is never closed; an error where a stream's status does not read.
+fn one() -> io::Result<Option<(ManuallyDrop<File>, ManuallyDrop<File>)>> {
+    // SAFETY: the file is never dropped, so the stream's descriptor is not closed through it.
+    let held = |stream| ManuallyDrop::new(unsafe { File::from_raw_fd(stream) });
+    let err = held(io::stderr().as_raw_fd());
+    let out = held(io::stdout().as_raw_fd());
+    let (on, of) = (err.metadata()?, out.metadata()?);
+    Ok((on.is_file() && (on.dev(), on.ino()) == (of.dev(), of.ino())).then_some((err, out)))
 }
 
 impl Write for Behind {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         if let Some((err, out)) = &mut self.1
-            && let (Ok(at), Ok(end)) = (err.stream_position(), out.stream_position())
-            && at < end
+            && err.stream_position()? < out.stream_position()?
         {
-            let _ = err.seek(SeekFrom::Start(end));
+            err.seek(SeekFrom::Start(out.stream_position()?))?;
         }
         self.0.write(bytes)
     }
