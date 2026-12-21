@@ -3554,7 +3554,7 @@ fn a_put_begun_while_the_log_is_required_and_closed_is_taken_whole_and_refused_a
         );
         let at = |kind: Kind| seen.iter().position(|frame| frame.kind == kind);
         let (ready, ack, error) = (at(Kind::PutReady), at(Kind::PutAck), at(Kind::PutError));
-        // Each frame as a failure prints it: its kind, its status, and its index beside its fragment count, which for a PUT ACK is its receipt base.
+        // A failure prints each frame's kind, status, index and fragment count; a PUT ACK's index is its receipt base.
         let shown: Vec<_> = (seen.iter())
             .map(|frame| (frame.kind, frame.status, frame.index, frame.count))
             .collect();
@@ -3562,8 +3562,11 @@ fn a_put_begun_while_the_log_is_required_and_closed_is_taken_whole_and_refused_a
             matches!((ready, ack, error), (Some(ready), Some(ack), Some(error)) if ready < ack && ack < error),
             "the owner reserved and took the upload ahead of its refusal: {shown:?}"
         );
-        let whole =
-            |frame: &super::frame::Header| frame.kind == Kind::PutAck && frame.index == frame.count;
+        // A PUT ACK of this upload's manifest whose receipt base is its fragment count.
+        let whole = |frame: &super::frame::Header| {
+            (frame.kind, frame.total) == (Kind::PutAck, sent.len() as u64)
+                && frame.index == frame.count
+        };
         assert!(
             error.is_some_and(|error| seen[..error].iter().any(whole)),
             "a PUT ACK ahead of the refusal acknowledges every fragment: {shown:?}"
