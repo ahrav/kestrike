@@ -141,15 +141,79 @@ fn an_adopted_checkpoint_at_generation_zero_under_a_resealed_digest_is_refused_w
     let (watermark, file) = valid();
     let held = entry(&file, 0);
     assert_eq!(held[GENERATION..], 5u32.to_be_bytes(), "the generation");
-    let mut later = held.clone();
-    later[GENERATION..].copy_from_slice(&6u32.to_be_bytes());
-    let decoded = Watermark::decode(&with_slot(file.clone(), 0, &later)).unwrap();
+    let mut earlier = held.clone();
+    earlier[GENERATION..].copy_from_slice(&4u32.to_be_bytes());
+    let decoded = Watermark::decode(&with_slot(file.clone(), 0, &earlier)).unwrap();
     assert_ne!(decoded, watermark, "the bytes are the generation's");
     let mut zero = held;
     zero[GENERATION..].fill(0);
     assert_eq!(
         Watermark::decode(&with_slot(file, 0, &zero)),
         Err(CodecError::Field)
+    );
+}
+
+#[test]
+fn an_adopted_checkpoint_in_a_page_s_slot_or_above_its_mark_s_generation_is_refused_with_field() {
+    const CHECKPOINT_FLAG: usize = 1 + 4 + 2 + 8 + 8 + 4;
+    let (_, file) = valid();
+    let shard = entry(&file, 0);
+    assert_eq!(shard[GENERATION..], 5u32.to_be_bytes(), "adopted at 5");
+    let at = |generation: u32| {
+        let mut adopted = shard.clone();
+        adopted[GENERATION..].copy_from_slice(&generation.to_be_bytes());
+        Watermark::decode(&with_slot(file.clone(), 0, &adopted)).map(drop)
+    };
+    assert_eq!(at(5), Ok(()), "control: adopted at the mark's generation");
+    assert_eq!(at(1), Ok(()), "control: adopted at an earlier generation");
+    assert_eq!(at(6), Err(CodecError::Field), "one generation later");
+    assert_eq!(at(u32::MAX), Err(CodecError::Field), "the last generation");
+    let page = entry(&file, 2);
+    assert_eq!((page[0], page[CHECKPOINT_FLAG]), (1, 0), "a page's slot");
+    let mut adopting = page.clone();
+    adopting[CHECKPOINT_FLAG..].copy_from_slice(&shard[CHECKPOINT_FLAG..]);
+    assert_eq!(
+        Watermark::decode(&with_slot(file.clone(), 2, &adopting)),
+        Err(CodecError::Field),
+        "a page whose fence, 6, lies above the adopted generation"
+    );
+    assert_eq!(
+        Watermark::decode(&with_slot(file, 2, &page)).map(drop),
+        Ok(()),
+        "control: the page's own slot"
+    );
+}
+
+#[test]
+fn a_record_of_a_later_generation_than_its_shard_s_mark_adopts_no_checkpoint() {
+    let named = NamedCheckpoint {
+        slot: 1,
+        session: (3 << 32) | 2,
+        capture: 1,
+        units: 4,
+    };
+    let record = |generation: u64| crate::failover::records::ShardRecord {
+        generation: ShardGeneration::new(generation).unwrap(),
+        checkpoint: Some(named),
+        ..crate::storage::store_tests::record()
+    };
+    let shard = record(5).shard;
+    let mut watermark = Watermark::default();
+    let observed = watermark.observe(Key::Shard(shard), (Version::FIRST, (5, 0)));
+    assert_eq!(observed, Ok(true));
+    let mut seen = Vec::new();
+    for generation in [6, 5] {
+        watermark.adopt_checkpoint(&record(generation));
+        let adopted = watermark.marks[&Entry::Shard(shard)].adopted;
+        let loaded = Watermark::decode(&watermark.encode().unwrap());
+        seen.push((adopted, loaded == Ok(watermark.clone())));
+    }
+    let at_the_mark = Some((ShardGeneration::new(5).unwrap(), named));
+    assert_eq!(
+        seen,
+        [(None, true), (at_the_mark, true)],
+        "(the adopted checkpoint, the encoding decodes to the watermark): a record one generation above the \
+         mark, then one at the mark's generation"
     );
 }
 

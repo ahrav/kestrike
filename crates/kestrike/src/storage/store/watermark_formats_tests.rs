@@ -526,8 +526,9 @@ fn numbered(n: u32) -> (Entry, Mark, Observed) {
         Observed::Unnamed(n, n % 2),
         Observed::Named(n, named),
     ];
-    let adopted = n.is_multiple_of(4).then_some((u64::from(n), named));
-    let held = mark(u64::from(n), (u64::from(n % 7) + 1, n % 5), adopted);
+    let generation = u64::from(n % 7) + 1;
+    let adopted = n.is_multiple_of(4).then_some((generation, named));
+    let held = mark(u64::from(n), (generation, n % 5), adopted);
     (Entry::Shard(shard(n)), held, seen[n as usize % 3])
 }
 
