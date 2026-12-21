@@ -1843,6 +1843,10 @@ fn built(dir: &Path, kind: &str, stem: &str, source: &str) -> PathBuf {
 fn a_failed_close_of_an_input_is_a_cannot_read_line_and_exit_1_in_both_programs() {
     let dir = scratch("failed-close");
     let preload = built(&dir, "cdylib", "failing_close", FAILING_CLOSE);
+    // The loader reads `LD_PRELOAD` as a list that a space or a colon splits, so it gets the
+    // library by a path from a run's directory, which stands beside `dir` in the judged root: the
+    // names on that path are a fixed label, the process's id, a count and the library's own.
+    let preload = Path::new("..").join(preload.strip_prefix(dir.parent().unwrap()).unwrap());
     let stand_in = ": >started; cat >/dev/null; printf '\"WANT\" 1\\n'";
     let mut runs = Vec::new();
     for (stem, input, args) in [
