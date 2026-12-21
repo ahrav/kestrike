@@ -210,7 +210,7 @@ alone, and a shipped composition that meets `other-device` or `blank-device` end
     `refusal=ForeignHolder`. When a restart or fresh acquisition refuses and parks on this request, the
     report has no entry for the refusal, not an entry with `entries.registrants` null. The entry fields
     below describe a fresh refusal if an owner publishes it separately.
-    Reading the device's registrants is `TBD - BLOCKS EXECUTION`
+    For a `NotHolding` or `NotSole` request, reading the device's registrants is `TBD - BLOCKS EXECUTION`
     ([RB-hold-device step F1](RB-hold-device.md#step-f1-find-the-registration-under-an-ended-key)); until that
     read exists the request stands, and the operator escalates to `{escalation_owner}`. For a fresh acquisition
     every check whose entry reads `next` `flip` is a request
