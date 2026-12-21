@@ -645,13 +645,17 @@ type Lined<'v, const N: usize> = ([&'v Value; N], Option<Snapshot>);
 
 /// A part's opening or closing line `value` as its members under `keys`, and, for a `counted` part, a rate
 /// part of the wire's file, the snapshot that its last member `counters` holds behind them. `Ok(None)` for a
-/// line of another form, which is no such line of the part.
+/// line of another form, which is no such line of the part, and for a line of a counted part whose first
+/// member is not `part` with the part's `name`: a line that names another part is no line of this one,
+/// whatever it holds behind the name, and the member's faults are for a line that names the part.
 ///
 /// # Errors
 ///
-/// For a counted part, a line of `keys` alone and a line whose `counters` is no snapshot.
+/// For a counted part, a line of `keys` alone that names the part and a line that names it whose `counters`
+/// is no snapshot.
 fn bounded<'v, const N: usize>(
     value: &'v Value,
+    name: &str,
     keys: [&str; N],
     counted: bool,
 ) -> Result<Option<Lined<'v, N>>, &'static str> {
@@ -662,15 +666,19 @@ fn bounded<'v, const N: usize>(
     if !counted {
         return Ok(stamps.map(|stamps| (stamps, None)));
     }
+    let named = |(key, value): &(String, Value)| key == "part" && word(value) == Some(name);
+    if !held.first().is_some_and(named) {
+        return Ok(None);
+    }
     if stamps.is_some() {
         return Err(
             "holds no counters of the two ports, which each line of a rate part of the wire holds",
         );
     }
-    let Some(((name, counters), ahead)) = held.split_last() else {
+    let Some(((member, counters), ahead)) = held.split_last() else {
         return Ok(None);
     };
-    let Some(stamps) = listed(ahead, keys).filter(|_| name == "counters") else {
+    let Some(stamps) = listed(ahead, keys).filter(|_| member == "counters") else {
         return Ok(None);
     };
     match snapshot(counters) {
@@ -1742,7 +1750,12 @@ impl<R: BufRead> Opened<R> {
             self.lines
                 .refused(format!("the file lacks the part {name}"))
         })?;
-        let opened = bounded(&value, ["part", "depth", "begin_us"], self.counted(depth));
+        let opened = bounded(
+            &value,
+            name,
+            ["part", "depth", "begin_us"],
+            self.counted(depth),
+        );
         let opened = opened.map_err(|reason| {
             self.lines
                 .refused(format!("{reason}: the opening line of the part {name}"))
@@ -1798,7 +1811,7 @@ fn closing(
     (begin_us, last_us): (u64, u64),
     counted: bool,
 ) -> Result<Bound, String> {
-    let closed = bounded(value, ["part", "end_us"], counted);
+    let closed = bounded(value, name, ["part", "end_us"], counted);
     let closed =
         closed.map_err(|reason| format!("{reason}: the closing line of the part {name}"))?;
     let behind = closed.and_then(|(_, behind)| behind);

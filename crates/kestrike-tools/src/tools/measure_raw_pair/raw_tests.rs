@@ -2260,16 +2260,60 @@ fn the_wire_case_s_written_lines_of_a_rate_part_are_lines_the_reader_takes() {
     };
     let opened = ["part", "depth", "begin_us"];
     assert!(matches!(
-        bounded(&whole(opening), opened, true),
+        bounded(&whole(opening), "hit", opened, true),
         Ok(Some(_))
     ));
-    assert_eq!(bounded(&cut(opening), opened, true).err(), Some(lacks));
+    assert_eq!(
+        bounded(&cut(opening), "hit", opened, true).err(),
+        Some(lacks)
+    );
     let closed = ["part", "end_us"];
     assert!(matches!(
-        bounded(&whole(closing), closed, true),
+        bounded(&whole(closing), "hit", closed, true),
         Ok(Some(_))
     ));
-    assert_eq!(bounded(&cut(closing), closed, true).err(), Some(lacks));
+    assert_eq!(
+        bounded(&cut(closing), "hit", closed, true).err(),
+        Some(lacks)
+    );
+}
+
+/// A line of a rate part of the wire that names another part is no line of the part, whatever it holds behind
+/// the name: the opening line and the closing line of `hit-1`, each made to name `fill`, are refused in the
+/// part's own words, with the member and in the stamps' form alone. The member's fault is for a line that
+/// names the part: the same two lines under their own name and without the member are refused for it.
+#[test]
+fn a_line_of_a_rate_part_that_names_another_part_is_refused_as_no_line_of_the_part() {
+    let text = samples(Which::Wire, 3);
+    let renamed = |line: &str| {
+        let named = line.replace("\"part\":\"hit-1\"", "\"part\":\"fill\"");
+        assert_ne!(named, line, "the line names the part hit-1");
+        named
+    };
+    let bare = |line: &str| {
+        let stamps = line.replace(bound(Which::Wire), "");
+        assert_ne!(stamps, line, "the line holds the member");
+        stamps
+    };
+    let lacks =
+        "holds no counters of the two ports, which each line of a rate part of the wire holds";
+    for (at, own, line) in [
+        (3004, "does not open the part hit-1", "opening"),
+        (
+            3255,
+            "is no row and no closing line of the part hit-1",
+            "closing",
+        ),
+    ] {
+        let other = (at, own.to_owned());
+        let with_member = changed(&text, at, |held| Some(renamed(held)));
+        assert_eq!(refusal(Which::Wire, &with_member), other, "{line}");
+        let stamps_alone = changed(&text, at, |held| Some(bare(&renamed(held))));
+        assert_eq!(refusal(Which::Wire, &stamps_alone), other, "{line}");
+        let named = changed(&text, at, |held| Some(bare(held)));
+        let fault = format!("{lacks}: the {line} line of the part hit-1");
+        assert_eq!(refusal(Which::Wire, &named), (at, fault));
+    }
 }
 
 /// Each line of a rate part of the wire's file holds both ports' counters behind its stamp, and the reader
