@@ -12,7 +12,7 @@ use super::case::property_repr;
 use super::session_argv::{SAMPLES, STEPS};
 use super::{Case, Command, Dispatch, Expected, Refusal, forms};
 use crate::json::{Integer, Object, Value};
-use crate::text::newlines;
+use crate::text::{is_line_break, newlines};
 use crate::tla_check::outcomes;
 use crate::{classes, python};
 
@@ -139,7 +139,7 @@ patterns! {
     SUMMARY = r"(?m)^[ \t]*[^\s]*[ \t]+states[ \t]+generated";
     DEPTH = r"\A\nThe depth of the complete state graph search is (\d+)\.?(?:\n|\z)";
     SEARCHED = r"\A\n[ \t]*The[ \t]+depth[ \t]+of[ \t]+the[ \t]+complete[ \t]+state[ \t]+graph[ \t]+search[ \t]+is\b";
-    TRAILER = r"(?m)^(?:Back to state \d|Error:|Finished (?:in|checking) |\[(?:ok|violation)\]|Progress\(|Trace exploration spec path:|The coverage statistics at |<[^>\n]+>: \d+:\d+|End of statistics\.|The[ \t]+depth[ \t]+of[ \t]+the[ \t]+complete[ \t]+state[ \t]+graph[ \t]+search[ \t]+is\b|[^\s]+[ \t]+states[ \t]+generated|State [^\s:]+: )";
+    TRAILER = r"\A(?:Back to state \d|Error:|Finished (?:in|checking) |\[(?:ok|violation)\]|Progress\(|Trace exploration spec path:|The coverage statistics at |<[^>\n]+>: \d+:\d+|End of statistics\.|The[ \t]+depth[ \t]+of[ \t]+the[ \t]+complete[ \t]+state[ \t]+graph[ \t]+search[ \t]+is\b|[^\s]+[ \t]+states[ \t]+generated|State [^\s:]+: )";
     LABEL = r"(?m)^State ([^\s:]+): ";
     HEADING = r"(?m)^[ \t]*State[ \t]+(?:[^\s:]+[ \t]*:.?|:(?:[ \t]|$)|\d+(?:[^\n:]|$))";
 }
@@ -283,12 +283,23 @@ fn blocks<'l>(log: &'l str, name: &str, invariant: bool) -> Result<Trace<'l>, Re
     })
 }
 
+fn lines(text: &str) -> impl Iterator<Item = &str> {
+    text.split_inclusive(|c: char| is_line_break(u32::from(c)))
+}
+
 fn state_end(log: &str, start: usize, limit: usize) -> usize {
-    let below = log[start..limit]
-        .find('\n')
-        .map_or(limit, |at| start + at + 1);
-    let trailer = TRAILER.find_at(&log[..limit], below);
-    trailer.map_or(limit, |line| line.start())
+    let mut at = start;
+    for (below, line) in lines(&log[start..limit]).enumerate() {
+        if below > 0 && TRAILER.is_match(line) {
+            return at;
+        }
+        at += line.len();
+    }
+    limit
+}
+
+fn marked(log: &str, marker: &str) -> bool {
+    lines(log).any(|line| line.starts_with(marker))
 }
 
 /// `summary` returns the counts of the search's state-count summary. The summary is the last line of `log`
@@ -605,12 +616,12 @@ fn checked(case: &Case, log: &str, code: &Integer, bound: Option<&str>) -> Facts
     let ok = f.expected == Expected::Ok;
     if ok {
         let terminal = ["Model checking completed. No error has been found."];
-        if !passed || !log.contains("[ok] No violation found") || outcomes(log) != terminal {
+        if !passed || !marked(log, "[ok] No violation found") || outcomes(log) != terminal {
             refuse! { Mismatch, name, "expected a completed check without violation (exit {code})" }
         }
     } else {
         let want = if invariant { INVARIANT } else { TEMPORAL };
-        if passed || !log.contains("[violation] Found an issue") || outcomes(log) != [want] {
+        if passed || !marked(log, "[violation] Found an issue") || outcomes(log) != [want] {
             refuse! { Mismatch, name, "expected '{want}' (exit {code})" }
         }
     }

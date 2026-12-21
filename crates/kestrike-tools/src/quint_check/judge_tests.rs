@@ -1579,6 +1579,55 @@ fn the_last_state_s_text_ends_at_each_line_the_judge_reads_as_report_output() {
         let states = format!("{FIRST}{inline}[violation] Found an issue\n{COUNTS}");
         assert_eq!(traced(&case, &states), length(2), "{inline}");
     }
+    let failing = Value::Integer(Integer::from(1u64));
+    let session = recorded_session();
+    let judged = |log: &str| {
+        let found = verdict(&case, log, &failing, Ok(false), Ok(None), None, &session);
+        found.map(|facts| facts.get("trace").cloned())
+    };
+    let marker = "[violation] Found an issue\n";
+    for feed in ['\u{c}', '\u{b}'] {
+        let error = |state: &str| {
+            format!("{marker}{FIRST}State 2: <step>\n{state}{feed}{INVARIANT}\n{COUNTS}")
+        };
+        assert_eq!(judged(&error("")), empty(2), "{feed:?}");
+        assert_eq!(judged(&error("/\\ x = 1\n")), length(2), "{feed:?}");
+    }
+    let marked = |state: &str, ahead: &str| {
+        format!("{INVARIANT}\n{FIRST}State 2: <step>\n{state}{ahead}{marker}{COUNTS}")
+    };
+    assert_eq!(judged(&marked("", "\u{b}")), empty(2));
+    assert_eq!(judged(&marked("/\\ x = 1\n", "\u{b}")), length(2));
+    assert_eq!(judged(&marked("/\\ x = 1\n", "")), length(2));
+    let unmarked = Err(Refused::Mismatch(format!(
+        "stray: expected '{INVARIANT}' (exit 1)"
+    )));
+    for ahead in ["  ", "note: "] {
+        assert_eq!(judged(&marked("", ahead)), unmarked, "{ahead}");
+        assert_eq!(judged(&marked("/\\ x = 1\n", ahead)), unmarked, "{ahead}");
+    }
+    let passing = Case::try_from(CaseFields {
+        invariant: Some("held".into()),
+        ..CaseFields::new("stray")
+    })
+    .unwrap();
+    let zero = Value::Integer(Integer::from(0u64));
+    let completed = |ahead: &str| {
+        let log = format!(
+            "{ahead}[ok] No violation found\nModel checking completed. No error has been found.\n8 states generated, 7 distinct states found, 0 states left on queue.\n"
+        );
+        verdict(&passing, &log, &zero, Ok(false), Ok(None), None, &session).map(|_| ())
+    };
+    assert_eq!(completed(""), Ok(()));
+    assert_eq!(completed("note\u{b}"), Ok(()));
+    let incomplete = "stray: expected a completed check without violation (exit 0)";
+    for ahead in ["  ", "note: "] {
+        assert_eq!(
+            completed(ahead),
+            Err(Refused::Mismatch(incomplete.into())),
+            "{ahead}"
+        );
+    }
 }
 
 #[test]
