@@ -106,8 +106,8 @@ use super::inputs::{self, Inputs};
 use super::lane::{Lane, Plane};
 use super::link::{Incarnation, Link, Run, Status, StatusCell};
 use super::recover::{
-    Ended, Reached, Recovery, Role, Signals, Sources, Tenure, discarded, hand_over, held_status,
-    recover, retried, stand_by, survey,
+    Ended, Reached, Recovery, Role, Signals, Sources, Tenure, discarded, fresh_rerun_status,
+    hand_over, held_status, recover, retried, stand_by, survey,
 };
 use super::serve::{
     Attachment, Custody, Endpoint, Handover, Served, Teardown, Unbrought, bring_up, ended, serve,
@@ -160,9 +160,11 @@ pub struct Announce<'l> {
     /// The exit label of the volume's last end, as the starter gave it to this run, and `None` for a first
     /// start. The `Starting` status and each ordinary status of the run carry it. The statuses a standby's wait
     /// publishes are [`stand_by`]'s and carry none. A parked status carries the
-    /// label of this run's own exit in its place. A held status carries `Held` in its place, as it was handed
-    /// over, which is the label of this run's exit but where the custody's release behind a held load unwinds:
-    /// that release ends the run [`Rerun::Unwound`] behind the hand-over ([`settle`]).
+    /// label of this run's own exit in its place. A final status of an end ahead of serving carries the label of
+    /// the exit it was handed over under: `Held` for a held status, and the exit's own for the three ends
+    /// of EARLY-END in [`recover`](super::recover). That is the label of this run's exit but where the custody's
+    /// release behind a hand-over of the bring-up unwinds: that release ends the run [`Rerun::Unwound`] behind
+    /// the hand-over ([`settle`]).
     pub ended: Option<Label>,
     /// The tries of the `Starting` publication and of each hand-over of a final status.
     pub tries: NonZeroU32,
@@ -290,9 +292,9 @@ pub struct Unbegun<'a, D: Disk> {
     /// record ([`MISREAD`]), each through an exit that does not park, and for a standby role, whose wait ends
     /// through no exit that parks.
     pub parking: Option<Parking>,
-    /// The [`held_status`] of a restart held behind its bump, whether the bump's reply is unknown or the bump was
-    /// refused as unsent, where its hand-over failed on every
-    /// try.
+    /// The final status of this end where its hand-over failed on every try: the [`held_status`] of a restart
+    /// held behind its bump, whether the bump's reply is unknown or the bump was refused as unsent, or the
+    /// status of a fresh acquisition's refusal that reruns (`recover::fresh_rerun_status`).
     pub unpublished: Option<Box<Status>>,
 }
 
@@ -303,7 +305,10 @@ pub struct Unbegun<'a, D: Disk> {
 /// for the agent's take, which ends on that bound only as the clock's readings advance. A restart that
 /// [`recover`] ends held behind its bump, whether the bump's reply is unknown or the bump was refused as unsent,
 /// hands its [`held_status`] over to the link's cell, dated at one more reading, or at the start where that
-/// reading unwinds. An end that carries no held status, a held one among them, reads the clock no further.
+/// reading unwinds. A fresh acquisition whose sequence refuses with no retirement request and reruns hands over
+/// the final status of that refusal the same way, with the report entry of what it observed (EARLY-END in
+/// [`recover`](super::recover)). An end that hands no status over, a held one with none among them, reads the
+/// clock no further.
 ///
 /// The role read's records select the sequence as [`recover`] states; `execution` is the execution [`recover`]
 /// judges a record of single reach against, which decides no outcome here: the fencer is the reserving one
@@ -535,15 +540,19 @@ where
                 cause,
                 bumped,
             } = *ended;
-            // The reading that dates a held status is taken for an end that hands one over alone, inside an
+            // The reading that dates a final status is taken for an end that hands one over alone, inside an
             // unwind boundary of its own: what the fencer released stays with this end whatever the clock does.
             // Whether an end hands a status over does not turn on the reading, which dates the recovery part
             // alone, so that is decided at the start's time first: a held end with no status to hand over, and
-            // every other end, read no clock here.
+            // every other end with none, read no clock here.
             let key = (&holder, shard, announce.run);
-            let last = held_status(key, &exit, recovery, started)
+            let last = |at| {
+                held_status(key, &exit, recovery, at)
+                    .or_else(|| fresh_rerun_status(key, &exit, recovery, at))
+            };
+            let last = last(started)
                 .map(|_| contain(&mut now_us).unwrap_or(started))
-                .and_then(|at| held_status(key, &exit, recovery, at));
+                .and_then(last);
             Begun::Ended(Box::new(Unbegun {
                 cause: cause.unwrap_or_else(|| Cause::Exit(exit.clone())),
                 exit,
@@ -758,7 +767,7 @@ pub struct Settled<'s, 'a, 'm, P: Platform, D: Disk, T> {
     pub exit: Exit,
     pub cause: Cause,
     pub fallback: Fell,
-    /// The held final status whose hand-over failed on every try, for the supervisor's hand-over.
+    /// The final status whose hand-over failed on every try, for the supervisor's hand-over.
     pub unpublished: Option<Box<Status>>,
     pub held: Held<'s, 'a, 'm, P, D, T>,
 }
@@ -1380,8 +1389,8 @@ pub enum Incarnated<S, L, Z, T> {
 /// bounds of `inputs` ([`Periods::within`]) are such a refused open too, ahead of [`begin`]: the incarnation ends
 /// with the fault [`UNWINDOWED`], publishes no `Starting` status, issues no store request, connects nothing and
 /// starts no lane, and its client and its transport return with no stop. A restart held behind its bump, of
-/// unknown reply or refused as unsent,
-/// hands over as [`begin`] states, a bring-up that ended short hands over as [`settle`] states, and a
+/// unknown reply or refused as unsent, and a fresh acquisition whose refusal reruns
+/// hand over as [`begin`] states, a bring-up that ended short hands over as [`settle`] states, and a
 /// serving tenure hands over the status its last turn left unpublished; each that fails on every try comes back
 /// in [`Ending::unpublished`].
 pub fn incarnate<'s, 'a, 'm, 'l, P, D, C, T, S, L, R, K, Z>(

@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 73 |
+| Revision | 74 |
 | Status | DRAFT |
 | Outcome | The operator knows which check holds the shard, the hold ends by the event the code names for it, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume retained. For a host that serves below the record's tenure, the stale process stops serving or the procedure ends at its blocked stop; for a host that suspects itself, the reach of the suspicion is read and the network repair is escalated. For a tenure withdrawn on an unverified registrant, the poll's judgment is watched to one of its three ends, or the wait is escalated at its timeout. For a tenure withdrawn with no flip request and no hold, the operator knows how the tenure ended: a retirement request, a later tenure, the next incarnation's restart, or a stop, which only a planned transfer brings: its commit, or a stop request that finds it outstanding. For a lost owner whose standby cannot gather a quorum, the operator knows the premise the loop read, and the return of the standby's probers is escalated. For a held owner whose volume's stored format this build refuses, the refusal and its reach are read; a volume another build formatted (`foreign-format`) on a shard of shared reach whose root version step M1 read, other than `0x8005`, is retired to the spare through [RB-retirement](RB-retirement.md) exit B under step M1's rollback check; a `foreign-format` entry whose root version reads `0x8005`, this build's sealed encoding, or cannot be read is held and escalated, and every other refusal is escalated, with the volume retained and unchanged. For a held single-reach open that ends `other-device`, `blank-device` or `format-mismatch`, the operator retains both root slots (on an atomic area the whole root area, the device's first 32,768 bytes) and the shard record and escalates to `{escalation_owner}` with the owner entry and the shard record item, and for `format-mismatch` also with the device's persistence unit where read and the last serving build's `build.digest`. Reading the record's label and a root's format ID waits for their commands (`TBD - BLOCKS EXECUTION`), as [the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one) states. |
 | Applies to / excludes | A restart or takeover that refused and holds or parks, a tenure withdrawn on an unverified registrant, a lost owner whose standby cannot gather a quorum, a tenure withdrawn with no flip request and no hold under a foreign registrant label or under an attachment listing that reads `foreign` or `duplicate`, a shard the reconciler reads blocked, a stopped takeover, a held owner on a live host, a held owner whose volume's stored format this build refuses, an owner that stalls while its health bit reads true, a host that serves below the record's tenure and a host that suspects itself. Excludes a device hold or an impaired volume ([RB-hold-device](RB-hold-device.md)), a retirement request ([RB-retirement](RB-retirement.md)) and a write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). It also applies to a held single-reach open whose owner entry reads `entries.metadata` `other-device` or `blank-device` ([the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one)). No alarm row reads the label; at `E > 0` a held owner entry at the record's tenure on a fresh owner report classes its shard blocked, so `shard-blocked` can ticket it through step 1. |
@@ -458,8 +458,11 @@ are the only signal: follow [RB-route-telemetry](RB-route-telemetry.md) from the
     and its bump settles it. A write the client did not send ended at the host's credential refresh or at its
     connect to the store, before its first request byte (`Refusal::Unsent`): that write did not commit, and the
     rerun reads the record again before its bump. A held restart's entry of this class (`entries.phase` held,
-    `entries.ended` `held`, check `bump`, next `hold`) is that hold: the host builds a final status for no other
-    refused bump. A hold that recurs with `refused` on the rerun, while the shard record's `ver` stands
+    `entries.ended` `held`, check `bump`, next `hold`) is that hold: the host builds a held final status for no
+    other refused bump. A fresh first acquisition whose bump lost its condition or was not sent holds nothing
+    and reruns, and the host builds its final status with an entry of this class that reads `entries.phase`
+    `starting`, `entries.ended` `rerun`, kind `fresh`, check `bump` and next `stop` (`fresh_rerun_status` in
+    `host/recover.rs`). A hold that recurs with `refused` on the rerun, while the shard record's `ver` stands
     still between two reads ([reading a store record](README.md#reading-a-store-record)), is a rejected or denied
     write, or one that still ends before it is sent: check the table as
     [RB-store-degraded](RB-store-degraded.md) step 1 does, the writer principal's permission, and the host's path
@@ -1284,8 +1287,12 @@ The code tells a volume of another format from a damaged one by the root pair:
 - The report carries the label and neither the slot nor the version. An entry that reads `entries.phase` held
   classes the shard `blocked`, which `shard-blocked` counts (`entry_class` in `report/status/build.rs`). No alarm
   row reads `entries.metadata` `foreign-format`, `unsupported`, `format-mismatch` or `slot-unreadable`. On this tree the serving duties
-  are the one publisher of an owner's entry (`host/duties.rs`, `mod status`), and they start only once a bring-up
-  reaches `Live`, so which entry and which exit label of a bring-up that parked, held or faulted reach the host
+  publish an owner's entry only once a bring-up reaches `Live` (`host/duties.rs`, `mod status`), and ahead of
+  that the host code builds a final status with an entry for five ends alone (`host/recover.rs`): a restart
+  held behind its bump (`held_status`), a bring-up held on a refused warm load (`held_load_status`), a fresh
+  first acquisition that refused with no retirement request and reruns (`fresh_rerun_status`), a bring-up that
+  ended on a setup fault (`setup_fault_status`) and a bring-up that held over a root of an unsupported version
+  (`unsupported_status`), so which entry and which exit label of a bring-up that parked, held or faulted reach the host
   report is set by the supervisor, which ships on no tree ([production reach](README.md#production-reach-on-this-tree)). An
   owner with no entry reads silent: step 2's deviation.
 

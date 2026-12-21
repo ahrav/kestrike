@@ -80,6 +80,9 @@ use crate::storage::{
 #[path = "incarnation_standby_tests.rs"]
 mod standby;
 
+#[path = "incarnation_early_end_tests.rs"]
+mod early_end;
+
 /// The records, the reservation and the media one incarnation runs over: the warm volume its owner restarts on,
 /// or a volume that awaits its fresh first acquisition.
 struct World {
@@ -5851,8 +5854,13 @@ fn a_stop_request_set_inside_the_bring_up_s_last_reading_ends_it_short_of_live()
 /// The agent of the host that owns `world`'s volume, sealing a report a status period at most, with the
 /// placement its turns sync over.
 fn agent_of(world: &World) -> (Agent, [(Host, Partition); 4]) {
-    let own = shard_now(&world.store).owner;
-    let peers = [c_host(), host(21), host(22)];
+    agent_on(shard_now(&world.store).owner, c_host())
+}
+
+/// The agent of `own` beside `peer` and two more hosts, sealing a report a status period at most, with the
+/// placement its turns sync over.
+fn agent_on(own: Host, peer: Host) -> (Agent, [(Host, Partition); 4]) {
+    let peers = [peer, host(21), host(22)];
     let agent = Agent::new(
         &HostGate::qualified(),
         (own, boot_of(own), 1_000),
@@ -5861,7 +5869,7 @@ fn agent_of(world: &World) -> (Agent, [(Host, Partition); 4]) {
         reporting(own, STATUS_US),
     )
     .unwrap();
-    let placement = [own, c_host(), host(21), host(22)].map(|host| (host, Partition(1)));
+    let placement = [own, peer, host(21), host(22)].map(|host| (host, Partition(1)));
     (agent, placement)
 }
 
