@@ -38,7 +38,10 @@
   INVALIDATED its asker's full reply ring refused is kept: the owner offers the answer again on every turn, until
   the ring takes it or the asker's session ends. At `INVALIDATIONS` (64) held and kept pairs together a new
   INVALIDATE is refused (`net/owner.rs`); `mutation-backlog-full` reads that gauge, held plus kept. A full gauge
-  beside quiet store counters can therefore be answers that wait for ring space, and no store outage.
+  beside quiet store counters can therefore be answers that wait for ring space, and no store outage. The bound
+  is the owner's and no peer's: answers kept for one client whose replies leave slowly can hold every place, and
+  the owner then refuses each new INVALIDATE, a local one and every other client's among them, until a ring
+  takes an answer or that client's session ends.
 - Ownership writes wait: a restart bump that fails holds, a record read that fails ends the process
   `Rerun::Records`, and the next incarnation runs once the supervisor reruns it (`host/exit.rs`). A bump whose
   reply is unknown pages `unknown-recovery-write`; a bump the store refused pages `hold-store` only where its

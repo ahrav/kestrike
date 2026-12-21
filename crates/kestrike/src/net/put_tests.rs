@@ -11111,6 +11111,7 @@ fn an_invalidate_beside_a_kept_answer_of_its_entry_and_session_is_a_new_pair() {
             removal.unwrap().sequence
         };
         let (zero, one) = (probe(&mut scene), probe(&mut scene));
+        assert!(one > zero, "a removal steps the shard's sequence");
         let later = wire_invalidate(&mut scene, 3, name);
         let two = probe(&mut scene);
         assert_eq!(two - one, 2 * (one - zero), "the new pair's own removal");
@@ -11147,7 +11148,7 @@ fn an_invalidate_beside_a_kept_answer_of_its_entry_and_session_is_a_new_pair() {
     });
 }
 
-/// What a kept INVALIDATED outlives and what ends it, by cause, at a reply ring of one that holds one INVALIDATED of peer 1 while the owner keeps seven, beside one held local entry. A drain to stage two, a cover call the shut mutation gate refuses, and a coverage withdrawal that leaves the authority serving each drop the held entry and no kept answer: every one of the eight INVALIDATED is then sent in order. Behind a withdrawn or a closed authority, peer 1's replaced session, and `close`, no kept answer holds a place and no INVALIDATED of the eight is sent; the replaced session's row reads the link from the replacement on, which took fewer polls than the owner kept answers.
+/// What a kept INVALIDATED outlives and what ends it, by cause, at a reply ring of one that holds one INVALIDATED of peer 1 while the owner keeps seven, beside one held local entry. A drain to stage two, a cover call the shut mutation gate refuses, and a coverage withdrawal that leaves the authority serving each drop the held entry and no kept answer: every one of the eight INVALIDATED is then sent in order. Behind a withdrawn or a closed authority, peer 1's replaced session, and `close`, no kept answer holds a place one poll later and no INVALIDATED is sent from then on. A cause that takes no poll sends none of the eight; the replacement's handshake takes polls, each of which sends one INVALIDATED at the most, and fewer polls than would empty the kept list.
 #[test]
 fn a_kept_invalidated_outlives_each_drop_of_the_held_entries_and_leaves_with_its_retired_peer() {
     use super::owner::DrainStage;
@@ -11216,15 +11217,104 @@ fn a_kept_invalidated_outlives_each_drop_of_the_held_entries_and_leaves_with_its
                 let asked: Vec<u64> = asked.iter().map(|(_, frame)| frame.request).collect();
                 assert_eq!(invalidated(&mut scene), asked, "{cause}: each is sent");
             } else {
-                assert!(scene.turn - start < 7, "{cause}: answers were still kept");
-                scene.sent(1);
-                scene.turns(4);
+                let polls = scene.turn - start;
+                let early = invalidated(&mut scene).len() as u64;
+                assert!(
+                    early <= polls && polls < 6,
+                    "{cause}: answers were still kept"
+                );
+                scene.turns(1);
                 assert_eq!(scene.owner.kept_invalidated(), [], "{cause}");
+                scene.turns(3);
                 let sent = invalidated(&mut scene);
                 assert_eq!(sent, Vec::<u64>::new(), "{cause}: none is sent");
             }
         });
     }
+}
+
+/// Kept answers of two peers at reply rings of one. One page write ends twelve INVALIDATEs of peer 0 and then two of peer 1: each ring takes its peer's first INVALIDATED, and the owner keeps eleven for peer 0 ahead of one for peer 1. The offer goes on behind an answer a ring still refuses: two polls send both of peer 1's INVALIDATED, though the second stood behind ten refused answers of peer 0. Peer 1's replaced session then retires peer 1 alone: the owner still keeps answers for peer 0 behind it, and each of peer 0's twelve INVALIDATED is sent.
+#[test]
+fn a_kept_invalidated_waits_on_its_own_peer_s_ring_and_leaves_with_its_own_peer_alone() {
+    use super::owner_drain_tests::invalidated;
+    use crate::storage::page_coverage::page_of;
+    use crate::storage::store_tests::record;
+    scene_with(RING_OF_ONE, &PRINCIPALS, |mut scene| {
+        let store = crate::storage::store_tests::seeded_under(scene.owner.tenure());
+        let (fencing, mut client) = fenced_coverage(&store, scene.owner.tenure());
+        scene.owner.install_coverage(fencing).unwrap();
+        let pages = record().pages;
+        let mut names = (1..=u8::MAX).filter(|&n| page_of(&key(n), pages) == 0);
+        let mut asked = [Vec::new(), Vec::new()];
+        for (peer, slots) in [(0, 1..=12), (1, 13..=14)] {
+            for (slot, name) in slots.zip(names.by_ref()) {
+                let at = request(slot, 1);
+                let frame = scene.frame(peer, Kind::Invalidate, at, name, |header| {
+                    header.allocation = 3;
+                    header.offset = 5;
+                });
+                scene.inject(peer, &frame);
+                asked[peer].push(at);
+            }
+            scene.turns(4);
+        }
+        let mut acknowledged = Vec::new();
+        scene
+            .owner
+            .cover_pending(&mut client, &mut acknowledged, 0)
+            .unwrap();
+        assert_eq!(acknowledged.len(), 14, "one page write covers each");
+        let kept_of = |scene: &Scene<'_, '_>, peer: u16| {
+            let kept = scene.owner.kept_invalidated().iter();
+            kept.filter(|(asker, _)| asker.peer == PeerId(peer)).count()
+        };
+        assert_eq!((kept_of(&scene, 0), kept_of(&scene, 1)), (11, 1));
+        scene.turns(2);
+        assert_eq!(
+            invalidated(&mut scene),
+            asked[1],
+            "offered behind a refusal"
+        );
+        scene.reopen(1);
+        assert!(
+            kept_of(&scene, 0) > 0,
+            "peer 0's answers outlast the replacement"
+        );
+        scene.turns(12);
+        let sent = scene.sent_of(0, Kind::Invalidated);
+        let sent: Vec<u64> = sent.iter().map(|header| header.request).collect();
+        assert_eq!(sent, asked[0], "another peer's retirement drops none");
+    });
+}
+
+/// A pair still held when its asker's session is replaced leaves no kept answer. Two INVALIDATEs of peer 1 stand held at a reply ring of one while peer 1 opens a new session; the page write then acknowledges both. The ring takes the first INVALIDATED, which the send round discards by its ended epoch, and the owner keeps none for the second, which the full ring refuses: no answer of the ended session holds a place, and no INVALIDATED reaches the new session.
+#[test]
+fn an_invalidated_of_a_session_replaced_while_its_pair_was_held_is_not_kept() {
+    use super::owner_drain_tests::{invalidated, wire_invalidate};
+    use crate::storage::page_coverage::page_of;
+    use crate::storage::store_tests::record;
+    scene_with(RING_OF_ONE, &PRINCIPALS, |mut scene| {
+        let store = crate::storage::store_tests::seeded_under(scene.owner.tenure());
+        let (fencing, mut client) = fenced_coverage(&store, scene.owner.tenure());
+        scene.owner.install_coverage(fencing).unwrap();
+        let pages = record().pages;
+        let names = (1..=u8::MAX).filter(|&n| page_of(&key(n), pages) == 0);
+        for (slot, name) in (1..=2).zip(names) {
+            wire_invalidate(&mut scene, slot, name);
+        }
+        scene.reopen(1);
+        assert_eq!(scene.owner.held_invalidations(), 2, "held across it");
+        let mut acknowledged = Vec::new();
+        scene
+            .owner
+            .cover_pending(&mut client, &mut acknowledged, 0)
+            .unwrap();
+        assert_eq!(acknowledged.len(), 2, "one page write covers both");
+        assert_eq!(scene.owner.kept_invalidated(), [], "none is kept");
+        scene.turns(4);
+        let sent = invalidated(&mut scene);
+        assert_eq!(sent, Vec::<u64>::new(), "none reaches the new session");
+    });
 }
 
 /// The planned exit's limit on an acknowledged INVALIDATE's answer. Sends toward peer 1 are blocked while the owner drains both stages, so its ring of one holds one INVALIDATED and the owner keeps two. A deadline's resume clears none of the three, and each is sent once sends resume. A planned withdrawal retires every peer: the kept answers leave with the one the ring took and had not sent, and none of the three is sent.
