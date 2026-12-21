@@ -3,8 +3,9 @@
 //!
 //! A [`Scratch`] removes the directory its own call made and no other: `own_dir`, the main crate's allocator,
 //! makes it under a name no entry holds, and the drop removes the tree at the path only where the directory
-//! there is the one made. The fixture holds no descriptor of the directory, so a directory that takes the path
-//! and the inode number after the acquired one was removed reads as the acquired one.
+//! there is the one made. The fixture knows its directory by path and by device and inode numbers alone, so a
+//! directory that takes the path and the inode number after the acquired one was removed reads as the acquired
+//! one.
 //!
 //! The file reads `crate::scratch`, so a target that includes it by path includes the main crate's
 //! `scratch.rs` and `bind/local_fs.rs` at its root.
@@ -87,12 +88,13 @@ impl Scratch {
 /// The drop reads the entry at the fixture's path again and acts by what it finds there:
 ///
 /// - the directory `new` made, by its device and inode numbers: the standard library's removal removes it with
-///   the tree below it, and removes a link as a link;
+///   the tree below it, and removes a link below it as a link;
 /// - another entry, a directory that replaced the acquired one among them, or no entry: the drop removes
 ///   nothing.
 ///
-/// The drop makes no refusal of another file system mounted inside the tree, since no case of the crate mounts
-/// one. A removal that fails is ignored, and what it did not remove stays.
+/// The removal names the path once more, so a directory that takes the path behind the drop's read is removed
+/// in the acquired one's place. A file system mounted inside the tree is not refused: the removal enters it and
+/// removes its entries. A removal that fails is ignored, and what it did not remove stays.
 impl Drop for Scratch {
     fn drop(&mut self) {
         let stands = fs::symlink_metadata(&self.path)
