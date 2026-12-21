@@ -346,14 +346,6 @@ pub struct SpdkDisk<'l, N: Native = Spdk> {
     /// The request flag and latest reading every [`StatisticsHandle`] shares.
     statistics: Arc<Shared>,
     log_page: LogPage,
-    /// The bound of a hold of submissions: the admin timeout the attach ran under.
-    admin_timeout: Duration,
-    /// The hold of submissions, read on a running driver: `Some`, with the instant it opened, from ahead of the
-    /// first admin poll of a statistics request, which may serve a namespace notice, until the driver's read of
-    /// the Changed Namespace List spares the namespace, on a controller that advertises such notices. While it is
-    /// `Some` no read, write or reservation command reaches the native layer ([`withheld`](Self::withheld)), and
-    /// once it has stood for `admin_timeout` the driver fails closed.
-    hold: Option<Instant>,
     /// A Host Identifier command that a poll failure or the admin timeout left outstanding: its request stays
     /// allocated until the controller detached, because SPDK may still run its callback.
     host_id: Option<NonNull<AdminRequest<16>>>,
@@ -1573,8 +1565,6 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             nsid: expected.nsid,
             statistics: Arc::default(),
             log_page: LogPage::None,
-            admin_timeout: Duration::from_micros(config.timeout_admin_us),
-            hold: None,
             host_id: None,
             stop: None,
             event: None,
@@ -1969,8 +1959,6 @@ impl<N: Native> SpdkDisk<'_, N> {
             nsid: 1,
             statistics: Arc::default(),
             log_page: LogPage::None,
-            admin_timeout: Duration::from_secs(30),
-            hold: None,
             host_id: None,
             stop: None,
             event: None,
@@ -2074,16 +2062,12 @@ impl<N: Native> SpdkDisk<'_, N> {
     /// A terminal staged during the admin poll, a failed poll or a failed controller turns the driver gone, and so does a namespace that SPDK's cache no longer holds as the attach accepted it behind the poll ([`namespace_accepted`](Self::namespace_accepted)): the poll can serve a namespace notice.
     /// A submit SPDK accepts while the driver leaves `State::Running` abandons the log-page request and answers `DeviceGone`.
     /// Behind each statistics page of a controller that advertises Namespace Attribute Notices the driver reads the Changed Namespace List by a request of its own ([`read_changed_list`](Self::read_changed_list)), which the same polls advance; a request a handle makes meanwhile waits for that read.
-    /// On such a controller the driver holds its submissions from ahead of the first admin poll of the request until that read spares the namespace ([`hold_ahead_of_poll`](Self::hold_ahead_of_poll)), and where the admin timeout passes first, the page still outstanding included, it polls nothing more and fails closed.
     fn serve_statistics(&mut self) {
         if self.state != State::Running {
             self.abandon_statistics();
             return;
         }
         if let LogPage::Outstanding(request) | LogPage::Listing(request) = self.log_page {
-            if !self.hold_ahead_of_poll() {
-                return;
-            }
             let ctrlr = self.ctrlr.as_ptr();
             // SAFETY: the controller is attached and polled only on this thread; admin-poll callbacks reach the log-page request, a kept Host Identifier request and the staging cell, and the driver holds no reference into any of them.
             let rc = self.outside_poll(|| unsafe { N::process_admin_completions(ctrlr) });
@@ -2137,8 +2121,6 @@ impl<N: Native> SpdkDisk<'_, N> {
     /// submits the driver's read of the Changed Namespace List, and for that read it takes the list's verdict in
     /// the page's place and returns it: [`ListVerdict::Open`] while the read's callback has not run. For a
     /// statistics page it returns `None`.
-    /// A verdict that spares the namespace ends the driver's hold of submissions; every other verdict ends the
-    /// use of the connection, so the hold then ends in no submission.
     fn take_log_page(&mut self, request: NonNull<AdminRequest<PAGE_LEN>>) -> Option<ListVerdict> {
         let listing = matches!(self.log_page, LogPage::Listing(_));
         // SAFETY: the request stays allocated while `log_page` names it, and its callback runs only on this thread.
@@ -2158,9 +2140,7 @@ impl<N: Native> SpdkDisk<'_, N> {
                 true => ListVerdict::of(&request.payload, self.nsid),
                 false => ListVerdict::Unread,
             };
-            if verdict == ListVerdict::Spared {
-                self.hold = None;
-            } else {
+            if verdict != ListVerdict::Spared {
                 self.failed(ControllerEvent::Reset, None);
             }
             return Some(verdict);
@@ -2188,8 +2168,6 @@ impl<N: Native> SpdkDisk<'_, N> {
     /// the driver holds no Identify command to refresh behind it, so a change between that refresh and this read
     /// would stay hidden from every later compare while commands were still sized from the accepted geometry.
     /// The driver turns gone and submits nothing more.
-    /// From the admin poll that may have served a notice to this read's verdict the driver submits nothing either
-    /// ([`withheld`](Self::withheld)), so the round trip of the read hides no change from a command.
     ///
     /// The read is issued only where the accepted Identify Controller page advertises Namespace Attribute Notices
     /// (OAES bit 8), on which the base specification makes both the notice and this log page conditional. A
@@ -2219,54 +2197,6 @@ impl<N: Native> SpdkDisk<'_, N> {
             return Some(ListVerdict::Open);
         }
         self.take_log_page(request)
-    }
-
-    /// Opens the hold of submissions ahead of an admin poll of the statistics road, or keeps it where it stands:
-    /// the poll can serve a namespace notice, and from here to the verdict of the driver's read of the Changed
-    /// Namespace List no command is sized from a geometry that the change behind such a notice may have replaced.
-    /// On a controller that advertises no namespace notices it opens none, as that controller gets no list read.
-    ///
-    /// Returns `false`, with nothing polled, where the hold has stood for the admin timeout: the driver fails
-    /// closed ([`end_unresolved`](Self::end_unresolved)). The read of the bound needs no further statistics
-    /// request: every service call of a driver whose log-page request is outstanding comes here.
-    fn hold_ahead_of_poll(&mut self) -> bool {
-        if !self.facts.identify.raw().namespace_notices() {
-            return true;
-        }
-        match self.hold {
-            None => self.hold = Some(Instant::now()),
-            Some(since) if since.elapsed() >= self.admin_timeout => {
-                self.end_unresolved();
-                return false;
-            }
-            Some(_) => {}
-        }
-        true
-    }
-
-    /// Ends the use of the connection where the wait for the list read's verdict passed its bound, as a list that
-    /// names the namespace ends it: the driver turns gone and every later submit refuses `DeviceGone`. Nothing is
-    /// freed: the outstanding statistics page or list read is abandoned and stays allocated until the controller
-    /// detached, and the staging records of accepted commands stay as for every gone driver.
-    #[cold]
-    fn end_unresolved(&mut self) {
-        self.failed(ControllerEvent::Reset, None);
-        self.abandon_statistics();
-    }
-
-    /// Answers a read, a write or a reservation command that arrives while the hold has stood since `since`,
-    /// ahead of the staging accept and of the native layer. Inside the admin timeout the refusal is temporary:
-    /// `QueueFull` with the code `EAGAIN`, which the command table hands on with the buffer and which each of
-    /// its callers answers by submitting again. From the timeout on the driver fails closed here, with no
-    /// service call needed, and the refusal is the gone driver's.
-    #[cold]
-    #[inline(never)]
-    fn withheld(&mut self, since: Instant) -> SubmitRefusal {
-        if since.elapsed() < self.admin_timeout {
-            return refusal(RefusalReason::QueueFull, Some(libc::EAGAIN));
-        }
-        self.end_unresolved();
-        self.gone_refusal()
     }
 
     fn gone_failure(&self) -> StatisticsFailure {
@@ -2684,10 +2614,6 @@ impl<N: Native> SpdkDisk<'_, N> {
         refusal(RefusalReason::DeviceGone, code)
     }
 
-    /// Issues an admitted read or write: ahead of the staging accept and of the native layer it answers with the
-    /// hold's refusal while the driver's hold of submissions stands ([`withheld`](Self::withheld)), as
-    /// `submit_reservation` does for a reservation command behind its own checks.
-    ///
     /// # Safety
     ///
     /// `device` and `memory` passed the admission checks in [`Self::submit`], and the caller keeps `memory` exclusive to the device until the terminal or a proven stop.
@@ -2699,9 +2625,6 @@ impl<N: Native> SpdkDisk<'_, N> {
         device: DeviceRange,
         memory: DmaRange,
     ) -> Result<(), SubmitRefusal> {
-        if let Some(since) = self.hold {
-            return Err(self.withheld(since));
-        }
         let limits = self.limits;
         let index = self
             .staging()
@@ -2912,9 +2835,6 @@ unsafe impl<N: Native> Disk for SpdkDisk<'_, N> {
             if payload != expected {
                 return Err(refusal(RefusalReason::NotVerified, None));
             }
-        }
-        if let Some(since) = self.hold {
-            return Err(self.withheld(since));
         }
         let index = self
             .staging()
