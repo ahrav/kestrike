@@ -1062,13 +1062,17 @@ fn record_line<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     }
 }
 
-/// The exit a serving turn shows, if any, from [`Owner::poisoned`], [`Owner::lost`], [`Owner::authority_state`]
-/// and, for a withdrawn or closed authority, [`Owner::transfer`], [`Owner::has_successor`], [`Owner::authority_flip`],
-/// [`Owner::authority_withdrawal`] and [`Owner::lapse_verified`]. The rows apply in order:
+/// The exit a serving turn shows, if any, from [`Owner::poisoned`], [`Owner::lost`], [`Owner::transport_closed`],
+/// [`Owner::authority_state`] and, for a withdrawn or closed authority, [`Owner::transfer`],
+/// [`Owner::has_successor`], [`Owner::authority_flip`], [`Owner::authority_withdrawal`] and
+/// [`Owner::lapse_verified`]. The rows apply in order:
 ///
 /// - an owner that an earlier unwound turn poisoned reruns ([`Rerun::Poisoned`]);
 /// - a volume that lost its device, as a `ControllerEvent` leaves it at its next refused submit, reruns
 ///   ([`Rerun::ControllerEvent`]);
+/// - an owner whose own receive returned its transport closed reruns ([`Rerun::PortClosed`]). The row stands
+///   behind the two above, so a turn that shows a lost device and a closed transport ends as the lost device's
+///   rerun;
 /// - a planned transfer the owner's driver has outstanding ([`Handoff::Outstanding`]) keeps the withdrawn tenure
 ///   polling with no exit, and an acknowledged one ([`Handoff::Committed`]) ends it [`Exit::Stopped`], ahead of the
 ///   successor row below, which its committed record raises;
@@ -1095,8 +1099,8 @@ fn record_line<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
 ///   named finds no exit here, and the tenure's duties rerun it ([`Rerun::Withdrawn`]);
 /// - a withdrawal for a planned exit (`Cause::Planned`), open or closed, reruns ([`Rerun::Planned`]);
 ///
-/// `ended` inlines into its caller, so a serving turn that shows no exit reads the owner's poisoned, lost and
-/// authority state in place; the rows of a withdrawn or closed authority stay out of line.
+/// `ended` inlines into its caller, so a serving turn that shows no exit reads the owner's poisoned, lost,
+/// closed-transport and authority state in place; the rows of a withdrawn or closed authority stay out of line.
 #[inline(always)]
 pub fn ended<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     owner: &Owner<'_, 'a, '_, P, D, T>,
@@ -1106,6 +1110,9 @@ pub fn ended<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     }
     if owner.lost() {
         return Some(Exit::Rerun(Rerun::ControllerEvent));
+    }
+    if owner.transport_closed() {
+        return Some(Exit::Rerun(Rerun::PortClosed));
     }
     match owner.authority_state() {
         State::PreBoundary | State::Recovering | State::Serving => None,

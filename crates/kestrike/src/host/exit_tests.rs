@@ -3,6 +3,22 @@ use crate::failover::restart::Check;
 use crate::failover::retire::Target;
 use crate::storage::store_tests::record;
 
+/// Every kind of rerun, kept by hand: nothing holds the list to the enum, so a new kind enters it by its
+/// author's hand. The case below and the gated owner's case of a rerun's code walk it.
+pub(crate) const RERUNS: [Rerun; 11] = [
+    Rerun::ControllerEvent,
+    Rerun::PortClosed,
+    Rerun::RecordedHolder,
+    Rerun::Poisoned,
+    Rerun::Unwound,
+    Rerun::Takeover,
+    Rerun::RoleChanged,
+    Rerun::Records,
+    Rerun::Unactivated,
+    Rerun::Withdrawn,
+    Rerun::Planned,
+];
+
 /// HOST-LOSS-KEEPS-VOLUME: a retirement request, a refusal and a retired volume park the process, so its supervisor
 /// starts no new incarnation over them; every other kind, a rerun of any cause included, ends the process. The match
 /// stops compiling when `Exit` gains a kind; the table checks that kind once a row names it.
@@ -32,19 +48,7 @@ fn each_exit_kind_either_parks_or_ends_the_process() {
         }
         assert_eq!(exit.parks(), *parks, "{exit:?}");
     }
-    for cause in [
-        Rerun::ControllerEvent,
-        Rerun::RecordedHolder,
-        Rerun::Poisoned,
-        Rerun::Unwound,
-        Rerun::Takeover,
-        Rerun::Records,
-        Rerun::RoleChanged,
-        Rerun::Records,
-        Rerun::Unactivated,
-        Rerun::Withdrawn,
-        Rerun::Planned,
-    ] {
+    for cause in RERUNS {
         assert!(!Exit::Rerun(cause).parks(), "{cause:?}");
     }
 }

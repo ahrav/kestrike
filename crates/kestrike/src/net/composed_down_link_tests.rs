@@ -1,6 +1,6 @@
 //! A GET cut short by a link that went down keeps the fragments the device
-//! accepted and nothing after them, and a tenure whose port closed names
-//! its exit.
+//! accepted and nothing after them, and a tenure whose port closed ends as
+//! a rerun of the kind `PortClosed`.
 //!
 //! The composed endpoint is the owner over the burst logic on a mock port, a
 //! client across the simulated link, and the simulated disk. The mock port's
@@ -18,11 +18,11 @@
 //! receive and send, the bridge carries no datagram to the port, and a GET
 //! the client begins ends `Failed` with `OwnerUnavailable` at the end of
 //! its retries. Each case reads the exit `host::serve::ended` names for the
-//! owner behind the turn that closed the port and asserts that it names
-//! one. A device that was lost before the port closed names the lost
-//! device's exit. A receive that reports a failure of its own names none:
-//! that case turns an owner over one simulated link whose every call toward
-//! the owner fails.
+//! owner behind the turn that closed the port: `Rerun::PortClosed`, and
+//! `Rerun::ControllerEvent` for a volume whose device was lost before the
+//! port closed. A receive that reports a failure of its own sets no flag
+//! and names no exit: that case turns an owner over one simulated link
+//! whose every call toward the owner fails.
 //!
 //! Each test records what it saw in plain values, ends the fixture, and
 //! asserts last, so a failed check ends in the test's own result line.
@@ -216,6 +216,9 @@ struct Closed {
     lost: bool,
     /// The link behind the turn whose reclaim ran the recovery.
     link: Link,
+    /// Whether the owner's receive had returned its transport closed behind
+    /// that turn.
+    closed: bool,
     /// The exit `ended` names for the owner behind that turn.
     exit: Option<Exit>,
     /// How a GET ended that the client began once the port had closed.
@@ -243,6 +246,7 @@ fn closed_behind_a_reset(gone: bool, port: impl FnOnce(&mut MockPort)) -> Closed
     c.port().reset = true;
     c.turn();
     let link = c.owner.transport().link();
+    let closed = c.owner.transport_closed();
     let exit = ended(&c.owner);
     let get = c
         .client
@@ -252,6 +256,7 @@ fn closed_behind_a_reset(gone: bool, port: impl FnOnce(&mut MockPort)) -> Closed
     let seen = Closed {
         lost,
         link,
+        closed,
         exit,
         get: c.client.outcome(get),
     };
@@ -262,7 +267,7 @@ fn closed_behind_a_reset(gone: bool, port: impl FnOnce(&mut MockPort)) -> Closed
 
 /// A reset whose restart fails leaves the link down behind a proven stop,
 /// and the owner holds its volume and answers no client. The turn that
-/// closed the port names the tenure's exit.
+/// closed the port ends the tenure as a rerun of the kind `PortClosed`.
 #[test]
 fn a_port_that_stays_down_ends_the_tenure() {
     let seen = closed_behind_a_reset(false, |port| port.restart_error = Some(libc::EIO));
@@ -278,15 +283,16 @@ fn a_port_that_stays_down_ends_the_tenure() {
         Some(Outcome::Failed(Status::OwnerUnavailable)),
         "premise: the owner behind the closed port answers no GET"
     );
-    assert!(
-        seen.exit.is_some(),
+    assert_eq!(
+        seen.exit,
+        Some(Exit::Rerun(Rerun::PortClosed)),
         "the turn that closed the port names the tenure's exit"
     );
 }
 
 /// A reset whose stop is unproven leaves the link lost. The transport
 /// reports that link closed as it reports a down one, and the turn that
-/// closed the port names the tenure's exit.
+/// closed the port ends the tenure as a rerun of the kind `PortClosed`.
 #[test]
 fn a_link_left_lost_ends_the_tenure() {
     let seen = closed_behind_a_reset(false, |port| port.proven_stops = 0);
@@ -302,8 +308,9 @@ fn a_link_left_lost_ends_the_tenure() {
         Some(Outcome::Failed(Status::OwnerUnavailable)),
         "premise: the owner behind the closed port answers no GET"
     );
-    assert!(
-        seen.exit.is_some(),
+    assert_eq!(
+        seen.exit,
+        Some(Exit::Rerun(Rerun::PortClosed)),
         "the turn that closed the port names the tenure's exit"
     );
 }
@@ -324,6 +331,10 @@ fn a_lost_device_outranks_a_closed_port() {
         Link::Down,
         "premise: the port closed behind the lost device"
     );
+    assert!(
+        seen.closed,
+        "premise: the owner's receive returned its transport closed"
+    );
     assert_eq!(
         seen.exit,
         Some(Exit::Rerun(Rerun::ControllerEvent)),
@@ -339,9 +350,10 @@ const OWNER_END: usize = 1;
 
 /// An owner alone on one simulated link whose every call toward the owner
 /// fails: no client polls, so each failed call is a receive of the owner's
-/// own. Returns the calls that failed and the turns behind which `ended`
-/// named an exit.
-fn receive_failing_each_turn() -> (u64, u64) {
+/// own. Returns the calls that failed, the turns behind which `ended`
+/// named an exit, and whether the owner reads its transport closed at the
+/// end.
+fn receive_failing_each_turn() -> (u64, u64, bool) {
     let storage = storage(8);
     let buffers = arena(8);
     let receive = pool();
@@ -357,18 +369,20 @@ fn receive_failing_each_turn() -> (u64, u64) {
         named += u64::from(ended(&owner).is_some());
     }
     let failed = net.borrow().report(OWNER_END).errors;
-    (failed, named)
+    (failed, named, owner.transport_closed())
 }
 
 /// A receive that reports a failure of its own is no closed transport: over
-/// a thousand turns of such receives no turn names an exit.
+/// a thousand turns of such receives the owner sets no flag and no turn
+/// names an exit.
 #[test]
 fn a_receive_that_fails_otherwise_names_no_exit() {
-    let (failed, named) = receive_failing_each_turn();
+    let (failed, named, closed) = receive_failing_each_turn();
 
     assert_eq!(
         failed, FAILING_TURNS,
         "premise: the owner's one receive of each turn failed with a reported failure"
     );
+    assert!(!closed, "a reported failure sets no flag");
     assert_eq!(named, 0, "no turn of a failing receive names an exit");
 }

@@ -81,6 +81,12 @@ pub enum Rerun {
     /// The serving tenure's attach lost its device (`net::Owner::lost`). A controller event is one cause: the driver
     /// refuses every later submit, so the volume loses its device at its next command.
     ControllerEvent,
+    /// The serving tenure's own receive returned its transport closed (`net::Owner::transport_closed`): the owner's
+    /// transport is closed for this incarnation, which answers no client from then on while its volume keeps its
+    /// device. The burst logic reports a link that is down behind a failed restart and a link that is lost behind
+    /// an unproven stop alike, and the owner cannot tell the two. The next incarnation reruns its sequence from
+    /// step 1, over the transport its own caller builds.
+    PortClosed,
     /// The serving tenure withdrew because a Report showed a recorded pair of another host holding the reservation,
     /// and its authority had observed no later tenure. While the shard record still names this host owner at its
     /// tenure, the next incarnation's same-host restart preempts the holder through its lineage arm after its own

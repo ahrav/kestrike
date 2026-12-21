@@ -2,11 +2,12 @@ use super::{Ending, HANDED, LANE_UNWOUND, Stopped, ended_of, refused};
 use crate::failover::report::Phase;
 use crate::failover::restart::tests::volume_id;
 use crate::failover::retire::Target;
-use crate::host::Exit;
 use crate::host::cause::Cause;
+use crate::host::exit_tests::RERUNS;
 use crate::host::fallback::Fallback;
 use crate::host::incarnation::Fell;
 use crate::host::link::Status;
+use crate::host::{Exit, Rerun};
 use crate::storage::store_tests::shard;
 use crate::storage::{AttachError, LoadCause, LoadRefusal, OpenReason};
 
@@ -47,6 +48,37 @@ fn a_refused_volume_attach_is_coded_by_its_fault_and_a_held_load_by_its_open_rea
         (ending.code.as_str(), ending.reason.as_deref()),
         ("LoadRefusal::StaleWrite cause=Saved", Some("Exit::Held"))
     );
+}
+
+/// The ending of a refused open is coded by its rerun's kind, for each kind of the table the exit's cases keep by
+/// hand, so its record tells a lost port from a lost device. A kind of that table with no row here fails as a
+/// kind with no code.
+#[test]
+fn a_rerun_is_coded_by_its_kind_for_every_kind_of_the_exit_s_table() {
+    let codes = [
+        (Rerun::ControllerEvent, "Exit::Rerun ControllerEvent"),
+        (Rerun::PortClosed, "Exit::Rerun PortClosed"),
+        (Rerun::RecordedHolder, "Exit::Rerun RecordedHolder"),
+        (Rerun::Poisoned, "Exit::Rerun Poisoned"),
+        (Rerun::Unwound, "Exit::Rerun Unwound"),
+        (Rerun::Takeover, "Exit::Rerun Takeover"),
+        (Rerun::RoleChanged, "Exit::Rerun RoleChanged"),
+        (Rerun::Records, "Exit::Rerun Records"),
+        (Rerun::Unactivated, "Exit::Rerun Unactivated"),
+        (Rerun::Withdrawn, "Exit::Rerun Withdrawn"),
+        (Rerun::Planned, "Exit::Rerun Planned"),
+    ];
+    for kind in RERUNS {
+        let exit = Exit::Rerun(kind);
+        let cause = Cause::Exit(exit.clone());
+        let ending = refused((&exit, cause, None), (None, Ok(())), (None, None, None));
+        let code = codes.iter().find(|(coded, _)| *coded == kind);
+        assert_eq!(
+            (Some(ending.code.as_str()), ending.reason.as_deref()),
+            (code.map(|(_, code)| *code), None),
+            "{kind:?}"
+        );
+    }
 }
 
 /// A held bring-up's final status counts as published only where the tenure's take from its link's cell returned

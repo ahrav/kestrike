@@ -560,6 +560,8 @@ pub struct Owner<'s, 'a, 'm, P: Platform, D: Disk, T> {
     armed: bool,
     /// A turn unwound: while the owner is open or its volume lost, later GETs and PUT BEGINs are refused `OwnerUnavailable`; every read keeps its custody, and the flag stays set after a close.
     poisoned: bool,
+    /// The owner's own receive returned its transport closed ([`DatagramError::Closed`]). The flag stays set for the rest of the attach; a receive that reports a failure sets none, and no send reads or sets it.
+    transport_closed: bool,
     /// The tenure's coverage fencing governs FILL admission and INVALIDATE writes. Invalidation returns `InvalidateError::Withdrawn` when `coverage` is `None`.
     coverage: Option<Fencing>,
     warm_read: Option<crate::storage::store::Read<crate::failover::records::ShardRecord>>,
@@ -1594,6 +1596,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             regrant: true,
             armed: false,
             poisoned: false,
+            transport_closed: false,
             coverage: None,
             warm_read: None,
             published_locally: false,
@@ -2493,6 +2496,14 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.volume.is_lost()
     }
 
+    /// Whether the owner's own receive returned its transport closed ([`DatagramError::Closed`]), as the burst
+    /// logic returns it for a link that is down or lost. A receive alone sets the flag, which stays set for the
+    /// rest of the attach: a receive that reports a failure sets none, and neither does a send the transport
+    /// refuses. The flag changes no admission and no send; the tenure's exit reads it (`host::serve::ended`).
+    pub fn transport_closed(&self) -> bool {
+        self.transport_closed
+    }
+
     pub(crate) fn observe_loss(&mut self) -> bool {
         self.volume.observe_loss_between_ticks()
     }
@@ -2657,10 +2668,18 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     }
 
     fn receive_batch(&mut self, now_us: u64) {
-        let got = self
+        let received = self
             .transport
-            .receive(self.receive, &mut self.scratch, &mut self.meta)
-            .unwrap_or(0);
+            .receive(self.receive, &mut self.scratch, &mut self.meta);
+        let got = match received {
+            Ok(got) => got,
+            // A closed transport carries no datagram for the rest of the attach, which the tenure's exit reads. A reported failure took nothing on this call and says nothing of the next one.
+            Err(DatagramError::Closed) => {
+                self.transport_closed = true;
+                0
+            }
+            Err(DatagramError::Failed { .. }) => 0,
+        };
         self.report.received += got as u64;
         let end = got.min(self.scratch.len());
         self.drop_as(DropReason::Vacant, (got - end) as u64);
