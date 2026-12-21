@@ -4572,7 +4572,8 @@ fn a_service_call_that_latches_the_loss_across_the_bound_keeps_both_in_the_refus
 /// the reason is the timeout alone, and the reading hands its line on. Where the lost driver's failure for
 /// the request is followed, at the clock's read across the bound, by two readings the case did not ask, an
 /// injected control, the latest reading is number 3 behind number 0 and answers no request of the case: the
-/// reason is the timeout alone, and the run's reading refuses with that line.
+/// reason is the timeout alone, the run's reading refuses with that line, and the look's baseline is that
+/// number 3, the later of the two.
 #[test]
 fn a_timeout_s_reason_holds_the_lost_driver_s_failure_for_the_request_alone() {
     let line = "{\"page\":\"open\",\"state\":\"unanswered\",\"failed\":\"the reading asked at 5 did not return inside 1000000 microseconds\"}";
@@ -4605,7 +4606,7 @@ fn a_timeout_s_reason_holds_the_lost_driver_s_failure_for_the_request_alone() {
         ))
     );
     let latest = pages.handle.latest().map(|reading| reading.sequence);
-    assert_eq!((pages.silent, latest), (Some(0), Some(3)));
+    assert_eq!((pages.silent, latest), (Some(3), Some(3)));
 }
 
 /// PAGE: a reading or a look that finds the driver's device lost ends the run between two parts. The admin
@@ -4847,6 +4848,55 @@ fn a_look_reads_not_ended_at_the_unchanged_number_and_ended_behind_a_later_one()
         2,
         "no page command behind the one that did not return"
     );
+}
+
+/// PAGE: behind a reading that crossed its bound the look's baseline is the later of two numbers: the one the
+/// case read ahead of its request, and the driver's latest at the read across the bound where that stands
+/// behind the next. The script holds the one page command, and at the stamp across the bound the driver's own
+/// publisher publishes two readings the case did not ask, an injected control, so the latest reading is
+/// number 2 behind number 0: the reading did not return, its reason is the timeout alone, and the baseline is
+/// number 2. The look behind it finds number 2 still the latest, with the case's command held, and reads
+/// `not ended`. A baseline of the number read ahead of the request reads `ended` there, on a publication the
+/// case did not ask. The script lets the command answer, and the next look finds number 3 and reads `ended`.
+#[test]
+fn a_look_behind_a_late_reading_reads_not_ended_on_a_publication_the_case_did_not_ask() {
+    let (arena, mut disk) = scripted("look-stray", 256 << 10);
+    SCRIPT.with_borrow_mut(|script| script.log_page_held = true);
+    let (mut rig, mut pages) = paged_rig(&mut disk, &arena);
+    let (other, stamps) = (pages.handle.clone(), RefCell::new(vec![5, 6, 1_000_005]));
+    let clock = || {
+        let stamp = stamps.borrow_mut().remove(0);
+        for _ in 0..if stamp > 6 { 2 } else { 0 } {
+            other.0.publish(Err(StatisticsFailure::DeviceGone(None)));
+        }
+        stamp
+    };
+    assert_eq!(
+        rig.page(&mut pages, "close", &clock),
+        "{\"page\":\"close\",\"state\":\"unanswered\",\"failed\":\"the reading asked at 5 did not return inside 1000000 microseconds\"}\n"
+    );
+    let latest = |pages: &Pages| pages.handle.latest().map(|reading| reading.sequence);
+    assert_eq!(
+        latest(&pages),
+        Some(2),
+        "the two readings the case did not ask"
+    );
+    let clock = stepped();
+    let mut looked = |pages: &mut Pages| {
+        let lines = rig.page(pages, "open", &clock);
+        let look: serde_json::Value = serde_json::from_str(lines.lines().next().unwrap()).unwrap();
+        look["page_look"]["command"].as_str().unwrap().to_owned()
+    };
+    assert_eq!(
+        (looked(&mut pages).as_str(), latest(&pages)),
+        ("not ended", Some(2))
+    );
+    SCRIPT.with_borrow_mut(|script| script.log_page_held = false);
+    assert_eq!(
+        (looked(&mut pages).as_str(), latest(&pages)),
+        ("ended", Some(3))
+    );
+    assert_eq!(asked(), 1, "the one page command, which the case asked");
 }
 
 /// A sink that keeps what the run wrote and hands the count of each flush, from 1, to `flushed`: a case

@@ -842,7 +842,9 @@ struct Held {
 struct Pages {
     handle: StatisticsHandle,
     /// Set by the reading that did not return inside [`PAGE_BOUND_US`], to the sequence number of the last
-    /// reading the driver had published at that request, zero for none, and by a reading out of sequence, to
+    /// reading the driver had published at that request, zero for none, or to the number of its latest
+    /// reading at the read across the bound where that stands behind the next, and by a reading out of
+    /// sequence, to
     /// the number it came under. The look reads the case's unanswered command as ended once the driver
     /// publishes a reading of a greater number. A reading out of sequence shows a publication the case did
     /// not ask: a reading behind the number the case saw can be another such publication, and no reading
@@ -1501,7 +1503,11 @@ impl<D: Disk> Rig<'_, '_, D> {
             self.disk.service();
             let now_us = clock();
             if now_us.saturating_sub(asked_us) >= PAGE_BOUND_US {
-                pages.silent = Some(before);
+                // The look's baseline is the later of two numbers: the one read ahead of the request, and
+                // the latest reading's where that stands behind the next, a publication the case did not
+                // ask. A reading behind it is then the first that can be the case's own command's.
+                let seen = published(pages);
+                pages.silent = Some(if seen > before + 1 { seen } else { before });
                 // The call across the bound can be the one in which the driver latched the loss of its device
                 // and published its failure for this request: the reason then holds that failure behind the
                 // timeout, which the bound still judges first. The failure is the request's under the next
