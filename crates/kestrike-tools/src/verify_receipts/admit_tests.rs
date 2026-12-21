@@ -743,11 +743,12 @@ fn the_admission_lists_the_quint_records_as_saved_join_only_until_the_upload_lis
 /// the leading expression or one behind a name holds the string, and the name is what stands
 /// behind the leading expression's end on that end's line. The action trims a listed line as
 /// JavaScript's `trim` does, which drops U+FEFF and keeps U+0085.
-/// Six lists hold the read to its rule beside those forms: the name starts at a byte offset,
-/// a quote opens a string only inside an expression, a blank inside the line stays part of
-/// the name, a name ahead of an expression with no end in the list stays a name, the trim
-/// drops a blank outside ASCII, and the name runs to the end of its line, through an
-/// expression behind it.
+/// Seven lists hold the read to its rule beside those forms: the name starts at a byte
+/// offset, a quote opens a string only inside an expression, a blank inside the line stays
+/// part of the name, a name ahead of an expression with no end in the list stays a name, the
+/// trim drops a blank outside ASCII, the name runs to the end of its line, through an
+/// expression behind it, and a line end inside an expression gives the expression that opens
+/// behind it no listed line.
 #[test]
 fn the_admission_reads_a_path_list_as_the_runner_and_the_upload_action_read_it() {
     let scratch = Scratch::new("verify-receipts-admit");
@@ -761,14 +762,16 @@ fn the_admission_reads_a_path_list_as_the_runner_and_the_upload_action_read_it()
         ),
         ("${{ env.EVIDENCE }}/shards", true),
         // A second line inside a quoted string: of a leading expression that ends on a line
-        // that opens otherwise, of one that ends on a third listed line, and of an expression
-        // behind a name, whose own end has `/shards` behind it.
+        // that opens otherwise, of one that ends on a third line that opens with `${{`, and of
+        // an expression behind a name, whose own end has `/shards` behind it. A leading
+        // expression holds its string in a comparison and gives the directory, as `&&` gives
+        // its second operand behind a first that holds.
         (
-            "${{ format('{0}\n${{ env.EVIDENCE }}/shards\n', env.EVIDENCE) }}/receipt.json\n",
+            "${{ env.EVIDENCE != '\n${{ env.EVIDENCE }}/shards\n' && env.EVIDENCE }}/receipt.json\n",
             false,
         ),
         (
-            "${{ format('{0}\n${{ env.EVIDENCE }}/shards\n${{ ', env.EVIDENCE) }}/receipt.json\n",
+            "${{ env.EVIDENCE != '\n${{ env.EVIDENCE }}/shards\n${{ ' && env.EVIDENCE }}/receipt.json\n",
             false,
         ),
         (
@@ -776,11 +779,14 @@ fn the_admission_reads_a_path_list_as_the_runner_and_the_upload_action_read_it()
             false,
         ),
         // An expression that ends on its second line, behind a quoted `}}`.
-        ("${{ format('}}\n${{ ', env.EVIDENCE) }}/shards\n", true),
-        // The action's trim drops U+FEFF and keeps U+0085. The no of the second row follows
-        // that trim: the line break that a YAML reader of the workflow makes of U+0085 is not
-        // modelled.
-        ("${{ env.EVIDENCE }}/shards\u{feff}\n", true),
+        (
+            "${{ env.EVIDENCE != '}}\n${{ ' && env.EVIDENCE }}/shards\n",
+            true,
+        ),
+        // The action's one trim drops a run of U+FEFF and a blank, and it keeps U+0085. The no
+        // of the second row follows that trim: the line break that a YAML reader of the
+        // workflow makes of U+0085 is not modelled.
+        ("${{ env.EVIDENCE }}/shards\u{feff} \u{feff}\n", true),
         ("${{ env.EVIDENCE }}/shards\u{85}\n", false),
         // A character of two bytes ahead of the `}}`.
         ("${{ env.EVIDENCE || '\u{e9}' }}/shards\n", true),
@@ -793,13 +799,15 @@ fn the_admission_reads_a_path_list_as_the_runner_and_the_upload_action_read_it()
         ("${{ env.EVIDENCE }} /shards\n", false),
         // The directory ahead of an expression that ends on a line that opens otherwise.
         (
-            "${{ env.EVIDENCE }}/shards\n${{ format('{0}\n', env.EVIDENCE) }}/receipt.json\n",
+            "${{ env.EVIDENCE }}/shards\n${{ env.EVIDENCE != '\n' && env.EVIDENCE }}/receipt.json\n",
             true,
         ),
         // U+00A0 behind the name.
         ("${{ env.EVIDENCE }}/shards\u{a0}\n", true),
         // An expression behind the name, on the name's line.
         ("${{ env.EVIDENCE }}/shards${{ github.run_id }}\n", false),
+        // An expression that opens behind the end of one that runs over a line end.
+        ("${{ format('\n${{ ') }}${{ env.EVIDENCE }}/shards\n", false),
     ];
     let mut differing = Vec::new();
     for (list, answered) in lists {
