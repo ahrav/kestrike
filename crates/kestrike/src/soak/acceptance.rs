@@ -20,11 +20,11 @@ use crate::native::{
     ArenaRegistration, Disarm, DmaPolicy, EnvConfig, Environment, Reserved, Watchdog, pci_address,
 };
 use crate::net::serving::Serving;
-use crate::storage::device::Spdk;
 use crate::storage::device::connect::{
     Inspected, Within, attach_or_hold, file_size_signal_blocked, parking_reserved,
     teardown_reserved, teardown_watchdog, unregistered,
 };
+use crate::storage::device::{DeviceClaim, Spdk};
 use crate::storage::{
     DeviceAcceptance, EngineBudget, LinuxPlatform, Named, Native, OpenReport, Provenance,
     ReservationLimits, SpdkAttachError, SpdkDisk, Unreported,
@@ -109,11 +109,8 @@ pub(super) const STOPPED: &str = "SIGTERM: the acceptance mode stopped before it
 pub(super) const UNBLOCKED: &str =
     "SIGXFSZ: the acceptance mode could not block the signal on its owner thread";
 
-/// The deadline of the step's attach and of its stop, each armed for its own phase: the stop's patience, which is
-/// also the admin timeout the attach's commands run under.
+/// Attach and stop each start a separate `PHASE` deadline.
 pub(super) const PHASE: Duration = SMOKE.patience;
-
-const _: () = assert!(PHASE.as_micros() == SPDK.timeout_admin_us as u128);
 
 /// The reservation share allows two registrants and two commands.
 pub(super) fn limits() -> Result<ReservationLimits, String> {
@@ -191,6 +188,27 @@ pub fn device_acceptance(mappings: &Path, allow_no_iommu: bool) -> Result<Judged
     )
 }
 
+/// Takes the device claim of `device`'s entry ahead of the step's environment, whose initialization is given the
+/// entry's address: under the device lock the PCI pair the host reads at that address reads as the recorded
+/// pair, and the step's attach then connects under the same lock. A refused claim is the step's refusal, printed
+/// as a refused attach is: a device that took the recorded address, or a lock held elsewhere, ends the step with
+/// no environment initialized.
+///
+/// # Errors
+///
+/// The step's end behind a refused claim: `Judged::Refused` once the refusal is printed, or the print's failure.
+pub(super) fn claimed(
+    host: &Host,
+    provenance: Provenance<'_>,
+    device: Named<'_>,
+    out: &mut dyn Sink,
+) -> Result<DeviceClaim, Result<Judged, Unjudged>> {
+    DeviceClaim::acquire(host, device.entry()).map_err(|error| {
+        let (judged, printed) = reported(out, provenance, device, Err(&error));
+        printed.map(|()| judged)
+    })
+}
+
 fn opened(
     host: &Host,
     lock: &OwnerLock,
@@ -199,6 +217,10 @@ fn opened(
     allow_no_iommu: bool,
     out: &mut dyn Sink,
 ) -> Result<Judged, Unjudged> {
+    let claim = match claimed(host, provenance, device, out) {
+        Ok(claim) => claim,
+        Err(ended) => return ended,
+    };
     let allowed = [pci_address(&device.entry().bdf).ok_or("the volume's PCI address")?];
     let core = current_cpu().ok_or("the current CPU")?;
     let limits = limits()?;
@@ -231,7 +253,7 @@ fn opened(
         lock,
         registration,
         provenance,
-        device,
+        (device, Some(claim)),
         limits,
         out,
         reserved,
@@ -375,7 +397,7 @@ pub(super) fn step<N: Native>(
     lock: &OwnerLock,
     mut registration: ArenaRegistration<'_>,
     provenance: Provenance<'_>,
-    device: Named<'_>,
+    (device, claim): (Named<'_>, Option<DeviceClaim>),
     limits: ReservationLimits,
     out: &mut dyn Sink,
     reserve: impl Fn(Deadline) -> Result<Reserved, String>,
@@ -392,10 +414,10 @@ pub(super) fn step<N: Native>(
         Err(error) => return refused(registration, Err(Unjudged::Error(error)), teardown),
     };
     let attaching = attaching.begin();
-    let mut claim = None;
+    let mut share = None;
     let within = Within {
         deadline: &attaching,
-        claim: &mut claim,
+        claim: &mut share,
     };
     let attached = attach::<N>(
         host,
@@ -404,11 +426,11 @@ pub(super) fn step<N: Native>(
         provenance,
         device.entry(),
         limits,
-        within,
+        (within, claim),
     );
-    inside(attaching, "attach", &mut claim)?;
+    inside(attaching, "attach", &mut share)?;
     if attached.is_err() {
-        claim = None;
+        share = None;
     }
     let (judged, printed) = if Serving::requested() {
         (Judged::Refused, Err(STOPPED.into()))
@@ -421,7 +443,7 @@ pub(super) fn step<N: Native>(
     };
     let stopping = stopping.begin();
     let stopped = disk.stop(registration, SMOKE.patience, &stopping, teardown);
-    inside(stopping, "stop", &mut claim).map_err(|error| joined(&printed, error))?;
+    inside(stopping, "stop", &mut share).map_err(|error| joined(&printed, error))?;
     let watchdog = stopped.map_err(|error| joined(&printed, error))?;
     Ok(Stepped {
         judged,
@@ -437,11 +459,11 @@ pub(super) fn attach<'l, N: Native>(
     provenance: Provenance<'_>,
     nvme: &NvmeBinding,
     limits: ReservationLimits,
-    within: Within<'_>,
+    claimed: (Within<'_>, Option<DeviceClaim>),
 ) -> Result<Inspected<'l, N>, SpdkAttachError> {
     attach_or_hold(registration, |registration| {
         let read = (provenance, nvme);
-        SpdkDisk::<N>::inspect_within(host, lock, registration, SPDK, read, limits, within)
+        SpdkDisk::<N>::inspect_within(host, lock, registration, SPDK, read, limits, claimed)
     })
 }
 

@@ -1,10 +1,10 @@
-//! The session policy: one record for the peer and the one decision that says when the driver opens a session with it again.
+//! The session policy: one record for each peer and the one decision that says when the driver opens a session with it again.
 //!
 //! Invariants owned by this module:
 //!
 //! - PURE: [`decide`] reads the record, one signal and the passed time, and returns the next record with at most one action. It reads no clock and no engine; the driver's turn gathers the signals and carries the actions out. A test build's planted defects, read from the test's thread, are its one other input.
 //! - ONE OPENING AT A TIME: [`Action::Open`] is returned only from a record with no opening in flight, and leaves the record with one. From a record that reads down it is returned only at or after the record's next-open time.
-//! - BOUNDED: an opening in flight for twice the opening time `T_open = (bootstrap_attempts + 1) × bootstrap_retry_us` is abandoned, and the opening behind failed opening `k` waits `min(T_open × 2^k, backoff_ceiling_us)`, computed without overflow and with no jitter. An activating READY resets `k`. Two limits of the abandonment stand. The turn that abandons polls first, so its poll can answer a CHALLENGE it read with a CONFIRM that the abandonment then leaves without its READY: the owner may activate the session of that CONFIRM and end the one that served, while the client refuses the READY and keeps the earlier session through one backoff, at most the ceiling. In that window the requests the earlier session admits end `Expired` at their deadline, a get `Failed` where the engine's wait ends it first and a put `Unknown`; the backoff bounds the wait to the next opening, not the time to a READY that serves. And the engine ends an opening by drawing the next bootstrap sequence: at the session table's last bootstrap sequence that draw retires the peer, which ends the session that serves too, as the next opening's own draw would.
+//! - BOUNDED: an opening in flight for twice the opening time `T_open = (bootstrap_attempts + 1) × bootstrap_retry_us` is abandoned, and the opening behind failed opening `k` waits at most `min(T_open × 2^k, backoff_ceiling_us)`, computed without overflow and with no jitter. An activating READY resets `k`, and so does [`Record::hastened`], which also brings a down record's next opening to no later than one opening time behind the turn in which another peer of its slot left up. Two limits of the abandonment stand. The turn that abandons polls first, so its poll can answer a CHALLENGE it read with a CONFIRM that the abandonment then leaves without its READY: the owner may activate the session of that CONFIRM and end the one that served, while the client refuses the READY and keeps the earlier session through one backoff, at most the ceiling. In that window the requests the earlier session admits end `Expired` at their deadline, a get `Failed` where the engine's wait ends it first and a put `Unknown`; the backoff bounds the wait to the next opening, not the time to a READY that serves. And the engine ends an opening by drawing the next bootstrap sequence: at the session table's last bootstrap sequence that draw retires the peer, which ends the session that serves too, as the next opening's own draw would.
 //! - An `Unrouted` refusal goes into backoff and never straight into an opening. The bound covers the refusal: a get in flight that the engine ends because the route stopped admitting its session is a request ended by its session, which opens at once as any lost session does, and the refusals behind it find that opening in flight.
 //! - SILENCE is one deadline, held only while the record reads up: the floor past the admission of the oldest request that ended in silence. A datagram of the peer and a new generation clear it; a client with no such request holds none and sends no probe. A datagram of the peer is one the client's poll accepted, which the poll report's `accepted` counts: a datagram the client dropped, whoever sent it, clears nothing and is no datagram since an admission. A request shows silence only together with no accepted datagram since its admission: a put the engine ended `Unknown` behind a reply of the owner is no candidate, an operation's absent endpoint is never read as silence, and a get the caller cancelled ahead of the engine's wait shows none, also where its first frame was taken, while the engine's outcome of a cancelled put that a send call was offered a frame of is `Unknown` unless a reply of the owner settles it `Published` or `Failed`: the showing reads that outcome, whatever terminal the turn writes, and weighs an `Unknown` one as any such put. The policy takes no signal from a get that a reply of the owner decided, whatever status the reply bore, a pressure or a producer's timeout among them: the reply itself is word from the peer. The owner's PARKED answer to a get it holds parked behind a fill is such word, a datagram the client's poll accepts though it decides no request. So a get the owner answered while it was parked shows no silence however it ends, also where the owner then stops answering: that get ends `Failed` with the status of an owner that does not answer, `attempts` further retries and one wait behind the last retry that fell due ahead of its last answer, each on the retry interval the get's retries have doubled, since an answer sets the count of retries without an answer back and nothing else, or `Expired` at its deadline, and the client opens again only once a request admitted behind the owner's last accepted datagram ends in silence.
 //! - A lost session reaches the policy as a refusal or as a request's ending: a session that a spent send sequence ended shows as `NoSession` at the next admission, and a get of the standing generation that its session ended shows at its ending, in the turn that writes its terminal. A refusal reaches the policy only from a turn's offer: an invalidate the driver holds unoffered behind a sent one of its key and interval shows none until the turn that offers it. A put its session ended shows no lost session. It ends `Unknown`, or `NotStarted` where no send call was offered a frame of it, and is weighed as any such put: an `Unknown` one shows silence where the client's poll accepted no datagram since its admission, and else nothing. The next request then ends `OwnerUnavailable` with nothing sent, and its refusal opens: at once behind `NoSession`, one opening time later behind `Unrouted`. A client that submits nothing more opens nothing where the put showed no silence and no get was in flight, and the wait for a new offer then has no wall-clock bound: an `Unknown` put that showed silence opens at its silence deadline with no further submit, and a get in flight that its session ended, a parked one among them, opens at once. Three items of the engine's client exist for the policy: `first_taken`, `abandon_opening` and the poll report's count `accepted`. The policy's other signals come from the engine's state, its endings and its refusals.
@@ -37,7 +37,7 @@
 //!
 //! # What counts as the owner's voice
 //!
-//! The count the code reads is the poll report's `accepted`: of the datagrams a poll received, those the client did not drop, each from the owner, parsed, authenticated, admitted by the session table and the shard route and handed to the core its kind reaches; a fetch frame so admitted counts whether or not a get takes it, but for a DATA frame that a live get wants and whose body crc fails. It is the third item of the engine's client this policy rests on, beside `first_taken` and `abandon_opening`. The driver takes its count of the peer's datagrams and its signal [`Signal::Heard`] from that field alone, for the comparison at a request's admission and for the clearing of the deadline alike; it reads the poll's `received` only for the time of its next turn. A datagram the client drops is no word of the owner's: another sender's, one that does not parse or does not authenticate, a frame of an earlier session, a copy the replay window refuses. It keeps no request from showing silence and clears no deadline, so a client behind an owner relaunched in place opens again while such datagrams arrive. A delayed reply of a get that has ended, where the standing session admits it at its sequence and the shard route admits it, is word of the owner: it clears a deadline as any other accepted datagram does, the one that get's own silence set among them.
+//! The count the code reads is the poll report's `accepted`: of the datagrams a poll received, those the client did not drop, each from the owner, parsed, authenticated, admitted by the session table and the shard route and handed to the core its kind reaches; a fetch frame so admitted counts whether or not a get takes it, but for a DATA frame that a live get wants and whose body crc fails. It is the third item of the engine's client this policy rests on, beside `first_taken` and `abandon_opening`. The driver takes its count of the peer's datagrams and its signal [`Signal::Heard`] from that field alone, for the comparison at a request's admission and for the clearing of the deadline alike; it reads the count the hub's one receive returned, strangers among them, only for the time of its next turn. A datagram the client drops is no word of the owner's: another sender's, one that does not parse or does not authenticate, a frame of an earlier session, a copy the replay window refuses. It keeps no request from showing silence and clears no deadline, so a client behind an owner relaunched in place opens again while such datagrams arrive. A delayed reply of a get that has ended, where the standing session admits it at its sequence and the shard route admits it, is word of the owner: it clears a deadline as any other accepted datagram does, the one that get's own silence set among them.
 //!
 //! Three limits of the count stand:
 //!
@@ -58,10 +58,21 @@ use crate::net::driver_tests::{Plant, planted};
 /// The two values of the session policy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SessionPolicy {
-    /// The most microseconds an opening waits behind a failed one. At or above the opening time `T_open = (bootstrap_attempts + 1) × bootstrap_retry_us` of the driver's client, which is above zero.
+    /// The most microseconds an opening waits behind a failed one. At or above the opening time `T_open = (bootstrap_attempts + 1) × bootstrap_retry_us` of each of the driver's clients, which is above zero.
     pub backoff_ceiling_us: u64,
     /// The least microseconds from the admission of a request that ended in silence to the opening that silence starts: the opening comes at the later of that request's end and this floor past its admission, unless a datagram the client's poll accepted clears the deadline first. A request ends in silence only as a put the engine ended `Unknown`, or a get the engine's wait ended with its first GET frame taken, with no datagram accepted since its admission; an invalidate shows none, and neither does a get the caller cancelled where the cancel reached the engine ahead of the engine's wait ending the get. A turn carries a cancel to the engine behind its own poll, so a get whose wait that poll ended shows silence as any get its wait ended, whatever terminal the turn writes. An idle client sends no probe. At or above the larger retry interval of the client's fetch and upload. The floor promises no resend and no reply inside it: a get can end ahead of its first resend, and the engine withdraws a get at its wait, behind which the owner answers it no more. A reply the owner sent ahead of that withdrawal can still arrive behind the wait, and it then clears the deadline the get set, as the module's section on the owner's voice states.
     pub silence_floor_us: u64,
+}
+
+impl SessionPolicy {
+    /// Judges these two values for a driver whose client runs under `client`, by the bounds' own check, and keeps nothing of the bounds. A caller that refuses a configuration ahead of the driver's build calls this and copies no bound; the build runs the same check again.
+    ///
+    /// # Errors
+    ///
+    /// As the bounds' check refuses: `BackoffCeiling`, then `SilenceFloor`.
+    pub(crate) fn check(&self, client: &ClientConfig) -> Result<(), DriverError> {
+        Bounds::new(*self, client).map(drop)
+    }
 }
 
 /// A policy's values checked against its client's timing, with the opening time they give.
@@ -134,7 +145,7 @@ pub(in crate::net) enum Standing {
 pub(in crate::net) struct Record {
     /// The driver's count of activating READYs, which stands at `u64::MAX`, its last value. A request counts toward a trigger only when it was admitted under this generation, and none admitted at the last value does, since sessions no longer differ by it there.
     pub(in crate::net) generation: u64,
-    /// Openings that failed since the last activating READY: the exponent `k` of the next backoff.
+    /// Openings that failed since the last activating READY or the last hastening: the exponent `k` of the next backoff.
     pub(in crate::net) failed: u32,
     pub(in crate::net) standing: Standing,
 }
@@ -155,6 +166,28 @@ impl Record {
             Standing::Up { silence_us } => silence_us,
         }
     }
+
+    /// Whether the session of the record's generation serves.
+    pub(in crate::net) fn up(&self) -> bool {
+        matches!(self.standing, Standing::Up { .. })
+    }
+
+    /// The record of a peer at `now_us`, the turn in which another peer of its slot left up: its count of failed openings is zero, and where it reads down its next opening comes no later than one opening time behind `now_us`. A standby whose openings failed while the slot's owner served has backed off toward the ceiling; the owner's leaving is the one event that makes an answer of the standby likely, so the backoff starts anew there.
+    ///
+    /// The reset stands outside [`decide`] and keeps its bounds: it returns no action, so it starts no opening and ends none; it moves a next-open time only earlier, and never before one opening time behind `now_us`; and it leaves a record that reads up, or that holds an opening in flight, at its standing and its generation. The driver hastens the other peers of the slot that was left, never the peer that left and never a peer of another slot, and hastens no one where the peer that left held its slot's fault, which served nothing.
+    pub(in crate::net) fn hastened(self, bounds: &Bounds, now_us: u64) -> Self {
+        let standing = match self.standing {
+            Standing::Down { next_open_us } => Standing::Down {
+                next_open_us: next_open_us.min(now_us.saturating_add(bounds.open_us)),
+            },
+            standing @ (Standing::Opening { .. } | Standing::Up { .. }) => standing,
+        };
+        Self {
+            failed: 0,
+            standing,
+            ..self
+        }
+    }
 }
 
 /// What a turn observed, one signal a decision.
@@ -170,7 +203,7 @@ pub(in crate::net) enum Signal {
     Reopened,
     /// The engine refused a request with `NoSession`, or a get admitted under the record's generation was ended by its session. A put its session ended shows [`Silent`](Self::Silent) or nothing.
     Lost,
-    /// The engine refused a request with `Unrouted`.
+    /// The engine refused a request with `Unrouted`, an operation passed the endpoint over for its slot's fault, or another endpoint of its slot left up while this one's record read up, under no fault, over a session that does not hold the slot's route.
     Unrouted,
     /// A request admitted under the record's generation at `admitted_us` ended in silence: a put ended `Unknown`, or a get ended by the engine's wait with its first GET frame taken, and the client's poll accepted no datagram since that admission.
     Silent { admitted_us: u64 },
