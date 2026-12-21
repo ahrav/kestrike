@@ -105,10 +105,9 @@ struct Kept {
     starting: Vec<(Vec<u8>, Vec<u8>)>,
 }
 
-/// `kept` takes from `held` what a later comparison reads, and moves each shell path and
-/// each starting line out of the tree's findings.
-fn kept(held: Held) -> Result<Kept, String> {
-    let list = rows(&held)?;
+/// `kept` takes from `held` what a later comparison reads, with the rows of the tree's `list`,
+/// and moves each shell path and each starting line out of the tree's findings.
+fn kept(held: Held, list: Option<Rows>) -> Kept {
     let mut shells = BTreeSet::new();
     let mut starting = Vec::new();
     for finding in held.found {
@@ -118,11 +117,11 @@ fn kept(held: Held) -> Result<Kept, String> {
             Finding::Named(_) | Finding::Interpreter(_) => {}
         }
     }
-    Ok(Kept {
+    Kept {
         list,
         shells,
         starting,
-    })
+    }
 }
 
 /// `ranged` returns each commit of [`chain`], oldest first, with its faults: the tree's rule
@@ -153,17 +152,21 @@ pub fn ranged(
     let mut below: Option<(String, Kept)> = None;
     for (commit, parent) in commits {
         let held = read(start, Tree::Commit(&commit))?;
-        let list = rows(&held)?.ok_or_else(missing)?;
-        let mut faults = verdict(&held, &list);
-        let now = kept(held)?;
+        let list = rows(&held)?;
+        let mut faults = verdict(&held, list.as_ref().ok_or_else(missing)?);
+        let now = kept(held, list);
         let before = match (parent, below.take()) {
             (Some(parent), Some((id, tree))) if id == parent => Some(tree),
-            (Some(parent), _) => Some(kept(read(start, Tree::Commit(&parent))?)?),
+            (Some(parent), _) => {
+                let held = read(start, Tree::Commit(&parent))?;
+                let list = rows(&held)?;
+                Some(kept(held, list))
+            }
             (None, _) => None,
         };
         if let Some(before) = before {
-            if let Some(earlier) = &before.list {
-                faults.extend(gained(&list, earlier, &before.starting));
+            if let (Some(list), Some(earlier)) = (&now.list, &before.list) {
+                faults.extend(gained(list, earlier, &before.starting));
             }
             let added = now.shells.difference(&before.shells);
             faults
@@ -199,7 +202,7 @@ mod tests {
             Finding::Starts(path, line) => (path.as_ptr(), line.as_ptr()),
             other => panic!("the tree's second finding is {other:?}"),
         });
-        let records = trees.map(|held| kept(held).expect("a tree with no list is kept"));
+        let records = trees.map(|held| kept(held, None));
         for (record, place) in records.iter().zip(places) {
             let [(path, line)] = record.starting.as_slice() else {
                 panic!("one starting line, not {:?}", record.starting);
