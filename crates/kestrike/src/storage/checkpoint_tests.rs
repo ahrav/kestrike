@@ -476,6 +476,34 @@ fn drive_to_the_cap(reader: &mut SlotReader, bytes: &[u8]) -> bool {
     capped
 }
 
+fn drive_torn(reader: &mut SlotReader, bytes: &[u8], block: usize) -> usize {
+    let mut issues = 0;
+    while !reader.done() {
+        let mut moved = false;
+        while let Some(range) = reader.next_read() {
+            let start = range.start() as usize;
+            let mut read = bytes[start..start + range.byte_len() as usize].to_vec();
+            if (start..start + read.len()).contains(&block) {
+                issues += 1;
+                read[block - start + IO_UNIT - issues] ^= 1;
+            }
+            if let Some(job) = reader.completed(range, read) {
+                reader.decode().landed(run(job));
+            }
+            moved = true;
+        }
+        while let Some(job) = reader.decode().work() {
+            reader.decode().landed(run(job));
+            moved = true;
+        }
+        assert!(
+            moved,
+            "the reader issues a read or holds a job until it is done"
+        );
+    }
+    issues
+}
+
 /// The estimate charges the guards' buffers the bound every routing of a slot's rows keeps them within, which
 /// `recovery::checkpoint_tests::a_slot_routed_to_one_destination_holds_its_guard_buffers_within_the_charge` measures:
 /// three words a row and, per destination, its bitmaps and four key words, for an empty slot, a slot of one data
@@ -4746,16 +4774,23 @@ fn the_suffix_charge_covers_a_dense_suffix_and_a_short_budget_refuses_memory() {
             + replay_bytes(blocks).unwrap();
         // In order, the replay lands before any slot window; at random, between them; with destination jobs held
         // until every read landed, after every slot window, which then reach their seals unclassified.
-        for schedule in 0..3 {
+        // Schedule 3 flips another byte of the suffix's last block on each issue of its read.
+        let region = crate::storage::recovery::delta::blocks(&layout);
+        let last = ancestry[0].end - 1;
+        let torn = ((layout.units - region + last % region) * IO_UNIT as u64) as usize;
+        let mut capped = 0;
+        for schedule in 0..4 {
             let live = crate::instrument::live_bytes();
             crate::instrument::reset_peak();
             let mut reader = reader(&EngineBudget::new(charge)).unwrap();
+            let mut issues = 0;
             match schedule {
                 0 => drop(drive(&mut reader, &bytes, |_| 0)),
                 1 => drop(drive(&mut reader, &bytes, |len| {
                     rng.below(len as u64) as usize
                 })),
-                _ => drop(drive_to_the_cap(&mut reader, &bytes)),
+                2 => drop(drive_to_the_cap(&mut reader, &bytes)),
+                _ => issues = drive_torn(&mut reader, &bytes, torn),
             }
             let slot = reader.finish().unwrap();
             let peak = crate::instrument::peak_bytes().wrapping_sub(live);
@@ -4765,10 +4800,27 @@ fn the_suffix_charge_covers_a_dense_suffix_and_a_short_budget_refuses_memory() {
                 (Ok(()), None, 1),
                 "{what}"
             );
+            let unread = match schedule {
+                3 => vec![last],
+                _ => Vec::new(),
+            };
+            assert_eq!(
+                (issues, slot.suffix.missed as usize, slot.suffix.unread),
+                (3 * unread.len(), unread.len(), unread),
+                "{what}"
+            );
             assert!(
                 peak <= reached,
                 "{what}: peak {peak} within the charge {reached} of the windows the slot spans"
             );
+            match schedule {
+                2 => capped = peak,
+                3 => assert!(
+                    peak <= capped + 2 * READ_LEN as usize,
+                    "{what}: peak {peak} within the peak {capped} of the whole suffix and two issues of the torn read"
+                ),
+                _ => {}
+            }
         }
     }
 }
