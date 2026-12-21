@@ -737,7 +737,7 @@ fn readmit(world: &mut World, host: Host) {
     let (gate, volume_id) = (StandbyGate::qualified(), restart_tests::volume_id());
     let tenure = record_now(world);
     let mut reconciler = Reconciling::new(store_client(&world.records));
-    let witness = reconciler.detachable(&tenure, volume_id, host);
+    let witness = reconciler.detachable(&tenure, volume_id, host, &[]);
     let witness = witness.expect("the fenced entry's detach witness");
     let held = volume_now(world);
     let listed: Vec<String> = (held.live_hosts())
@@ -751,7 +751,7 @@ fn readmit(world: &mut World, host: Host) {
         requested: 0,
         settle: SETTLE_US,
     };
-    let released = reconciler.release_attach(&gate, &tenure, &witness, &settled, window);
+    let released = reconciler.release_attach(&gate, &tenure, &witness, &settled, window, &[]);
     released.expect("the fenced entry is recorded gone");
     let unbound: Vec<Peer> = (held.live_hosts())
         .filter(|live| {

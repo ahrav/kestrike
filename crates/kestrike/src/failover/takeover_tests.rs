@@ -193,7 +193,9 @@ pub(crate) fn fence_of(store: &Shared, shard: crate::net::ownership::Shard) {
         .deposition(&gate, shard, target, standby, &[])
         .unwrap();
     let lookup = Some(instance_of(record.owner));
-    steps.end_deposed(&gate, &witness, lookup).unwrap();
+    steps
+        .end_deposed(&gate, &witness, lookup, &[], &[])
+        .unwrap();
     let witness = steps
         .deposition(&gate, shard, target, standby, &[])
         .unwrap();
