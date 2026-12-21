@@ -1722,10 +1722,10 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
 
     /// What the tenure reports of a warm load, for an attach whose metadata outcome is
     /// `Unloadable`, `Collided` or `MetadataFailed`: the outcome's label, the retention account once the load's
-    /// stage recorded one, and the attach's completed reads. An `Unloadable` attach reports its refusal and the
-    /// warm report's cause beside them. A `Collided` or `MetadataFailed` attach reports neither, and reports the
-    /// load only once its account is decided, by its stage or by its commit, so a load that failed ahead of its
-    /// stage reports nothing.
+    /// stage recorded one, and the attach's completed reads. An `Unloadable` attach reports its refusal beside
+    /// them, and the warm report's cause where it names one. A `Collided` or `MetadataFailed` attach reports
+    /// neither, and reports the load only once its account is decided, by its stage or by its commit, so a load
+    /// that failed ahead of its stage reports nothing.
     /// [`Self::report_entry_at`] reads the same values, so the owner's entry and the final entry of a bring-up held
     /// on the load agree.
     pub fn refused_load(&self) -> Option<crate::failover::report::RefusedLoad> {

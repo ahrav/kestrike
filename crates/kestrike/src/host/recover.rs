@@ -971,8 +971,9 @@ pub fn held_status(
 /// `metadata-failed` (HELD-LOAD), for the volume of `holder` and the run `run`: phase `Held` with no tenure,
 /// `target` the `(g, owner, E)` of the tenure the incarnation's own sequence acquired, the exit label `held`, and
 /// the entry [`VolumeEntry::held_load`] names. The entry's tenure is the `(g, 2E)` of that tenure's session, and it
-/// carries the ending's label, the refusal and the cause of an unloadable load and neither for the other two, the
-/// retention account of `load`, a served count of zero and the recovery part `recovery` reads at `now_us`.
+/// carries the ending's label, the refusal of an unloadable load with its cause where the warm report names one,
+/// neither for the other two, the retention account of `load`, a served count of zero and the recovery part
+/// `recovery` reads at `now_us`.
 /// `None` for every other end: an exit other than [`Exit::Held`], no refused load, a load whose tenure completed
 /// a read, a `collided` or `metadata-failed` load with no account or beside a refusal or a cause, an `unloadable`
 /// load with no refusal, any other label, a target at `E = 0`, and a `recovery` that reads the unknown-bump hold,

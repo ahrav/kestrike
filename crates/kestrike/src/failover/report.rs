@@ -1351,9 +1351,9 @@ pub fn held_tenure(read: Target) -> Option<(ShardGeneration, ActivatedEpoch)> {
 }
 
 /// What a tenure whose warm load ended `unloadable`, `collided` or `metadata-failed` reports of it: the ending's
-/// label, the refusal and its cause, which an unloadable load alone has, the retention account when the load's
-/// stage recorded one, and the tenure's completed reads. The owner's entry and the final entry of a bring-up held on
-/// the load ([`VolumeEntry::held_load`]) both read it.
+/// label, the refusal, which an unloadable load alone has, and its cause where the warm report names one, the
+/// retention account when the load's stage recorded one, and the tenure's completed reads. The owner's entry and
+/// the final entry of a bring-up held on the load ([`VolumeEntry::held_load`]) both read it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RefusedLoad {
     pub metadata: Metadata,
@@ -1471,12 +1471,12 @@ impl VolumeEntry {
     /// role `Owner`, a tenure at an activated epoch, phase `Held`, the exit label `held`, a served count of zero, a
     /// recovery part other than [`Recovery::unknown_bump_hold`], one of the two endings below, and every other field
     /// absent or unavailable, so no serving state, flag or duration. An ending is metadata `unloadable` with the
-    /// load's refusal and the retention account when the load's stage recorded one, or metadata `collided` or
-    /// `metadata-failed` with no refusal, no cause, the retention account and a recovery part that names no
-    /// refusal: its outcome is not `refused`, and it names no check, no next step and no store class
-    /// ([`VolumeEntry::held_unrefused_load`]). The hand-over writes the recovery of the sequence that acquired the
-    /// tenure, which completed, so an entry of either label beside a refused recovery is none of its entries and
-    /// reads by each reader's standing rule.
+    /// load's refusal, its cause where the warm report names one and the retention account when the load's stage
+    /// recorded one, or metadata `collided` or `metadata-failed` with no refusal, no cause, the retention account
+    /// and a recovery part that names no refusal: its outcome is not `refused`, and it names no check, no next
+    /// step and no store class ([`VolumeEntry::held_unrefused_load`]). The hand-over writes the recovery of the
+    /// sequence that acquired the tenure, which completed, so an entry of either label beside a refused recovery
+    /// is none of its entries and reads by each reader's standing rule.
     /// Its tenure is the `(g, 2E)` of the session its own incarnation activated, so the entry stands at
     /// the record's tenure until a later write moves the record, and its served count is the first reading of that
     /// tenure's series.
