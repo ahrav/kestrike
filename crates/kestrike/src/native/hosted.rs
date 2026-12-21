@@ -191,9 +191,9 @@
 //!   contain publishes no end record and none of the lines behind it, so
 //!   a contained start writes none of that log. A start whose release
 //!   held from the port's attach on with the port's stop unproven, a served
-//!   start's stop and a refused start alike, publishes its end record,
-//!   with the stage that held, and then parks its starter for good in
-//!   place of ending: the
+//!   start's stop and a refused start alike, makes its attempt at its end
+//!   record, with the stage that held, and then parks its starter for good
+//!   in place of ending, whether or not the publication succeeded: the
 //!   device may still reach the memory that release kept. It writes none
 //!   of the lines behind the record either, and keeps its memory and its
 //!   locks, so a `check` beside it reads `check:running`. These bounds

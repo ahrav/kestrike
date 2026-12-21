@@ -21,7 +21,11 @@ block device.
   consumes, or alters the test harness itself, and state that reason before
   running it. Every other change, a merge that touches many files included,
   runs the selected modules' tests and leaves the full run to CI. For
-  multi-file changes, run `cargo check --workspace` after each file edit.
+  multi-file changes, run `cargo check -p <crate>` on the package you are
+  editing while you work, and run `cargo check --workspace` at each coherent
+  checkpoint: before you ask for review, before integration, and immediately
+  after a change to an interface, a type, a config, a build script or a
+  dependency that other crates or modules consume.
 - Prefix the `cargo check`, `cargo clippy` and `cargo test` commands of the
   rule above with
   `CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only`,
@@ -180,9 +184,20 @@ block device.
   `bash scripts/tool.sh verify-receipts row`, the tree's one row judge, and
   add no second one: a further lane is one arm of that command. Its words
   are the row's own `judge`: `--ledger <path> [--project <path>] --row <id>
-  --job <lane>` and a selection, `--record <record id>` or, for the
+  --job <lane>`, then `--module <module>` for the jobs `loom`, `genmc`,
+  `kani` and `tlc`, whose records and receipts a module keys, and for no
+  other job, and a selection, `--record <record id>` or, for the
   `workspace` lane, `--package <package> --target <target>` with
-  `--test <test id>` once or more. It reads the lane run whose evidence
+  `--test <test id>` once or more. The module's word amends the clause of
+  the verification contract's specification by which a judge string keeps
+  its form: the judge of a keyed job names its record's own module, and the
+  judge of any other job names none. `row` refuses a keyed job with no
+  module or an empty one, another job with a module and a second `--module`
+  at exit 2 with no receipt, and hands the module to the read-only path of
+  `credit`; `admit` refuses a row whose judge's module misfits its job or
+  is not its record's own. No arm of `row` serves a keyed job, so `row`
+  ends on a row of one at exit 2, and `admit` reads no link of a row to a
+  record of one. `row` reads the lane run whose evidence
   directory `EVIDENCE` names, with the receipt the lane's receipt step saved
   there, through the read-only path of `credit`; with no `EVIDENCE` it runs
   the lane's own recipe in a clean scratch copy of `HEAD`, which takes the

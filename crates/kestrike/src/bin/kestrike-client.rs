@@ -282,12 +282,24 @@
 //!
 //! A start whose release held from the port's attach on with the port's stop
 //! unproven, which is every such hold at or ahead of the registration's
-//! undo, publishes its `end` record first, with `held` naming the stage,
-//! and then parks the same way in place of exiting at 1: the device may
+//! undo, makes its attempt at the `end` record first, with `held` naming
+//! the stage, and then parks the same way in place of exiting at 1,
+//! whether or not that record's publication succeeded: the device may
 //! still reach memory that release kept. That holds for a `serve`'s
 //! stop and for a start refused at or behind the port's attach, a
 //! `start-fail` among them, which parks until it is killed. The start
-//! prints no `END` line and none of the lines behind the record. The
+//! prints no `END` line and none of the lines behind the record. As it
+//! parks it makes at most one attempt at one line on the error stream,
+//! which a unit's journal holds where the attempt was made and the stream
+//! took it:
+//! `kestrike: the release of the client's dataplane held with its port's stop unproven; custody stays held until the host is contained`.
+//! A client asked to contain makes the same one attempt at its own line:
+//! `kestrike: a stop of the client's dataplane stayed unproven or passed its deadline; custody stays held until the host is contained`.
+//! The parking thread skips its attempt where it cannot block SIGXFSZ, and
+//! a line the error stream refuses is dropped, so a park can stand with
+//! no line, and a `start-fail` run in the foreground has no unit journal.
+//! The runbook of the bind reads either line as a reason to keep custody
+//! and a journal that holds neither as showing nothing. The
 //! parked process keeps its locks, so a `check` beside it answers
 //! `check:running`; `check:release` is the answer once that process has
 //! ended. A release held behind the proven stop, at the port's close or
