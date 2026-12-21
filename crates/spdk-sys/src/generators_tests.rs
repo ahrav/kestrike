@@ -150,10 +150,12 @@ fn shared(owner: u32, mode: u32, user: u32) -> bool {
 ///
 /// # Errors
 ///
-/// The text of a refusal opens with `another user owns or can write` and holds the `Debug` form
-/// of a list of the one refused directory. The other texts name a root that does not resolve, a
-/// directory whose status cannot be read, and a resolved root that resolves to another path
-/// behind the walk.
+/// The text of a refusal opens with `another user owns or can write`, holds the `Debug` form of a
+/// list of the one refused directory and ends with what cures it for this crate, a target
+/// directory of the reader's own and a build umask that clears 022: [`scratch`] changes no mode,
+/// so a directory that Cargo makes under a umask of 002 is refused in any target directory. The
+/// other texts name a root that does not resolve, a directory whose status cannot be read, and a
+/// resolved root that resolves to another path behind the walk.
 fn judgment(root: &Path) -> Result<PathBuf, String> {
     unsafe extern "C" {
         fn getuid() -> u32;
@@ -169,7 +171,8 @@ fn judgment(root: &Path) -> Result<PathBuf, String> {
             fs::metadata(member).map_err(|error| format!("{}: {error}", member.display()))?;
         if shared(status.uid(), status.mode(), user) {
             return Err(format!(
-                "another user owns or can write {:?}; build under a target directory of your own",
+                "another user owns or can write {:?}; build under a target directory of your own \
+                 and a umask that clears 022",
                 [member]
             ));
         }
@@ -218,7 +221,8 @@ fn a_scratch_root_below_a_directory_that_its_group_can_write_is_refused_ahead_of
                 panic!("the helper made {taken:?} in the row {name}");
             };
             let text = format!(
-                "another user owns or can write {:?}; build under a target directory of your own",
+                "another user owns or can write {:?}; build under a target directory of your own \
+                 and a umask that clears 022",
                 [tree.join(refused)]
             );
             assert_eq!(
