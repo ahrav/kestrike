@@ -2067,8 +2067,9 @@ fn the_run_s_claim_holds_the_live_pci_pair_to_the_recorded_one_ahead_of_its_envi
 /// Another volume of the same PCI pair then takes the address, as a volume replaced within one boot stands there.
 /// The claim refuses under the device lock with `part=instance`, in the words of the run's attach, and the lock is
 /// free behind it, so the run ends with no environment initialized; for a single reach the store's open refuses
-/// the same way ahead of its store, whose bytes stand as they stood. A claim that held the pair alone would have been taken
-/// on both, and the run's connect would have reset the other volume ahead of the serial's check.
+/// the same way ahead of every store write, and the store's bytes stand as they stood. A claim that held the pair
+/// alone would have been taken on both, and the run's connect would have reset the other volume ahead of the
+/// serial's check.
 #[test]
 fn the_run_s_claim_refuses_a_volume_that_took_the_address_of_the_bound_instance_ahead_of_its_environment()
  {
@@ -2105,7 +2106,7 @@ fn the_run_s_claim_refuses_a_volume_that_took_the_address_of_the_bound_instance_
         crate::bind::DeviceLock::acquire(&locks, &bdf).is_ok(),
         "the refusal released the device lock"
     );
-    // A single reach: the store's open takes the claim, ahead of its store.
+    // A single reach: the store's open takes the claim, ahead of every store write.
     let mut single = Setup::new();
     let host = single.host().clone();
     let bdf = mapped(&single, DeviceKind::Nvme, (0x1d0f, 0xcd01)).bdf;
@@ -2125,7 +2126,7 @@ fn the_run_s_claim_refuses_a_volume_that_took_the_address_of_the_bound_instance_
     assert_eq!(
         store_files(&single.state),
         before,
-        "the refusal precedes the store"
+        "the refusal precedes every store write"
     );
     assert_eq!(
         said.take(),

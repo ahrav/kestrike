@@ -27,14 +27,13 @@ const LANDED: &[Row] = &[
     ("Activation", (1, 1), (1, 1)),
     ("RecordHeader", (3, 3), (3, 3)),
     ("RecoveryBlock", (32772, 32773), (32772, 32772)),
-    ("Watermark", (2, 2), (2, 2)),
+    ("Watermark", (2, 3), (2, 2)),
     ("Assignment", (3, 3), (3, 3)),
     ("Frame", (3, 3), (3, 3)),
     ("ClockContract", (2, 2), (2, 2)),
     ("Mappings", (4, 4), (4, 4)),
     ("Link", (2, 2), (2, 2)),
     ("Report", (3, 3), (3, 3)),
-    ("Status", (3, 3), (3, 3)),
     ("Request", (1, 1), (1, 1)),
     ("Heartbeat", (3, 3), (3, 3)),
     ("Probe", (1, 1), (1, 1)),
@@ -94,7 +93,10 @@ const BREAKS: [Break; 3] = [
         change: "bind-by-kind",
         migration: Migration::Owed {
             before: Versions::one(3),
-            after: Versions::one(4),
+            after: Versions {
+                reads: (4, 5),
+                writes: (4, 4),
+            },
             work: "format-step-migrations",
         },
     },
@@ -271,7 +273,11 @@ fn a_family_of_the_table_holds_one_landed_row_or_enters_with_the_table_s_row() {
 
 #[test]
 fn an_owed_break_excuses_a_refusal_between_its_two_rows_alone() {
-    let (three, four) = (Versions::one(3), Versions::one(4));
+    let three = Versions::one(3);
+    let four = Versions {
+        reads: (4, 5),
+        writes: (4, 4),
+    };
     assert!(BREAKS.iter().any(|each| {
         each.family == "Mappings"
             && matches!(each.migration, Migration::Owed { before, after, .. } if (before, after) == (three, four))
