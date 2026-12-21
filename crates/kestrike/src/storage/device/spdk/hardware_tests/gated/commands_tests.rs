@@ -19,7 +19,7 @@ use super::super::cell::rules::{
 use super::super::cell::sim::{CYCLE, RUN, Sim};
 use super::super::cell::state;
 use super::ops::{Link, PLANT, Plant};
-use super::owner::{BOUNDS, Inside, REFUSAL, SERVICING, Tenured};
+use super::owner::{BOUNDS, Inside, REFUSAL, REPORT_PERIOD_US, SERVICING, Tenured};
 use super::owner_tests::{
     Doubled, Run, SEED, rig, shape, stepped_clock, stepped_ticks, tenured_by,
 };
@@ -172,6 +172,50 @@ pub(super) struct Killed {
     page: Vec<u8>,
 }
 
+/// A stall that the kill fixture places in its tenure: two polls of the owner held in a row, by sleeps of the
+/// fixture's own in the hook that runs inside the turn clock's reading, while a fill of the pattern stands in
+/// flight. The first is held for longer than the report period, and the fixture steps its cell by as much: a
+/// slow poll on either clock, behind which the owner's poll submits a Report. The second is held for longer
+/// than the report deadline by the sleep alone, host time that the stepped clocks do not see, with that Report
+/// out.
+#[derive(Default)]
+struct Stall {
+    /// Whether a fill stood in flight at the owner's last serving turn.
+    flying: Cell<bool>,
+    /// The polls held so far.
+    polls: Cell<u8>,
+    /// Whether a fill stood in flight at the second held poll.
+    under: Cell<bool>,
+}
+
+impl Stall {
+    /// Puts the stall ahead of the hook that services the rig. `slow_us` is the first poll's hold and its step
+    /// of `elapsed`, and `stalled_us` the second poll's hold, in microseconds.
+    fn place(self: &Rc<Self>, elapsed: &Rc<Cell<u64>>, (slow_us, stalled_us): (u64, u64)) {
+        let mut servicing = SERVICING.with(|hook| hook.borrow_mut().take());
+        let (stall, elapsed) = (Rc::clone(self), Rc::clone(elapsed));
+        let holding = move || {
+            match stall.polls.get() {
+                0 if stall.flying.get() => {
+                    std::thread::sleep(Duration::from_micros(slow_us));
+                    elapsed.set(elapsed.get() + slow_us);
+                    stall.polls.set(1);
+                }
+                1 => {
+                    stall.under.set(stall.flying.get());
+                    std::thread::sleep(Duration::from_micros(stalled_us));
+                    stall.polls.set(2);
+                }
+                _ => {}
+            }
+            if let Some(servicing) = servicing.as_mut() {
+                servicing();
+            }
+        };
+        SERVICING.with(|hook| *hook.borrow_mut() = Some(Box::new(holding)));
+    }
+}
+
 /// `killed` runs the cycle's first tenure over the simulated disk, filled by the cell's fill of the cases'
 /// pattern on a client's thread and cut by a kill with the pattern's last act in flight. The fixture steps the
 /// tenure's turn clock and its serving authority's clock ([`stepped_ticks`]): stepped time passes only while
@@ -183,10 +227,36 @@ pub(super) fn killed<'a, W: Inside<'a, Sim<'a>>>(
     doubled: &mut W,
     shrinks: bool,
 ) -> Killed {
+    kill(setup, rig, doubled, shrinks, false)
+}
+
+/// [`killed`] with the fixture's stall placed in the tenure ([`Stall`]): the first hold is the report period
+/// and a twentieth of a second, the second the adapter's report deadline and a tenth of a second.
+pub(super) fn killed_behind_a_stall<'a, W: Inside<'a, Sim<'a>>>(
+    setup: &Setup,
+    rig: &mut Sim<'a>,
+    doubled: &mut W,
+) -> Killed {
+    kill(setup, rig, doubled, false, true)
+}
+
+fn kill<'a, W: Inside<'a, Sim<'a>>>(
+    setup: &Setup,
+    rig: &mut Sim<'a>,
+    doubled: &mut W,
+    shrinks: bool,
+    stalls: bool,
+) -> Killed {
     let acts = acts();
     let pattern = super::commands::counted(&acts);
     let held = Held::default();
     held.hook(rig, delta_region(&acts));
+    let elapsed = Rc::new(Cell::new(0));
+    let stall = Rc::new(Stall::default());
+    if stalls {
+        let stalled_us = doubled.limits().report_timeout() + 100_000;
+        stall.place(&elapsed, (REPORT_PERIOD_US + 50_000, stalled_us));
+    }
     REFUSAL.set(None);
     let invalidated = invalidations(&acts);
     let gone = |act: &Act| acts.fate(act.key) == Fate::Invalidated;
@@ -205,7 +275,10 @@ pub(super) fn killed<'a, W: Inside<'a, Sim<'a>>>(
         Rc::clone(&held.removals),
         Rc::clone(&held.killed),
     );
+    let stalling = Rc::clone(&stall);
     let link: Link = Box::new(move |(request, ended), _| {
+        let filling = request.is_some_and(|request| request.op == Op::Fill);
+        stalling.flying.set(filling && ended.is_none());
         let Some(request) = request else {
             return;
         };
@@ -228,7 +301,6 @@ pub(super) fn killed<'a, W: Inside<'a, Sim<'a>>>(
     });
     super::super::cell::commands::taken(&setup.state, 1, FIRST_BOOT, true).unwrap();
     let dir = setup.state.clone();
-    let elapsed = Rc::new(Cell::new(0));
     let (ticks, clock) = (|| stepped_ticks(&elapsed), || stepped_clock(&elapsed));
     let (tenured, filled) = std::thread::scope(|threads| {
         let client = threads.spawn(|| {
@@ -257,6 +329,13 @@ pub(super) fn killed<'a, W: Inside<'a, Sim<'a>>>(
          serving authority's first refusal {:?}",
         REFUSAL.get()
     );
+    if stalls {
+        assert_eq!(
+            (stall.polls.get(), stall.under.get()),
+            (2, true),
+            "the fixture held two polls, the second with a fill in flight"
+        );
+    }
     let shard = super::owner_tests::shard_record(setup);
     let (mut client, _) = crate::soak::gated_client(&setup.lock).unwrap();
     let key = crate::storage::store::Key::Page(shard.shard, 0);
@@ -394,6 +473,48 @@ impl Call for Resessioned<'_> {
 
 fn reason(result: &serde_json::Value) -> &str {
     result["reason_code"].as_str().unwrap()
+}
+
+/// Host time that passes inside a poll of the owner passes no bound of the kill fixture's tenure, whose clocks
+/// the fixture steps. With a fill of the pattern in flight the fixture holds two polls in a row ([`Stall`]).
+/// The first is a slow poll on either clock, past the report period, so the owner's poll behind it submits a
+/// Report. The second is a sleep alone, host time that the stepped clocks do not see, past the adapter's report
+/// deadline with that Report out. The serving authority records no refusal, and the fill ends as it does with
+/// no stall: cut by the kill, with each act of the pattern ahead of the one in flight in the ledger. On the
+/// host's clock the Report passes its deadline in the second poll, the authority's window expires and the
+/// owner refuses the fill.
+#[test]
+fn a_poll_held_past_the_report_deadline_under_a_report_passes_no_time_of_the_kill_fixture_s_clocks()
+{
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let first = killed_behind_a_stall(&setup, &mut rig, &mut doubled);
+    assert_eq!(
+        REFUSAL.get(),
+        None,
+        "the serving authority recorded no refusal: {:?}",
+        first.tenured
+    );
+    assert_eq!(
+        (first.tenured.open, first.tenured.code.as_str()),
+        (Opened::Cold, OPENED_FRESH),
+        "{:?}",
+        first.tenured
+    );
+    assert!(
+        first.filled.is_err(),
+        "the act in flight at the kill has no reply"
+    );
+    let written = ledger(&setup.state);
+    assert_eq!(
+        written.lines.len() + 1,
+        acts().steps().count(),
+        "each act ahead of the kill's is acknowledged"
+    );
+    let in_flight = acts().steps().last().unwrap();
+    assert_eq!(unjudged(&acts(), &written), Some(in_flight.key));
 }
 
 #[test]
