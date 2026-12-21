@@ -109,9 +109,33 @@
 #[macro_use]
 extern crate unit_test_attribute;
 
-#[cfg(test)]
+#[cfg(all(test, any(clippy, debug_assertions, not(kestrike_measure_build))))]
 macro_rules! library_unit_test {
     ($($test:tt)*) => { #[::core::prelude::v1::test] $($test)* };
+}
+
+// A measure build is the build of a cell recipe's measure executable, for
+// which `build.rs` sets `cfg(kestrike_measure_build)`. That executable is
+// started for an ignored case by exact name, so this target keeps there each
+// test that carries `#[ignore]` among its attributes and drops every other one
+// ahead of type checking, as a root drops another target's tests. A measure
+// build with debug assertions keeps every test: the cases that stand under
+// `cfg(debug_assertions)` alone then stand in its listing, by which the
+// recipe refuses such an executable. The `@ignored` arms walk a test's
+// attributes in order: the first keeps a test at its `#[ignore]`, with the
+// attributes ahead of it in their places, the second steps over any other
+// attribute, and the third drops a test whose attributes end with no
+// `#[ignore]`.
+#[cfg(all(test, not(clippy), not(debug_assertions), kestrike_measure_build))]
+macro_rules! library_unit_test {
+    (@ignored [$($ahead:tt)*] #[ignore $($reason:tt)*] $($test:tt)*) => {
+        #[::core::prelude::v1::test] $($ahead)* #[ignore $($reason)*] $($test)*
+    };
+    (@ignored [$($ahead:tt)*] #[$($attribute:tt)*] $($test:tt)*) => {
+        $crate::library_unit_test! { @ignored [$($ahead)* #[$($attribute)*]] $($test)* }
+    };
+    (@ignored [$($ahead:tt)*] $($test:tt)*) => {};
+    ($($test:tt)*) => { $crate::library_unit_test! { @ignored [] $($test)* } };
 }
 #[cfg(test)]
 pub(crate) use library_unit_test;

@@ -909,6 +909,10 @@ const CELL_DIRECTORY: &str = "crates/kestrike/src/storage/device/spdk/hardware_t
 /// a setter that no longer names it would build that executor at the test build's tick.
 const BASELINE_TOOL: &str = "crates/kestrike-tools/src/tools/baseline_executor/";
 const WARM: &str = "crates/kestrike/src/storage/volume/warm.rs";
+/// The kernel crate's build script. It may name the measure tick's variable: it sets
+/// `cfg(kestrike_measure_build)` for a build under the variable, and the library's test target then
+/// keeps its ignored cases alone. A script that no longer names it leaves the measure build every test.
+const BUILD_SCRIPT: &str = "crates/kestrike/build.rs";
 
 /// `tracked` lists Git-tracked paths under `top`. Git inherits the caller's environment except for
 /// `GIT_` variables and reads global and system configuration from `/dev/null`, so only the checkout's
@@ -1075,6 +1079,7 @@ fn measure_problems(
                 ));
             }
         } else if path != WARM
+            && path != BUILD_SCRIPT
             && path != "scripts/test-registry.json"
             && !path.starts_with(CELL_DIRECTORY)
             && !path.starts_with(BASELINE_TOOL)
@@ -1082,7 +1087,7 @@ fn measure_problems(
         {
             problems.push(text!(
                 path.as_str(),
-                " names the measure tick's variable outside the seam, the rig, the baseline's tool, the registry and its clearing"
+                " names the measure tick's variable outside the seam, the build script, the rig, the baseline's tool, the registry and its clearing"
             ));
         }
     }

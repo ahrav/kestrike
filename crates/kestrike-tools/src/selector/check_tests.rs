@@ -1302,7 +1302,7 @@ fn a_tracked_holder_of_the_measure_tick_variable_outside_its_places_is_a_problem
     );
     let probe = "storage::device::spdk::hardware_tests::cell::measure::built_at_the_shipped_tick";
     let found = super::measure_problems(&found, &setting, &[probe.to_owned(), probe.to_owned()]);
-    let outside = "names the measure tick's variable outside the seam, the rig, the baseline's tool, the registry and its clearing";
+    let outside = "names the measure tick's variable outside the seam, the build script, the rig, the baseline's tool, the registry and its clearing";
     assert_eq!(
         shown(&found),
         [
@@ -1428,7 +1428,7 @@ fn a_lost_holder_and_another_registry_row_are_problems() {
     assert_eq!(
         shown(&super::measure_problems(&launcher, &none, &probes)),
         [
-            "scripts/tool.sh names the measure tick's variable outside the seam, the rig, the baseline's tool, the registry and its clearing"
+            "scripts/tool.sh names the measure tick's variable outside the seam, the build script, the rig, the baseline's tool, the registry and its clearing"
         ],
         "the launcher names the variable on no line"
     );
@@ -1472,7 +1472,7 @@ fn measure_problems_of(more: &[&str], less: &[&str]) -> Vec<String> {
     ))
 }
 
-const OUTSIDE: &str = "names the measure tick's variable outside the seam, the rig, the baseline's tool, the registry and its clearing";
+const OUTSIDE: &str = "names the measure tick's variable outside the seam, the build script, the rig, the baseline's tool, the registry and its clearing";
 
 #[test]
 fn a_holder_inside_the_baseline_tool_s_directory_passes() {
@@ -1484,6 +1484,21 @@ fn a_holder_inside_the_baseline_tool_s_directory_passes() {
     ];
     let inside: Vec<&str> = inside.iter().map(String::as_str).collect();
     assert_eq!(measure_problems_of(&inside, &[]), Vec::<String>::new());
+}
+
+#[test]
+fn the_kernel_crate_s_build_script_passes_and_another_build_script_is_reported() {
+    let script = "crates/kestrike/build.rs";
+    assert_eq!(measure_problems_of(&[script], &[]), Vec::<String>::new());
+    let others = [
+        "crates/kestrike-aws/build.rs",
+        "crates/kestrike/build.rs.in",
+    ];
+    assert_eq!(
+        measure_problems_of(&others, &[]),
+        others.map(|other| format!("{other} {OUTSIDE}")),
+        "another crate's build script, and a file whose name only begins as the script's"
+    );
 }
 
 #[test]
