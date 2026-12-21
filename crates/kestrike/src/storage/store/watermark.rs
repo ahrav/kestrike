@@ -227,10 +227,14 @@ pub trait WatermarkLog {
     /// That holds where no sync reported a failed writeback. Behind a sync of the log's file or of its directory
     /// that returned an error, a `reload` that returns successfully is no proof of repair: a file system can
     /// report a failed writeback once and answer the next sync with success while the bytes or the directory
-    /// entry are still off the device. [`FileLog`]'s reload behind a record whose directory sync failed finds
-    /// the recorded file at the path, in the format this build writes, and writes that file's bytes back and
-    /// syncs it and the directory: it rewrites the file and makes no rename, so it writes no directory entry
-    /// again. A caller that saw a sync fail does not take a later successful reload for the log's repair.
+    /// entry are still off the device. Where the path still names the recorded file, in the format this build
+    /// writes, [`FileLog`]'s reload behind a record whose directory sync failed writes that file's bytes back
+    /// and syncs it and the directory: it rewrites the file and makes no rename, so it writes no directory
+    /// entry again. Behind a crash the path can name an earlier file, or none, and the reload acts on the file
+    /// it finds: it converts one of the other format and refuses an absent one `NotFound`. The failure is held
+    /// by the process that saw it alone, whose client stays withdrawn: no opener carries it across a restart,
+    /// so a later process's successful reload says nothing of it. A caller that saw a sync fail does not take
+    /// a later successful reload for the log's repair.
     ///
     /// The default loads the watermark and records it whole. A log that wraps a [`FileLog`] forwards this call to
     /// it: a load and a record make none of [`FileLog::reload`]'s link and path checks, and they lay the marks of
@@ -912,6 +916,7 @@ impl FileLog {
 impl WatermarkLog for FileLog {
     /// Loads a log file of this process's user with mode 0600, of either format this build reads, at most
     /// `MAX_SLOTS` slots and so at most `LOAD_LIMIT` bytes. An opened file of another kind, owner, mode or size,
+    /// one whose read returns fewer bytes than the length looked at ahead of it,
     /// or one that does not decode, refuses with `InvalidData`. The open's and the read's errors pass as they are:
     /// `NotFound` for an absent file, and the open's own error, of no stable kind, for a link at the path. A load
     /// writes nothing.
