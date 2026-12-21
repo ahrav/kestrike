@@ -42,12 +42,17 @@
 //! reads a retired one and the owner withdraws with no flip request; the owner's poll
 //! (`Volume::owner_poll` in `storage`) takes no pair of such a record into the pairs its authority holds recorded.
 //!
-//! The rule conditions no write and no device command. A sequence's compare-and-swap and its bump are conditioned
-//! on the shard record's version, and a Register and a preempt on no record, so a name that lands behind a
-//! sequence's last read of the volume record is read at that sequence's next read of it, and for a serving owner
-//! at its next poll that reads both records or its view's next read of the own volume's record. A reader judges
-//! the record its read returned, so a store that returns
-//! an older record returns an older name. A record that names no shard passes: a shard's first volume names
+//! The rule adds no condition to a write or to a device command, and the writes differ in what they stand on. A
+//! write of the volume record itself, as the reconciler's steps make it over the record they read
+//! (`Client::replace`: an attach entry, an enrolled pair, an end, a gone mark), is an exact-version write over
+//! the read its step judged, so a name that lands between that read and the write fails the write, and the
+//! step's next read returns the name. Every other write stands on another record's version, and a device command
+//! on none: a sequence's compare-and-swap, its bump, a designation and a planned transfer are conditioned on the
+//! shard record's version, a census reservation on the census's, and a Register and a preempt on no record. So a
+//! name that lands behind a sequence's last read of the volume record is read at that sequence's next read of
+//! it, and for a serving owner at its next poll that reads both records or its view's next read of the own
+//! volume's record. A reader judges the record its read returned, so a store that returns an older record
+//! returns an older name. A record that names no shard passes: a shard's first volume names
 //! none until the flip that displaces it (SHARD-FROM-RECORDS in `reconcile`).
 
 use super::reconcile::foreign;
