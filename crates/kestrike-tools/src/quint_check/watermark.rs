@@ -28,7 +28,7 @@ const INVARIANTS: [&str; 10] = [
 ];
 
 #[rustfmt::skip]
-const WITNESSES: [&str; 39] = [
+const WITNESSES: [&str; 42] = [
     "witnessRead", "witnessStaleAdmitted", "witnessStaleRegression", "witnessUnavailable", "witnessBumped",
     "witnessRefused", "witnessLostAcknowledged", "witnessLostRegression", "witnessLostThenRead",
     "witnessDoubleWinRegression", "witnessDoubleWinCommitted", "witnessUnknownCommitted",
@@ -39,6 +39,7 @@ const WITNESSES: [&str; 39] = [
     "witnessClearAdmitted", "witnessEarlyClearRefused", "witnessUnsteppedClearRefused", "witnessOtherPublishes",
     "witnessOtherDrops", "witnessOtherClearsEarly", "witnessOtherRenames", "witnessMarkedClearRefused",
     "witnessUnnamedBeneathFloor", "witnessOtherBumpsUnnamed", "witnessRenamedBehindUnnamed",
+    "witnessRestartKeepsNamed", "witnessRestartUnobserved", "witnessFirstObservationAtTheMark",
 ];
 
 const SIX_VERSIONS: forms::Mutation = ("pure val VERSIONS = 5", "pure val VERSIONS = 6");
@@ -49,8 +50,8 @@ const RENAMES_THIRD: &str = r#"otherNames("otherRenames", cks[3])"#;
 
 #[rustfmt::skip]
 const OLDER_BEHIND_CLEAR: &[&str] = &[
-    "other", "otherPublishes", "otherPublishes", "readPass", "bumpPass", "dropPass", "restart", RENAMES_SECOND,
-    "readPass",
+    "other", "otherPublishes", "otherPublishes", "readPass", "bumpPass", "dropPass", "restartUnobserved",
+    RENAMES_SECOND, "readPass",
 ];
 const OLDER_BEHIND_CLEAR_OUTCOME: &str = concat!(
     r#"ev.res == "Checkpoint" and withdrawn and seen == {ver: 7, e: 2, ck: {at: 1, n: 1}} "#,
@@ -58,6 +59,19 @@ const OLDER_BEHIND_CLEAR_OUTCOME: &str = concat!(
 );
 
 const EARLY_CLEAR: &[&str] = &["otherPublishes", "readPass", "otherClearsEarly", "readPass"];
+const EARLY_CLEAR_OUTCOME: &str = concat!(
+    r#"ev.res == "Checkpoint" and withdrawn and floor == NOFLOOR and pres == {ck: {at: 0, n: 1}, e: 0} and "#,
+    "obs and mark == {ver: 2, e: 0} and seen == {ver: 3, e: 0, ck: UNNAMED}"
+);
+
+const DROPPED_NAME_REFUSED: &str = concat!(
+    r#"ev.res == "Checkpoint" and withdrawn and seen.ck == {at: 1, n: 2} and floor == {ck: {at: 1, n: 2}, e: 2} "#,
+    "and pres == {ck: UNNAMED, e: 2} and obs and mark == {ver: 6, e: 2}"
+);
+const DROPPED_NAME_ADMITTED: &str = concat!(
+    r#"ev.res == "Ok" and seen.ck == {at: 1, n: 2} and floor == {ck: {at: 1, n: 2}, e: 2} and "#,
+    "mark == {ver: 7, e: 2} and not(had)"
+);
 const ANY_CLEAR: &[&str] = &["otherPublishes", "readPass", "otherDrops", "readPass"];
 
 #[rustfmt::skip]
@@ -104,8 +118,8 @@ const FLOOR_KEYS_ON_CAPTURE: forms::Mutation = (
 
 #[rustfmt::skip]
 const FOREIGN_CLEAR: &[&str] = &[
-    "other", "otherPublishes", "otherFlips", RENAMES_SECOND, "readPass", "bumpPass", "restart", "otherClearsEarly",
-    "readPass",
+    "other", "otherPublishes", "otherFlips", RENAMES_SECOND, "readPass", "bumpPass", "restartUnobserved",
+    "otherClearsEarly", "readPass",
 ];
 const FOREIGN_CLEAR_OUTCOME: &str = concat!(
     r#"ev.res == "Checkpoint" and withdrawn and seen == {ver: 7, e: 11, ck: UNNAMED} "#,
@@ -153,13 +167,13 @@ const REFUSAL_LOSES_FLOOR: forms::Mutation = (
     concat!(
         r#"ev' = {act: "dropPass", res: "Refused"}, unchangedStore, unchangedHost, floor' = NOFLOOR, "#,
         "logFloor' = NOFLOOR, seen' = UNHELD, pres' = pres, was' = UNSEEN, under' = NONE, obs' = obs, ",
-        "had' = false, grew' = false"
+        "had' = false, grew' = false, logPres' = logPres, logObs' = logObs"
     ),
 );
 
 #[rustfmt::skip]
 const UNACTIVATED_CLEAR: &[&str] =
-    &["otherPublishes", "readPass", "bumpPass", "restart", "otherClearsEarly", "readPass"];
+    &["otherPublishes", "readPass", "bumpPass", "restartUnobserved", "otherClearsEarly", "readPass"];
 const UNACTIVATED_CLEAR_OUTCOME: &str = concat!(
     r#"ev.res == "Checkpoint" and withdrawn and seen == {ver: 4, e: 1, ck: UNNAMED} "#,
     "and floor == {ck: {at: 0, n: 1}, e: 1} and pres == UNSEEN and mark == {ver: 3, e: 1}"
@@ -171,7 +185,7 @@ const FLOOR_IGNORES_ACTIVATION: forms::Mutation = (
 
 #[rustfmt::skip]
 const FLIPS_ZERO_CLEAR: &[&str] =
-    &["otherFlips", "otherPublishes", "readPass", "bumpPass", "restart", "otherClearsEarly", "readPass"];
+    &["otherFlips", "otherPublishes", "readPass", "bumpPass", "restartUnobserved", "otherClearsEarly", "readPass"];
 const FLIPS_ZERO_CLEAR_OUTCOME: &str = concat!(
     r#"ev.res == "Checkpoint" and withdrawn and seen == {ver: 5, e: 11, ck: UNNAMED} "#,
     "and floor == {ck: {at: 10, n: 1}, e: 11} and pres == UNSEEN and mark == {ver: 4, e: 11}"
@@ -200,7 +214,7 @@ type Run = (
 );
 
 #[rustfmt::skip]
-const RUNS: [Run; 29] = [
+const RUNS: [Run; 33] = [
     ("watermark-run-restart-keeps-the-mark", &["readPass", "bumpPass", "restart", "readStale", "readPass"],
         r#"ev.res == "Withdrawn" and withdrawn and mark == {ver: 2, e: 1}"#, &[]),
     ("watermark-run-lost-write", &["readPass", "bumpLost", "readPass", "restart", "readPass"],
@@ -228,18 +242,31 @@ const RUNS: [Run; 29] = [
     ("watermark-run-early-clear-refused", EARLY_CLEAR,
         concat!(r#"ev.res == "Checkpoint" and withdrawn and floor == NOFLOOR and pres == {ck: {at: 0, n: 1}, e: 0} and "#,
                 "mark == {ver: 2, e: 0}"), &[]),
-    ("watermark-run-restarted-reader-holds-no-presence",
-        &["otherPublishes", "readPass", "restart", "otherClearsEarly", "readPass"],
-        r#"ev.res == "Ok" and floor == NOFLOOR and mark == {ver: 3, e: 0}"#, &[]),
+    ("watermark-run-restarted-reader-refuses-the-early-clear",
+        &["otherPublishes", "readPass", "restart", "otherClearsEarly", "readPass"], EARLY_CLEAR_OUTCOME, &[]),
+    ("watermark-run-reader-restarted-unobserved-admits-the-early-clear",
+        &["otherPublishes", "readPass", "restartUnobserved", "otherClearsEarly", "readPass"],
+        r#"ev.res == "Ok" and floor == NOFLOOR and mark == {ver: 3, e: 0} and not(had)"#, &[]),
+    ("watermark-run-first-observation-at-the-mark-is-logged",
+        &["otherPublishes", "readPass", "restartUnobserved", "readPass", "restart", "otherClearsEarly", "readPass"],
+        EARLY_CLEAR_OUTCOME, &[]),
+    ("watermark-run-restarted-reader-admits-the-stepped-clear",
+        &["other", "otherPublishes", "readPass", "restart", "other", "otherDrops", "readPass"],
+        concat!(r#"ev.res == "Ok" and seen == {ver: 5, e: 2, ck: UNNAMED} and was == {ck: {at: 1, n: 1}, e: 1} and "#,
+                "under == {ver: 3, e: 1} and mark == {ver: 5, e: 2} and had"), &[]),
     ("watermark-run-older-behind-the-clear", OLDER_BEHIND_CLEAR, OLDER_BEHIND_CLEAR_OUTCOME, &[SEVEN_VERSIONS]),
     ("watermark-run-dropped-named-again",
         &["other", "otherPublishes", "otherPublishes", "readPass", "bumpPass", "dropPass", RENAMES_THIRD, "readPass"],
         concat!(r#"ev.res == "Checkpoint" and withdrawn and seen.ck == {at: 1, n: 2} and floor == {ck: {at: 1, n: 2}, e: 2} "#,
                 "and pres == {ck: UNNAMED, e: 2} and obs and mark == {ver: 6, e: 2}"), &[SEVEN_VERSIONS]),
-    ("watermark-run-restarted-reader-admits-the-dropped-name",
+    ("watermark-run-restarted-reader-refuses-the-dropped-name",
         &["other", "otherPublishes", "otherPublishes", "readPass", "bumpPass", "dropPass", "restart", RENAMES_THIRD,
           "readPass"],
-        r#"ev.res == "Ok" and seen.ck == {at: 1, n: 2} and floor == {ck: {at: 1, n: 2}, e: 2} and mark == {ver: 7, e: 2}"#, &[SEVEN_VERSIONS]),
+        DROPPED_NAME_REFUSED, &[SEVEN_VERSIONS]),
+    ("watermark-run-reader-restarted-unobserved-admits-the-dropped-name",
+        &["other", "otherPublishes", "otherPublishes", "readPass", "bumpPass", "dropPass", "restartUnobserved",
+          RENAMES_THIRD, "readPass"],
+        DROPPED_NAME_ADMITTED, &[SEVEN_VERSIONS]),
     ("watermark-run-renamed-behind-an-observed-flip-refused", RENAMED_BEHIND_FLIP,
         RENAMED_BEHIND_FLIP_OUTCOME, &[]),
     ("watermark-run-published-behind-an-observed-flip-admitted",
@@ -287,7 +314,7 @@ const PRESENCE_IGNORES_ACTIVATION: forms::Mutation = (
 
 /// Each mutant holds its name, the invariant that rejects it and its one mutation.
 #[rustfmt::skip]
-const MUTANTS: [(&str, &str, forms::Mutation); 12] = [
+const MUTANTS: [(&str, &str, forms::Mutation); 14] = [
     ("observe-accepts-any-result", "NoAdoptionBelowMark", ("val regresses = below(r, mark)", "val regresses = false")),
     ("observe-ignores-version", "NoAdoptionBelowMark", ("r.ver < m.ver or r.e < m.e or reused", "r.e < m.e or reused")),
     ("observe-ignores-value", "NoAdoptionBelowMark", ("r.ver < m.ver or r.e < m.e or reused", "r.ver < m.ver or reused")),
@@ -301,6 +328,10 @@ const MUTANTS: [(&str, &str, forms::Mutation); 12] = [
         ("mark' = logMark, withdrawn' = false, held' = UNHELD,", "mark' = NONE, withdrawn' = false, held' = UNHELD,")),
     ("raise-floor-without-record", "MarkIsDurable",
         ("logFloor' = if (raised and logged) adopts else logFloor,", "logFloor' = logFloor,")),
+    ("restart-drops-the-presence", "MarkIsDurable",
+        ("pres' = p, obs' = o, logPres' = p, logObs' = o,", "pres' = UNSEEN, obs' = false, logPres' = p, logObs' = o,")),
+    ("presence-changes-without-record", "MarkIsDurable",
+        ("logPres' = if (raised and logged) noted else logPres,", "logPres' = logPres,")),
     ("drop-bumps-value", "DropKeepsValue", ("val kept = held.e", "val kept = held.e + 1")),
     ("clears-ignores-activation", "DropClearsActivated", CLEARS_IGNORES_ACTIVATION),
     ("other-drop-keeps-the-name", "DropClearsActivated",
@@ -343,7 +374,7 @@ const FLOOR_MUTANTS: [(&str, &str, &[&str], &[forms::Mutation]); 19] = [
         &["other", "otherPublishes", "readPass", "otherKeeps", "otherClearsEarly", "readPass"],
         &[(CLEARED, "val cleared = stepped(got, m) and activated(p.ck.at) and sameGeneration(got.e, p.ck.at)")]),
     ("floor-refuses-the-clear-behind-a-restart", "ClearIsAdmitted",
-        &["other", "otherPublishes", "readPass", "bumpPass", "restart", "otherClearsEarly", "readPass"],
+        &["other", "otherPublishes", "readPass", "bumpPass", "restartUnobserved", "otherClearsEarly", "readPass"],
         &[CLEARS_NOTHING]),
     ("floor-binds-every-generation", "ClearIsAdmitted",
         &["other", "otherPublishes", "readPass", "bumpPass", "otherFlips", "readPass"],
