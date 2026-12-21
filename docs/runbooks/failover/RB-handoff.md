@@ -301,9 +301,9 @@
   halt read ahead of it, halts `takeover` whatever the target's entry reports, and a tick under a standing halt
   takes the target as the shard's owner and compares nothing. Beside that comparison the gate
   grades the target's entry there as [step 4](#step-4-verify-the-target-serves)'s Deviation states. The grade halts
-  `takeover` and keeps the slot where the entry reads `entries.recovery.kind` `takeover`, other than on an entry
+  `takeover` where the entry reads `entries.recovery.kind` `takeover`, other than on an entry
   that matches the held-load form in the Target proof of [RB-hold-device](RB-hold-device.md) step D1, which gives
-  no takeover grade whatever its recovery kind. Where the entry reads no
+  no takeover grade whatever its recovery kind. The slot stays held in either case. Where the entry reads no
   kind, or the `restart` or `lineage` of a restart the target ran after its takeover, the grade halts nothing and
   releases nothing: no entry of this history gives step 4's condition 6, so the action still ends by the approved
   `Abandon`.

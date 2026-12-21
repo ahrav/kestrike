@@ -729,7 +729,7 @@
   {"case": "a_committed_handoff_reads_the_final_entry_of_a_hold_on_a_collided_or_metadata_failed_load_as_no_entry",
    "document": "docs/runbooks/failover/RB-handoff.md",
    "region": [{"step": "3", "field": "Deviation"}],
-   "in": ["The grade halts `takeover` and keeps the slot where the entry reads `entries.recovery.kind` `takeover`, other than on an entry that matches the held-load form in the Target proof of [RB-hold-device](RB-hold-device.md) step D1, which gives no takeover grade whatever its recovery kind."]},
+   "in": ["The grade halts `takeover` where the entry reads `entries.recovery.kind` `takeover`, other than on an entry that matches the held-load form in the Target proof of [RB-hold-device](RB-hold-device.md) step D1, which gives no takeover grade whatever its recovery kind. The slot stays held in either case."]},
   {"case": "a_committed_handoff_reads_the_final_entry_of_a_hold_on_a_collided_or_metadata_failed_load_as_no_entry",
    "document": "docs/runbooks/failover/RB-handoff.md",
    "region": [{"step": "4", "field": "Deviation"}],

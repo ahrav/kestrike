@@ -281,7 +281,7 @@ status), in either case built from the same process's recovery status for this v
   | none, with `entries.ended` `fault` | | [Unsupported volume format](#a-volume-whose-stored-format-this-build-refuses): step M1 tells a refused root area from the other setup faults. |
   | none, with `entries.metadata` `unloadable` and `entries.load_refusal` `stale-write` | | [Unsupported volume format](#a-volume-whose-stored-format-this-build-refuses): step M1 tells a warm load over a volume an earlier build formatted from a stale write on a slot of a volume this build formatted. A refusal the cold fallback covers reopens cold at the next incarnation ([the cold fallback](#the-cold-fallback-behind-an-unloadable-warm-load)). |
   | none, with `entries.metadata` `unloadable` | | The recovery guide `RB-route-recovery`, row `load-refused`: escalate to `{escalation_owner}` with `entries.load_refusal`. A refusal the cold fallback covers reopens cold at the next incarnation ([the cold fallback](#the-cold-fallback-behind-an-unloadable-warm-load)), so read the owner's next entry before the escalation. |
-  | none, with `entries.metadata` `collided` or `metadata-failed`, no `entries.load_refusal` and otherwise the held-load form in the Target proof of [RB-hold-device](RB-hold-device.md) step D1 | | [Unsupported volume format](#a-volume-whose-stored-format-this-build-refuses), its paragraph on the two endings that name no refusal: the final entry of a bring-up held on a warm load that ended so behind its stage's account. It reads no `entries.load_refusal` and carries the account `entries.retention`. Escalate to `{escalation_owner}` with `entries.metadata` and the account. The planner names no `DeviceFailureHold` for this entry. Where the shard's row reads that blocker beside it, another attached host's device hold raises it: follow [RB-hold-device](RB-hold-device.md#step-d1-read-the-hold) for that host as well. |
+  | none, with `entries.metadata` `collided` or `metadata-failed`, no `entries.load_refusal` and otherwise the held-load form in the Target proof of [RB-hold-device](RB-hold-device.md) step D1 | | [Unsupported volume format](#a-volume-whose-stored-format-this-build-refuses), its paragraph on the two endings that name no refusal: the final entry of a bring-up held on a warm load that ended so behind its stage's account. It reads no `entries.load_refusal` and carries the account `entries.retention`. Escalate to `{escalation_owner}` with `entries.metadata` and the account. The planner names no `DeviceFailureHold` for this entry. Where the shard's row reads that blocker beside it, also follow [RB-hold-device](RB-hold-device.md#step-d1-read-the-hold) for each other host whose device hold raises it. |
   | none, with `entries.phase` held and the blocker `DeviceFailureHold` | | [RB-hold-device](RB-hold-device.md#step-d1-read-the-hold): a bring-up that held after its acquisition, with no device step named. |
   | `unheld` | `hold` | [Nobody holds](#a-restart-that-finds-nobody-holding) |
   | any, with `entries.recovery.store` set and not `unknown` | `hold` | [Store error](#a-restart-held-on-a-store-error) |
@@ -1279,17 +1279,9 @@ The code tells a volume of another format from a damaged one by the root pair:
   when the agent keeps the next incarnation's first `starting` status after the hold), or once the receipt of the
   role's kept status is more than `RESTART_GRACE_US` old and that status is neither `parked` nor `closing`, or
   once the role has no kept status and more than that grace has passed since the first sync of its current run of
-  consecutive unreported mentions (HOST-HEALTH in `host/agent.rs`). The final status can take the status cell
-  from a status of its incarnation that the agent had yet to take; with no final status the agent takes that
-  status if it is still there at the next successful take. In that order the bit can turn at another instant than
-  for a hold that hands over no final status: earlier where silence decides both ways and the take would restart
-  a grace still counting from an earlier receipt, a predecessor's included, or from the earlier start of the
-  role's run with no status; later, by up to the grace plus one microsecond less the time from that receipt or
-  run start to the take, where the replaced non-serving status carried the exit label `held` and the final status
-  leaves the bit healthy with a silence deadline still ahead; and not by silence while the status the agent kept
-  reads `parked` or `closing`, though the bit can turn when the agent keeps the next incarnation's first
-  `starting` status with that label. While the latch stands, the entry is the volume's one
-  entry in each report. The planner reads the entry as no device hold, so the shard's row and the deploy gate's
+  consecutive unreported mentions (HOST-HEALTH in `host/agent.rs`). While the latch stands, the entry is the
+  volume's one entry in each report unless the report's entry cap leaves it out. The planner reads the entry as no
+  device hold, so the shard's row and the deploy gate's
   view name no `DeviceFailureHold` for it, and beside another attached host's device hold it leaves the owner
   unresolved, as an absent entry does (`device_hold` and DEVICE-HOLD-GUARD in `failover/zone_loop/plan.rs`). The
   rollout grade reads it as a report with no entry of the shard: inconclusive, with no load damage, no takeover
