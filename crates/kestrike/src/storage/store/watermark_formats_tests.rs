@@ -1195,7 +1195,8 @@ fn a_table_of_one_slot_past_the_most_is_refused_in_either_format() {
 /// A crash inside the reload's record leaves one whole file under the path: before the writer's rename the
 /// format 3 file the reload read, with the staged format 2 file beside it, and behind the rename the format 2
 /// file. Each loads the marks, and behind the sweep of an open a reload over each leaves the format 2 file and no
-/// staged sibling. Beside a staged file that is empty or another log's, the sweep of an open takes the staged
+/// staged sibling. Beside a staged file that is empty, that holds no mark or that holds another log's mark, the
+/// sweep of an open takes the staged
 /// file away and the reload then leaves the format 2 file and no staged sibling. Beside a staged file that does
 /// not decode, the sweep keeps it, the reload is refused `AlreadyExists` with both files as they stand, and the
 /// format 3 file still loads the marks. Both openers of a log, the soak store's and the reconciler's state
@@ -1245,20 +1246,29 @@ fn a_crash_or_a_failure_inside_the_reload_s_record_leaves_a_whole_file_that_load
         "the path's file and its sibling"
     );
 
-    // The images a stop inside the record leaves under the two names, and beside the whole staged file three
+    // The images a stop inside the record leaves under the two names, and beside the whole staged file four
     // staged files that no stop of this writer leaves, since it writes and syncs an unnamed file and links its
     // staging name to it only then: one cut inside its first slot and one still empty, as a stop inside the
-    // write leaves them in a build whose record writer creates its staging file by name, and a whole file of
-    // other marks, which no load may take for the log's. Each with whether the sweep of an open takes the
-    // staged file away: it keeps a file that is not empty and does not decode.
-    let foreign = Watermark::default().encode().unwrap();
+    // write leaves them in a build whose record writer creates its staging file by name, a whole file of no
+    // mark, and a whole file of another log's mark, which the log holds none of and no load may take for the
+    // log's. Each with whether the sweep of an open takes the staged file away, and whether it syncs the log
+    // on the way: it keeps a file that is not empty and does not decode, and it takes a file that holds marks
+    // away only behind a load and a sync of the log beside it.
+    let mut foreign = Watermark::default();
+    let page = Key::Page(shard(9), 0);
+    let theirs = (Version::new(5).unwrap(), (7, 0));
+    assert_eq!(foreign.observe(page, theirs), Ok(true));
+    assert_eq!(expected.held(&page), None, "the log holds no such mark");
+    let foreign = foreign.encode().unwrap();
+    let unmarked = Watermark::default().encode().unwrap();
     let held = std::fs::File::open(&directory).unwrap();
-    for (what, file, sibling, removed) in [
-        ("before", V3, Some(V2), true),
-        ("a cut sibling", V3, Some(&V2[..SLOT + 1]), false),
-        ("an empty sibling", V3, Some(&V2[..0]), true),
-        ("another log's sibling", V3, Some(&foreign[..]), true),
-        ("behind", V2, None, true),
+    for (what, file, sibling, removed, synced) in [
+        ("before", V3, Some(V2), true, true),
+        ("a cut sibling", V3, Some(&V2[..SLOT + 1]), false, false),
+        ("an empty sibling", V3, Some(&V2[..0]), true, false),
+        ("a sibling of no mark", V3, Some(&unmarked[..]), true, false),
+        ("another log's sibling", V3, Some(&foreign[..]), true, true),
+        ("behind", V2, None, true, false),
     ] {
         std::fs::remove_file(&path).unwrap();
         put(&path, file);
@@ -1280,7 +1290,18 @@ fn a_crash_or_a_failure_inside_the_reload_s_record_leaves_a_whole_file_that_load
         };
         assert_eq!(stands(), (true, true), "{what}: the files behind a load");
         // The sweep of an open runs ahead of the reload.
+        SCRIPT.set(Some(Script {
+            outcomes: Vec::new(),
+            reached: Vec::new(),
+            observe: Box::new(|_| ()),
+        }));
         let kept = log.swept(held.as_fd()).len();
+        let reached = SCRIPT.take().expect("the script of the sweep").reached;
+        let log_synced = (reached.iter()).any(|(step, _)| *step == RecordStep::FileSync);
+        assert_eq!(
+            log_synced, synced,
+            "{what}: whether the sweep synced the log"
+        );
         if removed {
             assert_eq!(kept, 0, "{what}: the entries the sweep kept");
             assert_eq!(log.reload().map_err(kind).as_ref(), Ok(&expected), "{what}");
