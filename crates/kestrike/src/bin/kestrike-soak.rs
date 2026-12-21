@@ -73,11 +73,9 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use kestrike::bind::OwnerLock;
 use kestrike::soak::{
-    BoundConfig, InForce, SMOKE, SMOKE_BOUND, SoakConfig, allows_no_iommu, complain,
-    device_acceptance, environment_refusal, exit_status, names_mappings, open_receipt, selected,
-    soak_bound,
+    BoundConfig, InForce, Locked, SMOKE, SMOKE_BOUND, SoakConfig, allows_no_iommu, complain,
+    device_acceptance, environment_refusal, exit_status, names_mappings, selected, soak_bound,
 };
 
 const USAGE: &str = "kestrike-soak: usage: KESTRIKE_MAPPINGS=<state dir>/mappings KESTRIKE_SOAK_RECEIPT=<path> KESTRIKE_N_REG=<registrants, 1 to 32766> KESTRIKE_N_RESV=2 KESTRIKE_T_REPORT=<microseconds, 1 or more> KESTRIKE_T_PA=<microseconds, 1 or more> KESTRIKE_N_RETRY=<count, 1 or more> KESTRIKE_SERVING_WINDOW_US=<microseconds above KESTRIKE_REPORT_PERIOD_US + KESTRIKE_T_REPORT + KESTRIKE_CLOCK_ERROR_US> KESTRIKE_REPORT_PERIOD_US=<microseconds, 1 or more> KESTRIKE_CLOCK_ERROR_US=<microseconds, 0 or more> [KESTRIKE_SOAK_SECONDS=<seconds, 1 or more; 60>] [KESTRIKE_SOAK_SEED=<number; 1>] [KESTRIKE_ALLOW_NO_IOMMU=1] kestrike-soak, or KESTRIKE_DEVICE_ACCEPTANCE=1 KESTRIKE_MAPPINGS=<state dir>/mappings [KESTRIKE_ALLOW_NO_IOMMU=1] kestrike-soak";
@@ -153,8 +151,8 @@ fn soak() -> ExitCode {
         return ExitCode::from(2);
     }
     let (config, bound) = configs(seconds, seed, allow_no_iommu());
-    let file = |state: &OwnerLock| {
-        let mut file = open_receipt(Path::new(&receipt_path), state)?;
+    let file = |state: &Locked<'_>| {
+        let mut file = state.open_receipt(Path::new(&receipt_path))?;
         let taken = InForce::soak(read);
         complain(format_args!("kestrike-soak: {taken}"));
         writeln!(file, "{}", taken.receipt_line())

@@ -25,8 +25,8 @@ over a requested SPDK queue depth of 10, 4 read commands, 1 metadata command, 2 
 of 0 and buffers of 16384 bytes, whatever rates.concurrency reads, and read operations of the larger of
 rates.concurrency and 2. RECORD states under io the bounds the run's last volume attach was tried with, also
 where that attach was refused, and null where the run tried no volume attach; under shape it states the record
-that was read: null for the default, else an object of the file's sha256 and its six members. Two runs compare by
-the six members; the digest names the file.
+that was read: null for the default, else an object of the file's sha256 and its members, write_join among them
+where it is nonzero. Two runs compare by those members; the digest names the file.
 A recovery helper pool of the test build waits up to 60 seconds at each receive of a running job's terminal,
 and one poll of the owner makes up to 34 such receives back to back, the tenure's adoption bound, where a
 shipped build's receive returns at once: the warm load of restart reaps the device's completions once in each
@@ -58,8 +58,12 @@ Required variables:
   KESTRIKE_CELL_STATE        the state directory, an absolute path with no .. component (a path with one is
                              refused by the variable's name): mode 0700 under root-only ancestors,
                              outside /run, on a file system that gives an unnamed file (O_TMPFILE) with
-                             /proc mounted, since the identity record is linked from such a file, and
-                             on a file system other than tmpfs and ramfs, which a reboot discards
+                             /proc mounted, since the identity record is linked from such a file; the
+                             measure of the cell and of io2 also hold it, behind the owner lock and ahead of
+                             the device probe, to the soak store's rule for its state directory: owned by
+                             the command's user under ancestors only root or that user can write, outside
+                             /run and /var/run by path and by identity, on a file system whose type reads
+                             other than tmpfs and ramfs (io2's characterize applies no such rule)
   KESTRIKE_CELL_LIMIT_S      seconds of CLOCK_MONOTONIC the command may take, 1 to 604800
   KESTRIKE_CELL_WC_MANIFEST  the write-combining manifest a bind checks, an absolute path: a regular file
                              owned by root and writable by root alone, its last name no symbolic link
@@ -105,11 +109,15 @@ Optional: KESTRIKE_CELL_SHAPE, the shape record, an absolute path in UTF-8 (a va
 by its variable's name, for this and each other KESTRIKE_CELL variable): a regular file of at most 1 MiB,
 its last name no symbolic link, that holds one JSON object
 with exactly the members read_ops, read_commands, read_ahead, buffer_bytes, table_depth and metadata_commands,
-each a whole number of digits inside its type (u32, u32, u8, u32, u16, u32). A tenure's plan takes read_ops,
-read_commands, read_ahead and metadata_commands, and each of its recovery limits holds at least one read window:
+and optionally write_join, each a whole number of digits inside its type (u32, u32, u8, u32, u16, u32, u32); an
+absent write_join reads 0. A tenure's plan takes read_ops, read_commands, read_ahead, metadata_commands and
+write_join, and each of its recovery limits holds at least one read window:
 buffer_bytes, at most 256 KiB, in, and 24 times that out. The read, receive and maintenance pools hold buffers of
 buffer_bytes, the read pool the larger of read_ops * (1 + read_ahead) and 4, plus 4, the receive pool twice that,
-and the maintenance pool metadata_commands. Each attach's command table is table_depth deep over a requested SPDK
+and the maintenance pool metadata_commands. A clean stop writes its checkpoint in runs of consecutive units, one
+command a run of at most the volume's checkpoint run: one unit at write_join 0, and otherwise the least of
+write_join, buffer_bytes and the recovery I/O share's bulk room, in 4096-byte units, at least one. Each attach's
+command table is table_depth deep over a requested SPDK
 queue of the larger of 10 and table_depth. Each get asks the volume for read_ahead grants ahead, at its start and
 again behind each turn's deliveries, until the volume has added them or the read's last command is submitted.
 The get asks once more for each chunk whose grant merged into a kept grant, up to read_ahead grants ahead.
@@ -117,7 +125,8 @@ The input check runs the build's attach checks on the selected shape, the defaul
 harness's reservation limits, a heap arena and no device.
 Exit 2 with the reason `shape-record: ` and the attach's variant, or the text of the plan's or the pools' check:
 a shape those checks refuse (a table_depth below 8, or above the 192 commands that the pinned driver's default
-I/O queue of 256 entries holds (Table), or a zero in a member other than read_ahead), read_ops below
+I/O queue of 256 entries holds (Table), a write_join that is no multiple of 4096 or above the bytes one write
+command carries (WriteJoin), or a zero in a member other than read_ahead and write_join), read_ops below
 rates.concurrency, pools whose records take more than 2^28 bytes or whose backing is over 32 GiB, or a dry
 charge above the 2^28 bytes of a tenure's attach budget (Envelope). A shape has a warm guard where the bitmaps a
 warm load keeps take at most 2^26 bytes: 8 bytes for each 64 key slots, one more than the keys, and 8 for each 64
@@ -215,7 +224,11 @@ holds that thread and not the owner's. At each of five
 points it writes a word and a line feed to ready and waits until go holds the same line: load behind the first
 zeroing and ahead of the load's open; steady and saturation ahead of their opening readings, with the tenure
 open and the rig stepped between looks; restart behind the clean stop and ahead of its first reading; refill
-behind the second zeroing and ahead of its first reading. No wait stands inside a timed span. Each turn of a
+behind the second zeroing and ahead of its first reading. No wait stands inside a timed span. RECORD's
+restart_wait_us holds the restart's wait in microseconds, from the wait's first reading behind the clean stop to the
+restart's first reading: the clean stop's time is the saturation's end_us to the restart's begin_us in
+cell-samples less restart_wait_us. It is null where the gate is unset and on a run cut ahead of that reading.
+Each turn of a
 wait reads the run's clock and, where no look is pending, asks one look at go: on an empty pipe whose writer
 stands open the look waits
 up to 5 ms, and it returns at once where the pipe holds a byte or its writer has closed. A turn asks to wait
@@ -348,10 +361,11 @@ sync is refused, the levels made ahead of it stay. Behind the creation the comma
 lifecycle lock, cell-lifecycle.lock, without waiting, and keeps it until its tenure holds the owner lock, or
 until it has handed the device back where no tenure does. While a start, a fill, a check, a stop or another
 measure command of the state directory holds that lock, the command exits 2 ahead of the owner lock and binds
-nothing. A refusal behind the creation (the directory's rule, the lifecycle lock, the owner lock, the device,
-the device's size, the identity record) leaves that directory; a refusal of the owner lock, of the device, of
-its size or of the identity record leaves its cell-lifecycle.lock, and a refusal of the device,
-of its size or of the identity record leaves its bind.lock too.
+nothing. A refusal behind the creation (the directory's rule, the lifecycle lock, the owner lock, the soak store's
+rule for the state directory, the device, the device's size, the identity record) leaves that directory; a
+refusal of the owner lock, of the store's rule, of the device, of its size or of the identity record leaves its
+cell-lifecycle.lock, and a refusal of the store's rule, of the device, of its size or of the identity record
+leaves its bind.lock too; the owner lock itself refuses a ramfs state directory, and the store's rule a tmpfs one.
 A command killed between its release's restore and the removal of its mappings record leaves a record of this
 boot over a controller on its kernel driver. Each later command of the boot refuses that device with exit 2
 (`<name> is a live node beside the bound volume`, or `the recorded controller <address> is off vfio-pci beside

@@ -32,17 +32,22 @@ use crate::rust_lane_workflows::workflow::{Keyed, checkout_lane_commands};
 
 const SCRIPT: &str = "scripts/rust-lane.sh";
 
-const COPIED: [&str; 7] = [
+const COPIED: [&str; 8] = [
     "scripts",
     "verification",
     "crates/kestrike",
     "crates/spdk-sys",
     GENMC_RECORD,
+    KANI_INCLUDED,
     "Cargo.toml",
     "Cargo.lock",
 ];
 
 const GENMC_RECORD: &str = "crates/kestrike-tools/src/tools/genmc_record/record.rs";
+
+/// The file a build of the compiled packages includes from outside them: the Kani judge refuses a
+/// top whose listing lacks it.
+const KANI_INCLUDED: &str = kestrike_tools::kani::INCLUDED[0];
 
 /// `commands` reads the two workflows as one text, so a lane's step in either is found.
 #[track_caller]
