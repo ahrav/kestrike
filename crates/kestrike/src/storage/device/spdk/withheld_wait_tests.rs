@@ -434,12 +434,18 @@ fn staged<'r>(
 /// Features of the state directory's identifier on the one attachment, and the takeover fences: the table,
 /// the preempt of the predecessor's key, the table. `E` rose once, by that one write.
 ///
-/// The tenure then reaches the medium at `E + 1` in this process, on the staged handle and by the bring-up's
-/// own road: its session is the record's `(g, 2(E + 1))`; the bring-up attaches a volume over the driver and
-/// brings the owner to `Serving` at that session; the volume's gate passes on its own Report of the table, in
-/// which the installed pair holds; and behind that Report the volume's first reads and writes of the medium
-/// go out on the staged controller's queue and are accepted. The case sends the owner no request: what an
-/// owner serves a client over a volume is held by the host module's takeover cases over their own doubles.
+/// The tenure then reaches the medium at `E + 1` in this process, on the staged handle and by production
+/// functions alone: its session is the record's `(g, 2(E + 1))`, and `host::serve::bring_up` attaches a volume
+/// over the driver and polls the owner, turn by turn, to `Serving` at that session. The volume's gate passes
+/// with no gate command, on the capability the takeover's own second Report minted behind its preempt: the
+/// reservation log behind the fence holds no Register and no Acquire, only the Reports by which the serving
+/// machine renews its window. Those polls send the medium's first read and first write, which name the
+/// namespace the install looked up on the controller the stage's calls named, on the queue the fence used;
+/// the first write is the tenure's RESET root, and the bytes it carried hold the session. From the install to
+/// the stop every submit stands under
+/// those handles, with one connect and one bump in the store. The case mints no capability, ticks no volume
+/// and opens no medium itself, and it sends the owner no request: what an owner answers a client over a
+/// volume is held by the host module's takeover cases over their own doubles.
 #[test]
 fn a_standby_s_wait_sends_the_staged_controller_no_command_and_its_takeover_installs_once_behind_its_write_and_reaches_the_medium_at_the_next_tenure()
  {
@@ -569,29 +575,69 @@ fn a_standby_s_wait_sends_the_staged_controller_no_command_and_its_takeover_inst
         (behind.iter()).all(|submit| Some(submit.qpair) == queue && submit.rc == 0),
         "each submit behind the fence is on the queue the fence used, and accepted"
     );
+    // The volume's gate passed on the capability of the takeover's own second Report, with no gate command:
+    // the reservation log behind the fence holds Reports alone, the serving machine's, which renew its window.
+    let renewals = reservation_calls().split_off(3);
     assert!(
-        behind
-            .first()
-            .is_some_and(|gate| !gate.write && gate.count == 0),
-        "the volume's gate reads the table first"
+        renewals.iter().all(|command| *command == (Call::Report, 0)),
+        "no Register and no Acquire behind the fence: {renewals:?}"
     );
-    assert_eq!(reservation_calls()[3], (Call::Report, 0));
-    let reads = (behind.iter()).filter(|submit| !submit.write && submit.count > 0);
-    let writes = behind.iter().filter(|submit| submit.write);
+    let read = behind
+        .iter()
+        .find(|submit| !submit.write && submit.count > 0);
+    let write = behind.iter().find(|submit| submit.write);
+    let (Some(read), Some(write)) = (read, write) else {
+        panic!("the medium's first read and first write go out behind the fence: {behind:?}");
+    };
+    // The driver submits through the namespace handle of its last lookup, which the install made on the
+    // controller the stage's own calls named.
+    let looked_up = SCRIPT.with_borrow(|script| script.looked_up);
+    let (namespace, controller) = looked_up.expect("the install looked its namespace up");
     assert!(
-        reads.count() >= 1 && writes.count() >= 1,
-        "the medium's first read and first write go out behind the gate's pass: {behind:?}"
+        waited.handles.contains(&controller),
+        "the install looked its namespace up on the controller the stage's calls named"
+    );
+    assert!(
+        [read, write].iter().all(|submit| submit.ns == namespace),
+        "the first read and the first write name that controller's namespace: {read:?} {write:?}"
+    );
+    // The first write is the tenure's RESET root, which carries the tenure's session as its content
+    // incarnation, little-endian: the modeled medium holds the bytes that write carried.
+    let stamp =
+        crate::net::ownership::session_of(generation.get() as u32, 2 * (E + 1)).to_le_bytes();
+    let written: Vec<u8> = SCRIPT.with_borrow(|script| {
+        (write.lba..write.lba + u64::from(write.count))
+            .flat_map(|lba| script.media.get(&lba).cloned().unwrap_or_default())
+            .collect()
+    });
+    assert!(
+        written.windows(stamp.len()).any(|window| window == stamp),
+        "the first write behind the fence carries the session (g, 2(E + 1)): {} bytes at {}",
+        written.len(),
+        write.lba
     );
     let shut = teardown(&HostGate::qualified(), owner, &mut now, u64::MAX);
     let crate::net::Shutdown { disk, .. } =
         shut.unwrap_or_else(|kept| panic!("the owner kept {:?}", kept.1));
     assert!(
         !disk.medium_withheld(),
-        "the gate passed for the installed pair"
+        "the medium stands open for the installed pair"
     );
     assert_eq!(disk.authority_pair(), Some(own));
     released(Handed::Driver(disk), registration);
     assert!(!attached().contains(bdf));
+    // From the install to the stop: every submit, the reservation commands among them, names that namespace
+    // on that one queue; the controller was connected once; and the store holds the one bump.
+    let submits = SCRIPT.with_borrow(|script| script.submits.clone());
+    assert!(
+        (submits.iter()).all(|submit| submit.ns == namespace && Some(submit.qpair) == queue),
+        "every submit from the install to the stop stands under the staged controller's handles"
+    );
+    let connects = calls()
+        .iter()
+        .filter(|call| **call == Call::Connect)
+        .count();
+    assert_eq!((connects, committed(&records)), (1, taken()));
 }
 
 /// A notice of changed namespace facts, raised in an idle view period: the wait polls nothing, so the notice

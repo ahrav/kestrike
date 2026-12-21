@@ -191,7 +191,7 @@ pub(super) struct Script {
     pub(super) cursors: Vec<u32>,
     /// `looked_up` records the returned handle address and the input controller address, in that order, for the last
     /// successful namespace lookup.
-    looked_up: Option<(usize, usize)>,
+    pub(super) looked_up: Option<(usize, usize)>,
     /// The host identifier each Get Features completion writes into its payload.
     pub(super) feature_host_id: [u8; 16],
     /// The raw status word of each Get Features completion.
