@@ -37,6 +37,7 @@ use super::requests::RequestId;
 use super::rules::{Chain, Effect, MANIFEST, Message, Rule, Selector};
 use crate::failover::route::HighWater;
 
+mod narrow;
 mod session_limits;
 mod sessions;
 
@@ -102,6 +103,14 @@ pub(super) enum Plant {
     ExponentKept,
     /// A get the caller's cancel ended is weighed as one the engine's wait ended.
     CancelAsWait,
+    /// Every turn steps the whole table and none is narrow. This is no defect: it is the reference a narrow turn's results are held to.
+    WholeTable,
+    /// A narrow turn does not step the operations whose GET a received frame named.
+    NamedSkipped,
+    /// A narrow turn does not step the operations at or past their deadline.
+    DueSkipped,
+    /// A turn under a standing session is narrow whatever the engine's count of decided GETs reads.
+    CountUnread,
 }
 
 thread_local! {

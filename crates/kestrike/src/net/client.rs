@@ -40,6 +40,7 @@ use super::frame::{
     Direction, Frame, Header, Kind, MAX_SLOT_CAP, MAX_WINDOW, Status, encode, encode_with_body_crc,
     mac_input_for, parse, seal,
 };
+use super::namespace::Operation;
 use super::ownership::{OwnershipBody, Shard};
 use super::packet::{PacketLease, PacketPool};
 use super::requests::{RequestId, RequestTable};
@@ -238,6 +239,8 @@ pub struct Client<'m, D> {
     lone_send_to_upload: bool,
     /// The request field of the last INVALIDATE sent.
     invalidate_request: u64,
+    /// The request-table slot of the live GET each GET response frame of the last poll's receive batch routed to, once a frame, in arrival order: the slots whose GETs that batch may have moved. A frame that routes to no live GET adds none. At most `batch` of them, kept between polls at that capacity.
+    touched: Vec<u16>,
     /// The client retains up to [`INVALIDATED_INBOX`] INVALIDATED acknowledgments until [`Client::take_invalidated`] consumes them.
     invalidated: VecDeque<Invalidated>,
 }
@@ -315,7 +318,8 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
                 + size_of::<Received>()
                 + HEADER_LEN
                 + size_of::<Asked>()
-                + size_of::<Staged>())
+                + size_of::<Staged>()
+                + size_of::<u16>())
             + INVALIDATED_INBOX * size_of::<Invalidated>();
         staged.charge(scratch_bytes).map_err(ClientError::Budget)?;
         let mut requests = ClientRequests::new(memory.requests, memory.releases, &mut staged)
@@ -353,6 +357,7 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
             refused: AdmissionRefusals::default(),
             lone_send_to_upload: true,
             invalidate_request: 0,
+            touched: Vec::with_capacity(batch),
             invalidated: VecDeque::with_capacity(INVALIDATED_INBOX),
         })
     }
@@ -677,6 +682,16 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
         self.fetch.outcome(&self.requests, id)
     }
 
+    /// The request-table slots of the live GETs that the GET response frames of the last poll's receive batch routed to, a slot once for each frame, each the slot of the handle the GET's caller holds: every GET that batch gave a fragment or decided stands at one of them. A GET that a timer, a route, a session's end or a call of this client decided stands at none, and [`decided`](Self::decided) counts it.
+    pub(super) fn touched(&self) -> &[u16] {
+        &self.touched
+    }
+
+    /// The GETs the fetch core has decided over the client's life, by whichever decider.
+    pub(super) fn decided(&self) -> u64 {
+        self.fetch.decided()
+    }
+
     /// GET `id`'s terminal observation once its outcome is decided.
     pub fn terminal(&self, id: RequestId) -> Option<Terminal> {
         self.fetch.terminal(&self.requests, id)
@@ -717,6 +732,7 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
     /// The turn [`poll`](Self::poll) describes, counted into `report`. `poll` is the `#[inline]` wrapper that builds the report, so in a caller that inlines it the report lives in the caller's frame and the turn fills it there.
     fn turn(&mut self, now_us: u64, report: &mut PollReport) {
         let decided = self.fetch.decided();
+        self.touched.clear();
         self.fetch.begin(now_us);
         self.refused_retry_us = None;
         self.fetch.expire(&mut self.requests, now_us);
@@ -787,6 +803,7 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
             bootstrap_due_us,
             bootstrap_sent,
             invalidated,
+            touched,
             routes,
             shard,
             route_slot,
@@ -807,6 +824,7 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
             bootstrap_due_us,
             bootstrap_sent,
             invalidated,
+            touched,
             routes: routes.as_ref(),
             shard,
             route_slot,
@@ -1265,6 +1283,7 @@ struct Inbox<'c, 'm> {
     bootstrap_due_us: &'c mut u64,
     bootstrap_sent: &'c mut u64,
     invalidated: &'c mut VecDeque<Invalidated>,
+    touched: &'c mut Vec<u16>,
     routes: &'c ShardRoutes,
     shard: &'c mut Option<Shard>,
     route_slot: &'c mut Option<usize>,
@@ -1398,6 +1417,9 @@ impl<'m> Inbox<'_, 'm> {
                 let Some(session) = self.admit_response(frame) else {
                     return Taken::Dropped;
                 };
+                // The frame's wire ID names a slot of the peer's wire namespace; the list holds the table's slot of the live GET it routes to, the slot of the handle the GET's caller holds. One receive batch holds at most `batch` frames, the list's capacity.
+                let named = (self.requests).route(session.peer, header.request, Operation::Get);
+                self.touched.extend(named.map(RequestId::slot));
                 match header.kind {
                     Kind::Start => self.fetch.start(self.requests, session, &header, now_us),
                     Kind::Data => {

@@ -1022,16 +1022,21 @@ struct Driven {
 /// The polling side of one runtime: the operations the driver holds for the table's entries, and the turn that moves requests in and terminals out.
 pub(crate) struct Polling {
     driven: Box<[Option<Driven>]>,
+    /// For each entry of the driver's table, the entry of `driven` whose request last held an operation there; a reader checks the request it names.
+    held_at: Box<[u32]>,
+    /// The requests `driven` holds.
+    outstanding: u32,
     work: Vec<Work>,
     reports: Vec<Report>,
     idle_sleep_us: u64,
 }
 
 impl Polling {
-    /// The bytes the allocator is asked for the polling side of a table of `entries`: one record of a driven request for each entry, and the room of the two vectors a turn fills, its work at twice the entries and its reports at three times. `None` where the count cannot be formed.
+    /// The bytes the allocator is asked for the polling side of a table of `entries`: one record of a driven request for each entry with its place by the driver's entry, and the room of the two vectors a turn fills, its work at twice the entries and its reports at three times. `None` where the count cannot be formed.
     pub(crate) fn bytes(entries: u32) -> Option<usize> {
         let entries = entries as usize;
-        let driven = entries.checked_mul(size_of::<Option<Driven>>())?;
+        let driven =
+            entries.checked_mul(size_of::<Option<Driven>>().checked_add(size_of::<u32>())?)?;
         let work = (entries.checked_mul(2))?.checked_mul(size_of::<Work>())?;
         let reports = (entries.checked_mul(3))?.checked_mul(size_of::<Report>())?;
         driven.checked_add(work)?.checked_add(reports)
@@ -1058,6 +1063,8 @@ impl Polling {
         let entries = entries as usize;
         Ok(Self {
             driven: (0..entries).map(|_| None).collect(),
+            held_at: vec![0; entries].into_boxed_slice(),
+            outstanding: 0,
             work: Vec::with_capacity(2 * entries),
             reports: Vec::with_capacity(3 * entries),
             idle_sleep_us,
@@ -1068,6 +1075,7 @@ impl Polling {
     #[cfg(test)]
     pub(crate) fn allocated(&self) -> usize {
         self.driven.len() * size_of::<Option<Driven>>()
+            + self.held_at.len() * size_of::<u32>()
             + self.work.capacity() * size_of::<Work>()
             + self.reports.capacity() * size_of::<Report>()
     }
@@ -1124,7 +1132,9 @@ impl Polling {
                             continue;
                         }
                     };
-                    self.driven[started.entry as usize] = Some(Driven {
+                    self.held_at[id.entry() as usize] = started.entry;
+                    // The table hands out a start for an entry only once this side reported the retirement of the entry's request before it, so the place is vacant; the count rises only where it is.
+                    let before = self.driven[started.entry as usize].replace(Driven {
                         started,
                         id,
                         admitted: false,
@@ -1134,6 +1144,7 @@ impl Polling {
                         #[cfg(test)]
                         kept,
                     });
+                    self.outstanding += u32::from(before.is_none());
                 }
                 Work::Cancel { started } => {
                     // ONE ANSWER A START, UNDER THE START'S KEY: a cancel names the start whose key it carries, and no later request of its entry.
@@ -1148,36 +1159,27 @@ impl Polling {
             }
         }
         let due_us = driver.turn(now_us);
-        let mut outstanding = false;
-        for slot in &mut self.driven {
-            let Some(driven) = slot else { continue };
-            let started = driven.started;
-            #[cfg(test)]
-            let started = stale(started);
-            if !driven.ended {
-                if !driven.admitted
-                    && let Some(admitted_us) = driver.admitted_us(driven.id)
-                {
-                    driven.admitted = true;
-                    self.reports.push(Report::Admitted {
-                        started: driven.started,
-                        admitted_us,
-                    });
-                }
-                if let driver::Taken::Done(terminal) = driver.take(driven.id) {
-                    #[cfg(test)]
-                    let terminal = rebuffered(stamped(terminal, driven.asked));
-                    driven.ended = true;
-                    self.reports.push(Report::Ended { started, terminal });
+        // A NARROW TURN IS READ NARROWLY: behind a turn that stepped the whole table every driven request is read. Behind a narrow one the driver lists the entries of its table that moved, and the request found at such an entry's place is read where its own handle names that entry: a place can name a later request of another entry.
+        match driver.moved().map(<[u32]>::len) {
+            None => {
+                for at in 0..self.driven.len() {
+                    self.read(driver, at);
                 }
             }
-            if driven.ended && driver.retired(driven.id) {
-                self.reports.push(Report::Retired { started });
-                *slot = None;
-            } else {
-                outstanding = true;
+            Some(moved) => {
+                for nth in 0..moved {
+                    // The reads below change the driver's table and leave its list as the turn wrote it.
+                    let Some(&entry) = driver.moved().and_then(|moved| moved.get(nth)) else {
+                        break;
+                    };
+                    let at = self.held_at[entry as usize] as usize;
+                    if (self.driven[at].as_ref()).is_some_and(|driven| driven.id.entry() == entry) {
+                        self.read(driver, at);
+                    }
+                }
             }
         }
+        let outstanding = self.outstanding > 0;
         // A TURN'S COUNTERS STAND AHEAD OF ITS TERMINALS: the engine's counters as this turn left them are recorded first, with the starts the table would not take back, so a caller that holds a completion this turn publishes reads counters that hold the turn.
         shell.report(driver.counters(), unreturned);
         // ONE ANSWER A START, UNDER THE START'S KEY: the table refuses none of a turn that reports each start once, and takes back every start this turn returned.
@@ -1194,6 +1196,38 @@ impl Polling {
         };
         let within = now_us.saturating_add(period);
         Some(due_us.map_or(within, |due_us| due_us.min(within)))
+    }
+
+    /// Reads what the driver holds for the request at `at` of the driven requests, if one stands there, into this turn's reports: its admission once, its terminal once, and its retirement, which vacates the place.
+    fn read<'m, D: Datagrams<'m>>(&mut self, driver: &mut Driver<'m, D>, at: usize) {
+        let Some(driven) = &mut self.driven[at] else {
+            return;
+        };
+        let started = driven.started;
+        #[cfg(test)]
+        let started = stale(started);
+        if !driven.ended {
+            if !driven.admitted
+                && let Some(admitted_us) = driver.admitted_us(driven.id)
+            {
+                driven.admitted = true;
+                self.reports.push(Report::Admitted {
+                    started: driven.started,
+                    admitted_us,
+                });
+            }
+            if let driver::Taken::Done(terminal) = driver.take(driven.id) {
+                #[cfg(test)]
+                let terminal = rebuffered(stamped(terminal, driven.asked));
+                driven.ended = true;
+                self.reports.push(Report::Ended { started, terminal });
+            }
+        }
+        if driven.ended && driver.retired(driven.id) {
+            self.reports.push(Report::Retired { started });
+            self.driven[at] = None;
+            self.outstanding -= 1;
+        }
     }
 
     /// The planted stop: publishes `NotStarted` for each put the driver holds with no terminal, over the buffer the put's start came with, which this side kept aside.

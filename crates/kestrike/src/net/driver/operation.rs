@@ -159,6 +159,13 @@ pub struct OperationId {
     pub(super) generation: u64,
 }
 
+impl OperationId {
+    /// The entry of the driver's table the operation holds, which [`Driver::moved`](super::Driver::moved) names.
+    pub(crate) fn entry(self) -> u32 {
+        self.entry
+    }
+}
+
 /// A `Complete` get's object, as the engine's manifest gave it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Object {
@@ -391,6 +398,26 @@ impl Operation {
     /// The time of the turn whose engine call admitted the operation, once one did: the instant of the saved admission, as the terminal carries it.
     pub(super) fn admitted_us(&self) -> Option<u64> {
         self.admission.map(|admitted| admitted.now_us)
+    }
+
+    /// Whether a turn's step leaves the operation as it stands unless the turn's time reached its deadline or its poll received a frame of its GET: it is pending and not cancelled, and it waits in its entry or the engine holds its GET. The step of such an operation takes the fragments its GET received, ends it once the engine decided the GET, and does nothing else; a GET moves only by a frame that names it or by a decision the engine counts.
+    pub(super) fn quiet(&self) -> bool {
+        self.pending()
+            && !self.cancelled
+            && matches!(self.engine, Engine::Idle | Engine::Get { .. })
+    }
+
+    /// The deadline of the operation.
+    pub(super) fn deadline_us(&self) -> u64 {
+        self.deadline_us
+    }
+
+    /// The engine's GET of the operation, while the engine holds one for it.
+    pub(super) fn get(&self) -> Option<RequestId> {
+        match self.engine {
+            Engine::Get { id, .. } => Some(id),
+            _ => None,
+        }
     }
 
     /// Whether the entry's record may be removed: the terminal was taken and the engine's request retired.

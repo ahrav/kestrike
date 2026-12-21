@@ -3,7 +3,8 @@
 //! Invariants owned by this module:
 //!
 //! - CALLER-DRIVEN: the driver reads no clock, starts no thread and touches no device. The caller passes the time to every call that needs one, the boot-nonce source and the key function at construction, and calls [`Driver::turn`] in its own loop.
-//! - BOUNDED: the table's entries and its waiting queue are allocated at construction and charged to the caller's budget with the client's request table and the client; a refused construction leaves the budget unchanged. A submit, a cancel, a take and a turn allocate nothing, and a full table refuses a submit. An entry whose count of operations reached its last value retires with its operation and takes no other.
+//! - BOUNDED: the table's entries, its waiting queue and its index are allocated at construction and charged to the caller's budget with the client's request table and the client; a refused construction leaves the budget unchanged. A submit, a cancel, a take and a turn allocate nothing, and a full table refuses a submit. An entry whose count of operations reached its last value retires with its operation and takes no other.
+//! - A NARROW TURN STEPS WHAT MOVED: a turn steps an operation where its step can change something, and its result is the result of a step of every operation. An operation is quiet while it is pending, not cancelled, and either waits in its entry or has its GET in the engine: the step of a quiet operation before its deadline takes the fragments its GET received and ends it once the engine decided the GET, and does nothing else. The engine gives a GET a fragment or a decision by a frame that names the GET's request slot, which the client lists for each poll, or by a decision of its own, a timer's, a route's, a session's end or a call's, each of which its count of decided GETs holds. So under a session that stood active through the turn's poll, where that count rose since the last turn's step by exactly the quiet operations among those listed below whose GET now stands decided, the turn steps, in entry order, the operations that are not quiet, those at or past their deadline and those whose GET stands at a slot the poll's frames named. Every other turn steps the whole table, as does the pass behind an activation and the one behind an unsent INVALIDATE. The index that finds them holds each pending operation's deadline and each operation that is not quiet; it follows every submit, cancel, step, offer and acknowledgment, and a turn that stepped the whole table builds it again from the table. A take ends no pending operation and engages none, so it leaves the index as it stands: the entry of a removed operation leaves the engaged ones in the next turn's pass.
 //! - EVERY OPERATION ENDS ONCE: a submitted operation gets exactly one [`Terminal`], written by the first turn at or after its deadline at the latest, and a terminal stays as written. [`Counters::late_results`] counts the results dropped behind one.
 //! - A put is begun with the engine at most once. One a send call was offered a frame of ends `Expired` or in the outcome the engine settled, `Unknown` where no reply settled it.
 //! - An invalidate ends `Acknowledged` only on the INVALIDATED that names the request field its own engine call returned with the key and the interval it sent, taken no later than the turn that takes the next session's activating READY, which under CONFIRM UNCHALLENGED, the premise below, ends every invalidate sent before it. The engine's INVALIDATED names no session, so within that one turn the tie to the session of the call rests on the owner, which seals each INVALIDATED under the session of its INVALIDATE, and on the engine's request fields, which never repeat over the client's life.
@@ -32,8 +33,10 @@ use super::auth::{EntropyError, KeyEntry};
 use super::client::{AdmissionRefusals, Client, ClientMemory, SessionState};
 use super::datagram::Datagrams;
 use super::fetch::FetchReport;
+use super::requests::RequestId;
 
 mod config;
+mod index;
 mod operation;
 mod policy;
 pub(crate) mod table;
@@ -49,6 +52,7 @@ use super::client::Invalidated;
 #[cfg(test)]
 use super::driver_tests::{Plant, planted};
 pub use config::{DriverConfig, DriverError, DriverMemory, KeyFunction};
+use index::Index;
 pub use operation::{
     Limits, Object, OperationId, Outcome, Refusal, Refused, Request, Submit, Taken, Terminal,
 };
@@ -93,6 +97,8 @@ pub struct Driver<'m, D> {
     operations: Records<Operation>,
     /// The entries whose operations wait for the engine to admit them, in submit order. A turn's last pass over it keeps exactly those, so it never holds an entry twice and never grows past the table.
     waiting: VecDeque<u32>,
+    /// What a turn finds its operations by: the deadlines, the operations every turn steps, and the entry behind each GET slot.
+    index: Index,
     bounds: Bounds,
     /// The session policy's record of the one peer, which holds the session generation.
     record: Record,
@@ -135,6 +141,9 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
             .saturating_add(entries.saturating_mul(size_of::<u32>()));
         staged.charge(table).map_err(DriverError::Budget)?;
         let requests = (memory.endpoint.request_table(&mut staged)).map_err(DriverError::Budget)?;
+        // The index over the table, sized by the table, the engine's request slots and one receive batch.
+        let (slots, batch) = (requests.slots(), config.client.batch);
+        (staged.charge(Index::bytes(config.entries, slots, batch))).map_err(DriverError::Budget)?;
         let memory = ClientMemory {
             receive: memory.receive,
             releases: memory.releases,
@@ -159,6 +168,7 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
             key_function: config.key_function,
             operations: Records::new(config.entries),
             waiting: VecDeque::with_capacity(entries),
+            index: Index::new(config.entries, slots, batch),
             bounds,
             record: Record::START,
             accepted: 0,
@@ -195,12 +205,18 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
             unreachable!("a free entry takes the operation")
         };
         self.waiting.push_back(entry);
+        note(&mut self.index, &self.operations, entry);
         Ok(OperationId { entry, generation })
     }
 
     /// Cancels operation `id`, a handle of this driver, and returns whether this call did: true for an operation with no terminal that no earlier call cancelled. The next turn acts on it, after its poll and behind its deadline: at or after the deadline the operation ends `Expired`; else a get or an invalidate ends `Cancelled`, where an invalidate the engine had sent may have applied, a put the engine has not admitted ends `NotStarted`, and a put the engine holds, whose BEGIN that poll may still send, ends in the outcome the engine settles, or `Expired` at its deadline. The engine sends a PUT CANCEL only for a put it has not settled and a send call was offered a frame of: a put it had settled keeps that outcome, one no send call was offered a frame of ends `NotStarted` at once, and any other ends as a reply of the owner settles it, or `Unknown` where none does, whether or not the transport took its PUT CANCEL.
     pub fn cancel(&mut self, id: OperationId) -> bool {
-        (self.operations.get_mut(id.entry, id.generation)).is_some_and(Operation::cancel)
+        let marked =
+            (self.operations.get_mut(id.entry, id.generation)).is_some_and(Operation::cancel);
+        if marked {
+            note(&mut self.index, &self.operations, id.entry);
+        }
+        marked
     }
 
     /// Reads and removes the terminal of operation `id`, a handle of this driver: the handle of another driver is read as one of this driver's own. The entry takes another operation once the terminal was taken and the engine's request retired, which a later turn may complete; an entry whose count of operations stands at its last value takes none and retires.
@@ -215,6 +231,11 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
         taken
     }
 
+    /// The entries of the table whose operations the last turn may have moved, where that turn was narrow: each entry whose operation it admitted, ended, retired or removed is listed, some more than once, beside others it left as they stood. `None` behind a turn that stepped the whole table, and ahead of the first turn: any operation may have moved. A caller that reads its operations' admissions, terminals and retirements behind each turn reads those of the listed entries alone, by [`OperationId::entry`]; a cancel, a submit and a take between two turns move what the next turn then lists.
+    pub fn moved(&self) -> Option<&[u32]> {
+        (!self.index.whole).then_some(&self.index.moved)
+    }
+
     /// The time of the turn whose engine call admitted operation `id`, a handle of this driver, for an invalidate the turn in which the transport took its INVALIDATE: `None` while the engine has not admitted the operation, and for a handle that names no operation of the table. A caller that publishes an admission ahead of the terminal reads it here; the terminal carries the same time.
     pub fn admitted_us(&self, id: OperationId) -> Option<u64> {
         (self.operations.get(id.entry, id.generation)).and_then(Operation::admitted_us)
@@ -225,7 +246,7 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
         self.operations.get(id.entry, id.generation).is_none()
     }
 
-    /// One turn at `now_us`, which is at or after the time of every earlier call: polls the client; gives the session policy what the poll showed, a datagram it accepted, then an activating READY, which starts the next session generation, or the engine's state `Failed` or `Opening`; steps every operation in entry order (its deadline, a cancel, the engine's progress and outcome, what its ended engine request shows the policy, the retirement of that request); matches the INVALIDATED frames the poll received; ends `Failed`, under CONFIRM UNCHALLENGED of the module's invariants, the invalidates sent before the activating READY the poll took that none of its INVALIDATEDs acknowledged; offers each waiting operation to the engine in submit order, an invalidate only while no sent invalidate of its key and interval is pending, and gives the policy what each refusal shows; where an INVALIDATE stays unsent behind its offer, reads every operation's engine outcome once more, and what an ending decided there shows the policy; and gives the policy the passed time last, so a datagram the poll accepted or a READY it took is weighed ahead of a deadline that came in the same turn. A session the policy opens in a turn has its HELLO offered to the transport in the next turn's poll, where the engine queued one: an opening the session table refuses, at a retired peer or a spent bootstrap sequence, queues no HELLO and leaves the engine's state `Failed`.
+    /// One turn at `now_us`, which is at or after the time of every earlier call: polls the client; gives the session policy what the poll showed, a datagram it accepted, then an activating READY, which starts the next session generation, or the engine's state `Failed` or `Opening`; steps in entry order every operation whose step can change something, as A NARROW TURN STEPS WHAT MOVED states, or the whole table (its deadline, a cancel, the engine's progress and outcome, what its ended engine request shows the policy, the retirement of that request); matches the INVALIDATED frames the poll received; ends `Failed`, under CONFIRM UNCHALLENGED of the module's invariants, the invalidates sent before the activating READY the poll took that none of its INVALIDATEDs acknowledged; offers each waiting operation to the engine in submit order, an invalidate only while no sent invalidate of its key and interval is pending, and gives the policy what each refusal shows; where an INVALIDATE stays unsent behind its offer, reads every operation's engine outcome once more, and what an ending decided there shows the policy; and gives the policy the passed time last, so a datagram the poll accepted or a READY it took is weighed ahead of a deadline that came in the same turn. A session the policy opens in a turn has its HELLO offered to the transport in the next turn's poll, where the engine queued one: an opening the session table refuses, at a retired peer or a spent bootstrap sequence, queues no HELLO and leaves the engine's state `Failed`.
     ///
     /// Returns the earliest time the driver knows a turn has work that no arriving datagram brings, where a time at or before `now_us`, the engine's 0 among them, means at once: the engine's own deadline, which is 0 while a HELLO waits to leave behind a poll whose transport refused no send, and else the retry time of the refused send; the deadline of each operation with no terminal; the policy's next-open time, the abandonment of its opening in flight or its silence deadline; and `now_us` while an ended request waits to retire, where an INVALIDATE this turn offered stayed unsent, in a turn in which the policy opened a session, whatever retry time a send that the poll's transport refused left in the engine, and behind a poll that received a datagram, whether or not the client accepted it, since one poll makes one receive call and the transport may hold more than that call returned. An invalidate that waits behind a pending one of its key and interval asks for no turn of its own: the turn that ends the pending one offers it. `None` when the driver knows of no such time. The returned time is no bound on the caller's sleep. The driver sees no datagram that stands behind a receive that returned none, which a receive that failed, would block or dropped every frame it took does; it sees no return by the device of a source slot a put waits for or of a receive buffer a get waits for; and it sees no change another holder makes to the shard routes its client shares, which ends the session's gets and puts at the next poll once the route stops admitting the session's tenure. A level-triggered readiness read of the transport shows the first of the three and neither of the others, so the caller keeps that read and, where its device returns capacity with no datagram or another holder can change its shard routes, also turns again within a period of its own. A submit or a cancel behind the turn gives the next turn work at once, whatever time this one returned.
     pub fn turn(&mut self, now_us: u64) -> Option<u64> {
@@ -262,23 +283,47 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
         let high = self.operations.high_water();
         // Whether a sent invalidate is pending, read behind each step and each offer, and whether an INVALIDATE this turn offered stayed unsent.
         let (mut sent, mut unsent) = (false, false);
-        for at in 0..high {
-            let Some((_, operation)) = self.operations.slot_mut(at) else {
-                continue;
+        self.index.moved.clear();
+        // A NARROW TURN STEPS WHAT MOVED: under a session that stood active through the poll, where every GET the engine decided since the last step is one this turn visits, the step runs over the engaged operations, the due ones and those whose GET a received frame named, in entry order; the step of every other operation would leave it as it stands. Any other turn steps the whole table.
+        let mut narrow = began == SessionState::Active
+            && self.client.state() == SessionState::Active
+            && self.narrowed(now_us);
+        #[cfg(test)]
+        {
+            narrow &= !planted(Plant::WholeTable);
+        }
+        let steps = if narrow {
+            self.index.visit.len()
+        } else {
+            high as usize
+        };
+        for step in 0..steps {
+            let at = if narrow {
+                self.index.visit[step]
+            } else {
+                step as u32
             };
-            let (dropped, shown) = operation.advance(&mut self.client, turn);
-            self.late_results += u64::from(dropped);
-            sent |= operation.invalidation().is_some();
-            if operation.released() {
-                self.operations.remove(at);
+            if let Some((_, operation)) = self.operations.slot_mut(at) {
+                let (dropped, shown) = operation.advance(&mut self.client, turn);
+                self.late_results += u64::from(dropped);
+                sent |= operation.invalidation().is_some();
+                if operation.released() {
+                    self.operations.remove(at);
+                }
+                if let Some(shown) = shown {
+                    opened |= self.signal(shown, now_us);
+                }
             }
-            if let Some(shown) = shown {
-                opened |= self.signal(shown, now_us);
+            if narrow {
+                note(&mut self.index, &self.operations, at);
             }
         }
+        // A GET decided behind this point, by an offer of this turn or between two turns, is none the next turn's poll decided, and that turn steps the whole table.
+        self.index.decided = self.client.decided();
         self.acknowledge(now_us);
         // The acknowledgments come first, the offers last: every invalidate still sent and pending here went out before the READY this poll took, and no INVALIDATED the engine admitted ahead of that READY named it.
         if activated {
+            narrow = false;
             for at in 0..high {
                 if let Some((_, operation)) = self.operations.slot_mut(at) {
                     operation.outlive(now_us);
@@ -292,8 +337,8 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
                 && live(at).is_some_and(|new| {
                     new.unsent() && (0..high).filter_map(live).any(|out| out.defers(new))
                 });
-            deferred
-                || (self.operations.slot_mut(at)).is_some_and(|(_, operation)| {
+            deferred || {
+                let waits = (self.operations.slot_mut(at)).is_some_and(|(_, operation)| {
                     let (waits, shown) = operation.offer(&mut self.client, self.limits, turn);
                     unsent |= operation.unsent();
                     sent |= operation.invalidation().is_some();
@@ -307,10 +352,18 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
                         );
                     }
                     waits
-                })
+                });
+                // An operation that still waits stands as it stood; one the offer admitted or ended left the queue.
+                if !waits {
+                    note(&mut self.index, &self.operations, at);
+                    self.index.moved.push(at);
+                }
+                waits
+            }
         });
         // An INVALIDATE the engine did not send may have spent the session's send sequence, which ends the session's gets and puts inside the engine behind this turn's step: each is read once more, and what its ending shows the session policy with it.
         if unsent {
+            narrow = false;
             for at in 0..high {
                 let shown = (self.operations.slot_mut(at))
                     .and_then(|(_, operation)| operation.settle(&mut self.client, turn));
@@ -321,9 +374,33 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
         }
         // The passed time comes last, behind everything the turn read.
         opened |= self.signal(Signal::Tick, now_us);
-        let wakes = self
-            .each()
-            .filter_map(|operation| operation.wake_us(now_us));
+        // The pending operations' deadlines and, for each ended one whose engine request waits to retire, this turn's time: read from the index behind a narrow turn, and from the whole table, which the index is then built from again, behind any other.
+        self.index.whole = !narrow;
+        let wakes = if narrow {
+            let Index { moved, visit, .. } = &mut self.index;
+            moved.extend_from_slice(visit);
+            let operations = &self.operations;
+            let live = |at| operations.get(at, operations.generation_of(at)?);
+            (self.index).keep(|at| live(at).is_some_and(|operation| !operation.quiet()));
+            let engaged = (self.index.engaged.iter())
+                .filter_map(|&at| live(at)?.wake_us(now_us))
+                .min();
+            self.index
+                .deadlines
+                .least()
+                .into_iter()
+                .chain(engaged)
+                .min()
+        } else {
+            let wakes = (self.each())
+                .filter_map(|operation| operation.wake_us(now_us))
+                .min();
+            self.index.reset();
+            for at in 0..high {
+                note(&mut self.index, &self.operations, at);
+            }
+            wakes
+        };
         // One poll makes one receive call, and a transport promises no empty queue behind a call that returned datagrams, whether or not the client accepted any of them. One that returned none proves no empty queue either, and that wait is the caller's to bound.
         let more = (report.received > 0).then_some(now_us);
         self.client
@@ -336,6 +413,43 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
             .chain(self.record.wake_us(&self.bounds))
             .chain(wakes)
             .min()
+    }
+
+    /// Lists in the index, in entry order and each once, the operations a narrow turn at `now_us` steps: the engaged ones, those whose deadline is at or before `now_us`, and each whose engine GET stands at a request slot that a frame of the poll's receive batch named. Returns whether those are all a step would move: whether every GET the engine decided since the last turn's step is the GET of a quiet operation listed here, each of which this turn's step then ends.
+    fn narrowed(&mut self, now_us: u64) -> bool {
+        let Self {
+            index,
+            operations,
+            client,
+            ..
+        } = self;
+        let live = |at| operations.get(at, operations.generation_of(at)?);
+        index.visit.clear();
+        index.visit.extend_from_slice(&index.engaged);
+        #[cfg(test)]
+        let (due, named) = (!planted(Plant::DueSkipped), !planted(Plant::NamedSkipped));
+        #[cfg(not(test))]
+        let (due, named) = (true, true);
+        if due {
+            index.deadlines.due(now_us, &mut index.visit);
+        }
+        for &slot in client.touched().iter().filter(|_| named) {
+            let named = index.behind(slot).filter(|&at| {
+                live(at).is_some_and(|operation| operation.get().map(RequestId::slot) == Some(slot))
+            });
+            index.visit.extend(named);
+        }
+        index.visit.sort_unstable();
+        index.visit.dedup();
+        let decided = (index.visit.iter())
+            .filter_map(|&at| live(at).filter(|operation| operation.quiet())?.get())
+            .filter(|&id| client.terminal(id).is_some())
+            .count();
+        #[cfg(test)]
+        if planted(Plant::CountUnread) {
+            return true;
+        }
+        client.decided() - index.decided == decided as u64
     }
 
     /// Gives the session policy `shown` at `now_us`, and returns whether its decision opened a session.
@@ -425,7 +539,30 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
                 Some(operation) => operation.acknowledge(now_us),
                 None => self.late_results += 1,
             }
+            if let Some((at, _)) = named {
+                note(&mut self.index, &self.operations, at);
+            }
         }
+    }
+}
+
+/// Brings the index to entry `at` as the table holds it: its deadline while its operation is pending, the entry behind its engine GET, and its place among the engaged operations once it is not quiet. An entry leaves the engaged operations in the turn's own pass over them.
+fn note(index: &mut Index, operations: &Records<Operation>, at: u32) {
+    let live = (operations.generation_of(at)).and_then(|generation| operations.get(at, generation));
+    let Some(operation) = live else {
+        index.deadlines.clear(at);
+        return;
+    };
+    if operation.pending() {
+        index.deadlines.set(at, operation.deadline_us());
+    } else {
+        index.deadlines.clear(at);
+    }
+    if let Some(id) = operation.get() {
+        index.hold(id.slot(), at);
+    }
+    if !operation.quiet() {
+        index.engage(at);
     }
 }
 
