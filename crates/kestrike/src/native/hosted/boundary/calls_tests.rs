@@ -801,12 +801,30 @@ fn a_stop_spends_its_runtime_once_and_the_handle_s_calls_stay_behind_it() {
     assert_eq!(handle(runtime, asked.out()), REFUSED);
     assert!(asked.untouched());
 
-    let mut after = 0;
-    assert_eq!(now_us(token, &mut after), OK);
-    let latest = direct.now_us();
+    // Behind the stop the clock runs on. The boundary's first reading there is the one a frozen clock would keep, so the handle's own clock is read until it stands above a reading of its own behind that one, and the boundary's second reading stands between two of the handle's.
+    let mut first = 0;
+    assert_eq!(now_us(token, &mut first), OK);
+    let reading = direct.now_us();
+    let waited = Instant::now();
+    let floor = loop {
+        let now_us = direct.now_us();
+        if now_us > reading {
+            break now_us;
+        }
+        let late = waited.elapsed() >= PROMPT;
+        assert!(!late, "the handle's clock runs on behind the stop");
+        std::hint::spin_loop();
+    };
+    let mut second = 0;
+    assert_eq!(now_us(token, &mut second), OK);
+    let ceiling = direct.now_us();
     assert!(
-        before <= after && after <= latest,
-        "the clock behind the stop is the handle's own: {before}, {after}, {latest}"
+        before <= first && first <= reading,
+        "the clock behind the stop is the handle's own: {before}, {first}, {reading}"
+    );
+    assert!(
+        floor <= second && second <= ceiling,
+        "the clock behind the stop runs on: {floor}, {second}, {ceiling}"
     );
     let mut record = sentinel::<CountersRecord>();
     assert_eq!(counters(token, COUNTERS, &mut record), OK);
@@ -1015,6 +1033,14 @@ fn the_clock_and_the_counters_answer_while_a_stop_waits_on_its_thread() {
     let stopping = thread::spawn(move || stop(runtime, &mut sentinel::<StopReport>()));
     (at_close.recv_timeout(PROMPT)).expect("the stop closed admission and waits on its thread");
 
+    let (refuse, refused) = mpsc::channel();
+    let again = thread::spawn(move || {
+        let mut report = Untouched::<StopReport>::new();
+        let code = stop(runtime, report.out());
+        let _ = refuse.send((code, report.untouched()));
+    });
+    let twice = refused.recv_timeout(PROMPT);
+
     let (answer, answered) = mpsc::channel();
     let reading = thread::spawn(move || {
         let (mut now, mut record) = (0, sentinel::<CountersRecord>());
@@ -1026,8 +1052,14 @@ fn the_clock_and_the_counters_answer_while_a_stop_waits_on_its_thread() {
     });
     let codes = answered.recv_timeout(PROMPT);
     let _ = release.send(());
+    let nothing = Ok((REFUSED, true));
+    assert_eq!(
+        twice, nothing,
+        "a second stop is refused while the first waits"
+    );
     assert_eq!(codes, Ok((OK, OK)), "both answered while the stop waited");
     assert_eq!(stopping.join().expect("the stopping thread ends"), OK);
+    again.join().expect("the second stop's thread ends");
     reading.join().expect("the reading thread ends");
 }
 
