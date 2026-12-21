@@ -401,7 +401,7 @@ fn loaded() -> Loaded {
     let runtime = roomy(&gate);
     let handle = runtime.handle();
     let before = first_sends(&handle);
-    gate.stall();
+    let _shut = gate.stall();
     let loaded = thread::scope(|scope| {
         let load = scope.spawn(|| Loaded::begin(&handle, SEED, 1, LIMIT));
         let began = Instant::now();
@@ -483,7 +483,7 @@ fn negative_control_a_load_the_stop_met_ahead_of_its_first_turn_fails_the_reply(
     let gate: Arc<Gate> = Arc::default();
     let runtime = roomy(&gate);
     let handle = runtime.handle();
-    gate.stall();
+    let _shut = gate.stall();
     let object = Object::fill(SEED)[3];
     let deadline_us = handle.now_us() + 30_000_000;
     let put = lend_put(&handle, object, deadline_us).expect("the table takes the put");

@@ -343,6 +343,7 @@ pub unsafe trait Disk {
     fn pick_completions(&mut self, sink: &mut CompletionSink<'_>);
 
     /// `drained` reports whether the latest [`pick_completions`](Self::pick_completions) call proved that the device held no further completion ready at that call.
+    /// A `false` result leaves open whether the device held another ready completion at the time of the pick.
     fn drained(&self) -> bool {
         false
     }

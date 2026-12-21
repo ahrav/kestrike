@@ -12,7 +12,8 @@ use std::thread;
 
 use super::*;
 use crate::native::hosted::{
-    self, Completion, Config, Handle, Outcome, PrincipalKey, Refused, StartError, Submitted, Taken,
+    self, Completion, Config, Handle, Outcome, PrincipalKey, Refused, Slot, StartError, Submitted,
+    Taken,
 };
 use crate::native::{Stage, hosted::Stage as Hosted};
 use crate::net::ena_hardware_tests::config as dataplane;
@@ -24,8 +25,10 @@ const GETS: u64 = 100;
 const THREADS: u64 = 4;
 /// The key nothing publishes.
 const ABSENT: u8 = 0xEE;
+/// The shard the lane's test owner announces in its READY: its tenure's session is the soak store's, whose one shard record, in `crates/kestrike/src/soak/store.rs`, is of shard 1. A store with another shard fails the two cases that submit a request at their first one, which ends `OwnerUnavailable` until the patience passes.
+const OWNER_SHARD: u32 = 1;
 
-/// The hosted client's configuration for this client toward `peers`: the host-pair cases' dataplane, the fixture's client under its principal and key at the owner's key epoch, with its slot cap at the owner's share for one peer, a table of [`ENTRIES`] entries whose caps hold the put fixture's metadata and the largest record, and the product's idle sleep.
+/// The hosted client's configuration for this client toward `peers`: the host-pair cases' dataplane, the fixture's client under its principal and key at the owner's key epoch, with its slot cap at the owner's share for one peer, one slot that declares the test owner's shard for that client's endpoint, a table of [`ENTRIES`] entries whose caps hold the put fixture's metadata and the largest record, and the product's idle sleep.
 fn config(peers: &[(Ipv4Addr, u16)]) -> Config {
     let plane = dataplane(CLIENT_PORT, peers);
     let mut client = client_config(client_index());
@@ -55,6 +58,10 @@ fn config(peers: &[(Ipv4Addr, u16)]) -> Config {
         key: PrincipalKey::from_bytes(key.expect("a key of 32 bytes")),
         key_epoch: 1,
         clients: vec![client],
+        slots: vec![Slot {
+            shard: OWNER_SHARD,
+            endpoints: vec![0],
+        }],
         entries: ENTRIES,
         metadata_cap: PUT_METADATA as u32,
         body_cap: BODY_CAP as u32,

@@ -3,7 +3,9 @@
 //! The built tool `baseline-executor` by its command line: the usage fault, and each refusal that needs
 //! neither the kind's start commit nor a build. The cases of the tool's own directory hold the overlay,
 //! the build's reads and the publication over a scratch checkout, which the built tool cannot take:
-//! its one kind names a start commit that a scratch checkout does not hold.
+//! its one kind names a start commit that a scratch checkout does not hold. Two more cases start this
+//! test executable again and no tool: they hold the fixture's own Git, which starts from a cleared
+//! environment, and the part of the process they start, which it takes by its parent's token.
 
 use std::fs;
 use std::os::unix::fs::symlink;
@@ -50,8 +52,12 @@ fn refused(line: &str) -> (Option<i32>, String, String) {
     )
 }
 
-/// `git` runs Git in `top` with an identity for a commit and no configuration of the host's.
+/// `git` runs Git in `top` with an identity for a commit, in an environment cleared as [`ran`]
+/// clears its own: the test process's `PATH`, `top` as `HOME`, `GIT_CONFIG_NOSYSTEM=1` and no other
+/// variable. A variable of the test process that names an index, a work tree or a repository
+/// therefore reaches no Git of the fixture, and that Git reads no configuration of the host's.
 fn git(top: &Path, args: &[&str]) {
+    let path = std::env::var_os("PATH").expect("the test process has a PATH");
     let ran = Command::new("git")
         .arg("-C")
         .arg(top)
@@ -62,12 +68,31 @@ fn git(top: &Path, args: &[&str]) {
             "user.email=case@example.invalid",
         ])
         .args(args)
+        .env_clear()
+        .env("PATH", path)
         .env("HOME", top)
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .output()
         .expect("git starts");
     let said = String::from_utf8_lossy(&ran.stderr);
     assert!(ran.status.success(), "git {args:?}: {said}");
+}
+
+/// `initialized` makes `top` a checkout with no commit: the first of the fixture's three Git
+/// commands.
+fn initialized(top: &Path) {
+    git(top, &["init", "--quiet", "--template="]);
+}
+
+/// `committed` gives the checkout at `top` one commit that holds the file `tracked`: the second
+/// and the third of the fixture's three Git commands, `add` and `commit`.
+fn committed(top: &Path) {
+    fs::write(top.join("tracked"), "a file of the checkout\n").unwrap();
+    git(top, &["add", "tracked"]);
+    git(
+        top,
+        &["commit", "--quiet", "--message", "a commit of the case"],
+    );
 }
 
 #[test]
@@ -137,7 +162,7 @@ fn each_refusal_ahead_of_the_start_tree_is_one_line_behind_exit_1_and_writes_not
     let rootless = refused(&format!("{} is no checkout's root", top.display()));
     assert_eq!(run([tree, into], &[]), rootless);
 
-    git(&top, &["init", "--quiet", "--template="]);
+    initialized(&top);
     let unborn = run([tree, into], &[]);
     assert_eq!(
         (unborn.0, unborn.1.as_str()),
@@ -149,12 +174,7 @@ fn each_refusal_ahead_of_the_start_tree_is_one_line_behind_exit_1_and_writes_not
         "{}",
         unborn.2
     );
-    fs::write(top.join("tracked"), "a file of the checkout\n").unwrap();
-    git(&top, &["add", "tracked"]);
-    git(
-        &top,
-        &["commit", "--quiet", "--message", "a commit of the case"],
-    );
+    committed(&top);
     fs::write(top.join("untracked"), "a file Git does not track\n").unwrap();
     let unclean = run([tree, into], &[]);
     assert_eq!((unclean.0, unclean.1.as_str()), (Some(1), ""));
@@ -193,4 +213,91 @@ fn each_refusal_ahead_of_the_start_tree_is_one_line_behind_exit_1_and_writes_not
     );
     symlink("nowhere", tree).unwrap();
     assert_eq!(run([tree, into], &[]), refused(&format!("{tree} stands")));
+}
+
+/// The variable under which the case below starts this test executable again: it names the
+/// directory in which the started process runs the fixture's three Git commands. The variable
+/// alone gives a process no such part: the started process takes it only where it claims the
+/// token its parent left in that directory (`restart::started_again`), so a process that
+/// inherits the variable from another caller runs the case's own rows in scratch space of its
+/// own and writes nothing into the directory the variable names.
+const FIXTURE: &str = "KESTRIKE_TOOLS_BASELINE_EXECUTOR_FIXTURE";
+
+const INHERITED: &str =
+    "the_fixture_s_git_leaves_an_index_that_the_test_process_inherits_byte_for_byte_as_it_stood";
+
+/// The fixture's Git starts from a cleared environment, so a `GIT_INDEX_FILE` that the test process
+/// inherits reaches none of its three commands. The sentinel is the index of a second scratch
+/// repository, which names the one file of that repository's commit. A process that holds
+/// `GIT_INDEX_FILE` at the sentinel runs the fixture's `init`, `add` and `commit` in another
+/// directory; the sentinel then reads byte for byte as before, and the fixture's checkout holds an
+/// index of its own. A Git that inherited the variable would write the entry of the fixture's file
+/// into the sentinel. The cases of this crate are modules of one test executable, so the variable is
+/// set for a child alone, this executable started again for this one case: set in this process,
+/// the Git child of every other case would inherit it. The started process is the one that claims
+/// the token this case leaves in the fixture's directory ahead of the start.
+#[test]
+fn the_fixture_s_git_leaves_an_index_that_the_test_process_inherits_byte_for_byte_as_it_stood() {
+    if let Some(top) = crate::restart::started_again(FIXTURE) {
+        initialized(&top);
+        committed(&top);
+        return;
+    }
+    let scratch = made();
+    let root = fs::canonicalize(&scratch.0).unwrap();
+    let [top, other] = ["top", "other"].map(|name| {
+        let made = root.join(name);
+        fs::create_dir(&made).unwrap();
+        made
+    });
+    initialized(&other);
+    fs::write(other.join("kept"), "a file of the second repository\n").unwrap();
+    git(&other, &["add", "kept"]);
+    git(
+        &other,
+        &["commit", "--quiet", "--message", "the sentinel's commit"],
+    );
+    let sentinel = other.join(".git/index");
+    let before = fs::read(&sentinel).expect("the second repository holds an index");
+
+    let case = crate::case_id(module_path!(), INHERITED);
+    crate::restart::expect_child(&top);
+    let ran = Command::new(std::env::current_exe().expect("the test executable is known"))
+        .args(["--exact", &case, "--test-threads", "1"])
+        .env(FIXTURE, &top)
+        .env("GIT_INDEX_FILE", &sentinel)
+        .output()
+        .expect("the test executable starts");
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&ran.stdout),
+        String::from_utf8_lossy(&ran.stderr)
+    );
+    assert!(
+        fs::read(&sentinel).unwrap() == before,
+        "the fixture's Git wrote the inherited index:\n{said}"
+    );
+    assert!(
+        ran.status.success() && said.contains("test result: ok. 1 passed;"),
+        "the started process ran the fixture's three commands:\n{said}"
+    );
+    assert!(
+        !crate::restart::unclaimed(&top),
+        "the started process claimed the token of the fixture's directory:\n{said}"
+    );
+    assert!(
+        top.join(".git/index").is_file(),
+        "the fixture's checkout holds its own index"
+    );
+}
+
+/// The directory [`FIXTURE`] names holds no token here, as the directory of a caller whose
+/// environment holds the variable for another cause holds none. The started process then runs the
+/// case's own rows, in scratch space of its own, and takes no part of a started child: `passed`
+/// requires one passed test and an empty directory, and a process that ran the fixture's three
+/// Git commands there would leave a repository and the fixture's file in it.
+#[test]
+fn the_fixture_variable_over_a_directory_without_a_token_runs_no_git_in_that_directory() {
+    let case = crate::case_id(module_path!(), INHERITED);
+    crate::restart::without_token(&case, &[FIXTURE]).passed();
 }

@@ -52,7 +52,7 @@
 //!   process starts once.
 //! - [`run_client`] is the program `kestrike-client`: a start of a hosted
 //!   client through [`hosted::start`]'s own path over that composition,
-//!   with the program's own client and a transport that sends nothing, held until the service
+//!   with the words' own client over the port's transport, answering its request words until the service
 //!   manager's stop, with the free hugepages read ahead of the start, with
 //!   everything held and behind the release, and the records a host
 //!   exercise reads.

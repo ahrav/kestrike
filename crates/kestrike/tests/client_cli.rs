@@ -165,6 +165,8 @@ fn start<'a>(step: &'a str, state: &'a Path, mappings: &'a Path) -> Vec<&'a OsSt
     let words = [
         "--peer",
         "10.0.2.7:9000",
+        "--shard",
+        "7",
         "--principal",
         "3089",
         "--endpoint",

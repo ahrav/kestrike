@@ -4,7 +4,7 @@
 //!
 //! ```text
 //! kestrike-client serve --state <dir> --mappings <bind dir>/mappings \
-//!     --peer <owner IPv4>:<port> <identity words> <size words>
+//!     --peer <owner IPv4>:<port> --shard <number> <identity words> <size words>
 //! kestrike-client fill|get|miss --state <dir> --seed <n> --limit-ms <n>
 //! kestrike-client put --state <dir> --seed <n> --cycle <n> --place <n> --limit-ms <n>
 //! kestrike-client concurrent-gets --state <dir> --seed <n> --threads <n> \
@@ -16,7 +16,7 @@
 //! kestrike-client stop --state <dir> -- systemctl stop <unit>
 //! kestrike-client check --state <dir>
 //! kestrike-client start-fail --state <dir> --mappings <bind dir>/mappings \
-//!     --peer <IPv4 with no recorded next hop>:<port> <identity words> <size words>
+//!     --peer <IPv4 with no recorded next hop>:<port> --shard <number> <identity words> <size words>
 //! kestrike-client check --state <dir>
 //! ```
 //!
@@ -47,7 +47,10 @@
 //! the bind (`docs/runbooks/failover/RB-bind-volume.md`) has the read
 //! that shows no other process has the lock file open. `<bind dir>` is the directory
 //! `kestrike-bind` wrote for the client's ENI, and the mappings file is its
-//! `mappings` entry. Only root and the process's user may own or be able to
+//! `mappings` entry: a client's inventory, which records that ENI and no
+//! storage controller. A start refuses mappings that record a controller,
+//! as the inventory of an owner's bind does, and mappings that record no
+//! ENI, with exit 1 and ahead of its first count. Only root and the process's user may own or be able to
 //! write `<dir>`, `<bind dir>` and every directory above them: each step
 //! refuses a directory another user could change, and a start refuses a
 //! mappings file that another user owns or can write. An owner that reads
@@ -63,6 +66,14 @@
 //! with exit 1, where the holder keeps it. The lock of a `<bind dir>` that
 //! is another directory than `<dir>` is not waited for: no `check` and no
 //! `stop` takes it, and a start that finds it held is refused at once.
+//!
+//! `--shard <number>`, required, is the shard number the client's one slot
+//! declares: the shard of the owner at `--peer`. The hosted configuration's
+//! checks refuse zero, as the paragraph below has it. The program lends its
+//! client's driver the port's transport, so the request driver holds each
+//! activating READY of that owner to the number: an owner whose READY names
+//! another shard is offered no request, and a request word's requests then
+//! end `OwnerUnavailable` and fail their step at its limit.
 //!
 //! The identity words, each required, say whom the client speaks as and to:
 //!
@@ -89,10 +100,13 @@
 //! The size words, each required, give every field of the dataplane's
 //! configuration and the limit of what the start charges. A start is a
 //! hosted client's start, so its words meet the hosted configuration's
-//! checks, ahead of every stage: one `--peer`, and a `read-response` pool
+//! checks, ahead of every stage: one `--peer`, a `--shard` above zero, and
+//! a `read-response` pool
 //! of at least one buffer of 8,192 bytes or more beside the two packet
 //! pools. Words those checks refuse end the start at 1 with an `end`
-//! record whose `failed` reads `unstarted`. The start's table holds eight
+//! record whose `failed` reads `unstarted`, with one exception: where the
+//! words give the arena no valid configuration, `failed` reads `Arena`,
+//! the arena's stage, though no stage ran. The start's table holds eight
 //! requests of 48 bytes of metadata and 262,144 of body each, which its
 //! budget is charged first; its client's batch is `--batch`, held under
 //! `--reserve` and under 64; and its fetch boxes are four for each slot,
@@ -110,7 +124,12 @@
 //!                                 up to 65535
 //! --port <UDP port>               this host's base UDP port
 //! --hugepage-dir <dir>            the hugepage mount of the environment
-//! --engine-bytes <bytes>          the bytes the start may charge: the arena's
+//! --engine-bytes <bytes>          the bytes the start may charge: first the
+//!                                 entries of the start's table, each its buffer,
+//!                                 its record and its waiter, which
+//!                                 the configuration's checks debit ahead of
+//!                                 every stage, so a budget short of them is a
+//!                                 word those checks refuse; then the arena's
 //!                                 page-rounded hugepage backing and its pool
 //!                                 records, then the heap state the transport
 //!                                 retains, then the program's own client, whose
@@ -317,7 +336,7 @@
 //! Every step exits 2 for words it refuses, with the usage line, before any
 //! effect. A start, a stop and a check exit 1 where the step could not run
 //! or ended otherwise than its rule for 0 asks, with the reason on the
-//! error stream; for a start that ran, the `END` line and the `end` record
+//! error stream, but for a start that parks, which does not exit; for a start that ran, the `END` line and the `end` record
 //! hold the facts, and their `ok` reads `true` only by the rule.
 //!
 //! The records and the lines hold the same pairs, `key=value` with no
@@ -373,6 +392,32 @@
 //! reaches no journal. Under the unit that park ends at the
 //! service manager's stop timeout; a `start-fail`, which runs under no
 //! unit, parks until it is killed.
+//!
+//! A start whose release held from the port's attach on with the port's stop
+//! unproven, which is every such hold at or ahead of the registration's
+//! undo, makes its attempt at the `end` record first, with `held` naming
+//! the stage, and then parks the same way in place of exiting at 1,
+//! whether or not that record's publication succeeded: the device may
+//! still reach memory that release kept. That holds for a `serve`'s
+//! stop and for a start refused at or behind the port's attach, a
+//! `start-fail` among them, which parks until it is killed. The start
+//! prints no `END` line and none of the lines behind the record. As it
+//! parks it makes at most one attempt at one line on the error stream,
+//! which a unit's journal holds where the attempt was made and the stream
+//! took it:
+//! `kestrike: the release of the client's dataplane held with its port's stop unproven; custody stays held until the host is contained`.
+//! A client asked to contain makes the same one attempt at its own line:
+//! `kestrike: a stop of the client's dataplane stayed unproven or passed its deadline; custody stays held until the host is contained`.
+//! The parking thread skips its attempt where it cannot block SIGXFSZ, and
+//! a line the error stream refuses is dropped, so a park can stand with
+//! no line, and a `start-fail` run in the foreground has no unit journal.
+//! The runbook of the bind reads either line as a reason to keep custody
+//! and a journal that holds neither as showing nothing. The
+//! parked process keeps its locks, so a `check` beside it answers
+//! `check:running`; `check:release` is the answer once that process has
+//! ended. A release held behind the proven stop, at the port's close or
+//! a later stage, and one of a start refused ahead of the port's attach,
+//! end the start at 1 as before.
 //!
 //! The process runs as root on a host with the hugepages its words size
 //! reserved, and `serve` as a unit with unlimited locked memory. The unit's

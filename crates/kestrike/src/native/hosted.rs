@@ -1,10 +1,22 @@
-//! The steps of the program `kestrike-client`: one start of a hosted
-//! client's dataplane, held until the service manager's stop, the request
-//! words it serves while it is up, and the
-//! records a host exercise reads to show that a stop and a failed start
-//! leave every hugepage free.
+//! The hosted client: the library a service links to reach one owner
+//! endpoint, and the steps of the program `kestrike-client` over it.
 //!
-//! Invariants owned by this module:
+//! The library is this module's public surface. [`start`] takes a
+//! [`Config`] and gives a [`Runtime`], the one owner of the polling thread
+//! that brings the dataplane up, turns the request driver and releases in
+//! order at [`Runtime::stop`]. A [`Handle`] submits gets, puts and
+//! invalidates from any thread and reads one [`Completion`] for each.
+//! `docs/agents/hosted-client.md` states what a service may rely on, and
+//! the modules `config`, `handle`, `lock` and `runtime` own the library's
+//! invariants.
+//!
+//! The program is the module's second part: one start of a hosted
+//! client's dataplane through [`start`]'s own path, held until the service
+//! manager's stop, the request words it serves while it is up, and the
+//! records a host exercise reads to show that a
+//! stop and a failed start leave every hugepage free.
+//!
+//! Invariants of the program's steps, owned by this module:
 //!
 //! - WORDS: every input is a word of the command line. The one variable the
 //!   program reads is the service manager's notify socket, which its `main`
@@ -106,8 +118,8 @@
 //!   records of one start hold its `run`, a value no other start has. A
 //!   record is written through the crate's record writer: staged, synced
 //!   and renamed, so the state directory holds `ready`, `end`, their
-//!   staging names `ready.tmp` and `end.tmp`, and the lock's `bind.lock`. A
-//!   reader takes only a record the writer can have made: a regular file
+//!   staging names `ready.tmp` and `end.tmp`, and the lock's `bind.lock`.
+//!   A reader takes only a record the writer can have made: a regular file
 //!   that root or the step's user owns and no other user can write,
 //!   each key once, each count as the writer spells it, each pair ended
 //!   by the writer's line feed, the last among them, and a verdict
@@ -120,7 +132,10 @@
 //!   as the writer ends it: each reads as no
 //!   record. No step judges the stages' times, which are for the record's
 //!   reader. The mappings file is held to the same rule of owner and
-//!   mode, on the descriptor its bytes are read from. The program holds both
+//!   mode, on the descriptor its bytes are read from, and the inventory
+//!   it decodes to is held to a client's: it records the client's network
+//!   interface and no storage controller, so a start refuses an owner's
+//!   inventory ahead of its first count. The program holds both
 //!   locks itself, to its process's exit, and gives its start's runtime the
 //!   mappings it read under them and no lock. The names of the bring-up's stages and release
 //!   stages are part of the format: `failed`, `held` and the `us.` keys
@@ -183,7 +198,14 @@
 //!   stream, which waits on its reader without bound while the start
 //!   holds its arena and its locks. A start whose supervisor is asked to
 //!   contain publishes no end record and none of the lines behind it, so
-//!   a contained start writes none of that log. These bounds
+//!   a contained start writes none of that log. A start whose release
+//!   held from the port's attach on with the port's stop unproven, a served
+//!   start's stop and a refused start alike, makes its attempt at its end
+//!   record, with the stage that held, and then parks its starter for good
+//!   in place of ending, whether or not the publication succeeded: the
+//!   device may still reach the memory that release kept. It writes none
+//!   of the lines behind the record either, and keeps its memory and its
+//!   locks, so a `check` beside it reads `check:running`. These bounds
 //!   cover the lines this module writes for a start under its guard, and
 //!   nothing the native libraries write to the process's streams. A start
 //!   ignores SIGXFSZ from ahead of its streams and locks, so a write of a
@@ -213,7 +235,9 @@
 //! the same client, and fails at its stations ahead of any session, so it
 //! sends nothing and listens on no socket. Asked to contain,
 //! the start's supervisor parks the asking thread, the polling thread,
-//! with the process's memory held, and the starter waits on it for good.
+//! with the process's memory held, and the starter waits on it for good;
+//! a start whose release held from the port's attach on with the port's stop
+//! unproven parks its starter the same way, behind its end record.
 //! The cases run the same steps over scripted stages, built on the polling
 //! thread, whose rig lends a transport no datagram crosses, and a scripted
 //! count reader.
@@ -228,7 +252,6 @@ use std::net::Ipv4Addr;
 use std::os::fd::AsFd;
 use std::os::linux::net::SocketAddrExt;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::{SocketAddr, UnixDatagram};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -237,6 +260,7 @@ use std::time::{Duration, Instant};
 
 use super::bringup::{self, DataplaneConfig, Held, Native, ReleaseReport, Stages};
 use super::dma::DmaPolicy;
+use super::env::{Environment, Reservation};
 use super::watchdog::Supervisor;
 use crate::bind::{HeldDirectory, Host, MAPPINGS_NAME, Mappings, OwnerLock, Trusted};
 use crate::host::keys::PrincipalKeys;
@@ -260,9 +284,10 @@ mod lock_tests;
 pub(super) mod runtime;
 #[cfg(all(test, not(loom)))]
 mod runtime_tests;
+mod trust;
 mod words;
 
-pub use config::{Config, ConfigError, Dataplane, PrincipalKey};
+pub use config::{Config, ConfigError, Dataplane, PrincipalKey, Slot};
 pub use handle::{
     Completion, Counters, Handle, Lent, Outcome, Refusal, Refused, Submitted, Taken, Ticket,
 };
@@ -270,9 +295,10 @@ pub use runtime::{
     Failure, OUTSTANDING_PERIOD_US, Runtime, Stage, StageRefusal, StartError, StopReport, start,
 };
 use runtime::{Observer, Rig, Wire};
+use trust::{client_inventory, outside_proc, owned, private, trust};
 
 /// The usage line of every refused command line.
-pub(crate) const USAGE: &str = "usage: kestrike-client serve|start-fail --state <dir> --mappings <bind dir>/mappings --peer <IPv4>:<port>... --principal <n> --endpoint <n> --key-file <file> --slots <n> --idle-sleep-us <n> --pool <kind>:<count>x<bytes>... --page 2M|1G --node <n> --reserve <buffers> --descriptors <count> --batch <datagrams> --port <UDP port> --hugepage-dir <dir> --engine-bytes <bytes> --recovery-ms <n> --teardown-ms <n> --no-iommu allowed|refused\n       kestrike-client stop --state <dir> -- <words>\n       kestrike-client check --state <dir>\n       kestrike-client fill|get|miss --state <dir> --seed <n> --limit-ms <n>\n       kestrike-client put --state <dir> --seed <n> --cycle <n> --place <n> --limit-ms <n>\n       kestrike-client concurrent-gets --state <dir> --seed <n> --threads <n> --gets <n> --limit-ms <n>\n       kestrike-client loaded-stop --state <dir> --seed <n> --gets <n> --limit-ms <n>\n       kestrike-client status --state <dir>\n       kestrike-client check requests --state <dir> --seed <n> --cycle <n> --threads <n> --gets <n>\n       --state, --mappings and --key-file take absolute paths that read no entry of a proc file system; <bind dir> is the directory kestrike-bind wrote; <file> holds the one line <principal>=<64 hexadecimal digits>; <kind> is packet-receive, packet-header, read-response, receive-write, maintenance or reservation; --batch takes at most 65535; --threads takes 1 to 8, --gets of loaded-stop 1 to 7 and --place 0 to 154";
+pub(crate) const USAGE: &str = "usage: kestrike-client serve|start-fail --state <dir> --mappings <bind dir>/mappings --peer <IPv4>:<port> --shard <number> --principal <n> --endpoint <n> --key-file <file> --slots <n> --idle-sleep-us <n> --pool <kind>:<count>x<bytes>... --page 2M|1G --node <n> --reserve <buffers> --descriptors <count> --batch <datagrams> --port <UDP port> --hugepage-dir <dir> --engine-bytes <bytes> --recovery-ms <n> --teardown-ms <n> --no-iommu allowed|refused\n       kestrike-client stop --state <dir> -- <words>\n       kestrike-client check --state <dir>\n       kestrike-client fill|get|miss --state <dir> --seed <n> --limit-ms <n>\n       kestrike-client put --state <dir> --seed <n> --cycle <n> --place <n> --limit-ms <n>\n       kestrike-client concurrent-gets --state <dir> --seed <n> --threads <n> --gets <n> --limit-ms <n>\n       kestrike-client loaded-stop --state <dir> --seed <n> --gets <n> --limit-ms <n>\n       kestrike-client status --state <dir>\n       kestrike-client check requests --state <dir> --seed <n> --cycle <n> --threads <n> --gets <n>\n       --state, --mappings and --key-file take absolute paths that read no entry of a proc file system; <bind dir> is the directory kestrike-bind wrote; <file> holds the one line <principal>=<64 hexadecimal digits>; <kind> is packet-receive, packet-header, read-response, receive-write, maintenance or reservation; --slots caps the client's requests in flight and declares no slot of the driver's table, which --shard alone names; --batch takes at most 65535; --threads takes 1 to 8, --gets of loaded-stop 1 to 7 and --place 0 to 154";
 
 /// The refusal of a first word that names no step.
 const STEPS: &str = "the first word is serve, stop, start-fail, check, fill, put, get, miss, concurrent-gets, status or loaded-stop";
@@ -288,6 +314,31 @@ const END: &str = "end";
 const FORMAT: &str = "1";
 /// The bytes a record holds at most.
 const RECORD_BYTES: u64 = 1 << 16;
+const RECORDS: [crate::bind::Family<'static>; 2] = [
+    crate::bind::Family {
+        names: &|name| name == READY.as_bytes(),
+        bound: RECORD_BYTES,
+        whole: &|_, file| {
+            Ok(staged_pairs(file)?.is_some_and(|(pairs, last)| served(&pairs, &last).is_some()))
+        },
+    },
+    crate::bind::Family {
+        names: &|name| name == END.as_bytes(),
+        bound: RECORD_BYTES,
+        whole: &|_, file| {
+            Ok(staged_pairs(file)?.is_some_and(|(pairs, last)| End::of(&pairs, &last).is_some()))
+        },
+    },
+];
+
+fn staged_pairs(
+    file: &std::fs::File,
+) -> std::io::Result<Option<(BTreeMap<String, String>, String)>> {
+    let bytes = Mappings::read_opened(file, RECORD_BYTES, |_| true)?;
+    Ok(String::from_utf8(bytes)
+        .ok()
+        .and_then(|text| Record::pairs(&text)))
+}
 /// How long a served start waits between two reads of the stop request.
 const TURN: Duration = Duration::from_millis(50);
 /// How long the ready datagram waits on a notify socket that takes none,
@@ -330,10 +381,11 @@ const BACKOFF_CEILING_US: u64 = 4 * (BOOTSTRAP_ATTEMPTS as u64 + 1) * BOOTSTRAP_
 const SILENCE_FLOOR_US: u64 = UPLOAD_RETRY_US;
 
 /// The words a start takes.
-pub(crate) const START_WORDS: [&str; 20] = [
+pub(crate) const START_WORDS: [&str; 21] = [
     "--state",
     "--mappings",
     "--peer",
+    "--shard",
     "--principal",
     "--endpoint",
     "--key-file",
@@ -423,7 +475,8 @@ pub(crate) enum Step {
 }
 
 /// What a start's words give: the client's state directory, the mappings
-/// file, the client's identity, every field of the dataplane's
+/// file, the shard its one slot declares, the client's identity, every
+/// field of the dataplane's
 /// configuration and the engine budget's limit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Start {
@@ -431,6 +484,10 @@ pub(crate) struct Start {
     /// The `mappings` file of the directory `kestrike-bind` wrote.
     pub mappings: PathBuf,
     pub peers: Vec<(Ipv4Addr, u16)>,
+    /// The shard number the client's one slot declares. The words' grammar
+    /// takes any number; the configuration's checks refuse zero, which is no
+    /// shard number.
+    pub shard: u32,
     /// The principal the client authenticates as, and the one peer the key
     /// file's loader is given.
     pub principal: u32,
@@ -452,8 +509,13 @@ pub(crate) struct Start {
     pub batch: usize,
     pub port: u16,
     pub hugepage_dir: PathBuf,
-    /// The bytes the start may charge: the arena's page-rounded
-    /// hugepage backing and its pool records first, then the heap state
+    /// The bytes the start may charge. The first charge is the entries
+    /// of the start's completion table, each its buffer, its record and
+    /// its waiter, which the configuration's checks debit ahead of every
+    /// stage: a budget short of it is refused as the configuration's, with
+    /// no stage called and no release to run, and the end record's `failed`
+    /// reads `unstarted`. Behind it come the arena's page-rounded
+    /// hugepage backing and its pool records, then the heap state
     /// the pools, the wire, the station table and the burst retain, and
     /// behind the stages the program's own client, its release board, its
     /// source slots, its routes and its driver. A
@@ -501,8 +563,9 @@ impl Start {
     /// The hosted client's configuration of these words under `credential`,
     /// the key file's key and its epoch: the words' principal for the
     /// runtime and for its one client, the words' endpoint and slots for
-    /// that client, and the program's own values for what the words do not
-    /// give. Those are a window of [`WINDOW`] fragments with as many fetch
+    /// that client, one slot that holds that client's endpoint under the
+    /// words' shard number, and the program's own values for what the words
+    /// do not give. Those are a window of [`WINDOW`] fragments with as many fetch
     /// boxes for each slot, the engine's two defaults by name for the fetch
     /// ladder, the program's retry times, a batch of the dataplane's, held
     /// under the words' reserve, above which the engine's client refuses a
@@ -555,6 +618,10 @@ impl Start {
             key: credential.key.clone(),
             key_epoch: credential.epoch,
             clients: vec![client],
+            slots: vec![Slot {
+                shard: self.shard,
+                endpoints: vec![0],
+            }],
             entries: words::ENTRIES.max(self.slots),
             metadata_cap: words::METADATA,
             body_cap: words::BODY_CAP,
@@ -722,6 +789,7 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Step, St
             state: words.path("--state")?,
             mappings,
             peers: words.each("--peer", peer)?,
+            shard: words.parsed("--shard", number)?,
             principal: words.parsed("--principal", number)?,
             endpoint: words.parsed("--endpoint", number)?,
             key_file: words.path("--key-file")?,
@@ -965,7 +1033,10 @@ impl Record {
         let name = OsStr::new(name);
         let admitted = |entry: &std::fs::Metadata| owned(entry, trusted);
         let bytes = Mappings::read_bytes_in(state, name, RECORD_BYTES, admitted).ok()?;
-        let text = String::from_utf8(bytes).ok()?;
+        Self::pairs(&String::from_utf8(bytes).ok()?)
+    }
+
+    fn pairs(text: &str) -> Option<(BTreeMap<String, String>, String)> {
         let mut pairs = BTreeMap::new();
         let mut last = None;
         // RECORDS: the writer ends each pair, the last among them, with one line feed, and the lines are taken as it wrote them.
@@ -981,13 +1052,6 @@ impl Record {
     }
 }
 
-/// Whether `entry`, a record or the mappings file, is one that an owner
-/// `trusted` admits owns and no other user can write: the rule WORDS
-/// holds the directories to, for the file a step takes its facts from.
-fn owned(entry: &std::fs::Metadata, trusted: Trusted) -> bool {
-    trusted.admits(entry.uid()) && entry.mode() & 0o022 == 0
-}
-
 /// The run `state`'s ready record names, where the record is one a `serve`
 /// published: it holds the word `serve`, a run, the first and second
 /// counts and `start_us`, each as the writer spells it, and its last pair
@@ -997,6 +1061,10 @@ fn owned(entry: &std::fs::Metadata, trusted: Trusted) -> bool {
 /// holds a run, name no start.
 pub(crate) fn served_run(state: &HeldDirectory, trusted: Trusted) -> Option<String> {
     let (pairs, last) = Record::read(state, READY, trusted)?;
+    served(&pairs, &last)
+}
+
+fn served(pairs: &BTreeMap<String, String>, last: &str) -> Option<String> {
     let text = |key: &str| pairs.get(key).map(String::as_str);
     let served = text("word")? == Kind::Serve.word();
     let run = text("run").filter(|run| !run.is_empty())?;
@@ -1176,6 +1244,10 @@ impl End {
     /// verdict, that names no run or that holds no page size or no backing.
     fn read(state: &HeldDirectory, trusted: Trusted) -> Option<Self> {
         let (pairs, last) = Record::read(state, END, trusted)?;
+        Self::of(&pairs, &last)
+    }
+
+    fn of(pairs: &BTreeMap<String, String>, last: &str) -> Option<Self> {
         let text = |key: &str| pairs.get(key).map(String::as_str);
         let asked = |key: &str| match text(key)? {
             "unasked" => Some(None),
@@ -1422,11 +1494,16 @@ pub(crate) struct Given<'a> {
     pub(crate) mappings: &'a Mappings,
 }
 
-/// What a start's polling thread builds for itself, on that thread: the
-/// bring-up's stages, the arena's platform, the supervisor and the
-/// transport its driver is lent. A case adds what it runs between two turns
-/// and what it reads where the body ends.
+/// What a start's polling thread builds for itself, on that thread: its
+/// placement, the bring-up's stages, the arena's platform, the supervisor
+/// and the transport its driver is lent. A case adds what it runs between
+/// two turns and what it reads where the body ends.
 pub(crate) struct Bench<S, P> {
+    /// What holding the thread to a CPU the native environment can name
+    /// answered, ahead of the stages: [`runtime::placed`]'s answer for the
+    /// native bench, and `Ok` for a bench that places no thread. A refusal
+    /// ends the start at the thread's stage, with no stage called.
+    pub(crate) placed: Result<(), StartError>,
     pub(crate) stages: S,
     pub(crate) platform: P,
     pub(crate) supervisor: Arc<dyn Supervisor>,
@@ -1470,7 +1547,9 @@ fn failed_at(refused: &StartError) -> String {
 /// start's polling thread: COUNTS around the start and its stop, then the
 /// end record. The client is the words' own, [`Start::hosted`] under the
 /// key file's credential, and its driver is lent the transport `bench`
-/// names, the port's for the process's native stages. `at_ready` gets the
+/// names, the port's for the process's native stages. `reserve` gives the start's reservation of the process's
+/// one environment, which the runtime's start takes on the calling thread
+/// ahead of what it builds. `at_ready` gets the
 /// ready record of a `serve` that came up, once it is published, and a
 /// handle to the runtime's requests, on the calling thread, and returns
 /// when the stop was asked for; its error says why ready went unreported.
@@ -1481,8 +1560,19 @@ fn failed_at(refused: &StartError) -> String {
 /// unreported ready among it, is kept and returned behind the end
 /// record's publication, so a reader that takes no more of that stream
 /// delays no release and no record.
+///
+/// A start whose release held from the port's attach on with the port's
+/// stop unproven does not return, whether the release is its stop's or a
+/// refused start's: the device may still reach the memory the release
+/// kept. The end record is published, with the stage that held, and the
+/// calling thread then parks for good, as the supervisor parks a thread
+/// asked to contain, so the process keeps that memory and its locks. The
+/// reading of an unproven stop is the runtime's own, the one that leaves
+/// a stop's outcome absent. A start refused ahead of the port's attach
+/// returns with its held stage as before.
 pub(crate) fn started<P: Platform, S: Stages<P>>(
     given: Given<'_>,
+    reserve: impl FnOnce() -> Option<Reservation<'static>>,
     bench: impl FnOnce() -> Bench<S, P> + Send + 'static,
     counts: &Counts,
     at_ready: impl FnOnce(&Record, &Handle) -> Result<(), String>,
@@ -1507,6 +1597,7 @@ pub(crate) fn started<P: Platform, S: Stages<P>>(
     let mappings = mappings.clone();
     let rig = move |_: &Config| {
         let bench = bench();
+        bench.placed?;
         Ok(Rig {
             stages: bench.stages,
             platform: bench.platform,
@@ -1523,7 +1614,7 @@ pub(crate) fn started<P: Platform, S: Stages<P>>(
     };
     let mut unready = None;
     let config = words.hosted(credential);
-    let (ready, refused, release, times) = match runtime::start_over(config, rig) {
+    let (ready, refused, release, times) = match runtime::start_over(config, reserve, rig) {
         Ok(runtime) => {
             // COUNTS: every start that came up reads its second count here, behind the start's return, with no release step run.
             let second = counted(second_count(&seen, counts).as_ref());
@@ -1577,6 +1668,13 @@ pub(crate) fn started<P: Platform, S: Stages<P>>(
     };
     let record = end.record(&times);
     let published = record.publish(state, END);
+    // RECORDS: the end record stands first, so the exercise reads which stage held. Where the release held from the port's attach on with the port's stop unproven, by the runtime's own reading, the process then stays alive behind the record, as under containment: the device may still reach memory that release kept, and an exit would hand that memory back. The attach leases the device from the registration, whose undo asks for the device's stop proof from then on, so the park stands from the attach and not from the port's start. The attach counts as attempted where its stage completed and where it is the stage that refused.
+    let attach = bringup::Stage::PortAttach;
+    let refused_there = matches!(&refused, Some(StartError::Stage(refusal)) if refusal.stage == Stage::Dataplane(attach));
+    let attempted = refused_there || times.iter().any(|(stage, _)| *stage == attach);
+    if attempted && release.is_err() && !runtime::proven(&release) {
+        hold("the release of the client's dataplane held with its port's stop unproven");
+    }
     let mut unsaid: Vec<String> = unready.into_iter().collect();
     unsaid.extend(published.as_ref().err().cloned());
     match &refused {
@@ -1684,6 +1782,7 @@ pub(crate) struct Locked<'a> {
 /// the start: behind a held release the port keeps its device.
 pub(crate) fn guarded<P: Platform, S: Stages<P>>(
     locked: Locked<'_>,
+    reserve: impl FnOnce() -> Option<Reservation<'static>>,
     bench: impl FnOnce() -> Bench<S, P> + Send + 'static,
     counts: &Counts,
     notify: Option<&OsStr>,
@@ -1737,7 +1836,7 @@ pub(crate) fn guarded<P: Platform, S: Stages<P>>(
         ok,
         unsaid,
         native,
-    } = started(given, bench, counts, at_ready);
+    } = started(given, reserve, bench, counts, at_ready);
     // A LOADED STOP REPLIES BEHIND THE END RECORD: the release ran and the record is published, or `ok` is false; the reply's write is bounded.
     if let Some((loaded, asker)) = loaded {
         let _ = words::told(&asker, &loaded.reply(&end, ok));
@@ -1758,64 +1857,6 @@ pub(crate) fn guarded<P: Platform, S: Stages<P>>(
         }
     });
     u8::from(!ok)
-}
-
-/// The rule of trust one step holds its directories, its records and the
-/// mappings file to: root and the step's user, each only where it differs
-/// from the kernel's overflow user ID. The step's user is the calling
-/// thread's effective user, which procfs reports as the owner of
-/// `/proc/thread-self`, as the device lock and the host's file rules read
-/// it: `/proc/self` names the thread group's leader, whose credentials
-/// can differ from the thread's that opens and makes the step's files. A
-/// step reads the rule once.
-///
-/// # Errors
-///
-/// The line of a user or an overflow user ID that cannot be read.
-fn trust() -> Result<Trusted, String> {
-    let own = std::fs::metadata("/proc/thread-self");
-    let own = own.map_err(|error| format!("this thread's user: {error}"))?;
-    Trusted::read(own.uid()).map_err(|error| format!("the rule of owner: {error}"))
-}
-
-/// Whether `path`, as spelled, is at or below `/proc` or a proc mount point
-/// of `mounts`.
-fn in_proc(mounts: &[PathBuf], path: &Path) -> bool {
-    path.starts_with("/proc") || mounts.iter().any(|mount| path.starts_with(mount))
-}
-
-/// Refuses `directory` unless only owners `trusted` admits own and can
-/// write it and every directory above it, and unless its path reads no
-/// entry of a proc file system of `host`'s mount table: such an entry, as
-/// `/proc/self/cwd`, names another directory to each process that reads
-/// it. Returns the admitted directory's canonical path.
-fn private(host: &Host, directory: &Path, trusted: Trusted) -> Result<PathBuf, String> {
-    let mounts = host.proc_mounts();
-    let mounts = mounts.map_err(|error| format!("the mount table: {error}"))?;
-    let admitted = trusted.canonical_outside_proc(directory, &mounts);
-    admitted.map_err(|entry| {
-        if in_proc(&mounts, &entry) {
-            return format!(
-                "{entry:?} is an entry of a proc file system, which names another directory to another process"
-            );
-        }
-        format!("{entry:?} is to stand, owned and writable by root and this user alone")
-    })
-}
-
-/// Refuses `entry`, the canonical path of an admitted directory joined
-/// with one name, where it is at or below a proc mount point of `host`'s
-/// mount table, as a proc file mounted on the entry is: it reads as
-/// another file to each process that opens it.
-fn outside_proc(host: &Host, entry: &Path) -> Result<(), String> {
-    let mounts = host.proc_mounts();
-    let mounts = mounts.map_err(|error| format!("the mount table: {error}"))?;
-    if in_proc(&mounts, entry) {
-        return Err(format!(
-            "{entry:?} is an entry of a proc file system, which reads as another file to another process"
-        ));
-    }
-    Ok(())
 }
 
 /// The state directory `state` names, admitted as [`private`] and held
@@ -1888,13 +1929,17 @@ fn stoppable() -> std::io::Result<()> {
 /// What stands ahead of a start over the process's native stages: the two
 /// directories admitted as private, the mappings file's entry held to the
 /// proc rule, their locks, RECORDS under the locks,
-/// the mappings and the start's identity. The state directory's lock is
+/// the mappings, held to the rule of owner and to a client's inventory,
+/// and the start's identity. The state directory's lock is
 /// waited for up to `wait`.
 ///
 /// # Errors
 ///
-/// Why the start cannot run, as a line for the error stream. The locks the
-/// refused start took are given back as this returns, ahead of that line.
+/// Why the start cannot run, as a line for the error stream: among them
+/// the line of mappings that are no client's inventory, which record a
+/// storage controller, as an owner's do, or no network interface. The
+/// locks the refused start took are given back as this returns, ahead of
+/// that line.
 pub(crate) fn admitted(words: &Start, wait: Duration) -> Result<(Locks, Mappings, String), String> {
     admitted_on(&Host::system(), words, wait)
 }
@@ -1936,6 +1981,11 @@ pub(crate) fn admitted_on(
         Err(error) => return Err(format!("the state directory: {error}")),
     };
     let state = own.as_ref().map_or(lock.directory(), OwnerLock::directory);
+    let kept = crate::bind::sweep(state, &RECORDS);
+    if !kept.is_empty() {
+        let kept = crate::bind::KeptStaging::joined(&kept);
+        return Err(format!("the state directory: {kept}"));
+    }
     // The end record goes first: a removal cut short between the two leaves a ready record alone, which no step reads as a start that ended. The socket of an earlier start's requests goes with them.
     for name in [END, READY, words::SOCKET] {
         Mappings::remove_in(state, OsStr::new(name))
@@ -1956,6 +2006,8 @@ pub(crate) fn admitted_on(
         );
     }
     let mappings = mappings.map_err(|error| format!("the mappings: {error:?}"))?;
+    // A CLIENT'S INVENTORY: the role is held here, on the mappings this start decoded, ahead of the guard, the first count and every stage.
+    client_inventory(&mappings).map_err(|refused| format!("the mappings: {refused}"))?;
     let run = std::fs::read_to_string(RUN);
     let run = run.map_err(|error| format!("the start's identity: {error}"))?;
     if run.trim().is_empty() {
@@ -1994,14 +2046,26 @@ pub(crate) fn native(
         mappings: &mappings,
         locks,
     };
-    guarded(locked, native_bench, counts, notify, streams)
+    guarded(
+        locked,
+        Environment::reserve,
+        || native_bench(spdk_sys::RTE_MAX_LCORE),
+        counts,
+        notify,
+        streams,
+    )
 }
 
 /// What the polling thread of a start over the process's native stages
-/// builds for itself: [`native_stages`], the running host's platform, the
-/// parking supervisor and the port's own transport for its driver.
-fn native_bench() -> Bench<Native, LinuxPlatform> {
+/// builds for itself: its own placement on a CPU below `limit`, the native
+/// environment's bound on a core's number, as the library's start places
+/// its polling thread, then [`native_stages`], the running host's platform,
+/// the parking supervisor and the port's own transport for its driver. The
+/// placement stands first, ahead of the
+/// bring-up's read of the thread's CPU.
+pub(crate) fn native_bench(limit: u32) -> Bench<Native, LinuxPlatform> {
     Bench {
+        placed: runtime::placed(limit),
         stages: native_stages(),
         platform: LinuxPlatform,
         supervisor: Arc::new(Parked),

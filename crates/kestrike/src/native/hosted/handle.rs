@@ -2,7 +2,7 @@
 //!
 //! Invariants owned by this module:
 //!
-//! - NO NATIVE MEMORY: a [`Handle`] shares the table and its heap buffers with the runtime and every other handle, and the table lives until the last of them is gone. Completions, the clock and the counters stay readable through it behind a stop.
+//! - NO NATIVE MEMORY: a [`Handle`] shares the table and its heap buffers with the runtime and every other handle, and so does each [`Lent`] and each [`Completion`]: the whole table, with every entry's buffer, lives until the last of them all is gone, whatever the stop released. Completions, the clock and the counters stay readable through a handle behind a stop.
 //! - A CALL WAITS FOR THE TABLE'S LOCK ALONE, whose sections are bounded, and [`Handle::counters`] beside it for the lock of the polling thread's last report, which is held for one copy; [`Handle::wait`] alone blocks, and no longer than its request's deadline.
 //! - A BUFFER MOVES: a [`Lent`] and a [`Completion`] each hold one entry's buffer and return it once, in their drop, a put by handing it on. No call copies an object byte under the lock: the caller writes a `Lent` and reads a `Completion` outside it.
 //! - THE WRITTEN BYTES ARE WHAT A PUT PUBLISHES: a [`Lent`] is written through [`Lent::write`] alone, which counts the bytes of this loan from zero, and it hands out no slice and no pointer. A put whose declared lengths, summed by a checked addition, differ from that count, above it or below it, is refused ahead of its queueing. So a put publishes exactly the bytes written on its loan: no byte an earlier loan left in the buffer leaves with a later put, and no object leaves cut short of what its caller wrote, as two numbers passed in each other's place would cut it.
@@ -38,9 +38,20 @@ struct Turns {
     /// The starts the polling side's driver did not take and the table took back.
     #[cfg(test)]
     returned_starts: u64,
-    /// The source slots that held a fragment of an upload at the end of the last finished turn.
+    /// The data leases of the receive view as the last finished turn left them: the received fragments the engine still held.
     #[cfg(test)]
-    sources_held: usize,
+    leases_held: u32,
+    /// What the polling side's body left behind its return, once it returned.
+    #[cfg(test)]
+    left_behind: Option<LeftBehind>,
+}
+
+/// What a case reads behind the return of the polling side's body, with the driver dropped and ahead of the pools' release: the data leases the receive view still counts, and the receive boxes the release board still counts as reserved, `None` where the board took no fresh fetch core to read them through.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct LeftBehind {
+    pub(crate) data_leases: u32,
+    pub(crate) reserved: Option<u32>,
 }
 
 impl Shell {
@@ -86,18 +97,32 @@ impl Shell {
         turns.returned_starts
     }
 
-    /// Notes the source slots that hold a fragment of an upload as a polling turn left them.
+    /// Notes the data leases of the receive view as a polling turn left them.
     #[cfg(test)]
-    pub(crate) fn sourced(&self, held: usize) {
+    pub(crate) fn leased(&self, held: u32) {
         let mut turns = self.turns.lock().unwrap_or_else(PoisonError::into_inner);
-        turns.sources_held = held;
+        turns.leases_held = held;
     }
 
-    /// The source slots that held a fragment of an upload at the end of the last finished turn.
+    /// The data leases of the receive view at the end of the last finished turn.
     #[cfg(test)]
-    pub(crate) fn sources_held(&self) -> usize {
+    pub(crate) fn leases_held(&self) -> u32 {
         let turns = self.turns.lock().unwrap_or_else(PoisonError::into_inner);
-        turns.sources_held
+        turns.leases_held
+    }
+
+    /// Notes what the polling side's body left behind its return.
+    #[cfg(test)]
+    pub(crate) fn left(&self, left: LeftBehind) {
+        let mut turns = self.turns.lock().unwrap_or_else(PoisonError::into_inner);
+        turns.left_behind = Some(left);
+    }
+
+    /// What the polling side's body left behind its return, or `None` while it runs.
+    #[cfg(test)]
+    pub(crate) fn left_behind(&self) -> Option<LeftBehind> {
+        let turns = self.turns.lock().unwrap_or_else(PoisonError::into_inner);
+        turns.left_behind
     }
 
     /// A handle to this shell's requests.
@@ -123,7 +148,7 @@ pub enum Taken {
 /// One owned snapshot of the runtime's counters.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Counters {
-    /// The engine's fetch counters over the client's life, as the last finished turn left them; absent until a turn has finished. A turn records them ahead of the terminals it publishes, so a caller that holds a completion of a turn reads counters that hold that turn.
+    /// The engine's fetch counters over the client's life, as the last finished turn left them; absent until a turn has finished. A turn records them ahead of the terminals it publishes for the driver, so a caller that holds a completion the driver decided reads counters that hold that turn. A terminal the table wrote itself, at a deadline or at the stop, stands behind no such record: its completion can be in hand while the counters are absent or hold an earlier turn.
     pub fetch: Option<FetchReport>,
     /// The engine's refusals of a get at admission, as the last finished turn left them; absent until a turn has finished. Each field counts refused offers of a get for that cause, repeat offers of one waiting get among them: neither requests nor callers, nor `Busy` calls that got no ticket, lost packets or the peer's refusals.
     pub refusals: Option<AdmissionRefusals>,
@@ -159,10 +184,16 @@ impl Handle {
         self.shell.refused_reports()
     }
 
-    /// The source slots that held a fragment of an upload at the end of the polling thread's last finished turn, which stays readable behind the runtime's stop.
+    /// The data leases of the receive view at the end of the polling thread's last finished turn, which stays readable behind the runtime's stop.
     #[cfg(test)]
-    pub(crate) fn sources_held(&self) -> usize {
-        self.shell.sources_held()
+    pub(crate) fn leases_held(&self) -> u32 {
+        self.shell.leases_held()
+    }
+
+    /// What the polling side's body left behind its return, which stays readable behind the runtime's stop.
+    #[cfg(test)]
+    pub(crate) fn left_behind(&self) -> Option<LeftBehind> {
+        self.shell.left_behind()
     }
 
     /// The time on the runtime's one monotonic clock, in microseconds since the runtime's start.
@@ -224,7 +255,7 @@ impl Handle {
 
     /// Blocks until `ticket`'s request has its terminal or reaches its deadline, then answers as [`take`](Self::take) does; it never answers `Pending`. So a put the polling thread has taken reads `Expired` here where this call writes its terminal at the deadline, whether or not a frame of it was offered, and the request driver's ending where the polling thread's turn ended it first; the table writes `NotStarted` only where the put still waited in its entry. A service treats each expired put as possibly published.
     ///
-    /// The wait does not spin ahead of its sleep: the caller's thread sleeps on its entry's condition and is woken at the completion, so each completion costs one wake of the caller's thread. A caller held to the product's latency polls [`take`](Self::take).
+    /// The wait does not spin ahead of its sleep. A ticket whose completion is already published returns at once, with no sleep; otherwise the caller's thread sleeps on its entry's condition and is woken at the completion, so a completion it slept for costs one wake of the caller's thread. A caller held to the product's latency polls [`take`](Self::take).
     pub fn wait(&self, ticket: Ticket) -> Taken {
         self.taken(self.shell.lock.wait(ticket))
     }

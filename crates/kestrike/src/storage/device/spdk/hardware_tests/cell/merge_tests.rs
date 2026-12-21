@@ -93,6 +93,7 @@ fn planted(unit: &Scratch, text: &str, serial: &str, owner: u32) -> Value {
         samples: Samples::bounded(0),
         opens: Vec::new(),
         drained: Vec::new(),
+        busy: Vec::new(),
         cut: None,
     };
     let judged = || Ok(Vec::new());
@@ -5366,6 +5367,9 @@ fn refused_keeping(pair: &Pair, text: &str, samples: &[u8], name: &str) {
     let samples = String::from_utf8(samples.to_vec()).unwrap();
     let stood = [text, samples.as_str(), "staged", "staged"].map(|text| Some(text.to_owned()));
     assert_eq!(kept, stood, "{name}");
+    for name in &staged {
+        std::fs::remove_file(run.join(name)).unwrap();
+    }
 }
 
 #[test]
