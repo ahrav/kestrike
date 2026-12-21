@@ -272,6 +272,8 @@ pub(crate) type Called = BTreeMap<Shard, u64>;
 /// Per shard, the request and attempt of an open receipt whose layout `Provider::admits` refused, with the refusal.
 pub(crate) type Unissued = BTreeMap<Shard, (Request, u32, LayoutRefusal)>;
 
+pub(crate) type HoldBarred = BTreeMap<Shard, (Request, u32)>;
+
 /// Each shard with a volume one of its flips displaced, until that volume's retirement settles. A later flip of the
 /// shard adds its own pair and keeps the earlier ones.
 pub(crate) type Displaced = BTreeMap<(Shard, VolumeId), Option<u64>>;
@@ -797,6 +799,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             Ok(read) if read.value().held => {
                 self.telemetry.events.decided(Decision::Hold(Some(request)));
                 let held = read.value();
+                self.hold_barred
+                    .insert(request.shard, (request, held.attempt));
                 let detached = held.fence.is_some() || self.fence_own(request, held.attempt);
                 let verdict = match detached {
                     true => Verdict::Alarm(Reason::Fence),
@@ -1311,6 +1315,31 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 (Verdict::Advance, Some(Replaced::Flipped))
             }
             Err(error) => (self.failed(error), Some(Replaced::Flipped)),
+        }
+    }
+
+    /// HOLD-BARRIER: The tick can observe a held `Phase::Created` receipt before its shard barrier lands.
+    pub(super) fn held_barriers(&mut self, gate: &StandbyGate, tick: &Tick<'_>) {
+        for view in &tick.ordered {
+            let Some(held) = records(tick.view, view.shard) else {
+                continue;
+            };
+            let Some(receipt) = pending(held) else {
+                continue;
+            };
+            let kept = (receipt.request, receipt.attempt);
+            let created = matches!(receipt.phase, Phase::Created(_));
+            if !receipt.held || !created || self.hold_barred.get(&view.shard) == Some(&kept) {
+                continue;
+            }
+            match self.reconciler.latch(gate, receipt.request) {
+                Ok(_) => {
+                    self.hold_barred.insert(view.shard, kept);
+                }
+                Err(error) => {
+                    self.failed(error);
+                }
+            }
         }
     }
 

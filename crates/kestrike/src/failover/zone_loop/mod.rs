@@ -93,6 +93,7 @@ pub struct ZoneLoop<S, L> {
     creates: replace::Creates,
     called: replace::Called,
     unissued: replace::Unissued,
+    hold_barred: replace::HoldBarred,
     /// The volumes each shard's flips displaced, until their retirements settle.
     displaced: replace::Displaced,
     /// The replacement volumes a listing mismatch rejected, until their retirements settle.
@@ -166,6 +167,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             creates: replace::Creates::new(),
             called: replace::Called::new(),
             unissued: replace::Unissued::new(),
+            hold_barred: replace::HoldBarred::new(),
             displaced: replace::Displaced::new(),
             rejected: replace::Rejected::new(),
             owed: replace::Owed::new(),

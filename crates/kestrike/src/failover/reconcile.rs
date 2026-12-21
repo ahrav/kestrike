@@ -2339,10 +2339,17 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
                     }
                 }
             };
-            return Ok(Some(match read {
+            let created = (read.as_ref()).is_some_and(|read| {
+                read.value().request == request && matches!(read.value().phase, Phase::Created(_))
+            });
+            let written = match read {
                 Some(read) => self.client.replace(&read, next)?,
                 None => self.client.create(Key::Replacement(shard), next)?,
-            }));
+            };
+            if created && written.value().held {
+                self.hold_barrier(shard)?;
+            }
+            return Ok(Some(written));
         }
         Err(ReconcileError::Retry)
     }
@@ -2378,13 +2385,13 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
 
     /// `latch` records a correlated hold on the receipt for `request` using an exact-version write, then writes the
     /// shard record back unchanged by an exact-version write of a read taken behind the hold (HOLD-BARRIER). A
-    /// receipt already held, or one the operator released, retains its version. The caller must have observed the
+    /// receipt already held keeps its version, and `latch` repeats HOLD-BARRIER for it. A receipt the operator
+    /// released retains its version. The caller must have observed the
     /// shard's active volume lost alongside another impaired or lost volume in the same AZ (CORRELATED-HOLD).
     ///
     /// # Errors
     ///
-    /// The store client's errors; [`ReconcileError::Stale`] when the receipt names another replacement;
-    /// [`ReconcileError::Retry`] with the hold written.
+    /// The store client's errors; [`ReconcileError::Stale`] when the receipt names another replacement.
     pub fn latch(
         &mut self,
         _gate: &StandbyGate,
@@ -2397,23 +2404,31 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         if current.request != request {
             return Err(ReconcileError::Stale);
         }
-        if current.held || current.released {
+        if current.released {
             return Ok(read);
         }
-        let next = Receipt {
-            held: true,
-            ..current.clone()
-        };
-        let latched = self.client.replace(&read, next)?;
-        for _ in 0..FLIP_ROUNDS {
-            let shard = self.client.read::<ShardRecord>(Key::Shard(request.shard))?;
-            match self.client.replace(&shard, *shard.value()) {
-                Ok(_) => return Ok(latched),
-                Err(StoreError::Refused(Refusal::Condition)) => {}
-                Err(error) => return Err(error.into()),
+        let latched = match current.held {
+            true => read,
+            false => {
+                let next = Receipt {
+                    held: true,
+                    ..current.clone()
+                };
+                self.client.replace(&read, next)?
             }
+        };
+        self.hold_barrier(request.shard)?;
+        Ok(latched)
+    }
+
+    /// HOLD-BARRIER: `Ok` means the shard version advanced after the barrier read, either through the write-back or
+    /// through a competing commit.
+    fn hold_barrier(&mut self, shard: Shard) -> Result<(), ReconcileError> {
+        let read = self.client.read::<ShardRecord>(Key::Shard(shard))?;
+        match self.client.replace(&read, *read.value()) {
+            Ok(_) | Err(StoreError::Refused(Refusal::Condition)) => Ok(()),
+            Err(error) => Err(error.into()),
         }
-        Err(ReconcileError::Retry)
     }
 
     /// Creates the replacement named by `shard`'s receipt and records its volume:
@@ -2535,6 +2550,9 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
                 ..current.clone()
             };
             self.client.replace(&read, next)?;
+            if matches!(current.phase, Phase::Created(_)) {
+                self.hold_barrier(shard)?;
+            }
             return Err(ReconcileError::Held);
         }
         let record = self.client.read::<ShardRecord>(Key::Shard(shard))?;

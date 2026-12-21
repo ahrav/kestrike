@@ -2037,3 +2037,41 @@ fn a_loop_waiting_ahead_of_the_fence_with_no_fence_writes_the_barrier_over_a_rel
     assert!(!flipped(&cell, &lost));
     assert!(attached(&cell, lost.active).contains(&owner));
 }
+
+#[test]
+fn a_held_receipt_whose_barrier_never_landed_takes_the_barrier_once_from_the_loop() {
+    let (mut cell, lost) = flip_tick();
+    parked_shard_write(cell.store().clone());
+    let mut other = reconciler_client(cell.store());
+    let key = Key::Replacement(shard(1));
+    let read = other.read::<crate::failover::loss::Receipt>(key).unwrap();
+    let held = crate::failover::loss::Receipt {
+        held: true,
+        ..read.value().clone()
+    };
+    other.replace(&read, held).unwrap();
+    let before = shard_commits(&cell);
+    let waited = turn(&mut cell);
+    assert_eq!(
+        verdict(&waited),
+        None,
+        "the plan gives a held receipt no step"
+    );
+    assert_eq!(
+        shard_commits(&cell),
+        before + 1,
+        "the loop writes the hold's barrier"
+    );
+    assert_eq!(
+        cell.store().release(),
+        [Written::NotCommitted(Refusal::Condition)],
+        "a shard write parked ahead of the hold commits behind it"
+    );
+    turn(&mut cell);
+    assert_eq!(
+        shard_commits(&cell),
+        before + 1,
+        "the loop writes the barrier once"
+    );
+    assert!(!flipped(&cell, &lost));
+}

@@ -1018,6 +1018,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         // `unplanned_barriers` handles SHARD-BARRIER for shards outside the tick's `Step::Replace` set, including
         // shards under a hold.
         self.unplanned_barriers(gate, &tick, steps);
+        self.held_barriers(gate, &tick);
         // After the steps, `ZoneLoop::leftovers` uses the remaining calls to detach a retired displaced volume's
         // attachments.
         self.leftovers(gate, &mut tick, &mut budget, effects);
@@ -1659,6 +1660,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         );
         (self.called)
             .retain(|shard, _| records(view, *shard).is_none_or(|held| pending(held).is_some()));
+        self.hold_barred
+            .retain(|shard, kept| match records(view, *shard) {
+                Some(held) => pending(held).is_some_and(|receipt| {
+                    receipt.held && (receipt.request, receipt.attempt) == *kept
+                }),
+                None => listed.contains(shard),
+            });
         let displaced = &mut self.displaced;
         (self.fences).retain(|shard, fencing| match records(view, *shard) {
             Some(held) => {
