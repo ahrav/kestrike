@@ -1238,13 +1238,15 @@ fn a_transfer_runs_on_the_lane_thread_and_returns_its_gate() {
 }
 
 /// One [`Job::Transfer`] to C on a threaded lane over `shared` after an acknowledged bump, with `arm` scheduled for
-/// the lane's first request: the completion's result and the `(write, key)` of each request the lane issued.
+/// the lane's first request: the completion's result, the `(write, key)` of each request the lane issued, and the
+/// store the job ran over, a copy of `shared` taken behind the bump.
 fn transfer_on_lane(
     shared: &Shared,
     arm: Option<Arm>,
 ) -> (
     Result<crate::storage::store::Transferred, StoreError>,
     Vec<(bool, Key)>,
+    Locked,
 ) {
     use crate::failover::reconcile::StandbyGate;
     use crate::failover::takeover::tests::c_host;
@@ -1274,7 +1276,7 @@ fn transfer_on_lane(
     let keys = (store.requests().into_iter())
         .map(|request| (request.write, request.key))
         .collect();
-    (transferred, keys)
+    (transferred, keys, store)
 }
 
 /// ENDED-GRANTS-NOTHING on the lane thread: a [`Job::Transfer`] whose volume read fails returns that read's error,
@@ -1302,7 +1304,7 @@ fn a_transfer_whose_enrollment_read_fails_or_finds_no_pair_on_the_active_volume_
         (elsewhere, None, StoreError::Stale(Stale::Target)),
     ];
     for (shared, arm, refused) in rows {
-        let (transferred, keys) = transfer_on_lane(&shared, arm);
+        let (transferred, keys, _) = transfer_on_lane(&shared, arm);
         assert_eq!(transferred.err(), Some(refused), "{refused:?}");
         assert_eq!(
             keys,
@@ -1312,27 +1314,27 @@ fn a_transfer_whose_enrollment_read_fails_or_finds_no_pair_on_the_active_volume_
     }
 }
 
-/// HOLD-UNDER-NAMED-SHARD behind a planned transfer. A [`Job::Transfer`] judges its target's enrollment alone: where
-/// another shard's name landed on the active volume's record behind C's enrollment, the job still commits C as
-/// owner of that volume at the next `E`, in its volume read and its shard write. C's role read over the store the
-/// job left then returns `Retired`, in its volume read and its shard read with no write, so C runs no sequence
-/// and sends the volume no command. With no shard named on the record, or with the shard's own, the same transfer
-/// leaves C the restart role.
+/// HOLD-UNDER-NAMED-SHARD at a planned transfer: a shard's step acts on no volume that another shard's record owns.
+/// Where another shard's name landed on the active volume's record behind C's enrollment, a [`Job::Transfer`] to C
+/// refuses `Stale(Target)` behind its one volume read and issues no shard write: the shard record the job ran over
+/// keeps the owner, the attempts and the standby of the record its read certified. C's role read over that store
+/// returns `Retired` all the same, in its volume read and its shard read with no write, so C runs no sequence and
+/// sends the volume no command. With no shard named on the record, or with the shard's own, the same transfer
+/// commits C owner at the next `E` with no standby, and C reads the restart role.
 #[test]
-fn a_transfer_behind_another_shard_s_name_on_the_volume_record_leaves_its_target_the_retired_role()
-{
-    use crate::failover::reconcile::StandbyGate;
+fn a_transfer_behind_another_shard_s_name_on_the_volume_record_writes_nothing_and_its_target_reads_retired()
+ {
+    use crate::failover::restart::tests::shard_now;
+    use crate::failover::retire::Stale;
     use crate::failover::takeover::tests::{c_host, holder_of, shard_record, with_c};
     use crate::host::{Role, role};
-    use crate::storage::Session;
-    use crate::storage::store::Outgoing;
     let another = crate::net::ownership::Shard::new(shard().get() + 1).unwrap();
     let rows = [
-        (None, Role::Restart),
-        (Some(shard()), Role::Restart),
-        (Some(another), Role::Retired),
+        (None, true, Role::Restart),
+        (Some(shard()), true, Role::Restart),
+        (Some(another), false, Role::Retired),
     ];
-    for (named, by_the_role_read) in rows {
+    for (named, commits, by_the_role_read) in rows {
         let shared = crate::failover::restart::tests::store(shard_record(), with_c());
         if named.is_some() {
             let mut writer = client(&shared);
@@ -1349,32 +1351,14 @@ fn a_transfer_behind_another_shard_s_name_on_the_volume_record_leaves_its_target
             .read::<VolumeRecord>(Key::Volume(volume_id()))
             .unwrap();
         assert_eq!(stored.value().shard, named, "the name the record holds");
-        let mut owner = client(&shared);
-        let read = owner.read::<ShardRecord>(Key::Shard(shard())).unwrap();
-        let session = Session::activate(owner.bump(&read).unwrap()).unwrap();
-        let read = owner.read::<ShardRecord>(Key::Shard(shard())).unwrap();
-        let store = Locked::of(&shared);
-        let committed = started(&store, |lane| {
-            lane.submit(Job::Transfer {
-                gate: StandbyGate::qualified(),
-                read: read.clone(),
-                outgoing: Outgoing::of(&session),
-                target: c_host(),
-            })
-            .unwrap();
-            let Some(Done::Transfer {
-                transferred: Ok(transferred),
-                ..
-            }) = lane.wait()
-            else {
-                panic!("naming {named:?}: the job judges the target's enrollment alone");
-            };
-            *transferred.committed().value()
-        });
+        let (transferred, issued, store) = transfer_on_lane(&shared, None);
+        // The job ran over a copy of `shared` taken behind the owner's bump, so `shared` still holds the record the
+        // job's read certified: the owner that bumped, with C its standby.
+        let certified = shard_now(&shared);
         assert_eq!(
-            (committed.owner, committed.active, committed.attempts),
-            (c_host(), volume_id(), read.value().attempts + 1),
-            "naming {named:?}"
+            (certified.standby, certified.attempts),
+            (Some(c_host()), shard_record().attempts + 1),
+            "naming {named:?}: the certified record"
         );
         let keys = |from: usize| -> Vec<(bool, Key)> {
             (store.requests()[from..].iter())
@@ -1382,11 +1366,41 @@ fn a_transfer_behind_another_shard_s_name_on_the_volume_record_leaves_its_target
                 .collect()
         };
         let volume_read = (false, Key::Volume(volume_id()));
-        assert_eq!(
-            keys(0),
-            [volume_read, (true, Key::Shard(shard()))],
-            "naming {named:?}: the transfer"
-        );
+        let left = locked_client(&store)
+            .read::<ShardRecord>(Key::Shard(shard()))
+            .unwrap()
+            .into_value();
+        match commits {
+            true => {
+                assert!(transferred.is_ok(), "naming {named:?}: {transferred:?}");
+                assert_eq!(
+                    issued,
+                    [volume_read, (true, Key::Shard(shard()))],
+                    "naming {named:?}: the transfer"
+                );
+                assert_eq!(
+                    (left.owner, left.standby, left.attempts, left.active),
+                    (c_host(), None, certified.attempts + 1, volume_id()),
+                    "naming {named:?}: C is committed owner at the next E"
+                );
+            }
+            false => {
+                assert_eq!(
+                    transferred.err(),
+                    Some(StoreError::Stale(Stale::Target)),
+                    "naming {named:?}"
+                );
+                assert_eq!(
+                    issued,
+                    [volume_read],
+                    "naming {named:?}: one volume read and no shard write"
+                );
+                assert_eq!(
+                    left, certified,
+                    "naming {named:?}: the record keeps its owner, its standby and its attempts"
+                );
+            }
+        }
         let before = store.requests().len();
         let read_role = role(&mut locked_client(&store), shard(), &holder_of(c_host()));
         assert_eq!(read_role, Ok(by_the_role_read), "naming {named:?}");
