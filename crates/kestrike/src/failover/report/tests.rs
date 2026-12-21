@@ -5173,7 +5173,9 @@ pub(crate) fn held_beside(
 /// account, or beside a recovery part that reads `refused` or `running` or names a check, a next step or a store
 /// class, no
 /// other label and no absent one is the shape with no refusal, and the unloadable shape, with an account
-/// or without one, is a held load's entry that the second predicate refuses.
+/// or without one, is a held load's entry that the second predicate refuses. The shape holds beside a recovery
+/// part that names no attempt, whose outcome is absent, as beside a completed one: a form that asked a completed
+/// outcome would refuse it.
 #[test]
 fn a_held_load_entry_of_a_collided_or_metadata_failed_load_carries_its_account_and_no_refusal() {
     let wrote = crate::host::agent::tests::record(1, crate::host::agent::tests::OWN, None);
@@ -5205,6 +5207,17 @@ fn a_held_load_entry_of_a_collided_or_metadata_failed_load_carries_its_account_a
             held.encode().and_then(|bytes| VolumeEntry::decode(&bytes)),
             Ok(held),
             "{ending:?}"
+        );
+        let unattempted = VolumeEntry {
+            recovery: Recovery {
+                attempts: held.recovery.attempts,
+                ..Recovery::UNAVAILABLE
+            },
+            ..held
+        };
+        assert!(
+            unattempted.held_load() && unattempted.held_unrefused_load(),
+            "{ending:?}: a recovery part that names no attempt"
         );
         let departures = [
             (
