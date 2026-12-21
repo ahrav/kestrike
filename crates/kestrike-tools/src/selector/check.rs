@@ -4351,8 +4351,11 @@ struct CargoTest {
 
 /// `cargo_test` reads `words`, the words of one line's code, as a Cargo test command that is
 /// written out on the line, and returns `None` for any other line. The command starts at the
-/// first word `cargo`, and the reader takes no word ahead of it. Every word from there on is text
-/// alone, the first one that opens with neither `-` nor `+` is `test`, and one `-p` or
+/// first word `cargo`, and the reader takes no word ahead of it. The word `test` stands directly
+/// behind that word, or behind one toolchain word, which opens with `+`: where another word
+/// stands between them, `cargo` can be an operand of the command the shell runs, as in
+/// `env -u cargo -u test`, and the reader takes no command. Every word from `cargo` on is text
+/// alone, and one `-p` or
 /// `--package` names a package by a plain name. A command with `--workspace` or `--all` tests
 /// every package whatever `-p` names, and behind a second `--` the test executable takes each
 /// word as a filter, an option's name among them: the reader takes neither command. The command
@@ -4366,8 +4369,9 @@ fn cargo_test(words: &[Word]) -> Option<CargoTest> {
     if words[cargo..].iter().any(|word| !word.shell.is_empty()) {
         return None;
     }
-    let test = (cargo + 1..words.len()).find(|at| !words[*at].text.starts_with(['-', '+']))?;
-    if words[test].text != "test" {
+    let toolchain = |word: &Word| word.text.starts_with('+');
+    let test = cargo + 1 + usize::from(words.get(cargo + 1).is_some_and(toolchain));
+    if words.get(test).is_none_or(|word| word.text != "test") {
         return None;
     }
     let (mut packages, mut tests) = (Vec::new(), Vec::new());

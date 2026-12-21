@@ -7928,7 +7928,8 @@ fn a_name_on_a_command_of_several_targets_is_held_to_the_ones_that_build_it() {
     assert_eq!(found, rows);
 }
 
-/// The reader takes a Cargo test command by its own words, from the word `cargo` on. A package
+/// The reader takes a Cargo test command by its own words, from the word `cargo` on, with `test`
+/// directly behind it or behind one toolchain word. A package
 /// and a test target written with `=`, or inside quotes, are read as the bare ones behind a
 /// blank. A whole word behind `--skip` is a name the command leaves out, so it places nothing,
 /// while the filter beside it is judged; a blank behind a backslash splits no word, so `--skip`
@@ -7990,10 +7991,14 @@ fn the_reader_takes_a_cargo_test_command_by_its_own_words() {
         .map(|(words, _)| (words.clone(), commanded(words)))
         .collect();
     assert_eq!(found, rows);
-    let scratch = Top::new();
-    let line = format!("cargo test -p kestrike --test failover_unit -- --exact {HOST_CASE}\n");
-    append_to(&scratch.scratch.0.join("scripts/rust-lane.sh"), &line);
-    assert_eq!(rule(&scratch, super::host_cited), [""; 0], "{line}");
+    for line in [
+        format!("cargo test -p kestrike --test failover_unit -- --exact {HOST_CASE}\n"),
+        format!("cargo +nightly test -p kestrike --test failover_unit -- --exact {HOST_CASE}\n"),
+    ] {
+        let scratch = Top::new();
+        append_to(&scratch.scratch.0.join("scripts/rust-lane.sh"), &line);
+        assert_eq!(rule(&scratch, super::host_cited), [""; 0], "{line}");
+    }
 }
 
 /// A command that the reader does not take explains no name, and the name is read as a placement
@@ -8003,7 +8008,10 @@ fn the_reader_takes_a_cargo_test_command_by_its_own_words() {
 /// the test executable takes `--skip` and the name as filters. A test of `host` is then refused
 /// as one the library's target does not build, though its command names `failover_unit`, and a
 /// keeper's test, which that target builds, is refused because nothing shows that its command
-/// selects the target.
+/// selects the target. A word `cargo` that is an operand of the command the shell runs opens no
+/// command either: on a line where `env -u cargo -u test` stands ahead of the Cargo command, the
+/// words behind the first `cargo` would read as a command of another package, and the filter that
+/// the shell hands to the library's executable is refused.
 #[test]
 fn a_command_that_the_reader_does_not_take_explains_no_name() {
     let placed = format!(
@@ -8051,6 +8059,17 @@ fn a_command_that_the_reader_does_not_take_explains_no_name() {
         .map(|(words, _)| (words.clone(), commanded(words)))
         .collect();
     assert_eq!(found, rows);
+    let scratch = Top::new();
+    let line =
+        "env -u cargo -u test -u -p -u x -- cargo test -p kestrike --tests host::exit_tests::\n";
+    append_to(&scratch.scratch.0.join("scripts/rust-lane.sh"), line);
+    assert_eq!(
+        rule(&scratch, super::host_cited),
+        [
+            "the test host::exit_tests:: of host that a lane runs in the library's target by name builds in failover_unit"
+        ],
+        "{line}"
+    );
 }
 
 /// The readers take a declared name with the targets of the command that runs it, from their
