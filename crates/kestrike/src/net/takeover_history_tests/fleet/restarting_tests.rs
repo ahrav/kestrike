@@ -3984,8 +3984,10 @@ fn each_takeover_clause_fails_alone_and_each_takeover_witness_reads_unreached_wi
 /// (`refused-reruns 0`); the zone's hosts read the moved record, so H1006, the shard's named standby, takes shard 6
 /// over at the record's attempt: its tenure is one attempt above the bumped record, and fleet oracle F5 passes with
 /// every other oracle. Under [`Plant::UnreadBump`] the hosts keep the record they read before the bump, no takeover
-/// commits, the record stays at the bumped attempt, and F5 alone fails the run, at shard 6 by its name. The planted
-/// run too counts no rerun of the held restart, and the hold's `Bump` is the one blocker shard 6's report lists.
+/// commits, the record stays at the bumped attempt, and F5 alone fails the run. It names shard 3, the lowest unserved
+/// shard: H1001's drawn restart in round 13 holds on shard 3 after its bump commits, and the plant leaves that shard
+/// unserved as it leaves shard 6. The planted run too counts no rerun of the held restart, and the hold's `Bump` is
+/// the one blocker shard 6's report lists.
 #[test]
 #[ignore = "a drawn root of the held restart after an unknown bump reply; the search-nightly lane's row fleet-scheduled-roots runs it with --ignored"]
 fn a_restart_held_on_an_unknown_bump_is_taken_over_by_its_standby_at_the_record_s_attempt() {
@@ -4036,7 +4038,7 @@ fn a_restart_held_on_an_unknown_bump_is_taken_over_by_its_standby_at_the_record_
     );
     assert_eq!(
         planted.verdicts.settles,
-        Verdict::Fail(oracles::UNSETTLED, "shard 6".to_owned()),
+        Verdict::Fail(oracles::UNSETTLED, "shard 3".to_owned()),
         "{}",
         planted.summary()
     );
