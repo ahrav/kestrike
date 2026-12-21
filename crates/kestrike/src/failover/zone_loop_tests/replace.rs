@@ -1,6 +1,5 @@
 use std::collections::BTreeSet;
 
-use crate::failover::attachments::Peer;
 use crate::failover::loss::{CreateError, Decision, Health, Phase, Provider, Receipt, SettleError};
 use crate::failover::reconcile::{
     Fence, Flip, OperatorRelease, ReconcileError, Reconciler, Settle, StandbyGate,
@@ -1011,12 +1010,7 @@ pub(super) fn peer_flip(
     spare: (VolumeId, Host),
 ) -> Result<Flip, ReconcileError> {
     let mut peer = peer(cell);
-    let peers: Vec<Peer> = (cell.fixture.directory().zone_hosts())
-        .map(|entry| Peer {
-            host: entry.host,
-            instance: entry.instance,
-        })
-        .collect();
+    let peers = cell.fixture.directory().peers();
     let gate = StandbyGate::qualified();
     let witness = peer.displacement(&gate, shard(1), target, spare, &peers)?;
     let listings = witness.emptied([S, 2 * S]);

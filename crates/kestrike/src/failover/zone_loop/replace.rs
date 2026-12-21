@@ -196,7 +196,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::failover::attachments::{ControlPlane, InstanceId, Peer, Unlisted, check};
+use crate::failover::attachments::{ControlPlane, InstanceId, Unlisted, check};
 use crate::failover::loss::{
     CreateError, Decision, Health, ListedLayout, Phase, Provider, Receipt, Request, SettleError,
     decide,
@@ -1052,12 +1052,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             };
             return (verdict, None);
         }
-        let peers: Vec<Peer> = (tick.view.directory.zone_hosts())
-            .map(|entry| Peer {
-                host: entry.host,
-                instance: entry.instance,
-            })
-            .collect();
+        let peers = tick.view.directory.peers();
         let witness = match (self.reconciler).witness(gate, shard, target, spare, &peers) {
             Ok(witness) if witness.volume() == displaced => witness,
             Ok(_) => return (Verdict::Wait(Reason::Moved), None),
