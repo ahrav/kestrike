@@ -136,19 +136,11 @@ pub(crate) fn sweep_at(
     judged_at(directory, families, true)
 }
 
-/// `kept_at` judges the staging entries of `directory` by the rule of [`sweep_at`] and leaves each entry linked.
-/// It reports each entry that fails the sweep's staging checks and each failure to list the directory or read an
-/// owner UID.
-#[cfg(any(test, kestrike_lab))]
+/// `judged_at` judges the staging entries of `directory` by the rule of [`sweep_at`]. When `unlink` is false it
+/// leaves each entry linked and reports each entry that fails the sweep's staging checks and each failure to
+/// list the directory or read an owner UID.
 #[must_use]
-pub(crate) fn kept_at(
-    directory: std::os::fd::BorrowedFd<'_>,
-    families: &[Family<'_>],
-) -> Vec<KeptStaging> {
-    judged_at(directory, families, false)
-}
-
-fn judged_at(
+pub(crate) fn judged_at(
     directory: std::os::fd::BorrowedFd<'_>,
     families: &[Family<'_>],
     unlink: bool,

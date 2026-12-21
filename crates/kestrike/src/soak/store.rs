@@ -82,7 +82,7 @@ use std::sync::Arc;
 use sha2::{Digest, Sha256};
 
 #[cfg(any(test, kestrike_lab))]
-use crate::bind::{AUTHORITY_NAME, REFUSAL_PREFIX, UNCONFIRMED_PREFIX, kept_at, staged_record};
+use crate::bind::{AUTHORITY_NAME, REFUSAL_PREFIX, UNCONFIRMED_PREFIX, judged_at, staged_record};
 use crate::bind::{
     Family, KeptStaging, Mappings, NvmeBinding, OwnerLock, Place, Unconfirmed, Unsynced,
     canonical_number, sweep_at,
@@ -1758,8 +1758,8 @@ fn unguarded(
 }
 
 /// `unswept` blocks a reset before its first removal when either staging sweep of the store's open would keep
-/// an entry. `unswept` judges the staging entries of `dir` by both sweeps' rules ([`kept_at`],
-/// [`FileLog::kept`]) and leaves each entry linked.
+/// an entry. `unswept` judges the staging entries of `dir` by both sweeps' rules ([`judged_at`],
+/// [`FileLog::judged`]) and leaves each entry linked.
 ///
 /// # Errors
 ///
@@ -1768,9 +1768,9 @@ fn unguarded(
 /// error reports the read failure.
 #[cfg(any(test, kestrike_lab))]
 fn unswept(dir: &HeldDir) -> Result<(), String> {
-    let mut kept = kept_at(dir.0.as_fd(), &STORE_RECORDS);
+    let mut kept = judged_at(dir.0.as_fd(), &STORE_RECORDS, false);
     match FileLog::new(dir.at("watermark")) {
-        Ok(log) => kept.extend(log.kept(dir.0.as_fd())),
+        Ok(log) => kept.extend(log.judged(dir.0.as_fd(), false)),
         Err(error) => {
             return Err(format!(
                 "soak store: the watermark's staging entry cannot be read, and nothing is removed: {error}"
