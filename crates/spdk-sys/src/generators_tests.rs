@@ -4,6 +4,9 @@
 //!
 //! A row's `limit` file holds the read bound `row_problems` passes to `run_within` in place of
 //! `LIMIT`, and a row's `env` file holds the environment of a compiled program's run.
+//!
+//! The module also holds `scratch`, which makes the first directory of every test tree of the
+//! crate, the `judgment` of that directory's lineage, and the cases on both.
 
 use std::boxed::Box;
 use std::ffi::{OsStr, OsString, c_int};
@@ -26,13 +29,14 @@ fn crate_dir() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
 }
 
-/// `scratch` returns a new directory of mode 0700 for `case` below the resolved `OUT_DIR`: it is
-/// one call of [`scratch_under`] with the process's cell and `OUT_DIR`. The process's first call
-/// passes `OUT_DIR` to [`judgment`] and the cell keeps the result, and every call
-/// panics with a refusal that result holds, so no case makes a directory below a root that the
-/// rule refuses. The output directory is judged once a process: a directory whose owner or mode
-/// changes while the process runs is not judged again. `case` is one fragment of a file's name:
-/// [`made`] refuses one that holds `/`.
+/// `scratch` requests mode 0700 for a new directory for `case` in the resolved `OUT_DIR` and
+/// returns it: it is one call of [`scratch_under`] with the process's cell and `OUT_DIR`. The
+/// process's first call passes `OUT_DIR` to [`judgment`] and the cell keeps the result, and every
+/// call panics with a refusal that result holds, so no case takes a directory from this helper
+/// below a root that the rule refuses. A case that writes below `OUT_DIR` with no call of this
+/// helper stands under no judgment. The output directory is judged once a process: a directory
+/// whose owner or mode changes while the process runs is not judged again. `case` is one
+/// fragment of a file's name: [`made`] refuses one that holds `/`.
 ///
 /// A case of this crate that takes a tree or a scratch directory therefore runs only where every
 /// directory from `/` to the resolved output directory belongs to the run's user or to root and
@@ -138,9 +142,10 @@ fn shared(owner: u32, mode: u32, user: u32) -> bool {
 /// has no dependency, so the rule stands here in the standard library's calls and one declared
 /// `getuid`, with the same three limits:
 ///
-/// - This user is the real user id. A process whose effective user id differs makes its
-///   directories as the effective user, and the walk refuses a lineage of them unless that user
-///   is root.
+/// - This user is the real user id, and the walk compares each owner with it and with 0. A
+///   process makes its directories as its file system user id, which is its effective user id
+///   unless the process set another, so the walk refuses a lineage of them where that id is
+///   neither the real user id nor 0.
 /// - An owner id is read as this process sees it. A mount with mapped ids, or one that another
 ///   host serves, can report this user's id or root's over a directory of another account, and
 ///   the id 0 is the root of the process's user namespace, which need not be the host's.
