@@ -217,10 +217,12 @@ pub(super) fn unopened(path: &Path, error: &io::Error) -> Crash {
     unreadable(path, &system(error, Some(&name)))
 }
 
-/// `read_opened` reads `file`, which its caller opened at `path`, once, closes it and decodes
-/// the bytes as UTF-8 and then with `parse`, under the byte limits of [`read_json_within`].
-/// `parse` returns the value, its refusal of the text, or a reservation that its allocator
-/// refused.
+/// `read_opened` reads `file` once, closes it and decodes the bytes as UTF-8 and then with
+/// `parse`, under the byte limits of [`read_json_within`]. Its caller opened `file` at the form
+/// of `path` by `paths::pure_bytes`, the form the crash of a read that returns `EISDIR` names,
+/// and has read nothing from it: the read starts at the file's position, and `limit` counts the
+/// bytes from there. `parse` returns the value, its refusal of the text, or a reservation that
+/// its allocator refused.
 ///
 /// # Errors
 ///

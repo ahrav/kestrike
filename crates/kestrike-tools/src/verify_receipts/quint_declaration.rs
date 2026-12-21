@@ -4,18 +4,32 @@
 //! Quint record may cite and the admission's check of the `blocked` mapping judge one version
 //! of the file, whatever stands at its path by the time of the second. The file is the one the
 //! Quint judge takes: a regular file that no link below the checkout's top leads to, parsed
-//! with the judge's parser, which refuses an object that repeats a member.
+//! with the judge's parser, which refuses an object that repeats a member. The pointer rule and
+//! [`super::admit::quint_blocks`] read the file themselves, apart from this parse.
 
 use std::cell::OnceCell;
 use std::path::Path;
 
+use super::checker::QUINT_DECLARATION;
 use super::fault::Fault;
 use super::shared::{Crash, NUMBER_BYTES, READ_LIMIT, read_opened, spelled, unopened, unreadable};
 use super::walk::{self, Unopened};
-use crate::json::{self, Text, Value};
+use crate::json::{self, Text, UniqueError, Value};
 
-/// The declaration's path below a checkout's top.
-pub(super) const QUINT_DECLARATION: &str = "verification/quint/expected.json";
+/// `refused` is the parser's refusal on one line: each control character of its text stands
+/// as its escape. The name of a repeated member is the file's own text and can hold a line
+/// feed, and the crash that names it is one line of a command's standard error.
+fn refused(refusal: UniqueError) -> String {
+    let mut line = String::new();
+    for here in refusal.to_string().chars() {
+        if here.is_control() {
+            line.extend(here.escape_default());
+        } else {
+            line.push(here);
+        }
+    }
+    line
+}
 
 /// A read that gave no declaration: the crash that says why, and whether the walk found no
 /// entry at the file or at a directory above it.
@@ -41,11 +55,11 @@ impl<'a> QuintDeclaration<'a> {
     /// `read` is the one read of the file. The first call opens each component of the path
     /// below the checkout's top through [`walk::open`], which follows no link there, reads the
     /// regular file it reaches under the limits of [`super::shared::read_json`] and parses it
-    /// with [`json::try_parse_unique`], the parser the Quint judge reads the declaration with.
-    /// A walk that finds no entry, at the file or at a directory above it, is an absent
-    /// declaration. Every other failure is a declaration that stands and cannot be read, among
-    /// them a link at a component, whether or not it resolves, a file where a directory
-    /// stands, and an entry at the path that is no regular file.
+    /// with [`json::try_parse_unique`], the parser the Quint judge reads the declaration with,
+    /// whose refusal [`refused`] writes. A walk that finds no entry, at the file or at a
+    /// directory above it, is an absent declaration. Every other failure is a declaration that
+    /// stands and cannot be read, among them a link at a component, whether or not it resolves,
+    /// a file where a directory stands, and an entry at the path that is no regular file.
     fn read(&self) -> &Result<Value, Unparsed> {
         self.read.get_or_init(|| {
             let path = spelled(&self.top.join(QUINT_DECLARATION));
@@ -75,7 +89,7 @@ impl<'a> QuintDeclaration<'a> {
             if !found.is_file() {
                 return Err(stands(unreadable(&path, "it is no regular file")));
             }
-            let parse = json::try_parse_unique;
+            let parse = |text: &str| json::try_parse_unique(text).map(|read| read.map_err(refused));
             read_opened(file, &path, READ_LIMIT, NUMBER_BYTES, parse).map_err(stands)
         })
     }
@@ -87,10 +101,10 @@ impl<'a> QuintDeclaration<'a> {
     /// `value` returns the crash `unreadable <path>: <reason>`. A failed open, that of an
     /// absent file among them, and a regular file that cannot be read or parsed give the
     /// reason that [`super::shared::read_json`] gives, and an object that repeats a member
-    /// gives `repeated member <name>`. For a link at a component below the checkout's top the
-    /// reason is `<repr of the link's path below the top> is a symbolic link`, and for an
-    /// entry at the path that is no regular file, a directory among them, `it is no regular
-    /// file`.
+    /// gives `repeated member <name>`, the name's control characters as their escapes. For a
+    /// link at a component below the checkout's top the reason is `<repr of the link's path
+    /// below the top> is a symbolic link`, and for an entry at the path that is no regular
+    /// file, a directory among them, `it is no regular file`.
     pub(super) fn value(&self) -> Result<&Value, Fault> {
         let read = self.read().as_ref();
         read.map_err(|unparsed| unparsed.crash.clone().into())

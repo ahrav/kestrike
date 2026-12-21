@@ -1,8 +1,9 @@
 //! [`QuintDeclaration`] reads its file at the first call and at no later one, through no link,
-//! and tells a declaration that is absent from one that stands and cannot be read. The first
-//! case changes what stands at the declaration's path behind the first call and asks again;
-//! the others plant an entry that is no regular file, a link, a file in a directory's place,
-//! or nothing.
+//! tells a declaration that is absent from one that stands and cannot be read, and names a
+//! repeated member on one line. The first case changes what stands at the declaration's path
+//! behind the first call and asks again; the others plant an entry that is no regular file, a
+//! link, a file in a directory's place, or nothing, and repeat a member whose name holds a
+//! line feed.
 
 use std::fs;
 use std::os::unix::fs::symlink;
@@ -123,4 +124,23 @@ fn a_link_at_a_component_is_unreadable_and_an_entry_that_is_absent_is_absent() {
     assert_eq!(read(&scratch.0), Ok(false));
     fs::write(folder(&scratch).join("expected.json"), declared).expect("a declaration");
     assert_eq!(read(&scratch.0), Ok(true));
+}
+
+/// The crash of a repeated member is one line, whatever the member's name holds. The name here
+/// holds a line feed, which the file spells as an escape and the parser decodes: a crash that
+/// wrote the decoded name as it is would end its line there and open a second line of standard
+/// error with text of the file's own choosing.
+#[test]
+fn the_crash_of_a_repeated_member_writes_the_control_characters_of_its_name_as_escapes() {
+    let scratch = Scratch::new("verify-receipts-quint-declaration");
+    let file = scratch.0.join(QUINT_DECLARATION);
+    fs::create_dir_all(file.parent().expect("a directory")).expect("the directory is made");
+    let repeating = r#"{"tests": [], "a\nb": 1, "a\nb": 2}"#;
+    fs::write(&file, repeating).expect("the declaration is written");
+    let read = QuintDeclaration::new(&scratch.0);
+    let fault = read.value().expect_err("a repeated member gives no value");
+    let reason = fault.to_string();
+    let named = format!(r"{QUINT_DECLARATION}: repeated member a\nb");
+    assert!(reason.ends_with(&named), "{reason}");
+    assert!(!reason.contains(char::is_control), "{reason}");
 }

@@ -142,6 +142,20 @@ const NOTICE: &str = "verify-receipts: saved-join-only: ";
 /// How the line of a crash opens on standard error.
 const CRASH: &str = "verify-receipts: crash: ";
 
+/// `unlisted` puts the join's report in the place of the directory of the shard runs in the
+/// path list of the `evidence-quint` upload, in the workflow of the pointer cases' fixture at
+/// `top`.
+fn unlisted(top: &Path) {
+    let workflow = fs::read_to_string(top.join(pointer::WORKFLOW)).expect("the workflow reads");
+    let shards = "            ${{ env.EVIDENCE }}/shards\n";
+    let unlisted = workflow.replace(shards, "            ${{ env.EVIDENCE }}/report.json\n");
+    assert_ne!(
+        unlisted, workflow,
+        "the fixture's upload lists the directory"
+    );
+    pointer::write(top, pointer::WORKFLOW, &unlisted);
+}
+
 /// Over the fixture's one Quint record, which no gate withholds, the admission prints the
 /// `saved-join-only` notice and lists the record under that name in its report while the path
 /// list of the workflow's `evidence-quint` upload names no shards directory, and does neither
@@ -194,14 +208,7 @@ fn admit_prints_the_saved_join_only_notice_over_one_unwithheld_quint_record_whil
     let crash = format!("{CRASH}the blocked mapping names an undeclared case or empty gate");
     declare(r#"{"binder-no-such-case": "an external gate"}"#);
     assert_eq!(admitted(), (2, None, vec![crash.clone()]));
-    let workflow = read(pointer::WORKFLOW);
-    let shards = "            ${{ env.EVIDENCE }}/shards\n";
-    let unlisted = workflow.replace(shards, "            ${{ env.EVIDENCE }}/report.json\n");
-    assert_ne!(
-        unlisted, workflow,
-        "the fixture's upload lists the directory"
-    );
-    pointer::write(&top, pointer::WORKFLOW, &unlisted);
+    unlisted(&top);
     assert_eq!(admitted(), (2, None, vec![crash]));
     declare("{}");
     let notice = format!(

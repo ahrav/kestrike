@@ -70,10 +70,10 @@ fn declaration(members: &[(&str, &str)]) -> String {
     json::line(&Value::Object(declared))
 }
 
-/// The first version of a declaration that changes: it lists every case the fixture's record
-/// cites, so the catalog's lookup passes it, and its `blocked` mapping holds an empty gate,
-/// which the lane's validation refuses.
-fn first() -> String {
+/// A declaration that the catalog's lookup passes and the check of its `blocked` mapping
+/// refuses: it lists every case the fixture's record cites, and its `blocked` mapping holds an
+/// empty gate, which the lane's validation refuses.
+fn refused() -> String {
     declaration(&[("blocked", &format!(r#"{{"{CITED}": ""}}"#))])
 }
 
@@ -161,9 +161,27 @@ fn crashes(top: &Path, stderr: Vec<u8>) -> Vec<String> {
 #[test]
 fn the_admission_judges_one_version_of_a_declaration_that_is_replaced_behind_its_lookup() {
     let second = declaration(&[("blocked", "{}"), ("tests", "[]")]);
-    let replaced = |listed| admitted(&first(), listed, Some(Between::Replaced(&second)));
+    let replaced = |listed| admitted(&refused(), listed, Some(Between::Replaced(&second)));
     let fault = (2, vec![format!("{CRASH}{EMPTY_GATE}")]);
     assert_eq!([true, false].map(replaced), [fault.clone(), fault]);
+}
+
+/// The version that the lookup read is the one the check judges, also where that version is
+/// the one the check passes. The first version here holds a valid empty mapping, and the
+/// second, put in its place between the lookup and the check, the empty gate: an admission
+/// that held the mapping it had read to the lane's validation and then opened the path again,
+/// as for the records that no gate withholds, would end in the second version's fault. The run
+/// ends at exit 0 with no crash, whether or not the upload lists the directory of the shard
+/// runs.
+#[test]
+fn the_admission_passes_the_declaration_it_read_where_a_refused_one_replaces_it_behind_its_lookup()
+{
+    let first = declaration(&[("blocked", "{}")]);
+    let replaced = |listed| admitted(&first, listed, Some(Between::Replaced(&refused())));
+    assert_eq!(
+        [true, false].map(replaced),
+        [(0, Vec::new()), (0, Vec::new())]
+    );
 }
 
 /// A declaration that the lookup read is judged as it stood, also where the file is gone by
@@ -172,7 +190,7 @@ fn the_admission_judges_one_version_of_a_declaration_that_is_replaced_behind_its
 /// no mapping to the lane's validation and end at exit 0.
 #[test]
 fn the_admission_judges_the_declaration_it_read_where_the_file_is_removed_behind_its_lookup() {
-    let ended = admitted(&first(), true, Some(Between::Removed));
+    let ended = admitted(&refused(), true, Some(Between::Removed));
     assert_eq!(ended, (2, vec![format!("{CRASH}{EMPTY_GATE}")]));
 }
 
