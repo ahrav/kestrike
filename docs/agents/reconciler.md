@@ -38,10 +38,14 @@ kestrike-reconciler verdict --config /etc/kestrike-reconciler/config.json
   [RB-store-degraded](../runbooks/failover/RB-store-degraded.md) states.
 - `run` validates the same files, takes the state directory's lock, loads
   the recorded watermark before it sends any request, opens the store
-  client over it, and starts a tick at most once per `tick_us`. Each tick
+  client over it and starts a
+  tick at most once per `tick_us`. Each tick
   rereads the directory file, surveys the zone with `ZoneLoop::tick`,
   replaces the status files in the state directory and then prints one
-  status line on standard output ([Status output](#status-output)).
+  status line on standard output ([Status output](#status-output)). Ahead
+  of the status line of the first tick whose sealed status it published,
+  the run prints one line `status_schema=<n>`, the schema of that status
+  ([The sealed status's schema](#the-sealed-statuss-schema)).
   SIGTERM or SIGINT ends the run after the tick in progress with exit 0; a
   stop that arrives before a tick starts ends the run before that tick. A
   tick after which the store client reads withdrawn ends it with exit 3. A
@@ -486,6 +490,76 @@ absent after 60 s without a new accepted status, counted on the
 evaluator's receive clock. Keep `tick_us`, plus the tick's own duration and
 the collection delay, below that window, or deploy the evaluator with that
 row's window raised to match.
+
+### The sealed status's schema
+
+`status.sealed` starts with the four bytes `RSTS` and, in the two bytes
+behind them, its schema as a big-endian number:
+`od -An -tu1 -j4 -N2 <state>/status.sealed` prints `0 3` for schema 3. A
+build seals one schema, the `schema` of the
+`crates/kestrike/src/failover/report/status_contract.json` it ships, and a
+reader built for one schema accepts that schema alone: it refuses a status
+of another by name, `Schema { found: <n> }`, ahead of the key lookup and
+the tag. The status line and `status.json` carry the same fields under
+every schema, and the `format` of `status.json` numbers that document
+alone.
+
+Each run prints the schema it seals once, as the line `status_schema=<n>`
+on standard output, ahead of the status line of the first tick whose
+sealed status it published. A run that ends before it publishes a sealed
+status prints no such line. Under the unit the line stands in the journal, so a
+reader of the journal learns the schema without the state directory, which
+is private to the service's user:
+`journalctl _SYSTEMD_INVOCATION_ID="$(systemctl show -p InvocationID --value kestrike-reconciler)" | grep status_schema=`.
+Each start of the unit is one invocation, so the match prints the running
+service's line alone and leaves out the line of an earlier run, a run of
+another build among them. That line is the one read of the schema the
+running service seals. Where the match prints no line, record the running
+schema as unread: the run has published no sealed status yet, its build
+prints no such line, or the journal has dropped the line of a long run.
+The `od` command above reads the schema of the file it is given, and
+`status.sealed` is a leftover file: it stays in the state directory from
+the run that last published one, an ended run and a run of another build
+among them, until a later tick replaces or removes it.
+
+A start on a build that seals another schema than the evaluator's reader
+accepts runs as every other start: the unit starts, prints its line at
+every tick and writes a fresh and complete `status.json`. The evaluator
+accepts no status of the zone from that start on, so `status-absent` fires
+after its window and every other row that reads the status stays quiet,
+the pages among them, as each row's `missing` member states. Before the
+first start of a reconciler executable in a zone, read the schema that
+executable seals from that executable and see that the evaluator holds a
+reader for it, built from the status contract of that executable's build,
+beside its reader for the schema the running service seals
+([RB-activation step 11](../runbooks/failover/RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares)
+makes this a check ahead of the start and holds the start until the
+reader is shown). The check is the default of every such start: it covers
+a zone whose running schema is unread, a zone with no running service, a
+stopped unit among them, and a zone's first reconciler start. It is
+waived only where both schemas are read and equal: the schema read from
+that executable and the schema the running service seals, read from the
+running invocation's line as the paragraph above states. The `schema` of
+a checkout's `status_contract.json` is no read of the schema an
+executable seals. The
+evaluator keeps the earlier reader until no reconciler executable that a
+zone's deployment can start seals its schema, the installed executable of
+a unit that is stopped, held after an exit or between two restarts and a
+retained rollback executable among them, and the evaluator has read each
+status sealed in it or that status is discarded on record, the
+`status.sealed` that an ended or failed run left in its state directory
+and a copy the collector holds among them, on a step up of the schema and
+on a return to the earlier one alike.
+
+The deploy gate compares no status schema. Its format table lists the
+formats that one build of the fleet reads from another, and the status is
+none of them: the reconciler seals each status whole at its tick and the
+evaluator of its build reads it (FLEET-READ in
+`crates/kestrike/src/failover/rollout/formats.rs`). So a wave and a
+rollback between host builds are admitted across a step of the status
+schema, and the step's migration is the evaluator's reader, as the
+paragraph above and the paragraph on the status schema in
+`docs/runbooks/failover/RB-rollback.md` state.
 
 ## Verdict output
 
