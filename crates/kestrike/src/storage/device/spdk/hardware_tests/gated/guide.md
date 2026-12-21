@@ -977,15 +977,24 @@ the case reads no report and prints the cell's verdict, whatever `cell-reading` 
 ## The crash exercise's cases
 
 A crash exercise has five cases of its own, in `storage::device::spdk::hardware_tests::gated::crash`, each
-started as the gated cases above are. `fill` is started behind the first `start` to send the cycle's pattern
-to the instant that start was armed with, and prints `HELD` and `INSTANT` once the owner's record stands.
+started as the gated cases above are. They run in one of two sequences, by what the first `start` was armed
+with.
+
+Behind a `start` that was armed with an instant, `fill` is started to send the cycle's pattern to that
+instant, and prints `HELD` and `INSTANT` once the owner's record stands.
 `kill` is started to end the owner's unit by SIGKILL and to release the device as the cell's stop does.
-`loss` is started behind the forced detach of a start that was given `loss`: it watches for the owner's record
-`cell-loss.<ordinal>` for the seconds of `KESTRIKE_CELL_LOSS_LIMIT_S` (60 where unset), waits for the unit's
-end without stopping it, and prints `LOSS`, `MARK` and `RELEASE`.
 `reuse` is started behind the next `start` to read each filled key and refill the ones that kept their
 bytes, until the ranges that the interrupted start's hold recorded are covered. `check` is started behind
-`reuse`. Two cases are named `check`.
+`reuse`.
+
+Behind a `start` that was armed with `loss`, `fill` is started to send the cycle's pattern and prints neither
+line: the owner holds at nothing, and the fill waits until the owner's record counts every acknowledged act
+as owed, or to its limit. `loss` is started behind the forced detach: it watches for the owner's record
+`cell-loss.<ordinal>` for the seconds of `KESTRIKE_CELL_LOSS_LIMIT_S` (60 where unset), waits for the unit's
+end without stopping it, and prints `LOSS`, `MARK` and `RELEASE`. `check` is started behind the next `start`,
+which follows the cell's reboot and attach; this sequence runs no `kill` and no `reuse`.
+
+Two cases are named `check`.
 `storage::device::spdk::hardware_tests::gated::commands::check`, the case of "The case check" above, judges a
 cycle of the exercise above: the reading of its second start under `event` with an instant, and the cell's
 verdict under `control` and with no instant.
