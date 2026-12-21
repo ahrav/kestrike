@@ -664,9 +664,10 @@ pub(crate) fn owner_hold(records: &ShardRecords) -> Option<Blocker> {
     owner_side(records, Zone::owner_entry(records))
 }
 
-fn nominates(entry: &VolumeEntry, record: &ShardRecord, bound_us: u64) -> bool {
+fn nominates(entry: &VolumeEntry, record: &ShardRecord, bound_us: u64, elapsed_us: u64) -> bool {
     let attempt = &entry.recovery;
     let current = attempt.outcome == Some(RecoveryOutcome::Running);
+    let aged = |age_us: u64| age_us.checked_add(elapsed_us);
     entry.shard == record.shard
         && entry.volume == record.active
         && entry.phase == Some(OwnerPhase::Standby)
@@ -674,7 +675,26 @@ fn nominates(entry: &VolumeEntry, record: &ShardRecord, bound_us: u64) -> bool {
         && held_tenure(Target::of(record)).is_some_and(|tenure| entry.tenure == Some(tenure))
         && entry.role == Some(RecordedRole::Standby)
         && current
-        && attempt.age_us.is_some_and(|age_us| age_us <= bound_us)
+        && (attempt.age_us.and_then(aged)).is_some_and(|age_us| age_us <= bound_us)
+}
+
+/// `view` is the survey's observation of the standby for `record`. The nomination check adds `elapsed_us` (time
+/// since the survey) to the recovery attempt's reported age. `Zone::nominated` passes zero.
+pub(super) fn nominated(
+    bounds: &ZoneBounds,
+    view: &HostView,
+    record: &ShardRecord,
+    elapsed_us: u64,
+) -> bool {
+    let config = bounds.config();
+    let period_us = config.report_period_us.saturating_add(config.tick_us);
+    if view.gap_us.is_none_or(|gap_us| gap_us > period_us) {
+        return false;
+    }
+    let bound_us = bounds.silent_us().saturating_sub(view.held_us);
+    let report = view.report.as_ref();
+    let mut entries = report.into_iter().flat_map(|report| report.entries.iter());
+    entries.any(|entry| nominates(entry, record, bound_us, elapsed_us))
 }
 
 fn serving(entry: &VolumeEntry) -> bool {
@@ -950,18 +970,8 @@ impl<'a> Zone<'a> {
     /// The zone's silent window bounds the age of a qualifying nomination. The standby's `held_us` consumes the
     /// silent-window budget available to its nominations.
     fn nominated(&self, record: &ShardRecord, standby: Host) -> bool {
-        let Some(view) = self.hosts.get(&standby) else {
-            return false;
-        };
-        let config = self.bounds.config();
-        let period_us = config.report_period_us.saturating_add(config.tick_us);
-        if view.gap_us.is_none_or(|gap_us| gap_us > period_us) {
-            return false;
-        }
-        let bound_us = self.bounds.silent_us().saturating_sub(view.held_us);
-        let report = view.report.as_ref();
-        let mut entries = report.into_iter().flat_map(|report| report.entries.iter());
-        entries.any(|entry| nominates(entry, record, bound_us))
+        let view = self.hosts.get(&standby);
+        view.is_some_and(|view| nominated(self.bounds, view, record, 0))
     }
 
     fn unconfirmed(&self, record: &ShardRecord, host: Host) -> bool {

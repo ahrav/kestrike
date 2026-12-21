@@ -432,6 +432,56 @@ fn a_nomination_the_loop_holds_past_the_silent_window_plans_no_end() {
     cell.clean();
 }
 
+/// At actuation, the nomination check adds the time since the survey to the reported age. Within one tick, `End`
+/// advances when `elapsed_us == budget_us`, and one microsecond later it waits `Moved` with the owner live.
+#[test]
+fn an_end_actuated_past_the_nomination_s_remaining_budget_keeps_the_owner_live() {
+    let silent_us = super::config::bounds().silent_us();
+    for late in [false, true] {
+        let (mut cell, owner) = fenced_cell();
+        let standby = cell.shard(1).standby.unwrap();
+        let tick_us = cell.bounds.config().tick_us;
+        let seq = cell.volume(1).live(owner).unwrap();
+        let age_us = silent_us - tick_us / 2;
+        let entry = nomination(&cell, Some(age_us));
+        let survey = cell.survey_of(|number| match number == standby.get() {
+            true => vec![entry],
+            false => Vec::new(),
+        });
+        assert!(
+            plans_end(&survey, owner),
+            "late {late}: the survey plans the End"
+        );
+        let budget_us = silent_us - held_of(&survey, standby) - age_us;
+        let elapsed_us = budget_us + u64::from(late);
+        assert!(
+            elapsed_us < tick_us,
+            "late {late}: {elapsed_us} within one tick"
+        );
+        cell.now_us += elapsed_us;
+        let outcomes = cell.actuate(&survey);
+        cell.after_actuate();
+        let ended = outcomes.iter().any(advanced_end(owner));
+        assert_eq!(ended, !late, "late {late}: {outcomes:?}");
+        if late {
+            let moved = |outcome: &Outcome| {
+                matches!(outcome.step, Step::End { host, .. } if host == owner)
+                    && outcome.verdict == Verdict::Wait(Reason::Moved)
+            };
+            assert!(outcomes.iter().any(moved), "{outcomes:?}");
+            assert_eq!(cell.volume(1).live(owner), Some(seq), "an End");
+            assert_eq!(detach_calls(&cell, owner), 0);
+        }
+        cell.clean();
+    }
+}
+
+fn held_of(survey: &Survey, host: Host) -> u64 {
+    let zone = survey.observation().zone.as_ref().ok().unwrap();
+    let view = zone.hosts.iter().find(|view| view.entry.host == host);
+    view.unwrap().held_us
+}
+
 #[test]
 fn a_nominated_standby_fences_its_owner_at_every_verdict() {
     use HostEvidence::{Conflict, Live, Lost, Unknown};

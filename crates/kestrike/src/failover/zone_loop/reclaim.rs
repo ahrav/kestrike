@@ -60,7 +60,7 @@ use crate::failover::zone_loop::actuate::{
 };
 use crate::failover::zone_loop::evidence::ListedVolumeState;
 use crate::failover::zone_loop::observe::{ShardRecords, ZoneView};
-use crate::failover::zone_loop::plan::pending;
+use crate::failover::zone_loop::plan::{nominated, pending};
 use crate::failover::zone_loop::sources::{Attacher, DetachReply, ListedVolume, Witness};
 use crate::net::ownership::Shard;
 use crate::storage::store::{Key, Store, WatermarkLog};
@@ -317,6 +317,17 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 (None, Some(row)) if !bound_instance(held, row) => Some(row),
                 (None, _) => return (Verdict::Alarm(Reason::Binding), None),
             };
+            // At actuation, `nominated` adds `elapsed_us` (time since the survey) to the recovery attempt's
+            // reported age.
+            let elapsed_us = tick.now_us.checked_sub(tick.surveyed_us);
+            let standby = record.standby.and_then(|standby| {
+                let mut views = tick.view.hosts.iter();
+                views.find(|view| view.entry.host == standby)
+            });
+            let stands = |(view, elapsed_us)| nominated(&self.bounds, view, &record, elapsed_us);
+            if !standby.zip(elapsed_us).is_some_and(stands) {
+                return (Verdict::Wait(Reason::Moved), None);
+            }
             let peers = tick.view.directory.peers();
             let surveyed = listing(tick.view, volume).unwrap_or(UNREAD);
             let ended = (self.deposed(gate, &record, &peers)).and_then(|witness| {
