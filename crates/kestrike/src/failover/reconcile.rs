@@ -1672,9 +1672,13 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// names another shard than `shard` (HOLD-UNDER-NAMED-SHARD in [`flip`](crate::failover::flip)), which
     /// no designation accepts; [`ReconcileError::Population`] when [`Population::admit`] refuses. The refusal judges
     /// the volume record this call reads: a name that lands behind a written reservation releases nothing by itself.
-    /// The entry stays, with its place under the population cap, for as long as the shard record holds the entry's
-    /// `(g, owner, E)`, under which [`Census::released`](crate::failover::standbys::Census::released) keeps it;
-    /// the zone loop's plan gives it no in-flight unit meanwhile.
+    /// The entry stays, with its place under the population cap, while the shard record holds the entry's
+    /// `(g, owner, E)` or names a standby, under which
+    /// [`Census::released`](crate::failover::standbys::Census::released) keeps it. Behind a move of that target
+    /// [`Self::release`] drops an entry whose host holds no live attach of the active volume, and the zone loop
+    /// plans that step only for a host that the moved record names owner, that reads lost or whose own entry of
+    /// the volume is closed (`Zone::releasing` in `zone_loop::plan`): the entry of another live host that never
+    /// attached stays behind the move as well. The zone loop's plan gives the entry no in-flight unit meanwhile.
     #[expect(clippy::too_many_arguments)]
     pub fn reserve(
         &mut self,

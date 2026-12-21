@@ -1075,8 +1075,10 @@ impl<'a> Zone<'a> {
         let volume = &records.active;
         // HOLD-UNDER-NAMED-SHARD: no step enrolls a standby on a volume whose record names another shard, so a
         // slot written before the name landed claims no unit. The slot itself stays in the census, with its place
-        // under the population cap, for as long as the shard record holds its `(g, owner, E)`
-        // (`Census::released`).
+        // under the population cap: `Census::released` keeps it while the shard record holds its `(g, owner, E)`
+        // or names a standby, and behind a move of that target `Zone::releasing` plans its release only once its
+        // host is the record's owner, reads lost or holds a closed entry of the volume, which another live host
+        // that never attached does not.
         if foreign(volume, record.shard) {
             return None;
         }
