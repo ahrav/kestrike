@@ -7,7 +7,9 @@ use super::super::budget::WorkBudget;
 use super::super::device::IO_UNIT;
 use super::super::ledger::LedgerOverflow;
 use super::super::seeded::SplitMix64;
-use super::allocator::{ExtentConfigError, ExtentStateError, HOLD_LIMIT, HeldRun, bound};
+use super::allocator::{
+    ExtentConfigError, ExtentStateError, HOLD_LIMIT, HeldRun, bound, hold_unit_limit,
+};
 use super::bitmap::{
     Change, levels, longest, longest_partial, pack_narrow, run_in, space_base, span,
 };
@@ -2376,7 +2378,7 @@ fn a_hold_lasts_the_view_and_a_restore_or_an_init_frees_its_extent() {
 
 #[test]
 fn a_full_hold_set_refuses_with_the_tables_unchanged() {
-    for (units, len, holds) in [(1024, 1, HOLD_LIMIT), (64, 1, 4), (64, 3, 1)] {
+    for (units, len, holds) in [(1024, 1, HOLD_LIMIT), (64, 1, 4), (64, 3, 1), (15, 1, 1)] {
         let mut tables = Tables::new(units, 64);
         let mut allocator = tables.init();
         for at in 0..holds {
@@ -2402,5 +2404,24 @@ fn a_full_hold_set_refuses_with_the_tables_unchanged() {
         release(&mut allocator, extent);
         assert_eq!(allocator.holds().len(), holds, "{units} {len}");
         allocator.check(METADATA_UNITS);
+    }
+}
+
+#[test]
+fn the_hold_unit_limit_is_a_sixteenth_of_the_payload_units_and_at_least_one_unit() {
+    for (units, limit) in [
+        (1, 1),
+        (15, 1),
+        (16, 1),
+        (31, 1),
+        (32, 2),
+        (64, 4),
+        (65, 4),
+        (128, 8),
+        (16_384, 1_024),
+        (16_399, 1_024),
+        (16_400, 1_025),
+    ] {
+        assert_eq!(hold_unit_limit(units), limit, "{units} payload units");
     }
 }

@@ -26,7 +26,7 @@ use super::super::device::{
 };
 use super::super::extent::ExtentLocator;
 use super::super::fill::{self, FillSerial};
-use super::super::lease::{mark_write_failed, release_right};
+use super::super::lease::{mark_write_failed, release_right, write_failed};
 use super::super::os::Platform;
 use super::super::owner::Storage;
 use super::super::record::Crc32c;
@@ -965,6 +965,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         record.progress.outstanding_units -= units;
         self.write_ends += 1;
         if record.progress.outstanding_commands == 0 {
+            debug_assert!(
+                ending != Ending::Device || write_failed(self.storage, record.id),
+                "a device failure released its write right ahead of its mark"
+            );
             release_right(self.storage, record.id);
         }
         if written {

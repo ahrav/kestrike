@@ -1,0 +1,244 @@
+//! Only device failures and short writes set `WRITE_FAILED` on every live member's slot word in a joined write.
+
+use super::super::super::volume_fixture::settle;
+use super::super::super::word::WRITE_FAILED;
+use super::super::volume_tests::last_submitted;
+use super::*;
+use crate::failover::evidence::RESERVATION_CONFLICT;
+use crate::storage::device::sim::QuiesceMode;
+use crate::storage::device::{CommandToken, QuiesceProgress};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum End {
+    Fault(Fault),
+    Written,
+    WrittenUnderALaterTenure,
+    WrittenOnLostDevice,
+    LostAheadOfTheFlush,
+    WithdrawnAheadOfTheFlush,
+    RefusedAtTheFlush,
+    Closed,
+    Unwound,
+    Quiesced,
+}
+
+const EIO: DeviceStatus = DeviceStatus::Kernel(-5);
+
+fn marked(
+    storage: &Storage<TestPlatform>,
+    reservation: &ExtentReservation<'_, TestPlatform>,
+) -> bool {
+    let pool = storage.live_pool().expect("live");
+    pool.word(reservation.id().slot_index()) & WRITE_FAILED != 0
+}
+
+fn quiesce<'a>(
+    volume: &mut TestVolume<'_, 'a>,
+    control: &SimControl,
+    out: &mut Vec<ReadEvent<'a>>,
+) {
+    control.set_quiesce(QuiesceMode::Reset);
+    let mut progress = volume.close();
+    for _ in 0..4 {
+        poll(volume, out);
+        progress = volume.close();
+    }
+    assert!(
+        matches!(progress, QuiesceProgress::Quiesced(_)),
+        "premise: the stop is proven: {progress:?}"
+    );
+    poll(volume, out);
+}
+
+fn submit<'a>(
+    volume: &mut TestVolume<'_, 'a>,
+    control: &SimControl,
+    out: &mut Vec<ReadEvent<'a>>,
+) -> CommandToken {
+    poll(volume, out);
+    assert_eq!(
+        accepted_writes(control).len(),
+        1,
+        "premise: one joined command is at the device"
+    );
+    last_submitted(control)
+}
+
+/// Each result reports whether the corresponding one-unit member's slot word holds `WRITE_FAILED` after `end`.
+fn marks_behind(end: End) -> [bool; 2] {
+    let storage = joined_storage(JOIN);
+    let arena = arena_with(4, 8);
+    let (mut volume, control, sets) = joined_pair(&storage, &arena);
+    let mut out = Vec::with_capacity(8);
+    match end {
+        End::Fault(fault) => {
+            let token = submit(&mut volume, &control, &mut out);
+            control.fault(token, fault);
+            settle(&mut volume, &control);
+        }
+        End::Written => {
+            submit(&mut volume, &control, &mut out);
+            settle(&mut volume, &control);
+        }
+        End::WrittenUnderALaterTenure => {
+            submit(&mut volume, &control, &mut out);
+            volume.serve_later_tenure();
+            settle(&mut volume, &control);
+        }
+        End::WrittenOnLostDevice => {
+            submit(&mut volume, &control, &mut out);
+            control.tick(64);
+            control.set_gone();
+            volume.table.poll(&mut volume.scratch);
+            assert!(
+                volume.scratch.len() == 1 && volume.table.recorded_loss(),
+                "premise: the poll took the command's terminal and recorded the loss"
+            );
+            poll(&mut volume, &mut out);
+            assert!(
+                volume.lost && volume.scratch.is_empty(),
+                "premise: the lost volume applied its taken terminal"
+            );
+        }
+        End::LostAheadOfTheFlush => {
+            control.set_gone();
+            assert!(volume.is_lost(), "premise: the receive path reads the loss");
+            poll(&mut volume, &mut out);
+            assert_eq!(accepted_writes(&control), [], "premise: nothing is written");
+        }
+        End::WithdrawnAheadOfTheFlush => {
+            let _ = storage.withdraw();
+            poll(&mut volume, &mut out);
+            assert_eq!(accepted_writes(&control), [], "premise: nothing is written");
+        }
+        End::RefusedAtTheFlush => {
+            control.refuse_next(SubmitRefusal {
+                reason: RefusalReason::InvalidRange,
+                code: None,
+            });
+            poll(&mut volume, &mut out);
+            assert_eq!(accepted_writes(&control), [], "premise: nothing is written");
+        }
+        End::Closed => {
+            let _ = volume.close();
+            assert_eq!(
+                volume.open_runs.len(),
+                0,
+                "premise: close ends the open run"
+            );
+        }
+        End::Unwound => {
+            control.unwind_next(Some(Unwind::Submit));
+            let unwound = catch_unwind(AssertUnwindSafe(|| volume.poll_storage(0, &mut out)));
+            control.unwind_next(None);
+            assert!(unwound.is_err(), "premise: the submit unwinds");
+            quiesce(&mut volume, &control, &mut out);
+        }
+        End::Quiesced => {
+            let token = submit(&mut volume, &control, &mut out);
+            control.hold(token);
+            quiesce(&mut volume, &control, &mut out);
+        }
+    }
+    if end == End::Written {
+        for (index, (reservation, set)) in sets.iter().enumerate() {
+            let progress = volume.write_progress(*set).expect("live");
+            assert!(progress.is_ready(), "premise: set {index}: {progress:?}");
+            assert_eq!(slot_refs(&storage, reservation), 0, "premise: set {index}");
+        }
+    } else {
+        every_member_failed(&storage, &volume, &sets, &format!("premise: {end:?}"));
+    }
+    [0, 1].map(|index| marked(&storage, &sets[index].0))
+}
+
+#[test]
+fn a_device_or_short_failure_marks_every_member_and_each_other_ending_marks_none() {
+    let deposed = DeviceStatus::Nvme(RESERVATION_CONFLICT << 1);
+    for (end, mark) in [
+        (End::Fault(Fault::Status(EIO)), true),
+        (End::Fault(Fault::Short { units: 1 }), true),
+        (End::Fault(Fault::Status(deposed)), false),
+        (End::Written, false),
+        (End::WrittenUnderALaterTenure, false),
+        (End::WrittenOnLostDevice, false),
+        (End::LostAheadOfTheFlush, false),
+        (End::WithdrawnAheadOfTheFlush, false),
+        (End::RefusedAtTheFlush, false),
+        (End::Closed, false),
+        (End::Unwound, false),
+        (End::Quiesced, false),
+    ] {
+        assert_eq!(marks_behind(end), [mark; 2], "{end:?}");
+    }
+}
+
+/// A device failure sets `WRITE_FAILED` only on live members' slot words.
+#[test]
+fn a_failed_command_marks_its_live_member_and_leaves_a_stale_member_s_slot_unmarked() {
+    for plant in ["generation", "incarnation"] {
+        let storage = joined_storage(JOIN);
+        let arena = arena_with(4, 8);
+        let (mut volume, control, sets) = joined_pair(&storage, &arena);
+        let mut out = Vec::with_capacity(8);
+        poll(&mut volume, &mut out);
+        let token = last_submitted(&control);
+        stale_member(&mut volume, sets[0].1, plant);
+        let stale = volume.report().stale;
+        control.fault(token, Fault::Status(EIO));
+        settle(&mut volume, &control);
+        assert_eq!(
+            volume.report().stale,
+            stale + 1,
+            "{plant}: premise: the planted member is stale"
+        );
+        assert_eq!(
+            slot_refs(&storage, &sets[0].0),
+            1,
+            "{plant}: premise: the stale member's record keeps its right"
+        );
+        assert_eq!(
+            [0, 1].map(|index| marked(&storage, &sets[index].0)),
+            [false, true],
+            "{plant}"
+        );
+    }
+}
+
+#[test]
+fn a_failed_terminal_under_a_token_the_volume_no_longer_maps_is_stale_and_marks_nothing() {
+    for join in [0, JOIN] {
+        let storage = joined_storage(join);
+        let arena = arena_with(4, 8);
+        let (mut volume, control) = attach(&storage, &arena, TICK);
+        let (reservation, set) = write_set(&storage, &mut volume, 1);
+        assert_eq!(segment(&mut volume, &arena, set, 0, 1), Ok(()));
+        let mut out = Vec::with_capacity(8);
+        poll(&mut volume, &mut out);
+        let token = last_submitted(&control);
+        let mapped = (volume.tokens.iter_mut().flatten())
+            .find(|mapped| mapped.token == token)
+            .expect("premise: the volume maps the write command's token");
+        mapped.token = CommandToken::from_raw(token.raw() + (1 << 16));
+        let stale = volume.report().stale;
+        control.fault(token, Fault::Status(EIO));
+        settle(&mut volume, &control);
+        assert!(
+            !marked(&storage, &reservation),
+            "join {join}: the stale terminal marks nothing"
+        );
+        assert_eq!(
+            (
+                volume.write_outstanding(set),
+                slot_refs(&storage, &reservation)
+            ),
+            (Some(1), 1),
+            "join {join}: the set keeps its command and its right"
+        );
+        assert_eq!(
+            volume.report().stale,
+            stale + 1,
+            "join {join}: the terminal is counted stale"
+        );
+    }
+}
