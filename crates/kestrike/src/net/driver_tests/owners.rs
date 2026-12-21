@@ -156,6 +156,9 @@ fn owners(
         drawn += 1;
         fixed(0xC0 + drawn)(nonce)
     };
+    if std::env::var_os("OUTSIDE_PASS_OVER_DOWN").is_some() {
+        super::PASS_OVER_DOWN.set(Some(OPEN_US));
+    }
     let transport = Mux::new(ends).with_stranger(stray);
     let keys = &entries()[..1];
     let driver = Driver::new(config, memory, transport, keys, 1, &mut budget, nonce)
