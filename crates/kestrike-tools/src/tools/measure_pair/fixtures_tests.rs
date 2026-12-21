@@ -1,8 +1,10 @@
-//! The fixtures of the tool's cases: a small workload file of the kind `io2`, a samples file in
+//! The fixtures of the tool's cases: a small workload file of the kind `io2-served`, a samples file in
 //! the hit gate's form and one in the driver's form made from the workload's tape, each as the
 //! file's lines so that a case changes one point of it, a scratch directory for a case's
 //! files, and the readers of the record the command writes.
 
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
 use std::ffi::OsString;
 use std::fmt::Display;
 use std::fs;
@@ -11,7 +13,7 @@ use std::ops::Range;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 
-use super::command::{Ended, ended};
+use super::command::{Ended, observed};
 use crate::hit_gate;
 use crate::json::{self, Value};
 use crate::measure::tape;
@@ -23,7 +25,7 @@ pub(crate) const SEED: u64 = 1;
 /// 400 requests a second for 8 seconds, a quarter of them misses, over 64 keys of the kind's
 /// four classes, with 4 requests in flight in a closed loop.
 pub(crate) const WORKLOAD: &str = r#"{
- "kind": "io2",
+ "kind": "io2-served",
  "inputs": [],
  "sizes": {"object_bytes": [8192, 15743, 241011, 8076], "metadata_bytes": [48, 48, 48, 0],
   "weights": [1, 1, 1, 1], "large_object_bytes": 241011, "volume_gib": 1,
@@ -36,6 +38,11 @@ pub(crate) const WORKLOAD: &str = r#"{
 
 pub(crate) fn workload() -> Workload {
     Workload::read(WORKLOAD.as_bytes()).expect("the fixture workload reads")
+}
+
+/// The command's ending on the words `args`, without the observation it prints behind it.
+pub(crate) fn ended(args: &[OsString]) -> Ended {
+    observed(args).0
 }
 
 /// The text of a file whose lines are `lines`.
@@ -115,6 +122,51 @@ pub(crate) fn with(line: &str, at: usize, value: impl Display) -> String {
     format!("[{}]", members.join(","))
 }
 
+/// The digest that the driver's fixture states for each of its four digests of the patch set.
+pub(crate) const PATCH_SET: &str =
+    "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4";
+
+/// The text of a header's `patches` whose client's and owner's pair each state [`PATCH_SET`]
+/// for the install and for the commit.
+pub(crate) fn patches() -> String {
+    let pair = format!("{{\"install\":\"{PATCH_SET}\",\"commit\":\"{PATCH_SET}\"}}");
+    format!("{{\"client\":{pair},\"owner\":{pair}}}")
+}
+
+/// `lines`, the lines of a driver's file, with each row's `order` and `in_flight` as a client
+/// gives them that admits the rows of a phase by their starts, an earlier row first at one
+/// start, and holds a request from its start to the instant before its end. `order` counts the
+/// calls admitted ahead of the row through the file, one read-back behind the steady phase for
+/// each of its acknowledged fills among them. `in_flight` is one more than the count of the
+/// phase's rows admitted ahead of the row that end behind its start, which is the count that
+/// the phase's stamps force at the row's admission, so a phase's greatest `in_flight` is the
+/// least count in flight that its stamps force. A case that moves a row's start or its end
+/// numbers the file's rows again through this function.
+pub(crate) fn admitted(lines: &[String]) -> Vec<String> {
+    let mut lines = lines.to_vec();
+    let mut order = 0u64;
+    for name in ["load", "steady", "saturation"] {
+        let stamped = |at: usize| (number(&lines[at], 1), number(&lines[at], 2), at);
+        let mut placed: Vec<(u64, u64, usize)> = rows(&lines, name).map(stamped).collect();
+        placed.sort_by_key(|(start, ..)| *start);
+        let mut ends: BinaryHeap<Reverse<u64>> = BinaryHeap::new();
+        for (start, end, at) in placed {
+            while ends.peek().is_some_and(|Reverse(end)| *end <= start) {
+                ends.pop();
+            }
+            lines[at] = with(&with(&lines[at], 10, order), 11, ends.len() + 1);
+            ends.push(Reverse(end));
+            order += 1;
+        }
+        let read_back = |line: &&String| line.contains("\"fill\"") && line.contains("\"acked\"");
+        if name == "steady" {
+            let steady = lines[rows(&lines, name)].iter();
+            order += steady.filter(read_back).count() as u64;
+        }
+    }
+    lines
+}
+
 /// The places of the rows of the phase `name` among the lines of a driver's file.
 pub(crate) fn rows(lines: &[String], name: &str) -> Range<usize> {
     let edge = |edge: &str| {
@@ -160,6 +212,18 @@ impl Desk {
     /// The tool's ending on a samples file of the bytes `samples`, which need be no UTF-8, with
     /// `more` as the words behind the two files'.
     pub(crate) fn bytes(&self, samples: &[u8], more: &[&str]) -> Ended {
+        ended(&self.words(samples, more))
+    }
+
+    /// The tool's ending on `samples` as its samples file and, apart from it, the lines of the
+    /// observation it prints behind that ending's own on standard error.
+    pub(crate) fn observed(&self, samples: &[String]) -> (Ended, Vec<String>) {
+        observed(&self.words(text(samples).as_bytes(), &[]))
+    }
+
+    /// The tool's words for a samples file of the bytes `samples`, which this writes, with
+    /// `more` behind the two files'.
+    fn words(&self, samples: &[u8], more: &[&str]) -> Vec<OsString> {
         let path = self.path("samples.jsonl");
         fs::write(&path, samples).expect("the fixture file is written");
         let samples = path;
@@ -170,7 +234,7 @@ impl Desk {
             samples.into(),
         ]);
         args.extend(more.iter().map(OsString::from));
-        ended(&args)
+        args
     }
 
     /// Holds that the command, given the bytes `samples` it refused with the ending `refused`,
@@ -296,7 +360,9 @@ pub(crate) fn driver() -> Vec<String> {
 }
 
 /// The lines of a driver's samples file for [`WORKLOAD`] and `seed`, made from the workload's
-/// tape, as a driver built without debug assertions writes one: each load fill acknowledged,
+/// tape, as a driver built without debug assertions writes one whose caller states one digest
+/// of the patch set for the client and the owner alike, so its lines carry no mark: each load
+/// fill acknowledged,
 /// four in flight; each steady GET of a key of the population
 /// a hit and every other one a miss with its acknowledged fill behind it, no two steady GETs of
 /// one latency; and 392 saturation hits, four in flight, that end inside a phase of exactly
@@ -310,12 +376,15 @@ pub(crate) fn driver() -> Vec<String> {
 /// where the phase closes, a mean of 4. A saturation GET starts
 /// 2,500 microseconds behind the GET before it and lasts 9,900, 100 short of the start of the
 /// fourth behind it: 392 GETs of 9,900 microseconds over one second, a mean of 3.88.
+///
+/// Each row's `order` and `in_flight` are [`admitted`]'s, and no row states an instant of the
+/// engine's admission.
 pub(crate) fn driver_of(seed: u64) -> Vec<String> {
     driver_for(&workload(), seed)
 }
 
 /// The lines of [`driver_of`] for `workload`, a workload file of [`WORKLOAD`]'s rates, spans
-/// and population, and `seed`.
+/// and population, and `seed`; the header names the workload's kind and digest.
 pub(crate) fn driver_for(workload: &Workload, seed: u64) -> Vec<String> {
     let mut tape_text = Vec::new();
     tape::write(workload, seed, &mut tape_text).expect("the tape is written");
@@ -339,16 +408,17 @@ pub(crate) fn driver_for(workload: &Workload, seed: u64) -> Vec<String> {
         };
         let bytes = body[class];
         format!(
-            "[{intended},{start},{end},\"{op}\",{key},{bytes},\"{outcome}\",{compared},{attempted},0]"
+            "[{intended},{start},{end},\"{op}\",{key},{bytes},\"{outcome}\",{compared},{attempted},0,0,1,null]"
         )
     };
     let phase =
         |name: &str, edge: &str, at: u64| format!("{{\"phase\":\"{name}\",\"{edge}_us\":{at}}}");
-    let digest = workload.sha256();
+    let (kind, digest) = (workload.kind(), workload.sha256());
+    let patches = patches();
     let mut lines = vec![format!(
-        "{{\"form\":2,\"kind\":\"io2\",\"seed\":{seed},\"workload_sha256\":\"{digest}\",\
+        "{{\"form\":2,\"kind\":\"{kind}\",\"seed\":{seed},\"workload_sha256\":\"{digest}\",\
          \"run\":\"fixture\",\"members\":{{}},\"zero_unix_us\":1700000000000000,\
-         \"debug_assertions\":false}}"
+         \"patches\":{patches},\"debug_assertions\":false}}"
     )];
     let (mut hits, mut compared, mut fills, mut read_back) = (0u64, 0u64, 0u64, 0u64);
 
@@ -428,5 +498,5 @@ pub(crate) fn driver_for(workload: &Workload, seed: u64) -> Vec<String> {
         "{{\"closed\":{{\"hits\":{hits},\"compared_bytes\":{compared},\"fills\":{fills},\
          \"read_back\":{read_back}}}}}"
     ));
-    lines
+    admitted(&lines)
 }

@@ -11,8 +11,8 @@ use super::{
     ACK, CLASSES, DATA, End, FILL, HELD, HIT, KIND, LOST_US, PART_ROWS, PATIENCE_US, PINGER_AT,
     PLACE, PLAN, Pinger, Plan, READY, RECEIPT, REPLY, Request, SCAN, SLOTS, STRIPE, Settled, Stamp,
     Stamped, Tape, WINDOW, admitted, concluded, created, datagrams, hexadecimal, identity, loaded,
-    named, observe, part, part_rows, pinger_word, placed, placed_below, reserved, room, run, stamp,
-    stamped, totals, unrecovered, vacant, verdict,
+    named, observe, part, part_rows, patch_sets, pinger_word, placed, placed_below, reserved, room,
+    run, stamp, stamped, totals, unrecovered, vacant, verdict,
 };
 use crate::native::OpsReport;
 use crate::net::datagram::{
@@ -36,7 +36,7 @@ raw_flush false
 ";
 
 /// The tape `measure-tape tape` prints for the fixture workload and its seed 1.
-const TAPE_TEXT: &str = r#"{"form":1,"kind":"io2","seed":1,"workload_sha256":"7cd2d8c110261125ac8ec3a340dcc12fca6ec9ec5b0f0d93872228d0a3903759"}
+const TAPE_TEXT: &str = r#"{"form":1,"kind":"io2-served","seed":1,"workload_sha256":"af8cd29b68a598848d9e3ed496b0a72b5037732450f1092fc53af75c2bdaf7c8"}
 {"section":"load","rows":4}
 [null,"fill",0,2,1]
 [null,"fill",1,1,1]
@@ -58,12 +58,12 @@ const TAPE_TEXT: &str = r#"{"form":1,"kind":"io2","seed":1,"workload_sha256":"7c
 [null,"get",0,2,1]
 "#;
 
-const MEMBERS: &str = r#""kind":"io2","seed":1,"workload_sha256":"7cd2d8c110261125ac8ec3a340dcc12fca6ec9ec5b0f0d93872228d0a3903759""#;
+const MEMBERS: &str = r#""kind":"io2-served","seed":1,"workload_sha256":"af8cd29b68a598848d9e3ed496b0a72b5037732450f1092fc53af75c2bdaf7c8""#;
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 /// The SHA-256 of [`PLAN_TEXT`].
 const PLAN_SHA256: &str = "e2771978a7d91a5909b8013f2eeda99e77858f5bd1736a5f5c7d5076721886b5";
 /// The SHA-256 of [`TAPE_TEXT`].
-const TAPE_SHA256: &str = "c63a6f01c8f64a43a8226291a541e6acb76567104b5ad7a9e98eda0b44177c3f";
+const TAPE_SHA256: &str = "f97fa1e13ce1cb544b0c9b17ad03fc85a3e875b998031a300ef51b4e0448a32a";
 /// The SHA-256 of [`PLAN_TEXT`] with a `steady_s` of 3.
 const LONGER_PLAN_SHA256: &str = "bcab410d88174097379bb17f80ad35c99b85eb23f83dbe03211be6b468860cf5";
 /// The fixture plan's sizes, and those of the plan whose objects end at a payload's edge and take the same DATA
@@ -92,11 +92,51 @@ fn row(offset_us: u64, key: u64, class: usize) -> Request {
 }
 
 /// The samples header of a run under the fixture tape's members and [`COMMIT`], with the DATA datagrams the
-/// fixture classes take and the two digests, byte for byte.
+/// fixture classes take and the two digests, byte for byte. Ahead of the plan's digest stand the two patch
+/// sets of the binding crate's library that this test build holds: the install's digest, or `null` where the
+/// install gave none, and the commit's.
 fn header(plan_sha256: &str, tape_sha256: &str) -> String {
+    let installed = match spdk_sys::INSTALL_PATCHES {
+        Some(digest) => format!("\"{digest}\""),
+        None => "null".to_owned(),
+    };
+    let committed = spdk_sys::COMMIT_PATCHES;
     format!(
-        "{{\"raw\":\"wire\",{MEMBERS},\"built_from\":\"{COMMIT}\",\"facts\":{{\"data_datagrams\":[2,2,30,1],\"plan_sha256\":\"{plan_sha256}\",\"tape_sha256\":\"{tape_sha256}\"}}}}"
+        "{{\"raw\":\"wire\",{MEMBERS},\"built_from\":\"{COMMIT}\",\"facts\":{{\"data_datagrams\":[2,2,30,1],\"install_patches\":{installed},\"commit_patches\":\"{committed}\",\"plan_sha256\":\"{plan_sha256}\",\"tape_sha256\":\"{tape_sha256}\"}}}}"
     )
+}
+
+/// The header states the install's patch set as its digest in quotes, and as `null` with no quotes where the
+/// install gave none, ahead of the commit's digest: the two members in the form the tool `measure-raw-pair`
+/// reads, so a file of an install that gave no patch set is refused for its `null` and for no other form.
+/// The writer hands those members the binding crate's two constants, the install's first: the code of its
+/// file defines the line once, calls it once with the two and names them nowhere else, so a header that
+/// stated the commit's digest as the install's, or `null` for every install, fails here on a build whose
+/// two digests are one.
+#[test]
+fn the_header_states_the_install_s_patch_set_or_null_ahead_of_the_commit_s() {
+    let (linked, built) = ("0f".repeat(32), "a5".repeat(32));
+    assert_eq!(
+        patch_sets(Some(&linked), &built),
+        format!(r#""install_patches":"{linked}","commit_patches":"{built}""#)
+    );
+    assert_eq!(
+        patch_sets(None, &built),
+        format!(r#""install_patches":null,"commit_patches":"{built}""#)
+    );
+    let named: Vec<&str> = include_str!("raw_wire.rs")
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.starts_with("//"))
+        .filter(|line| line.contains("patch_sets(") || line.contains("_PATCHES"))
+        .collect();
+    assert_eq!(
+        named,
+        [
+            "fn patch_sets(installed: Option<&str>, committed: &str) -> String {",
+            "patch_sets(spdk_sys::INSTALL_PATCHES, spdk_sys::COMMIT_PATCHES),",
+        ]
+    );
 }
 
 /// The plan's eight lines read into the wire's figures, and a plan with a line missing, misnamed, doubled or
@@ -349,38 +389,50 @@ fn the_tape_keeps_the_open_rows_below_the_steady_span_and_refuses_another_form()
         "no memory for the 18446744073709551615 rows of the tape's section load"
     );
     // A kind is 1 to 32 lowercase letters, digits and hyphens.
-    let kind = format!("io2-{}", "a".repeat(28));
-    let named = TAPE_TEXT.replacen("\"kind\":\"io2\"", &format!("\"kind\":\"{kind}\""), 1);
+    let kind = format!("io2-served-{}", "a".repeat(21));
+    let named = TAPE_TEXT.replacen(
+        "\"kind\":\"io2-served\"",
+        &format!("\"kind\":\"{kind}\""),
+        1,
+    );
     let named = Tape::read(&named, 1_000_000, 8).unwrap();
-    assert_eq!(named.members, MEMBERS.replacen("io2", &kind, 1));
+    assert_eq!(named.members, MEMBERS.replacen("io2-served", &kind, 1));
     let header = "line 1 of the tape is no header of form 1";
     let unopened = |name: &str| format!("the tape's section {name} does not open");
     let unread =
         |name: &str, index: u64| format!("row {index} of the tape's section {name} does not read");
-    let digest = "7cd2d8c110261125ac8ec3a340dcc12fca6ec9ec5b0f0d93872228d0a3903759";
+    let digest = "af8cd29b68a598848d9e3ed496b0a72b5037732450f1092fc53af75c2bdaf7c8";
     let upper = digest.to_uppercase();
     let open_row = "[125000,\"get\",4,3,1]";
     let changes = [
         ("{\"form\":1,", "{\"form\":2,", header.to_owned()),
         (MEMBERS, "", header.to_owned()),
-        ("\"kind\":\"io2\",", "", header.to_owned()),
+        ("\"kind\":\"io2-served\",", "", header.to_owned()),
         ("\"seed\":1,", "", header.to_owned()),
         (
-            ",\"workload_sha256\":\"7cd2d8c110261125ac8ec3a340dcc12fca6ec9ec5b0f0d93872228d0a3903759\"",
+            ",\"workload_sha256\":\"af8cd29b68a598848d9e3ed496b0a72b5037732450f1092fc53af75c2bdaf7c8\"",
             "",
             header.to_owned(),
         ),
         ("\"seed\":1,", "\"seed\":1,\"run\":2,", header.to_owned()),
         ("\"seed\":1,", "\"seed\":01,", header.to_owned()),
         ("\"seed\":1,", "\"seed\":-1,", header.to_owned()),
-        ("\"kind\":\"io2\"", "\"kind\":\"IO2\"", header.to_owned()),
-        ("\"kind\":\"io2\"", "\"kind\":\"\"", header.to_owned()),
         (
-            "\"kind\":\"io2\"",
-            "\"kind\":\"io2-aaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"",
+            "\"kind\":\"io2-served\"",
+            "\"kind\":\"IO2\"",
             header.to_owned(),
         ),
-        ("3903759\"}\n", "3903759\"}\r\n", header.to_owned()),
+        (
+            "\"kind\":\"io2-served\"",
+            "\"kind\":\"\"",
+            header.to_owned(),
+        ),
+        (
+            "\"kind\":\"io2-served\"",
+            "\"kind\":\"io2-served-aaaaaaaaaaaaaaaaaaaaaa\"",
+            header.to_owned(),
+        ),
+        ("bdaf7c8\"}\n", "bdaf7c8\"}\r\n", header.to_owned()),
         (
             "{\"section\":\"open\",\"rows\":8,\"rate\":8}\n",
             "{\"section\":\"open\",\"rows\":8,\"rate\":8}\r\n",
@@ -392,13 +444,13 @@ fn the_tape_keeps_the_open_rows_below_the_steady_span_and_refuses_another_form()
             unread("load", 1),
         ),
         (
-            "\"kind\":\"io2\"",
+            "\"kind\":\"io2-served\"",
             "\"kind\":\"io\\\"2\"",
             header.to_owned(),
         ),
         (digest, &digest[1..], header.to_owned()),
         (digest, upper.as_str(), header.to_owned()),
-        ("3903759\"}", "3903759\"} ", header.to_owned()),
+        ("bdaf7c8\"}", "bdaf7c8\"} ", header.to_owned()),
         (
             "{\"section\":\"load\",\"rows\":4}",
             "{\"section\":\"load\",\"rows\":5}",
@@ -508,7 +560,7 @@ fn a_tape_header_with_a_field_out_of_form_is_refused_with_no_allocation() {
     };
     let kind = |bytes: usize| {
         let long = format!("\"kind\":\"{}\"", "k".repeat(bytes));
-        header.replacen("\"kind\":\"io2\"", &long, 1)
+        header.replacen("\"kind\":\"io2-served\"", &long, 1)
     };
     let digest = |digits: usize| {
         let (ahead, _) = header.split_at(header.len() - 66);
@@ -525,7 +577,7 @@ fn a_tape_header_with_a_field_out_of_form_is_refused_with_no_allocation() {
         );
     }
     let (members, allocations) = read(&kind(32));
-    assert_eq!(members, Some(MEMBERS.len() + 29));
+    assert_eq!(members, Some(MEMBERS.len() + 22));
     assert!(allocations > 0, "a header in the form is written again");
 }
 
@@ -2755,7 +2807,8 @@ use crate::storage::{Buffer, PoolKind};
 ";
     assert_eq!(crate_uses(text), crate_uses(named));
     // Among its `use` items the file names, outside the crate, the standard library and `sha2` alone, which
-    // digests the plan's text and the tape's; its code names `libc` by path.
+    // digests the plan's text and the tape's; its code names `libc` by path, and by path the binding crate's
+    // two constants of a patch set, which the header states.
     let outside = text.lines().filter(|line| {
         line.starts_with("use ")
             && !line.starts_with("use crate::")
@@ -3955,7 +4008,7 @@ fn the_header_names_the_plan_by_the_digest_of_its_text() {
 /// alone.
 #[test]
 fn the_header_names_the_tape_by_the_digest_of_its_text() {
-    let rekeyed = "e89cbdf3bb33b76b5d5d3a9f695f31e55070e0a80556aadff6268796394394e0";
+    let rekeyed = "62ef604e32b7e2bfd4c8cd7e6f177ffbeca5d28cdde9dbb158999e382185a857";
     let keys = ("[0,\"get\",2,1,1]", "[0,\"get\",1,1,1]");
     assert_eq!(TAPE_TEXT.matches(keys.0).count(), 1, "the first open row");
     let other = Tape::read(&TAPE_TEXT.replacen(keys.0, keys.1, 1), 1_000_000, 8).unwrap();

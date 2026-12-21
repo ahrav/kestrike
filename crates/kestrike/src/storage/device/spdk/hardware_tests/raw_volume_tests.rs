@@ -4,20 +4,22 @@
 
 use std::cell::{Cell, RefCell};
 
-use super::super::super::disk_tests::{SCRIPT, Scripted, facts};
+use super::super::super::disk_tests::{
+    Call, SCRIPT, Script, Scripted, calls, facts, script_accepted,
+};
 use super::super::super::limits::NamespaceFacts;
 use super::{
-    Arm, CLASSES, Held, PART_ROWS_MAX, PLAN, Plan, Request, Rig, Settled, Shape, Stamp, Tape,
-    admitted, arena, concluded, created, durable, hexadecimal, identity, length, loaded, named,
-    part, part_rows, placed, placed_below, queue, read_start, reserved, run, sha256, timed, vacant,
-    write_start,
+    Arm, CLASSES, Held, PAGE_BOUND_US, PART_ROWS_MAX, PLAN, Pages, Plan, Request, Rig, Settled,
+    Shape, Stamp, Tape, admitted, arena, concluded, created, durable, hexadecimal, identity,
+    length, loaded, named, part, part_rows, patch_sets, placed, placed_below, queue, read_start,
+    reserved, run, sha256, timed, vacant, write_start,
 };
 use crate::storage::device::loss_pairing::unlatched;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::{
     AttachFacts, BufferArena, CommandToken, CompletionSink, DeviceGeometry, DeviceRange, Disk,
     DmaRange, IdentifyRaw, IdentifySnapshot, PoolKind, QuiesceStatus, RefusalReason, SpdkDisk,
-    SubmitRefusal,
+    StatisticsFailure, SubmitRefusal,
 };
 
 /// The plan `measure-raw-pair plan` prints for the fixture workload, byte for byte.
@@ -32,7 +34,7 @@ raw_flush false
 ";
 
 /// The tape `measure-tape tape` prints for the fixture workload and its seed 1.
-const TAPE_TEXT: &str = r#"{"form":1,"kind":"io2","seed":1,"workload_sha256":"7cd2d8c110261125ac8ec3a340dcc12fca6ec9ec5b0f0d93872228d0a3903759"}
+const TAPE_TEXT: &str = r#"{"form":1,"kind":"io2-served","seed":1,"workload_sha256":"af8cd29b68a598848d9e3ed496b0a72b5037732450f1092fc53af75c2bdaf7c8"}
 {"section":"load","rows":4}
 [null,"fill",0,2,1]
 [null,"fill",1,1,1]
@@ -54,11 +56,11 @@ const TAPE_TEXT: &str = r#"{"form":1,"kind":"io2","seed":1,"workload_sha256":"7c
 [null,"get",0,2,1]
 "#;
 
-const MEMBERS: &str = r#""kind":"io2","seed":1,"workload_sha256":"7cd2d8c110261125ac8ec3a340dcc12fca6ec9ec5b0f0d93872228d0a3903759""#;
+const MEMBERS: &str = r#""kind":"io2-served","seed":1,"workload_sha256":"af8cd29b68a598848d9e3ed496b0a72b5037732450f1092fc53af75c2bdaf7c8""#;
 /// The SHA-256 of [`PLAN_TEXT`], as `sha256sum` prints it for a file of those bytes.
 const PLAN_SHA256: &str = "e2771978a7d91a5909b8013f2eeda99e77858f5bd1736a5f5c7d5076721886b5";
 /// The SHA-256 of [`TAPE_TEXT`], as `sha256sum` prints it for a file of those bytes.
-const TAPE_SHA256: &str = "c63a6f01c8f64a43a8226291a541e6acb76567104b5ad7a9e98eda0b44177c3f";
+const TAPE_SHA256: &str = "f97fa1e13ce1cb544b0c9b17ad03fc85a3e875b998031a300ef51b4e0448a32a";
 /// The SHA-256 of [`PLAN_TEXT`] with a `steady_s` of 3, as `sha256sum` prints it for a file of those bytes.
 const LONGER_PLAN_SHA256: &str = "bcab410d88174097379bb17f80ad35c99b85eb23f83dbe03211be6b468860cf5";
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -86,13 +88,59 @@ fn row(offset_us: u64, key: u64, class: usize) -> Request {
     }
 }
 
+/// The two patch sets as a header of this test build states them: the constants of the binding crate's
+/// library, the install's digest, or `null` where the install gave none, ahead of the commit's.
+fn patches() -> String {
+    let installed = match spdk_sys::INSTALL_PATCHES {
+        Some(digest) => format!("\"{digest}\""),
+        None => "null".to_owned(),
+    };
+    let committed = spdk_sys::COMMIT_PATCHES;
+    format!("\"install_patches\":{installed},\"commit_patches\":\"{committed}\"")
+}
+
 /// The samples header of a run of the fixture's tape header and commit on the scripted volume's 512-byte blocks,
 /// byte for byte, with the members a case varies: the transfer, the commands of the longest object and the two
-/// digests, the plan's ahead of the tape's, which ends the `facts`.
+/// digests, the plan's ahead of the tape's, which ends the `facts`. Ahead of the plan's digest stand the two
+/// patch sets, as [`patches`] gives them.
 fn header(transfer: u32, large: usize, plan_sha256: &str, tape_sha256: &str) -> String {
+    let patches = patches();
     format!(
-        "{{\"raw\":\"volume\",{MEMBERS},\"built_from\":\"{COMMIT}\",\"facts\":{{\"sector_bytes\":512,\"transfer_bytes\":{transfer},\"large_commands\":{large},\"plan_sha256\":\"{plan_sha256}\",\"tape_sha256\":\"{tape_sha256}\"}}}}"
+        "{{\"raw\":\"volume\",{MEMBERS},\"built_from\":\"{COMMIT}\",\"facts\":{{\"sector_bytes\":512,\"transfer_bytes\":{transfer},\"large_commands\":{large},{patches},\"plan_sha256\":\"{plan_sha256}\",\"tape_sha256\":\"{tape_sha256}\"}}}}"
     )
+}
+
+/// The header states the install's patch set as its digest in quotes, and as `null` with no quotes where the
+/// install gave none, ahead of the commit's digest: the two members in the form the tool `measure-raw-pair`
+/// reads, so a file of an install that gave no patch set is refused for its `null` and for no other form.
+/// The writer hands those members the binding crate's two constants, the install's first: the code of its
+/// file defines the line once, calls it once with the two and names them nowhere else, so a header that
+/// stated the commit's digest as the install's, or `null` for every install, fails here on a build whose
+/// two digests are one.
+#[test]
+fn the_header_states_the_install_s_patch_set_or_null_ahead_of_the_commit_s() {
+    let (linked, built) = ("0f".repeat(32), "a5".repeat(32));
+    assert_eq!(
+        patch_sets(Some(&linked), &built),
+        format!(r#""install_patches":"{linked}","commit_patches":"{built}""#)
+    );
+    assert_eq!(
+        patch_sets(None, &built),
+        format!(r#""install_patches":null,"commit_patches":"{built}""#)
+    );
+    let named: Vec<&str> = include_str!("raw_volume.rs")
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.starts_with("//"))
+        .filter(|line| line.contains("patch_sets(") || line.contains("_PATCHES"))
+        .collect();
+    assert_eq!(
+        named,
+        [
+            "fn patch_sets(installed: Option<&str>, committed: &str) -> String {",
+            "patch_sets(spdk_sys::INSTALL_PATCHES, spdk_sys::COMMIT_PATCHES),",
+        ]
+    );
 }
 
 /// The plan's eight lines read into its figures, and a plan with a line missing, misnamed, doubled or added, a
@@ -334,37 +382,49 @@ fn the_tape_keeps_the_open_rows_below_the_steady_span_and_refuses_another_form()
         "no memory for the 18446744073709551615 rows of the tape's section load"
     );
     // A kind is 1 to 32 lowercase letters, digits and hyphens.
-    let kind = format!("io2-{}", "a".repeat(28));
-    let named = TAPE_TEXT.replacen("\"kind\":\"io2\"", &format!("\"kind\":\"{kind}\""), 1);
+    let kind = format!("io2-served-{}", "a".repeat(21));
+    let named = TAPE_TEXT.replacen(
+        "\"kind\":\"io2-served\"",
+        &format!("\"kind\":\"{kind}\""),
+        1,
+    );
     let named = Tape::read(&named, 1_000_000, 8).unwrap();
-    assert_eq!(named.members, MEMBERS.replacen("io2", &kind, 1));
+    assert_eq!(named.members, MEMBERS.replacen("io2-served", &kind, 1));
     let header = "line 1 of the tape is no header of form 1";
     let unopened = |name: &str| format!("the tape's section {name} does not open");
     let unread =
         |name: &str, index: u64| format!("row {index} of the tape's section {name} does not read");
-    let digest = "7cd2d8c110261125ac8ec3a340dcc12fca6ec9ec5b0f0d93872228d0a3903759";
+    let digest = "af8cd29b68a598848d9e3ed496b0a72b5037732450f1092fc53af75c2bdaf7c8";
     let upper = digest.to_uppercase();
     let changes = [
         ("{\"form\":1,", "{\"form\":2,", header.to_owned()),
         (MEMBERS, "", header.to_owned()),
-        ("\"kind\":\"io2\",", "", header.to_owned()),
+        ("\"kind\":\"io2-served\",", "", header.to_owned()),
         ("\"seed\":1,", "", header.to_owned()),
         (
-            ",\"workload_sha256\":\"7cd2d8c110261125ac8ec3a340dcc12fca6ec9ec5b0f0d93872228d0a3903759\"",
+            ",\"workload_sha256\":\"af8cd29b68a598848d9e3ed496b0a72b5037732450f1092fc53af75c2bdaf7c8\"",
             "",
             header.to_owned(),
         ),
         ("\"seed\":1,", "\"seed\":1,\"run\":2,", header.to_owned()),
         ("\"seed\":1,", "\"seed\":01,", header.to_owned()),
         ("\"seed\":1,", "\"seed\":-1,", header.to_owned()),
-        ("\"kind\":\"io2\"", "\"kind\":\"IO2\"", header.to_owned()),
-        ("\"kind\":\"io2\"", "\"kind\":\"\"", header.to_owned()),
         (
-            "\"kind\":\"io2\"",
-            "\"kind\":\"io2-aaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"",
+            "\"kind\":\"io2-served\"",
+            "\"kind\":\"IO2\"",
             header.to_owned(),
         ),
-        ("3903759\"}\n", "3903759\"}\r\n", header.to_owned()),
+        (
+            "\"kind\":\"io2-served\"",
+            "\"kind\":\"\"",
+            header.to_owned(),
+        ),
+        (
+            "\"kind\":\"io2-served\"",
+            "\"kind\":\"io2-served-aaaaaaaaaaaaaaaaaaaaaa\"",
+            header.to_owned(),
+        ),
+        ("bdaf7c8\"}\n", "bdaf7c8\"}\r\n", header.to_owned()),
         (
             "{\"section\":\"open\",\"rows\":8,\"rate\":8}\n",
             "{\"section\":\"open\",\"rows\":8,\"rate\":8}\r\n",
@@ -376,13 +436,13 @@ fn the_tape_keeps_the_open_rows_below_the_steady_span_and_refuses_another_form()
             unread("load", 1),
         ),
         (
-            "\"kind\":\"io2\"",
+            "\"kind\":\"io2-served\"",
             "\"kind\":\"io\\\"2\"",
             header.to_owned(),
         ),
         (digest, &digest[1..], header.to_owned()),
         (digest, upper.as_str(), header.to_owned()),
-        ("3903759\"}", "3903759\"} ", header.to_owned()),
+        ("bdaf7c8\"}", "bdaf7c8\"} ", header.to_owned()),
         (
             "{\"section\":\"load\",\"rows\":4}",
             "{\"section\":\"load\",\"rows\":5}",
@@ -525,7 +585,7 @@ fn a_tape_header_with_a_field_out_of_form_is_refused_with_no_allocation() {
     };
     let kind = |bytes: usize| {
         let long = format!("\"kind\":\"{}\"", "k".repeat(bytes));
-        header.replacen("\"kind\":\"io2\"", &long, 1)
+        header.replacen("\"kind\":\"io2-served\"", &long, 1)
     };
     let digest = |digits: usize| {
         let (ahead, _) = header.split_at(header.len() - 66);
@@ -542,7 +602,7 @@ fn a_tape_header_with_a_field_out_of_form_is_refused_with_no_allocation() {
         );
     }
     let (members, allocations) = read(&kind(32));
-    assert_eq!(members, Some(MEMBERS.len() + 29));
+    assert_eq!(members, Some(MEMBERS.len() + 22));
     assert!(allocations > 0, "a header in the form is written again");
 }
 
@@ -666,24 +726,48 @@ fn stamp(start_us: u64, span_us: u32, class: u8, write: bool, failed: bool) -> S
 }
 
 /// The row writer prints a part in the raw samples form byte for byte: an open row is intended at the part's
-/// begin plus its tape offset, a rate row at its start, and a failed row reads `error`.
+/// begin plus its tape offset, a rate row at its start, and a failed row reads `error`. The lines of the part's
+/// two readings of the statistics page stand as they are given, the open reading's ahead of the opening line
+/// and the close reading's behind the closing line, and a part given none holds its own lines alone.
 #[test]
 fn a_part_is_written_in_the_raw_samples_form_byte_for_byte() {
+    let (unpaged, paged) = (
+        ("", ""),
+        ("the open reading's lines\n", "the close reading's lines\n"),
+    );
     let rows = [
         stamp(103, 337, 1, false, false),
         stamp(125_100, 900, 3, true, true),
     ];
     let mut out = Vec::new();
     let open = tape().open;
-    part(&mut out, ("open", 0), (100, 126_050), &rows, Some(&open)).unwrap();
-    part(&mut out, ("read", 2), (126_060, 126_300), &rows[..1], None).unwrap();
+    part(
+        &mut out,
+        ("open", 0),
+        (100, 126_050),
+        &rows,
+        Some(&open),
+        unpaged,
+    )
+    .unwrap();
+    part(
+        &mut out,
+        ("read", 2),
+        (126_060, 126_300),
+        &rows[..1],
+        None,
+        paged,
+    )
+    .unwrap();
     let expected = r#"{"part":"open","depth":0,"begin_us":100}
 [100,103,440,"read",1,"ok"]
 [125100,125100,126000,"write",3,"error"]
 {"part":"open","end_us":126050}
+the open reading's lines
 {"part":"read","depth":2,"begin_us":126060}
 [103,103,440,"read",1,"ok"]
 {"part":"read","end_us":126300}
+the close reading's lines
 "#;
     assert_eq!(String::from_utf8(out).unwrap(), expected);
 }
@@ -1035,8 +1119,54 @@ fn scripted_sized(
     scripted_queued(case, max_transfer, sectors, 8)
 }
 
-/// A [`scripted`] volume of `sectors` blocks of 512 bytes whose queue holds `queue` commands, with the arena of
-/// as many buffers.
+/// A statistics page as the device writes it, 4,096 little-endian bytes: the magic `0x3C23B510` in its first
+/// four bytes, the eleven counters as eight bytes each from byte 8 on, in the page's order (the operations,
+/// bytes and microseconds of the reads and of the writes, read ahead of write in each pair, the four times an
+/// allowance was exceeded, the device's ahead of the instance's and operations ahead of throughput in each,
+/// and the queue length), and the two histograms, the reads' at byte 512 and the writes' at byte 2,056: a count
+/// of bins in eight bytes and behind it, for each bin, its two bounds in eight bytes each and its count in four,
+/// 24 bytes a bin.
+fn page_bytes(
+    counters: [u64; 11],
+    read: &[(u64, u64, u32)],
+    write: &[(u64, u64, u32)],
+) -> [u8; 4096] {
+    let mut page = [0u8; 4096];
+    page[..4].copy_from_slice(&0x3C23_B510u32.to_le_bytes());
+    for (at, counter) in counters.iter().enumerate() {
+        page[8 + 8 * at..16 + 8 * at].copy_from_slice(&counter.to_le_bytes());
+    }
+    for (start, bins) in [(512, read), (2056, write)] {
+        page[start..start + 8].copy_from_slice(&(bins.len() as u64).to_le_bytes());
+        for (at, (lower, upper, count)) in bins.iter().enumerate() {
+            let bin = start + 8 + 24 * at;
+            page[bin..bin + 8].copy_from_slice(&lower.to_le_bytes());
+            page[bin + 8..bin + 16].copy_from_slice(&upper.to_le_bytes());
+            page[bin + 16..bin + 20].copy_from_slice(&count.to_le_bytes());
+        }
+    }
+    page
+}
+
+/// The page the scripted volume of the cases answers each page command with: eleven counters that differ from
+/// each other, the queue length 1,111 last, two bins in the reads' histogram and one in the writes'.
+fn fixture_page() -> [u8; 4096] {
+    let counters = [101, 202, 303, 404, 505, 606, 707, 808, 909, 1010, 1111];
+    page_bytes(counters, &[(0, 128, 5), (128, 256, 7)], &[(256, 512, 9)])
+}
+
+/// What a reading that returned [`fixture_page`] writes behind its clocks and its sequence number, byte for
+/// byte: the rest of its first line, and its two lines of bins. No member holds the queue length's 1,111.
+const PAGE_COUNTERS: &str = r#""read":{"ops":101,"bytes":303,"time_us":505},"write":{"ops":202,"bytes":404,"time_us":606},"exceeded":{"volume_iops_us":707,"volume_throughput_us":808,"instance_iops_us":909,"instance_throughput_us":1010}}"#;
+const PAGE_BINS: [&str; 2] = [
+    r#"{"page_read_latency":[[0,128,5],[128,256,7]]}"#,
+    r#"{"page_write_latency":[[256,512,9]]}"#,
+];
+
+/// A scripted volume of `sectors` blocks of 512 bytes whose queue holds `queue` commands, with the arena of
+/// as many buffers. It answers each page command with [`fixture_page`]. The script's cache states the
+/// namespace as the driver accepted it: behind each poll of a page command the driver reads that cache again
+/// and turns gone where it holds another namespace.
 fn scripted_queued(
     case: &str,
     max_transfer: u32,
@@ -1044,6 +1174,7 @@ fn scripted_queued(
     queue: u32,
 ) -> (BufferArena<TestPlatform>, ScriptedDisk) {
     SCRIPT.take();
+    SCRIPT.with_borrow_mut(|script| script.page = Some(Box::new(fixture_page())));
     let arena = arena(TestPlatform::heap(4096), queue);
     // A native queue of twice the commands and of 256 entries at least, the fixture's own, leaves the driver
     // an entry for each command asked for.
@@ -1055,6 +1186,14 @@ fn scripted_queued(
     };
     let address = format!("scripted:raw-volume-{case}-{max_transfer}");
     let mut disk = SpdkDisk::<Scripted>::scripted(&address, limits.limits(queue).unwrap());
+    // The accepted namespace: zeroed Identify pages, namespace 1 alone, and the case's facts with the transfer
+    // as the driver's limits kept it.
+    script_accepted();
+    let kept = NamespaceFacts {
+        max_transfer: disk.geometry().max_transfer,
+        ..limits
+    };
+    SCRIPT.with_borrow_mut(|script| script.facts = Some(kept));
     let probe = arena.acquire(PoolKind::ReadResponse).unwrap();
     disk.mark_verified(probe.range(4096).unwrap());
     drop(probe);
@@ -1230,8 +1369,9 @@ fn ran_arm(
     );
     let rows = reserved(rows).unwrap();
     let inputs = (plan, tape, COMMIT, arm);
+    let pages = disk.statistics();
     // SAFETY: as for the rig of `rigged`, which lives inside the call.
-    unsafe { run(disk, arena, shape, inputs, rows, clock, out) }
+    unsafe { run((disk, &pages), arena, shape, inputs, rows, clock, out) }
 }
 
 /// Runs the case over the [`scripted`] volume and returns the samples text with each submit: the default run.
@@ -1270,10 +1410,14 @@ struct Part {
     rows: Vec<(u64, u64, u64, String, u64, String)>,
 }
 
-/// Reads the parts behind the header of `text`.
+/// Reads the parts behind the header of `text`. A line of a reading of the statistics page is none of a
+/// part's own lines and is passed.
 fn parts(text: &str) -> Vec<Part> {
     let mut parts: Vec<Part> = Vec::new();
     for line in text.lines().skip(1) {
+        if line.starts_with("{\"page") {
+            continue;
+        }
         let value: serde_json::Value = serde_json::from_str(line).unwrap();
         let number = |value: &serde_json::Value| value.as_u64().unwrap();
         let word = |value: &serde_json::Value| value.as_str().unwrap().to_owned();
@@ -1489,9 +1633,17 @@ fn a_row_the_queue_cannot_take_waits_with_its_intended_send_and_ends_at_its_last
     let base = SCRIPT.with_borrow(|script| (script.submits.len(), script.origins.len()));
     let seen = RefCell::new(Vec::new());
     let rows = [row(0, 9, 2); 5];
-    let span = rig.open(0, &rows, &witnessed(&seen));
+    let span = rig.open(0, &rows, &witnessed(&seen)).unwrap();
     let mut out = Vec::new();
-    part(&mut out, ("open", 0), span, &rig.rows, Some(&rows)).unwrap();
+    part(
+        &mut out,
+        ("open", 0),
+        span,
+        &rig.rows,
+        Some(&rows),
+        ("", ""),
+    )
+    .unwrap();
     let expected = r#"{"part":"open","depth":0,"begin_us":0}
 [0,2000,8000,"write",2,"ok"]
 [0,3000,8000,"write",2,"ok"]
@@ -1550,9 +1702,17 @@ fn a_failed_command_makes_its_row_an_error_row_and_a_failed_prefill_write_ends_t
     let failed = [1, 0, 0, 0, 0, 1, 1, 1].map(|failed| failed * internal_error);
     SCRIPT.with_borrow_mut(|script| script.status.extend(failed));
     let rows = [row(0, 0, 2); 4];
-    let span = rig.open(4, &rows, &stepped());
+    let span = rig.open(4, &rows, &stepped()).unwrap();
     let mut out = Vec::new();
-    part(&mut out, ("open", 0), span, &rig.rows, Some(&rows)).unwrap();
+    part(
+        &mut out,
+        ("open", 0),
+        span,
+        &rig.rows,
+        Some(&rows),
+        ("", ""),
+    )
+    .unwrap();
     let text = String::from_utf8(out).unwrap();
     let outcomes: Vec<&str> = text.lines().filter(|line| line.starts_with('[')).collect();
     let expected = [
@@ -1590,7 +1750,7 @@ fn an_open_section_the_rows_storage_cannot_hold_ends_the_case_before_its_begin()
     let (arena, mut disk) = scripted("unheld", 256 << 10);
     let mut rig = rigged(&mut disk, &arena, 2);
     let clock = || -> u64 { panic!("the clock is read ahead of the refusal") };
-    rig.open(4, &[row(0, 0, 0); 3], &clock);
+    rig.open(4, &[row(0, 0, 0); 3], &clock).unwrap();
 }
 
 /// ROWS: a rate part that fills the rows' storage starts no further object, picks the completions of the objects
@@ -1604,7 +1764,9 @@ fn a_rate_part_that_fills_the_rows_storage_stops_and_returns_at_its_last_complet
     let base = submitted().len();
     let storage = (rig.rows.as_ptr(), rig.rows.capacity());
     let section = [row(0, 3, 0)];
-    let serial = rig.closed(&section, false, 1, 1_000_000, &stepped());
+    let serial = rig
+        .closed(&section, false, 1, 1_000_000, &stepped())
+        .unwrap();
     assert_eq!(
         serial,
         (0, 26_000),
@@ -1625,7 +1787,9 @@ fn a_rate_part_that_fills_the_rows_storage_stops_and_returns_at_its_last_complet
             .finished
             .extend([usize::MAX, usize::MAX, usize::MAX, 0])
     });
-    let paired = rig.closed(&section, false, 2, 1_000_000, &stepped());
+    let paired = rig
+        .closed(&section, false, 2, 1_000_000, &stepped())
+        .unwrap();
     assert_eq!(paired, (0, 19_000));
     assert!(rig.full() && rig.live == 0);
     let last: Vec<_> = rig.rows[6..]
@@ -1836,7 +2000,8 @@ fn a_rate_part_keeps_its_depth_in_flight_behind_every_completion() {
             script.finished.clear();
             script.finished.extend(std::iter::repeat_n(1, 64));
         });
-        rig.closed(&section, write, depth, 40_000, &stepped());
+        rig.closed(&section, write, depth, 40_000, &stepped())
+            .unwrap();
         let spans: Vec<(u64, u64)> = rig
             .rows
             .iter()
@@ -1898,7 +2063,10 @@ fn a_completion_ends_the_row_its_token_names_in_any_order() {
     let (arena, mut disk) = scripted("reordered", 128 << 10);
     let mut rig = rigged(&mut disk, &arena, 8);
     let clock = stepped();
-    assert!(rig.start(row(0, 0, 2), false, &clock) && rig.start(row(0, 3, 0), false, &clock));
+    assert!(
+        rig.start(row(0, 0, 2), false, &clock).unwrap()
+            && rig.start(row(0, 3, 0), false, &clock).unwrap()
+    );
     SCRIPT.with_borrow_mut(|script| {
         // The scripted queue holds the three commands in the order of their submits; the last moves to its front.
         assert_eq!(script.queued.len(), 3);
@@ -1961,9 +2129,11 @@ impl std::io::Write for Recorded<'_> {
     }
 }
 
-/// The run flushes its sink behind the header and behind each part's closing line, and reads the clock for the
-/// next part's begin only behind that flush: read `n` of the clock returns `n` milliseconds, so the reads made at
-/// a flush are the milliseconds of the next part's begin. A sink that settles its bytes on a flush therefore holds
+/// The run flushes its sink behind the header and behind each part's lines, which end with those of its close
+/// reading of the statistics page, and reads the clock for the next part's open reading, which its begin
+/// follows, only behind that flush: read `n` of the clock returns `n` milliseconds, so the reads made at
+/// a flush are the milliseconds of the request of the next part's open reading. A sink that settles its bytes
+/// on a flush therefore holds
 /// a part's lines before the next part is timed. The samples file is such a sink: its flush hands the buffered
 /// bytes to the file.
 #[test]
@@ -1979,18 +2149,33 @@ fn the_run_flushes_each_part_ahead_of_the_next_part_s_begin() {
     ran((&mut disk, &arena), &plan(), 300_000, &clock, &mut out).unwrap();
     let text = String::from_utf8(out.text).unwrap();
     let written = parts(&text);
-    // Where the header and each part end in the text, with the begin of the part behind each.
+    // Where the header and each part's lines end in the text: a part's behind the three lines of its close
+    // reading, which follow its closing line.
     let mut ends = vec![text.find('\n').unwrap() + 1];
     for part in &written {
         let closing = format!(
             "{{\"part\":\"{}\",\"end_us\":{}}}\n",
             part.name, part.end_us
         );
-        ends.push(text.find(&closing).unwrap() + closing.len());
+        let closed = text.find(&closing).unwrap() + closing.len();
+        let reading = text[closed..].lines().take(3);
+        ends.push(closed + reading.map(|line| line.len() + 1).sum::<usize>());
     }
     assert_eq!(ends[5], text.len());
+    // The request of each part's open reading, and the part's begin behind it.
+    let asked: Vec<u64> = readings(&text)
+        .iter()
+        .step_by(2)
+        .map(|page| page["asked_us"].as_u64().unwrap())
+        .collect();
     let begins = written.iter().map(|part| part.begin_us);
-    let expected: Vec<(usize, u64)> = ends[..5].iter().copied().zip(begins).collect();
+    assert!(
+        asked
+            .iter()
+            .zip(begins)
+            .all(|(asked, begin)| *asked < begin)
+    );
+    let expected: Vec<(usize, u64)> = ends[..5].iter().copied().zip(asked).collect();
     let flushed: Vec<(usize, u64)> = out
         .flushes
         .iter()
@@ -2047,7 +2232,7 @@ fn the_header_states_the_digest_of_the_plan_the_case_read() {
 /// fixture's in that digest alone, and each digest is the one `sha256sum` prints for a file of the tape's bytes.
 #[test]
 fn the_header_states_the_digest_of_the_tape_the_case_read() {
-    let other_sha256 = "d08b7d54582beee51b708bce253b51c389703bfb08c1770d32e247a51c7c93bb";
+    let other_sha256 = "179171e585aa5eca71a84c88993180553ef76ab3915a44fdf8c5335b2437f5ac";
     let exchanged = TAPE_TEXT.replace("[250000,\"get\",2,1,1]", "[250000,\"get\",1,1,1]");
     let other = Tape::of(&exchanged, &plan()).unwrap();
     assert_eq!(
@@ -2058,9 +2243,11 @@ fn the_header_states_the_digest_of_the_tape_the_case_read() {
         (tape().open[2], other.open[2]),
         (row(250_000, 2, 1), row(250_000, 1, 1))
     );
-    let (arena, mut disk) = scripted("keys", 256 << 10);
     let (mut texts, mut reads) = (Vec::new(), Vec::new());
-    for read in [&tape(), &other] {
+    // A volume of its own for each run: a run's last reading leaves the driver's list read outstanding, and
+    // the first reading of a next run on that driver would take a service call more than this one's.
+    for (case, read) in [("keys", &tape()), ("keys-other", &other)] {
+        let (arena, mut disk) = scripted(case, 256 << 10);
         let (base, mut out) = (submitted().len(), Vec::new());
         let inputs = (&plan(), read);
         ran_tape((&mut disk, &arena), inputs, 300_000, &stepped(), &mut out).unwrap();
@@ -2082,7 +2269,11 @@ fn the_header_states_the_digest_of_the_tape_the_case_read() {
         [split[0].0, split[1].0],
         [stated(TAPE_SHA256), stated(other_sha256)]
     );
-    assert_eq!(split[0].1, split[1].1, "no row carries its key");
+    assert_eq!(
+        own_lines(split[0].1),
+        own_lines(split[1].1),
+        "no row carries its key"
+    );
 }
 
 /// A driver that captured no facts of its volume. It takes no command.
@@ -2154,6 +2345,33 @@ fn identified(disk: &ScriptedDisk, cached: bool) -> AttachFacts {
     }
 }
 
+/// Gives the scripted volume the facts [`identified`] with no volatile write cache, and scripts SPDK's cache
+/// with the same two Identify pages, so the driver's read of that cache behind a page command's poll finds
+/// the pages its facts hold.
+fn identify_durable(disk: &mut ScriptedDisk) {
+    let facts = identified(disk, false);
+    let raw = facts.identify.raw();
+    // SAFETY: both bindings are plain integer, array, bitfield and union fields of exactly a page's bytes, so
+    // every byte pattern is a valid value, and the reads are unaligned.
+    let (controller, namespace) = unsafe {
+        let controller = raw.controller().as_ptr();
+        let namespace = raw.namespace().as_ptr();
+        (
+            controller
+                .cast::<spdk_sys::spdk_nvme_ctrlr_data>()
+                .read_unaligned(),
+            namespace
+                .cast::<spdk_sys::spdk_nvme_ns_data>()
+                .read_unaligned(),
+        )
+    };
+    SCRIPT.with_borrow_mut(|script| {
+        script.controller = Some(Box::new(controller));
+        script.namespace_data = Some(Box::new(namespace));
+    });
+    disk.set_facts(facts);
+}
+
 /// What the case does between its attach and its stop, over the scripted driver. FLUSH: a volume whose Identify
 /// data does not decode or reports a volatile write cache is refused by name, and so is a plan the queue cannot
 /// hold; each of these refusals leaves no entry at the samples path and submits no command. On the volume with
@@ -2170,11 +2388,12 @@ fn a_refusal_behind_the_attach_leaves_no_samples_file_and_no_command_outstanding
     let attempt = |disk: &mut ScriptedDisk, plan: &Plan| {
         let rows = reserved(part_rows(8, plan.saturation_s, 8)).unwrap();
         assert!(idle());
+        let pages = disk.statistics();
         // SAFETY: the scripted driver holds no command, as asserted, and reaches no command's memory behind its
         // submit call, so the call needs no abort on an unwind.
         let ended = unsafe {
             timed(
-                disk,
+                (disk, &pages),
                 &arena,
                 (plan, &tape(), COMMIT, Arm::default()),
                 rows,
@@ -2207,8 +2426,7 @@ fn a_refusal_behind_the_attach_leaves_no_samples_file_and_no_command_outstanding
         "the volume's completions are not durable (VolatileWriteCache), and the driver holds no flush command"
     );
     assert!(unmade(), "a volatile write cache");
-    let durable_facts = identified(&disk, false);
-    disk.set_facts(durable_facts);
+    identify_durable(&mut disk);
     assert_eq!(durable(&disk), Ok(()));
     let crowded = Plan {
         concurrency: 9,
@@ -2251,7 +2469,7 @@ fn a_refusal_behind_the_attach_leaves_no_samples_file_and_no_command_outstanding
     let named: Vec<_> = written.iter().map(|part| part.name.as_str()).collect();
     assert_eq!(named, ["open", "read-1", "read", "write-1", "write"]);
     assert!(written.iter().all(|part| part.end_us > part.begin_us));
-    assert!(text.ends_with(&format!(
+    assert!(own_lines(&text).ends_with(&format!(
         "{{\"part\":\"write\",\"end_us\":{}}}\n",
         written[4].end_us
     )));
@@ -2268,8 +2486,7 @@ fn a_refusal_behind_the_attach_leaves_no_samples_file_and_no_command_outstanding
 #[test]
 fn a_samples_file_takes_its_final_name_only_behind_a_verdict_that_passed() {
     let (arena, mut disk) = scripted("named", 256 << 10);
-    let durable_facts = identified(&disk, false);
-    disk.set_facts(durable_facts);
+    identify_durable(&mut disk);
     let dir = scratch("raw-volume-named");
     let samples = dir.join("volume.samples");
     let second = placed_below(&samples, |_| Ok(())).unwrap();
@@ -2278,9 +2495,10 @@ fn a_samples_file_takes_its_final_name_only_behind_a_verdict_that_passed() {
         let rows = reserved(part_rows(8, 1, 8)).unwrap();
         assert!(idle());
         let inputs = (&plan(), &tape(), COMMIT, Arm::default());
+        let pages = disk.statistics();
         // SAFETY: the scripted driver holds no command, as asserted, and reaches no command's memory behind its
         // submit call, so the call needs no abort on an unwind.
-        let ended = unsafe { timed(disk, &arena, inputs, rows, &second, &stepped()) };
+        let ended = unsafe { timed((disk, &pages), &arena, inputs, rows, &second, &stepped()) };
         assert!(idle(), "no command is outstanding behind the call");
         ended
     };
@@ -2490,7 +2708,7 @@ fn a_range_that_ends_behind_the_span_is_refused_ahead_of_its_first_command() {
         )
     );
     let clock = stepped();
-    rig.submit(true, 0, span - 4096, 4096, &clock);
+    rig.submit(true, 0, span - 4096, 4096, &clock).unwrap();
     assert_eq!(submitted(), [(true, (span - 4096) / 512, 8)]);
     assert_eq!((rig.rows.len(), rig.live, rig.free.len()), (1, 1, 7));
     while rig.live > 0 {
@@ -2537,7 +2755,7 @@ fn a_range_outside_the_rig_s_form_is_refused_ahead_of_its_first_command() {
     // A range in the form is taken: eight commands of one block each, on the eight free entries, of the last
     // class a row names.
     let clock = stepped();
-    rig.submit(false, 255, 0, 8 * 4096, &clock);
+    rig.submit(false, 255, 0, 8 * 4096, &clock).unwrap();
     assert_eq!(
         (
             rig.rows[0].left,
@@ -2568,7 +2786,7 @@ fn a_row_of_255_commands_ends_at_its_last_completion() {
     );
     SCRIPT.with_borrow_mut(|script| script.finished.extend(std::iter::repeat_n(1, 255)));
     let clock = stepped();
-    rig.submit(false, 0, 0, 255 * 4096, &clock);
+    rig.submit(false, 0, 0, 255 * 4096, &clock).unwrap();
     assert_eq!((rig.rows[0].left, rig.live, rig.free.len()), (255, 1, 9));
     for done in 1..=255usize {
         rig.poll(clock(), &clock);
@@ -2594,8 +2812,8 @@ fn a_part_that_begins_with_a_command_outstanding_ends_the_case() {
     let (arena, mut disk) = scripted("begun", 256 << 10);
     let mut rig = rigged(&mut disk, &arena, 8);
     let clock = stepped();
-    assert!(rig.start(row(0, 0, 0), false, &clock));
-    rig.open(4, &[], &clock);
+    assert!(rig.start(row(0, 0, 0), false, &clock).unwrap());
+    rig.open(4, &[], &clock).unwrap();
 }
 
 /// A refusal of the driver behind an accepted command of the same row ends the case there: the submit does not
@@ -2607,7 +2825,34 @@ fn a_refused_command_behind_an_accepted_one_of_its_row_ends_the_case() {
     let (arena, mut disk) = scripted("refused", 128 << 10);
     let mut rig = rigged(&mut disk, &arena, 8);
     SCRIPT.with_borrow_mut(|script| script.submit_rc.extend([0, -libc::ENOMEM]));
-    rig.start(row(0, 0, 2), false, &stepped());
+    rig.start(row(0, 0, 2), false, &stepped()).unwrap();
+}
+
+/// GONE: a refusal for a lost device ends the case as any other where a command is outstanding, and the rig
+/// judges that by its queue entries. The driver takes the first command of the large object's read and
+/// refuses the second as for a removed queue: the row is counted only behind its submits, so no row is
+/// outstanding by the count while the first command's entry is held.
+#[test]
+#[should_panic(expected = "the driver refused a command it had a free entry for")]
+fn a_command_refused_for_a_lost_device_behind_an_accepted_one_of_its_row_ends_the_case() {
+    let (arena, mut disk) = scripted("gone-split", 128 << 10);
+    let mut rig = rigged(&mut disk, &arena, 8);
+    SCRIPT.with_borrow_mut(|script| script.submit_rc.extend([0, -libc::ENXIO]));
+    rig.start(row(0, 0, 2), false, &stepped()).unwrap();
+}
+
+/// GONE: the held read is a command outstanding, though it counts for no row. With the read in flight the
+/// driver refuses a row's one command as for a removed queue, and the case ends there.
+#[test]
+#[should_panic(expected = "the driver refused a command it had a free entry for")]
+fn a_command_refused_for_a_lost_device_beside_the_held_read_ends_the_case() {
+    let (arena, mut disk) = scripted("gone-held", 256 << 10);
+    let mut rig = rigged(&mut disk, &arena, 8);
+    rig.held = Some(Held::default());
+    rig.hold().unwrap();
+    assert_eq!(rig.live, 0, "the held read is no row's command");
+    SCRIPT.with_borrow_mut(|script| script.submit_rc.push_back(-libc::ENXIO));
+    rig.start(row(0, 0, 0), false, &stepped()).unwrap();
 }
 
 /// An open row's offset is `floor(index * 1,000,000 / rate)`, the row's place multiplied before the division:
@@ -2913,7 +3158,7 @@ fn a_part_ends_the_case_when_a_minute_passes_with_a_command_outstanding() {
     let (arena, mut disk) = scripted("patience", 256 << 10);
     let mut rig = rigged(&mut disk, &arena, 8);
     SCRIPT.with_borrow_mut(|script| script.finished.extend(std::iter::repeat_n(0, 61_000)));
-    rig.open(4, &[row(0, 0, 0)], &stepped());
+    rig.open(4, &[row(0, 0, 0)], &stepped()).unwrap();
 }
 
 /// SPAN: the minute of patience runs from the last completion. Two reads start together; the first completes
@@ -2928,7 +3173,8 @@ fn the_minute_of_patience_runs_from_the_last_completion() {
         script.finished.push_back(1);
         script.finished.extend(std::iter::repeat_n(0, 59_900));
     });
-    rig.open(4, &[row(0, 0, 0), row(0, 3, 0)], &stepped());
+    rig.open(4, &[row(0, 0, 0), row(0, 3, 0)], &stepped())
+        .unwrap();
     let rows: Vec<_> = rig
         .rows
         .iter()
@@ -2954,7 +3200,7 @@ fn a_row_longer_than_its_stamp_holds_ends_the_case() {
         read @ 0..=2 => read * 1000,
         _ => 2000 + (1 << 32),
     };
-    rig.open(4, &[row(0, 0, 0)], &clock);
+    rig.open(4, &[row(0, 0, 0)], &clock).unwrap();
 }
 
 /// SPAN: the refusal of a row longer than its stamp holds does not rest on the minute of patience. A rate part
@@ -2989,7 +3235,8 @@ fn a_row_longer_than_its_stamp_holds_ends_the_case_while_other_rows_complete() {
         read * STEP_US
     };
     // The part's 5,000 seconds end behind the first read's completion.
-    rig.closed(&[row(0, 0, 0)], false, 2, 5_000_000_000, &clock);
+    rig.closed(&[row(0, 0, 0)], false, 2, 5_000_000_000, &clock)
+        .unwrap();
 }
 
 /// The samples path is refused where it is relative, and where its directory or a directory above a private one
@@ -3206,7 +3453,8 @@ fn outer_uses(text: &str) -> Vec<String> {
 /// name the SHA-256 that digests the plan's and the tape's text, the parent's attach and teardown, the
 /// private-directory check, the seeded generator and the driver's own types: no type of the cache's volume,
 /// storage, owner, client or session, and no command table, stands between the case and the driver. Beside them
-/// the file names `libc` in place, for the effective user and the open flag that follows no link; the case reads
+/// the file names `libc` in place, for the effective user and the open flag that follows no link, and the binding
+/// crate's two constants of a patch set, which the header states; the case reads
 /// the file's `use` items and its paths into the crate, and is no list of every name the file reaches.
 #[test]
 fn the_case_s_file_names_no_type_of_the_cache() {
@@ -3215,7 +3463,7 @@ fn the_case_s_file_names_no_type_of_the_cache() {
 use super::{AbortOnUnwind, CONFIG, TestPlatform, bound, start_with, stop, teardown};
 use crate::bind::private_state_dir;
 use crate::storage::seeded::SplitMix64;
-use crate::storage::{Buffer, BufferArena, BufferConfig, Classification, CommandToken, Completion, CompletionSink, DeviceGeometry, DeviceRange, Disk, EngineBudget, HugepageSize, NodeMask, PoolKind, PoolSpec, SpdkConfig, completion_is_durable};
+use crate::storage::{Buffer, BufferArena, BufferConfig, Classification, CommandToken, Completion, CompletionSink, DeviceGeometry, DeviceRange, Disk, EbsStatistics, EngineBudget, HugepageSize, NodeMask, PoolKind, PoolSpec, RefusalReason, SpdkConfig, StatisticsError, StatisticsFailure, StatisticsHandle, SubmitRefusal, completion_is_durable};
 ";
     assert_eq!(outer_uses(text), outer_uses(named));
     // An item of the file's top level opens its line; an indented `use` is read as code.
@@ -3263,23 +3511,27 @@ fn commands(submits: &[(bool, u64, u32)]) -> String {
 }
 
 /// The default run, which sets neither value of an arm, over the scripted volume on the stepped clock, at a
-/// transfer that takes the large object whole and at half of it. Its samples text is pinned whole, the header
-/// and every line of the five parts, and so is every command the driver took, in order, each by its SHA-256
-/// beside its count of lines. A change that moves one stamp of a row, one member of the header or one command
-/// of the default run fails here.
+/// transfer that takes the large object whole and at half of it. Its samples text is pinned whole, the header,
+/// every line of the five parts and the three lines of each of their ten readings of the statistics page, and
+/// so is every read and write the driver took, in order, each by its SHA-256
+/// beside its count of lines; the run's page commands stand in neither digest, and another case holds their
+/// count and their place. A change that moves one stamp of a row or of a reading, one member of the header
+/// or of a reading, or one read or write
+/// of the default run fails here. The text's digest is taken with the header's two patch sets cut out of it:
+/// they differ from build to build, and the cases of the header hold them.
 #[test]
 fn the_default_run_s_samples_text_and_commands_are_pinned_whole() {
     for (transfer, counts, text_sha256, commands_sha256) in [
         (
             256u32 << 10,
-            (1685, 5770),
-            "2154da87374f85a43847ab58a663ac2db292cc5f995724a96fe0097bebcd7a84",
+            (1715, 5770),
+            "2e989a4f080f9438876dbdc565e700226011070caf4fc11c764d489d7d52cdfa",
             "4757f5cdb01635468cac509b579c92bdc248310deabbc8ee01227a0f1b939c80",
         ),
         (
             128 << 10,
-            (1685, 10_493),
-            "8008508974067fef9ca73cd46a664faa478cefd54e9d81501c147c676004098a",
+            (1715, 10_493),
+            "4fc94e75eb2747e8d0b89c64fb14124a8b54ec2c44e42f4fd98a80a9fe565b37",
             "5ec3af1e0e752038329267b7e825affe28ffc554b71bd479ae103c993df78cd5",
         ),
     ] {
@@ -3289,6 +3541,9 @@ fn the_default_run_s_samples_text_and_commands_are_pinned_whole() {
             counts,
             "transfer {transfer}"
         );
+        let stated = format!(",{}", patches());
+        assert_eq!(text.matches(&stated).count(), 1, "the two patch sets");
+        let text = text.replacen(&stated, "", 1);
         assert_eq!(sha256(&text), text_sha256, "the text at {transfer}");
         assert_eq!(
             sha256(&commands(&submits)),
@@ -3357,7 +3612,7 @@ fn a_held_read_is_submitted_ahead_of_the_part_and_again_on_the_turn_that_picked_
     SCRIPT.with_borrow_mut(|script| script.finished.extend([0, 1, 0]));
     let base = SCRIPT.with_borrow(|script| (script.submits.len(), script.origins.len()));
     let seen = RefCell::new(Vec::new());
-    let span = rig.open(4, &[row(3000, 3, 0)], &witnessed(&seen));
+    let span = rig.open(4, &[row(3000, 3, 0)], &witnessed(&seen)).unwrap();
     assert_eq!(span, (1000, 9000));
     // What stood at each read of the clock: the commands submitted and the completions run since the part's
     // first read.
@@ -3405,7 +3660,7 @@ fn a_held_read_that_fails_is_counted_apart_and_fails_no_row() {
     rig.held = Some(Held::default());
     SCRIPT.with_borrow_mut(|script| script.status.push_back(0x0006u16 << 1));
     let base = submitted().len();
-    rig.open(4, &[row(5000, 3, 0)], &stepped());
+    rig.open(4, &[row(5000, 3, 0)], &stepped()).unwrap();
     let row = (false, 1_454_648, 17);
     assert_eq!(submitted()[base..], [HELD, HELD, HELD, row, HELD]);
     assert_eq!(rig.rows[..], [stamp(7000, 1000, 0, false, false)]);
@@ -3429,7 +3684,7 @@ fn the_minute_of_a_held_read_runs_from_its_submit() {
     rig.held = Some(Held::default());
     SCRIPT.with_borrow_mut(|script| script.finished.push_back(0));
     let late = stepped();
-    let span = rig.open(4, &[], &|| 61_000_000 + late());
+    let span = rig.open(4, &[], &|| 61_000_000 + late()).unwrap();
     assert_eq!(span, (61_001_000, 61_002_000));
     let counted = Held {
         flying: false,
@@ -3449,7 +3704,7 @@ fn a_held_read_that_does_not_complete_ends_the_case_behind_a_minute() {
     let mut rig = rigged(&mut disk, &arena, 8);
     rig.held = Some(Held::default());
     SCRIPT.with_borrow_mut(|script| script.finished.extend(std::iter::repeat_n(0, 61_000)));
-    rig.open(4, &[], &stepped());
+    rig.open(4, &[], &stepped()).unwrap();
 }
 
 /// HELD and SPAN: a held read that completes turn after turn does not cover a row's command that does not.
@@ -3481,7 +3736,7 @@ fn a_row_that_does_not_complete_ends_the_case_while_the_held_read_completes() {
         );
         read * 1_000_000
     };
-    rig.open(4, &[row(0, 3, 0)], &clock);
+    rig.open(4, &[row(0, 3, 0)], &clock).unwrap();
 }
 
 /// `text` without its line `at`, counted from 0, and that line.
@@ -3491,9 +3746,26 @@ fn without_line(text: &str, at: usize) -> (String, &str) {
     (kept, text.lines().nth(at).unwrap())
 }
 
+/// `text` without the lines of its readings of the statistics page: the header, the parts' own lines and the
+/// line of a held read's counts.
+fn own_lines(text: &str) -> String {
+    let own = text.lines().filter(|line| !line.starts_with("{\"page"));
+    own.map(|line| format!("{line}\n")).collect()
+}
+
+/// The first line of each reading of the statistics page in `text`, in the file's order: the line that names
+/// the reading's place, with its counters or its reason.
+fn readings(text: &str) -> Vec<serde_json::Value> {
+    let first = text.lines().filter(|line| line.starts_with("{\"page\":"));
+    first
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
 /// HELD over a whole run. The header's `facts` name the held read by the byte its block starts at, the span's
 /// end, between the commands of the longest object and the plan's digest, and are the default run's beside
-/// that. The line of the held read's counts stands behind the open part's closing line and counts every held
+/// that. The line of the held read's counts stands behind the open part's closing line and its close reading
+/// of the statistics page, and counts every held
 /// read the driver took. The five parts stand as in the default run, and the open part's rows carry the
 /// default run's operations and classes. With the held reads taken out, the commands of the run are the
 /// default run's, command for command, and every held read lies between the prefill and the first rate part.
@@ -3507,8 +3779,9 @@ fn a_run_that_holds_a_read_names_it_in_the_facts_and_counts_it_behind_the_open_p
         text.lines().next(),
         Some(default.replace(large, &named).as_str())
     );
-    // The header, the open part's opening line, its eight rows and its closing line stand ahead of the line.
-    let (text, counted) = without_line(&text, 11);
+    // The header, the three lines of the open part's open reading, its opening line, its eight rows, its
+    // closing line and the three lines of its close reading stand ahead of the line.
+    let (text, counted) = without_line(&text, 17);
     let held = submits.iter().filter(|submit| **submit == HELD).count();
     assert!(
         held > 400,
@@ -3603,11 +3876,12 @@ fn a_run_that_writes_nothing_submits_the_default_run_s_reads_alone() {
         let large = r#""large_commands":1,"#;
         let stated = default.replace(large, &format!("{large}{facts}"));
         assert_eq!(text.lines().next(), Some(stated.as_str()), "{arm:?}");
-        // The header, the open part's opening line, its six rows and its closing line stand ahead of the
-        // line of a held read's counts.
+        // The header, the three lines of the open part's open reading, its opening line, its six rows, its
+        // closing line and the three lines of its close reading stand ahead of the line of a held read's
+        // counts.
         let text = match arm.held_read {
             true => {
-                let (text, counted) = without_line(&text, 9);
+                let (text, counted) = without_line(&text, 15);
                 let held = submits.len() - stream.len();
                 assert_eq!(
                     counted,
@@ -3643,7 +3917,7 @@ fn a_run_that_writes_nothing_submits_the_default_run_s_reads_alone() {
             "{arm:?}"
         );
         let closed = format!("{{\"part\":\"read\",\"end_us\":{}}}\n", read[2].end_us);
-        assert!(text.ends_with(&closed), "{arm:?}");
+        assert!(own_lines(&text).ends_with(&closed), "{arm:?}");
     }
 }
 
@@ -3696,15 +3970,24 @@ fn an_arm_s_refusals_stand_ahead_of_the_first_command() {
         reads_only: true,
     };
     assert_eq!(refused(&reads, both), unheld);
-    let durable_facts = identified(&disk, false);
-    disk.set_facts(durable_facts);
+    identify_durable(&mut disk);
     let dir = scratch("raw-volume-arm-refused");
     let samples = dir.join("volume.samples");
     let rows = reserved(8).unwrap();
     let inputs = (&single, &reads, COMMIT, both);
+    let pages = disk.statistics();
     // SAFETY: the scripted driver holds no command, as the refusals above asserted, and reaches no command's
     // memory behind its submit call, so the call needs no abort on an unwind.
-    let ended = unsafe { timed(&mut disk, &arena, inputs, rows, &samples, &stepped()) };
+    let ended = unsafe {
+        timed(
+            (&mut disk, &pages),
+            &arena,
+            inputs,
+            rows,
+            &samples,
+            &stepped(),
+        )
+    };
     assert_eq!(ended.unwrap_err(), unheld);
     let absent = samples.symlink_metadata().map_err(|error| error.kind());
     assert_eq!(absent.err(), Some(std::io::ErrorKind::NotFound));
@@ -3719,8 +4002,7 @@ fn an_arm_s_refusals_stand_ahead_of_the_first_command() {
 #[test]
 fn a_run_of_both_arms_behind_the_attach_holds_the_read_and_writes_nothing() {
     let (arena, mut disk) = scripted_queued("arm-timed", 256 << 10, VOLUME / 512, 2);
-    let durable_facts = identified(&disk, false);
-    disk.set_facts(durable_facts);
+    identify_durable(&mut disk);
     let single = Plan {
         concurrency: 1,
         ..plan()
@@ -3734,9 +4016,19 @@ fn a_run_of_both_arms_behind_the_attach_holds_the_read_and_writes_nothing() {
     let samples = dir.join("volume.samples");
     let rows = reserved(part_rows(reads.open.len(), single.saturation_s, 2)).unwrap();
     let (base, inputs) = (submitted().len(), (&single, &reads, COMMIT, both));
+    let pages = disk.statistics();
     // SAFETY: the scripted driver holds no command at the call and reaches no command's memory behind its
     // submit call, so the call needs no abort on an unwind.
-    let ended = unsafe { timed(&mut disk, &arena, inputs, rows, &samples, &stepped()) };
+    let ended = unsafe {
+        timed(
+            (&mut disk, &pages),
+            &arena,
+            inputs,
+            rows,
+            &samples,
+            &stepped(),
+        )
+    };
     assert_eq!(ended, Ok(()));
     let submits = &submitted()[base..];
     assert!(submits.iter().all(|submit| !submit.0) && submits.contains(&HELD) && idle());
@@ -3744,7 +4036,7 @@ fn a_run_of_both_arms_behind_the_attach_holds_the_read_and_writes_nothing() {
     let facts =
         format!("\"large_commands\":1,\"held_read_offset_bytes\":{GIB},\"reads_only\":true,");
     assert!(text.lines().next().unwrap().contains(&facts), "{text}");
-    let (text, counted) = without_line(&text, 9);
+    let (text, counted) = without_line(&text, 15);
     let held = submits.iter().filter(|submit| **submit == HELD).count();
     assert_eq!(
         counted,
@@ -3843,8 +4135,9 @@ fn a_part_that_begins_with_the_held_read_outstanding_ends_the_case() {
     let (arena, mut disk) = scripted("held-begun", 256 << 10);
     let mut rig = rigged(&mut disk, &arena, 8);
     rig.held = Some(Held::default());
-    rig.hold();
-    rig.closed(&tape().saturation, false, 1, 1_000_000, &stepped());
+    rig.hold().unwrap();
+    rig.closed(&tape().saturation, false, 1, 1_000_000, &stepped())
+        .unwrap();
 }
 
 /// HELD: the rig holds one read at a time. A second submit beside the first, which no pick returned, ends the
@@ -3855,8 +4148,8 @@ fn a_held_read_submitted_beside_one_outstanding_ends_the_case() {
     let (arena, mut disk) = scripted("held-twice", 256 << 10);
     let mut rig = rigged(&mut disk, &arena, 8);
     rig.held = Some(Held::default());
-    rig.hold();
-    rig.hold();
+    rig.hold().unwrap();
+    rig.hold().unwrap();
 }
 
 /// READS-ONLY ahead of the attach: the cut drops no row the shape would refuse the tape for. The fixture's one
@@ -3878,4 +4171,631 @@ fn a_run_that_writes_nothing_is_refused_a_tape_row_of_no_class_of_the_plan() {
     assert_eq!(shape.unwrap_err(), unclassed);
     let cut = whole.without_writes(plan.population_objects);
     assert!(Shape::of(&plan, &cut, geometry(256 << 10, 8)).is_ok());
+}
+
+/// The calls of `log` that reach the driver's admin queue: its submit of a page command, its submit of its
+/// own read of the Changed Namespace List, which it makes behind each page command that ended, and each poll
+/// of the queue.
+fn page_calls(log: &[Call]) -> usize {
+    let paged = |call: &&Call| matches!(call, Call::LogPage | Call::ChangedList | Call::Admin);
+    log.iter().filter(paged).count()
+}
+
+/// The page commands the scripted driver has taken.
+fn asked() -> usize {
+    let log = calls();
+    log.iter().filter(|call| **call == Call::LogPage).count()
+}
+
+/// PAGE over the default run. Each of the five parts holds its two readings: the three lines of the open
+/// reading stand ahead of its opening line and those of the close reading behind its closing line, each with
+/// [`fixture_page`]'s counters, reads and writes apart, its two histograms and no queue length, under the
+/// driver's sequence numbers 1 to 10 in the file's order. Read `n` of the clock returns `n` milliseconds, and
+/// the clock notes at each read how many calls of its admin queue the driver had taken. The first reading is
+/// three: the page command's submit, its poll, and the submit of the driver's read of the Changed Namespace
+/// List, which the driver makes behind each page command that ended. Each later reading is four: the poll
+/// of that list read, at the reading's first service call, ahead of the same three. All of them stand between
+/// the reading's request's stamp and its return's, and the count stands still from an open reading's
+/// return over the part's begin and end to the close reading's request: one list read stands outstanding
+/// across each part, and nothing is submitted to the admin queue and nothing is polled inside a part. At
+/// each of those calls the driver holds no data command: every submit taken before it had completed.
+#[test]
+fn a_run_reads_the_statistics_page_around_each_part_with_no_command_outstanding() {
+    let (arena, mut disk) = scripted("paged", 256 << 10);
+    let seen = RefCell::new(Vec::new());
+    let stepped = stepped();
+    let clock = || {
+        seen.borrow_mut().push(page_calls(&calls()));
+        stepped()
+    };
+    let mut out = Vec::new();
+    ran((&mut disk, &arena), &plan(), 300_000, &clock, &mut out).unwrap();
+    let text = String::from_utf8(out).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    let written = parts(&text);
+    let named: Vec<_> = written.iter().map(|part| part.name.as_str()).collect();
+    assert_eq!(named, ["open", "read-1", "read", "write-1", "write"]);
+    let seen = seen.borrow();
+    let stood = |stamp_us: u64| seen[(stamp_us / 1000) as usize];
+    for (place, part) in written.iter().enumerate() {
+        let opening = format!("{{\"part\":\"{}\",\"depth\"", part.name);
+        let opening = lines.iter().position(|line| line.starts_with(&opening));
+        let opening = opening.unwrap();
+        let mut stamps = Vec::new();
+        let places = [
+            ("open", opening - 3),
+            ("close", opening + part.rows.len() + 2),
+        ];
+        for (at, (word, first)) in places.into_iter().enumerate() {
+            let page: serde_json::Value = serde_json::from_str(lines[first]).unwrap();
+            let asked_us = page["asked_us"].as_u64().unwrap();
+            let returned_us = page["returned_us"].as_u64().unwrap();
+            let sequence = 2 * place + at + 1;
+            let counters = format!(
+                "{{\"page\":\"{word}\",\"asked_us\":{asked_us},\"returned_us\":{returned_us},\"sequence\":{sequence},{PAGE_COUNTERS}"
+            );
+            assert_eq!(
+                lines[first..first + 3],
+                [counters.as_str(), PAGE_BINS[0], PAGE_BINS[1]],
+                "the {word} reading of the part {}",
+                part.name
+            );
+            stamps.extend([asked_us, returned_us]);
+        }
+        let around = [
+            stamps[0],
+            stamps[1],
+            part.begin_us,
+            part.end_us,
+            stamps[2],
+            stamps[3],
+        ];
+        assert!(around.is_sorted_by(|before, behind| before < behind));
+        // The first reading takes three calls of the admin queue and each later one four.
+        let (before, open) = match place {
+            0 => (0, 3),
+            _ => (8 * place - 1, 4),
+        };
+        let counted = [0, open, open, open, open, open + 4].map(|calls| before + calls);
+        assert_eq!(
+            around.map(stood),
+            counted,
+            "the page calls at the stamps around the part {}",
+            part.name
+        );
+    }
+    let log = calls();
+    let submits = |until: usize| log[..until].iter().filter(|call| **call == Call::Submit);
+    let completed: Vec<usize> = SCRIPT.with_borrow(|script| {
+        let data = script.origins.iter().filter(|ran| ran.submission.is_some());
+        data.map(|ran| ran.call).collect()
+    });
+    let mut asked = 0;
+    for (at, call) in log.iter().enumerate() {
+        if matches!(call, Call::LogPage | Call::ChangedList | Call::Admin) {
+            let ended = completed.iter().filter(|call| **call < at).count();
+            assert_eq!(submits(at).count(), ended, "a data command at call {at}");
+            asked += usize::from(*call == Call::LogPage);
+        }
+    }
+    // Ten page commands and ten list reads, each polled but for the last list read: 10 + 10 + 19.
+    assert_eq!((asked, page_calls(&log)), (10, 39));
+    assert!(idle());
+}
+
+/// A rig over the scripted driver with the handle of the driver's statistics page, which no reading has left
+/// unanswered.
+fn paged_rig<'d, 'a>(
+    disk: &'d mut ScriptedDisk,
+    arena: &'a BufferArena<TestPlatform>,
+) -> (Rig<'d, 'a, ScriptedDisk>, Pages) {
+    let pages = Pages {
+        handle: disk.statistics(),
+        silent: None,
+    };
+    (rigged(disk, arena, 8), pages)
+}
+
+/// PAGE: a reading that gives no page is one line with its reason in words, and the next reading is asked as
+/// any other. Each reading is taken through the run's own `reading`, which hands the lines on from a driver
+/// that still runs and refuses none of them. The driver's submit that is refused, here for want of memory,
+/// code -12; a page command that
+/// completes with another status than success, here the invalid field's, the status word `0x0004`; a page
+/// that opens with other bytes than the magic, here with zeros; and a page whose reads' histogram names 65
+/// bins, one more than a page holds. The reading behind them returns the fixture's page under the driver's
+/// number 5, asked at the clock's read 13 and returned at its read 16, behind its third service call: the
+/// first polls the driver's read of the Changed Namespace List, which the driver makes behind each page
+/// command that ended and which stands outstanding until the next reading's first service call, the second
+/// submits the page command and the third polls it. The
+/// last reading is published under another number than the next: two readings of another requester stand
+/// between the case's read of the last number and its request, so the first reading it finds is number 7
+/// behind number 5, which answers no request of the case, while the case's own request is no command yet:
+/// the reading's one service call polled the list read. From there on the case asks no page: the reading
+/// behind it is written as not asked behind one look, whose service call submits the case's page command,
+/// the sixth the driver took, and reads `not ended`; the look behind that finds the command answered, as
+/// number 8 behind the 7 the case saw, and the driver has taken no seventh page command.
+#[test]
+fn a_reading_that_gives_no_page_is_written_with_its_reason() {
+    type Script = super::super::super::disk_tests::Script;
+    let (arena, mut disk) = scripted("unpaged", 256 << 10);
+    let (mut rig, mut pages) = paged_rig(&mut disk, &arena);
+    let (other, strays, stepped) = (pages.handle.clone(), Cell::new(0), stepped());
+    let clock = || {
+        for _ in 0..strays.take() {
+            other.0.publish(Err(StatisticsFailure::DeviceGone(None)));
+        }
+        stepped()
+    };
+    let mut read = |at: &str, script: &dyn Fn(&mut Script)| {
+        SCRIPT.with_borrow_mut(script);
+        let lines = rig.reading(&mut pages, ("read", at), &clock);
+        lines.unwrap_or_else(|refused| panic!("a reading on a running driver: {refused}"))
+    };
+    let failed =
+        |at: &str, reason: &str| format!("{{\"page\":\"{at}\",\"failed\":\"{reason}\"}}\n");
+    assert_eq!(
+        read("open", &|script| script
+            .log_page_rc
+            .push_back(-libc::ENOMEM)),
+        failed(
+            "open",
+            "the driver's submit of the page command was refused with the code -12"
+        )
+    );
+    assert_eq!(
+        read("close", &|script| script
+            .admin_status
+            .push_back(0x0002 << 1)),
+        failed(
+            "close",
+            "the page command completed with the status word 0x0004"
+        )
+    );
+    assert_eq!(
+        read("open", &|script| script.page = None),
+        failed(
+            "open",
+            "the page opens with 0x00000000 and not with the statistics page's magic"
+        )
+    );
+    let mut crowded = fixture_page();
+    crowded[512..520].copy_from_slice(&65u64.to_le_bytes());
+    assert_eq!(
+        read("close", &|script| script.page = Some(Box::new(crowded))),
+        failed(
+            "close",
+            "a histogram of the page names 65 bins, more than a page holds"
+        )
+    );
+    let returned = read("open", &|script| {
+        script.page = Some(Box::new(fixture_page()))
+    });
+    let counters = format!(
+        "{{\"page\":\"open\",\"asked_us\":13000,\"returned_us\":16000,\"sequence\":5,{PAGE_COUNTERS}"
+    );
+    let lines: Vec<&str> = returned.lines().collect();
+    assert_eq!(lines, [counters.as_str(), PAGE_BINS[0], PAGE_BINS[1]]);
+    assert_eq!(
+        read("close", &|_| strays.set(2)),
+        failed(
+            "close",
+            "the reading came out of sequence, as number 7 behind number 5"
+        )
+    );
+    assert_eq!(asked(), 5, "the reading out of sequence is no command yet");
+    let unasked = failed(
+        "open",
+        "no page is asked behind a reading that did not return or came out of sequence",
+    );
+    // The out-of-sequence reading took the clock's reads 17 and 18, and each look reads it once more.
+    assert_eq!(
+        read("open", &|_| ()),
+        format!("{{\"page_look\":{{\"at_us\":19000,\"command\":\"not ended\"}}}}\n{unasked}")
+    );
+    assert_eq!(
+        asked(),
+        6,
+        "the look's service call submitted the case's command"
+    );
+    assert_eq!(
+        read("open", &|_| ()),
+        format!("{{\"page_look\":{{\"at_us\":20000,\"command\":\"ended\"}}}}\n{unasked}")
+    );
+    assert_eq!(asked(), 6, "none behind the reading out of sequence");
+    drop(read);
+    assert_eq!(pages.silent, Some(7));
+    assert_eq!(
+        pages.handle.latest().map(|reading| reading.sequence),
+        Some(8)
+    );
+}
+
+/// PAGE: the bound of a reading is judged at the clock's read behind each service call, ahead of the reading.
+/// The driver publishes the first page at its second service call, and a later one at its third: the first
+/// service call behind an earlier page polls the driver's read of the Changed Namespace List. Where the clock
+/// reads 999,999 microseconds
+/// behind the request there, the reading returned inside its bound and is written with both stamps. Where it
+/// reads 1,000,000, the reading came late: it is written as one that did not return, though the driver has
+/// published it, the case asks no further page, and the look ahead of the next part finds the command ended.
+/// The driver takes one page command for each of the two readings and none behind the late one.
+#[test]
+fn a_reading_published_at_its_bound_is_written_as_one_that_did_not_return() {
+    let (arena, mut disk) = scripted("bound", 256 << 10);
+    let (mut rig, mut pages) = paged_rig(&mut disk, &arena);
+    let stamps = RefCell::new(vec![
+        7, 8, 1_000_006, 2_000_000, 2_000_001, 2_000_002, 3_000_000, 3_000_050,
+    ]);
+    let clock = || stamps.borrow_mut().remove(0);
+    let inside = rig.page(&mut pages, "close", &clock);
+    let counters = format!(
+        "{{\"page\":\"close\",\"asked_us\":7,\"returned_us\":1000006,\"sequence\":1,{PAGE_COUNTERS}"
+    );
+    assert_eq!(inside.lines().next(), Some(counters.as_str()));
+    assert_eq!(pages.silent, None);
+    let failed =
+        |at: &str, reason: &str| format!("{{\"page\":\"{at}\",\"failed\":\"{reason}\"}}\n");
+    assert_eq!(
+        rig.page(&mut pages, "open", &clock),
+        failed(
+            "open",
+            "the reading asked at 2000000 did not return inside 1000000 microseconds"
+        )
+    );
+    assert_eq!(pages.silent, Some(1));
+    assert_eq!(
+        pages.handle.latest().map(|reading| reading.sequence),
+        Some(2)
+    );
+    let unasked = failed(
+        "open",
+        "no page is asked behind a reading that did not return or came out of sequence",
+    );
+    assert_eq!(
+        rig.page(&mut pages, "open", &clock),
+        format!("{{\"page_look\":{{\"at_us\":3000050,\"command\":\"ended\"}}}}\n{unasked}")
+    );
+    assert_eq!(asked(), 2);
+    assert!(stamps.borrow().is_empty(), "each stamp was read once");
+}
+
+/// PAGE: a reading or a look that finds the driver's device lost ends the run between two parts. The admin
+/// poll of the first page command fails with the code 6, which turns the driver gone. On a rig the reading
+/// is written with that reason, and the run's own reading of the same boundary refuses with the part, the
+/// place and the reading's line. A look finds the loss as a reading does: behind a reading that did not
+/// return, the poll of the look's service call fails, and the refusal holds the line of the reading not
+/// asked, a look having no reason of the driver's. The reading follows the driver's latch and not its own
+/// outcome. A page command that ends with the status of an invalid field, the status word `0x0004`, leaves
+/// the driver running, and the reading hands its line on. One that ends with the status of a controller
+/// event, an abort's `0x000e` or a deleted queue's `0x0010`, latches the loss in the driver while the
+/// reading's own outcome is that status and no lost device: the refusal holds the line with that status
+/// word. A whole run ends at its first reading with the refusal:
+/// behind its prefill of 4,096 writes the driver
+/// takes no data command, the file holds the header alone, and no command is outstanding, so the case reaches
+/// its stop and its teardown where the open part's first submit would have ended it in a panic.
+#[test]
+fn a_reading_that_finds_the_device_lost_ends_the_run_between_two_parts() {
+    let lost = |place: &str, line: &str| {
+        format!("the driver's device is lost behind the {place}, which reads {line}")
+    };
+    let failed = |at: &str, reason: &str| format!("{{\"page\":\"{at}\",\"failed\":\"{reason}\"}}");
+    let gone = |at: &str| failed(at, "the driver's device is gone with the code 6");
+    {
+        let (arena, mut disk) = scripted("lost", 256 << 10);
+        SCRIPT.with_borrow_mut(|script| script.admin_rc.push_back(-libc::ENXIO));
+        let (mut rig, mut pages) = paged_rig(&mut disk, &arena);
+        let clock = stepped();
+        assert_eq!(
+            rig.page(&mut pages, "open", &clock),
+            format!("{}\n", gone("open"))
+        );
+        assert_eq!(
+            rig.reading(&mut pages, ("read", "close"), &clock),
+            Err(lost("close reading of the part read", &gone("close")))
+        );
+    }
+    {
+        let (arena, mut disk) = scripted("lost-look", 256 << 10);
+        SCRIPT.with_borrow_mut(|script| script.log_page_held = true);
+        let (mut rig, mut pages) = paged_rig(&mut disk, &arena);
+        let clock = stepped();
+        assert!(rig.reading(&mut pages, ("open", "open"), &clock).is_ok());
+        SCRIPT.with_borrow_mut(|script| script.admin_rc.push_back(-libc::ENXIO));
+        let unasked = failed(
+            "open",
+            "no page is asked behind a reading that did not return or came out of sequence",
+        );
+        assert_eq!(
+            rig.reading(&mut pages, ("read-1", "open"), &clock),
+            Err(lost("open reading of the part read-1", &unasked))
+        );
+    }
+    for (case, status, latched) in [
+        ("lost-field", 0x0002 << 1, false),
+        ("lost-abort", 0x0007 << 1, true),
+        ("lost-queue", 0x0008 << 1, true),
+    ] {
+        let (arena, mut disk) = scripted(case, 256 << 10);
+        SCRIPT.with_borrow_mut(|script| script.admin_status.push_back(status));
+        let (mut rig, mut pages) = paged_rig(&mut disk, &arena);
+        let line = failed(
+            "open",
+            &format!("the page command completed with the status word {status:#06x}"),
+        );
+        let expected = match latched {
+            true => Err(lost("open reading of the part read", &line)),
+            false => Ok(format!("{line}\n")),
+        };
+        assert_eq!(
+            rig.reading(&mut pages, ("read", "open"), &stepped()),
+            expected,
+            "the status word {status:#06x}"
+        );
+    }
+    let (arena, mut disk) = scripted("lost-run", 256 << 10);
+    SCRIPT.with_borrow_mut(|script| script.admin_rc.push_back(-libc::ENXIO));
+    let mut out = Vec::new();
+    let ended = ran((&mut disk, &arena), &plan(), 300_000, &stepped(), &mut out);
+    assert_eq!(
+        ended,
+        Err(lost("open reading of the part open", &gone("open")))
+    );
+    assert_eq!(submitted().len(), 4096, "the prefill's writes and no row");
+    assert_eq!(String::from_utf8(out).unwrap().lines().count(), 1);
+    assert!(idle());
+}
+
+/// PAGE: a whole run ends at whichever of its readings finds the device lost. The run polls the admin queue
+/// once for its first reading and twice for each later one, the driver's read of the Changed Namespace List
+/// ahead of the page command, so a driver whose poll fails behind a count of answered ones loses its device
+/// at the reading that poll belongs to: behind one, at the open part's close reading, in the poll of the
+/// list read; behind four, at the open reading of `read-1`, in the poll of its page command; behind
+/// seventeen, at the close reading of the last part. Each run ends with the refusal that names
+/// that part and that place, with the lines of the parts before it in the file and no line of the part whose
+/// reading found the loss, takes no data command behind the failed poll and leaves none outstanding.
+#[test]
+fn a_run_ends_at_whichever_reading_finds_the_device_lost() {
+    let order = ["open", "read-1", "read", "write-1", "write"];
+    // A run's case, the admin polls answered ahead of the failed one, the part and the place of the reading
+    // that finds the loss, and how many of the parts stand in the file.
+    let runs = [
+        ("lost-open-close", 1, ("open", "close"), 0),
+        ("lost-read-1-open", 4, ("read-1", "open"), 1),
+        ("lost-write-close", 17, ("write", "close"), 4),
+    ];
+    for (case, answered, (name, at), before) in runs {
+        let (arena, mut disk) = scripted(case, 256 << 10);
+        SCRIPT.with_borrow_mut(|script| {
+            script.admin_rc.extend(vec![1; answered]);
+            script.admin_rc.push_back(-libc::ENXIO);
+        });
+        let mut out = Vec::new();
+        let ended = ran((&mut disk, &arena), &plan(), 300_000, &stepped(), &mut out);
+        let refusal = format!(
+            "the driver's device is lost behind the {at} reading of the part {name}, which reads \
+             {{\"page\":\"{at}\",\"failed\":\"the driver's device is gone with the code 6\"}}"
+        );
+        assert_eq!(ended, Err(refusal), "{case}");
+        let text = String::from_utf8(out).unwrap();
+        let written = parts(&text);
+        let named: Vec<_> = written.iter().map(|part| part.name.as_str()).collect();
+        assert_eq!(named, order[..before], "{case}");
+        let log = calls();
+        let failed = log.iter().rposition(|call| *call == Call::Admin);
+        let behind = &log[failed.expect("the run polled the admin queue")..];
+        assert!(!behind.contains(&Call::Submit) && idle(), "{case}");
+    }
+}
+
+/// PAGE: no page is asked with a row's command outstanding. A read is started and a page asked beside it.
+#[test]
+#[should_panic(expected = "a page is asked while a command is outstanding")]
+fn a_page_asked_beside_a_row_s_command_ends_the_case() {
+    let (arena, mut disk) = scripted("page-row", 256 << 10);
+    let (mut rig, mut pages) = paged_rig(&mut disk, &arena);
+    let clock = stepped();
+    assert!(rig.start(row(0, 0, 0), false, &clock).unwrap());
+    rig.page(&mut pages, "open", &clock);
+}
+
+/// PAGE: nothing is looked at with the held read outstanding, which counts for no row. Behind a reading that
+/// did not return, the held read is submitted and the look of a part's open is taken beside it.
+#[test]
+#[should_panic(expected = "a page is asked while a command is outstanding")]
+fn a_look_beside_the_held_read_ends_the_case() {
+    let (arena, mut disk) = scripted("page-held", 256 << 10);
+    let (mut rig, mut pages) = paged_rig(&mut disk, &arena);
+    pages.silent = Some(0);
+    rig.held = Some(Held::default());
+    rig.hold().unwrap();
+    assert_eq!(rig.live, 0, "the held read is no row's command");
+    rig.page(&mut pages, "open", &stepped());
+}
+
+/// A sink that keeps what the run wrote and, at the flush of a count, changes the scripted driver's script by
+/// its step: it lets the driver answer the page command it held, or queues a result for its next submit.
+struct Released {
+    text: Vec<u8>,
+    flushes: usize,
+    at: usize,
+    step: fn(&mut Script),
+}
+
+impl std::io::Write for Released {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.text.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.flushes += 1;
+        if self.flushes == self.at {
+            SCRIPT.with_borrow_mut(self.step);
+        }
+        Ok(())
+    }
+}
+
+/// PAGE: a reading that does not return ends nothing, and the look follows it at each later part. The driver
+/// holds the first page command unanswered until the run's third flush, behind the part `read-1`. The open
+/// part's open reading is written as one that did not return inside the bound: read `n` of the clock returns
+/// `n` milliseconds, so the bound's second passes at the thousandth read behind the request, and the part
+/// begins at the read behind that. Each of the nine readings behind it is written as not asked, and the driver
+/// takes the one page command. Ahead of the open reading of each of the four later parts stands the line of a
+/// look, between the end of the part before and the part's begin: `not ended` ahead of `read-1`, and `ended`
+/// from `read` on, whose look's service call found the command answered. The five parts run on with their
+/// rows, and the run ends with no data command outstanding. The clock notes at each read how many calls of
+/// its admin queue the driver had taken, a submit of a page command or of its own read of the Changed
+/// Namespace List, or a poll of the queue: the count stands still
+/// from each part's begin to its end, while the page command is unanswered through the open part and through
+/// `read-1`, so nothing is looked at inside a part. The look ahead of `read-1` makes one poll. The look
+/// ahead of `read` makes two calls: its poll answers the page command, behind which the driver submits its
+/// list read. The look ahead of `write-1` polls that list read, and the one ahead of `write` makes no call.
+#[test]
+fn a_reading_that_does_not_return_is_followed_by_a_look_at_each_later_part() {
+    let (arena, mut disk) = scripted("silent", 256 << 10);
+    SCRIPT.with_borrow_mut(|script| script.log_page_held = true);
+    let mut out = Released {
+        text: Vec::new(),
+        flushes: 0,
+        at: 3,
+        step: |script| script.log_page_held = false,
+    };
+    let seen = RefCell::new(Vec::new());
+    let stepped = stepped();
+    let clock = || {
+        seen.borrow_mut().push(page_calls(&calls()));
+        stepped()
+    };
+    ran((&mut disk, &arena), &plan(), 300_000, &clock, &mut out).unwrap();
+    let seen = seen.borrow();
+    let stood = |stamp_us: u64| seen[(stamp_us / 1000) as usize];
+    let text = String::from_utf8(out.text).unwrap();
+    let written = parts(&text);
+    let named: Vec<_> = written.iter().map(|part| part.name.as_str()).collect();
+    assert_eq!(named, ["open", "read-1", "read", "write-1", "write"]);
+    assert!(written.iter().all(|part| !part.rows.is_empty()) && idle());
+    let asked_us = written[0].begin_us - 1000 * (PAGE_BOUND_US / 1000 + 1);
+    let unanswered =
+        format!("the reading asked at {asked_us} did not return inside 1000000 microseconds");
+    let unasked = "no page is asked behind a reading that did not return or came out of sequence";
+    let reasons: Vec<String> = readings(&text)
+        .iter()
+        .map(|page| {
+            let place = page["page"].as_str().unwrap();
+            format!("{place}: {}", page["failed"].as_str().unwrap())
+        })
+        .collect();
+    let mut expected = vec![format!("open: {unanswered}")];
+    for place in ["close", "open"].into_iter().cycle().take(9) {
+        expected.push(format!("{place}: {unasked}"));
+    }
+    assert_eq!(reasons, expected);
+    assert_eq!(
+        text.lines()
+            .filter(|line| line.starts_with("{\"page"))
+            .count(),
+        14,
+        "ten readings of one line each and four looks"
+    );
+    let lines: Vec<&str> = text.lines().collect();
+    assert!(
+        written
+            .iter()
+            .all(|part| stood(part.begin_us) == stood(part.end_us))
+    );
+    let looks = [("not ended", 1), ("ended", 2), ("ended", 1), ("ended", 0)];
+    for (place, (command, made)) in looks.into_iter().enumerate() {
+        let (before, part) = (&written[place], &written[place + 1]);
+        let opening = format!("{{\"part\":\"{}\",\"depth\"", part.name);
+        let opening = lines.iter().position(|line| line.starts_with(&opening));
+        let look: serde_json::Value = serde_json::from_str(lines[opening.unwrap() - 2]).unwrap();
+        let at_us = look["page_look"]["at_us"].as_u64().unwrap();
+        assert_eq!(
+            lines[opening.unwrap() - 2],
+            format!("{{\"page_look\":{{\"at_us\":{at_us},\"command\":\"{command}\"}}}}"),
+            "the look ahead of the part {}",
+            part.name
+        );
+        assert!(before.end_us < at_us && at_us < part.begin_us);
+        assert_eq!(stood(at_us) - stood(before.end_us), made, "{}", part.name);
+    }
+    assert_eq!(asked(), 1, "none behind the one that did not return");
+}
+
+/// GONE: a device lost between two parts, behind a boundary at which no call of the driver fails, ends the run
+/// with a refusal at the next part's first submit. The open part's open reading is published by the service
+/// call whose clock read stands at the reading's bound, so it is written as one that did not return and the
+/// case asks no further page. That page command has ended, so the open part's close reading makes no call of
+/// the driver, and the look ahead of `read-1` polls the driver's read of the Changed Namespace List, which
+/// answers, and reads `ended`. Behind the open
+/// part's lines the driver refuses its next submit as for a removed queue, with the code 6 and with no admin
+/// poll failed: the first read of `read-1`. The run returns the refusal by its part, with the open part's
+/// lines in the file and none of `read-1`; the refused submit is the last the driver took, and the driver holds
+/// no command. So the case reaches its stop and its teardown, where that refusal ended it in a panic.
+#[test]
+fn a_device_lost_behind_a_quiet_boundary_ends_the_run_at_the_next_part_s_first_submit() {
+    let (arena, mut disk) = scripted("gone-quiet", 256 << 10);
+    let (now, late) = (Cell::new(0), Cell::new(false));
+    // Read `n` of the clock returns `n` milliseconds, but for the read behind the service call that polls the
+    // first page command, publishes the page and submits the driver's list read, the third call of the admin
+    // queue: it stands a whole bound later, and so does each read behind it.
+    let clock = || {
+        if !late.get() && page_calls(&calls()) == 3 {
+            late.set(true);
+            now.set(now.get() + PAGE_BOUND_US);
+        }
+        now.replace(now.get() + 1000)
+    };
+    let mut out = Released {
+        text: Vec::new(),
+        flushes: 0,
+        at: 2,
+        step: |script| script.submit_rc.push_back(-libc::ENXIO),
+    };
+    let ended = ran((&mut disk, &arena), &plan(), 300_000, &clock, &mut out);
+    let refusal = "the driver's device is lost in the part read-1: the driver refused a command as gone \
+                   with the code 6, with no command outstanding";
+    assert_eq!(ended, Err(refusal.to_owned()));
+    let text = String::from_utf8(out.text).unwrap();
+    let named: Vec<_> = parts(&text).into_iter().map(|part| part.name).collect();
+    assert_eq!(named, ["open"]);
+    let reasons: Vec<_> = readings(&text)
+        .iter()
+        .map(|page| page["failed"].as_str().unwrap().to_owned())
+        .collect();
+    assert!(reasons[0].ends_with("did not return inside 1000000 microseconds"));
+    assert_eq!(
+        reasons[1..],
+        ["no page is asked behind a reading that did not return or came out of sequence"]
+    );
+    // One page command, which the one poll of the admin queue answered: the reading the look finds. Behind
+    // it stand the driver's list read and that read's poll, which the look's service call made.
+    assert_eq!((asked(), page_calls(&calls())), (1, 4));
+    let published = disk.statistics().latest();
+    assert_eq!(published.map(|reading| reading.sequence), Some(1));
+    let last = SCRIPT.with_borrow(|script| script.submits.last().map(|submit| submit.rc));
+    assert_eq!(last, Some(-libc::ENXIO));
+    assert!(idle());
+}
+
+/// PAGE: a page of 64 bins of the longest figures in each histogram, with every counter and both stamps at
+/// the last value 64 bits hold, gives no line above 4,096 bytes, the longest line the tool's reader takes. A
+/// line of bins is its name, 64 bins of two bounds of 20 digits and a count of 10, and 63 commas: 3,543 bytes
+/// for the reads and 3,544 for the writes.
+#[test]
+fn a_page_of_the_longest_figures_fits_the_reader_s_line() {
+    let (arena, mut disk) = scripted("longest", 256 << 10);
+    let bins = [(u64::MAX, u64::MAX, u32::MAX); 64];
+    let longest = page_bytes([u64::MAX; 11], &bins, &bins);
+    SCRIPT.with_borrow_mut(|script| script.page = Some(Box::new(longest)));
+    let (mut rig, mut pages) = paged_rig(&mut disk, &arena);
+    let lines = rig.page(&mut pages, "close", &|| u64::MAX);
+    let lengths: Vec<usize> = lines.lines().map(str::len).collect();
+    assert_eq!(lengths[1..], [3543, 3544]);
+    assert!(lengths.iter().all(|length| *length <= 4096));
+    // Both stamps and the ten counters the line states stand at the longest figure.
+    let counters = lines.lines().next().unwrap();
+    assert_eq!(counters.matches("18446744073709551615").count(), 12);
+    let bin = "[18446744073709551615,18446744073709551615,4294967295]";
+    assert_eq!(lines.matches(bin).count(), 128);
 }

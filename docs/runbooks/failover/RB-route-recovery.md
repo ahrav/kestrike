@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 40 |
+| Revision | 41 |
 | Status | DRAFT |
 | Outcome | The operator knows what the recovery alarm means and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `recovery` and whose `runbook` is this guide. The rows `hold-no-holder`, `suffix-only`, `recovery-stuck`, `shard-blocked`, `fresh-refused`, `owner-stalled`, `owner-ended-fault`, `metadata-unsupported`, `replacement-held` and `volume-unnamed` name their procedures directly. An owner entry that reads `entries.metadata` `unsupported`, `foreign-format`, `format-mismatch` or `slot-unreadable` fires no row of this guide; [the section below](#an-owner-entry-that-reads-entriesmetadata-unsupported) routes it. An owner entry that reads `other-device` or `blank-device` fires no row either; [its section below](#an-owner-entry-that-reads-entriesmetadata-other-device-or-blank-device) routes it. An owner entry with `entries.metadata` `unloadable` that RB-blocker's step 3 sends to the row `load-refused` enters at that row. |
@@ -493,14 +493,32 @@ or, for an arrival with no ticket, at the place the Deviation names for such an 
 - **Action:** read what the host holds now, as it stands and with no process stopped or started, and record each as an
   observation: the host's architecture, and the three reads of the preflight of RB-activation step 12: whether the
   segment is readable; whether the marker device is readable and its marker equals the one the segment's snapshot
-  records; and whether a fresh trusted reading inside the clock contract stands behind a writer's update. No
-  production command makes any of the three reads. The third is an operator's probe that opens the segment and the
-  marker device behind its own start, waits for a snapshot whose `as_of` lies at or after its reader's first clock
-  bracket, and compares the reading's width with the contract's maximum uncertainty; it needs read access to both
-  files, the host's clocks, the configured contract and the read attempts and suspend-bracket limit the cache's reader
-  takes, with no more access than the cache's process holds, and it would construct a reader by `SegmentV2::open` and
-  take its `read`. No probe for the three reads ships: `TBD - BLOCKS EXECUTION`, and each of the three reads reads
-  blocked. A read whose paths, settings or access cannot be shown to match the owner's reads blocked, and a blocked
+  records; and whether a fresh trusted reading inside the clock contract stands behind a writer's update. The three
+  reads are an operator's probe: the word `clock-probe` of the image inspector, `kestrike-inspect clock-probe`, with
+  the words and the access RB-activation step 12 names. For the third read it opens the segment and the marker
+  device behind its own start, waits for a snapshot whose `as_of` lies at or after its reader's first clock
+  bracket, and compares the reading's width with the contract's maximum uncertainty; it opens both files for
+  reading, each without waiting for another process, reads the host's clocks, and takes the contract's maximum uncertainty and the scale, the read attempts
+  and the suspend-bracket limit the cache's reader takes as its words, with no more access than the cache's
+  process holds, and it constructs a reader over the two opened files by `SegmentV2::from_files` and takes its `read`. It prints a first line with
+  the paths and the settings it took, the run's mode, the link of its time namespace and which of the two inputs
+  opened, and one line for each read, and writes no file; the text of the module
+  `clock_probe` in `crates/kestrike/src/bin/kestrike-inspect.rs` states its lines and its exit statuses. The probe runs
+  in the time namespace of the clock daemon and of the cache's process, shown by the links that
+  RB-activation step 12 names: the link the probe printed as the word `time-ns` of its first line, which is
+  the `ns/time` of the probe's own process and no link of a shell, compared with the `ns/time` of the clock
+  daemon and, where the cache's
+  process runs, with that process's own `ns/time`, read under its process directory; the `ns/time_for_children` of
+  the process that starts the cache is the compared link only where the cache's process does not run yet; a link
+  that cannot be read, the probe's `time-ns=unreadable` among them, and a run that is not shown to share the
+  namespace, reads each read blocked; an absent `ns/time` entry counts as one time namespace only where the
+  process's `ns` directory lists another namespace entry and no `time`, as RB-activation step 12 has it, and
+  an `ns` directory that is missing, cannot be listed or lists no namespace entry reads each read blocked. Where
+  the segment's path or the marker device's opens as a pipe, the probe refuses the run at once, with status 2,
+  one sentence on standard error that names the input and no line on standard output: the operator records the
+  read of that input as blocked with the refusal's line, read 1 for the segment and read 2 for the marker
+  device, and the run's other reads as blocked with it, and this step goes on. A read whose paths,
+  settings or access cannot be shown to match the owner's reads blocked, and a blocked
   read, or one that reaches the Timeout's bound, is recorded as it stands and holds up no escalation. Record the
   fields the inconsistency rule reads before the clock's candidates: the entry's `entries.load_refusal` and
   `entries.load_cause` and, where it carries `entries.retention`, the account's `slot_withheld`, `unread_units` and
@@ -589,9 +607,13 @@ or, for an arrival with no ticket, at the place the Deviation names for such an 
 - **Expected invariant:** each observation is recorded with its time, and each cause it leaves is named as a
   candidate.
 - **Timeout:** read 3 waits for a trusted verdict of the probe reader whose reading is no wider than the contract's
-  maximum uncertainty, up to the bound RB-activation step 12's Timeout names: `TBD - BLOCKS EXECUTION`; a trusted
+  maximum uncertainty, up to the bound RB-activation step 12's Timeout names, which the probe takes as `--wait-ms`;
+  where the change named no bound, the probe is given `--no-wait-bound` in the place of `--wait-ms`, and read 3 is recorded as blocked on a host
+  where the wait applies, an x86-64 host on which the probe's reader opened both inputs, as the probe prints it
+  there: `read=3 blocked` ahead of the reading's members, with exit status 1, and the members behind the word
+  `blocked` are what the one sample showed and pass nothing; a trusted
   reading that is wider does not end the wait, and a read that reaches the bound is recorded as failed at that bound.
-  On an AArch64 host the probe takes one reading and waits for none: at this revision no verdict of the reader reads
+  On an AArch64 host the probe takes one reading and waits for none, whatever bound it is given and with none: at this revision no verdict of the reader reads
   trusted there, so read 3 is recorded as failed at that reading, with the cause it gives: the reader's floor where no
   update of the writer stands behind the probe reader's construction, and the writer's order behind such an update,
   where every earlier check passes. Where the probe's reader cannot open the segment or the marker device at its
@@ -700,7 +722,8 @@ or, for an arrival with no ticket, at the place the Deviation names for such an 
 - **Rollback or roll-forward:** none.
 - **Evidence:** the entry, its refusal and its cause and, where it carries `entries.retention`, its `slot_withheld`,
   `unread_units` and `suffix_unread` counts, the host's architecture, the configured clock contract, the paths,
-  settings and access the probe used, each read with its time and its result, a blocked read included, the candidate
+  settings and access the probe used, the word `time-ns` of the probe's first line and the link of each
+  process it was compared with, the cache's own `ns/time` among them where its process runs, or, for each of them, the words that its `ns` directory lists another namespace entry and no `time`, with that listing, or the words that a link could not be read or that an `ns` directory is missing, cannot be listed or lists no namespace entry, each read with its time and its result, a blocked read included, the candidate
   causes named and, where a pair the clock withholds stays a candidate, the writers and the lineage of the retained
   state that the deployment's records name, or, for each of the two, the words that they hold none or cannot be read;
   both alarm records where both rows fired, and the handoff record where RB-blocker's step 3 sent the entry, with the

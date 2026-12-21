@@ -91,6 +91,12 @@ const TX_RING: u16 = 1024;
 /// Segments of the longest chain the burst logic builds.
 const CHAIN_SEGMENTS: u16 = 3;
 const ETHERNET_HEADER: u32 = 14;
+
+/// Whether a receive buffer whose mbuf states `room` bytes of room holds one frame of the port's MTU behind the native headroom. The port's start refuses a receive pool by this predicate, and the hosted configuration reads it ahead of any native step, so the two never differ.
+pub(crate) fn holds_frame(room: u16) -> bool {
+    let headroom = sys::RTE_PKTMBUF_HEADROOM as u16;
+    u32::from(room.saturating_sub(headroom)) >= u32::from(MTU) + ETHERNET_HEADER
+}
 const RX_OFFLOADS: u64 =
     (sys::RTE_ETH_RX_OFFLOAD_IPV4_CKSUM | sys::RTE_ETH_RX_OFFLOAD_UDP_CKSUM) as u64;
 const TX_OFFLOADS: u64 = (sys::RTE_ETH_TX_OFFLOAD_IPV4_CKSUM
@@ -626,10 +632,7 @@ impl<'e> EnaPort<'e> {
                 .mbuf_data_room_size
         };
         let headroom = sys::RTE_PKTMBUF_HEADROOM as u16;
-        if !registration.is_ready()
-            || lcore >= sys::RTE_MAX_LCORE
-            || u32::from(room.saturating_sub(headroom)) < u32::from(MTU) + ETHERNET_HEADER
-        {
+        if !registration.is_ready() || lcore >= sys::RTE_MAX_LCORE || !holds_frame(room) {
             return Err(PortError::NotReady);
         }
         self.receive = NonNull::new(mp);
