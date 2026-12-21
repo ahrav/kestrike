@@ -5196,6 +5196,55 @@ fn a_device_lost_behind_a_reading_out_of_sequence_ends_the_run_at_the_next_part_
     assert!(idle());
 }
 
+/// GONE beside a page command that stands. The script holds the one page command, so the open part's open
+/// reading does not return and the command stays outstanding through the open part and through the look
+/// ahead of `read-1`. Behind the open part's lines the driver refuses its next submit as for a removed queue,
+/// with the code 6: the first read of `read-1`. A page command holds no queue entry and no buffer of the
+/// arena, so the rig finds every entry free and the run returns the refusal by its part, which speaks of the
+/// data commands alone. The file holds the open part between its two readings and no line of `read-1`, the
+/// refused submit is the last the driver took, and the driver holds no data command. The page command still
+/// stands with the driver: it took one, no reading is published and no callback of the admin queue has run.
+/// A run that made a service call of the lost driver at the refusal would publish the driver's failure for
+/// that command.
+#[test]
+fn a_device_lost_beside_an_outstanding_page_command_ends_the_run_at_the_next_part_s_first_submit() {
+    let (arena, mut disk) = scripted("gone-paged", 256 << 10);
+    SCRIPT.with_borrow_mut(|script| script.log_page_held = true);
+    let mut out = Released {
+        text: Vec::new(),
+        flushes: 0,
+        flushed: |flush| {
+            if flush == 2 {
+                SCRIPT.with_borrow_mut(|script| script.submit_rc.push_back(-libc::ENXIO));
+            }
+        },
+    };
+    let ended = ran((&mut disk, &arena), &plan(), 300_000, &stepped(), &mut out);
+    let refusal = "the driver's device is lost in the part read-1: the driver refused a command as gone \
+                   with the code 6, with no data command outstanding";
+    assert_eq!(ended, Err(refusal.to_owned()));
+    let text = String::from_utf8(out.text).unwrap();
+    // Read `n` of the clock returns `n` milliseconds, so the bound's second passed at the thousandth read
+    // behind the request, and the part began at the read behind that.
+    let asked_us = parts(&text)[0].begin_us - 1000 * (PAGE_BOUND_US / 1000 + 1);
+    let opened = format!(
+        "{{\"page\":\"open\",\"state\":\"unanswered\",\"failed\":\"the reading asked at {asked_us} did not return inside 1000000 microseconds\"}}"
+    );
+    assert_eq!(text, open_part_alone(&text, (&opened, UNASKED_CLOSE)));
+    let refused = SCRIPT.with_borrow(|script| script.submits.last().map(|submit| submit.rc));
+    assert_eq!(refused, Some(-libc::ENXIO));
+    assert!(idle());
+    let answered = SCRIPT.with_borrow(|script| {
+        let admin = script.origins.iter().filter(|ran| ran.submission.is_none());
+        admin.count()
+    });
+    assert_eq!(
+        (asked(), disk.statistics().latest(), answered),
+        (1, None, 0),
+        "the page command stands outstanding behind the refusal"
+    );
+}
+
 /// PAGE: a page of 64 bins of the longest figures in each histogram, with every counter and both stamps at
 /// the last value 64 bits hold, gives no line above 4,096 bytes, the longest line the tool's reader takes. A
 /// line of bins is its name, 64 bins of two bounds of 20 digits and a count of 10, and 63 commas: 3,543 bytes
