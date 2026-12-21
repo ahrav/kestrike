@@ -9,7 +9,8 @@
 //! a case over fixtures runs a shell for each tree it reads, the locale's case one more for each locale
 //! it asks the host for, the two live cases share one read of the
 //! host, the case of the runbook's routes compares text and runs no shell, and the case of the read at
-//! the stop runs one shell for its scan and one for each read the step states. The script
+//! the stop runs, for each of its two trees, one shell for the scan and two for each comparison, which
+//! take the re-read of the entry and the read of the process's start from the runbook. The script
 //! takes no root as an input, so that no option or variable turns a read for a bind away from the host; a
 //! case that reads a tree of its own rewrites `/proc` and `/sys` in the text it runs.
 
@@ -875,7 +876,7 @@ const SERVICE: (&str, &str) = ("/usr/sbin/fill-daemon", "fill-daemon.service");
 
 /// The reads step 2's Deviation states for the stop of a confirmed holder, each a literal of the
 /// runbook: the re-read of a descriptor's entry, the re-read of a mapping's entry and the read of the
-/// process's start.
+/// process's start, whose columns are the process number, the user, the start and the command.
 struct StopReads {
     descriptor: String,
     mapping: String,
@@ -895,21 +896,21 @@ impl StopReads {
                 .split('`')
                 .skip(1)
                 .step_by(2)
-                .filter(|literal| literal.starts_with(opens) && literal.ends_with(ends))
+                .filter(|each| each.starts_with(opens) && each.ends_with(ends))
                 .collect();
-            let [read] = found[..] else {
+            let [one] = found[..] else {
                 panic!(
                     "{RUNBOOK}: ahead of the stop of a confirmed holder, step 2 states {} reads \
                      `{opens}...{ends}`",
                     found.len()
                 );
             };
-            read.to_owned()
+            one.to_owned()
         };
         Self {
             descriptor: literal("LC_ALL=C stat -L ", DESCRIPTOR_ENTRY),
             mapping: literal("LC_ALL=C stat -L ", MAPPING_ENTRY),
-            start: literal("TZ=UTC0 ps ", PROCESS),
+            start: literal("TZ=UTC0 ps -o pid,user,lstart,args", PROCESS),
         }
     }
 }
@@ -938,7 +939,8 @@ struct Recorded {
 
 /// The instant `words` spell as `ps` prints a process's `lstart` in the C locale, a weekday, a month's
 /// name, a day, a time of day and a year, in a form that orders as the instants do, or `None` for
-/// other words. The weekday is not read.
+/// words laid out otherwise. The weekday is not read, and the day and the clock's digits are taken as
+/// written.
 fn instant(words: &[&str]) -> Option<(u32, usize, u32, String)> {
     const MONTHS: [&str; 12] = [
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
@@ -967,8 +969,10 @@ fn instant(words: &[&str]) -> Option<(u32, usize, u32, String)> {
 /// the scan by device number printed over the tree `proc` behind the second heading `listed`, and on
 /// `saved`, the line `date -u` printed ahead of that scan. It runs the step's re-read of the line's
 /// entry over the tree, and the step's read of the process's start with a function in the place of
-/// `ps`, which answers with the file that `table` holds under the process number behind `-p`. The
-/// comparison is the step's for such a line. The entry matches where its re-read exits 0 and prints
+/// `ps`, which answers with the file that `table` holds under the process number behind `-p`. No
+/// program of the tree makes the step's comparison, so this function makes it for such a line, from
+/// the step's sentences, which the word table holds in the runbook. The entry matches where its
+/// re-read exits 0 and prints
 /// the line's type and number, a pair that the second heading lists. The process predates the scan
 /// where the read of its start exits 0 and its row gives a start strictly before the saved time, both
 /// read in UTC. Where either fails, the acts are to leave the process, to keep the bind blocked and
@@ -1032,22 +1036,24 @@ fn read_at_the_stop(
     }
 }
 
-/// Step 2's read at the stop asks no stop of a process that is not the scan's. The case takes the
-/// step's three reads from the runbook and makes them for a descriptor and for a mapped device in
-/// turn. Process 200 of a tree holds the controller's node, a scan prints its confirmed line, and the
-/// time saved ahead of the scan is a value of the case. With the entry as the scan read it, a start
-/// one second before the saved time and the known service's command, the comparison records a stop by
-/// that service's procedure, so the read can permit one; under a command of no known service it
-/// records an escalation and no stop. Then the process's whole directory is removed and made again
-/// with the same task and slot, or the same range, on the same node, and its row gives a start one
-/// second behind the saved time. The re-read of the entry still prints the line's type and number,
-/// and the comparison records the process left, the bind blocked and a repeat: the later start alone
-/// withholds the stop. The tree's entries are links to a character node of the host, so no read here
-/// shows a block device; the case runs no `ps` of the host and stops no process.
+/// Step 2's read at the stop asks no stop of a process that did not start before the scan. The case
+/// takes the step's three reads from the runbook and makes them for a descriptor and for a mapped
+/// device in turn. Process 200 of a tree holds the controller's node, a scan prints its confirmed
+/// line, and the time saved ahead of the scan is a value of the case, the last second of a year. With
+/// the entry as the scan read it, a start one second before the saved time and the known service's
+/// command, the comparison records a stop by that service's procedure, so the read can permit one;
+/// under a command of no known service it records an escalation and no stop. Then the process's whole
+/// directory is removed and made again with the same task and slot, or the same range, on the same
+/// node, and its row gives a start in the saved second and then one second behind it, in the next
+/// year, where the clock's digits and the day are lower. For both starts the re-read of the entry
+/// still prints the line's type and number, and the comparison records the process left, the bind
+/// blocked and a repeat: the start alone withholds the stop. The tree's entries are links to a
+/// character node of the host, so no read here shows a block device; the case runs no `ps` of the
+/// host and stops no process.
 #[test]
-fn the_bind_runbook_s_read_at_the_stop_asks_no_stop_of_a_process_that_started_behind_the_scan() {
+fn the_bind_runbook_s_read_at_the_stop_asks_no_stop_of_a_process_not_started_before_the_scan() {
     let reads = StopReads::stated();
-    let saved = "Mon Dec 21 12:00:00 UTC 2026";
+    let saved = "Thu Dec 31 23:59:59 UTC 2026";
     let node = format!("character special file {}", device("/dev/zero").0);
     for holder in [Holder::Descriptor, Holder::MappedDevice] {
         let scratch = Tree::new();
@@ -1068,15 +1074,13 @@ fn the_bind_runbook_s_read_at_the_stop_asks_no_stop_of_a_process_that_started_be
         assert_eq!(ran.lines(), printed, "{holder:?}");
         let stop = || read_at_the_stop(&reads, &proc, &printed[1], &printed[2], saved, &table);
 
-        answers("Mon Dec 21 11:59:59 2026", SERVICE.0);
-        let scanned = stop();
-        assert_eq!(scanned.entry, node, "{holder:?}");
+        answers("Thu Dec 31 23:59:58 2026", SERVICE.0);
         assert_eq!(
-            scanned.acts,
+            stop().acts,
             [Act::Stop(SERVICE.1), Act::Repeat],
             "{holder:?}"
         );
-        answers("Mon Dec 21 11:59:59 2026", "/usr/bin/sleep");
+        answers("Thu Dec 31 23:59:58 2026", "/usr/bin/sleep");
         assert_eq!(
             stop().acts,
             [Act::Leave, Act::Block, Act::Escalate],
@@ -1085,14 +1089,16 @@ fn the_bind_runbook_s_read_at_the_stop_asks_no_stop_of_a_process_that_started_be
 
         fs::remove_dir_all(format!("{proc}/200")).expect("the process's directory is removed");
         assert_eq!(holder.place(&task(&proc, "200"), scratch.path()), held);
-        answers("Mon Dec 21 12:00:01 2026", SERVICE.0);
-        let replaced = stop();
-        assert_eq!(replaced.entry, node, "{holder:?}");
-        assert_eq!(
-            replaced.acts,
-            [Act::Leave, Act::Block, Act::Repeat],
-            "{holder:?}"
-        );
+        for started in ["Thu Dec 31 23:59:59 2026", "Fri Jan  1 00:00:00 2027"] {
+            answers(started, SERVICE.0);
+            let replaced = stop();
+            assert_eq!(replaced.entry, node, "{holder:?}, {started}");
+            assert_eq!(
+                replaced.acts,
+                [Act::Leave, Act::Block, Act::Repeat],
+                "{holder:?}, {started}"
+            );
+        }
     }
 }
 
