@@ -1691,19 +1691,19 @@ fn read_tail(slot: &Slot, named: usize, failed: bool, one: bool) -> SlotLoad {
     fed.finish()
 }
 
+/// With unit 0 torn, a warm load requires the decoded rows and the cut entry's remaining rows to fit within the row
+/// charge. The slot loads cold where the remaining rows exceed what one entry can span in the trailing units.
 #[test]
-fn a_cut_entry_whose_rest_passes_one_entry_s_run_in_its_trailing_units_loads_cold_under_any_charge()
-{
-    use super::checkpoint::CHARGED as CHARGE;
+fn an_entry_cut_before_failed_or_unread_trailing_compact_units_counts_its_rest_toward_the_charge() {
     for write in BOTH {
         let (least, run) = (capacity(write, 0), capacity(write, ALL & !(1 << 5)));
         let arms = [1, 2].into_iter().flat_map(|hidden| {
             let gaps = [false, true]
                 .into_iter()
                 .flat_map(move |failed| [false, true].map(|one| (hidden, failed, one)));
-            gaps.flat_map(move |arm| {
-                [(hidden * run, true), (hidden * run + 1, false)].map(|rest| (arm, rest))
-            })
+            let room = (1 + hidden) * CHARGED - least;
+            let rests = [(room, true), (room + 1, false), (hidden * run + 1, false)];
+            gaps.flat_map(move |arm| rests.map(|rest| (arm, rest)))
         });
         for ((hidden, failed, one), (rest, warm)) in arms {
             let case = format!(
@@ -1715,48 +1715,31 @@ fn a_cut_entry_whose_rest_passes_one_entry_s_run_in_its_trailing_units_loads_col
                     "one-unit windows"
                 }
             );
-            let (named, rows) = (2 + hidden, least + rest);
+            let named = 2 + hidden;
             let entries = one_tenure(least, sized);
-            let slot = Slot::of((write, CAPTURE), &entries, &[(0, least)], |at, payload| {
-                if at == 0 {
-                    set(payload, 0, rows as u64);
-                    payload[16..20].copy_from_slice(&(named as u32).to_le_bytes());
-                } else {
+            let mut slot = Slot::of((write, CAPTURE), &entries, &[(0, least)], |at, payload| {
+                if at == 1 {
                     let count = 8 + (least - 1) * row_len(0) + 80;
                     payload[count..count + 2].copy_from_slice(&(rest as u16 + 1).to_le_bytes());
                 }
             });
-            CHARGE.set(Some(rows as u64 + 81 * hidden as u64));
-            let load = read_tail(&slot, named, failed, one);
-            CHARGE.set(None);
-            let (damage, load) = damaged(load);
-            let tail: Vec<u32> = (2..named as u32).collect();
-            let lost = if failed {
-                &damage.failed
-            } else {
-                &damage.unread
+            slot.units[0][UNIT_LEN - 1] ^= 1;
+            let (damage, load) = damaged(read_tail(&slot, named, failed, one));
+            let tail = 2..named as u32;
+            let lost: (Vec<u32>, Vec<u32>) = match failed {
+                true => (std::iter::once(0).chain(tail).collect(), vec![]),
+                false => (vec![0], tail.collect()),
             };
-            assert_eq!(lost, &tail, "{case}");
-            if failed {
-                assert_eq!(damage.first, UnitDamage::Chunk { unit: 2 }, "{case}");
-            }
+            assert_eq!((damage.failed, damage.unread), lost, "{case}");
+            assert_eq!(damage.first, UnitDamage::Chunk { unit: 0 }, "{case}");
             match warm {
                 true => assert_eq!(
                     load,
                     GuardedLoad::Warm(canonical(entries[..least - 1].to_vec())),
                     "{case}"
                 ),
-                false => {
-                    if !failed {
-                        assert_eq!(damage.first, UnitDamage::Content { unit: 1 }, "{case}");
-                    }
-                    assert!(cold(&load), "{case}: {load:?}");
-                }
+                false => assert!(cold(&load), "{case}: {load:?}"),
             }
-            assert!(
-                cold(&damaged(read_tail(&slot, named, failed, one)).1),
-                "{case}, the charged rows"
-            );
         }
     }
 }

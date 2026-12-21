@@ -1372,8 +1372,6 @@ thread_local! {
     pub(crate) static ROOM_REFUSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Window jobs on this thread find their chunk reservations refused.
     pub(crate) static CHUNKS_REFUSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    /// When `CHARGED` holds `Some(n)`, decodes made on this thread use `n` for `charged_rows`.
-    pub(crate) static CHARGED: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
     /// While `HELD` holds a list, it records each window decoded on this thread as
     /// `(first_unit, skip_count, row_count)`.
     pub(crate) static HELD: std::cell::RefCell<Option<Vec<(u32, usize, usize)>>> =
@@ -2323,8 +2321,6 @@ impl SlotDecode {
         let (slots, payload) = shares(&limits, destinations);
         let (config, layout) = layout();
         let charged = charged_rows(units, prefix.slot_units);
-        #[cfg(test)]
-        let charged = CHARGED.with(std::cell::Cell::get).unwrap_or(charged);
         let context = Context {
             crc,
             write,
@@ -2963,15 +2959,6 @@ impl SlotDecode {
                 high.saturating_add(most as u64),
             )
         });
-        // In compact form, each trailing undecoded unit holds at most `Form::Compact.run(self.context.write)` rows
-        // of the cut entry.
-        let rest = cut
-            .as_ref()
-            .map(|(_, _, next, count)| count.saturating_sub(*next));
-        let cut_past = compact
-            && rest.is_some_and(|rest| {
-                usize::from(rest) > hidden.saturating_mul(Form::Compact.run(self.context.write))
-            });
         // When `cut` is present, the remaining entry rows beyond the trailing hidden units' minimum raise `low`.
         let trail = cut.map_or(0, |(_, _, next, count)| {
             let least = (hidden as u64).saturating_sub(1) * fewest as u64 + 1;
@@ -2993,13 +2980,8 @@ impl SlotDecode {
                 || rows_contradict
         });
         let past_room = compact && low > self.context.charged_rows;
-        let inconsistent = short.is_some()
-            || mixed.is_some()
-            || foreign
-            || unit_0
-            || contradicts
-            || past_room
-            || cut_past;
+        let inconsistent =
+            short.is_some() || mixed.is_some() || foreign || unit_0 || contradicts || past_room;
         // An inconsistency among decoded units outranks a failed read; a broken entry may follow the gap an unread
         // unit left. For a compact slot, the highest decoded data unit serves as the fallback location for reporting an
         // inconsistency.
