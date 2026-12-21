@@ -1641,3 +1641,93 @@ fn the_budgets_read_the_directory_s_shards_and_leave_out_a_shard_whose_volume_re
         "a complete tick counts the record again"
     );
 }
+
+/// The LSN budget through `ZoneLoop::tick`, over stored shard records that each name a checkpoint and hold one
+/// suffix. Shard 1's chain ends one LSN below the edge of `budget-lsn`, `ceil(9 * (LSN_LIMIT + 1) / 10)`, shard 2's
+/// at the edge and shard 3's at `LSN_LIMIT + 1`, the end of a spent sequence. With every shard listed the budget
+/// reads `LSN_LIMIT + 1` of `LSN_LIMIT + 1` and the row fires. With shard 3 unlisted its record reaches no budget:
+/// the budget reads the edge and the row fires. On a tick whose read of shard 2's volume record fails, shard 2 is
+/// left out: the budget reads shard 1's end, one LSN below the edge, and the row stays silent. The next complete
+/// tick reads the edge again, and over the three ticks the row fires once.
+#[test]
+fn the_lsn_budget_reads_the_highest_chain_end_of_the_listed_shards_and_its_row_fires_from_the_edge()
+{
+    use crate::failover::records::{Ancestry, NamedCheckpoint, Record, Suffix};
+    use crate::failover::report::Members;
+    use crate::failover::report::alarm_tests::fired_on_parts;
+    use crate::storage::store::sim::Arm;
+    const ROW: &str = "budget-lsn";
+    let limit = crate::storage::LSN_LIMIT + 1;
+    let edge = (limit * 9).div_ceil(10);
+    let chained = |fixture: &Fixture, shard: u32, end: u64| {
+        let key = Key::Shard(Shard::new(shard).unwrap());
+        let read = super::observe::owner(&fixture.store).read::<ShardRecord>(key);
+        let mut record = *read.unwrap().value();
+        let generation = u32::try_from(record.generation.get()).unwrap();
+        let session = crate::net::ownership::session_of(generation, 2);
+        record.checkpoint = Some(NamedCheckpoint {
+            slot: 0,
+            session,
+            capture: 1,
+            units: 1,
+        });
+        record.cut = end - 8;
+        let suffix = Suffix {
+            session,
+            start: end - 8,
+            certified: end - 8,
+            end,
+        };
+        record.ancestry = Ancestry::new(&[suffix]).unwrap();
+        let stored = record.encode();
+        assert_eq!(ShardRecord::decode(&stored), Ok(record), "premise");
+        super::loss::overwrite(&fixture.store, key, stored);
+    };
+    let known = |used: u64| Members::Known { used, limit };
+    let made = |listed: u32| {
+        let mut fixture = Fixture::new(3, 3);
+        chained(&fixture, 1, edge - 1);
+        chained(&fixture, 2, edge);
+        chained(&fixture, 3, limit);
+        fixture.listing = Some(super::directory::listing(3, listed));
+        warm(&mut fixture, 12);
+        fixture
+    };
+    let fired = |parts: &[ZonePart]| fired_on_parts(ROW, parts);
+    let mut every = made(3);
+    let whole = tick(&mut every, START + 200 * S).part;
+    assert_eq!(whole.budgets.lsn, known(limit), "a spent chain: ratio 1");
+    assert_eq!(fired(std::slice::from_ref(&whole)), 1, "at ratio 1");
+    let mut fixture = made(2);
+    let before = super::loss::reads(&fixture.world).len();
+    let listed = tick(&mut fixture, START + 210 * S).part;
+    assert!(listed.flags.store, "every store read answered");
+    assert_eq!(
+        listed.budgets.lsn,
+        known(edge),
+        "shard 3 unlisted: its chain end, the store's highest, reaches no budget"
+    );
+    assert_eq!(fired(std::slice::from_ref(&listed)), 1, "at the edge");
+    let reads = super::loss::reads(&fixture.world)[before..].to_vec();
+    let companion = reads.iter().position(|key| *key == Key::Volume(volume(2)));
+    for _ in 0..companion.expect("the tick read shard 2's volume record") {
+        fixture.store.schedule(Arm::Pass);
+    }
+    fixture.store.schedule(Arm::Unavailable);
+    let failed = tick(&mut fixture, START + 220 * S).part;
+    assert!(!failed.flags.store, "shard 2's volume read failed");
+    assert_eq!(
+        failed.budgets.lsn,
+        known(edge - 1),
+        "the shard whose companion read failed is left out: shard 1's end stands"
+    );
+    assert_eq!(fired(std::slice::from_ref(&failed)), 0, "one LSN below");
+    let again = tick(&mut fixture, START + 230 * S).part;
+    assert!(again.flags.store);
+    assert_eq!(again.budgets.lsn, known(edge), "a complete tick");
+    assert_eq!(
+        fired(&[listed, failed, again]),
+        1,
+        "the incomplete tick below the edge neither fires nor ends the run"
+    );
+}

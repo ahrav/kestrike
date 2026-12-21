@@ -123,8 +123,32 @@ fn duties_on<'w>(
 }
 
 fn spent_tenure(volume: (Shared, Media), capture: bool, early: bool) -> (Spent, (Shared, Media)) {
-    staged_over(volume, |mut stage| {
+    let registry = crate::host::recover_tests::own_holds();
+    let (spent, volume, _) = spent_tenure_as(None, (volume, registry), capture, early);
+    (spent, volume)
+}
+
+/// [`spent_tenure`] over the reservation table `registry`. With `successor`, the tenure is the restart of that host,
+/// which the record names owner, under duties that hold that host's records. The third value is the reservation
+/// table as the tenure left it.
+fn spent_tenure_as(
+    successor: Option<crate::host::recover_tests::Identity>,
+    (volume, registry): ((Shared, Media), crate::storage::gate_fixture::Control),
+    capture: bool,
+    early: bool,
+) -> (
+    Spent,
+    (Shared, Media),
+    crate::storage::gate_fixture::Control,
+) {
+    use crate::host::serve::loop_tests::{Stage, staged_over_on, staged_restart_as};
+    use crate::host::serve::tests::inline;
+    use crate::storage::warm_sim::storage;
+    let tenure = |mut stage: Stage<'_>| {
         let mut duties = duties_on(&stage, capture);
+        if let Some(identity) = successor {
+            duties.records = super::tests::records_for(identity.host);
+        }
         let (store, storage) = (stage.store.clone(), stage.storage);
         let stopped = Cell::new(None::<(u64, usize)>);
         let gets = RefCell::new(GetRun::new(&[1, 2, 3, 9]));
@@ -222,8 +246,12 @@ fn spent_tenure(volume: (Shared, Media), capture: bool, early: bool) -> (Spent, 
             writes: commits(&store) - at_stop,
             attempts: shard_record(&store).attempts,
         };
-        (spent, (store, stage.media.clone()))
-    })
+        (spent, (store, stage.media.clone()), stage.registry.clone())
+    };
+    match successor {
+        None => staged_over_on(volume, registry, || storage(1), tenure),
+        Some(identity) => inline(|| staged_restart_as(identity, (volume, registry), tenure)),
+    }
 }
 
 fn assert_stopped_on_spent(spent: &Spent, attempts: u32, case: &str) {
@@ -576,4 +604,278 @@ fn a_page_write_in_flight_at_the_stop_acknowledges_nothing_and_its_committed_pag
         ((1, 1), vec![(object_key(8), absent_interval())]),
         "the control: without the latch the reply acknowledges the pair"
     );
+}
+
+/// The named standby C's takeover of the shard through a fencer on the reservation table `registry`.
+fn c_takes_over(
+    (store, media): &(Shared, Media),
+    registry: &crate::storage::gate_fixture::Control,
+) {
+    use crate::failover::takeover::tests::{c_host, c_pair, stored_c, takeover_of};
+    let (disk, _control) = crate::host::serve::tests::host_over(registry, media, c_pair());
+    let arena = crate::storage::gate_fixture::arena_with(16, 9);
+    let clock = crate::storage::gate_fixture::Ticking::default();
+    let mut fencer = crate::host::fencer_tests::fencer_of(disk, c_pair(), &arena, &clock);
+    takeover_of(store, c_host())
+        .run(
+            &mut crate::storage::store_tests::client(store),
+            &stored_c(),
+            &mut fencer,
+        )
+        .expect("C's takeover");
+}
+
+/// A takeover behind a `Spent` stop. The owner's tenure stops on `Spent`. The named standby C then takes the shard
+/// over: its write names C owner at `E + 1` with no standby and keeps the generation, the active volume, the
+/// checkpoint, the cut and the chain. C's restart reaches `Live` warm, and its one open refuses `Spent` and stops as
+/// the owner's did, with `E` raised by C's own bump alone.
+#[test]
+fn a_takeover_behind_a_spent_stop_keeps_the_record_s_manifest_and_its_successor_stops_the_same() {
+    use crate::failover::takeover::tests::{c_host, taken};
+    for capture in [true, false] {
+        let volume = spent_volume();
+        let before = shard_record(&volume.0);
+        assert_eq!(before.standby, Some(c_host()), "premise: C is named");
+        let registry = crate::host::recover_tests::own_holds();
+        let (first, volume, registry) = spent_tenure_as(None, (volume, registry), capture, false);
+        let case = format!("capture {capture}");
+        assert_stopped_on_spent(&first, before.attempts + 1, &format!("{case}, the owner"));
+        let stopped = shard_record(&volume.0);
+        c_takes_over(&volume, &registry);
+        let written = shard_record(&volume.0);
+        assert_eq!(
+            written,
+            taken(&stopped, c_host()),
+            "{case}: the takeover changes the owner, E and the standby alone"
+        );
+        let standby = crate::host::recover_tests::Identity::standby();
+        let (second, volume, _) =
+            spent_tenure_as(Some(standby), (volume, registry), capture, false);
+        assert_stopped_on_spent(
+            &second,
+            written.attempts + 1,
+            &format!("{case}, the successor"),
+        );
+        let after = shard_record(&volume.0);
+        assert_eq!(
+            crate::failover::records::ShardRecord {
+                attempts: written.attempts,
+                ..after
+            },
+            written,
+            "{case}: the successor's tenure changes E alone"
+        );
+    }
+}
+
+/// The kind of the planned request a case delivers, from the shard record at the stop.
+type Asked = fn(&crate::failover::records::ShardRecord) -> crate::failover::planned::Kind;
+
+/// What a tenure under a capture policy, a roll cap and a request intake did behind its `Spent` stop.
+#[derive(Debug)]
+struct Behind {
+    opens: Vec<Result<bool, WriteRefused>>,
+    /// The open, the driver's spent flag and the owner entry's, on the tenure's last turn.
+    stopped: (Open, bool, Option<bool>),
+    /// The binding the ledger gave each request the intake decoded.
+    bound: Vec<crate::failover::planned::Binding>,
+    /// The tracked exit's status on the tenure's last turn, and the reason of the last resume.
+    status: Option<crate::failover::report::ExitStatus>,
+    resumed: Option<crate::failover::report::Resume>,
+    /// Whether the owner stood in a drain stage at the end of any turn.
+    drained: bool,
+    /// The shard record at the stop and at the tenure's end.
+    records: [crate::failover::records::ShardRecord; 2],
+    /// The shard record's, the volume record's and the coverage pages' commits from the stop to the tenure's end.
+    writes: usize,
+    /// The FILL of object 9 and the INVALIDATE of object 1, each tried [`SETTLED`] view periods behind the stop.
+    fill: Option<Result<(), FillPublishError>>,
+    invalidate: Option<Result<(), InvalidateError>>,
+    /// The GETs of objects 1 and 2, sent after those mutations.
+    served: Vec<(u8, Fetched, Vec<u8>)>,
+    /// Whether the capture's starts stood open, none refused for the rest of the tenure, on the turn that found the
+    /// open stopped.
+    starts_open: bool,
+    /// Whether the capture policy's time trigger read due on a turn behind the stop.
+    due: bool,
+    /// Whether the capture refuses every later start at the tenure's end.
+    halted: bool,
+    /// The turns behind the stop that ended with a capture pass under way, and the Publishes that committed.
+    passes: (u32, u64),
+}
+
+/// The view periods behind the stop after which [`behind_the_stop`] tries its mutations: a request delivered at the
+/// stop meets its first view and resumes within them.
+const SETTLED: u64 = 4;
+
+/// One tenure over [`spent_volume`] under a capture policy with the time ceiling `time_ceiling_ns`, a roll cap and a
+/// request intake. On the turn that finds the open stopped it delivers the request `asked` names, sealed for the
+/// tenure the record names. [`SETTLED`] view periods later it tries a FILL and an INVALIDATE and then GETs objects 1
+/// and 2, and it ends twelve view periods behind the stop.
+fn behind_the_stop(time_ceiling_ns: u64, asked: Option<Asked>) -> Behind {
+    use super::capture::{Pass, nanos};
+    use super::transfer_tests::{bindings, key, sealed};
+    staged_over(spent_volume(), |mut stage| {
+        let cap = super::roll_tests::deadline();
+        let duties = capture_duties_under(&stage, policy_every(time_ceiling_ns));
+        let mut duties = duties.rolling(cap).requesting(key(), cap);
+        let (store, storage) = (stage.store.clone(), stage.storage);
+        super::roll_tests::reset();
+        drop(bindings());
+        let stopped = Cell::new(None::<(u64, usize)>);
+        let gets = RefCell::new(GetRun::new(&[1, 2]));
+        let (mutated, got, ended) = (Cell::new(false), Cell::new(false), Cell::new(false));
+        let mut filling: Filling<'_> = None;
+        let (mut fill, mut invalidate, mut at_stop) = (None, None, None);
+        let (mut drained, mut status, mut entry_spent) = (false, None, None);
+        let (mut starts_open, mut due, mut passes) = (false, false, 0);
+        let (served, _) = stage.serve_until(
+            |rounds, _, stop| {
+                if mutated.get() && !got.get() {
+                    got.set(gets.borrow_mut().turn(rounds));
+                }
+                if ended.get() {
+                    stop.store(true, Ordering::Release);
+                }
+            },
+            |owner, now| {
+                let exit = duties.turn(owner, now);
+                drained |= owner.draining().is_some();
+                if duties.open == Open::Stopped && stopped.get().is_none() {
+                    stopped.set(Some((now, commits(&store))));
+                    let capture = duties.capture.as_ref().expect("a capture policy");
+                    starts_open = capture.start_at != u64::MAX;
+                    let record = shard_record(&store);
+                    if let Some(asked) = asked {
+                        duties.deliver(&sealed(&record, asked(&record), 1));
+                    }
+                    at_stop = Some(record);
+                }
+                let Some((at, _)) = stopped.get() else {
+                    return exit;
+                };
+                let capture = duties.capture.as_ref().expect("a capture policy");
+                due |= capture.policy.due(nanos(now), false, false);
+                passes += u32::from(!matches!(capture.pass, Pass::Idle));
+                let entry = owner.report_entry(now, &duties.observed());
+                status = entry.and_then(|entry| entry.exit).map(|exit| exit.status);
+                entry_spent = entry.map(|entry| entry.spent);
+                if now < at + SETTLED * VIEW_US {
+                    return exit;
+                }
+                if fill.is_none() {
+                    fill = fill_step(owner, storage, &mut filling, 9);
+                } else if invalidate.is_none() {
+                    let mut budget = WorkBudget::new(1 << 20);
+                    let refused = owner.invalidate(&object_key(1), 4, &mut budget);
+                    invalidate = Some(refused.map(drop));
+                    mutated.set(true);
+                }
+                ended.set(got.get() && now >= at + 12 * VIEW_US);
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        let (_, commits_at_stop) = stopped.get().expect("the open stopped");
+        let capture = duties.capture.as_ref().expect("a capture policy");
+        Behind {
+            opens: duties.lane.inline_mut().opens().to_vec(),
+            stopped: (duties.open, duties.observed().spent, entry_spent),
+            bound: bindings(),
+            status,
+            resumed: super::roll_tests::resumed_reason(),
+            drained,
+            records: [at_stop.expect("the open stopped"), shard_record(&store)],
+            writes: commits(&store) - commits_at_stop,
+            fill,
+            invalidate,
+            served: gets.into_inner().done,
+            starts_open,
+            due,
+            halted: capture.start_at == u64::MAX,
+            passes: (passes, capture.published),
+        }
+    })
+}
+
+/// What every tenure of [`behind_the_stop`] holds: one open that refuses `Spent`, the open stopped and the entry
+/// reading `spent` at the end, no write behind the stop, the mutations refused `History` and the hits served.
+fn assert_stands_stopped(behind: &Behind, case: &str) {
+    assert_eq!(behind.opens, [Err(WriteRefused::Spent)], "{case}: one open");
+    assert_eq!(
+        behind.stopped,
+        (Open::Stopped, true, Some(true)),
+        "{case}: the open stands stopped and the entry reads spent"
+    );
+    assert_eq!(behind.writes, 0, "{case}: no write behind the stop");
+    assert_eq!(
+        behind.records[1], behind.records[0],
+        "{case}: the shard record stands as the stop left it"
+    );
+    assert_eq!(behind.fill, Some(Err(FillPublishError::History)), "{case}");
+    assert_eq!(
+        behind.invalidate,
+        Some(Err(InvalidateError::History)),
+        "{case}"
+    );
+    let hits = [
+        (1, Fetched::Complete, replaced(1)),
+        (2, Fetched::Complete, replaced(2)),
+    ];
+    assert_eq!(behind.served, hits, "{case}: hits from the warm load");
+    assert_eq!(behind.passes, (0, 0), "{case}: no capture pass ran");
+}
+
+/// A planned request behind a `Spent` stop. The ledger accepts the request `asked` names, and its first view
+/// resumes it `cut` with no drain stage: the record keeps its owner, its standby and `E`, the open is not run again,
+/// and the tenure goes on serving hits and refusing mutations. The capture's time trigger never falls due and its
+/// starts stay open, so the request resumes on the stopped open alone.
+fn assert_resumes_cut(asked: Asked, case: &str) {
+    use crate::failover::planned::Binding;
+    use crate::failover::report::{ExitStatus, Resume};
+    let behind = behind_the_stop(super::step_tests::NEVER, Some(asked));
+    assert_eq!(behind.bound, [Binding::Accept], "{case}: accepted");
+    assert!(
+        behind.starts_open && !behind.due,
+        "{case}, premise: the capture's starts stood open at the stop and its trigger never fell due"
+    );
+    assert_eq!(
+        (behind.status, behind.resumed),
+        (Some(ExitStatus::Resumed(Resume::Cut)), Some(Resume::Cut)),
+        "{case}: resumed before any drain"
+    );
+    assert!(!behind.drained, "{case}: no drain stage");
+    assert!(!behind.halted, "{case}: the resume asked no capture start");
+    assert_stands_stopped(&behind, case);
+}
+
+/// A planned transfer to the named standby, requested behind a `Spent` stop: [`assert_resumes_cut`].
+#[test]
+fn a_transfer_requested_behind_a_spent_stop_resumes_cut_with_no_drain_and_no_write() {
+    use crate::failover::planned::Kind;
+    let transfer: Asked = |record| Kind::Transfer {
+        target: record.standby.expect("the record names a standby"),
+    };
+    assert_resumes_cut(transfer, "transfer");
+}
+
+/// A same-host restart requested behind a `Spent` stop: [`assert_resumes_cut`].
+#[test]
+fn a_restart_requested_behind_a_spent_stop_resumes_cut_with_no_drain_and_no_write() {
+    assert_resumes_cut(|_| crate::failover::planned::Kind::Restart, "restart");
+}
+
+/// Capture's halt at a `Spent` stop. The capture policy's time trigger falls due behind the stop: the tenure starts
+/// no pass, publishes nothing and refuses every later start, and it goes on serving hits and refusing mutations.
+#[test]
+fn a_capture_trigger_due_behind_a_spent_stop_starts_no_pass_and_refuses_every_later_start() {
+    let behind = behind_the_stop(1_000_000, None);
+    assert!(behind.due, "premise: the time trigger fell due");
+    assert_eq!(
+        (behind.bound.len(), behind.status, behind.drained),
+        (0, None, false),
+        "no request and no exit"
+    );
+    assert_stands_stopped(&behind, "capture due");
+    assert!(behind.halted, "the capture refuses every later start");
 }
