@@ -99,7 +99,7 @@ pub fn boxes_fit(clients: &[ClientConfig], data_cap: u32) -> bool {
     clients.iter().map(boxes).sum::<u64>() <= u64::from(data_cap)
 }
 
-/// The routes a driver of `slots` slots and `endpoints` endpoints asks of its shard route table: one for each declared shard, and one for each endpoint that could announce another. The engine client merges an activating READY into the table under the shard it names before the router can refuse it, and a route keeps its place for the table's life, so a table of this many holds a route for every declared shard while each endpoint announces at most one undeclared shard over that life.
+/// The routes a driver of `slots` slots and `endpoints` endpoints asks of its shard route table: a place for each declared shard, which the build holds ahead of its first client, and one spare place for each endpoint. The engine client merges an activating READY and an authenticated ownership frame into the table under the shard each names before the router can refuse it, and a route keeps its place for the table's life: the spare places go to the first undeclared shards that reach the table, the table refuses the frames of each further one, and a declared shard keeps its place whatever the endpoints announce.
 pub fn routes_needed(slots: usize, endpoints: usize) -> usize {
     slots.saturating_add(endpoints)
 }
@@ -120,7 +120,7 @@ pub struct DriverMemory<'m> {
     pub endpoint: ValidEndpointConfig<ClientRequest>,
     /// One for each endpoint, in endpoint order.
     pub peers: Vec<PeerMemory<'m>>,
-    /// The shard routes every client shares, of at least [`routes_needed`] routes.
+    /// The shard routes every client shares, of at least [`routes_needed`] routes, in which the build holds a place for each slot's declared shard.
     pub routes: Arc<ShardRoutes>,
 }
 
@@ -141,7 +141,7 @@ pub enum DriverError {
     SilenceFloor,
     /// The clients' fetch boxes together pass the data capacity of the receive view they share.
     Boxes,
-    /// The shard route table holds fewer routes than [`routes_needed`] asks.
+    /// The shard route table holds fewer routes than [`routes_needed`] asks, or has no place left to hold for a slot's declared shard.
     Routes,
     /// The boot-nonce fill handed two clients one nonce. The driver's premise on the engine's CONFIRM asks of each client a boot nonce that no earlier client bore, and the client built before is one.
     Nonce,

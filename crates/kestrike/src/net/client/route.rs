@@ -41,6 +41,11 @@
 //! - The table lives in memory and never removes a route. A restarted client starts with every route None; the hosts'
 //!   tenure fences enforce their guarantees without it. The high-water rejects deposed responses only and never proves
 //!   a response current: a client whose high-water is below the successor may accept the deposed tenure's responses.
+//! - HELD AHEAD OF ITS FRAMES: `ShardRoutes::hold` gives a shard its place before any frame names it. The place holds
+//!   the shard's word and no route, counts against the table's capacity from the claim, and is counted once: the first
+//!   route there adds nothing. Every reader reads it as a shard with no route, and every merge finds it as it finds a
+//!   vacant place of a table with room, so a hold makes up no tenure, lowers no high-water and passes no admission by
+//!   tenure. A place is never given back.
 
 use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -115,7 +120,8 @@ impl Claim {
 
 /// The routes of at most `capacity` shards, shared by every client of an application through one `Arc`. A shard has no
 /// route until a frame reaches it, and a route stays for the table's life, so `capacity` bounds the distinct shards the
-/// sharing clients route over that life; [`held`](Self::held) counts them. One lock covers every route change, so each
+/// sharing clients route over that life; [`held`](Self::held) counts them, with each shard that `hold` gave a place
+/// ahead of its frames (HELD AHEAD OF ITS FRAMES). One lock covers every route change, so each
 /// compare and raise is one step. [`route`](Self::route) reads a Bound or Candidate route from the shard's slot
 /// without the lock, and `binds` answers from the slot alone. `admit` returns from the slot for a response at the
 /// Bound tenure or below the held `(g, a)`, and `reply` returns from the slot for a frame that merges as a candidate
@@ -131,6 +137,7 @@ pub struct ShardRoutes {
 struct Table {
     /// The route state of the shard in the slot of the same index.
     entries: Box<[Entry]>,
+    /// The places given out: one for each route, and one for each shard held ahead of its frames.
     held: usize,
     /// Frames for shards the full table does not hold.
     refused: u64,
@@ -314,8 +321,9 @@ impl ShardRoutes {
         }
     }
 
-    /// The index of the shard's slot, or `None` for a shard without a route. A slot holds one shard for the table's
-    /// life, so the index names the shard's slot from then on.
+    /// The index of the shard's slot, or `None` for a shard with no place: one that no frame gave a route and no
+    /// [`hold`](Self::hold) claimed. A slot holds one shard for the table's life, so the index names the shard's slot
+    /// from then on.
     pub(crate) fn slot(&self, shard: Shard) -> Option<usize> {
         self.find(shard).ok()
     }
@@ -342,7 +350,7 @@ impl ShardRoutes {
         self.find(shard).ok().and_then(|at| table.entries[at].route)
     }
 
-    /// The routes the table holds.
+    /// The places the table has given out: one for each route, and one for each shard held ahead of its frames.
     pub fn held(&self) -> usize {
         self.lock().held
     }
@@ -357,23 +365,41 @@ impl ShardRoutes {
         self.lock().refused
     }
 
+    /// Holds a place for `shard` ahead of its frames (HELD AHEAD OF ITS FRAMES), and returns whether the shard has a
+    /// place behind the call. A shard that has one, held or with a route, keeps it as it stands. A shard with none
+    /// takes a vacant place, which holds the shard's word and no route and counts in [`held`](Self::held) from this
+    /// call; on a full table it takes none, and the call returns `false`, changes nothing and counts no refused frame.
+    pub(crate) fn hold(&self, shard: Shard) -> bool {
+        let mut table = self.lock();
+        match self.find(shard) {
+            Ok(_) => true,
+            Err(_) if table.held == self.capacity => false,
+            Err(at) => {
+                table.held += 1;
+                self.slots[at].shard.store(shard.get(), Ordering::Relaxed);
+                true
+            }
+        }
+    }
+
     /// Runs `step` on the shard's route and the binder of its latest binding admission under the table's lock, and
     /// stores what `step` leaves, publishing the route when `step` changed it. Returns what `step` returned and
     /// whether the route changed; `None`, counted in [`refused`](Self::refused), when the table is full and holds no
-    /// route for the shard.
+    /// place for the shard. A first route counts its place where it takes a vacant one, and adds nothing in a place
+    /// held ahead of it.
     fn update<R>(
         &self,
         shard: Shard,
         step: impl FnOnce(&mut Option<HighWater>, &mut Option<Binder>) -> R,
     ) -> Option<(R, bool)> {
         let mut table = self.lock();
-        let at = match self.find(shard) {
-            Ok(at) => at,
+        let (at, vacant) = match self.find(shard) {
+            Ok(at) => (at, false),
             Err(_) if table.held == self.capacity => {
                 table.refused += 1;
                 return None;
             }
-            Err(at) => at,
+            Err(at) => (at, true),
         };
         let entry = &mut table.entries[at];
         let held = entry.route;
@@ -384,7 +410,7 @@ impl ShardRoutes {
             entry.route = Some(route);
             let slot = &self.slots[at];
             slot.binding.publish(route);
-            if held.is_none() {
+            if vacant {
                 table.held += 1;
                 slot.shard.store(shard.get(), Ordering::Relaxed);
             }

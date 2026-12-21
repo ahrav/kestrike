@@ -34,6 +34,7 @@ use super::owner_tests::{
 };
 use super::ownership::{ActivatedEpoch, Tenure};
 use super::packet::{PacketPool, test_arena};
+use super::put_tests::Scoped;
 use super::requests::RequestId;
 use super::rules::{Chain, Effect, MANIFEST, Message, Rule, Selector};
 use crate::failover::route::HighWater;
@@ -454,11 +455,19 @@ pub(crate) fn linked_client(batch: u32) -> (ClientConfig, [u8; 32], u32) {
 
 /// The owner's side of a [`Linked`] scene, turned by the scene's caller.
 pub(crate) struct OwnerSide<'s, 'm> {
-    owner: TestOwner<'s, 'm, 'm>,
+    /// The owner; `None` only inside [`relaunch`](Self::relaunch), between the owner that ended and the one that starts.
+    owner: Option<TestOwner<'s, 'm, 'm>>,
     control: SimControl,
     net: Rc<RefCell<Net<'m>>>,
     coverage: StoreClient<Shared, MemLog>,
     turn: u64,
+    /// What each later owner starts over, the last first: a storage of its own and the arena of its volume, as the builder's controls scope it.
+    spares: Vec<(&'s Storage<TestPlatform>, Scoped<'m>)>,
+    /// The owner's address, which every later owner joins, and the pool each receives into.
+    address: LinkEnd<'m>,
+    receive: &'m PacketPool<'m>,
+    /// Owners started so far, which gives each its boot nonce.
+    launched: u8,
 }
 
 impl OwnerSide<'_, '_> {
@@ -466,11 +475,96 @@ impl OwnerSide<'_, '_> {
     pub(crate) fn turn(&mut self, now_us: u64) {
         self.net.borrow_mut().advance(self.turn);
         self.control.tick(64);
-        self.owner.poll(now_us);
-        let covered = (self.owner).cover_pending(&mut self.coverage, &mut Vec::new(), now_us);
+        let owner = self.owner.as_mut().expect("an owner stands");
+        owner.poll(now_us);
+        let covered = owner.cover_pending(&mut self.coverage, &mut Vec::new(), now_us);
         assert!(covered.is_ok(), "the owner keeps its fencing");
         self.turn += 1;
     }
+
+    /// Ends the owner as a process that stops, which closes, drains in turns of its own side and shuts down, and starts another at its address under a session of shard `number` at generation 1, over a spare storage and from a boot nonce of its own. The driver takes no turn meanwhile.
+    pub(crate) fn relaunch(&mut self, number: u32, now_us: u64) {
+        let _ = (self.owner.as_mut())
+            .expect("an owner stands")
+            .close(now_us);
+        for _ in 0..1_000 {
+            if (self.owner.as_ref()).is_some_and(|owner| owner.blockers().is_none()) {
+                break;
+            }
+            self.turn(now_us);
+        }
+        let ended = self.owner.take().expect("an owner stands");
+        assert!(ended.shutdown().is_ok(), "the closed owner drained");
+        let home = self.spares.pop().expect("a spare storage");
+        let nonce = 0xA0 + self.launched;
+        self.launched += 1;
+        let (owner, control, coverage) =
+            owners::launched(home, (number, 1, 0), self.receive, &self.address, nonce);
+        (self.owner, self.control, self.coverage) = (Some(owner), control, coverage);
+    }
+
+    /// Queues toward the driver a HOLDER of shard `number` that the owner's key seals and no session carries, as [`sealed_holder`] makes it. The driver's client takes it in its next poll, whether or not the owner takes a turn.
+    pub(crate) fn holder(&mut self, number: u32) {
+        self.net.borrow_mut().inject(0, &sealed_holder(number).0);
+    }
+}
+
+/// A HOLDER of shard `number` as one datagram toward the client of the fixtures' first principal, sealed under that principal's key, beside the tenure it names: an active volume's serving report of a tenure of generation 1, from that tenure's host. An ownership frame is taken on its tag alone, so the header carries the nonces and the epoch of no session.
+pub(crate) fn sealed_holder(number: u32) -> (Vec<u8>, Tenure) {
+    use super::client_route_full_table_tests::serving_reply;
+    use super::datagram::HEADER_LEN;
+    use super::frame::{Direction, Header, encode, seal};
+    let shard = super::ownership::Shard::new(number).expect("a nonzero shard number");
+    let tenure = super::client::route::tests::tenure(1, 1, 1);
+    let reply = serving_reply(shard, tenure);
+    let mut body = vec![0; reply.encoded_len()];
+    reply.encode(Kind::Holder, &mut body).expect("a body");
+    let header = Header {
+        datagram_len: body.len() as u32,
+        principal: PRINCIPALS[0],
+        key_epoch: 1,
+        owner_nonce: [0xA9; 16],
+        client_nonce: [0xC9; 16],
+        epoch: 2,
+        ..super::serve::header(Kind::Holder, 0, [0; 32])
+    };
+    let mut encoded = [0; HEADER_LEN];
+    let crc = crate::storage::Crc32c::detect();
+    encode(crc, &header, [&body, &[]], &mut encoded).expect("a header");
+    let mut budget = EngineBudget::new(1 << 20);
+    let ring = super::auth::KeyRing::load(&PRINCIPALS[..1], &entries()[..1], 1, &mut budget)
+        .expect("the owner's key");
+    let mut digest = [0; 16];
+    let sealed = (OWNER.endpoint, Direction::OwnerToClient);
+    let input = ring
+        .mac_input(PeerId(0), &encoded, [&body, &[]], sealed, &mut digest)
+        .expect("the tag's input");
+    let tag = ring.tag(PeerId(0), &input).expect("a tag");
+    seal(&mut encoded, tag);
+    ([&encoded[..], &body].concat(), tenure)
+}
+
+/// A storage for one owner of a scene, its keys hashed under a pair from `seed`, and the arena of its volume.
+fn home(
+    seed: u64,
+) -> (
+    Storage<TestPlatform>,
+    crate::storage::BufferArena<TestPlatform>,
+) {
+    let shape = Shape {
+        units: 512,
+        slots: 8,
+    };
+    let mut storage = sequence_storage_with_body(LIMITS.body_cap as usize, shape);
+    storage.install_hasher(crate::index::KeyHasher::with_key_pair(
+        seed,
+        seed.rotate_left(32),
+    ));
+    let buffers = crate::storage::volume_fixture::arena_with(
+        (super::BUFFERS_PER_READ * OWNER.request_slots).max(16),
+        (2 * storage.fill_capacity() as u32).max(4),
+    );
+    (storage, buffers)
 }
 
 /// A heap arena of `pools`, charged to `budget`.
@@ -512,6 +606,9 @@ pub(crate) fn linked(
         (super::BUFFERS_PER_READ * OWNER.request_slots).max(16),
         (2 * storage.fill_capacity() as u32).max(4),
     );
+    // The storages of the owners a case starts behind the first, each with the arena of its volume, and behind those arenas the controls of the devices over them, so each device's pending commands are dropped ahead of its arena.
+    let spares = [home(seed + 1), home(seed + 2)];
+    let controls = super::put_tests::Controls::default();
     let owner_receive = pool();
     let mut budget = EngineBudget::new(1 << 24);
     let arena = heap_arena(pools, &mut budget);
@@ -520,6 +617,7 @@ pub(crate) fn linked(
     let releases = Releases::new(SHAPE.request_slots, &mut budget).unwrap();
     let capacity = 64.max(2 * batch as usize);
     let (end, owner_end, net) = network(capacity, 8384, seed, [super::link::Faults::default(); 2]);
+    let address = owner_end.rejoin();
     let device = Device::new(&storage, &buffers);
     let (mut owner, control) = super::put_tests::start_on(
         device,
@@ -543,11 +641,17 @@ pub(crate) fn linked(
         view: &receive,
         releases: &releases,
         owner: OwnerSide {
-            owner,
+            owner: Some(owner),
             control,
             net,
             coverage,
             turn: 0,
+            spares: (spares.iter())
+                .map(|(storage, buffers)| (storage, controls.scope(buffers)))
+                .collect(),
+            address,
+            receive: &owner_receive,
+            launched: 1,
         },
     });
 }
@@ -2891,23 +2995,25 @@ fn config<'c>() -> DriverConfig<'c> {
     }
 }
 
-/// What a build of [`refusal_over`] stands on beside its configuration: the receive pool's buffers and its control reserve, the receive ring the link keeps posted, the routes of the shard route table, the count of boards and sources in the memory where it is not the count of clients, and whether the fill hands every client one nonce.
+/// What a build of [`refusal_over`] stands on beside its configuration: the receive pool's buffers and its control reserve, the receive ring the link keeps posted, the routes of the shard route table, the count of shards no slot declares whose READYs took a place of that table ahead of the build, the count of boards and sources in the memory where it is not the count of clients, and whether the fill hands every client one nonce.
 #[derive(Debug, Clone, Copy)]
 struct Stand {
     buffers: u32,
     reserve: u32,
     ring: usize,
     routes: u32,
+    taken: u32,
     boards: Option<usize>,
     one_nonce: bool,
 }
 
-/// A pool of 65 reserved buffers beside 24 for data, a link with no ring, eight routes, a board for each client, and a nonce of its own for each.
+/// A pool of 65 reserved buffers beside 24 for data, a link with no ring, eight routes of which none is taken, a board for each client, and a nonce of its own for each.
 const STAND: Stand = Stand {
     buffers: 65 + 24,
     reserve: 65,
     ring: 0,
     routes: 8,
+    taken: 0,
     boards: None,
     one_nonce: false,
 };
@@ -2936,11 +3042,18 @@ fn refusal_over(
         })
         .collect();
     let capacity = std::num::NonZeroU32::new(stand.routes).unwrap();
+    let routes = Arc::new(ShardRoutes::new(capacity, &mut spare).unwrap());
+    // Shards from 21 up, which no slot of a case declares, each bound by a READY ahead of the build.
+    for other in 0..stand.taken {
+        use super::client::route::tests::{SESSION, tenure};
+        let shard = super::ownership::Shard::new(21 + other).expect("a nonzero shard number");
+        assert!(routes.ready(shard, tenure(1, 1, 1), Some(SESSION)));
+    }
     let memory = DriverMemory {
         receive: &receive,
         endpoint: SHAPE.validate(packets.config()).unwrap(),
         peers,
-        routes: Arc::new(ShardRoutes::new(capacity, &mut spare).unwrap()),
+        routes,
     };
     let (mut end, _owner_end) = super::link::link(64, 8384);
     end.set_ring(stand.ring);

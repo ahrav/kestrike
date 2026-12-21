@@ -28,9 +28,7 @@ use crate::net::put_tests::{Controls, Scoped, dropped_unrun};
 use crate::net::rules::Message;
 use crate::sim::round::{Act, Actor, afresh, round};
 use crate::storage::device::sim::media;
-use crate::storage::owner_fixture::{
-    Shape, SimControl, TestPlatform, arena, sequence_storage_with_body,
-};
+use crate::storage::owner_fixture::{SimControl, TestPlatform, arena};
 use crate::storage::store::Client as StoreClient;
 use crate::storage::store::sim::{MemLog, Shared};
 use crate::storage::volume_fixture::{MEDIA, prefix_layout};
@@ -38,7 +36,7 @@ use crate::storage::{CacheVersion, EngineBudget, ServingAuthority, Storage};
 
 use super::{
     Driver, LIMITS, OPEN_US, OperationId, Outcome, POLICY, Plant, ROUND_US, Request, SHAPE, STAND,
-    Stand, Submit, Taken, Terminal, config, fixed, plant, refusal_over,
+    Stand, Submit, Taken, Terminal, config, fixed, home, plant, refusal_over, sealed_holder,
 };
 
 /// What a case launches an owner under: its shard number, its shard generation and its count of attempts, which order two tenures of one shard.
@@ -95,25 +93,7 @@ fn owners(
     body: impl FnOnce(Owners<'_>),
 ) {
     let _sessions = crate::storage::restart_sessions();
-    let shape = Shape {
-        units: 512,
-        slots: 8,
-    };
-    let homes: Vec<_> = (0..homes)
-        .map(|at| {
-            let mut storage = sequence_storage_with_body(LIMITS.body_cap as usize, shape);
-            let seed = seed + at as u64;
-            storage.install_hasher(crate::index::KeyHasher::with_key_pair(
-                seed,
-                seed.rotate_left(32),
-            ));
-            let buffers = crate::storage::volume_fixture::arena_with(
-                (crate::net::BUFFERS_PER_READ * OWNER.request_slots).max(16),
-                (2 * storage.fill_capacity() as u32).max(4),
-            );
-            (storage, buffers)
-        })
-        .collect();
+    let homes: Vec<_> = (0..homes).map(|at| home(seed + at as u64)).collect();
     // Declared behind every arena a device of the scene stands over, so each device's pending commands are dropped ahead of its arena.
     let controls = Controls::default();
     let pools: Vec<_> = (0..endpoints)
@@ -238,25 +218,14 @@ impl Owners<'_> {
     }
 
     /// Starts an owner at `endpoint` under a session of `tenured`'s shard and tenure, over a spare storage and from a boot nonce of its own, with a fenced coverage of its tenure, so it acknowledges an INVALIDATE.
-    fn launch(&mut self, endpoint: usize, (number, generation, attempts): Tenured) {
-        let (storage, buffers) = self.homes.pop().expect("a spare storage");
-        let session = crate::storage::session_on(shard(number), generation, attempts);
-        let authority = ServingAuthority::fixture_under(session).laid_out(prefix_layout(storage));
-        let device = buffers.device_attached(storage, media(MEDIA), authority);
-        let nonce = fixed(0xA0 + self.launched);
+    fn launch(&mut self, endpoint: usize, tenured: Tenured) {
+        let home = self.homes.pop().expect("a spare storage");
+        let nonce = 0xA0 + self.launched;
         self.launched += 1;
         let cell = &mut self.cells[endpoint];
-        let (mut owner, control) = crate::net::put_tests::start_on(
-            device,
-            storage,
-            cell.receive,
-            vec![cell.address.rejoin()],
-            (OWNER, &PRINCIPALS[..1]),
-            nonce,
-        )
-        .map_err(|(refused, _)| refused)
-        .expect("the owner starts");
-        cell.coverage = Some(fenced_of(&mut owner));
+        let (owner, control, coverage) =
+            launched(home, tenured, cell.receive, &cell.address, nonce);
+        cell.coverage = Some(coverage);
         (cell.owner, cell.control) = (Some(owner), Some(control));
     }
 
@@ -405,6 +374,42 @@ impl Owners<'_> {
         let id = self.submit(key, put_of(version, bytes), bytes, 400_000);
         self.end(id, 4_000)
     }
+
+    /// Queues toward the driver, on `endpoint`'s link, a HOLDER of shard `number` that the owner's key seals and no session carries, as [`sealed_holder`] makes it, and returns the tenure it names. The endpoint's client takes it in the next round's poll, whether or not an owner stands.
+    fn holder(&mut self, endpoint: usize, number: u32) -> crate::net::ownership::Tenure {
+        let (datagram, tenure) = sealed_holder(number);
+        self.cells[endpoint].net.borrow_mut().inject(0, &datagram);
+        tenure
+    }
+}
+
+/// An owner started under a session of `tenured`'s shard and tenure over the spare `home`, at another end of `address`, from the boot nonce of byte `nonce`, with a fenced coverage of its tenure, so it acknowledges an INVALIDATE. Returns the owner, its device's control and the coverage's store client.
+pub(super) fn launched<'s, 'm>(
+    (storage, buffers): (&'s Storage<TestPlatform>, Scoped<'m>),
+    (number, generation, attempts): (u32, u64, u32),
+    receive: &'m PacketPool<'m>,
+    address: &LinkEnd<'m>,
+    nonce: u8,
+) -> (
+    TestOwner<'s, 'm, 'm>,
+    SimControl,
+    StoreClient<Shared, MemLog>,
+) {
+    let session = crate::storage::session_on(shard(number), generation, attempts);
+    let authority = ServingAuthority::fixture_under(session).laid_out(prefix_layout(storage));
+    let device = buffers.device_attached(storage, media(MEDIA), authority);
+    let (mut owner, control) = crate::net::put_tests::start_on(
+        device,
+        storage,
+        receive,
+        vec![address.rejoin()],
+        (OWNER, &PRINCIPALS[..1]),
+        fixed(nonce),
+    )
+    .map_err(|(refused, _)| refused)
+    .expect("the owner starts");
+    let coverage = fenced_of(&mut owner);
+    (owner, control, coverage)
 }
 
 /// A put of `bytes`, no metadata, at cache version `version`.
@@ -1247,6 +1252,87 @@ fn an_endpoint_that_names_another_shard_again_keeps_its_fault_and_is_opened_once
     });
 }
 
+/// The declared shard behind two shards no slot declares, over the table of two routes that one slot of one endpoint asks. The build held the declared shard's place, so the table counts one place ahead of any frame. The first undeclared shard, 11, reaches the table by its owner's READY, whose put ends `OwnerUnavailable` and whose owner then stops, or, with `holder`, by a HOLDER the owner's key seals that the client takes while no session is bound and no owner stands; it takes the spare place. An owner of shard 12 then starts: its READY names the slot's fault, the table refuses it a route, and its put ends `OwnerUnavailable`. That owner stops and an owner of the declared shard starts: its READY finds the held place, the endpoint is admitted within twice the opening time, a put is `Published` by it and a get reads the put's bytes. Of the three keys only the last one's frames stood on the link, the table counts its two places and at least one refused frame. A build that held no place leaves shards 11 and 12 the two places: the declared shard's READY is refused, its row reads admitted, and the last put ends `OwnerUnavailable`.
+fn the_declared_shard_behind_two_others(seed: u64, holder: bool) {
+    use crate::failover::route::HighWater;
+    let slot = [Slot {
+        shard: shard(SHARDS[0]),
+        endpoints: &[0],
+    }];
+    owners(seed, &slot, 1, 3, |mut scene| {
+        let table = |scene: &Owners<'_>| (scene.routes.held(), scene.routes.capacity());
+        assert_eq!(table(&scene), (1, 2), "places held behind the build");
+        let verdict = |scene: &Owners<'_>| {
+            let row = scene.rows()[0];
+            (row.admitted, row.fault)
+        };
+        let unserved = |scene: &mut Owners<'_>, first: u8| {
+            let passed = scene.put(key(first), 1, b"undeclared");
+            assert_eq!(
+                (passed.outcome, passed.endpoint),
+                (Outcome::OwnerUnavailable, None),
+                "the put of key {first}"
+            );
+        };
+        let bound = 2 * OPEN_US / ROUND_US;
+        if holder {
+            let named = scene.holder(0, 11);
+            scene.until(8, "the client takes the HOLDER", |scene| {
+                scene.routes.route(shard(11)) == Some(HighWater::Candidate(named))
+            });
+            assert_eq!(scene.rows()[0].session.activations, 0);
+        } else {
+            scene.launch(0, (11, 1, 0));
+            scene.until(bound, "the READY of shard 11", |scene| {
+                verdict(scene) == (false, Some(shard(11)))
+            });
+            unserved(&mut scene, 100);
+            scene.kill(0);
+        }
+        assert_eq!(table(&scene), (2, 2), "shard 11 took the spare place");
+        scene.launch(0, (12, 1, 0));
+        scene.until(bound, "the READY of shard 12", |scene| {
+            verdict(scene) == (false, Some(shard(12)))
+        });
+        unserved(&mut scene, 102);
+        scene.kill(0);
+        scene.launch(0, (SHARDS[0], 1, 0));
+        scene.until(bound, "the READY of the declared shard", |scene| {
+            scene.serves(0)
+        });
+        assert_eq!(verdict(&scene), (true, None));
+        let [put, get, _] = serve(&mut scene, key(104), b"declared");
+        assert_eq!(
+            (put.outcome, put.endpoint),
+            (Outcome::Published, Some(0)),
+            "the put behind the READY of the declared shard"
+        );
+        assert_eq!((get.outcome, get.endpoint), (Outcome::Complete, Some(0)));
+        assert_eq!(get.bytes(), b"declared");
+        assert_eq!(
+            scene.cells[0].keys,
+            BTreeSet::from([key(104)]),
+            "the keys an owner was asked"
+        );
+        assert_eq!(table(&scene), (2, 2), "a place was counted twice");
+        assert!(
+            scene.routes.refused() >= 1,
+            "the table refused shard 12 no frame"
+        );
+        assert_eq!(scene.routes.route(shard(12)), None);
+    });
+}
+
+#[test]
+fn an_endpoint_that_announces_two_undeclared_shards_and_then_its_slots_shard_serves_the_slot() {
+    the_declared_shard_behind_two_others(0x0B21, false);
+}
+
+#[test]
+fn a_holder_of_one_undeclared_shard_and_a_ready_of_another_leave_the_declared_shard_its_route() {
+    the_declared_shard_behind_two_others(0x0B22, true);
+}
+
 /// A faulted endpoint's openings hasten no one. Slot 0 lists endpoints 0 and 1: the owner at endpoint 0 announces shard 11 and holds the slot's fault, and no owner stands at endpoint 1. A get of the slot is submitted in every round, so endpoint 0's record leaves up once an opening time; the standby's record still counts its failed openings up to three and reads down behind them, as it does beside an owner that serves. A reset of the slot's other peers at each of those leavings would hold the standby's count below three and open it every other opening time for as long as the fault stands.
 #[test]
 fn a_faulted_endpoints_openings_leave_its_slots_standby_to_its_backoff() {
@@ -1524,7 +1610,7 @@ fn a_control_kept_past_a_scene_of_several_owners_holds_no_pending_command() {
     }
 }
 
-/// The build of a driver for several owners, row by row; every refused row leaves its budget as it was. Over two clients of the fixtures: two slots of one endpoint each under rising shard numbers build, as does one slot of both endpoints in either order, each with a nonce drawn for each client. Refused as `Slots`, with no nonce drawn: an endpoint no slot names, a shard number that repeats, numbers that fall, an endpoint named twice, an endpoint past the clients, and a slot of no endpoint. Refused as `Clients`: no client, and a memory of one board for two clients. A route table of three routes is refused as `Routes` where two slots and two endpoints ask four, which build. A second client whose window cap is zero is refused by that client's own check behind the first client's nonce, and a budget that held 1,000 bytes ahead of the build holds them behind it. A fill that hands both clients one nonce is refused as `Nonce`.
+/// The build of a driver for several owners, row by row; every refused row leaves its budget as it was. Over two clients of the fixtures: two slots of one endpoint each under rising shard numbers build, as does one slot of both endpoints in either order, each with a nonce drawn for each client. Refused as `Slots`, with no nonce drawn: an endpoint no slot names, a shard number that repeats, numbers that fall, an endpoint named twice, an endpoint past the clients, and a slot of no endpoint. Refused as `Clients`: no client, and a memory of one board for two clients. A route table of three routes is refused as `Routes` where two slots and two endpoints ask four, which build. A table of those four routes in which three other shards hold a route ahead of the build is refused as `Routes` with no nonce drawn, since the second declared shard has no place left to hold, and one in which two do builds. A second client whose window cap is zero is refused by that client's own check behind the first client's nonce, and a budget that held 1,000 bytes ahead of the build holds them behind it. A fill that hands both clients one nonce is refused as `Nonce`.
 ///
 /// The shared receive view, for two clients of four fetch boxes each over 32 buffers, a receive ring of 16 and a batch of 8: a reserve of 24 builds, since the ring and one batch are held once (16 + 8 = 24) and the boxes in sum (4 + 4 = 8 = 32 - 24); a reserve of 23 is refused by the first client's own check of the ring plus its batch, though the boxes fit; and at the reserve of 24, clients of five and four boxes, each within the eight buffers of data, are refused as `Boxes`.
 fn the_build_of_a_driver_for_several_owners() {
@@ -1578,6 +1664,14 @@ fn the_build_of_a_driver_for_several_owners() {
     let pair = [slot(7, &[0, 1])];
     assert_eq!(build(&two, &pair, routes(2)).0, Some(DriverError::Routes));
     assert_eq!(build(&two, &pair, routes(3)).0, None);
+    // A table of the routes the build asks, in which other shards took places ahead of it: with two taken, the two declared shards are held in the two that are left; with three taken, the second declared shard has no place to hold.
+    let taken = |taken| Stand { taken, ..routes(4) };
+    assert_eq!(build(&two, &apart, taken(2)).0, None);
+    assert_eq!(
+        build(&two, &apart, taken(3)),
+        (Some(DriverError::Routes), 0),
+        "a declared shard with no place left to hold"
+    );
 
     let mut narrow = two;
     narrow[1].caps.window = 0;
