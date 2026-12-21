@@ -653,3 +653,6 @@ fn wide_reads(scene: &Scene) -> Vec<std::ops::Range<u32>> {
     }
     reads
 }
+
+#[path = "outside_label_tests.rs"]
+mod outside_label_tests;
