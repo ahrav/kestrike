@@ -331,7 +331,7 @@ fn a_null_pointer_beside_no_count_is_the_empty_list_or_path() {
 /// The node the cap case stands in the last place a list at its cap holds: one the mask holds and no other place of the list names.
 const LAST_NODE: u32 = 1_000;
 
-/// Each list is read up to the lists' cap and each path up to the paths', whole, and one element or one byte more is refused: a list of the cap's count over storage of one more builds a configuration that holds the cap's count of it, the last place among them, and the count above it builds nothing. A member read under the other kind's cap, under none, or short of its count, fails one of the three.
+/// Each list is read up to the lists' cap and each path up to the paths', whole, and one element or one byte more is refused: a list of the cap's count over storage of one more builds a configuration that holds the cap's count of it, the last place among them, and the count above it builds nothing. The slots' endpoints together are held to the lists' cap too: two lists that each fit and together pass it build nothing. A member read under the other kind's cap, under none, or short of its count, fails one of the three, and a build that sums no endpoints fails the last.
 #[test]
 fn each_list_and_each_path_is_read_up_to_its_own_cap_and_refused_above_it() {
     let valid = stated(&config());
@@ -434,5 +434,23 @@ fn each_list_and_each_path_is_read_up_to_its_own_cap_and_refused_above_it() {
         let built = unsafe { build(&record) };
         let read = built.map(|built| built.slots[0].endpoints.len());
         assert_eq!(read, held, "a slot of {count} endpoints");
+    }
+    // The slots' endpoints together stand under the lists' cap as well: two slots over the one array, whose counts sum to the cap, build a configuration that holds every endpoint of both, and one endpoint more builds nothing, though each list fits.
+    for (first, held) in [
+        (abi::LIST_CAP - 1, Some(abi::LIST_CAP as usize)),
+        (abi::LIST_CAP, None),
+    ] {
+        let pair = [first, 1].map(|endpoints_count| abi::Slot {
+            endpoints: endpoints.as_ptr(),
+            endpoints_count,
+            shard: 1,
+        });
+        let mut record = valid.record;
+        (record.slots, record.slots_count) = (pair.as_ptr(), 2);
+        // SAFETY: both slots stand in this frame over endpoints of one element more than the cap, and every other pointer names storage `valid` holds.
+        let built = unsafe { build(&record) };
+        let endpoints = |built: Config| built.slots.iter().map(|slot| slot.endpoints.len()).sum();
+        let read: Option<usize> = built.map(endpoints);
+        assert_eq!(read, held, "slots of {first} endpoints and of one");
     }
 }

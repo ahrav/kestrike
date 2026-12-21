@@ -488,7 +488,8 @@ uint32_t kestrike_version(void);
  * Returns KESTRIKE_REFUSED for a record that holds, beside a count or a
  * length above zero, a null list or path or a list off its element's
  * alignment, a slot's list of endpoints among the lists; a null `key`; a
- * count or a length above its cap; a node of
+ * count or a length above its cap, or the slots' counts of endpoints
+ * together above KESTRIKE_LIST_CAP; a node of
  * 1024 or more; a `batch` or an `engine_bytes` that fits no size; or a
  * number that is no member of its enumeration. Else a start error's number.
  */
