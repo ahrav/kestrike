@@ -1,4 +1,4 @@
-//! The boundary's token tables: the runtimes a C caller started, each with its one handle, its loans and the completions a caller took and has not released, under one lock.
+//! The boundary's token tables: the runtimes a C caller started, each with the one handle its first handle call makes, its loans and the completions a caller took and has not released, under one lock.
 //!
 //! Invariants owned by this module:
 //!
