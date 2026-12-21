@@ -9,8 +9,8 @@ use crate::tools::measure_raw_pair::derive::tests::{
     lossy, lost, nearest, waited,
 };
 use crate::tools::measure_raw_pair::raw::tests::{
-    COMMIT, PATCHES, UNASKED, armed, drained, paged, read, read_for, samples, samples_at, silent,
-    taped, unstated, workload, workload_at,
+    COMMIT, PATCHES, UNASKED, armed, drained, overdue, paged, read, read_for, samples, samples_at,
+    silent, taped, unstated, workload, workload_at,
 };
 use crate::tools::measure_raw_pair::raw::{Raw, Which};
 
@@ -588,15 +588,18 @@ fn each_part_of_the_volume_holds_its_readings_of_the_statistics_page() {
     }
     let held = read(Which::Volume, &paged(&samples(Which::Volume, 3))).unwrap();
     assert_eq!(text(&workload(), &held, &wire), expected);
+    // The file whose first reading did not return holds its rows a second on, behind that reading's
+    // deadline: `late` is the record of those rows without page lines.
     let unanswered = "the reading asked at 994 did not return inside 1000000 microseconds";
     let words = ["not ended", "ended", "ended", "ended"];
-    let stated = silent(
-        &samples(Which::Volume, 3),
-        ("unanswered", unanswered),
-        words,
-    );
+    let stated = silent(&overdue(), ("unanswered", unanswered), words);
     let quiet = read(Which::Volume, &stated).unwrap();
-    let mut expected = plain.clone();
+    let late = text(
+        &workload(),
+        &read(Which::Volume, &overdue()).unwrap(),
+        &wire,
+    );
+    let mut expected = late.clone();
     for (place, (begin_us, _)) in spans.into_iter().enumerate() {
         let (open, look) = match place {
             0 => (unanswered, String::new()),
@@ -604,7 +607,7 @@ fn each_part_of_the_volume_holds_its_readings_of_the_statistics_page() {
                 UNASKED,
                 format!(
                     "\"page_look\":{{\"at_us\":{},\"command\":\"{}\"}},",
-                    begin_us - 3,
+                    begin_us + 1_000_000 - 3,
                     words[place - 1]
                 ),
             ),
@@ -623,7 +626,7 @@ fn each_part_of_the_volume_holds_its_readings_of_the_statistics_page() {
         "\"page_open\":{{\"failed\":\"{unread}\"}},\"page_close\":{{\"failed\":\"{unread}\"}},\"ops\":"
     );
     let named = ",\"page_lines\":\"first-unit-form\",\"parts\":[";
-    let older = plain
+    let older = late
         .replace(unheld, &members)
         .replacen(",\"parts\":[", named, 1);
     let read_older = read(Which::Volume, &unstated(&stated)).unwrap();

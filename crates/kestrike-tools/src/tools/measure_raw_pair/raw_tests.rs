@@ -2979,6 +2979,13 @@ pub(crate) fn unstated(text: &str) -> String {
 /// The reason the raw volume case writes for a reading that did not return, asked at 994.
 const LATE: &str = "the reading asked at 994 did not return inside 1000000 microseconds";
 
+/// The volume's fixture file with every stamp from its open part's begin on moved a second on: the rows of a
+/// run whose first reading, asked at 994, did not return inside the case's bound of a second, so the open
+/// part begins at 1,001,000, behind that reading's deadline at 1,000,994.
+pub(crate) fn overdue() -> String {
+    shifted(&samples(Which::Volume, 3), 2, 1_000_000)
+}
+
 /// A reading that gave no page is kept as its reason, and a look as its stamp and its word. In a file whose
 /// first reading did not return, every reading holds its reason, the first the one of the unanswered reading
 /// and each later one the one of a reading the case did not ask, and each part behind the first holds its
@@ -2990,7 +2997,7 @@ const LATE: &str = "the reading asked at 994 did not return inside 1000000 micro
 fn a_reading_that_gave_no_page_holds_its_reason_and_a_look_its_place() {
     let plain = samples(Which::Volume, 3);
     let words = ["not ended", "ended", "ended", "ended"];
-    let quiet = silent(&plain, ("unanswered", LATE), words);
+    let quiet = silent(&overdue(), ("unanswered", LATE), words);
     let raw = read(Which::Volume, &quiet).unwrap();
     let unasked: Page = Err(UNASKED.to_owned());
     for (place, part) in raw.parts().iter().enumerate() {
@@ -3040,7 +3047,7 @@ fn a_reading_that_gave_no_page_holds_its_reason_and_a_look_its_place() {
     assert_eq!(refusal(Which::Volume, &looked), (3010, reason.to_owned()));
     // In the file of the reading that did not return, each reading is one line: the look of the part `read`
     // stands at line 3,261. Without it the open reading stands in its place.
-    let third = look(7_021_017);
+    let third = look(8_021_017);
     assert_eq!(line(&quiet, 3261), third.trim_end());
     let reason = "the part read holds no look, and a reading before it did not return or came out of sequence";
     assert_eq!(
@@ -3050,12 +3057,12 @@ fn a_reading_that_gave_no_page_holds_its_reason_and_a_look_its_place() {
     // A reading that returned a page behind the one that did not return: the close reading of the part
     // `read-1`, at line 3,260.
     let closed = format!(
-        "{{\"part\":\"read-1\",\"end_us\":7021010}}\n{}",
+        "{{\"part\":\"read-1\",\"end_us\":8021010}}\n{}",
         failed_line("close", "unasked", UNASKED)
     );
     let returned = format!(
-        "{{\"part\":\"read-1\",\"end_us\":7021010}}\n{}",
-        page_lines("close", (7_021_011, 7_021_012, 1))
+        "{{\"part\":\"read-1\",\"end_us\":8021010}}\n{}",
+        page_lines("close", (8_021_011, 8_021_012, 1))
     );
     let reason = "the close reading of the part read-1 returned a page behind a reading that did not return or came out of sequence, where the raw volume case asks no page";
     assert_eq!(
@@ -3149,7 +3156,8 @@ fn the_reader_holds_the_case_s_latch_by_the_state_of_each_failed_line() {
     assert_eq!(refusal(Which::Volume, &rows), (4534, lost("open")));
     // In the file whose first reading did not return each reading is one line: the open part's close reading
     // stands at line 3,005, the look of `read-1` at line 3,006 and the look of `read` at line 3,261.
-    let quiet = silent(&plain, ("unanswered", LATE), words);
+    let late = overdue();
+    let quiet = silent(&late, ("unanswered", LATE), words);
     let look = |at_us: u64, command: &str| {
         format!("{{\"page_look\":{{\"at_us\":{at_us},\"command\":\"{command}\"}}}}\n")
     };
@@ -3165,12 +3173,12 @@ fn the_reader_holds_the_case_s_latch_by_the_state_of_each_failed_line() {
     };
     for (file, at, reason) in [
         (
-            quiet.replacen(&look(6_021_007, "not ended"), "", 1),
+            quiet.replacen(&look(7_021_007, "not ended"), "", 1),
             3006,
             "the part read-1 holds no look, and a reading before it did not return or came out of sequence".to_owned(),
         ),
         (
-            silent(&plain, ("unanswered", LATE), ["ended", "not ended", "ended", "ended"]),
+            silent(&late, ("unanswered", LATE), ["ended", "not ended", "ended", "ended"]),
             3261,
             "the part read holds a look that reads not ended, and a look before it read ended".to_owned(),
         ),
@@ -3220,7 +3228,7 @@ fn the_words_of_a_failed_line_change_no_admission() {
     let held = paged(&plain);
     let sixth = page_lines("close", (8_021_021, 8_021_022, 6));
     let ninth = page_lines("open", (9_021_034, 9_021_035, 9));
-    let quiet = silent(&plain, ("unanswered", LATE), words);
+    let quiet = silent(&overdue(), ("unanswered", LATE), words);
     for (state, file, from, to) in [
         ("unanswered", quiet.clone(), LATE, UNASKED),
         (
@@ -3263,9 +3271,9 @@ fn the_words_of_a_failed_line_change_no_admission() {
 #[test]
 fn a_file_whose_failed_lines_hold_no_state_is_taken_for_its_rows() {
     let plain = samples(Which::Volume, 3);
-    let bare = read(Which::Volume, &plain).unwrap();
+    let late = overdue();
     let words = ["not ended", "ended", "ended", "ended"];
-    let quiet = silent(&plain, ("unanswered", LATE), words);
+    let quiet = silent(&late, ("unanswered", LATE), words);
     let held = paged(&plain);
     let status = "the page command completed with the status word 0x0004";
     let sixth = page_lines("close", (8_021_021, 8_021_022, 6));
@@ -3275,7 +3283,8 @@ fn a_file_whose_failed_lines_hold_no_state_is_taken_for_its_rows() {
         close: Err(STATELESS.to_owned()),
         look: None,
     };
-    for stated in [&quiet, &failed] {
+    for (stated, rows) in [(&quiet, &late), (&failed, &plain)] {
+        let bare = read(Which::Volume, rows).unwrap();
         let older = unstated(stated);
         assert!(&older != stated && !older.contains("\"state\""));
         let raw = read(Which::Volume, &older).unwrap();
@@ -3287,7 +3296,8 @@ fn a_file_whose_failed_lines_hold_no_state_is_taken_for_its_rows() {
         }
     }
     assert_eq!(unstated(&held), held);
-    assert!(!bare.stateless() && !read(Which::Volume, &held).unwrap().stateless());
+    let unpaged = read(Which::Volume, &plain).unwrap();
+    assert!(!unpaged.stateless() && !read(Which::Volume, &held).unwrap().stateless());
     let older = unstated(&quiet);
     let with = failed_line("close", "unasked", UNASKED);
     let without = unstated(&with);
