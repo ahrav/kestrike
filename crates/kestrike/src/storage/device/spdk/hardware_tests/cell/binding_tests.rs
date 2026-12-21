@@ -10673,6 +10673,7 @@ const UNSHARE: [&str; 3] = ["--user", "--map-root-user", "--mount"];
 const LENT: &str = "KESTRIKE_CELL_CASE_NAMESPACE_ROOT";
 
 /// `unshare` starts a child for case `id` in its own user and mount namespaces. The child runs `body`. If the `unshare` probe fails or `body` returns `Err(premise)`, the parent prints `skipped: <what>: <premise>` to stderr and the test passes. The parent makes a root of its own and lends its path to the child under `LENT`, since the crate's rule admits no scratch base inside the user namespace; it keeps the root until the child is reaped.
+/// Once the probe has passed, the parent of either caller makes that root through `Scratch::new`, which in the head's tree panics with the selection's refusal where the selection refuses.
 pub(super) fn in_namespaces(id: &str, what: &str, body: impl FnOnce() -> Result<(), String>) {
     use crate::exact_child::{Outcome, entered, is_child, report};
     let passed = format!("passed {id}");
