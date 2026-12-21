@@ -3946,7 +3946,8 @@ fn a_subject_declared_in_a_second_file_fails_by_its_file_and_by_the_count() {
 /// item or the fixture; and in the fixture's file a child module and a helper function under `all(test, ..)`,
 /// and a child module under an `any` of two such predicates, stand in no build that sets neither `test` nor
 /// the feature `measure`; and a local
-/// value named `include` in a method of the provider is no `include!`; and the provider's two methods in the
+/// value named `include` in a method of the provider is no `include!`; and a method named `include`, called
+/// behind its dot in the kernel's build script, is none either; and the provider's two methods in the
 /// other order are the same set of functions; and a statement under a `cfg` of its own in the body of a listed
 /// function narrows the statement and not the function.
 #[test]
@@ -3994,6 +3995,11 @@ fn each_admitted_form_leaves_the_rule_without_a_finding() {
             SCRIPTED,
             "    fn scale(&self) -> ClockScale {\n        ClockScale::UtcSmeared\n",
             "    fn scale(&self) -> ClockScale {\n        let include = ClockScale::UtcSmeared;\n        include\n",
+        ),
+        (
+            "crates/kestrike/build.rs",
+            "",
+            "fn headers(build: &mut Build) {\n    build.include(\"include\");\n}\n",
         ),
         (
             SCRIPTED,
