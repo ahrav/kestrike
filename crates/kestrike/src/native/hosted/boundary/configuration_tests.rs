@@ -116,41 +116,74 @@ pub(super) fn stated(config: &Config) -> Stated {
     }
 }
 
-/// Every scalar member of a record holds a number no other scalar member holds, the two enumerators are different members of their sets and the four lists have four lengths, and the built configuration holds each in the field of that member's name: a build that crossed two scalar members of one width, two retry times or the two deadlines among them, the two enumerators, or two lists' counts gives another value.
+/// A number above every 32-bit one, and one above every 16-bit one: a member that lost its high half on the way reads another value.
+const WIDE: u64 = 1 << 32;
+const BROAD: u32 = 1 << 16;
+
+/// The C client of the place `at` in a list, and the handle's client that record states: each member holds a number no other member of any place holds, the 64-bit ones above the 32-bit numbers and the 32-bit ones above the 16-bit numbers.
+fn client_at(at: u32) -> (Client, ClientConfig) {
+    let (wide, broad) = (WIDE + u64::from(at) * 100, BROAD + at * 100);
+    let stated = Client {
+        fetch_retry_us: wide + 31,
+        upload_retry_us: wide + 32,
+        bootstrap_retry_us: wide + 33,
+        endpoint: broad + 34,
+        principal: broad + 35,
+        slots: broad + 36,
+        window: broad + 37,
+        fetch_attempts: broad + 38,
+        fetch_window: broad + 39,
+        fetch_boxes: broad + 40,
+        upload_attempts: broad + 41,
+        bootstrap_attempts: broad + 42,
+        batch: broad + 43,
+    };
+    let built = ClientConfig {
+        endpoint: broad + 34,
+        principal: broad + 35,
+        caps: Caps {
+            slots: broad + 36,
+            window: broad + 37,
+        },
+        fetch: FetchConfig {
+            retry_us: wide + 31,
+            attempts: broad + 38,
+            window: broad + 39,
+            boxes: broad + 40,
+        },
+        upload: UploadConfig {
+            retry_us: wide + 32,
+            attempts: broad + 41,
+        },
+        bootstrap_retry_us: wide + 33,
+        bootstrap_attempts: broad + 42,
+        batch: broad + 43,
+    };
+    (stated, built)
+}
+
+/// Every scalar member of a record holds a number no other scalar member holds, each above the numbers a narrower integer holds, the two enumerators are different members of their sets and the four lists have four lengths, and the built configuration holds each in the field of that member's name: a build that crossed two scalar members of one width, two retry times or the two deadlines among them, the two enumerators, or two lists' counts, that narrowed a member, or that kept a part of a list, gives another value.
 #[test]
 fn each_member_of_a_record_reaches_the_field_of_its_name() {
     let pools = [
         Pool {
             kind: abi::pool_kind(PoolKind::PacketReceive),
-            count: 11,
-            buffer_len: 12,
+            count: BROAD + 11,
+            buffer_len: BROAD + 12,
         },
         Pool {
             kind: abi::pool_kind(PoolKind::ReadResponse),
-            count: 13,
-            buffer_len: 14,
+            count: BROAD + 13,
+            buffer_len: BROAD + 14,
         },
     ];
     let nodes = [3_u32, 70, 500];
-    let peers = [21_u16, 22, 23, 24].map(|port| Peer {
-        address: [10, 20, 30, port as u8],
+    let peers = [2_021_u16, 2_022, 2_023, 2_024].map(|port| Peer {
+        address: [10, 20, 30, (port - 2_000) as u8],
         port,
     });
-    let clients = [Client {
-        fetch_retry_us: 31,
-        upload_retry_us: 32,
-        bootstrap_retry_us: 33,
-        endpoint: 34,
-        principal: 35,
-        slots: 36,
-        window: 37,
-        fetch_attempts: 38,
-        fetch_window: 39,
-        fetch_boxes: 40,
-        upload_attempts: 41,
-        bootstrap_attempts: 42,
-        batch: 43,
-    }];
+    let places = [0_u32, 1, 2, 3, 4];
+    let clients = places.map(|at| client_at(at).0);
     let key: [u8; 32] = std::array::from_fn(|at| at as u8 + 100);
     let record = abi::Config {
         size: size_of::<abi::Config>() as u32,
@@ -162,29 +195,29 @@ fn each_member_of_a_record_reaches_the_field_of_its_name() {
         mappings: b"/state/mappings".as_ptr(),
         key: key.as_ptr(),
         clients: clients.as_ptr(),
-        batch: 51,
-        recovery_us: 52,
-        teardown_us: 53,
-        engine_bytes: 54,
-        idle_sleep_us: 55,
-        backoff_ceiling_us: 56,
-        silence_floor_us: 57,
+        batch: WIDE + 51,
+        recovery_us: WIDE + 52,
+        teardown_us: WIDE + 53,
+        engine_bytes: WIDE + 54,
+        idle_sleep_us: WIDE + 55,
+        backoff_ceiling_us: WIDE + 56,
+        silence_floor_us: WIDE + 57,
         pools_count: 2,
         nodes_count: 3,
         peers_count: 4,
         hugepage_dir_len: 5,
         mappings_len: 15,
-        clients_count: 1,
+        clients_count: 5,
         page: abi::page(HugepageSize::OneGiB),
-        reserve: 61,
-        descriptors: 62,
+        reserve: BROAD + 61,
+        descriptors: BROAD + 62,
         no_iommu: abi::no_iommu(false),
-        principal: 63,
-        key_epoch: 64,
-        entries: 65,
-        metadata_cap: 66,
-        body_cap: 67,
-        port: 68,
+        principal: BROAD + 63,
+        key_epoch: BROAD + 64,
+        entries: BROAD + 65,
+        metadata_cap: BROAD + 66,
+        body_cap: BROAD + 67,
+        port: 6_868,
     };
     let pool = |kind, count, buffer_len| PoolSpec {
         kind,
@@ -194,57 +227,37 @@ fn each_member_of_a_record_reaches_the_field_of_its_name() {
     let stated = Config {
         dataplane: Dataplane {
             pools: vec![
-                pool(PoolKind::PacketReceive, 11, 12),
-                pool(PoolKind::ReadResponse, 13, 14),
+                pool(PoolKind::PacketReceive, BROAD + 11, BROAD + 12),
+                pool(PoolKind::ReadResponse, BROAD + 13, BROAD + 14),
             ],
             page: HugepageSize::OneGiB,
             nodes: NodeMask::from_nodes(&[3, 70, 500]).expect("three nodes the mask holds"),
-            reserve: 61,
-            descriptors: 62,
-            batch: 51,
-            port: 68,
+            reserve: BROAD + 61,
+            descriptors: BROAD + 62,
+            batch: (1 << 32) + 51,
+            port: 6_868,
             hugepage_dir: PathBuf::from("/huge"),
             dma: DmaPolicy {
                 allow_no_iommu: false,
             },
-            recovery: Duration::from_micros(52),
-            teardown: Duration::from_micros(53),
-            peers: [21_u16, 22, 23, 24]
-                .map(|port| (Ipv4Addr::new(10, 20, 30, port as u8), port))
+            recovery: Duration::from_micros(WIDE + 52),
+            teardown: Duration::from_micros(WIDE + 53),
+            peers: [(21, 2_021_u16), (22, 2_022), (23, 2_023), (24, 2_024)]
+                .map(|(last, port)| (Ipv4Addr::new(10, 20, 30, last), port))
                 .to_vec(),
-            engine_bytes: 54,
+            engine_bytes: (1 << 32) + 54,
         },
         mappings: PathBuf::from("/state/mappings"),
-        principal: 63,
+        principal: BROAD + 63,
         key: PrincipalKey::from_bytes(key),
-        key_epoch: 64,
-        clients: vec![ClientConfig {
-            endpoint: 34,
-            principal: 35,
-            caps: Caps {
-                slots: 36,
-                window: 37,
-            },
-            fetch: FetchConfig {
-                retry_us: 31,
-                attempts: 38,
-                window: 39,
-                boxes: 40,
-            },
-            upload: UploadConfig {
-                retry_us: 32,
-                attempts: 41,
-            },
-            bootstrap_retry_us: 33,
-            bootstrap_attempts: 42,
-            batch: 43,
-        }],
-        entries: 65,
-        metadata_cap: 66,
-        body_cap: 67,
-        idle_sleep_us: 55,
-        backoff_ceiling_us: 56,
-        silence_floor_us: 57,
+        key_epoch: BROAD + 64,
+        clients: places.map(|at| client_at(at).1).to_vec(),
+        entries: BROAD + 65,
+        metadata_cap: BROAD + 66,
+        body_cap: BROAD + 67,
+        idle_sleep_us: WIDE + 55,
+        backoff_ceiling_us: WIDE + 56,
+        silence_floor_us: WIDE + 57,
     };
     // SAFETY: each pointer of the record names an array or a string of this frame, of the count or the length beside it.
     let built = unsafe { build(&record) }.expect("the record states a configuration");
@@ -272,13 +285,17 @@ fn a_null_pointer_beside_no_count_is_the_empty_list_or_path() {
     assert!(dataplane.hugepage_dir.as_os_str().is_empty() && built.mappings.as_os_str().is_empty());
 }
 
-/// Each list is read up to the lists' cap and each path up to the paths', and one element or one byte more is refused: a list of the cap's count over storage of one more builds, and the count above it builds nothing. A member read under the other kind's cap, or under none, fails one of the two.
+/// The node the cap case stands in the last place a list at its cap holds: one the mask holds and no other place of the list names.
+const LAST_NODE: u32 = 1_000;
+
+/// Each list is read up to the lists' cap and each path up to the paths', whole, and one element or one byte more is refused: a list of the cap's count over storage of one more builds a configuration that holds the cap's count of it, the last place among them, and the count above it builds nothing. A member read under the other kind's cap, under none, or short of its count, fails one of the three.
 #[test]
 fn each_list_and_each_path_is_read_up_to_its_own_cap_and_refused_above_it() {
     let valid = stated(&config());
     let over = abi::LIST_CAP as usize + 1;
     let pools = vec![valid.pools[0]; over];
-    let nodes = vec![valid.nodes[0]; over];
+    let mut nodes = vec![valid.nodes[0]; over];
+    nodes[abi::LIST_CAP as usize - 1] = LAST_NODE;
     let peers = vec![
         Peer {
             address: [10, 0, 0, 1],
@@ -289,23 +306,31 @@ fn each_list_and_each_path_is_read_up_to_its_own_cap_and_refused_above_it() {
     let clients = vec![valid.clients[0]; over];
     let path = vec![b'/'; abi::PATH_CAP as usize + 1];
     type Stand = Box<dyn Fn(&mut abi::Config, u32)>;
+    type Held = fn(&Config) -> usize;
     let (pools, nodes, peers) = (pools.as_ptr(), nodes.as_ptr(), peers.as_ptr());
     let (clients, path) = (clients.as_ptr(), path.as_ptr());
-    let members: [(&str, u32, Stand); 6] = [
+    let last_node: Held = |built| match built.dataplane.nodes.contains(LAST_NODE as usize) {
+        true => abi::LIST_CAP as usize,
+        false => 0,
+    };
+    let members: [(&str, u32, Stand, Held); 6] = [
         (
             "pools",
             abi::LIST_CAP,
             Box::new(move |record, count| (record.pools, record.pools_count) = (pools, count)),
+            |built| built.dataplane.pools.len(),
         ),
         (
             "nodes",
             abi::LIST_CAP,
             Box::new(move |record, count| (record.nodes, record.nodes_count) = (nodes, count)),
+            last_node,
         ),
         (
             "peers",
             abi::LIST_CAP,
             Box::new(move |record, count| (record.peers, record.peers_count) = (peers, count)),
+            |built| built.dataplane.peers.len(),
         ),
         (
             "clients",
@@ -313,6 +338,7 @@ fn each_list_and_each_path_is_read_up_to_its_own_cap_and_refused_above_it() {
             Box::new(move |record, count| {
                 (record.clients, record.clients_count) = (clients, count);
             }),
+            |built| built.clients.len(),
         ),
         (
             "hugepage_dir",
@@ -320,18 +346,21 @@ fn each_list_and_each_path_is_read_up_to_its_own_cap_and_refused_above_it() {
             Box::new(move |record, len| {
                 (record.hugepage_dir, record.hugepage_dir_len) = (path, len);
             }),
+            |built| built.dataplane.hugepage_dir.as_os_str().len(),
         ),
         (
             "mappings",
             abi::PATH_CAP,
             Box::new(move |record, len| (record.mappings, record.mappings_len) = (path, len)),
+            |built| built.mappings.as_os_str().len(),
         ),
     ];
-    for (member, cap, stand) in members {
+    for (member, cap, stand, held) in members {
         let mut record = valid.record;
         stand(&mut record, cap);
         // SAFETY: the member stands over storage of one element more than its cap, and every other pointer names storage `valid` holds.
-        assert!(unsafe { build(&record) }.is_some(), "{member} at its cap");
+        let built = unsafe { build(&record) }.unwrap_or_else(|| panic!("{member} at its cap"));
+        assert_eq!(held(&built), cap as usize, "{member} whole at its cap");
         stand(&mut record, cap + 1);
         // SAFETY: as above; the storage holds the element the count above the cap names.
         assert!(

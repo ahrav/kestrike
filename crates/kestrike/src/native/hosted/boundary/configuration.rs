@@ -22,11 +22,11 @@ use crate::storage::{NodeMask, PoolSpec};
 ///
 /// # Safety
 ///
-/// Where `count` is neither zero nor above `cap`, `pointer` is null, off `T`'s alignment, or valid for reads of `count` elements that nothing writes while the returned slice is read.
+/// Where `count` is neither zero nor above `cap`, `pointer` is null, off `T`'s alignment, or points to `count` initialized elements in one allocation, which stays allocated, and which nothing writes, for the whole of the lifetime `'a` the caller gives the returned slice.
 unsafe fn list<'a, T>(pointer: *const T, count: u32, cap: u32) -> Option<&'a [T]> {
     match counted(pointer, count, cap)? {
         0 => Some(&[]),
-        // SAFETY: the pointer is not null and stands on the element's alignment, and by the caller's contract it is valid for reads of this many elements.
+        // SAFETY: the pointer is not null and stands on the element's alignment, and by the caller's contract it points to this many initialized elements in one allocation that stands unwritten for the slice's lifetime.
         count => Some(unsafe { std::slice::from_raw_parts(pointer, count) }),
     }
 }
@@ -42,11 +42,11 @@ unsafe fn path(pointer: *const u8, len: u32) -> Option<PathBuf> {
     Some(PathBuf::from(OsStr::from_bytes(bytes)))
 }
 
-/// The handle's configuration that `record` states, or `None` where the record holds what no configuration can be formed from: a null pointer beside a count or a length that is not zero, a null credential, a count above [`LIST_CAP`], a length above [`PATH_CAP`], a node the mask cannot hold, a number that fits no `usize`, or an enumerator that numbers nothing.
+/// The handle's configuration that `record` states, or `None` where the record holds what no configuration can be formed from: a null pointer beside a count or a length that is not zero, a list pointer off its element's alignment beside such a count, a null credential, a count above [`LIST_CAP`], a length above [`PATH_CAP`], a node the mask cannot hold, a number that fits no `usize`, or an enumerator that numbers nothing.
 ///
 /// # Safety
 ///
-/// Each list of `record` whose count is neither zero nor above its cap is null, off its element's alignment, or valid for reads of its count of elements, each path likewise for its length of bytes, and the credential is null or valid for reads of 32 bytes, all for this call, in which nothing writes them.
+/// Each list of `record` whose count is neither zero nor above its cap is null, off its element's alignment, or points to its count of initialized elements in one allocation, each path likewise for its length of bytes, and the credential is null or points to 32 initialized bytes; all of them stay allocated, and nothing writes them, for this call.
 pub(super) unsafe fn build(record: &abi::Config) -> Option<Config> {
     // SAFETY: the caller's contract, for each of the six reads.
     let (pools, nodes, peers, clients, hugepage_dir, mappings) = unsafe {
@@ -62,7 +62,7 @@ pub(super) unsafe fn build(record: &abi::Config) -> Option<Config> {
     if record.key.is_null() {
         return None;
     }
-    // SAFETY: the credential is not null, and by the caller's contract it is valid for reads of 32 bytes, which have no alignment.
+    // SAFETY: the credential is not null, and by the caller's contract it points to 32 initialized bytes, which have no alignment.
     let key = unsafe { record.key.cast::<[u8; 32]>().read() };
     let pool = |pool: &abi::Pool| {
         Some(PoolSpec {

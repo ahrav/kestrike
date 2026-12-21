@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::super::config_tests::{self, config};
 use super::super::handle::Shell;
@@ -26,13 +26,45 @@ use crate::net::driver::table::Table;
 use crate::net::{AdmissionRefusals, FetchReport, OutcomeCounts};
 use crate::storage::{EngineBudgetExceeded, PoolKind};
 
-/// A value of `T` whose every byte is `0xA5`: what a case stands in an out-parameter ahead of a call, to read back that a refusal wrote nothing.
-fn sentinel<T: Copy>() -> T {
+/// The out-records and words of the calls: integers alone, so every bit pattern is a value of each. The cases build a sentinel of no other type.
+trait Plain: Copy {}
+impl Plain for u64 {}
+impl Plain for StartResult {}
+impl Plain for StopReport {}
+impl Plain for HandleToken {}
+impl Plain for CountersRecord {}
+
+/// A value of `T` whose every byte is `0xA5`: what a case stands in an out-parameter that a call is to write.
+fn sentinel<T: Plain>() -> T {
     let mut value = MaybeUninit::<T>::uninit();
-    // SAFETY: the cases ask for records of integers alone, which take every bit pattern, and the write fills the whole value.
+    // SAFETY: a `Plain` type takes every bit pattern, and the write fills the whole value.
     unsafe {
         value.as_mut_ptr().write_bytes(0xA5, 1);
         value.assume_init()
+    }
+}
+
+/// Storage a `T` fits in, with every byte at `0xA5`, the bytes between a `T`'s members among them: what a case passes as the out-parameter of a call that is to write nothing, read back byte for byte. It stands on the heap as whole words, so no move of this value copies it as a `T`, which would leave the bytes between the members without a value. A whole `T` written there, as a refusal must not, leaves those bytes so, which the interpreter lane reports at the read.
+struct Untouched<T: Plain>(Vec<u64>, std::marker::PhantomData<T>);
+
+/// A word of [`Untouched`] as it is made.
+const UNTOUCHED: u64 = 0xA5A5_A5A5_A5A5_A5A5;
+
+impl<T: Plain> Untouched<T> {
+    fn new() -> Self {
+        assert!(align_of::<T>() <= align_of::<u64>());
+        let words = size_of::<T>().div_ceil(size_of::<u64>());
+        Self(vec![UNTOUCHED; words], std::marker::PhantomData)
+    }
+
+    /// The storage as a call's out-parameter.
+    fn out(&mut self) -> *mut T {
+        self.0.as_mut_ptr().cast()
+    }
+
+    /// Whether every byte stands as [`new`](Self::new) made it.
+    fn untouched(&self) -> bool {
+        self.0.iter().all(|&word| word == UNTOUCHED)
     }
 }
 
@@ -58,6 +90,15 @@ fn bare(
     at_close: impl FnOnce() + Send + 'static,
 ) -> Result<Runtime, StartError> {
     let shell = Shell::new(Table::new(config.entries, config.limits()));
+    polled(shell, release, at_close)
+}
+
+/// [`bare`], over a shell the case made.
+fn polled(
+    shell: Arc<Shell>,
+    release: Release<Infallible>,
+    at_close: impl FnOnce() + Send + 'static,
+) -> Result<Runtime, StartError> {
     spawn(shell, move |shell: &Shell, tell: &mpsc::Sender<Told>| {
         drop(tell.send(Ok(Vec::new())));
         let mut work = Vec::new();
@@ -127,7 +168,17 @@ fn handle_of(runtime: RuntimeToken) -> HandleToken {
 /// The library's own size of the counters' record, as a C caller's `sizeof` gives it.
 const COUNTERS: u32 = size_of::<CountersRecord>() as u32;
 
-/// The guard returns its call's answer, and for a call that panics the type's own value: the panic result of a call that returns a code, zero for the version call. A start whose body panics returns that result through the guard and has written nothing.
+/// A panic's payload that panics again where it is dropped, and counts its drops.
+struct Bomb(Arc<AtomicUsize>);
+
+impl Drop for Bomb {
+    fn drop(&mut self) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        panic!("a payload whose own drop panics");
+    }
+}
+
+/// The guard returns its call's answer, and for a call that panics the type's own value: the panic result of a call that returns a code, zero for the version call. A start whose body panics returns that result through the guard and has written nothing. A payload that panics again in its own drop is dropped once, inside the guard: the second panic reaches no caller.
 #[test]
 fn a_panic_inside_a_call_returns_the_guard_s_value_and_writes_nothing() {
     assert_eq!(calls::guarded(|| OK), OK);
@@ -138,18 +189,32 @@ fn a_panic_inside_a_call_returns_the_guard_s_value_and_writes_nothing() {
     );
     assert_eq!(calls::guarded(|| -> u32 { panic!("a planted panic") }), 0);
     let stated = stated(&config());
-    let mut result = sentinel::<StartResult>();
+    let mut result = Untouched::<StartResult>::new();
     let panicking = |_| panic!("a start that panics");
-    let code = calls::guarded(|| start_over(&stated.record, &mut result, panicking));
+    let code = calls::guarded(|| start_over(&stated.record, result.out(), panicking));
     assert_eq!(code, PANICKED);
-    assert_eq!(result, sentinel());
+    assert!(result.untouched());
+
+    let drops = Arc::new(AtomicUsize::new(0));
+    let bomb = Bomb(Arc::clone(&drops));
+    let code = calls::guarded(move || -> i32 { std::panic::panic_any(bomb) });
+    assert_eq!((code, drops.load(Ordering::SeqCst)), (PANICKED, 1));
+    let bomb = Bomb(Arc::clone(&drops));
+    let panicking = move |_| std::panic::panic_any(bomb);
+    let code = calls::guarded(|| start_over(&stated.record, result.out(), panicking));
+    assert_eq!((code, drops.load(Ordering::SeqCst)), (PANICKED, 2));
+    assert!(result.untouched());
 }
 
 /// The two head words alone, on an allocation of their eight bytes: a read of any other byte of the record is a read outside the allocation, which the interpreter lane reports.
 #[repr(C, align(8))]
 struct Head([u32; 2]);
 
-/// A start whose size or version is not the library's own returns the record's start error, having read the two head words alone, called no start and written nothing.
+/// The two head words on a word's alignment alone: they stand four bytes into an allocation of sixteen whose last four no value holds, so the record's own alignment refuses their address, and a read behind the second word is one the interpreter lane reports.
+#[repr(C, align(8))]
+struct Offset([u32; 3]);
+
+/// A start whose size or version is not the library's own returns the record's start error, having read the two head words alone, called no start and written nothing. That error comes ahead of every other refusal: the same words on a word's alignment alone, beside no result and beside a misplaced one, return it too.
 #[test]
 fn a_start_at_another_size_or_version_reads_the_head_words_alone_and_writes_nothing() {
     let own = size_of::<abi::Config>() as u32;
@@ -162,10 +227,22 @@ fn a_start_at_another_size_or_version_reads_the_head_words_alone_and_writes_noth
     ];
     for (size, version) in others {
         let head = Head([size, version]);
-        let mut result = sentinel::<StartResult>();
-        let code = start_over((&raw const head).cast(), &mut result, unreached);
-        assert_eq!(code, START_CONFIG_RECORD, "size {size}, version {version}");
-        assert_eq!(result, sentinel(), "size {size}, version {version}");
+        let record: *const abi::Config = (&raw const head).cast();
+        let mut result = Untouched::<StartResult>::new();
+        let out = result.out();
+        let offset = Offset([0, size, version]);
+        let words: *const u32 = (&raw const offset).cast();
+        let outs = [
+            (record, out),
+            (words.wrapping_add(1).cast(), out),
+            (record, std::ptr::null_mut()),
+            (record, out.wrapping_byte_add(4)),
+        ];
+        for (record, out) in outs {
+            let code = start_over(record, out, unreached);
+            assert_eq!(code, START_CONFIG_RECORD, "size {size}, version {version}");
+        }
+        assert!(result.untouched(), "size {size}, version {version}");
     }
 }
 
@@ -228,16 +305,36 @@ const UNFORMED: &[Unformed] = &[
     }),
 ];
 
-/// Every argument of a start that the boundary refuses returns the refusal, calls no start and leaves the result as it stood: a null or misplaced record or result, and each record no configuration can be formed from.
+/// A valid record's bytes four bytes into storage on the record's alignment: its head words are the library's own where they stand, and the record's alignment refuses their address.
+#[repr(C, align(8))]
+struct Shifted {
+    _lead: u32,
+    record: [u8; size_of::<abi::Config>()],
+    _tail: u32,
+}
+
+/// Every argument of a start that the boundary refuses returns the refusal, calls no start and leaves the result as it stood: a record pointer that is null or off a word's alignment, a record with the library's own head words that stands off the record's alignment, a null or misplaced result, and each record no configuration can be formed from.
 #[test]
 fn every_refused_argument_of_a_start_calls_no_start_and_writes_nothing() {
     let valid = stated(&config());
     let record: *const abi::Config = &valid.record;
-    let mut result = sentinel::<StartResult>();
-    let out: *mut StartResult = &mut result;
+    let mut result = Untouched::<StartResult>::new();
+    let out = result.out();
+    let mut shifted = Shifted {
+        _lead: 0,
+        record: [0; size_of::<abi::Config>()],
+        _tail: 0,
+    };
+    // SAFETY: both stand in this frame, apart, each of the record's size; the copy moves bytes and reads none as a value.
+    unsafe {
+        record
+            .cast::<u8>()
+            .copy_to_nonoverlapping(shifted.record.as_mut_ptr(), shifted.record.len())
+    };
     let misplaced = [
         (std::ptr::null(), out),
-        (record.wrapping_byte_add(4), out),
+        (record.wrapping_byte_add(1), out),
+        (shifted.record.as_ptr().cast(), out),
         (record, std::ptr::null_mut()),
         (record, out.wrapping_byte_add(4)),
     ];
@@ -250,7 +347,7 @@ fn every_refused_argument_of_a_start_calls_no_start_and_writes_nothing() {
         let code = start_over(&unformed.record, out, unreached);
         assert_eq!(code, REFUSED, "{held}");
     }
-    assert_eq!(result, sentinel());
+    assert!(result.untouched());
 }
 
 /// One scripted process: the latch its starts share, and the starts whose polling thread reached its stages.
@@ -321,9 +418,115 @@ fn grouped() -> Vec<ConfigError> {
         Endpoint::Overflow,
     ];
     let endpoint = endpoint.into_iter().chain(packets.map(Endpoint::Receive));
+    // Each match names every kind of its validator with no catch-all arm, so a later kind stops the cases' build until the lists above hold it.
+    for kind in &arena {
+        match kind {
+            Arena::EmptyNodeMask
+            | Arena::NoPools
+            | Arena::DuplicateKind(_)
+            | Arena::ZeroCount(_)
+            | Arena::ZeroBufferLen(_)
+            | Arena::MisalignedBufferLen { .. }
+            | Arena::BackingOverflow
+            | Arena::BackingTooLarge { .. } => {}
+        }
+    }
+    for kind in &packets {
+        match kind {
+            Packets::Kind | Packets::Layout | Packets::Reserve | Packets::InUse => {}
+        }
+    }
+    let endpoint: Vec<Endpoint> = endpoint.collect();
+    for kind in &endpoint {
+        match kind {
+            Endpoint::NoPeers
+            | Endpoint::RequestSlots
+            | Endpoint::PeerRequests
+            | Endpoint::MissingKind(_)
+            | Endpoint::ReceiveRoom { .. }
+            | Endpoint::Batch
+            | Endpoint::Overflow
+            | Endpoint::Receive(_) => {}
+        }
+    }
     (arena.map(ConfigError::Arena).into_iter())
-        .chain(endpoint.map(ConfigError::Endpoint))
+        .chain(endpoint.into_iter().map(ConfigError::Endpoint))
         .collect()
+}
+
+/// Each enumeration a caller passes in reads back as the member its number names: every pool kind, both page sizes and both no-IOMMU stands go through the numbering and back, each number is one no other member holds, and none is zero. The word behind the last member's, and zero, read as no member.
+#[test]
+fn each_member_a_caller_passes_in_reads_back_from_its_own_number() {
+    use crate::storage::HugepageSize;
+    let pages = [HugepageSize::TwoMiB, HugepageSize::OneGiB];
+    // Names every page size with no catch-all arm, so a later size stops the cases' build until the list above holds it.
+    for size in pages {
+        match size {
+            HugepageSize::TwoMiB | HugepageSize::OneGiB => {}
+        }
+    }
+    let kinds: Vec<u32> = PoolKind::ALL.into_iter().map(abi::pool_kind).collect();
+    for (kind, &number) in PoolKind::ALL.into_iter().zip(&kinds) {
+        assert_eq!(abi::pool_kind_of(number), Some(kind));
+    }
+    let sizes = pages.map(abi::page);
+    for (size, number) in pages.into_iter().zip(sizes) {
+        assert_eq!(abi::page_of(number), Some(size));
+    }
+    let stands = [false, true].map(abi::no_iommu);
+    for (allowed, number) in [false, true].into_iter().zip(stands) {
+        assert_eq!(abi::no_iommu_of(number), Some(allowed));
+    }
+    for numbers in [&kinds[..], &sizes[..], &stands[..]] {
+        let distinct: std::collections::BTreeSet<u32> = numbers.iter().copied().collect();
+        assert_eq!(distinct.len(), numbers.len(), "two members share a number");
+        assert!(!distinct.contains(&0), "zero numbers no member");
+    }
+    let behind = |numbers: &[u32]| numbers.iter().max().expect("a member") + 1;
+    assert_eq!(abi::pool_kind_of(behind(&kinds)), None);
+    assert_eq!(abi::page_of(behind(&sizes)), None);
+    assert_eq!(abi::no_iommu_of(behind(&stands)), None);
+    assert_eq!(abi::pool_kind_of(0), None);
+    assert_eq!(abi::page_of(0), None);
+    assert_eq!(abi::no_iommu_of(0), None);
+}
+
+/// Each bound of the handle's own table, stated as a C record: the start returns the number of the field the handle's own check of the same value names, and writes nothing. The record's build judges no value, so the refusal a C caller reads is the handle's.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn each_refused_field_of_a_record_returns_the_handle_s_number_for_it_and_writes_nothing() {
+    for row in config_tests::ROWS {
+        let mut refused = config();
+        (row.change)(&mut refused);
+        let number = refusal_number(refused.clone());
+        let record = stated(&refused);
+        let mut result = Untouched::<StartResult>::new();
+        let checked = |built: Config| -> Result<Runtime, StartError> {
+            let refusal = built.validate().expect_err(row.bound);
+            Err(StartError::Config(refusal))
+        };
+        let code = start_over(&record.record, result.out(), checked);
+        assert_eq!(code, number, "{}", row.bound);
+        assert!(result.untouched(), "{}", row.bound);
+    }
+}
+
+/// A stop whose polling thread panicked returns the guard's value: the thread's panic comes back through the stop, the token is spent with no report written, a second stop is refused, and the handle given before still answers.
+#[test]
+fn a_stop_whose_polling_thread_panicked_returns_the_guard_s_value_and_spends_its_token() {
+    let runtime = started_behind(proven(), || panic!("a polling thread that panics"));
+    let token = handle_of(runtime);
+    let mut report = Untouched::<StopReport>::new();
+    let code = calls::guarded(|| stop(runtime, report.out()));
+    assert_eq!(code, PANICKED);
+    assert_eq!(stop(runtime, report.out()), REFUSED);
+    assert!(report.untouched());
+    let (mut now, mut record) = (0, sentinel::<CountersRecord>());
+    assert_eq!(now_us(token, &mut now), OK);
+    assert_eq!(counters(token, COUNTERS, &mut record), OK);
 }
 
 /// Each start error has a number of its own. Every refusal of the handle's own table of bounds, and every kind of a validator's refusal that the handle groups under a name, takes the number of the field name the handle's `field` gives it: each of the 23 names has one number and no two names the same one. Each of the nineteen stages has one, and none of them is another kind's number or a result every call returns.
@@ -373,7 +576,7 @@ fn refused_at(stage: Stage) -> StartError {
     StartError::stage(stage, cause, Ok(ReleaseReport::default()), Vec::new())
 }
 
-/// Through the hosted client's start over the scripted stages: a record at another size reads as the record's error with no start called, a configuration the handle refuses as its field's number with no stage reached, and the corrected record then starts in the same process; a second start reads the started number; a refused stage reads its stage's number. Each refusal leaves the result as it stood, and the start that came up writes a token its stop then spends.
+/// Through the hosted client's start over the scripted stages: a record at another size, and one at another version, read as the record's error with no start called, a configuration the handle refuses as its field's number with no stage reached, and the corrected record then starts in the same process; a second start reads the started number; a refused stage reads its stage's number. Each refusal leaves the result as it stood, and the start that came up writes a token its stop then spends. The counters read through the token are the handle's own, ahead of the stop and behind it.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -382,39 +585,43 @@ fn refused_at(stage: Stage) -> StartError {
 fn a_refused_start_returns_its_error_s_number_writes_nothing_and_the_corrected_record_starts() {
     let scene = Scripted::new();
     let start = |config| scene.start(config, None);
-    let mut result = sentinel::<StartResult>();
-    let mut resized = stated(&config());
+    let mut refusal = Untouched::<StartResult>::new();
+    let (mut resized, mut reversioned) = (stated(&config()), stated(&config()));
     resized.record.size += 1;
-    assert_eq!(
-        start_over(&resized.record, &mut result, start),
-        START_CONFIG_RECORD
-    );
+    reversioned.record.version += 1;
+    for record in [&resized.record, &reversioned.record] {
+        let code = start_over(record, refusal.out(), start);
+        assert_eq!(code, START_CONFIG_RECORD);
+    }
     let mut refused = config();
     refused.entries = 0;
     let number = refusal_number(refused.clone());
-    let code = start_over(&stated(&refused).record, &mut result, start);
+    let code = start_over(&stated(&refused).record, refusal.out(), start);
     assert_eq!(code, number, "the handle's refusal of its entries");
     assert_eq!(scene.reached.load(Ordering::SeqCst), 0, "no stage ran");
-    assert_eq!(result, sentinel());
+    assert!(refusal.untouched());
 
     let valid = stated(&config());
+    let mut result = sentinel::<StartResult>();
     assert_eq!(start_over(&valid.record, &mut result, start), OK);
     let runtime = result.runtime;
     assert_ne!(result, sentinel(), "the start wrote its runtime's token");
-    let mut second = sentinel::<StartResult>();
-    assert_eq!(start_over(&valid.record, &mut second, start), START_STARTED);
-    assert_eq!(second, sentinel());
+    let code = start_over(&valid.record, refusal.out(), start);
+    assert_eq!(code, START_STARTED);
+    assert!(refusal.untouched());
 
     // The counters through the boundary are the handle's own, the engine's two reports present once a turn has finished.
     let token = handle_of(runtime);
-    let (mut record, mut now) = (sentinel::<CountersRecord>(), 0);
-    assert_eq!(now_us(token, &mut now), OK);
-    let give_up_us = now + 30_000_000;
-    while record.fetch_present != PRESENT {
+    let mut record = sentinel::<CountersRecord>();
+    let waited = Instant::now();
+    loop {
         assert_eq!(counters(token, COUNTERS, &mut record), OK);
-        assert_eq!(now_us(token, &mut now), OK);
-        assert!(now < give_up_us, "a turn finishes and leaves its report");
-        std::thread::yield_now();
+        if record.fetch_present == PRESENT {
+            break;
+        }
+        let late = waited.elapsed() >= PROMPT;
+        assert!(!late, "a turn finishes and leaves its report");
+        thread::yield_now();
     }
     let own = tables::resolve(token).expect("the token names the handle");
     assert_eq!(record, calls::snapshot(&own.counters()));
@@ -429,27 +636,39 @@ fn a_refused_start_returns_its_error_s_number_writes_nothing_and_the_corrected_r
         outcome: abi::outcome(Outcome::Stopped),
     };
     assert_eq!(report, whole, "the release ran to its end");
+    let mut behind = sentinel::<CountersRecord>();
+    assert_eq!(counters(token, COUNTERS, &mut behind), OK);
+    assert_eq!(behind, calls::snapshot(&own.counters()));
+    assert_eq!(
+        (behind.fetch_present, behind.refusals_present),
+        (PRESENT, PRESENT),
+        "the reports of the last turn stand behind the stop"
+    );
 
     let failing = Scripted::new();
     let stage = bringup::Stage::PortStart;
     let failed = |config| failing.start(config, Some(stage));
     let number = abi::start_error(&refused_at(Stage::Dataplane(stage)));
-    assert_eq!(start_over(&valid.record, &mut second, failed), number);
-    assert_eq!(second, sentinel());
+    let code = start_over(&valid.record, refusal.out(), failed);
+    assert_eq!(code, number);
+    assert!(refusal.untouched());
 }
 
-/// A stop spends its runtime once, and the handle's calls stay behind it. Ahead of the stop the runtime gives its handle's token, the same one at each call, and the clock read through that token stands between two reads of the handle's own clock; a stop with no report to write spends nothing. Behind the stop a second stop and a handle asked of the runtime are refused, each with nothing written, and the clock and the counters still answer through the token taken before, which names the table the handle keeps.
+/// A stop spends its runtime once, and the handle's calls stay behind it. Ahead of the stop the runtime gives its handle's token, the same one at each call, and the clock read through that token stands between two reads of the handle's own clock; a stop with no report to write spends nothing. Behind the stop a second stop and a handle asked of the runtime are refused, each with nothing written, and the clock and the counters still answer through the token taken before: the clock again between two reads of the handle's own, which no fixed answer is.
 #[test]
 fn a_stop_spends_its_runtime_once_and_the_handle_s_calls_stay_behind_it() {
     let runtime = started(proven());
     let token = handle_of(runtime);
     assert_eq!(handle_of(runtime), token);
     let direct = tables::resolve(token).expect("the token names the runtime's handle");
+    let waited = Instant::now();
     let ahead = loop {
         let now_us = direct.now_us();
         if now_us > 0 {
             break now_us;
         }
+        let late = waited.elapsed() >= PROMPT;
+        assert!(!late, "the handle's clock leaves zero");
         std::hint::spin_loop();
     };
     let mut before = 0;
@@ -467,16 +686,20 @@ fn a_stop_spends_its_runtime_once_and_the_handle_s_calls_stay_behind_it() {
     assert_eq!(report.outcome, abi::outcome(Outcome::Stopped));
     assert_eq!((report.held_present, report.held), (ABSENT, 0));
 
-    let mut again = sentinel::<StopReport>();
-    assert_eq!(stop(runtime, &mut again), REFUSED);
-    assert_eq!(again, sentinel());
-    let mut asked = sentinel::<HandleToken>();
-    assert_eq!(handle(runtime, &mut asked), REFUSED);
-    assert_eq!(asked, sentinel());
+    let mut again = Untouched::<StopReport>::new();
+    assert_eq!(stop(runtime, again.out()), REFUSED);
+    assert!(again.untouched());
+    let mut asked = Untouched::<HandleToken>::new();
+    assert_eq!(handle(runtime, asked.out()), REFUSED);
+    assert!(asked.untouched());
 
     let mut after = 0;
     assert_eq!(now_us(token, &mut after), OK);
-    assert!(before <= after, "the clock ran on: {before} then {after}");
+    let latest = direct.now_us();
+    assert!(
+        before <= after && after <= latest,
+        "the clock behind the stop is the handle's own: {before}, {after}, {latest}"
+    );
     let mut record = sentinel::<CountersRecord>();
     assert_eq!(counters(token, COUNTERS, &mut record), OK);
     assert_eq!((record.entries_in_use, record.busy), (0, 0));
@@ -487,7 +710,46 @@ fn a_stop_spends_its_runtime_once_and_the_handle_s_calls_stay_behind_it() {
     );
 }
 
-/// A token that names nothing is refused by every call that takes one, with nothing written: the all-zero token, a slot no runtime holds, and a live runtime's slot at another generation. A null out-parameter is refused the same way.
+/// A handle is kept from its first token, and nothing before it. Of two runtimes, one is stopped with no handle given and one with its handle's token taken: behind the two stops the first one's shell is gone, by the weak reference the case kept from its start, and a handle token forged from that runtime's numbers names nothing; the second one's shell stands, and its clock answers through the token.
+#[test]
+fn a_runtime_stopped_with_no_handle_given_keeps_nothing_behind_its_stop() {
+    let mut shells = Vec::new();
+    let mut started = || {
+        let stated = stated(&config());
+        let mut result = sentinel::<StartResult>();
+        let start = |config: Config| {
+            let shell = Shell::new(Table::new(config.entries, config.limits()));
+            shells.push(Arc::downgrade(&shell));
+            polled(shell, proven(), || {})
+        };
+        assert_eq!(start_over(&stated.record, &mut result, start), OK);
+        result.runtime
+    };
+    let (unasked, asked) = (started(), started());
+    let token = handle_of(asked);
+    let mut report = sentinel::<StopReport>();
+    assert_eq!(stop(unasked, &mut report), OK);
+    assert_eq!(stop(asked, &mut report), OK);
+    assert!(
+        shells[0].upgrade().is_none(),
+        "no handle was given, so the stop dropped the shell"
+    );
+    assert!(
+        shells[1].upgrade().is_some(),
+        "a given handle keeps its shell"
+    );
+    let mut refused = Untouched::<u64>::new();
+    let forged = HandleToken {
+        slot: unasked.slot,
+        generation: unasked.generation,
+    };
+    assert_eq!(now_us(forged, refused.out()), REFUSED);
+    assert!(refused.untouched());
+    let mut now = 0;
+    assert_eq!(now_us(token, &mut now), OK);
+}
+
+/// A token that names nothing is refused by every call that takes one, with nothing written: the all-zero token, a slot no runtime holds, and a live runtime's slot at another generation, one above its own and one that differs from it above its low word alone. A null out-parameter is refused the same way.
 #[test]
 fn a_token_that_names_nothing_and_a_null_out_parameter_are_refused_with_nothing_written() {
     let runtime = started(proven());
@@ -496,24 +758,25 @@ fn a_token_that_names_nothing_and_a_null_out_parameter_are_refused_with_nothing_
         (0, 0),
         (u32::MAX, runtime.generation),
         (runtime.slot, runtime.generation + 1),
+        (runtime.slot, runtime.generation + (1 << 32)),
     ];
     for (slot, generation) in strangers {
         let (runtime, token) = (
             RuntimeToken { slot, generation },
             HandleToken { slot, generation },
         );
-        let mut asked = sentinel::<HandleToken>();
-        assert_eq!(handle(runtime, &mut asked), REFUSED);
-        assert_eq!(asked, sentinel());
-        let mut report = sentinel::<StopReport>();
-        assert_eq!(stop(runtime, &mut report), REFUSED);
-        assert_eq!(report, sentinel());
-        let mut now = sentinel::<u64>();
-        assert_eq!(now_us(token, &mut now), REFUSED);
-        assert_eq!(now, sentinel::<u64>());
-        let mut record = sentinel::<CountersRecord>();
-        assert_eq!(counters(token, COUNTERS, &mut record), REFUSED);
-        assert_eq!(record, sentinel());
+        let mut asked = Untouched::<HandleToken>::new();
+        assert_eq!(handle(runtime, asked.out()), REFUSED);
+        assert!(asked.untouched());
+        let mut report = Untouched::<StopReport>::new();
+        assert_eq!(stop(runtime, report.out()), REFUSED);
+        assert!(report.untouched());
+        let mut now = Untouched::<u64>::new();
+        assert_eq!(now_us(token, now.out()), REFUSED);
+        assert!(now.untouched());
+        let mut record = Untouched::<CountersRecord>::new();
+        assert_eq!(counters(token, COUNTERS, record.out()), REFUSED);
+        assert!(record.untouched());
     }
     assert_eq!(handle(runtime, std::ptr::null_mut()), REFUSED);
     assert_eq!(now_us(token, std::ptr::null_mut()), REFUSED);
@@ -522,23 +785,33 @@ fn a_token_that_names_nothing_and_a_null_out_parameter_are_refused_with_nothing_
     assert_eq!(stop(runtime, &mut report), OK, "the runtime was not spent");
 }
 
-/// The counters' call at another size than the library's own writes nothing, one byte above, one below and zero alike, and the call at the library's own size then writes the snapshot.
+/// Storage of a record's alignment that is shorter than the counters' record: a call that reads or writes the record it was passed, or forms a reference to one, ahead of its test of the size, leaves this allocation, which the interpreter lane reports.
+#[repr(C, align(8))]
+struct Short([u8; 64]);
+
+/// The counters' call at another size than the library's own writes nothing, one byte above, one below and zero alike, and over storage of a smaller size than the record it reads and writes none of it; the call at the library's own size then writes the snapshot.
 #[test]
 fn the_counters_call_at_another_size_writes_nothing_and_the_own_size_then_reads() {
     let runtime = started(proven());
     let token = handle_of(runtime);
-    let mut record = sentinel::<CountersRecord>();
+    let mut refused = Untouched::<CountersRecord>::new();
     for size in [COUNTERS + 1, COUNTERS - 1, 0] {
-        assert_eq!(counters(token, size, &mut record), REFUSED, "size {size}");
-        assert_eq!(record, sentinel(), "size {size}");
+        let code = counters(token, size, refused.out());
+        assert_eq!(code, REFUSED, "size {size}");
+        assert!(refused.untouched(), "size {size}");
     }
+    let mut short = Short([0xA5; 64]);
+    let size = size_of::<Short>() as u32;
+    assert_eq!(counters(token, size, (&raw mut short).cast()), REFUSED);
+    assert!(short.0.iter().all(|&byte| byte == 0xA5));
+    let mut record = sentinel::<CountersRecord>();
     assert_eq!(counters(token, COUNTERS, &mut record), OK);
     assert_ne!(record, sentinel());
     let mut report = sentinel::<StopReport>();
     assert_eq!(stop(runtime, &mut report), OK);
 }
 
-/// A stop's report states what the release left. A release that ran no port stop gives no outcome and holds nothing; a release held at a stage behind the registration's undo, which shows the port's stop proven, gives the stop's outcome and names the stage it is held at. Each stage a release can be held at has a number of its own, and none is zero, so the report names one stage.
+/// A stop's report states what the release left. A release that ran no port stop gives no outcome and holds nothing; a release held at a stage behind the registration's undo, which shows the port's stop proven, gives the stop's outcome and names the stage it is held at; and a release held ahead of the undo, with the port's stop unproven, names its stage beside no outcome: the two presence members are read apart. Each stage a release can be held at has a number of its own, and none is zero, so the report names one stage.
 #[test]
 fn a_stop_s_report_states_an_unproven_stop_and_a_held_stage() {
     let mut report = sentinel::<StopReport>();
@@ -566,6 +839,20 @@ fn a_stop_s_report_states_an_unproven_stop_and_a_held_stage() {
     };
     assert_eq!(report, at_the_close);
 
+    let unproven_and_held = started(Err(Held {
+        stage: ReleaseStage::ReceivePool,
+        cause: Cause::Expired,
+        ran: vec![ReleaseStage::PortStop],
+    }));
+    assert_eq!(stop(unproven_and_held, &mut report), OK);
+    let at_a_pool = StopReport {
+        outcome_present: ABSENT,
+        held_present: PRESENT,
+        held: abi::release_stage(ReleaseStage::ReceivePool),
+        outcome: 0,
+    };
+    assert_eq!(report, at_a_pool);
+
     let stages = [
         ReleaseStage::PortBack,
         ReleaseStage::CallerStop,
@@ -580,6 +867,23 @@ fn a_stop_s_report_states_an_unproven_stop_and_a_held_stage() {
         ReleaseStage::ViewDrop,
         ReleaseStage::ArenaRelease,
     ];
+    // Names every stage with no catch-all arm, so a later stage stops the cases' build until the list above holds it.
+    for stage in stages {
+        match stage {
+            ReleaseStage::PortBack
+            | ReleaseStage::CallerStop
+            | ReleaseStage::PortStop
+            | ReleaseStage::ReceivePool
+            | ReleaseStage::HeaderPool
+            | ReleaseStage::PayloadPool
+            | ReleaseStage::Undo
+            | ReleaseStage::PortClose
+            | ReleaseStage::CallerDetach
+            | ReleaseStage::EnvironmentFinish
+            | ReleaseStage::ViewDrop
+            | ReleaseStage::ArenaRelease => {}
+        }
+    }
     let numbers: std::collections::BTreeSet<u32> =
         stages.into_iter().map(abi::release_stage).collect();
     assert_eq!(numbers.len(), stages.len(), "two stages share a number");
@@ -619,85 +923,111 @@ fn the_clock_and_the_counters_answer_while_a_stop_waits_on_its_thread() {
     reading.join().expect("the reading thread ends");
 }
 
-/// The counters' record holds each counter in the member of its name: every counter of the handle and of the engine's two reports holds a number no other holds, and the record holds that number under the same name. Absent reports read absent, by the presence member's own value and never by a zero.
+/// A number above every 32-bit one, so a counter that lost its high half on the way reads another value.
+const WIDE: u64 = 1 << 32;
+
+/// The counters' record holds each counter in the member of its name: every counter of the handle and of the engine's two reports holds a number no other holds, each above the 32-bit ones, and the record holds that number under the same name. An absent report reads absent by its own presence member, whatever the other report is, and its members read zero.
 #[test]
 fn a_snapshot_holds_each_counter_in_the_member_of_its_name() {
     let counters = Counters {
         fetch: Some(FetchReport {
-            get_retries: 4,
-            ack_retries: 5,
-            gap_acks: 6,
-            parked_answers: 7,
-            reordered: 8,
-            dropped: 9,
-            data_pressure: 10,
+            get_retries: WIDE + 4,
+            ack_retries: WIDE + 5,
+            gap_acks: WIDE + 6,
+            parked_answers: WIDE + 7,
+            reordered: WIDE + 8,
+            dropped: WIDE + 9,
+            data_pressure: WIDE + 10,
             outcomes: OutcomeCounts {
-                complete: 11,
-                missing: 12,
-                pressure: 13,
-                failed: 14,
-                incomplete: 15,
-                timed_out: 16,
-                cancelled: 17,
-                session_ended: 18,
+                complete: WIDE + 11,
+                missing: WIDE + 12,
+                pressure: WIDE + 13,
+                failed: WIDE + 14,
+                incomplete: WIDE + 15,
+                timed_out: WIDE + 16,
+                cancelled: WIDE + 17,
+                session_ended: WIDE + 18,
             },
-            gets_per_datagram: std::array::from_fn(|at| 100 + at as u64),
-            first_send_us: 19,
-            first_sends: std::array::from_fn(|at| 200 + at as u64),
+            gets_per_datagram: std::array::from_fn(|at| WIDE + 100 + at as u64),
+            first_send_us: WIDE + 19,
+            first_sends: std::array::from_fn(|at| WIDE + 200 + at as u64),
         }),
         refusals: Some(AdmissionRefusals {
-            no_session: 20,
-            receive_pressure: 21,
-            request_pressure: 22,
-            unrouted: 23,
+            no_session: WIDE + 20,
+            receive_pressure: WIDE + 21,
+            request_pressure: WIDE + 22,
+            unrouted: WIDE + 23,
         }),
-        entries_in_use: 1,
-        busy: 2,
-        late_results: 3,
+        entries_in_use: WIDE + 1,
+        busy: WIDE + 2,
+        late_results: WIDE + 3,
     };
-    let record = CountersRecord {
-        entries_in_use: 1,
-        busy: 2,
-        late_results: 3,
-        fetch_get_retries: 4,
-        fetch_ack_retries: 5,
-        fetch_gap_acks: 6,
-        fetch_parked_answers: 7,
-        fetch_reordered: 8,
-        fetch_dropped: 9,
-        fetch_data_pressure: 10,
-        fetch_complete: 11,
-        fetch_missing: 12,
-        fetch_pressure: 13,
-        fetch_failed: 14,
-        fetch_incomplete: 15,
-        fetch_timed_out: 16,
-        fetch_cancelled: 17,
-        fetch_session_ended: 18,
-        fetch_gets_per_datagram: [100, 101, 102, 103, 104, 105, 106, 107],
-        fetch_first_send_us: 19,
-        fetch_first_sends: std::array::from_fn(|at| 200 + at as u64),
-        refusals_no_session: 20,
-        refusals_receive_pressure: 21,
-        refusals_request_pressure: 22,
-        refusals_unrouted: 23,
-        fetch_present: PRESENT,
+    // SAFETY: the record is integers alone, and zero is a value of each.
+    let nothing: CountersRecord = unsafe { std::mem::zeroed() };
+    let quiet = CountersRecord {
+        entries_in_use: WIDE + 1,
+        busy: WIDE + 2,
+        late_results: WIDE + 3,
+        fetch_present: ABSENT,
+        refusals_present: ABSENT,
+        ..nothing
+    };
+    let refusals_alone = CountersRecord {
+        refusals_no_session: WIDE + 20,
+        refusals_receive_pressure: WIDE + 21,
+        refusals_request_pressure: WIDE + 22,
+        refusals_unrouted: WIDE + 23,
         refusals_present: PRESENT,
+        ..quiet
     };
-    assert_eq!(calls::snapshot(&counters), record);
-
-    let quiet = Counters {
-        fetch: None,
-        refusals: None,
-        ..counters
+    let fetch_alone = CountersRecord {
+        fetch_get_retries: WIDE + 4,
+        fetch_ack_retries: WIDE + 5,
+        fetch_gap_acks: WIDE + 6,
+        fetch_parked_answers: WIDE + 7,
+        fetch_reordered: WIDE + 8,
+        fetch_dropped: WIDE + 9,
+        fetch_data_pressure: WIDE + 10,
+        fetch_complete: WIDE + 11,
+        fetch_missing: WIDE + 12,
+        fetch_pressure: WIDE + 13,
+        fetch_failed: WIDE + 14,
+        fetch_incomplete: WIDE + 15,
+        fetch_timed_out: WIDE + 16,
+        fetch_cancelled: WIDE + 17,
+        fetch_session_ended: WIDE + 18,
+        fetch_gets_per_datagram: [100, 101, 102, 103, 104, 105, 106, 107].map(|count| WIDE + count),
+        fetch_first_send_us: WIDE + 19,
+        fetch_first_sends: std::array::from_fn(|at| WIDE + 200 + at as u64),
+        fetch_present: PRESENT,
+        ..quiet
     };
-    let record = calls::snapshot(&quiet);
-    assert_eq!(
-        (record.fetch_present, record.refusals_present),
-        (ABSENT, ABSENT)
-    );
-    assert_eq!(
-        (record.entries_in_use, record.busy, record.late_results),
-        (1, 2, 3)
-    );
+    let both = CountersRecord {
+        refusals_no_session: WIDE + 20,
+        refusals_receive_pressure: WIDE + 21,
+        refusals_request_pressure: WIDE + 22,
+        refusals_unrouted: WIDE + 23,
+        refusals_present: PRESENT,
+        ..fetch_alone
+    };
+    let (fetch, refusals) = (counters.fetch, counters.refusals);
+    let rows = [
+        (fetch, refusals, both),
+        (fetch, None, fetch_alone),
+        (None, refusals, refusals_alone),
+        (None, None, quiet),
+    ];
+    for (fetch, refusals, record) in rows {
+        let stated = Counters {
+            fetch,
+            refusals,
+            ..counters
+        };
+        let (fetch, refusals) = (fetch.is_some(), refusals.is_some());
+        assert_eq!(
+            calls::snapshot(&stated),
+            record,
+            "the fetch report present: {fetch}; the refusals: {refusals}"
+        );
+    }
 }
