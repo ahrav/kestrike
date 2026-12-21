@@ -440,6 +440,7 @@ pub struct Plan {
     /// step for such an entry, and `ZoneLoop::actuate` reports each of these with `Alarm(Binding)`, the line that
     /// names the entry's host, and runs nothing for it.
     pub refused: Vec<Step>,
+    /// Each `End` in `Plan::capped` yields an `Alarm(EntryCap)` verdict.
     pub capped: Vec<Step>,
     pub relisted: Vec<Step>,
     pub shards: Vec<ShardPlan>,

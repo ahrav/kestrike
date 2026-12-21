@@ -8,8 +8,8 @@
 //! tick's request bound is its survey's reads and, for each step it logs, that step kind's row of the step table
 //! ([`Tick::allowed`]), so the steps a tick logs have a second record: the outcomes its actuation returned, one row
 //! each in the reconcilers' log (`ReconLog::outcomes`). `oracles::unplanned` compares the steps of the ticks of one
-//! round and actor, each tick's followed by its refused `End`s, in log order, with that round's and actor's rows:
-//! a plan's refused `End` ([`Tick::refused`]) is a row with no step, which the bound grants no request.
+//! round and actor, each tick's followed by its alarm-only rows, in log order, with that round's and actor's rows:
+//! an alarm-only row ([`Tick::refused`]) contributes zero requests to the tick's bound.
 //! Before the windows, `oracles::degraded` judges the run's cell when its scenario is a restart, takeover or
 //! successive cell (`restarting`, `successive`), and returns that cell's first failed rule. `hosts::expected` reads
 //! each scenario's witnesses from the function of its judgment: `oracles::plane_witnesses`,
