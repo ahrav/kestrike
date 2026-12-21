@@ -8,6 +8,7 @@ use std::io;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use super::{
     File, Place, Places, Provision, Signs, Unplaced, Unprovisioned, identity, lab_assignment,
@@ -17,6 +18,7 @@ use crate::bind::mappings_tests::sample;
 use crate::bind::record_step::{RecordStep, Scripted, scripted_run};
 use crate::bind::{DeviceKind, Host, Mappings, OwnerLock, PROCFS_USER, identity_reach};
 use crate::entropy::EntropyError;
+use crate::exact_child::{self, ExactChild, Outcome};
 use crate::failover::admission::{AdmissionError, admit};
 use crate::failover::assignment::{Assignment, AssignmentError};
 use crate::failover::records::Reach;
@@ -783,6 +785,85 @@ fn each_file_is_staged_closed_and_empty_ahead_of_its_first_byte_the_key_file_fir
         .map(|(name, place)| (OsString::from(name), regular, fs::read(place).unwrap()))
         .into();
     assert_eq!(*staged.borrow(), expected);
+}
+
+/// `CUT_CASE` must match the full test name because `ExactChild` passes it to `--exact`.
+const CUT_CASE: &str = "host::provision::tests::a_provision_that_exits_behind_a_staging_link_under_a_mask_that_clears_the_owner_s_read_bit_leaves_mode_0600_and_the_next_provision_completes";
+const CUT_CONF: &str = "KESTRIKE_PROVISION_CUT_CONF";
+const CUT_STATE: &str = "KESTRIKE_PROVISION_CUT_STATE";
+/// `CUT_AT` selects the rename where the child exits, counting from 1.
+const CUT_AT: &str = "KESTRIKE_PROVISION_CUT_AT";
+/// A child that reaches its cut exits with this status. A child whose case fails exits with libtest's 101.
+const CUT_STATUS: i32 = 86;
+
+/// If the child exits after linking the staging file and before renaming it, umask 0400 still leaves a
+/// regular file with mode 0600 and a link count of 1.
+#[test]
+fn a_provision_that_exits_behind_a_staging_link_under_a_mask_that_clears_the_owner_s_read_bit_leaves_mode_0600_and_the_next_provision_completes()
+ {
+    if exact_child::is_child(CUT_CASE) {
+        exact_child::report(&exact_child::entered(CUT_CASE));
+        let env = |key: &str| std::env::var(key).unwrap_or_else(|_| panic!("{key} is set"));
+        let conf = PathBuf::from(env(CUT_CONF));
+        let at: usize = env(CUT_AT).parse().expect("the rename's number");
+        let config = Config::load(&conf).expect("the parent's configuration");
+        let provision = Provision::admitted(&conf, &config, &Host::system()).expect("the places");
+        let lock = OwnerLock::acquire(Path::new(&env(CUT_STATE))).expect("the state lock");
+        // SAFETY: `umask` reads no memory, and this child runs this one case.
+        unsafe { libc::umask(0o400) };
+        let mut renames = 0;
+        let observe = move |step| {
+            renames += usize::from(step == RecordStep::Rename);
+            if step == RecordStep::Rename && renames == at {
+                // SAFETY: `_exit` bypasses the writer's cleanup, leaving the staging file linked.
+                unsafe { libc::_exit(CUT_STATUS) }
+            }
+        };
+        let (ended, _) = scripted_run(&[], observe, || provision.written(&lock, HOST, draws()));
+        panic!("the provision passed rename {at}: {ended:?}");
+    }
+    let cuts = [
+        ("host.key.tmp", "2", [false, true, true]),
+        ("assignment.tmp", "3", [false, false, true]),
+    ];
+    for (staged, at, wrote) in cuts {
+        let rig = Rig::new();
+        let (provision, _) = rig.provision();
+        let (conf, state) = (rig.files.path("owner.conf"), rig.state.path(""));
+        let env = [
+            (CUT_CONF, conf.to_str().unwrap()),
+            (CUT_STATE, state.to_str().unwrap()),
+            (CUT_AT, at),
+        ];
+        let child = ExactChild::spawn(CUT_CASE, &env).expect("the child starts");
+        let outcome = child.finish(Instant::now() + Duration::from_secs(60));
+        let cut = |outcome: &Outcome| match outcome {
+            Outcome::Failed { status, .. } => status.code() == Some(CUT_STATUS),
+            _ => false,
+        };
+        assert!(
+            cut(&outcome),
+            "{staged}: the child exits at its cut: {outcome:?}"
+        );
+        let left = fs::symlink_metadata(rig.state.path(staged))
+            .map(|meta| (meta.is_file(), meta.mode() & 0o7777, meta.nlink()))
+            .map_err(|error| error.kind());
+        let lock = rig.lock();
+        let again = provision.written(&lock, HOST, draws());
+        let mut stages: Vec<OsString> = fs::read_dir(&state)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .filter(|name| name.to_str().is_some_and(|name| name.ends_with(".tmp")))
+            .collect();
+        stages.sort();
+        assert_eq!(
+            (left, again, stages),
+            (Ok((true, 0o600, 1)), Ok(wrote), Vec::new()),
+            "{staged}: the staging file the cut left, the next provision, the staging files behind it"
+        );
+        lock.verified_assignment()
+            .expect("the host key verifies the assignment");
+    }
 }
 
 /// ONLY-WHEN-ABSENT at the publication itself, for `file`, whose publication is the provision's rename
