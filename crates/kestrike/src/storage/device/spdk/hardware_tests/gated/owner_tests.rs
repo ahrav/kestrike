@@ -2125,7 +2125,7 @@ fn clock_ended(setup: &Setup, rig: &Sim<'_>, tenured: &Tenured, what: &str) -> b
     let start = record(setup, "cell-gated.1");
     let first = &start["first_publish"];
     assert!(
-        first.is_null() || first["cause"] == "time-ceiling",
+        first.is_null() || first["cause"] == "cold-open",
         "{what}: {start}"
     );
     let turn = &first["turn_us"];
@@ -4184,7 +4184,7 @@ fn a_publish_the_store_names_at_the_end_of_a_refused_open_is_recorded_in_the_sta
     let named = shard_record(&setup).checkpoint.expect("a named checkpoint");
     let start = record(&setup, "cell-gated.1");
     let first = &start["first_publish"];
-    assert_eq!(first["cause"], "time-ceiling", "{start}");
+    assert_eq!(first["cause"], "cold-open", "{start}");
     assert!(
         first["turn_us"].as_u64().is_some_and(|turn| turn > 0),
         "{start}"
@@ -4939,7 +4939,7 @@ fn a_publish_first_read_behind_a_failed_clock_is_recorded_with_no_turn_beside_a_
     let start = record(&setup, "cell-gated.1");
     assert_eq!(
         start["first_publish"],
-        serde_json::json!({"cause": "time-ceiling", "turn_us": null})
+        serde_json::json!({"cause": "cold-open", "turn_us": null})
     );
     assert_eq!(record(&setup, "cell-open.1")["open"], "refused");
 
