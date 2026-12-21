@@ -4566,6 +4566,48 @@ fn a_service_call_that_latches_the_loss_across_the_bound_keeps_both_in_the_refus
     assert!(stamps.borrow().is_empty(), "each stamp was read once");
 }
 
+/// PAGE: the reason of a reading that did not return holds a failure of the driver only where the driver
+/// has latched the loss of its device and its latest reading is the request's own, under the next number.
+/// A page command that ends across the bound with the status of an invalid field leaves the driver running:
+/// the reason is the timeout alone, and the reading hands its line on. Where the lost driver's failure for
+/// the request is followed, at the clock's read across the bound, by two readings the case did not ask, an
+/// injected control, the latest reading is number 3 behind number 0 and answers no request of the case: the
+/// reason is the timeout alone, and the run's reading refuses with that line.
+#[test]
+fn a_timeout_s_reason_holds_the_lost_driver_s_failure_for_the_request_alone() {
+    let line = "{\"page\":\"open\",\"state\":\"unanswered\",\"failed\":\"the reading asked at 5 did not return inside 1000000 microseconds\"}";
+    {
+        let (arena, mut disk) = scripted("late-field", 256 << 10);
+        SCRIPT.with_borrow_mut(|script| script.admin_status.push_back(0x0002 << 1));
+        let (mut rig, mut pages) = paged_rig(&mut disk, &arena);
+        let stamps = RefCell::new(vec![5, 6, 1_000_005]);
+        let clock = || stamps.borrow_mut().remove(0);
+        let read = rig.reading(&mut pages, ("read", "open"), &clock);
+        assert_eq!(read, Ok(format!("{line}\n")));
+        let latest = pages.handle.latest().map(|reading| reading.sequence);
+        assert_eq!((pages.silent, latest), (Some(0), Some(1)));
+    }
+    let (arena, mut disk) = scripted("late-stray", 256 << 10);
+    SCRIPT.with_borrow_mut(|script| script.admin_rc.push_back(-libc::ENXIO));
+    let (mut rig, mut pages) = paged_rig(&mut disk, &arena);
+    let (other, stamps) = (pages.handle.clone(), RefCell::new(vec![5, 6, 1_000_005]));
+    let clock = || {
+        let stamp = stamps.borrow_mut().remove(0);
+        for _ in 0..if stamp > 6 { 2 } else { 0 } {
+            other.0.publish(Err(StatisticsFailure::DeviceGone(None)));
+        }
+        stamp
+    };
+    assert_eq!(
+        rig.reading(&mut pages, ("read", "open"), &clock),
+        Err(format!(
+            "the driver's device is lost behind the open reading of the part read, which reads {line}"
+        ))
+    );
+    let latest = pages.handle.latest().map(|reading| reading.sequence);
+    assert_eq!((pages.silent, latest), (Some(0), Some(3)));
+}
+
 /// PAGE: a reading or a look that finds the driver's device lost ends the run between two parts. The admin
 /// poll of the first page command fails with the code 6, which turns the driver gone. On a rig the reading
 /// is written with that reason, as `lost`, and the run's own reading of the same boundary refuses with the
@@ -4958,6 +5000,9 @@ fn a_device_lost_behind_a_quiet_boundary_ends_the_run_at_the_next_part_s_first_s
     let text = String::from_utf8(out.text).unwrap();
     let named: Vec<_> = parts(&text).into_iter().map(|part| part.name).collect();
     assert_eq!(named, ["open"]);
+    // The file holds no line of `read-1`, its look among them: it ends with the open part's close reading.
+    let tail = text.lines().last().unwrap();
+    assert!(!text.contains("page_look") && tail.starts_with("{\"page\":\"close\","));
     let reasons: Vec<_> = readings(&text)
         .iter()
         .map(|page| page["failed"].as_str().unwrap().to_owned())
@@ -5020,6 +5065,9 @@ fn a_device_lost_behind_a_reading_out_of_sequence_ends_the_run_at_the_next_part_
     let text = String::from_utf8(out.text).unwrap();
     let named: Vec<_> = parts(&text).into_iter().map(|part| part.name).collect();
     assert_eq!(named, ["open"]);
+    // The file holds no line of `read-1`, its look among them: it ends with the open part's close reading.
+    let tail = text.lines().last().unwrap();
+    assert!(!text.contains("page_look") && tail.starts_with("{\"page\":\"close\","));
     let stated = |page: &serde_json::Value, member: &str| page[member].as_str().unwrap().to_owned();
     let read: Vec<_> = readings(&text)
         .iter()

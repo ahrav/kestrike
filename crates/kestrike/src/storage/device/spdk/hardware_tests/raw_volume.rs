@@ -1459,7 +1459,9 @@ impl<D: Disk> Rig<'_, '_, D> {
     /// published at a read below [`PAGE_BOUND_US`] behind its request is written as one that did not return,
     /// one that the call across the bound published among them, since a service call can last as long as the
     /// device takes. Where that call also latched the loss of the driver's device, the reason keeps the
-    /// timeout and states behind it the failure the driver published for the request. A reading the driver
+    /// timeout and states behind it the failure the driver published for the request, which is the latest
+    /// reading under the next number: behind a page, on a running driver or under a later number the reason
+    /// is the timeout alone. A reading the driver
     /// publishes under another sequence number than the next shows a publication the case did not ask, and
     /// is written as out of sequence. The branch is a check on that number alone: it reads no page of the
     /// other publication and says nothing of who asked it, and the case's own command can then
@@ -1502,9 +1504,11 @@ impl<D: Disk> Rig<'_, '_, D> {
                 pages.silent = Some(before);
                 // The call across the bound can be the one in which the driver latched the loss of its device
                 // and published its failure for this request: the reason then holds that failure behind the
-                // timeout, which the bound still judges first.
+                // timeout, which the bound still judges first. The failure is the request's under the next
+                // number alone: a latest reading under a later number is a publication the case did not ask.
                 let failed = pages.handle.latest();
-                let failed = failed.filter(|reading| reading.sequence > before && self.disk.lost());
+                let failed =
+                    failed.filter(|reading| reading.sequence == before + 1 && self.disk.lost());
                 let failed = failed.and_then(|reading| reading.outcome.err());
                 let failed = failed.map_or_else(String::new, |failure| {
                     format!(", and {}", unread(failure).1)
