@@ -301,7 +301,9 @@
   halt read ahead of it, halts `takeover` whatever the target's entry reports, and a tick under a standing halt
   takes the target as the shard's owner and compares nothing. Beside that comparison the gate
   grades the target's entry there as [step 4](#step-4-verify-the-target-serves)'s Deviation states. The grade halts
-  `takeover` and keeps the slot where the entry reads `entries.recovery.kind` `takeover`. Where the entry reads no
+  `takeover` and keeps the slot where the entry reads `entries.recovery.kind` `takeover`, other than on an entry
+  that matches the held-load form in the Target proof of [RB-hold-device](RB-hold-device.md) step D1, which gives
+  no takeover grade whatever its recovery kind. Where the entry reads no
   kind, or the `restart` or `lineage` of a restart the target ran after its takeover, the grade halts nothing and
   releases nothing: no entry of this history gives step 4's condition 6, so the action still ends by the approved
   `Abandon`.
@@ -482,7 +484,9 @@
   6. on that tick or an earlier one, the gate read the shard record at the admitted generation and at exactly
      `E + 2`, naming the target owner, with a fresh report of the target that held its entry for the shard and its
      active volume at that tenure with `entries.recovery.kind` `lineage` and `entries.recovery.outcome` `completed`
-     (`recovered` in `failover/rollout/grade.rs`). The gate keeps this reading and the one of condition 2 once a
+     (`recovered` in `failover/rollout/grade.rs`); an entry that matches the held-load form in the Target proof
+     of [RB-hold-device](RB-hold-device.md) step D1 gives no such reading, whatever its recovery kind. The gate
+     keeps this reading and the one of condition 2 once a
      tick made them (`Latched` in `failover/rollout/gate.rs`), so the release may come on a later tick, where the
      record stands above `E + 2` and the entry reports the target's later restart.
 
@@ -559,7 +563,9 @@
   The target serves at `E + 1` without its own bump: the gate grades it `Takeover`; escalate.
   The target's entry at the record's tenure reads `entries.recovery.kind` `takeover`, at `E + 1` or above: the
   target holds the shard by a takeover, not by the transfer, and the gate grades it `Takeover` and keeps the action's
-  slot; escalate. A record at `E + 2` with this reading is an owner that restarted on its own tenure, for one after
+  slot, other than on an entry that matches the held-load form in the Target proof of
+  [RB-hold-device](RB-hold-device.md) step D1, which gives no takeover grade whatever its recovery kind; escalate.
+  A record at `E + 2` with this reading is an owner that restarted on its own tenure, for one after
   a transfer write that did not commit (step 3), and was then lost: its named standby, the target, took the shard
   over. Where the gate read that owner's `restarting-transfer-refused` for the operation or its record at
   `E + 1`, the owner change itself halts `takeover` as step 3's Deviation states, whatever the target's entry

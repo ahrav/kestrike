@@ -1028,7 +1028,7 @@
    "document": "docs/runbooks/failover/RB-blocker.md",
    "region": [{"step": "3", "field": "Action"}],
    "order": ["| none, with `entries.metadata` `unloadable` | | The recovery guide `RB-route-recovery`, row `load-refused`",
-             "| none, with `entries.phase` held and `entries.metadata` `collided` or `metadata-failed` | | [Unsupported volume format](#a-volume-whose-stored-format-this-build-refuses), its paragraph on the two endings that name no refusal: the final entry of a bring-up held on a warm load that ended so behind its stage's account. It reads no `entries.load_refusal` and carries the account `entries.retention`. Escalate to `{escalation_owner}` with `entries.metadata` and the account. The planner names no `DeviceFailureHold` for this entry, so the row below does not take it. |",
+             "| none, with `entries.metadata` `collided` or `metadata-failed`, no `entries.load_refusal` and otherwise the held-load form in the Target proof of [RB-hold-device](RB-hold-device.md) step D1 | | [Unsupported volume format](#a-volume-whose-stored-format-this-build-refuses), its paragraph on the two endings that name no refusal: the final entry of a bring-up held on a warm load that ended so behind its stage's account. It reads no `entries.load_refusal` and carries the account `entries.retention`. Escalate to `{escalation_owner}` with `entries.metadata` and the account. The planner names no `DeviceFailureHold` for this entry. Where the shard's row reads that blocker beside it, another attached host's device hold raises it: follow [RB-hold-device](RB-hold-device.md#step-d1-read-the-hold) for that host as well. |",
              "| none, with `entries.phase` held and the blocker `DeviceFailureHold` "]},
   {"case": "a_committed_hold_on_a_collided_or_metadata_failed_load_hands_over_its_account",
    "document": "docs/runbooks/failover/RB-blocker.md",
@@ -1149,7 +1149,7 @@
   {"case": "a_committed_hold_on_a_collided_or_metadata_failed_load_hands_over_its_account",
    "document": "docs/runbooks/failover/RB-hold-device.md",
    "region": [{"step": "D1", "field": "Action"}],
-   "in": ["A label `unsupported`, `format-mismatch`, `slot-unreadable`, `unloadable`, `collided`, `metadata-failed` or `fault`, or `foreign-format` on an entry that requests no retirement, routes by RB-blocker step 3."]},
+   "in": ["A label `unsupported`, `format-mismatch`, `slot-unreadable`, `unloadable` or `fault`, a label `collided` or `metadata-failed` on an entry that matches the final held-load form in the Target proof, or `foreign-format` on an entry that requests no retirement, routes by RB-blocker step 3."]},
   {"case": "a_committed_hold_on_a_collided_or_metadata_failed_load_hands_over_its_account",
    "document": "docs/runbooks/failover/RB-hold-device.md",
    "region": [{"step": "D1", "field": "Expected invariant"}],
@@ -1157,5 +1157,9 @@
   {"case": "a_committed_hold_on_a_collided_or_metadata_failed_load_hands_over_its_account",
    "document": "docs/runbooks/failover/RB-blocker.md",
    "region": [{"step": "H1", "field": "Target proof"}],
-   "in": ["the host part's `health` reads `unhealthy`, or, where the owner entry matches the held-load form in the Target proof of [RB-hold-device](RB-hold-device.md) step D1, reads as [the paragraph on the health bit](#a-volume-whose-stored-format-this-build-refuses) states."]}
+   "in": ["the host part's `health` reads `unhealthy`, or, where the owner entry matches the held-load form in the Target proof of [RB-hold-device](RB-hold-device.md) step D1, reads as [the paragraph on the health bit](#a-volume-whose-stored-format-this-build-refuses) states."]},
+  {"case": "a_committed_hold_on_a_collided_or_metadata_failed_load_hands_over_its_account",
+   "document": "docs/runbooks/failover/RB-blocker.md",
+   "region": [{"step": "2", "field": "Action"}],
+   "in": ["Where `entries.metadata` reads `collided` or `metadata-failed`, read as well each further field that the held-load form in the Target proof of [RB-hold-device](RB-hold-device.md) step D1 names: step 3's row for those labels matches that whole form."]}
 ]}

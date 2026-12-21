@@ -219,7 +219,10 @@ status), in either case built from the same process's recovery status for this v
 - **Action:** read that host's entry for the shard: `entries.recovery.kind`, `.outcome`, `.check`, `.store`,
   `.next`, `.attempts`, `.age_us`, and `entries.phase`, `entries.ended`, `entries.hold`, `entries.withdrawal`,
   `entries.flip`, `entries.metadata` and `entries.load_refusal`
-  ([reading a host report](README.md#reading-a-host-report)); step 3's rows match on each of them.
+  ([reading a host report](README.md#reading-a-host-report)); step 3's rows match on each of them. Where
+  `entries.metadata` reads `collided` or `metadata-failed`, read as well each further field that the held-load form
+  in the Target proof of [RB-hold-device](RB-hold-device.md) step D1 names: step 3's row for those labels matches
+  that whole form.
 - **Expected invariant:** `entries.recovery.check` names one check of `restart::Check`, `takeover::Check` or
   `fresh::Check`, or is absent in three cases. While `entries.recovery.outcome` reads `running`: a check describes
   a refused attempt, and the entry `recovery-stuck` fires on is still running; step 3's last row routes it by its
@@ -278,7 +281,7 @@ status), in either case built from the same process's recovery status for this v
   | none, with `entries.ended` `fault` | | [Unsupported volume format](#a-volume-whose-stored-format-this-build-refuses): step M1 tells a refused root area from the other setup faults. |
   | none, with `entries.metadata` `unloadable` and `entries.load_refusal` `stale-write` | | [Unsupported volume format](#a-volume-whose-stored-format-this-build-refuses): step M1 tells a warm load over a volume an earlier build formatted from a stale write on a slot of a volume this build formatted. A refusal the cold fallback covers reopens cold at the next incarnation ([the cold fallback](#the-cold-fallback-behind-an-unloadable-warm-load)). |
   | none, with `entries.metadata` `unloadable` | | The recovery guide `RB-route-recovery`, row `load-refused`: escalate to `{escalation_owner}` with `entries.load_refusal`. A refusal the cold fallback covers reopens cold at the next incarnation ([the cold fallback](#the-cold-fallback-behind-an-unloadable-warm-load)), so read the owner's next entry before the escalation. |
-  | none, with `entries.phase` held and `entries.metadata` `collided` or `metadata-failed` | | [Unsupported volume format](#a-volume-whose-stored-format-this-build-refuses), its paragraph on the two endings that name no refusal: the final entry of a bring-up held on a warm load that ended so behind its stage's account. It reads no `entries.load_refusal` and carries the account `entries.retention`. Escalate to `{escalation_owner}` with `entries.metadata` and the account. The planner names no `DeviceFailureHold` for this entry, so the row below does not take it. |
+  | none, with `entries.metadata` `collided` or `metadata-failed`, no `entries.load_refusal` and otherwise the held-load form in the Target proof of [RB-hold-device](RB-hold-device.md) step D1 | | [Unsupported volume format](#a-volume-whose-stored-format-this-build-refuses), its paragraph on the two endings that name no refusal: the final entry of a bring-up held on a warm load that ended so behind its stage's account. It reads no `entries.load_refusal` and carries the account `entries.retention`. Escalate to `{escalation_owner}` with `entries.metadata` and the account. The planner names no `DeviceFailureHold` for this entry. Where the shard's row reads that blocker beside it, another attached host's device hold raises it: follow [RB-hold-device](RB-hold-device.md#step-d1-read-the-hold) for that host as well. |
   | none, with `entries.phase` held and the blocker `DeviceFailureHold` | | [RB-hold-device](RB-hold-device.md#step-d1-read-the-hold): a bring-up that held after its acquisition, with no device step named. |
   | `unheld` | `hold` | [Nobody holds](#a-restart-that-finds-nobody-holding) |
   | any, with `entries.recovery.store` set and not `unknown` | `hold` | [Store error](#a-restart-held-on-a-store-error) |
