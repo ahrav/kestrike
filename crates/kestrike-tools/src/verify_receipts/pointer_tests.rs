@@ -1425,15 +1425,25 @@ fn held(label: &str) -> (Scratch, Value, String) {
     (scratch, json::parse(CATALOG).unwrap(), base)
 }
 
-/// `held_said` is what the rule says of the ledger of [`held`] under `environ`, where the
-/// Quint runner lists `cases`.
-fn held_said(top: &Path, catalog: &Value, environ: &Environ, cases: &[String]) -> Vec<String> {
+/// `held_judged` is what the rule says of the ledger of [`held`] under `environ`, where the
+/// Quint runner lists `cases`: its refusals, or the fault that ended the judgment.
+fn held_judged(
+    top: &Path,
+    catalog: &Value,
+    environ: &Environ,
+    cases: &[String],
+) -> Result<Vec<String>, Fault> {
     let listed = Scratch::new("pointer-held-runner");
     let quint = super::quint_cases_tests::listing(&listed, &format!("[{}]", cases.join(", ")));
     let named = [OsString::from("formal/ledger.json")];
-    let pointed = judgment(top, environ, catalog, &Value::Null, &quint, &named, None).unwrap();
+    let pointed = judgment(top, environ, catalog, &Value::Null, &quint, &named, None)?;
     let said = |refusal: &Refusal| format!("{}: {}", refusal.code, refusal.reason);
-    pointed.refusals.iter().map(said).collect()
+    Ok(pointed.refusals.iter().map(said).collect())
+}
+
+/// `held_said` is the refusals of [`held_judged`] for a judgment that ends in no fault.
+fn held_said(top: &Path, catalog: &Value, environ: &Environ, cases: &[String]) -> Vec<String> {
+    held_judged(top, catalog, environ, cases).unwrap()
 }
 
 /// A held property's test that the Quint runner lists twice, once as an exhaustive check and
@@ -1478,33 +1488,20 @@ fn a_held_property_s_test_that_the_runner_lists_twice_is_refused_in_either_order
 fn a_held_property_s_expected_outcomes_behind_a_link_are_the_rule_s_own_crash() {
     use std::os::unix::fs::symlink;
 
-    use super::quint_cases_tests::{case, listing};
+    use super::quint_cases_tests::case;
     let checked = case("twice", "a", r#""invariant": "Inv""#);
     let gated = r#", "tests": ["twice"], "blocked": {"twice": "a gate"}"#;
     for gate in ["", gated] {
         let (scratch, catalog, _) = held("pointer-held-link");
         let file = scratch.0.join("verification/quint/expected.json");
         let outcomes = r#""cases": {"twice": {"outcome": "ok Inv", "distinct": 1}}"#;
-        fs::write(
-            file.with_file_name("aside"),
-            format!("{{{outcomes}{gate}}}"),
-        )
-        .unwrap();
+        let aside = file.with_file_name("aside");
+        fs::write(aside, format!("{{{outcomes}{gate}}}")).unwrap();
         fs::remove_file(&file).unwrap();
         symlink("aside", &file).unwrap();
-        let listed = Scratch::new("pointer-held-runner");
-        let quint = listing(&listed, &format!("[{checked}]"));
-        let named = [OsString::from("formal/ledger.json")];
-        let pointed = judgment(
-            &scratch.0,
-            &environ(),
-            &catalog,
-            &Value::Null,
-            &quint,
-            &named,
-            None,
-        );
-        let fault = pointed.err().map(|fault| fault.to_string());
+        let listed = std::slice::from_ref(&checked);
+        let judged = held_judged(&scratch.0, &catalog, &environ(), listed);
+        let fault = judged.err().map(|fault| fault.to_string());
         let crash = "Crash: unreadable verification/quint/expected.json in the working tree";
         assert_eq!(fault.as_deref(), Some(crash), "{gate}");
     }

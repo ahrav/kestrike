@@ -42,7 +42,7 @@ const SAVED: [&str; 5] = [
 ];
 
 /// How a run ends in the crash of a declaration that cannot be read, with the checkout's top
-/// written as [`placed`] writes it.
+/// written as [`crashes`] writes it.
 const UNREADABLE: &str =
     "verify-receipts: crash: unreadable <top>/verification/quint/expected.json: ";
 
@@ -139,9 +139,16 @@ fn admitted(first: &str, listed: bool, between: Option<Between<'_>>) -> (u8, Vec
         Some(Between::Removed) => assert_eq!(stands, None, "the file was removed"),
         None => assert_eq!(stands.as_deref(), Some(first), "the file stands"),
     }
+    (code, crashes(&top, stderr))
+}
+
+/// `crashes` is the crash lines of a run's standard error, with the checkout's top written
+/// `<top>`.
+fn crashes(top: &Path, stderr: Vec<u8>) -> Vec<String> {
     let stderr = String::from_utf8(stderr).expect("the notices are UTF-8");
-    let crashes = stderr.lines().filter(|line| line.starts_with(CRASH));
-    (code, crashes.map(str::to_owned).collect())
+    let shown = stderr.replace(&top.display().to_string(), "<top>");
+    let crashes = shown.lines().filter(|line| line.starts_with(CRASH));
+    crashes.map(str::to_owned).collect()
 }
 
 /// One admission judges one version of the declaration. The second version, put in the
@@ -179,14 +186,8 @@ fn the_admission_refuses_a_declaration_that_repeats_a_member_as_unreadable() {
     let last = declaration(&[("blocked", "{}")]);
     let repeated = format!(r#"{{"blocked": {{"{CITED}": ""}}, {}"#, &last[1..]);
     let ended = [true, false].map(|listed| admitted(&repeated, listed, None));
-    let repeat = |(code, crashes): &(u8, Vec<String>)| {
-        let named = |crash: &String| {
-            crash.starts_with(&format!("{CRASH}unreadable "))
-                && crash.ends_with("/verification/quint/expected.json: repeated member blocked")
-        };
-        *code == 2 && crashes.len() == 1 && crashes.iter().all(named)
-    };
-    assert!(ended.iter().all(repeat), "{ended:?}");
+    let repeat = (2, vec![format!("{UNREADABLE}repeated member blocked")]);
+    assert_eq!(ended, [repeat.clone(), repeat]);
 }
 
 /// What stands where the checkout holds the declaration.
@@ -209,41 +210,47 @@ enum Place {
     NoDirectory,
 }
 
+/// `unrecorded` takes the fixture's one Quint record out of the catalog of the checkout at
+/// `top` and gives its workflow the recorded checkout's `quint` job, which holds no credit
+/// step: the admission refuses a credited lane that no record names, and the checkout is
+/// otherwise one it admits.
+fn unrecorded(top: &Path) {
+    let text = fs::read_to_string(top.join(CATALOG)).expect("the catalog reads");
+    let Ok(Value::Object(mut catalog)) = json::parse(&text) else {
+        panic!("the catalog is an object");
+    };
+    let Some(Value::Array(records)) = catalog.get_mut("records") else {
+        panic!("the catalog holds its records");
+    };
+    let quint = Value::String("quint".into());
+    let held = records.len();
+    records.retain(
+        |record| !matches!(record, Value::Object(record) if record.get("job") == Some(&quint)),
+    );
+    assert_eq!(
+        records.len() + 1,
+        held,
+        "the fixture holds one Quint record"
+    );
+    pointer::write(top, CATALOG, &json::line(&Value::Object(catalog)));
+    let workflow = fs::read_to_string(top.join(WORKFLOW)).expect("the workflow reads");
+    let uncredited = workflow
+        .replace(pointer::QUINT_JOB, "  quint:\n    steps:\n")
+        .replace("asan, qemu, quint]", "asan, qemu]");
+    assert_ne!(uncredited, workflow, "the fixture credits the quint lane");
+    pointer::write(top, WORKFLOW, &uncredited);
+}
+
 /// `placed` runs `admit` over the fixture of [`checkout`] with `place` where its declaration
-/// stood, and with the fixture's one Quint record in its catalog where `record` holds. With
-/// no record, the catalog holds no Quint record and the workflow's `quint` job is the recorded
-/// checkout's, with no credit step: the admission refuses a credited lane that no record
-/// names, and the checkout is otherwise one it admits. It returns the run's exit status with
-/// the crash lines of its standard error, the checkout's top written `<top>`. The declaration
-/// that a link leads to is the fixture's own, which the admission passes.
+/// stood, with the fixture's one Quint record in its catalog where `record` holds and over the
+/// checkout of [`unrecorded`] otherwise. It returns the run's exit status with the crash lines
+/// of its standard error, as [`crashes`] gives them. The declaration that a link leads to is
+/// the fixture's own, which the admission passes.
 fn placed(place: Place, listed: bool, record: bool) -> (u8, Vec<String>) {
     let (scratch, _removed) = CommandLine.scratch();
     let top = checkout(&scratch, listed);
     if !record {
-        let text = fs::read_to_string(top.join(CATALOG)).expect("the catalog reads");
-        let Ok(Value::Object(mut catalog)) = json::parse(&text) else {
-            panic!("the catalog is an object");
-        };
-        let Some(Value::Array(records)) = catalog.get_mut("records") else {
-            panic!("the catalog holds its records");
-        };
-        let quint = Value::String("quint".into());
-        let held = records.len();
-        records.retain(
-            |record| !matches!(record, Value::Object(record) if record.get("job") == Some(&quint)),
-        );
-        assert_eq!(
-            records.len() + 1,
-            held,
-            "the fixture holds one Quint record"
-        );
-        pointer::write(&top, CATALOG, &json::line(&Value::Object(catalog)));
-        let workflow = fs::read_to_string(top.join(WORKFLOW)).expect("the workflow reads");
-        let uncredited = workflow
-            .replace(pointer::QUINT_JOB, "  quint:\n    steps:\n")
-            .replace("asan, qemu, quint]", "asan, qemu]");
-        assert_ne!(uncredited, workflow, "the fixture credits the quint lane");
-        pointer::write(&top, WORKFLOW, &uncredited);
+        unrecorded(&top);
     }
     let declared = top.join(EXPECTED);
     let folder = declared
@@ -266,10 +273,7 @@ fn placed(place: Place, listed: bool, record: bool) -> (u8, Vec<String>) {
     made.expect("the declaration's place is made");
     let environ = [("PATH".into(), "/usr/bin:/bin".into())];
     let (code, _, stderr) = CommandLine.run(&top, &["admit".into()], &environ);
-    let stderr = String::from_utf8(stderr).expect("the notices are UTF-8");
-    let shown = stderr.replace(&top.display().to_string(), "<top>");
-    let crashes = shown.lines().filter(|line| line.starts_with(CRASH));
-    (code, crashes.map(str::to_owned).collect())
+    (code, crashes(&top, stderr))
 }
 
 /// `unreadable` holds for a run that ended at exit 2 in the one crash of a declaration that

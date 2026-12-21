@@ -43,9 +43,9 @@ impl<'a> QuintDeclaration<'a> {
     /// regular file it reaches under the limits of [`super::shared::read_json`] and parses it
     /// with [`json::try_parse_unique`], the parser the Quint judge reads the declaration with.
     /// A walk that finds no entry, at the file or at a directory above it, is an absent
-    /// declaration. Every other end is a declaration that stands and cannot be read: a link at
-    /// a component, whether or not it resolves, a file where a directory stands, and an entry
-    /// at the path that is no regular file.
+    /// declaration. Every other end is a declaration that stands and cannot be read, among
+    /// them a link at a component, whether or not it resolves, a file where a directory
+    /// stands, and an entry at the path that is no regular file.
     fn read(&self) -> &Result<Value, Unparsed> {
         self.read.get_or_init(|| {
             let path = spelled(&self.top.join(QUINT_DECLARATION));
@@ -69,11 +69,10 @@ impl<'a> QuintDeclaration<'a> {
                     stands(unopened(&path, &error))
                 }
             })?;
-            let kind = file.metadata();
-            if !kind
-                .map_err(|error| stands(unopened(&path, &error)))?
-                .is_file()
-            {
+            let found = file
+                .metadata()
+                .map_err(|error| stands(unopened(&path, &error)))?;
+            if !found.is_file() {
                 return Err(stands(unreadable(&path, "it is no regular file")));
             }
             let parse = json::try_parse_unique;
