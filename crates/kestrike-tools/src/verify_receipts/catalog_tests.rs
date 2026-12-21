@@ -803,6 +803,36 @@ fn a_listing_that_fails_is_a_crash_for_a_test_id_that_holds_a_lone_surrogate() {
     }
 }
 
+/// The catalog's lookup of the Quint declaration takes the parse its command lends and reads
+/// no file of its own. The lent parse is taken first here and the file then replaced by another
+/// valid text: a lookup that read the path itself, behind the lent parse or in its place, would
+/// return the second text. A declaration that repeats a member inside `blocked`, which the
+/// lookup of the names does not read, is the lent parse's crash at the lookup itself, with no
+/// check of the mapping behind it: a lookup that fell back to a read that keeps the last value
+/// would pass the file for `credit` and `row`, whose admission ends with the catalog's.
+#[test]
+fn the_quint_lookup_takes_the_parse_its_command_lends_and_its_refusal_of_a_repeated_member() {
+    let top = Scratch::new("catalog-quint-lent");
+    let file = top.0.join("verification/quint/expected.json");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let quint = listing(&top, "[]");
+    let inventory = json::parse(INVENTORY).unwrap();
+    let first = json::parse(r#"{"tests": ["first"], "blocked": {}}"#).unwrap();
+    fs::write(&file, json::line(&first)).unwrap();
+    let lent = QuintDeclaration::new(&top.0);
+    assert_eq!(lent.value(), Ok(&first));
+    fs::write(&file, r#"{"tests": ["second"], "blocked": {}}"#).unwrap();
+    let mut judge = Catalog::new(&top.0, &quint, &lent, &inventory, &[], &[]);
+    assert_eq!(judge.checker_declaration("quint"), Ok(&first));
+    let repeating = r#"{"tests": ["t"], "blocked": {"t": "one", "t": "two"}}"#;
+    fs::write(&file, repeating).unwrap();
+    let lent = QuintDeclaration::new(&top.0);
+    let mut judge = Catalog::new(&top.0, &quint, &lent, &inventory, &[], &[]);
+    let fault = judge.checker_declaration("quint").unwrap_err();
+    let crash = format!("Crash: unreadable {}: repeated member t", file.display());
+    assert_eq!(fault.to_string(), crash);
+}
+
 #[test]
 fn a_records_object_yields_a_malformed_record_for_each_key() {
     let refused = judged(r#"{"baseline": "b1", "records": {"x": 1, "y": 2}}"#);
