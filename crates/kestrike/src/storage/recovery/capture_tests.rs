@@ -350,10 +350,21 @@ fn tries_of_the_capture_mutex_that_land_leave_the_pool_s_count_at_zero() {
     );
 }
 
+/// The control, planted: a membership lock that raises the count on every try, a landed one included, fails the
+/// check of a run of landed tries.
+#[test]
+#[should_panic(expected = "a landed try raised the count")]
+fn negative_control_a_lock_that_counts_every_try_fails_the_landed_tries_check() {
+    super::super::capture::COUNT_EVERY_TRY.with(|plant| plant.set(true));
+    let count = count_behind_landed_tries();
+    super::super::capture::COUNT_EVERY_TRY.with(|plant| plant.set(false));
+    assert_eq!(count, 0, "a landed try raised the count");
+}
+
 /// Each call of the storage that an owner-thread taker makes over the lock the lane shares raises the pool's count
 /// by one where it finds the capture mutex held: the capture pass's start, visit, side length, saved list, unit
-/// submission, proof and finish, and the owner's read of the suffix backlog. The lane's call of the suffix entry
-/// finds the same held mutex and raises nothing.
+/// submission, proof and finish, the owner's read of the suffix backlog and the owner's own call of the suffix
+/// entry. The lane's call of the suffix entry finds the same held mutex and raises nothing.
 #[test]
 fn each_owner_side_call_on_a_held_capture_mutex_raises_the_count_and_the_lane_s_entry_raises_none()
 {
@@ -379,11 +390,16 @@ fn each_owner_side_call_on_a_held_capture_mutex_raises_the_count_and_the_lane_s_
             s.suffix_backlog()
                 .map_or(Some(CaptureError::Unavailable), |_| None),
         ),
+        behind(s.with_suffix_counted(|_| ()).err()),
     ];
     let lane = behind(s.with_suffix(|_| ()).err());
     drop(held);
-    assert_eq!(owner_side, [1, 2, 3, 4, 5, 6, 7, 8], "one lost try a call");
-    assert_eq!(lane, 8, "the lane's entry raises nothing");
+    assert_eq!(
+        owner_side,
+        [1, 2, 3, 4, 5, 6, 7, 8, 9],
+        "one lost try a call"
+    );
+    assert_eq!(lane, 9, "the lane's entry raises nothing");
 }
 
 #[test]

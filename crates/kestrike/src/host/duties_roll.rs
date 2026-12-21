@@ -707,7 +707,7 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
                 2 => roll.viewed.take().map(Input::Record),
                 3 if sealed => {
                     let seal = roll.seal;
-                    let position = owner.storage().with_suffix(|log| {
+                    let position = owner.storage().with_suffix_counted(|log| {
                         if seal {
                             log.seal_cut();
                         }

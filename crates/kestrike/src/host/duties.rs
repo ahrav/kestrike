@@ -880,7 +880,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 let ended = write_withdrew(owner, &certified, now);
                 let storage = owner.storage();
                 self.roll_certified(possible, end, certified, |end| {
-                    let _ = storage.with_suffix(|log| log.certified(end));
+                    let _ = storage.with_suffix_counted(|log| log.certified(end));
                 });
                 if ended {
                     return Some(Exit::Rerun(Rerun::Withdrawn));
