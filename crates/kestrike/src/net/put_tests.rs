@@ -10940,6 +10940,57 @@ fn an_invalidated_dropped_by_a_full_reply_ring_is_recovered_by_a_resend() {
     });
 }
 
+/// Nine INVALIDATEs of peer 1 on one page are held when one page write begins, and the fixture's reply ring holds 8. The write's end acknowledges the nine, the owner sends nine INVALIDATED, one for each request, and counts no reply dropped: the ring takes eight answers, and the ninth waits with the owner until a send made room for it.
+fn nine_invalidates_one_page_write_ends_are_each_answered_at_a_ring_of_eight() {
+    use crate::storage::page_coverage::page_of;
+    use crate::storage::store_tests::record;
+    assert_eq!(OWNER.serve.replies, 8, "the fixture's reply ring");
+    scene(&PRINCIPALS, |mut scene| {
+        let store = crate::storage::store_tests::seeded_under(scene.owner.tenure());
+        let (fencing, mut client) = fenced_coverage(&store, scene.owner.tenure());
+        scene.owner.install_coverage(fencing).unwrap();
+        let pages = record().pages;
+        let names = (1..=u8::MAX).filter(|&n| page_of(&key(n), pages) == 0);
+        let mut asked = Vec::new();
+        for (slot, name) in (1..=9).zip(names) {
+            let frame = scene.frame(1, Kind::Invalidate, request(slot, 1), name, |header| {
+                header.allocation = 3;
+                header.offset = 5;
+            });
+            scene.inject(1, &frame);
+            asked.push((frame.request, frame.key));
+        }
+        scene.turns(4);
+        assert_eq!(
+            scene.owner.held_invalidations(),
+            9,
+            "held ahead of the write"
+        );
+        let mut acknowledged = Vec::new();
+        scene
+            .owner
+            .cover_pending(&mut client, &mut acknowledged, 0)
+            .unwrap();
+        assert_eq!(acknowledged.len(), 9, "one page write covers the nine");
+        scene.turns(4);
+        let sent = scene.sent_of(1, Kind::Invalidated);
+        assert_eq!(
+            (sent.len(), scene.owner.serve_report().dropped_replies),
+            (9, 0),
+            "nine INVALIDATED are sent and no reply is dropped"
+        );
+        let mut answered: Vec<_> = sent.iter().map(|sent| (sent.request, sent.key)).collect();
+        answered.sort_unstable();
+        asked.sort_unstable();
+        assert_eq!(answered, asked, "each request is answered once");
+    });
+}
+
+#[test]
+fn an_owner_answers_each_of_nine_invalidates_one_page_write_ends_at_a_ring_of_eight() {
+    nine_invalidates_one_page_write_ends_are_each_answered_at_a_ring_of_eight();
+}
+
 #[test]
 fn a_second_fencing_install_is_refused() {
     use crate::storage::CacheVersion;

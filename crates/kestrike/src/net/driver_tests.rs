@@ -2828,3 +2828,41 @@ fn a_batch_at_the_inbox_bound_acknowledges_every_invalidate_of_one_receive() {
         scene.drain();
     });
 }
+
+/// Nine invalidates of one key, each of its own interval and so nine entries of one coverage page, are held by the owner when its one page write begins, and the owner's reply ring holds 8. Every one of the nine ends `Acknowledged`, by the endpoint, and the owner counts no reply dropped: the ring takes eight INVALIDATED at the write's end, and the owner keeps the ninth and sends it once a send made room. The rounds with the coverage set aside run the owner's poll with no cover call, so the nine stand held ahead of the write. An owner that dropped the ninth answer would leave its invalidate, which the driver sends once, to end `Expired` at its deadline.
+#[test]
+fn nine_invalidates_held_at_one_page_write_are_each_acknowledged_at_a_ring_of_eight() {
+    assert_eq!(OWNER.serve.replies, 8, "the fixture's reply ring");
+    let sizes = Sizes {
+        entries: 9,
+        ..SIZES
+    };
+    scene_sized(0x9A8, slot_zero, &[], sizes, |mut scene| {
+        scene.open(1);
+        let ids: Vec<OperationId> = (0..9)
+            .map(|high| {
+                let asked = Request::Invalidate { low: 0, high };
+                scene.submit(key(1), asked, &[], 20_000)
+            })
+            .collect();
+        let coverage = scene.coverage.take();
+        for _ in 0..3 {
+            scene.round();
+        }
+        let owner = scene.owner.as_ref().expect("the owner stands");
+        assert_eq!(owner.held_invalidations(), 9, "held ahead of the write");
+        scene.coverage = coverage;
+        for id in ids {
+            let terminal = scene.end(id, 300);
+            assert_eq!(
+                (terminal.outcome, terminal.endpoint),
+                (Outcome::Acknowledged, Some(0)),
+                "an invalidate the owner applied ended without its acknowledgment"
+            );
+        }
+        let owner = scene.owner.as_ref().expect("the owner stands");
+        let dropped = owner.serve_report().dropped_replies;
+        assert_eq!(dropped, 0, "the owner dropped no reply");
+        scene.drain();
+    });
+}
