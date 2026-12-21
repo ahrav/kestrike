@@ -585,3 +585,38 @@ pub(super) fn admit(
 #[cfg(test)]
 #[path = "admit_tests.rs"]
 mod tests;
+
+/// The cases of [`Names`] and of [`action_trims`]. The cases' file reads the path list
+/// through [`quint_shards_uploaded`] alone.
+#[cfg(test)]
+mod walk_tests {
+    use super::{Names, action_trims};
+
+    /// The walk of a path list reads no entry behind the name it yields: behind the first
+    /// name its unread text opens at the end of that name's expression and holds every later
+    /// entry.
+    #[test]
+    fn the_walk_of_a_path_list_reads_no_entry_behind_the_name_it_yields() {
+        let mut walk = Names("\n  ${{ a }}/shards\n  ${{ b }}/receipt.json");
+        assert_eq!(walk.next(), Some("/shards"));
+        assert_eq!(walk.0, "/shards\n  ${{ b }}/receipt.json");
+        assert_eq!(walk.next(), Some("/receipt.json"));
+        assert_eq!(walk.next(), None);
+    }
+
+    /// `action_trims` holds for the 25 code points that JavaScript's `trim` drops, the
+    /// language's white space and line terminators, and for no other character.
+    #[test]
+    fn the_action_s_trim_drops_the_white_space_and_the_line_terminators_of_javascript() {
+        let dropped: Vec<u32> = ('\0'..=char::MAX)
+            .filter(|here| action_trims(*here))
+            .map(u32::from)
+            .collect();
+        let listed: Vec<u32> = (0x9..=0xd)
+            .chain([0x20, 0xa0, 0x1680])
+            .chain(0x2000..=0x200a)
+            .chain([0x2028, 0x2029, 0x202f, 0x205f, 0x3000, 0xfeff])
+            .collect();
+        assert_eq!(dropped, listed);
+    }
+}
