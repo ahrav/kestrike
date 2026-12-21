@@ -23,10 +23,19 @@ kestrike-reconciler verdict --config /etc/kestrike-reconciler/config.json
   empty store watermark. It runs once per state directory: a directory that
   already holds a watermark is refused, so a watermark the service raised is
   never reset. A directory that holds no watermark but another entry is
-  refused too (a `watermark.tmp` left by an interrupted `init` aside). The
+  refused too. The other
   entry can be a status file of an earlier run whose watermark was lost, and
   `init` cannot tell that from an entry that was there before the service,
-  such as a file system root's `lost+found`.
+  such as a file system root's `lost+found`. Every open of the state directory, by `init` and by `run`,
+  first removes a `watermark.tmp` of the service's user that holds no bytes,
+  the empty watermark, or a whole watermark beside a `watermark` that loads,
+  the file a crash between the record writer's link and its rename leaves,
+  and refuses with exit 4 and a line that names the entry where another
+  `watermark.tmp` stands, a whole one that holds marks beside a missing or
+  unreadable `watermark` among them. With the service stopped, the operator
+  moves that entry aside by hand and puts no staging entry in the place of
+  `watermark`; a missing or damaged `watermark` is restored as
+  [RB-store-degraded](../runbooks/failover/RB-store-degraded.md) states.
 - `run` validates the same files, takes the state directory's lock, loads
   the recorded watermark before it sends any request, opens the store
   client over it, and starts a tick at most once per `tick_us`. Each tick
@@ -490,8 +499,11 @@ kestrike-reconciler: verdict zone=<zone> volumes=<complete|incomplete> observati
 A complete read adds ` listed=<n>` to that line. `<zone>` is the zone's
 number. `volumes` is the loop's completeness of a volume read, in one word
 for both describe actions: `complete` when the listing's result is whole and
-names each volume in one form, the test behind `complete.volumes` of a tick
-(`one_form` in `crates/kestrike/src/failover/zone_loop/observe.rs`). A
+names each volume in one form, the read behind `complete.volumes` of a tick:
+the command and the loop's tick make it through one function, the one that
+feeds a listing to a volume memory (`volume_read` in
+`crates/kestrike/src/failover/zone_loop/observe.rs`, with the form test
+`one_form` inside it). A
 listing names a volume in one form when every row it holds for the volume
 states the same state and status, the same attachment entries in any order,
 the same capacity and the same layout. An attachment entry is the
@@ -562,9 +574,15 @@ loads the configuration file as it stands at the run, where the service
 keeps the region, the zone name, the `pages` and the `loss_ticks` it loaded
 at its start. It holds no credentials at its start, so its one read begins
 with a read of the instance role's credentials through IMDSv2, for which it
-waits at most 500 ms, where the service signs with the credentials it holds
-until they near their end. A run and a tick of the service can therefore
-differ with no change at the provider between them.
+waits at most 500 ms. The service signs with the credentials it holds for as
+long as the host's wall clock reads them unexpired: once less than 10
+minutes of their lifetime remain (`REFRESH_MARGIN` in
+`crates/kestrike-aws/src/credentials.rs`), a read first attempts one refresh
+under its deadline. Where that refresh fails, it signs with the held
+credentials still if a reading taken behind the refresh finds them
+unexpired, and sends no request if it finds them expired. A run and a tick
+of the service can therefore differ with no change at the provider between
+them.
 
 ## Deployment
 
@@ -629,8 +647,22 @@ configuration its module takes the zone's bounds alone, beside the volume
 listing, the boot clock and a writer: it builds no store table, and a crate
 test holds its text free of the names that reach the state directory, the
 store client and the table. A second test holds that the module's run
-creates no entry at the configured `state` path, and a third that the binary
-hands that run the bounds, the volume listing, the boot clock and standard
-output and returns its exit code. The third reads the binary's text: no
-test runs the binary's `verdict` over a configuration that loads, since
-that run would call EC2.
+creates no entry at the configured `state` path and, by the modification
+time of the directory that holds its files, makes no entry there that it
+removes again; a run that set that time back itself would pass it. The
+binary hands the zone's bounds and the volume listing it built to one
+function of the crate,
+`process::verdict`, which runs the command over the process's boot clock and
+standard output and returns its exit code. The crate's tests run that
+function over a volume listing of their own, each in a process of its own,
+and hold its lines on standard output, its empty standard error, its exit
+code and what the directory that holds its files held ahead of the run. No
+test runs the binary's own `verdict` over a configuration that loads, since
+the listing the binary builds would call EC2: the dispatch of such a
+command line to `verdict`, the construction of that listing and its
+hand-over are the statements of the binary that no test runs, and a crate
+test over the binary's source holds the body of its `verdict` function and
+the statements of `main` ahead of its dispatch free of the names by which
+the binary opens the state directory and the store table. The branch of
+`process::verdict` for a boot clock that fails to read is run by no test
+either, since the clock is the process's own.

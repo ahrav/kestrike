@@ -11,11 +11,11 @@
 //! Volume loss ends an operation `Lost` when it has no outstanding command or is verifying arrived bytes, including while a command ahead is outstanding. An operation awaiting its current command ends `Lost` at that command's terminal. An expired deadline takes precedence with `TimedOut`.
 //! A command whose submit unwound ends only at the proven stop: the first tick after the table proved a stop, delivered every record and had every taken terminal applied.
 //! A tick marks itself armed for its length, so a tick that unwinds leaves the volume lost.
-//! A read waiting for a grant waits outside the ready set with its deadline under `next_deadline`; a read whose kept grant's submit found no room, for its next command or for a command ahead, waits in the waiting set, and a tick submits from that set only while reads hold fewer than `read_commands` table slots, stopping at the first submit refused as full.
+//! A read waiting for a grant waits outside the ready set with its deadline under `next_deadline`; a read whose kept grant's submit found no room, for its next command or for a command ahead, waits in the waiting set, and a tick submits from that set only while the read share has a free slot (`share_full` is false), stopping at the first submit refused as full.
 //! The waiting pass submits in slot order from a cursor of its own, which moves to the slot after each read it submits and stays on every other call, so a waiting read is attempted within `read_ops - 1` waiting submits of other reads, wherever the tick's cursor stands.
 //! While another read waits in the waiting set for a command of the read share, `read` queues the first command there, a grant queues any command it would otherwise submit in that call, and the tick's scan queues a kept grant's next command and a hand-off's command ahead for the waiting pass of the same call; a read whose own submit found the share with room, and which waits for its locator, a buffer, the table or the device queue, delays none of them.
 //! A read that joins the waiting set in a tick that makes no submit of it, because an earlier submit of the call found no room or the call's submit burst is spent, waits for a command of the read share until a submit of it finds the share with room; a read already in the set keeps the mark it has through a tick that found a command of the share free and makes no submit of it.
-//! A tick that finds every command of the share held moves every waiting read into that subset, and a terminals call whose output has room for terminals does the same before it takes them from the table, so a read whose submit found the share with room is passed by later reads only until the share is full again.
+//! A tick that finds the read share full (`share_full`) moves every waiting read into that subset, and a terminals call whose output has room for terminals does the same before it takes them from the table, so a read whose submit found the share with room is passed by later reads only until the share is full again.
 //! `close` puts both back into the ready set and later ticks end them `Quiesced` as output room allows, and a lost volume's tick with output room visits the live records in slot order from the cursor while two output slots stay spare, which ends each one free to end `Lost`.
 //! Reads take the byte budget in slot order from a cursor that moves one slot only on a call that serves them, so a call without output room keeps every read's turn.
 
@@ -74,7 +74,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
 
     /// Applies deadlines and certified terminals before network receives while
     /// output has two spare slots; loss halts metadata before terminals apply.
-    /// Ahead of the terminals it marks the waiting reads as a tick does, so a read admitted or granted between this call and the turn's tick waits behind every read that waited while reads held every command of the share.
+    /// Ahead of the terminals it marks the waiting reads as a tick does, so a read admitted or granted between this call and the turn's tick waits behind every read that waited while the read share was full.
     pub(crate) fn poll_terminals(&mut self, now: u64, out: &Vec<ReadEvent<'a>>) {
         let armed = self.armed.replace(true);
         let withdrawal = WithdrawOnUnwind(&self.storage.readiness);
@@ -194,11 +194,11 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
             .apply(super::super::readiness::Event::Withdraw);
     }
 
-    /// Moves every waiting read into the subset that waits for a command of the read share while reads hold every command of it, whatever each read's last submit waited for.
+    /// Moves every waiting read into the subset that waits for a command of the read share while the share is full (`share_full`), whatever each read's last submit waited for.
     /// Each call that applies terminals runs this before it takes them from the table, so a command a terminal frees from a full share finds every waiting read marked, and a first submit, a grant or a scan submit that follows waits behind them.
     #[inline]
     fn mark_waiting_at_full_share(&mut self) {
-        if self.share_full() {
+        if self.waiting.any() && self.share_full() {
             self.waiting.share_all();
         }
     }
@@ -239,7 +239,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         self.reads.live() > 0 && (self.sweeps(now) || self.ready.any() || self.room())
     }
 
-    /// Whether a waiting read may submit: one is waiting and reads hold fewer than `read_commands` table slots.
+    /// Whether a waiting read may submit: one is waiting and the read share has a free slot (`share_full` is false).
     fn room(&self) -> bool {
         self.waiting.any() && !self.share_full()
     }
@@ -300,7 +300,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
     }
 
     /// Serves the operations in slot order from `first`, wrapping once, while `out` has at least two spare slots: the ready set, or every live record when `now` reached `next_deadline`, so a `Reading` record, one waiting for a grant or one whose submit unwound can time out, when the volume was lost, so a read waiting for a grant can end, or when `stopped`, so a record whose submit unwound can end.
-    /// Then, on an open volume with submit quota left, it submits waiting reads in slot order from the waiting pass's cursor while reads hold fewer than `read_commands` table slots, until a submit finds no room.
+    /// Then, on an open volume with submit quota left, it submits waiting reads in slot order from the waiting pass's cursor while the read share has a free slot, until a submit finds no room.
     ///
     /// Each visited slot keeps its ready bit only while its stage still has work and moves to the waiting set when its granted command found no room or another read waits for a command of the read share; the call returns the commands it submitted and the bytes its running header and chunk folds took from the budget.
     ///
@@ -793,7 +793,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
     }
 }
 
-/// Whether `refusal` leaves a read's command waiting for room: reads hold every slot of their share, the table is full, or the device queue is.
+/// Whether `refusal` leaves a read's command waiting for room: the read share is full, the table is full, or the device queue is.
 pub(super) fn busy(refusal: Refusal) -> bool {
     matches!(
         refusal,
@@ -866,7 +866,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
 #[derive(Clone, Copy)]
 pub(super) enum Submission {
     Submitted,
-    /// No command is outstanding and the operation waits for room: the pool was empty, reads hold every slot of their share, or the table or the device queue refused the command as full.
+    /// No command is outstanding and the operation waits for room: the pool was empty, the read share is full, or the table or the device queue refused the command as full.
     Busy,
     /// The read awaits its sequence locator before submitting a command.
     Deferred,

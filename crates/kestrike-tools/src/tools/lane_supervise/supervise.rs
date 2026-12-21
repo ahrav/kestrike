@@ -135,12 +135,17 @@ fn read_of(kind: libc::idtype_t, id: libc::id_t) -> io::Result<Held> {
     ))
 }
 
-/// `say` waits up to [`SAID`] for a worker thread to write `line` to standard error. A pause
-/// that fails ends the wait.
-pub(crate) fn say(line: String) {
-    let written = thread::Builder::new().spawn(move || {
+/// `say` writes `line` to standard error through [`said`].
+fn say(line: String) {
+    said(move || {
         let _ = io::stderr().write_all(format!("{line}\n").as_bytes());
     });
+}
+
+/// `said` waits up to [`SAID`] for a worker thread to run `write`. A pause that fails ends the
+/// wait.
+pub(crate) fn said(write: impl FnOnce() + Send + 'static) {
+    let written = thread::Builder::new().spawn(write);
     if let Ok(writer) = written {
         let _ = polled(SAID, POLL, &|| false, &paused, || {
             Ok(writer.is_finished().then_some(()))

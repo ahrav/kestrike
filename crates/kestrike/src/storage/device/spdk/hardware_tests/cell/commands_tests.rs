@@ -2402,13 +2402,10 @@ fn a_clean_end_whose_confirmation_fails_over_another_entry_leaves_that_entry_wha
     }
 }
 
-/// The owner's clean end line is refused because another file took the staging name as the line's file sync was
-/// reached. The file at the staging name keeps its bytes behind the confirmation. Other text that stands at the
-/// end name by then is another writer's entry and stays. Where the end name is absent, the confirmation installs
-/// the failed line by a link of a file that has no name.
+/// The writer rejects the owner's clean end line when another file occupies the end record's staging name, and
+/// the writer preserves that file's bytes.
 #[test]
 fn an_end_whose_clean_line_is_refused_for_another_file_at_the_staging_name_leaves_that_file() {
-    use super::binding::RecordStep;
     if include_str!("binding.rs") == include_str!("binding_start.rs") {
         return;
     }
@@ -2428,8 +2425,7 @@ fn an_end_whose_clean_line_is_refused_for_another_file_at_the_staging_name_leave
             }
             let (target, staging) = (dir.join(name), dir.join(format!("{name}.tmp")));
             let observe = Box::new(move |step| {
-                if step == RecordStep::FileSync {
-                    std::fs::remove_file(&staging).unwrap();
+                if step == super::owner_tests::link_step() {
                     std::fs::write(&staging, b"another writer's file").unwrap();
                     std::fs::remove_file(&target).unwrap();
                     if other {
@@ -10708,9 +10704,9 @@ fn a_final_ready_publish_that_another_file_replaced_confirms_nothing_and_leaves_
         ),
         (
             "the staging name links another file",
-            RecordStep::FileSync,
+            super::owner_tests::link_step(),
             1,
-            "InvalidData",
+            "AlreadyExists",
             "cell-ready.1.tmp",
         ),
     ];
@@ -10727,16 +10723,18 @@ fn a_final_ready_publish_that_another_file_replaced_confirms_nothing_and_leaves_
             0,
         );
         let observe = Box::new(move |at| {
-            if at != step || !staged.exists() {
+            if at != step || (step == RecordStep::Rename && !staged.exists()) {
                 return;
             }
             reached_staged += 1;
             if reached_staged != 2 {
                 return;
             }
-            std::fs::remove_file(&staged).unwrap();
             let other = match step {
-                RecordStep::Rename => &staged,
+                RecordStep::Rename => {
+                    std::fs::remove_file(&staged).unwrap();
+                    &staged
+                }
                 _ => {
                     std::fs::write(&staged, b"another writer's file").unwrap();
                     std::fs::remove_file(&at_name).unwrap();
@@ -11589,7 +11587,7 @@ fn a_ready_record_s_cleanup_behind_a_rebound_state_path_acts_in_the_held_directo
         let (mut renames, mut stagings, mut syncs, mut rebound) = (0, 0, 0, false);
         let observe = Box::new(move |step: RecordStep| {
             renames += usize::from(step == rename);
-            stagings += usize::from(step == RecordStep::TemporaryUnlink);
+            stagings += usize::from(step == RecordStep::Create);
             syncs += usize::from(step == sync);
             let ready = at.join("cell-ready.1");
             if rebind == Rebind::ReadBack && renames == 2 && step == rename {
@@ -11597,9 +11595,9 @@ fn a_ready_record_s_cleanup_behind_a_rebound_state_path_acts_in_the_held_directo
                 super::owner_tests::put(&ready, planted.as_bytes()).unwrap();
             }
             let due = match rebind {
-                Rebind::Pending => stagings == 1 && step == RecordStep::TemporaryUnlink,
+                Rebind::Pending => stagings == 1 && step == RecordStep::Create,
                 Rebind::Removal => syncs == 2 && step == sync,
-                Rebind::Publication => stagings == 2 && step == RecordStep::TemporaryUnlink,
+                Rebind::Publication => stagings == 2 && step == RecordStep::Create,
                 Rebind::ReadBack => renames == 2 && step == rename,
                 Rebind::Cleanup => step == RecordStep::Unlink,
             };
@@ -13738,10 +13736,10 @@ fn a_probe_root_with_room_stands_for_every_width_only_where_the_widest_root_has_
     }
 }
 
-/// `SOCKET_CASES` lists cases whose socket path or abstract socket name derives from a scratch root: a case binds or
-/// dials a socket below the root, reads a state path below it through `Exercise::read`, or derives an abstract
-/// socket name from it.
-const SOCKET_CASES: [&str; 75] = [
+/// `STORAGE_UNIT_SOCKET_CASES` lists the cases of `channel_tests` and `exercise_tests`, whose tests build in
+/// `storage_unit`, whose socket path or abstract socket name derives from a scratch root, as `SOCKET_CASES` lists
+/// those of the library's test target.
+pub(super) const STORAGE_UNIT_SOCKET_CASES: [&str; 53] = [
     "channel_tests::a_client_of_another_session_starts_no_operation",
     "channel_tests::a_client_thread_fills_reads_and_invalidates_over_the_socket",
     "channel_tests::a_connect_dials_a_missing_or_stale_socket_again_until_its_limit",
@@ -13785,6 +13783,22 @@ const SOCKET_CASES: [&str; 75] = [
     "channel_tests::the_session_check_s_request_and_answer_keep_their_bytes",
     "channel_tests::the_socket_s_mode_is_set_on_the_bound_socket_and_a_link_at_its_name_is_refused_unfollowed",
     "channel_tests::turn_returns_every_listener_error_but_an_empty_queue",
+    "exercise_tests::a_checkpoint_at_its_deadline_on_an_unreadable_clock_or_past_the_clock_s_range_is_refused",
+    "exercise_tests::a_class_the_storage_refuses_ends_serve_with_the_reader_cut",
+    "exercise_tests::a_fill_in_flight_at_a_quarter_of_the_limit_cuts_the_tenure_behind_its_unproven_stop",
+    "exercise_tests::a_fill_in_flight_under_an_unreadable_clock_or_a_deadline_past_the_clock_s_range_cuts_the_tenure",
+    "exercise_tests::a_listener_error_cuts_serve_behind_its_stop",
+    "exercise_tests::a_read_that_ends_in_the_drain_keeps_no_bytes_for_its_discarded_reply",
+    "exercise_tests::a_stop_with_a_fill_in_flight_drains_it_into_a_clean_stop",
+    "exercise_tests::a_turn_that_settles_the_last_operation_past_the_drain_s_deadline_ends_as_a_drain_cut",
+    "exercise_tests::an_owner_s_tenure_on_a_stand_in_writes_the_names_its_reserve_lists",
+    "exercise_tests::the_checkpoint_s_deadline_is_22_5_s_behind_the_stop_s_reading_under_a_limit_of_60_s",
+];
+
+/// `SOCKET_CASES` lists the cases of the library's test target whose socket path or abstract socket name derives from
+/// a scratch root: a case binds or dials a socket below the root, reads a state path below it through
+/// `Exercise::read`, or derives an abstract socket name from it.
+const SOCKET_CASES: [&str; 22] = [
     "commands_tests::a_launch_over_a_reusable_binding_submits_its_unit_under_the_lifecycle_lock",
     "commands_tests::a_prelaunch_bind_refusal_frees_the_lifecycle_lock_ahead_of_a_stalled_diagnostic",
     "commands_tests::a_ready_record_whose_confirmation_fails_ends_the_owner_unless_the_confirmed_text_may_stand",
@@ -13799,16 +13813,6 @@ const SOCKET_CASES: [&str; 75] = [
     "commands_tests::check_behind_a_refused_open_reads_an_answering_owner_of_the_session_it_names",
     "commands_tests::each_command_forwards_the_process_s_own_identity_to_its_guard",
     "commands_tests::the_owner_unit_reads_the_starters_cycle_with_a_plain_event",
-    "exercise_tests::a_checkpoint_at_its_deadline_on_an_unreadable_clock_or_past_the_clock_s_range_is_refused",
-    "exercise_tests::a_class_the_storage_refuses_ends_serve_with_the_reader_cut",
-    "exercise_tests::a_fill_in_flight_at_a_quarter_of_the_limit_cuts_the_tenure_behind_its_unproven_stop",
-    "exercise_tests::a_fill_in_flight_under_an_unreadable_clock_or_a_deadline_past_the_clock_s_range_cuts_the_tenure",
-    "exercise_tests::a_listener_error_cuts_serve_behind_its_stop",
-    "exercise_tests::a_read_that_ends_in_the_drain_keeps_no_bytes_for_its_discarded_reply",
-    "exercise_tests::a_stop_with_a_fill_in_flight_drains_it_into_a_clean_stop",
-    "exercise_tests::a_turn_that_settles_the_last_operation_past_the_drain_s_deadline_ends_as_a_drain_cut",
-    "exercise_tests::an_owner_s_tenure_on_a_stand_in_writes_the_names_its_reserve_lists",
-    "exercise_tests::the_checkpoint_s_deadline_is_22_5_s_behind_the_stop_s_reading_under_a_limit_of_60_s",
     "extend_tests::a_begin_with_no_socket_address_or_a_timeout_under_a_microsecond_starts_no_asks",
     "extend_tests::a_case_that_fails_over_its_owner_tells_what_the_owner_wrote_to_its_error_stream",
     "extend_tests::a_first_ask_that_fails_is_counted_and_the_asks_go_on",
@@ -13826,10 +13830,19 @@ const HEAD_SOCKET_CASES: [&str; 3] = [
     "owner_tests::reach::a_store_unavailable_for_the_closed_read_bound_ends_the_owner_s_serving_loop",
 ];
 
-#[test]
-fn each_case_that_binds_a_socket_below_its_scratch_passes_under_a_temporary_directory_without_room()
-{
+/// `pass_without_room` starts the running test executable once with `names`, cases of that executable below the
+/// cell's module, in one child of one test thread whose `TMPDIR` is padded to `ROOMLESS` bytes at least, and
+/// requires the child to pass exactly as many cases as `names` holds: a name the executable does not hold, or one
+/// that `names` holds twice, fails the caller. It prints a `skipped:` line and starts no child where neither the
+/// executable's directory nor `$HOME/.tmp` admits a root of every width. The case of each test target passes the
+/// names its own executable holds. The sum asserted here holds `SOCKET_CASES` and `STORAGE_UNIT_SOCKET_CASES` at 75
+/// names between them, 78 with `HEAD_SOCKET_CASES`, so a name taken out of one list fails every caller unless it
+/// enters the other.
+pub(super) fn pass_without_room(names: &[&str]) {
     const THREADS: usize = 1;
+    let listed = SOCKET_CASES.len() + STORAGE_UNIT_SOCKET_CASES.len();
+    let with_head = listed + HEAD_SOCKET_CASES.len();
+    assert_eq!((listed, with_head), (75, 78), "the lists of socket cases");
     assert_eq!(super::tools::children_awaited(), Ok(()));
     let scratch = Scratch::new();
     let long = padded(scratch.path(), ROOMLESS);
@@ -13848,9 +13861,7 @@ fn each_case_that_binds_a_socket_below_its_scratch_passes_under_a_temporary_dire
             return;
         }
     }
-    let head_form = include_str!("binding.rs") != include_str!("binding_start.rs");
-    let head = HEAD_SOCKET_CASES.into_iter().filter(|_| head_form);
-    let cases: Vec<String> = (SOCKET_CASES.into_iter().chain(head))
+    let cases: Vec<String> = (names.iter())
         .map(|case| format!("storage::device::spdk::hardware_tests::cell::{case}"))
         .collect();
     let said = scratch.path().join("stderr");
@@ -13869,6 +13880,17 @@ fn each_case_that_binds_a_socket_below_its_scratch_passes_under_a_temporary_dire
     );
     let passed = status.success() && printed.contains(&passed);
     assert!(passed, "{status:?}\n{printed}\n{said}");
+}
+
+/// The library's executable holds the socket cases of `commands_tests` and `extend_tests` and, in the head form,
+/// those of `owner_tests::reach`; the case of `channel_tests` starts the others in the executable of `storage_unit`.
+#[test]
+fn each_case_that_binds_a_socket_below_its_scratch_passes_under_a_temporary_directory_without_room()
+{
+    let head_form = include_str!("binding.rs") != include_str!("binding_start.rs");
+    let head = HEAD_SOCKET_CASES.into_iter().filter(|_| head_form);
+    let names: Vec<&str> = SOCKET_CASES.into_iter().chain(head).collect();
+    pass_without_room(&names);
 }
 
 #[test]
