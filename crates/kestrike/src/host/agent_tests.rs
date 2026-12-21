@@ -5649,7 +5649,8 @@ fn a_collided_load_s_final_status_behind_an_untaken_status_leaves_the_health_bit
 /// follows the agent's whole test of the final status. A later final status replaces a waiting one.
 ///
 /// A successor's `Starting` status published while the final status waits discards it, as it replaced it in a
-/// cell of one slot: one take gives the successor's status and clears the flag.
+/// cell of one slot: one take gives the successor's status and clears the flag. A status of the final status's own
+/// incarnation is no successor's and discards nothing: both wait, and two takes give them in the slots' order.
 #[test]
 fn the_status_cell_gives_a_collided_load_s_final_status_behind_an_untaken_status() {
     use crate::failover::report::Metadata;
@@ -5690,6 +5691,8 @@ fn the_status_cell_gives_a_collided_load_s_final_status_behind_an_untaken_status
         assert!(cell.publish(last) && cell.publish(starting(8)));
         let successor = (cell.take(), cell.waiting());
         assert_eq!(successor, (Some(starting(8)), false), "{ending:?}");
+        let own = taken(&[last, starting(7)]);
+        assert_eq!(own, [starting(7), last], "{ending:?}: its own incarnation");
     }
     let unloadable = held_load_final(&records[0], run(7));
     assert_eq!(taken(&[starting(7), unloadable]), [unloadable]);
