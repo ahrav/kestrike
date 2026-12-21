@@ -4,6 +4,13 @@
 //! `run::serve`, the binary's own composition, over a fake store table and fake zone listings, then exits with the
 //! run's exit code, so a signal and an exit code reach a real process. The fakes log every call, in order, into
 //! `calls.json` before the child exits, and copy each tick's status files aside so the parent reads every tick's.
+//! Under the `directory` scenario, whose refused ticks call no fake, the child's clock reads keep each published
+//! document aside by the document's own `tick` ([`keep_by_tick`]).
+//!
+//! The `verdict` cases re-execute it the same way: under [`CHILD`] and [`LISTING`] its `verdicts::child` case calls
+//! `process::verdict`, what the binary runs behind the construction of its volume listing, over the volume listing
+//! [`LISTING`] names, and exits with its code. The injected listing is the one seam: the child reads the process's
+//! own boot clock and writes to its own standard streams, and no case reaches a provider.
 
 #[path = "../src/fixture.rs"]
 mod fixture;
@@ -12,6 +19,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fs;
 use std::num::{NonZeroU16, NonZeroU32};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::rc::Rc;
@@ -21,15 +29,18 @@ use fixture::Scratch;
 use kestrike::failover::attachments::Unlisted;
 use kestrike::failover::records::{Host, Namespace, Reach, Record, ShardRecord, VolumeId};
 use kestrike::failover::report::Members;
-use kestrike::failover::report::status::{StatusKey, StatusReader, StoreAlarm};
+use kestrike::failover::report::status::{CLASSES, SCHEMA, StatusKey, StatusReader, StoreAlarm};
 use kestrike::failover::standbys::Zone;
-use kestrike::failover::zone_loop::evidence::Instance;
+use kestrike::failover::zone_loop::evidence::{
+    Instance, ListedVolumeState, VolumeCondition, VolumeMemory, VolumeStatus,
+};
+use kestrike::failover::zone_loop::observe::volume_read;
 use kestrike::failover::zone_loop::sources::{InstanceSource, ListedVolume, VolumeSource};
 use kestrike::failover::zone_loop::status::Blocker;
 use kestrike::net::ownership::{Shard, ShardGeneration};
 use kestrike::storage::store::dynamo::{Exchange, Fault};
 use kestrike::storage::store::{Item, Version, Watermark, Write};
-use kestrike_reconciler::{config, run, signal};
+use kestrike_reconciler::{config, process, run, signal};
 use serde_json::{Value, json};
 
 /// Names the scratch directory of the case that runs this binary as its child.
@@ -37,6 +48,8 @@ const CHILD: &str = "KESTRIKE_RECONCILER_CHILD";
 /// The child's scenario: `steady`, `regression`, `directory`, `unpublished`, `withdrawn-unpublished`, `clock`,
 /// `withdrawn-clock`, `absent`, `malformed`, `unopened`, `stopped` or `relisted`.
 const SCENARIO: &str = "KESTRIKE_RECONCILER_SCENARIO";
+/// The volume listing the `verdicts::child` case injects: `complete`, `failed`, `between` or `one-form`.
+const LISTING: &str = "KESTRIKE_RECONCILER_LISTING";
 /// The tick in whose volume listing the `steady` child waits for the parent's stop signal.
 const PAUSED_TICK: usize = 3;
 const NAMESPACE: Namespace = Namespace::new([7; 16]).unwrap();
@@ -280,6 +293,42 @@ fn read_json(path: &Path) -> Value {
     serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
 }
 
+/// Copies the document the state directory under `scratch` holds to `tick-<tick>.json`, named by the document's own
+/// `tick`, unless that copy stands; the copy is staged and renamed, so a reader sees it whole. The service reads its
+/// clock behind each publish and ahead of the next one, so a child that calls this at each clock read keeps every
+/// tick's document, also of a tick that reads no source and so calls no fake.
+fn keep_by_tick(scratch: &Path) {
+    let Ok(bytes) = fs::read(scratch.join("state").join("status.json")) else {
+        return;
+    };
+    let document: Value = serde_json::from_slice(&bytes).unwrap();
+    let tick = document["tick"].as_u64().unwrap();
+    let kept = scratch.join(format!("tick-{tick}.json"));
+    if !kept.exists() {
+        let staged = scratch.join(format!(".tick-{tick}.staged"));
+        fs::write(&staged, &bytes).unwrap();
+        fs::rename(&staged, &kept).unwrap();
+    }
+}
+
+/// The document of the tick that printed the status line at index `at`, read by that line's `tick` from the copy
+/// [`keep_by_tick`] makes: waits up to 60 s for the copy. A read of `status.json` in its place could meet a later
+/// tick's document.
+fn document_at(scratch: &Scratch, at: usize) -> Value {
+    let line = status_lines(scratch).swap_remove(at);
+    let tick = line["tick=".len()..].split(' ').next().unwrap();
+    let tick: u64 = tick.parse().unwrap();
+    let kept = scratch.path().join(format!("tick-{tick}.json"));
+    let until = Instant::now() + Duration::from_secs(60);
+    while !kept.exists() {
+        assert!(Instant::now() < until, "no copy of tick {tick}'s document");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let document = read_json(&kept);
+    assert_eq!(document["tick"], json!(tick), "{document}");
+    document
+}
+
 fn wall_us() -> u64 {
     let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
     u64::try_from(since.as_micros()).unwrap()
@@ -317,19 +366,51 @@ mod init {
     }
 
     #[test]
+    fn an_init_over_a_kept_staged_watermark_exits_4_naming_it_and_both_files_stay() {
+        let scratch = Scratch::new("init-staged");
+        let config = scratch.config(|_| {});
+        let first = command("init", &config);
+        assert_eq!(first.status.code(), Some(0), "{}", stderr(&first));
+        let state = scratch.path().join("state");
+        let recorded = fs::read(state.join("watermark")).unwrap();
+        fs::write(state.join("watermark.tmp"), b"a cut watermark").unwrap();
+        let second = command("init", &config);
+        assert_eq!(second.status.code(), Some(4), "{}", stderr(&second));
+        let named = "kept the staging entry \"watermark.tmp\": bytes its record's proof refuses";
+        assert!(stderr(&second).contains(named), "{}", stderr(&second));
+        assert_eq!(fs::read(state.join("watermark")).unwrap(), recorded);
+        assert_eq!(
+            fs::read(state.join("watermark.tmp")).unwrap(),
+            b"a cut watermark"
+        );
+    }
+
+    /// Each command refuses the configuration ahead of any state: behind each one the `state` path names no
+    /// entry, a link that leads nowhere included, and each of the three fixture files holds the bytes it had.
+    /// A refused command prints nothing on standard output, and on standard error the one line that names the
+    /// configuration's path and its first failed check, and nothing more.
+    #[test]
     fn a_refused_configuration_exits_2_naming_its_first_failed_check() {
         let scratch = Scratch::new("refused-config");
         let config = scratch.config(|config| config["tick_us"] = json!(0));
-        for name in ["init", "run"] {
+        let inputs = || {
+            ["config.json", "directory.json", "status.key"]
+                .map(|name| fs::read(scratch.path().join(name)).unwrap())
+        };
+        let original = inputs();
+        let line = format!(
+            "kestrike-reconciler: {}: zone configuration refused: Zero(TickUs)\n",
+            config.display()
+        );
+        for name in ["init", "run", "verdict"] {
             let output = command(name, &config);
             assert_eq!(output.status.code(), Some(2), "{name}");
-            assert!(
-                stderr(&output).contains("zone configuration refused: Zero(TickUs)"),
-                "{name}: {}",
-                stderr(&output)
-            );
+            assert!(output.stdout.is_empty(), "{name}: {output:?}");
+            assert_eq!(stderr(&output), line, "{name}");
+            let absent = fs::symlink_metadata(scratch.path().join("state")).unwrap_err();
+            assert_eq!(absent.kind(), std::io::ErrorKind::NotFound, "{name}");
+            assert!(inputs() == original, "{name}: a fixture file changed");
         }
-        assert!(!scratch.path().join("state").exists());
     }
 
     #[test]
@@ -338,6 +419,22 @@ mod init {
         let config = scratch.config(|_| {});
         assert_eq!(command("actuate", &config).status.code(), Some(2));
         assert_eq!(binary(&["init".as_ref()]).status.code(), Some(2));
+    }
+
+    /// `verdict` is a command, so the refusal names the missing `--config` and no unknown command, and the
+    /// usage names each of the three commands on a line of its own.
+    #[test]
+    fn verdict_with_no_config_exits_2_with_a_usage_that_names_three_commands() {
+        let output = binary(&["verdict".as_ref()]);
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+        assert_eq!(
+            stderr(&output),
+            "kestrike-reconciler: expected `--config <file>` after the command\n\
+             usage: kestrike-reconciler init --config <file>\n       \
+             kestrike-reconciler run --config <file>\n       \
+             kestrike-reconciler verdict --config <file>\n"
+        );
     }
 }
 
@@ -418,6 +515,10 @@ mod runs {
                 fs::write(state.join("watermark"), b"not a watermark").unwrap();
                 None
             }
+            "staged" => {
+                fs::write(state.join("watermark.tmp"), b"a cut watermark").unwrap();
+                None
+            }
             "linked" => {
                 fs::hard_link(state.join("watermark"), scratch.join("second-name")).unwrap();
                 None
@@ -459,8 +560,12 @@ mod runs {
             }
         };
         // The `clock` and `withdrawn-clock` scenarios fail each clock read after the second read of shard 1's
-        // record, so the first failed read is the one that ends the second tick.
+        // record, so the first failed read is the one that ends the second tick. The `directory` scenario keeps
+        // each published document aside at each clock read.
         let clock = || {
+            if scenario == "directory" {
+                keep_by_tick(&scratch);
+            }
             let reads = (log.borrow().iter())
                 .filter(|call| *call == "GetItem shard#1")
                 .count();
@@ -529,10 +634,41 @@ mod runs {
         }
     }
 
+    #[test]
+    fn a_run_prints_the_schema_it_seals_once_ahead_of_its_first_status_line() {
+        let scratch = Scratch::new("schema-line");
+        let mut child = spawn(&scratch, "steady");
+        await_pause(&scratch, &mut child);
+        child.signal(libc::SIGTERM);
+        assert_eq!(exit_code(&mut child), Some(0));
+        let stdout = fs::read_to_string(scratch.path().join("stdout")).unwrap();
+        let printed: Vec<&str> = (stdout.lines())
+            .filter_map(|line| line.split_once("status_schema="))
+            .map(|(_, schema)| schema)
+            .collect();
+        assert_eq!(printed, [SCHEMA.to_string()], "{stdout}");
+        let at = |mark: &str| stdout.find(mark).unwrap();
+        assert!(at("status_schema=") < at("tick="), "{stdout}");
+        let state = scratch.path().join("state");
+        for sealed in [
+            scratch.path().join("sealed-1"),
+            scratch.path().join("sealed-2"),
+            state.join("status.sealed"),
+        ] {
+            let bytes = fs::read(&sealed).unwrap();
+            assert_eq!(bytes[..4], *b"RSTS", "{}", sealed.display());
+            assert_eq!(bytes[4..6], SCHEMA.to_be_bytes(), "{}", sealed.display());
+        }
+    }
+
     /// Each of the three ticks printed one status line and published a document and a sealed status that the
-    /// status reader accepts in sequence, whose zone part counts the document's shards, blockers, sources, census
-    /// and warm-up hold. Each document's `overran` holds when its duration passes the 50 ms `tick_us`, and the
+    /// status reader accepts in sequence, whose zone part counts the document's shards, classes, blockers, sources,
+    /// census and warm-up hold. Each document's `overran` holds when its duration passes the 50 ms `tick_us`, and the
     /// paused tick, which standard error names as longer than `tick_us`, reads `overran`.
+    ///
+    /// The rows of each class number what the sealed part's `classes` holds for the same tick. The scenario reaches
+    /// two classes, `Silent` and `Fresh`: the service's report source answers for no host, so no owner entry classes
+    /// a row here, and the comparison for `Blocked` holds no row of that class against a sealed count of 0.
     ///
     /// Each seal uses its document's `observed_at_us` as its stamp unless the wall clock moves backward, in which
     /// case the seal retains the previous stamp. Each `observed_at_us` is a wall-clock reading: it lies within
@@ -565,7 +701,7 @@ mod runs {
             let sealed = fs::read(sealed).unwrap();
             let status =
                 (reader.accept(&sealed, |host| (host.get() == 900).then_some(key))).unwrap();
-            assert_eq!(document["format"], json!(3));
+            assert_eq!(document["format"], json!(4));
             assert_eq!(document["gate"], Value::Null);
             assert_eq!(document["tick"], json!(tick));
             assert_eq!(document["client"], json!("Admitted"));
@@ -605,6 +741,11 @@ mod runs {
                 "{document}"
             );
             assert_eq!(shards[1]["state"], json!("Initial"), "{document}");
+            assert_eq!(
+                (&shards[0]["class"], &shards[1]["class"]),
+                (&json!("Silent"), &json!("Fresh")),
+                "{document}"
+            );
             assert_eq!(status.sequence, tick as u64);
             let [part] = &status.zones[..] else {
                 panic!("{status:?}");
@@ -612,6 +753,11 @@ mod runs {
             assert_eq!(part.zone, Zone(1));
             assert_eq!(part.tick, tick as u64);
             assert_eq!(part.classes.iter().sum::<u32>() as usize, shards.len());
+            for (class, counted) in CLASSES.iter().zip(part.classes) {
+                let named = json!(format!("{class:?}"));
+                let rows = shards.iter().filter(|shard| shard["class"] == named);
+                assert_eq!(rows.count(), counted as usize, "{class:?}: {document}");
+            }
             assert_eq!(
                 document["unnamed_volumes"],
                 json!(part.unnamed_volumes),
@@ -660,8 +806,28 @@ mod runs {
     /// directory with the failed check on standard error, a successor version is admitted, and the same version
     /// with another listing reads `Unobserved` from succession with the refusal `Version` and no in-flight or
     /// verdict counts; the run goes on through all three and stops on SIGTERM with exit 0.
+    ///
+    /// Each document's rows carry the classes of its own tick. Shard 2, which has no record, reads `Fresh` under an
+    /// admitted directory and `Silent` on a tick that admits none, so across the three documents its class goes
+    /// `Silent`, `Fresh`, `Silent` while shard 1 stays `Silent`: a class kept from an earlier tick would show on
+    /// the row whose state changed. Each of the three is the document of the tick on which the directory changed,
+    /// the first tick whose status line shows the change, read by that line's `tick`: on a later tick's document a
+    /// class kept from the tick before would read as the tick's own. Each row is read with its shard's number, so
+    /// a class printed on the other shard's row does not pass.
     #[test]
     fn each_tick_rereads_the_directory_and_reports_a_refused_one_unobserved() {
+        let classes = |document: &Value| {
+            let rows = document["shards"].as_array().unwrap().iter();
+            rows.map(|row| {
+                (
+                    row["shard"].clone(),
+                    row["state"].clone(),
+                    row["class"].clone(),
+                )
+            })
+            .collect::<Vec<_>>()
+        };
+        let unread = |shard: u32| (json!(shard), json!("Unobserved"), json!("Silent"));
         let scratch = Scratch::new("directory");
         let mut child = spawn(&scratch, "directory");
         let first = await_line(&scratch, 0, |_| true);
@@ -669,9 +835,9 @@ mod runs {
         let broken = await_line(&scratch, first + 1, |line| {
             line.contains("states=Unobserved:2")
         });
-        let state = scratch.path().join("state");
-        let document = read_json(&state.join("status.json"));
+        let document = document_at(&scratch, broken);
         assert_eq!(document["directory_version"], Value::Null, "{document}");
+        assert_eq!(classes(&document), [unread(1), unread(2)], "{document}");
         let log = fs::read_to_string(scratch.path().join("stderr")).unwrap();
         assert!(
             log.contains("directory.json: missing field `format`"),
@@ -681,16 +847,18 @@ mod runs {
         let admitted = await_line(&scratch, broken + 1, |line| {
             line.contains("states=Initial:1,Unobserved:1")
         });
-        let document = read_json(&state.join("status.json"));
+        let document = document_at(&scratch, admitted);
         assert_eq!(document["directory_version"], json!(2), "{document}");
+        let fresh = (json!(2), json!("Initial"), json!("Fresh"));
+        assert_eq!(classes(&document), [unread(1), fresh], "{document}");
         scratch.directory(|directory| {
             directory["version"] = json!(2);
             directory["zone_hold"] = json!(true);
         });
-        await_line(&scratch, admitted + 1, |line| {
+        let refused = await_line(&scratch, admitted + 1, |line| {
             line.contains("states=Unobserved:2")
         });
-        let document = read_json(&state.join("status.json"));
+        let document = document_at(&scratch, refused);
         assert_eq!(
             (
                 &document["shards"][0]["source"],
@@ -699,6 +867,7 @@ mod runs {
             (&json!("Succession"), &json!("Version")),
             "{document}"
         );
+        assert_eq!(classes(&document), [unread(1), unread(2)], "{document}");
         assert_eq!(document["directory_version"], Value::Null, "{document}");
         assert_eq!(document["inflight"], Value::Null, "{document}");
         assert_eq!(document["verdicts"], Value::Null, "{document}");
@@ -855,7 +1024,7 @@ mod runs {
         assert_eq!(exit_code(&mut first), Some(3));
         let watermark = scratch.path().join("state").join("watermark");
         let raised = fs::read(&watermark).unwrap();
-        assert_ne!(raised, Watermark::default().encode());
+        assert_ne!(raised, Watermark::default().encode().unwrap());
         let init = command("init", &scratch.path().join("config.json"));
         assert_eq!(init.status.code(), Some(4), "{}", stderr(&init));
         assert_eq!(fs::read(&watermark).unwrap(), raised);
@@ -898,6 +1067,21 @@ mod runs {
     }
 
     #[test]
+    fn a_kept_staged_watermark_exits_4_before_the_table_opens_and_stays() {
+        let scratch = Scratch::new("staged");
+        let mut child = spawn(&scratch, "staged");
+        assert_eq!(exit_code(&mut child), Some(4));
+        let (exit, calls) = calls(&scratch);
+        assert!(
+            exit.as_str().unwrap().starts_with("State(Staging"),
+            "{exit}"
+        );
+        assert!(calls.is_empty(), "{calls:?}");
+        let staged = fs::read(scratch.path().join("state/watermark.tmp")).unwrap();
+        assert_eq!(staged, b"a cut watermark");
+    }
+
+    #[test]
     fn a_watermark_that_fails_to_load_exits_4_before_the_table_opens() {
         let scratch = Scratch::new("malformed");
         let mut child = spawn(&scratch, "malformed");
@@ -917,7 +1101,7 @@ mod runs {
         let (exit, calls) = calls(&scratch);
         assert_eq!(exit, json!("State(Linked)"));
         assert!(calls.is_empty(), "{calls:?}");
-        let recorded = Watermark::default().encode();
+        let recorded = Watermark::default().encode().unwrap();
         for name in ["state/watermark", "second-name"] {
             assert_eq!(
                 fs::read(scratch.path().join(name)).unwrap(),
@@ -946,7 +1130,7 @@ mod runs {
         let (exit, calls) = calls(&scratch);
         assert_eq!(exit, json!("Withdrawn(Log)"));
         assert_eq!(calls.first().map(String::as_str), Some("DescribeTable"));
-        let recorded = Watermark::default().encode();
+        let recorded = Watermark::default().encode().unwrap();
         for name in ["state/watermark", "second-name"] {
             assert_eq!(
                 fs::read(scratch.path().join(name)).unwrap(),
@@ -1112,6 +1296,278 @@ mod runs {
         let (exit, calls) = calls(&scratch);
         assert_eq!(exit, json!("Stopped"));
         assert_eq!(calls, ["DescribeTable"]);
+        let stdout = fs::read_to_string(scratch.path().join("stdout")).unwrap();
+        assert!(!stdout.contains("tick="), "{stdout}");
+        assert!(
+            !scratch.path().join("state").join("status.sealed").exists(),
+            "the run sealed no status"
+        );
+        assert!(!stdout.contains("status_schema="), "{stdout}");
+    }
+}
+
+/// `verdict` as the binary runs it behind its volume listing, over a listing each case injects in the child process.
+mod verdicts {
+    use super::*;
+
+    fn listed(id: &str, state: ListedVolumeState, status: VolumeStatus) -> ListedVolume {
+        ListedVolume {
+            volume: VolumeId::new(id).unwrap(),
+            condition: VolumeCondition { state, status },
+            attachments: Vec::new(),
+            units: 64,
+            layout: None,
+        }
+    }
+
+    /// The volume listing `name` stands for, one answer for both describe actions. `between` names `vol-0a` in two
+    /// forms, by its capacity, with the row of `vol-0b` between the pair; `one-form` is that listing with the pair
+    /// in one form.
+    fn listing(name: &str) -> Result<Vec<ListedVolume>, Unlisted> {
+        let in_use = |id| listed(id, ListedVolumeState::InUse, VolumeStatus::Ok);
+        match name {
+            "complete" => {
+                let attached = |order: [&str; 2]| ListedVolume {
+                    attachments: order.map(str::to_owned).to_vec(),
+                    ..listed("vol-0b", ListedVolumeState::InUse, VolumeStatus::Warning)
+                };
+                Ok(vec![
+                    listed("vol-0d", ListedVolumeState::Error, VolumeStatus::Ok),
+                    attached(["i-0000000000000000b", "i-0000000000000000c"]),
+                    listed(
+                        "vol-f",
+                        ListedVolumeState::Available,
+                        VolumeStatus::InsufficientData,
+                    ),
+                    in_use("vol-0a"),
+                    attached(["i-0000000000000000c", "i-0000000000000000b"]),
+                ])
+            }
+            "failed" => Err(Unlisted),
+            "between" => {
+                let other = ListedVolume {
+                    units: 65,
+                    ..in_use("vol-0a")
+                };
+                Ok(vec![in_use("vol-0a"), in_use("vol-0b"), other])
+            }
+            "one-form" => Ok(vec![in_use("vol-0a"), in_use("vol-0b"), in_use("vol-0a")]),
+            other => panic!("unknown listing {other}"),
+        }
+    }
+
+    /// A volume source that gives the listing [`LISTING`] names and counts its calls by zone. A second call fails
+    /// the child at once, so a run that reads its source again ends with libtest's status and not in a loop.
+    struct Injected {
+        answer: Result<Vec<ListedVolume>, Unlisted>,
+        calls: Vec<Zone>,
+    }
+
+    impl VolumeSource for Injected {
+        fn volumes(&mut self, zone: Zone) -> Result<Vec<ListedVolume>, Unlisted> {
+            assert!(self.calls.is_empty(), "a second call of the volume source");
+            self.calls.push(zone);
+            self.answer.clone()
+        }
+
+        /// A failed listing offers one sighting, as the service's listing offers the rows it read ahead of its
+        /// refusal. The command prints no line of it.
+        fn sighted(&mut self) -> Vec<(VolumeId, Vec<String>)> {
+            match self.answer {
+                Ok(_) => Vec::new(),
+                Err(Unlisted) => {
+                    let instance = "i-0000000000000000b".to_owned();
+                    vec![(VolumeId::new("vol-0a").unwrap(), vec![instance])]
+                }
+            }
+        }
+    }
+
+    /// The line the child writes on standard output ahead of the command's own output.
+    const STARTED: &str = "verdicts::child runs the command";
+
+    /// The child process: loads the configuration in the scratch directory [`CHILD`] names, writes [`STARTED`],
+    /// runs `process::verdict` over the listing [`LISTING`] names, and exits with its code. A run that did not
+    /// call its source once, for the configured zone, fails this case, so the child then exits with libtest's
+    /// status and no code of the command. It runs only where the command line selects this case by its exact
+    /// name; in any other run of the suite, and without [`CHILD`], it returns at once.
+    #[test]
+    fn child() {
+        let words: Vec<String> = std::env::args().collect();
+        let selected = ["verdicts::child", "--exact"].map(|word| words.iter().any(|w| w == word));
+        let Some(scratch) = std::env::var_os(CHILD).map(PathBuf::from) else {
+            return;
+        };
+        if selected != [true, true] {
+            return;
+        }
+        let name = std::env::var(LISTING).unwrap();
+        let service = config::load(&scratch.join("config.json")).unwrap();
+        let mut volumes = Injected {
+            answer: listing(&name),
+            calls: Vec::new(),
+        };
+        println!("{STARTED}");
+        let code = process::verdict(service.bounds(), &mut volumes);
+        assert_eq!(volumes.calls, [service.bounds().config().zone]);
+        std::process::exit(i32::from(code));
+    }
+
+    /// One entry of the scratch directory: its name, its device, inode and mode, its modification time and its
+    /// bytes.
+    type Entry = (String, [u64; 3], SystemTime, Vec<u8>);
+
+    /// What the scratch directory holds: each entry's name, device, inode, mode, modification time and bytes,
+    /// and the directory's own modification time. Every entry is a regular file.
+    fn held(scratch: &Scratch) -> (Vec<Entry>, SystemTime) {
+        let mut files: Vec<Entry> = fs::read_dir(scratch.path())
+            .unwrap()
+            .map(|entry| {
+                let entry = entry.unwrap();
+                let name = entry.file_name().into_string().unwrap();
+                let meta = fs::symlink_metadata(entry.path()).unwrap();
+                assert!(meta.is_file(), "{name} is no regular file");
+                let identity = [meta.dev(), meta.ino(), u64::from(meta.mode())];
+                let bytes = fs::read(entry.path()).unwrap();
+                (name, identity, meta.modified().unwrap(), bytes)
+            })
+            .collect();
+        files.sort();
+        let touched = fs::metadata(scratch.path()).unwrap().modified().unwrap();
+        (files, touched)
+    }
+
+    /// One run of the child over the configuration in `scratch` and the listing `name`: what the command wrote
+    /// on standard output, what the process wrote on standard error, and its exit code. The child is this
+    /// process's own image. The command's standard output is what follows the line [`STARTED`], and the child
+    /// exits before libtest writes more.
+    ///
+    /// No write: ahead of the run the helper sets each scratch file's modification time, and then the scratch
+    /// directory's, to a fixed past value, and behind the run it holds the directory to what it held: the same
+    /// entries with their identity, mode, time and bytes, and the directory's own time, which an entry made and
+    /// removed inside the run would move.
+    fn run(scratch: &Scratch, name: &str) -> (String, String, Option<i32>) {
+        let past = UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+        for entry in fs::read_dir(scratch.path()).unwrap() {
+            let file = fs::File::open(entry.unwrap().path()).unwrap();
+            file.set_modified(past).unwrap();
+        }
+        let directory = fs::File::open(scratch.path()).unwrap();
+        directory.set_modified(past).unwrap();
+        let before = held(scratch);
+        assert_eq!(before.1, past);
+        let output = Command::new("/proc/self/exe")
+            .args([
+                "verdicts::child",
+                "--exact",
+                "--nocapture",
+                "--test-threads",
+                "1",
+            ])
+            .env(CHILD, scratch.path())
+            .env(LISTING, name)
+            .output()
+            .unwrap();
+        assert!(
+            held(scratch) == before,
+            "{name}: the run changed the scratch directory"
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+        let (_, written) = stdout
+            .split_once(&format!("{STARTED}\n"))
+            .unwrap_or_else(|| panic!("the child ran no command: {stdout}"));
+        (written.to_owned(), stderr(&output), output.status.code())
+    }
+
+    /// The names the scratch directory holds, sorted.
+    fn entries(scratch: &Scratch) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(scratch.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// A complete read through the command's composition: the first line and one line for each listed volume, in
+    /// the order of the volume IDs, reach standard output and nothing reaches standard error; the process exits
+    /// 0; and the scratch directory holds the three fixture files and no `state` entry behind the run, as before
+    /// it. The process reads its own boot clock, so the run also shows that clock read.
+    #[test]
+    fn a_complete_read_prints_its_lines_on_standard_output_alone_exits_0_and_leaves_no_entry() {
+        let scratch = Scratch::new("verdict-child-complete");
+        scratch.config(|_| {});
+        let files = ["config.json", "directory.json", "status.key"];
+        assert_eq!(entries(&scratch), files);
+        let (written, errors, code) = run(&scratch, "complete");
+        let lines = [
+            "kestrike-reconciler: verdict zone=1 volumes=complete observations=1 loss_run=2 listed=4\n",
+            "volume=vol-f state=Available status=InsufficientData verdict=none\n",
+            "volume=vol-0a state=InUse status=Ok verdict=Available\n",
+            "volume=vol-0b state=InUse status=Warning verdict=Impaired\n",
+            "volume=vol-0d state=Error status=Ok verdict=Impaired\n",
+        ];
+        assert_eq!(written, lines.concat());
+        assert_eq!(errors, "");
+        assert_eq!(code, Some(0));
+        assert_eq!(entries(&scratch), files);
+    }
+
+    /// An incomplete read prints the configured zone and loss run as a complete one does: in zone 7 with
+    /// `loss_ticks` 3, a failed listing prints `zone=7`, `volumes=incomplete` and `loss_run=3`, no volume line and
+    /// nothing on standard error, and the process exits 5.
+    #[test]
+    fn an_incomplete_read_in_another_zone_with_another_loss_run_names_both_and_exits_5() {
+        let scratch = Scratch::new("verdict-child-failed");
+        scratch.config(|config| {
+            config["zone"] = json!(7);
+            config["loss_ticks"] = json!(3);
+        });
+        scratch.directory(|directory| {
+            directory["zone"] = json!(7);
+            for host in directory["hosts"].as_array_mut().unwrap() {
+                host["zone"] = json!(7);
+            }
+        });
+        let (written, errors, code) = run(&scratch, "failed");
+        assert_eq!(
+            written,
+            "kestrike-reconciler: verdict zone=7 volumes=incomplete observations=1 loss_run=3\n"
+        );
+        assert_eq!(errors, "");
+        assert_eq!(code, Some(5));
+    }
+
+    /// Two rows that name one volume in two forms leave the read incomplete where a third volume's row stands
+    /// between them. The loop's own volume read refuses the listing the command takes and takes the same listing
+    /// with the pair in one form, and the command prints the first incomplete with exit 5 and the second complete
+    /// with its two volumes and exit 0.
+    #[test]
+    fn a_volume_between_two_rows_that_name_one_volume_in_two_forms_leaves_the_read_incomplete() {
+        let scratch = Scratch::new("verdict-child-between");
+        let service = config::load(&scratch.config(|_| {})).unwrap();
+        let read = |name: &str| {
+            let mut memory = VolumeMemory::new(service.bounds());
+            volume_read(&mut memory, listing(name), 1, 0)
+        };
+        assert_eq!(read("between"), Err(Unlisted));
+        assert_eq!(read("one-form"), listing("one-form"));
+        let (written, errors, code) = run(&scratch, "between");
+        assert_eq!(
+            written,
+            "kestrike-reconciler: verdict zone=1 volumes=incomplete observations=1 loss_run=2\n"
+        );
+        assert_eq!(errors, "");
+        assert_eq!(code, Some(5));
+        let (written, errors, code) = run(&scratch, "one-form");
+        let lines = [
+            "kestrike-reconciler: verdict zone=1 volumes=complete observations=1 loss_run=2 listed=2\n",
+            "volume=vol-0a state=InUse status=Ok verdict=Available\n",
+            "volume=vol-0b state=InUse status=Ok verdict=Available\n",
+        ];
+        assert_eq!(written, lines.concat());
+        assert_eq!(errors, "");
+        assert_eq!(code, Some(0));
     }
 }
 

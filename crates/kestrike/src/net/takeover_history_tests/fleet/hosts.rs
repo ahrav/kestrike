@@ -132,9 +132,13 @@ pub(crate) enum Scenario {
     /// s3's volume stalls and the control plane reports it impaired to the end of the run; the stall clears after
     /// [`STALL_ROUNDS`] rounds.
     Impaired,
-    /// s3's volume stalls for [`BRIEF_ROUNDS`] rounds, short of a suspicion, and the control plane reports it impaired
-    /// for [`IMPAIRED_ROUNDS`] rounds.
+    /// s3's volume stalls for [`BRIEF_ROUNDS`] rounds and the control plane reports it impaired for
+    /// [`IMPAIRED_ROUNDS`] rounds. The stall ends in a hold: the standby is nominated while the owner's host reads
+    /// held, and each nomination, on the record ahead of the restart's bump, is refused `Stale`.
     ImpairedBrief,
+    /// The faults of [`Scenario::ImpairedBrief`], with each running host rereading its zone's shard records every
+    /// [`REREAD_ROUNDS`] rounds.
+    ImpairedReread,
     /// s3's volume stalls for [`STALL_ROUNDS`] rounds while the control plane reports it healthy.
     Stall,
     /// s3's volume is lost with every other volume healthy.
@@ -413,6 +417,9 @@ pub(crate) const HANDED: usize = 2;
 pub(crate) const STALL_ROUNDS: u64 = 160;
 pub(crate) const BRIEF_ROUNDS: u64 = 2;
 pub(crate) const IMPAIRED_ROUNDS: u64 = 40;
+/// The period, in host rounds, at which each running host of [`Scenario::ImpairedReread`] reads its zone's shard
+/// records again: every round. The period is the harness's own and states nothing of a production agent's refresh.
+pub(crate) const REREAD_ROUNDS: u64 = 1;
 /// The rounds H4 stays down in [`Scenario::QuorumLoss`].
 pub(crate) const QUORUM_DOWN_ROUNDS: u64 = 60;
 /// The cell of s2, whose standby [`Scenario::QuorumLoss`] leaves without a quorum while H4 is down.
@@ -491,6 +498,7 @@ impl Scenario {
             Self::StandbyAcrossFlip => 51,
             Self::ColdFallback { .. } => 52,
             Self::SupervisedKill => 53,
+            Self::ImpairedReread => 54,
         };
         let cell = match self {
             Self::Crash(cell) => cell.code(),
@@ -565,6 +573,15 @@ impl Scenario {
     /// Whether the scenario faults the serving duties' store and runs the serving phase of `degraded::ServingLog`.
     pub(crate) fn serving(self) -> bool {
         self.serving_fault().is_some()
+    }
+
+    /// `Some(period)` means each running host rereads its zone's shard records every `period` rounds. With
+    /// `None`, `Fleet::reread_due` returns `false` on every turn.
+    pub(crate) fn reread(self) -> Option<u64> {
+        match self {
+            Self::ImpairedReread => Some(REREAD_ROUNDS),
+            _ => None,
+        }
     }
 
     /// The store fault a serving scenario scripts over every cell's serving duties, which its window carries.
@@ -800,9 +817,11 @@ impl Scenario {
                 verdict,
                 "settle or blocker" | "untouched shards" | "volume kept"
             ),
-            Self::ImpairedBrief | Self::StandbySilent | Self::Foreign | Self::ForeignAttach => {
-                verdict != "untouched shards"
-            }
+            Self::ImpairedBrief
+            | Self::ImpairedReread
+            | Self::StandbySilent
+            | Self::Foreign
+            | Self::ForeignAttach => verdict != "untouched shards",
             Self::Cycles => verdict != "untouched shards",
             Self::Wave { .. }
             | Self::WaveCase(_)
@@ -1043,7 +1062,7 @@ impl Scenario {
                 volume(Action::Stall(FAULTED), Some(STALL_ROUNDS)),
                 volume(Action::Impair(FAULTED), None),
             ],
-            Self::ImpairedBrief => vec![
+            Self::ImpairedBrief | Self::ImpairedReread => vec![
                 volume(Action::Stall(FAULTED), Some(BRIEF_ROUNDS)),
                 volume(Action::Impair(FAULTED), Some(IMPAIRED_ROUNDS)),
             ],
@@ -1454,6 +1473,15 @@ pub(crate) struct HostLog {
     /// Each observer host and the peer it read `Dead` with a gray failure, once a pair.
     pub(crate) gray: std::collections::BTreeSet<(u64, u64)>,
     pub(crate) takeovers: Vec<Attempt>,
+    /// For a `Stale` takeover refusal, `stale_refusals` stores `(round, standby host, shard)` when
+    /// `acked.writes()` is zero and `stopped.commands` is empty.
+    pub(crate) stale_refusals: Vec<(u64, u64, u32)>,
+    /// Each tenure deposed before its client session opened, as its shard and the tenure: by a takeover's tail
+    /// behind a returned tenure, or by the hold of a taker that ended short of one under a record that names its
+    /// host owner ([`Fleet::hold_taken`]). The retained-set check asks no sweep of such a tenure
+    /// (`Cell::dropped_rising`), and the takeover witness of [`Scenario::ImpairedReread`] holds the exemption to a
+    /// run whose taker swept the same volume's set.
+    pub(crate) deposed_unopened: Vec<(u32, Tenure)>,
     pub(crate) reports: u32,
     /// The inputs a host's own agent or the report reader refused: a heartbeat, a probe message, a record sync or a
     /// watch tick the agent refused, a seal its writer refused and a sealed report the reader refused. A heartbeat
@@ -1525,9 +1553,10 @@ pub(crate) struct HostLog {
     pub(crate) held_volume: Vec<VolumeId>,
 }
 
-/// The derived form less [`HostLog::dropped_targets`]. A report's hash line reads the report's `Debug` form, so a
-/// field printed here is part of every run's digest, and the host run's digest test edits each printed field in
-/// turn: a field this impl stops printing fails its case there.
+/// The derived form less [`HostLog::dropped_targets`]: no report line and no digest reads that list, and a
+/// report's equality, which a replay is compared by, covers it. A report's hash line reads the report's `Debug`
+/// form, so a field printed here is part of every run's digest, and the host run's digest test edits each printed
+/// field in turn: a field this impl stops printing fails its case there.
 impl core::fmt::Debug for HostLog {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         let Self {
@@ -1576,7 +1605,9 @@ impl core::fmt::Debug for HostLog {
             parked_published,
             role_changes,
             dropped_targets: _,
-            held_volume: _,
+            stale_refusals,
+            deposed_unopened,
+            held_volume,
         } = self;
         f.debug_struct("HostLog")
             .field("nominations", nominations)
@@ -1599,6 +1630,8 @@ impl core::fmt::Debug for HostLog {
             .field("gray_readings", gray_readings)
             .field("gray", gray)
             .field("takeovers", takeovers)
+            .field("stale_refusals", stale_refusals)
+            .field("deposed_unopened", deposed_unopened)
             .field("reports", reports)
             .field("refused", refused)
             .field("stale_replies", stale_replies)
@@ -1619,6 +1652,7 @@ impl core::fmt::Debug for HostLog {
             .field("headrooms", headrooms)
             .field("held", held)
             .field("held_recovery", held_recovery)
+            .field("held_volume", held_volume)
             .field("handoffs", handoffs)
             .field("parks", parks)
             .field("parked_published", parked_published)
@@ -1687,6 +1721,25 @@ pub(crate) struct Attempt {
     /// The episodes' firings the fault script had logged when the fleet logged the attempt (`Faults::firings`): a
     /// firing at a lower index read the takeover counts before the attempt.
     pub(crate) firings: usize,
+    /// What the period was given and what it read and wrote, `None` for a row no period of the fleet wrote.
+    pub(crate) consumed: Option<Consumed>,
+}
+
+/// What a standby period took from its inbox and did with the shard record. [`Fleet::take_over`] writes it where
+/// the period runs, from the witness and the receive time the period was given and from the period's own store
+/// client, and never from [`HostLog::addressed_witnesses`]: a witness of a takeover or of a refusal reads the
+/// period's own row and holds the list of addresses against it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Consumed {
+    /// The nomination the period took, as the send it answers: the round since the hosts started in which the
+    /// host's agent addressed it, the host addressed, the shard and the target.
+    pub(crate) nomination: (u64, u64, u32, crate::failover::retire::Target),
+    /// The shard record the period's role read returned to its client, `None` where the read returned no value that
+    /// decodes as the cell's shard record.
+    pub(crate) read: Option<ShardRecord>,
+    /// The record the period's last write of the shard record carried, with whether the store acknowledged it as
+    /// committed; `None` for a period that issued no write of the shard record.
+    pub(crate) wrote: Option<(ShardRecord, bool)>,
 }
 
 pub(crate) const TAKEOVERS: &str = "witness takeovers missing";
@@ -1780,6 +1833,14 @@ pub(crate) const CRASH_CELL: &str = "witness crash-cell missing";
 pub(crate) const VOLUME_STALLED: &str = "witness volume-stalled missing";
 pub(crate) const STALLED_TAKEOVER: &str = "witness takeovers-of-stalled-shard missing";
 pub(crate) const NO_TAKEOVER: &str = "witness stall-with-no-takeover missing";
+/// The serve-first branch behind a hold: the stalled shard's record kept its owner, and each nominated period of
+/// its standby was refused `Stale` with no write and no reservation command.
+pub(crate) const STALE_NOMINATIONS: &str = "witness nominations-refused-stale missing";
+/// The takeover branch behind a hold: one takeover committed on the record the held restart's successor bumped.
+pub(crate) const CURRENT_TAKEOVER: &str = "witness takeover-on-bumped-record missing";
+/// The takeover branch's deposed successor opened no session and admitted nothing, and the taker swept the same
+/// volume's whole retained set.
+pub(crate) const SUPERSEDED_UNSERVED: &str = "witness superseded-successor-unserved missing";
 pub(crate) const IMPAIRED: &str = "witness volume-impaired-blocker missing";
 pub(crate) const DEVICE_HOLD: &str = "witness device-failure-hold missing";
 pub(crate) const RESTART_AFTER_STALL: &str = "witness restart-after-stall missing";
@@ -2818,7 +2879,7 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
     // a takeover and moves no shard, so the rule holds whatever the probers saw.
     let stall_only = matches!(
         report.config.scenario,
-        Scenario::Stall | Scenario::Impaired | Scenario::ImpairedBrief
+        Scenario::Stall | Scenario::Impaired | Scenario::ImpairedBrief | Scenario::ImpairedReread
     ) && !volumes.stalled.is_empty();
     let shards = 1..=report.shards.len() as u32;
     let host_lost = &report.evidence.losses.hosts;
@@ -2895,6 +2956,16 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
         };
         stalled_rows.push(row);
     }
+    // `all` holds over no row: a witness of a stalled shard's recovery asks a stalled row, so a run with no stalled
+    // shard reaches none of them.
+    let stalled = !stalled_rows.is_empty();
+    // The impairment's blocker stands on each stalled shard, the one the script stalls: a `VolumeImpaired` blocker
+    // of another shard reaches nothing.
+    let impaired = stalled
+        && (volumes.stalled.iter()).all(|&shard| {
+            let mut blockers = recon.blockers.iter();
+            blockers.any(|(_, of, blocker, _)| (*of, *blocker) == (shard, Blocker::VolumeImpaired))
+        });
     let warm = |row: usize| {
         let recoveries = &report.shards[row].recoveries;
         let swept = |r: &Recovered| {
@@ -3136,19 +3207,55 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
         }
         Scenario::Impaired => vec![
             (windowed && volumes.stalled.len() == 1, VOLUME_STALLED),
-            (blocked(Blocker::VolumeImpaired) >= 1, IMPAIRED),
+            (impaired, IMPAIRED),
             (stalled_moves == Some(1), STALLED_TAKEOVER),
             (
-                stalled_rows.iter().all(|&row| succeeded(row)),
+                stalled && stalled_rows.iter().all(|&row| succeeded(row)),
                 RESTART_AFTER_STALL,
             ),
         ],
         Scenario::ImpairedBrief => vec![
             (windowed && volumes.stalled.len() == 1, VOLUME_STALLED),
-            (blocked(Blocker::VolumeImpaired) >= 1, IMPAIRED),
+            (impaired, IMPAIRED),
             (stalled_moves == Some(0), NO_TAKEOVER),
-            (stalled_rows.iter().all(|&row| warm(row)), WARM_AFTER_STALL),
+            (
+                stalled && stalled_rows.iter().all(|&row| warm(row)),
+                WARM_AFTER_STALL,
+            ),
+            (
+                // `all` holds over no shard: a run with no stalled shard refused no nomination.
+                !volumes.stalled.is_empty()
+                    && (volumes.stalled.iter()).all(|&shard| refused_stale(report, shard)),
+                STALE_NOMINATIONS,
+            ),
         ],
+        Scenario::ImpairedReread => {
+            // Each stalled shard's witness takes that shard's stall window; a shard with no window reaches none.
+            let taken: Vec<(bool, bool, bool)> = (volumes.stalled.iter().zip(&stalled_rows))
+                .map(|(&shard, &row)| {
+                    let window = (volumes.stall_versions.iter()).find(|&&(of, ..)| of == shard);
+                    window.map_or((false, false, false), |&(_, from, until)| {
+                        taken_behind_bump(report, row, (from, until))
+                    })
+                })
+                .collect();
+            vec![
+                (windowed && volumes.stalled.len() == 1, VOLUME_STALLED),
+                (impaired, IMPAIRED),
+                (
+                    stalled && taken.iter().all(|(moved, ..)| *moved),
+                    CURRENT_TAKEOVER,
+                ),
+                (
+                    stalled && taken.iter().all(|(_, unserved, _)| *unserved),
+                    SUPERSEDED_UNSERVED,
+                ),
+                (
+                    stalled && taken.iter().all(|(.., warm)| *warm),
+                    WARM_AFTER_STALL,
+                ),
+            ]
+        }
         Scenario::Wave { .. } | Scenario::WaveCase(_) => super::waves::witnesses(report),
         Scenario::PlannedHandoff | Scenario::PlannedHandoffEnded => {
             super::waves::handoff_witnesses(report)
@@ -3159,7 +3266,7 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
             (stalled_moves == Some(1), STALLED_TAKEOVER),
             (blocked(Blocker::DeviceFailureHold) >= 1, DEVICE_HOLD),
             (
-                stalled_rows.iter().all(|&row| succeeded(row)),
+                stalled && stalled_rows.iter().all(|&row| succeeded(row)),
                 RESTART_AFTER_STALL,
             ),
             (
@@ -3781,11 +3888,12 @@ impl<'c> Fleet<'c> {
         self.round * H
     }
 
-    /// Reads the shard record of every cell of host `member`'s zone into the host's record views, at its boot and at
-    /// its resume. The reads model the host agent's sync of its zone's records, which every returning host makes
-    /// whatever recovery is open. [`Fleet::read_record`] counts each as a record view: `Fleet::hosts_requests`
-    /// subtracts them, and the untouched-shard rule (`oracles::STORE_REQUEST`) holds a watched shard to the requests
-    /// left.
+    /// Reads the shard record of every cell of host `member`'s zone into the host's record views. A host reads them
+    /// at its boot, at its resume and, in a scenario that states a reread period ([`Scenario::reread`]), at each
+    /// round the period names, and at no other time. The reads model the host agent's sync of its zone's records,
+    /// which every returning host makes whatever recovery is open. [`Fleet::read_record`] counts each as a record
+    /// view: `Fleet::hosts_requests` subtracts them, and the untouched-shard rule (`oracles::STORE_REQUEST`) holds a
+    /// watched shard to the requests left.
     pub(super) fn read_records(&mut self, member: usize) {
         let zone = self.topology.members[member].zone;
         let shards: Vec<usize> = (0..self.cells.len())
@@ -3798,6 +3906,14 @@ impl<'c> Fleet<'c> {
 
     pub(super) fn sync(&mut self, member: usize) {
         self.hosts[member].resync = true;
+    }
+
+    /// When `reread_due` returns `true`, `agent_turn` rereads `member`'s zone records before collecting statuses.
+    fn reread_due(&self, member: usize) -> bool {
+        let since = self.round - self.host_start;
+        let due =
+            (self.config.scenario.reread()).is_some_and(|period| since.is_multiple_of(period));
+        due && self.hosts[member].up == Up::Running
     }
 
     /// The zone's placement as `member`'s agent syncs it.
@@ -3987,6 +4103,10 @@ impl<'c> Fleet<'c> {
     /// its records. The turn's witnesses join the standby processes' inboxes and its report goes to the reader and
     /// the zone double; the heartbeats and probe messages it sealed return to [`Fleet::host_round`].
     fn agent_turn(&mut self, live: &mut Live<'_>, member: usize, t: u64) -> Outgoing {
+        if self.reread_due(member) {
+            self.read_records(member);
+            self.sync(member);
+        }
         let statuses = self.statuses(live, member, t);
         let resync = std::mem::take(&mut self.hosts[member].resync);
         let placement = match resync {
@@ -4448,7 +4568,7 @@ impl<'c> Fleet<'c> {
     /// - and an entryless `Withdrawn` status, once, for a process that published last turn and runs no more.
     ///
     /// Each status of a run that carries no exit label of its own takes the label its run's start carried, the
-    /// exit label of the run ahead of it, every label but `Held` ([`Fleet::behind`]); a held and a parked status
+    /// exit label of the run ahead of it, `Held` as every other ([`Fleet::behind`]); a held and a parked status
     /// keep the label of their own exit. A final status a supervisor handed over that the host's agent has not
     /// taken ([`Fleet::handed_over`]) is the volume's one status of the turn: it stands for the volume where no
     /// process of it published this turn under a newer run, and under the planted early start it replaces the
@@ -4465,6 +4585,12 @@ impl<'c> Fleet<'c> {
     /// makes for an older run of the volume, whose publication stopped ahead of the newer run's start; and at
     /// the end of the turn's statuses for a volume with none. They are no part of the
     /// fleet's own statuses: none counts as a publication that a `Withdrawn` status follows.
+    ///
+    /// A turn keeps each run's publication order: its `Starting` status, then a held status its incarnation
+    /// handed over, then the status the fleet made for the run this turn. One order differs: where a run's
+    /// publication stopped and its held final status arrives in the turn, the `Withdrawn` status the fleet makes
+    /// for that run stands for the statuses that stopped ahead of that last word, so it comes first and the turn
+    /// ends on the held status.
     pub(super) fn statuses(&mut self, live: &Live<'_>, member: usize, t: u64) -> Vec<LinkStatus> {
         // The flat-progress plant freezes the counters of each tenure status the host publishes, with one command
         // pending, from its first turn.
@@ -5936,6 +6062,7 @@ impl<'c> Fleet<'c> {
         let period_client = Client::open(logged, self.hosts[member].log.clone());
         let mut period_client = period_client.expect("a host's store client");
         let persist = |_| Ok(local.0.clone().expect("the standby's local record"));
+        let tried = self.cells[at].marked(of.host).recovery(0).attempts;
         let stood = super::owners::stand_by(
             (&self.cells[at], of, pair),
             ((self.round, self.run_or_start(member, at)), &self.store),
@@ -5945,6 +6072,23 @@ impl<'c> Fleet<'c> {
             persist,
         );
         drop(period_client);
+        // The period's own account of its nomination, its read and its write, for its row. The send's round is the
+        // round of the receive time the period was given: the agent's turn that addressed the witness stands in
+        // that round.
+        let account = {
+            use crate::failover::records::Record;
+            let key = crate::storage::store::Key::Shard(shard);
+            let returned: &std::cell::RefCell<super::owners::Returned> = &returned;
+            let read = (returned.borrow().get(&key))
+                .and_then(|item| ShardRecord::decode(&item.value).ok())
+                .filter(|record| record.shard == shard);
+            let sent = (received / H).saturating_sub(self.host_start);
+            Consumed {
+                nomination: (sent, of.host.get(), shard.get(), witness.target),
+                read,
+                wrote: acked.last_written(shard),
+            }
+        };
         if !fresh {
             // A period acts on its witness when it returns a tenure or ends with a takeover's exit; a role-read
             // rerun reads no witness. Any device command and any shard-record write the period issued, whatever its
@@ -5971,6 +6115,7 @@ impl<'c> Fleet<'c> {
             commands: super::owners::commands_since(&table, from),
             round: ended,
             firings,
+            consumed: Some(account),
         };
         let closed = self.restart_close(at, start);
         let mut closed = match &stood {
@@ -6065,7 +6210,7 @@ impl<'c> Fleet<'c> {
                         // The takeover's write may have committed with no reply. Under a record that names the
                         // member's host owner the process keeps the shard that write gave it however its next
                         // incarnation ended, on a healthy volume as on a stalled or lost one.
-                        self.hold_as_owner(live, at, member);
+                        self.hold_taken(live, at, member);
                         return Ok(());
                     }
                     // The next incarnation read the predecessor's record and waits as standby: the agent's next
@@ -6084,7 +6229,7 @@ impl<'c> Fleet<'c> {
                         slots.put_back(member, ground.0);
                         self.end_wait(at, member);
                         self.cells[at].blockers.push(format!("{error:?}"));
-                        self.hold_as_owner(live, at, member);
+                        self.hold_taken(live, at, member);
                         let records = crate::host::Exit::Rerun(crate::host::Rerun::Records);
                         self.queue_rerun(at, member, &records, true);
                         return Ok(());
@@ -6120,15 +6265,24 @@ impl<'c> Fleet<'c> {
                         self.note_waited(member, at, &exit);
                     }
                     // Under a record that names the member's host owner the process keeps the shard however
-                    // its period ended. A period that reads the restart role ends `Rerun(RoleChanged)` ahead of
-                    // any takeover, and a crash of its host before the queued incarnation's turn then counts
-                    // the shard among the ones the host held.
-                    self.hold_as_owner(live, at, member);
+                    // its period ended, and the hold deposes the live tenure of the cell's earlier holder. A
+                    // period that reads the restart role ends `Rerun(RoleChanged)` ahead of any takeover, and a
+                    // crash of its host before the queued incarnation's turn then counts the shard among the ones
+                    // the host held.
+                    self.hold_taken(live, at, member);
                 } else {
                     // The wait goes on, and its status comes from the role read this period made.
                     self.publish_read(at, member, &returned);
                     if fresh && self.record_now(at).owner != of.host {
-                        self.log.takeovers.push(attempt(Some("Stopped".to_owned())));
+                        let stopped = attempt(Some("Stopped".to_owned()));
+                        let marked = self.cells[at].marked(of.host).recovery(0);
+                        let stale = marked.attempts != tried
+                            && marked.check == Some(report::RecoveryCheck::Stale);
+                        if stale && acked.writes() == 0 && stopped.commands.is_empty() {
+                            let refused = (ended, of.host.get(), shard.get());
+                            self.log.stale_refusals.push(refused);
+                        }
+                        self.log.takeovers.push(stopped);
                     }
                 }
                 // The host loop runs the next incarnation of a period that ended with a rerun exit: its role read
@@ -6141,6 +6295,7 @@ impl<'c> Fleet<'c> {
         // The takeover's preempt, or the preempt of the restart after a refused takeover, fenced the deposed tenure:
         // its `Fenced` step precedes every turn the fleet runs from here.
         self.fence_committed(at, member);
+        self.note_deposed_unopened(live, at);
         if let Some(deposed) = live[at].take() {
             live.push(Some(deposed));
             self.depose(at, self.cells[at].holder);
@@ -6162,6 +6317,39 @@ impl<'c> Fleet<'c> {
             lineage,
         };
         self.queue_rise(live, at, risen, then)
+    }
+
+    /// Lists the live tenure of cell `at` as deposed unopened where its own rise has not opened its client session:
+    /// the deposition that follows this call ends it, it admitted nothing and it reaches no sweep, so the
+    /// retained-set check asks none of it (`Cell::dropped_rising`) and the log names it
+    /// ([`HostLog::deposed_unopened`]). A rise of another tenure of the cell lists nothing. [`Fleet::take_over`]
+    /// calls it ahead of the deposition its tail makes behind a returned tenure, and [`Fleet::hold_taken`] ahead of
+    /// the one its hold makes where the taker ended short of a tenure.
+    fn note_deposed_unopened(&mut self, live: &Live<'_>, at: usize) {
+        let Some(deposed) = live[at].as_ref().map(|serving| serving.tenure) else {
+            return;
+        };
+        let unopened =
+            |rise: &super::owners::Rise| (rise.at, rise.tenure) == (at, deposed) && !rise.opened;
+        if self.rises.iter().any(unopened) {
+            self.cells[at].dropped_rising.push(deposed);
+            let shard = self.cells[at].placement.shard.get();
+            self.log.deposed_unopened.push((shard, deposed));
+        }
+    }
+
+    /// [`Fleet::hold_as_owner`] for a takeover by `member` that ended short of a tenure. Where the record names
+    /// `member`'s host owner and another member holds the cell, the hold deposes that member's live tenure
+    /// (`Fleet::depose_other`), as the takeover's tail does behind a returned tenure, and a tenure deposed unopened
+    /// is listed first ([`Fleet::note_deposed_unopened`]). The hold deposes it whichever write made the record name
+    /// the host: the period's own takeover, or a write the period read ahead of any takeover, where it ends
+    /// `Rerun(RoleChanged)`. Under a record that names another owner the hold does nothing and nothing is listed.
+    fn hold_taken<'w>(&mut self, live: &mut Live<'w>, at: usize, member: usize) {
+        let owner = self.record_now(at).owner == self.topology.members[member].host;
+        if owner && self.cells[at].holder != member {
+            self.note_deposed_unopened(live, at);
+        }
+        self.hold_as_owner(live, at, member);
     }
 
     /// Whether `member` holds a live tenure, its bring-up ended, of a shard its placement names it owner of: the
@@ -6352,4 +6540,147 @@ pub(crate) fn moved_in_stall(
     let changes = pairs
         .filter(|pair| pair[0].generation == pair[1].generation && pair[0].owner != pair[1].owner);
     Some(changes.count())
+}
+
+/// The serve-first witness requires the same owner throughout `shard`'s record history and at least one
+/// nominated period, each refused `Stale`, and credits each refusal from the period's own row ([`Consumed`]): the
+/// shard's periods and its stale rows pair in order, and each period ran on the host of its stale row in that row's
+/// round, ended `Stopped`, issued no reservation command and no write of the shard record, read a record a
+/// restart's bump wrote, and consumed a nomination, addressed to its host for the shard and standing on the list of
+/// addresses, whose target names the record ahead of that bump.
+fn refused_stale(report: &super::Report, shard: u32) -> bool {
+    use crate::failover::flip;
+    use crate::failover::retire::Target;
+    let log = &report.hosts;
+    let periods: Vec<&Attempt> = (log.takeovers.iter())
+        .filter(|attempt| attempt.shard == shard)
+        .collect();
+    let stale: Vec<(u64, u64)> = (log.stale_refusals.iter())
+        .filter(|(.., of)| *of == shard)
+        .map(|&(round, host, _)| (round, host))
+        .collect();
+    let versions = (shard as usize)
+        .checked_sub(1)
+        .and_then(|row| history_at(report, row));
+    let Some(versions) = versions else {
+        return false;
+    };
+    let kept = versions.iter().all(|v| v.owner == versions[0].owner);
+    let borne = |attempt: &Attempt, (round, host): (u64, u64)| {
+        let stopped = (attempt.round, attempt.host) == (round, host)
+            && attempt.refused.as_deref() == Some("Stopped")
+            && attempt.commands.is_empty();
+        stopped
+            && attempt.consumed.is_some_and(|consumed| {
+                let (_, addressed, of, target) = consumed.nomination;
+                let behind_bump = versions.windows(2).any(|edge| {
+                    flip::bumped(&edge[0]).ok() == Some(edge[1])
+                        && Target::of(&edge[0]) == target
+                        && consumed.read.map(|read| Target::of(&read)) == Some(Target::of(&edge[1]))
+                });
+                (addressed, of) == (host, shard)
+                    && log.addressed_witnesses.contains(&consumed.nomination)
+                    && consumed.wrote.is_none()
+                    && behind_bump
+            })
+    };
+    kept && !stale.is_empty()
+        && periods.len() == stale.len()
+        && (periods.iter().zip(&stale)).all(|(attempt, row)| borne(attempt, *row))
+}
+
+/// The takeover witness of the stalled shard at `row`, as three facts. The first: the shard's record changed owner
+/// once, on the record a same-host restart bumped, to the standby that record names and one attempt above it, by the
+/// run's one committed takeover, whose period's own row names the nomination it consumed for the bumped record, the
+/// version it read and the write it issued. The second: the tenure the bump activated stands ahead of the taker's
+/// among the shard's activations, was deposed before its client session opened ([`HostLog::deposed_unopened`]) and
+/// has no recovery, so it admitted nothing; and the taker's tenure recovered on the volume the bumped record names
+/// and swept that volume's whole retained set. The retained-set check asks no sweep of a tenure deposed unopened
+/// (`Cell::dropped_rising`), and the second fact holds that exemption to a run in which a later tenure swept the
+/// same volume's set. The third: the warm restart is the taker's own, the recovery of the taker's tenure on the
+/// taker's host, which swept every object and stands behind a crash.
+///
+/// `window` is the shard's stall, as [`VolumeLog::stall_versions`](super::volumes::VolumeLog::stall_versions)
+/// keeps it: the versions the record held when the stall began and, once it closed, the versions it held then. The
+/// record the bump wrote and the takeover's version both stand inside it, so a bump ahead of the stall is not the
+/// held restart's; versions at the bumped count may stand between the two.
+fn taken_behind_bump(
+    report: &super::Report,
+    row: usize,
+    (from, until): (usize, Option<usize>),
+) -> (bool, bool, bool) {
+    use crate::failover::flip;
+    use crate::failover::retire::Target;
+    let shard = &report.shards[row];
+    let id = shard.placement.shard.get();
+    let Some(versions) = history_at(report, row) else {
+        return (false, false, false);
+    };
+    let mut changes =
+        (versions.windows(2).enumerate()).filter(|(_, pair)| pair[0].owner != pair[1].owner);
+    let (Some((at, pair)), None) = (changes.next(), changes.next()) else {
+        return (false, false, false);
+    };
+    let (bump, taken) = (&pair[0], &pair[1]);
+    let stall = from..until.unwrap_or(versions.len());
+    // The restart's bump is the last write at or ahead of the takeover's that raised the attempt count: the whole
+    // record `flip::bumped` gives for the version it read, with no member taken from the version under check.
+    // Versions at the bumped count may follow it, a designation among them; the owner and the generation stand.
+    let mut edges = versions[..=at].windows(2).enumerate();
+    let raised = edges.rfind(|(_, edge)| edge[0].attempts != edge[1].attempts);
+    let bumped = raised.is_some_and(|(read, edge)| {
+        flip::bumped(&edge[0]).ok() == Some(edge[1])
+            && (edge[1].generation, edge[1].owner) == (bump.generation, bump.owner)
+            && stall.contains(&(read + 1))
+            && stall.contains(&(at + 1))
+    });
+    // From the record the bump wrote through the version the takeover read, the shard names one active volume:
+    // a version at the bumped count that names another is no part of the held restart's record.
+    let kept = raised.is_some_and(|(read, edge)| {
+        (versions[read + 1..=at].iter()).all(|version| version.active == edge[1].active)
+    });
+    // The takeover's write is the whole record `flip::taken_over` gives for the version ahead of it: the named
+    // standby as owner, one attempt above, no standby, and every other member kept.
+    let current = flip::taken_over(bump, Target::of(bump), taken.owner).ok() == Some(*taken);
+    let taker = taken.owner.get();
+    let target = Target::of(bump);
+    let periods = || (report.hosts.takeovers.iter()).filter(|attempt| attempt.shard == id);
+    // The taking period's own row bears the takeover out ([`Consumed`]): the nomination it consumed is addressed to
+    // the taker for this shard and the bumped record, stands on the list of addresses and was sent no later than the
+    // round the period ended in; the record the period read is the version ahead of the takeover's, and its write,
+    // acknowledged as committed, is the takeover's version.
+    let taking = periods().find(|attempt| attempt.refused.is_none());
+    let named = taking.is_some_and(|attempt| {
+        attempt.consumed.is_some_and(|consumed| {
+            let (sent, host, of, named) = consumed.nomination;
+            (host, of, named) == (taker, id, target)
+                && sent <= attempt.round
+                && (report.hosts.addressed_witnesses).contains(&consumed.nomination)
+                && consumed.read == Some(*bump)
+                && consumed.wrote == Some((*taken, true))
+        })
+    });
+    let committed = periods()
+        .filter(|attempt| attempt.refused.is_none())
+        .count()
+        == 1
+        && periods().all(|attempt| attempt.host == taker);
+    let successor = super::owners::tenure_at(target);
+    let served = super::owners::tenure_at(Target::of(taken));
+    let place = |tenure, host| (shard.activated.iter()).position(|&row| row == (tenure, host));
+    let ahead = (place(successor, bump.owner).zip(place(served, taken.owner)))
+        .is_some_and(|(successor, taker)| successor < taker);
+    let unserved = report.hosts.deposed_unopened.contains(&(id, successor))
+        && (shard.recoveries.iter()).all(|recovery| recovery.tenure != successor);
+    let whole = |recovery: &super::Recovered| {
+        (recovery.tenure, recovery.host) == (served, taken.owner)
+            && (recovery.sweep).is_some_and(|(of, received)| of > 0 && of == received)
+    };
+    let swept = kept && taken.active == bump.active && shard.recoveries.iter().any(whole);
+    let warm = (shard.recoveries.iter()).any(|recovery| whole(recovery) && recovery.after_crash);
+    (
+        bumped && kept && current && named && committed,
+        ahead && unserved && swept,
+        warm,
+    )
 }

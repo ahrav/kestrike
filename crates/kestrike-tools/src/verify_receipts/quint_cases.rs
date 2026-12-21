@@ -39,6 +39,9 @@ pub(super) struct Listed {
     pub property: Option<String>,
     /// Whether the case is a `tlc` or `simulate` case that expects `ok` and applies no mutation.
     pub passes: bool,
+    /// Each replacement the case declares for its model's text, the old text with the new one,
+    /// in the case's order: the listing's `mutations`.
+    pub replacements: Vec<(String, String)>,
     /// Whether the case is a `tlc` case among those that follows no recipe and names no step: a
     /// check of every state within its bounds. A `simulate` case samples them, a case with a
     /// recipe checks the one trace its recipe scripts, and a case with a step searches under the
@@ -108,6 +111,19 @@ fn passing(case: &Object) -> Result<Passing, Fault> {
     })
 }
 
+/// `replacement` reads one item of a case's `mutations`: the old text with the new one.
+fn replacement(mutation: &Value) -> Option<(String, String)> {
+    let Value::Array(pair) = mutation else {
+        return None;
+    };
+    match pair.as_slice() {
+        [Value::String(old), Value::String(new)] => {
+            Some((old.to_str()?.to_owned(), new.to_str()?.to_owned()))
+        }
+        _ => None,
+    }
+}
+
 /// `case` reads a listed case's fields, and the texts of a case that passes.
 fn case(listed: &Value) -> Result<(Listed, Option<Passing>), Fault> {
     let Value::Object(case) = listed else {
@@ -116,6 +132,9 @@ fn case(listed: &Value) -> Result<(Listed, Option<Passing>), Fault> {
     let Value::Array(mutations) = held(case, "mutations")? else {
         return Err(unlisted("a case's mutations are no array"));
     };
+    let replacements: Option<Vec<_>> = mutations.iter().map(replacement).collect();
+    let unpaired = || unlisted("a case's mutations hold a value that is no pair of texts");
+    let replacements = replacements.ok_or_else(unpaired)?;
     let Value::Array(recipe) = held(case, "recipe")? else {
         return Err(unlisted("a case's recipe is no array"));
     };
@@ -133,11 +152,12 @@ fn case(listed: &Value) -> Result<(Listed, Option<Passing>), Fault> {
         name: word(case, "name")?,
         family: word(case, "family")?,
         property,
-        passes: checks && mutations.is_empty(),
-        exhaustive: tlc && checks && mutations.is_empty() && recipe.is_empty() && step.is_none(),
+        passes: checks && replacements.is_empty(),
+        exhaustive: tlc && checks && replacements.is_empty() && recipe.is_empty() && step.is_none(),
         outcome,
         counted: tlc && expected == "ok",
         expected,
+        replacements,
     };
     let texts = fields.passes.then(|| passing(case)).transpose()?;
     Ok((fields, texts))

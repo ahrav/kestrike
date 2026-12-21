@@ -722,7 +722,7 @@ fn a_nul_in_the_command_or_a_word_starts_no_child() {
 fn the_aws_child_reads_the_caller_s_standard_input() {
     let name = "fis_controller::aws::the_aws_child_reads_the_caller_s_standard_input";
     if role().as_deref() != Some("stdin") {
-        let scratch = crate::fis_support::Scratch::new("aws-stdin");
+        let scratch = crate::fis_support::Folder::new("aws-stdin");
         let input = scratch.file("input", b"{\"stdin\": 1}\n");
         let output = window_with_input(
             name,
@@ -791,9 +791,9 @@ fn the_aws_child_starts_with_the_caller_s_disposition_of_sigxfsz() {
 /// an apostrophe, a space, a backslash and a double quotation mark.
 #[test]
 fn the_stand_in_and_the_mappings_sentence_hold_under_a_temporary_directory_of_any_name() {
-    let scratch = crate::fis_support::Scratch::new("aws-quoted");
+    let scratch = crate::fis_support::Folder::new("aws-quoted");
     let quoted = scratch.path().join("it's a \\ \"dir");
-    std::fs::create_dir(&quoted).expect("the directory is made");
+    crate::paths::tests::private_dir(&quoted).expect("the directory is made");
     let tmpdir = quoted.to_str().expect("the scratch path is UTF-8");
     for name in [
         "fis_controller::aws::a_reply_is_the_json_of_an_exit_0_and_every_other_end_is_none",
@@ -804,7 +804,7 @@ fn the_stand_in_and_the_mappings_sentence_hold_under_a_temporary_directory_of_an
     }
     std::fs::remove_dir(&quoted).expect("the directory is empty");
     let apostrophe = scratch.path().join("it's");
-    std::fs::create_dir(&apostrophe).expect("the directory is made");
+    crate::paths::tests::private_dir(&apostrophe).expect("the directory is made");
     let name = "fis_controller::targets::the_mappings_file_is_a_regular_file_within_the_binder_s_byte_bound";
     let tmpdir = apostrophe.to_str().expect("the scratch path is UTF-8");
     passed(
