@@ -452,6 +452,119 @@ fn a_record_name_ending_in_the_staging_suffix_is_refused_ahead_of_every_step() {
     );
 }
 
+/// A record's displaced name is its name with `.displaced` behind it. Each writer, and the watermark log's
+/// constructor, refuses a name whose ASCII bytes end in that suffix, by the match of the staging suffix: in
+/// any ASCII case, with bytes outside ASCII passed over and trailing periods dropped. The refusal is
+/// `InvalidInput` ahead of the first step, with a text that holds the name and the suffix, and the entries at
+/// the name and at its staging name stand as they stood. No such name is a staging name: the staging reader
+/// maps none, so a staging sweep lists no entry under one. A name that holds the suffix's letters short of
+/// its end is a record's name and is written.
+#[test]
+fn a_record_name_ending_in_the_displaced_suffix_is_refused_ahead_of_every_step_and_is_no_staging_name()
+ {
+    use super::held_directory::HeldDirectory;
+    use super::mappings::staged_record;
+    use super::record_step::{SCRIPT, Script};
+    use crate::storage::store::FileLog;
+    use std::ffi::OsStr;
+    use std::io::ErrorKind;
+    use std::os::unix::fs::MetadataExt;
+    use std::path::Path;
+    type Writer = fn(&Path, &str) -> std::io::Result<()>;
+    let writers: [(&str, Writer); 4] = [
+        ("write", |dir, name| sample(None).write(&dir.join(name))),
+        ("write_kept", |dir, name| {
+            Mappings::write_kept(&dir.join(name), b"written").map(drop)
+        }),
+        ("write_bytes_in", |dir, name| {
+            let held = HeldDirectory::open(dir)?;
+            Mappings::write_bytes_in(&held, OsStr::new(name), b"written")
+        }),
+        ("FileLog::new", |dir, name| {
+            FileLog::new(dir.join(name)).map(drop)
+        }),
+    ];
+    let kept = |entry: &Path| {
+        let inode = fs::symlink_metadata(entry).ok().map(|meta| meta.ino());
+        (fs::read_to_string(entry).ok(), inode)
+    };
+    let displaced = [
+        "backup.displaced",
+        "backup.DISPLACED",
+        "backup.diSplaced",
+        "backup.tmp.displaced",
+        ".displaced",
+        "backup.dis\u{ad}placed",
+        "backup.displaced\u{200b}",
+        "backup\u{e9}.DISPLACED",
+        "backup.displaced.",
+        "backup.DISPLACED..",
+    ];
+    let mut seen = Vec::new();
+    let mut expected = Vec::new();
+    for (writer, write) in writers {
+        for name in displaced {
+            let dir = scratch("displaced-name");
+            let entries = [dir.join(name), dir.join(format!("{name}.tmp"))];
+            for entry in &entries {
+                fs::write(entry, b"kept").unwrap();
+            }
+            let before = entries.each_ref().map(|entry| kept(entry));
+            SCRIPT.set(Some(Script {
+                outcomes: Vec::new(),
+                reached: Vec::new(),
+                observe: Box::new(|_| {}),
+            }));
+            let written = write(&dir, name);
+            let reached = SCRIPT.take().unwrap().reached.len();
+            let after = entries.each_ref().map(|entry| kept(entry));
+            fs::remove_dir_all(&dir).unwrap();
+            let named = written.as_ref().err().is_some_and(|error| {
+                let text = error.to_string();
+                text.contains(&format!("{name:?}")) && text.contains("\".displaced\"")
+            });
+            let kind = written.map_err(|error| error.kind());
+            seen.push((writer, name, kind, named, reached, after));
+            expected.push((writer, name, Err(ErrorKind::InvalidInput), true, 0, before));
+        }
+    }
+    assert_eq!(
+        seen, expected,
+        "(the writer, the name, the write, the error names the name and the suffix, the steps reached, (the \
+         text, the inode) of the entries at the name and at its staging name)"
+    );
+    let staged = displaced.map(|name| staged_record(name.as_bytes()).is_some());
+    assert_eq!(staged, [false; 10], "no displaced name is a staging name");
+
+    let mut seen = Vec::new();
+    let mut expected = Vec::new();
+    for (writer, write) in &writers[..3] {
+        for name in [
+            "backup.displace",
+            "backup.displaced.bak",
+            "backup.displacedx",
+            "backupdisplaced",
+            "displaced",
+            "backup\u{e9}.displace",
+            "backup.displace.",
+        ] {
+            let dir = scratch("record-name");
+            let written = write(&dir, name).map_err(|error| error.kind());
+            let names: Vec<_> = fs::read_dir(&dir)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name())
+                .collect();
+            fs::remove_dir_all(&dir).unwrap();
+            seen.push((*writer, name, written, names));
+            expected.push((*writer, name, Ok(()), vec![name.into()]));
+        }
+    }
+    assert_eq!(
+        seen, expected,
+        "(the writer, the name, the write, the directory's entries)"
+    );
+}
+
 #[test]
 fn a_name_that_is_no_utf8_is_matched_by_its_bytes() {
     use super::held_directory::HeldDirectory;

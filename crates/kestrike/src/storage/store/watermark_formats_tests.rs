@@ -945,6 +945,48 @@ fn a_converting_reload_displaced_behind_a_failed_cleanup_names_it_and_the_opener
     std::fs::remove_dir_all(&directory).unwrap();
 }
 
+/// The sweep of a log's open leaves the log's displaced name alone. Beside a log that loads, a whole watermark
+/// file of the log's user with mode 0600 and one link stands under `mark.displaced` behind
+/// [`FileLog::swept`], one that holds marks and one that holds none: its bytes and its inode are as they
+/// were, and the sweep reports no entry as kept. The same bytes under `mark.tmp` are removed by that sweep.
+#[test]
+fn the_sweep_of_a_log_s_open_leaves_a_whole_file_at_the_log_s_displaced_name_and_reports_nothing() {
+    use std::os::fd::AsFd;
+
+    let directory = crate::scratch::own_dir(&std::env::temp_dir(), "watermark-displaced", 0o700);
+    let [path, staged, displaced] =
+        ["mark", "mark.tmp", "mark.displaced"].map(|name| directory.join(name));
+    let empty = Watermark::default().encode().unwrap();
+    for (what, bytes) in [
+        ("a file that holds marks", V3),
+        ("a file that holds none", &empty[..]),
+    ] {
+        put(&path, V2);
+        put(&staged, bytes);
+        put(&displaced, bytes);
+        let stood = inode(&displaced);
+        let held = std::fs::File::open(&directory).unwrap();
+        let log = FileLog::new(path.clone()).unwrap();
+        let kept: Vec<String> = log
+            .swept(held.as_fd())
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(kept, Vec::<String>::new(), "{what}: the sweep's report");
+        assert!(!staged.exists(), "{what}: the staging file is removed");
+        let left = (
+            std::fs::read(&displaced).unwrap() == bytes,
+            inode(&displaced) == stood,
+        );
+        assert_eq!(left, (true, true), "{what}: the displaced name's file");
+        assert!(std::fs::read(&path).unwrap() == V2, "{what}: the log");
+        for name in [&path, &displaced] {
+            std::fs::remove_file(name).unwrap();
+        }
+    }
+    std::fs::remove_dir_all(&directory).unwrap();
+}
+
 /// The largest format 3 file that loads, 128 MiB, holds the slot count of the largest format 2 file, 64 MiB. A
 /// load reads it whole, past format 2's 64 MiB. Its
 /// reload keeps every mark in a format 2 file of that slot count, and frees the file's bytes ahead of the record's

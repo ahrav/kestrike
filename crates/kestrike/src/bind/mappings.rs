@@ -40,44 +40,62 @@ pub(crate) const MAPPINGS_NAME: &str = "mappings";
 /// record's name differs from every record's staging name.
 pub(crate) const STAGING_SUFFIX: &str = ".tmp";
 
+/// A record's displaced name is the record's path plus this suffix. [`check_record_name`] reserves each name
+/// that ends in the suffix, in any ASCII case, so a record's name differs from every record's displaced name,
+/// and [`staged_record`] maps no such name, so no staging sweep lists or removes an entry under one.
+pub(crate) const DISPLACED_SUFFIX: &str = ".displaced";
+
 /// A case-folding directory resolves every ASCII case variant of [`STAGING_SUFFIX`] to one entry, so
 /// `staged_record` matches the suffix case-insensitively.
 /// Inserting non-ASCII bytes within or after a matching suffix preserves the match.
 /// `staged_record` drops trailing periods before the match, as a FAT-family directory does: `record.tmp.` matches.
 /// A directory that equates names by a further rule can resolve another spelling to a staging entry.
+/// A name that ends in [`DISPLACED_SUFFIX`] is no staging name: `staged_record` maps none.
 pub(crate) fn staged_record(name: &[u8]) -> Option<&[u8]> {
+    suffixed(name, STAGING_SUFFIX)
+}
+
+/// The bytes of `name` ahead of `suffix`, where the ASCII bytes of `name`, its trailing periods dropped, end in
+/// `suffix` in any ASCII case: the match of [`staged_record`], for the staging suffix and the displaced one.
+fn suffixed<'n>(name: &'n [u8], suffix: &str) -> Option<&'n [u8]> {
     let mut tail = name
         .iter()
         .enumerate()
         .rev()
         .filter(|(_, byte)| byte.is_ascii())
         .skip_while(|(_, byte)| **byte == b'.');
-    let at = STAGING_SUFFIX
-        .bytes()
-        .rev()
-        .try_fold(name.len(), |_, expected| {
-            let (at, byte) = tail.next()?;
-            byte.eq_ignore_ascii_case(&expected).then_some(at)
-        })?;
+    let at = suffix.bytes().rev().try_fold(name.len(), |_, expected| {
+        let (at, byte) = tail.next()?;
+        byte.eq_ignore_ascii_case(&expected).then_some(at)
+    })?;
     Some(&name[..at])
 }
 
-/// `check_record_name` reserves names recognized by [`staged_record`] for staging entries.
+/// `check_record_name` reserves names recognized by [`staged_record`] for staging entries, and names that end
+/// in [`DISPLACED_SUFFIX`] by the same match for displaced entries.
 ///
 /// # Errors
 ///
 /// For a staging name, `check_record_name` returns `InvalidInput` with a message identifying `name` and
-/// [`STAGING_SUFFIX`].
+/// [`STAGING_SUFFIX`]; for a displaced name, `InvalidInput` with a message identifying `name` and
+/// [`DISPLACED_SUFFIX`].
 pub(crate) fn check_record_name(name: &OsStr) -> io::Result<()> {
-    if staged_record(name.as_bytes()).is_none() {
+    let (suffix, reserved) = if staged_record(name.as_bytes()).is_some() {
+        (
+            STAGING_SUFFIX,
+            "the staging suffix in any ASCII case, which is reserved for staging files",
+        )
+    } else if suffixed(name.as_bytes(), DISPLACED_SUFFIX).is_some() {
+        (
+            DISPLACED_SUFFIX,
+            "the displaced suffix in any ASCII case, which is reserved for the entry a record write displaced",
+        )
+    } else {
         return Ok(());
-    }
+    };
     Err(io::Error::new(
         io::ErrorKind::InvalidInput,
-        format!(
-            "the record name {name:?} ends in {STAGING_SUFFIX:?}, the staging suffix in any ASCII case, which is \
-             reserved for staging files"
-        ),
+        format!("the record name {name:?} ends in {suffix:?}, {reserved}"),
     ))
 }
 
