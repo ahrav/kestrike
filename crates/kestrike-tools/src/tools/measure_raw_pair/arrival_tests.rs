@@ -10,7 +10,7 @@ use crate::tools::measure_raw_pair::raw::tests::{
 use crate::tools::measure_raw_pair::raw::{Sample, Which};
 
 /// The sentence that says what the figures are.
-const WHAT: &str = "arrival: the volume's open part by body size, an observation that enters no line and no record: beside is read from requests and not from commands, so a large hit counts as holding between two of its commands";
+const WHAT: &str = "arrival: the volume's open part by body size, an observation that enters no line and no record: beside is read from requests and not from commands, so a large hit counts as holding between two of its commands, and none in flight says that no sampled request, a row of the part, was in flight";
 
 /// A read of `class` that started `lag_us` behind its intended send and ended `ok`.
 fn read(start_us: u64, end_us: u64, lag_us: u64, class: u8) -> Sample {
@@ -22,10 +22,12 @@ fn read(start_us: u64, end_us: u64, lag_us: u64, class: u8) -> Sample {
     )
 }
 
-/// The sentences of an open part of `rows`, which stand in the order they started, of a run that held no read.
+/// The sentences of an open part of `rows`, which stand in the order they started, of a run that held no read
+/// and whose file states each failed page line's state.
 fn stated(bodies: &[u64], rows: Vec<Sample>) -> Vec<String> {
     let end_us = rows.iter().map(Sample::end_us).max().unwrap_or(1000);
-    notes(bodies, &part("open", 0, (1000, end_us), rows), false)
+    let open = part("open", 0, (1000, end_us), rows);
+    notes(bodies, &open, false, false)
 }
 
 /// Twelve rows in the order they started, by the greatest end of the rows before each. The first read has no
@@ -151,7 +153,7 @@ fn the_first_sentence_names_a_page_command_that_may_stand_beside_the_part_s_rows
     let bodies = workload().object_bytes().to_vec();
     let first = |text: &str| {
         let raw = taken(Which::Volume, text).unwrap();
-        notes(&bodies, raw.open(), false)[0].clone()
+        notes(&bodies, raw.open(), false, raw.stateless())[0].clone()
     };
     let plain = samples(Which::Volume, 3);
     let late = "the reading asked at 994 did not return inside 1000000 microseconds";

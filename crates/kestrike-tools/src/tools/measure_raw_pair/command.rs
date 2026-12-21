@@ -146,9 +146,14 @@ a gap shorter than 250 microseconds with none in flight where it starts fewer th
 behind it, idle behind 250 microseconds or more with none in flight from there on, and first or with an
 unknown predecessor where no row stands before it. Every row is a request in the walk, a write and a row
 that did not end ok among them, and beside is read from requests and not from commands, so a large read
-counts as holding between two of its commands. The held read of a run that held one is no row and stands in
+counts as holding between two of its commands. None in flight says that no sampled request, a row of the
+part, was in flight, and the first sentence says so. The held read of a run that held one is no row and
+stands in
 no form: for such a file the first sentence says that each form is of the rows alone and that none says the
-volume was idle. For each form the sentence gives the count of the reads that
+volume was idle. A volume's file whose failed page lines hold no state is read for its rows and no reading
+is read from it, also where its run's opening reading did not return: for such a file the first sentence
+says that those lines were not read and that a page command may have stood unanswered beside the part's
+rows. For each form the sentence gives the count of the reads that
 ended ok and the nearest-rank median of their end less their start in microseconds, then the idle share of
 the successful reads whose form is known, a successful read being a read that ended ok, as a decimal of
 three places rounded down, ahead of the count of those reads, or the words that no form is known, the
@@ -465,6 +470,7 @@ pub fn judged(
         workload.object_bytes(),
         device.open(),
         device.held_read().is_some(),
+        device.stateless(),
     ));
     notes.push(format!(
         "reference: the commit {commit} with the patch set {patches}"

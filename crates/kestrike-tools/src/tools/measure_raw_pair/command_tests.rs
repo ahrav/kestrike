@@ -186,8 +186,8 @@ mod on_files {
     };
     use crate::tools::measure_raw_pair::derive::tests::{lost, printed};
     use crate::tools::measure_raw_pair::raw::tests::{
-        COMMIT, PATCHES, WORKLOAD, armed, held_open, plan_text, samples, samples_at, tape_sha256,
-        workload,
+        COMMIT, PATCHES, WORKLOAD, armed, held_open, overdue, plan_text, samples, samples_at,
+        silent, tape_sha256, unstated, workload,
     };
     use crate::tools::measure_raw_pair::raw::{
         Opened, QUEUE, QUEUE_PER_OBJECT, SPAN_GIB_MAX, Which,
@@ -793,6 +793,46 @@ mod on_files {
                       form, so each form is of the rows alone and none says that the volume was idle";
         assert_eq!(held.notes[3], format!("{}{clause}", plain.notes[2]));
         assert_eq!(held.notes[4..], plain.notes[3..]);
+    }
+
+    /// The arrival's first sentence names the page lines that were not read. A volume's file whose failed
+    /// page lines hold no `state` is read for its rows: the reader reads no reading from it and states no
+    /// part of it as begun behind an unanswered reading, so its open part reads as that of a run with no
+    /// page command, also where the run's opening reading timed out. Here the volume's file is the one whose
+    /// first reading did not return inside the case's bound, with the `state` taken out of each failed
+    /// line: its first sentence is the common one with the clause that its failed page lines hold no state
+    /// and were not read, so that a page command may have stood unanswered beside the part's rows. The same
+    /// file with its states keeps the warning of the known timeout and names no unread line. The common
+    /// sentence says that none in flight is said of the sampled requests. A print that read the file with
+    /// no state as a run with no page command gives the common sentence alone.
+    #[test]
+    fn the_arrival_s_first_sentence_names_the_unread_page_lines_of_a_file_with_no_state() {
+        let (scratch, mut paths) = planted("raw-pair-stateless-arrival");
+        let plain = judged(&workload(), &paths[1], &paths[2], &reference(), false).unwrap();
+        let common = &plain.notes[2];
+        assert!(common.ends_with(
+            ", and none in flight says that no sampled request, a row of the part, was in flight"
+        ));
+        let late = "the reading asked at 994 did not return inside 1000000 microseconds";
+        let words = ["not ended", "ended", "ended", "ended"];
+        let timed_out = silent(&overdue(), ("unanswered", late), words);
+        let older = unstated(&timed_out);
+        assert!(older != timed_out && !older.contains("\"state\""));
+        paths[1] = scratch.0.join("timed-out.samples");
+        let first = |text: &str| {
+            fs::write(&paths[1], text).unwrap();
+            let output = judged(&workload(), &paths[1], &paths[2], &reference(), false);
+            output.unwrap().notes[2].clone()
+        };
+        let unread = "; the file's failed page lines hold no state and were not read, so a page command may \
+                      have stood unanswered beside the part's rows, which is no row and stands in no form: \
+                      each form is of the rows alone and none says that the volume was idle";
+        assert_eq!(first(&older), format!("{common}{unread}"));
+        let command = "; the part began behind a reading of the statistics page that did not return or came \
+                       out of sequence, so one page command may have stood unanswered beside its rows, which \
+                       is no row and stands in no form: each form is of the rows alone and none says that \
+                       the volume was idle";
+        assert_eq!(first(&timed_out), format!("{common}{command}"));
     }
 
     /// A run whose wire's file holds no counting hit of the first class, where the volume's holds 472 counting

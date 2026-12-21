@@ -32,7 +32,12 @@
 //! behind a reading of the statistics page that did not return or came out of sequence, or behind a look that
 //! read `not ended`, as the reader's `unanswered` states it of the part, that command may have stood
 //! unanswered beside the part's rows, and the first sentence says that the part may hold a command the rows
-//! do not show. The
+//! do not show. A file whose failed page lines hold no `state` is read for its rows: the reader reads no
+//! reading from it and states no part of it as begun behind such a reading, also where the run's opening
+//! reading did not return. So the first sentence of such a file says that its failed page lines hold no
+//! state and were not read, and that a page command may have stood unanswered beside the part's rows. In
+//! every file the first sentence says what `none in flight` holds: that no sampled request, a row of the
+//! part, was in flight. The
 //! figures are an observation. They enter no `MEASURE` line and no record, and nothing compares them with
 //! another file's.
 //!
@@ -111,12 +116,15 @@ fn figure(value: Option<u64>) -> String {
 /// the part: that read is no row and stands in no form, so the first sentence then says that the forms are of
 /// the rows alone and that none of them says the volume was idle. Where the part's readings state it as
 /// `unanswered`, begun while a page command of the case could still be outstanding, the first sentence says
-/// the same of that command.
+/// the same of that command. `stateless` says that the file's failed page lines hold no `state`: the reader
+/// read no reading from such a file and states no part of it as `unanswered`, so the first sentence then
+/// says that those lines were not read and that a page command may have stood unanswered beside the
+/// part's rows.
 ///
 /// # Panics
 ///
 /// If a row holds a class `bodies` has no entry for, which no file accepted against the workload does.
-pub fn notes(bodies: &[u64], open: &Part, held: bool) -> Vec<String> {
+pub fn notes(bodies: &[u64], open: &Part, held: bool, stateless: bool) -> Vec<String> {
     let mut sizes: Vec<Size> = Vec::new();
     // Each class's place among the distinct body sizes, which stand in the order of each size's first class.
     let mut places = Vec::with_capacity(bodies.len());
@@ -150,7 +158,8 @@ pub fn notes(bodies: &[u64], open: &Part, held: bool) -> Vec<String> {
     }
     let mut what = "arrival: the volume's open part by body size, an observation that enters no line and no \
                     record: beside is read from requests and not from commands, so a large hit counts as \
-                    holding between two of its commands"
+                    holding between two of its commands, and none in flight says that no sampled request, a \
+                    row of the part, was in flight"
         .to_owned();
     if held {
         what.push_str(
@@ -163,6 +172,13 @@ pub fn notes(bodies: &[u64], open: &Part, held: bool) -> Vec<String> {
             "; the part began behind a reading of the statistics page that did not return or came out of \
              sequence, so one page command may have stood unanswered beside its rows, which is no row and \
              stands in no form: each form is of the rows alone and none says that the volume was idle",
+        );
+    }
+    if stateless {
+        what.push_str(
+            "; the file's failed page lines hold no state and were not read, so a page command may have \
+             stood unanswered beside the part's rows, which is no row and stands in no form: each form is \
+             of the rows alone and none says that the volume was idle",
         );
     }
     let mut notes = vec![what];
