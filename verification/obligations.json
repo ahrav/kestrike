@@ -147,7 +147,8 @@
       "job": "workspace",
       "tests": [
         "storage::cache::coverage::crash_tests::fence_refusing_a_saturated_page_that_holds_entries_writes_nothing",
-        "storage::cache::coverage::crash_tests::a_reread_of_a_saturated_page_that_holds_entries_withdraws_as_malformed"
+        "storage::cache::coverage::crash_tests::a_reread_of_a_saturated_page_that_holds_entries_withdraws_as_malformed",
+        "storage::cache::coverage::crash_tests::a_reread_behind_a_size_rejection_refuses_a_saturated_page_that_holds_entries"
       ],
       "controls": [],
       "no_control": "the form check has no plant: no test-only switch and no stored patch takes the clause out, so no committed case fails by it. Rows two, three and four are the arms that pass on the start commit. Three planted mutations, each put in the tree for its own run and kept in no commit, fail them at the row's assertion on the fence of the planted page: a clause on the flag alone fails row two and a clause on the entries alone fails row three, each with Err(Malformed { page: 0 }) where the row expects Ok(Done), and the clause moved ahead of the answer for a newer fence fails row four with Err(Malformed { page: 0 }) where the row expects the newer fence. The red-green receipt of the change that adds this record shows the failing form of row one: on the start commit with the case carried over it, the base leg fails row one at its assertion on the fence of the planted page, with Ok(Done) where the row expects Err(Malformed { page: 0 }). Row five runs behind row one, so the base leg ends ahead of it; a fourth planted mutation, the clause held to a page whose fence is below the tenure's session, fails row five at its assertion on the fence of the planted page, with Ok(Done) where the row expects Err(Malformed { page: 0 }), and fails the re-read case's arm under the tenure's own fence with Ok(Unresolved). Two further planted mutations fail what stands behind row five: the clause held to a page of exactly one entry fails row six at its assertion on the fence of the planted page, with Ok(Done) where the row expects Err(Malformed { page: 0 }), and a fence of several pages that keeps a malformed page's refusal until the other pages are written fails row one at its assertion that the fence of every page writes none, with two commits of page 1 where the row expects one. A second receipt shows the re-read case fail on the start commit, where the re-read adopts the page: the base leg fails at the case's assertion on the re-read of the planted page under the tenure's own fence, with Ok(Unresolved) where the case expects Err(Malformed { page: 0 })",
@@ -160,7 +161,8 @@
       "invariant": "the call returns Withdraw::Store(StoreError::Regression(Regression::Value(page))), and when it returns the serving authority is Withdrawn with Cause::Regression, peer 0's session is ended and the owner holds no entry where it held one before the call; neither that call nor the next acknowledges an entry, and the owner sends nothing afterwards",
       "job": "workspace",
       "tests": [
-        "net::owner_tests::a_store_regression_observed_while_covering_withdraws_the_authority_in_that_call"
+        "net::owner_tests::a_store_regression_observed_while_covering_withdraws_the_authority_in_that_call",
+        "net::owner_tests::a_reread_below_the_tenures_fence_while_covering_withdraws_the_authority_in_that_call"
       ],
       "controls": [],
       "reference": "the coverage page key the test derives from the key and the shard record, the simulated store's scheduled stale read, and the owner's held-entry count and sent count read before the call"
@@ -5601,6 +5603,11 @@
         "storage::cache::coverage::crash_tests::fence_saturated_write_failing_its_condition_rereads",
         "storage::cache::coverage::crash_tests::fence_saturated_write_failing_its_condition_with_an_unavailable_reread_keeps_the_basis",
         "storage::cache::coverage::crash_tests::a_reread_below_the_tenures_fence_withdraws_as_a_regression",
+        "storage::cache::coverage::crash_tests::a_reread_of_an_oversized_page_below_the_fence_withdraws_as_a_regression",
+        "storage::cache::coverage::crash_tests::a_reread_of_an_undecodable_or_misplaced_page_below_the_fence_withdraws_as_a_regression",
+        "storage::cache::coverage::crash_tests::a_reread_of_a_page_past_the_interval_bound_below_the_fence_withdraws_as_a_regression",
+        "storage::cache::coverage::crash_tests::a_reread_of_a_saturated_page_that_holds_entries_below_the_fence_withdraws_as_a_regression",
+        "storage::cache::coverage::crash_tests::a_reread_behind_a_size_rejection_refuses_a_saturated_page_that_holds_entries",
         "sim::coverage_tests::coverage_oracles_and_mutations"
       ],
       "controls": [

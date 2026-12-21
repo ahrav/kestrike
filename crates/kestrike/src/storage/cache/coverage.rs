@@ -2207,14 +2207,14 @@ impl Fencing {
         read: Result<Read<CoveragePage>, StoreError>,
         saturate: bool,
     ) -> Result<Cover, Withdraw> {
-        let read = self.checked(page, read)?;
         if read
             .as_ref()
-            .is_some_and(|read| read.value().fence < self.own)
+            .is_ok_and(|read| read.value().fence < self.own)
         {
             let regression = Regression::Value(Key::Page(self.shard, page));
             return Err(Withdraw::Store(StoreError::Regression(regression)));
         }
+        let read = self.checked(page, read)?;
         if !saturate {
             let Some(read) = read else {
                 return Ok(Cover::Unresolved);
