@@ -203,7 +203,7 @@ pub(super) fn read_json_within(path: &Path, limit: u64, number: usize) -> Result
 }
 
 /// `unreadable` is the crash `unreadable <path>: <reason>`, with `path` as given.
-fn unreadable(path: &Path, reason: &str) -> Crash {
+pub(super) fn unreadable(path: &Path, reason: &str) -> Crash {
     let shown = Text::from_os(path.as_os_str());
     Crash(text!("unreadable ", shown, ": ", *reason))
 }

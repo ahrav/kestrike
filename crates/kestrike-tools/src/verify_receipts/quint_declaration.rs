@@ -2,23 +2,23 @@
 //! one command reads it. The file is opened and parsed at the first call that asks for it, and
 //! every later call takes that parse or that failure. So the catalog's lookup of the names a
 //! Quint record may cite and the admission's check of the `blocked` mapping judge one version
-//! of the file, whatever stands at its path by the time of the second. The parse is the Quint
-//! judge's, which refuses an object that repeats a member.
+//! of the file, whatever stands at its path by the time of the second. The file is the one the
+//! Quint judge takes: a regular file that no link below the checkout's top leads to, parsed
+//! with the judge's parser, which refuses an object that repeats a member.
 
 use std::cell::OnceCell;
-use std::fs::File;
 use std::path::Path;
 
 use super::fault::Fault;
-use super::shared::{Crash, NUMBER_BYTES, READ_LIMIT, read_opened, spelled, unopened};
-use crate::json::{self, Value};
-use crate::ownership::ignored;
+use super::shared::{Crash, NUMBER_BYTES, READ_LIMIT, read_opened, spelled, unopened, unreadable};
+use super::walk::{self, Unopened};
+use crate::json::{self, Text, Value};
 
 /// The declaration's path below a checkout's top.
 pub(super) const QUINT_DECLARATION: &str = "verification/quint/expected.json";
 
-/// A read that gave no declaration: the crash that says why, and whether the open found no
-/// file at the path.
+/// A read that gave no declaration: the crash that says why, and whether the walk found no
+/// entry at the file or at a directory above it.
 struct Unparsed {
     crash: Crash,
     absent: bool,
@@ -38,23 +38,46 @@ impl<'a> QuintDeclaration<'a> {
         }
     }
 
-    /// `read` is the one read of the file: the first call opens the path with its links
-    /// followed, reads it under the limits of [`super::shared::read_json`] and parses it with
-    /// [`json::try_parse_unique`], the parser the Quint judge reads the declaration with. A
-    /// path that is absent by [`ignored`], the errors for which a status of the path finds no
-    /// file, is an absent declaration.
+    /// `read` is the one read of the file. The first call opens each component of the path
+    /// below the checkout's top through [`walk::open`], which follows no link there, reads the
+    /// regular file it reaches under the limits of [`super::shared::read_json`] and parses it
+    /// with [`json::try_parse_unique`], the parser the Quint judge reads the declaration with.
+    /// A walk that finds no entry, at the file or at a directory above it, is an absent
+    /// declaration. Every other end is a declaration that stands and cannot be read: a link at
+    /// a component, whether or not it resolves, a file where a directory stands, and an entry
+    /// at the path that is no regular file.
     fn read(&self) -> &Result<Value, Unparsed> {
         self.read.get_or_init(|| {
             let path = spelled(&self.top.join(QUINT_DECLARATION));
-            let file = File::open(&path).map_err(|error| Unparsed {
-                crash: unopened(&path, &error),
-                absent: ignored(&error),
-            })?;
-            let parse = json::try_parse_unique;
-            read_opened(file, &path, READ_LIMIT, NUMBER_BYTES, parse).map_err(|crash| Unparsed {
+            let stands = |crash| Unparsed {
                 crash,
                 absent: false,
-            })
+            };
+            let name = Path::new(QUINT_DECLARATION);
+            let opened = walk::open(&spelled(self.top), name, false, &mut |_| {});
+            let file = opened.map_err(|failed| match failed {
+                Unopened::Linked(link) => {
+                    let link = Text::from_os(link.as_os_str()).repr();
+                    stands(unreadable(&path, &format!("{link} is a symbolic link")))
+                }
+                Unopened::Unnamed => stands(unreadable(&path, "it names no file")),
+                Unopened::System(error) => Unparsed {
+                    crash: unopened(&path, &error),
+                    absent: error.raw_os_error() == Some(libc::ENOENT),
+                },
+                Unopened::Status(error) | Unopened::Reopened(error) => {
+                    stands(unopened(&path, &error))
+                }
+            })?;
+            let kind = file.metadata();
+            if !kind
+                .map_err(|error| stands(unopened(&path, &error)))?
+                .is_file()
+            {
+                return Err(stands(unreadable(&path, "it is no regular file")));
+            }
+            let parse = json::try_parse_unique;
+            read_opened(file, &path, READ_LIMIT, NUMBER_BYTES, parse).map_err(stands)
         })
     }
 
@@ -64,7 +87,10 @@ impl<'a> QuintDeclaration<'a> {
     ///
     /// `value` returns each crash of [`super::shared::read_json`], `unreadable <path>:
     /// <reason>`, that of a failed open of an absent file among them, with the reason
-    /// `repeated member <name>` for an object that repeats a member.
+    /// `repeated member <name>` for an object that repeats a member. For a link at a component
+    /// below the checkout's top the reason is `<repr of the link's path below the top> is a
+    /// symbolic link`, and for an entry at the path that is no regular file, `it is no regular
+    /// file`.
     pub(super) fn value(&self) -> Result<&Value, Fault> {
         let read = self.read().as_ref();
         read.map_err(|unparsed| unparsed.crash.clone().into())
@@ -74,8 +100,8 @@ impl<'a> QuintDeclaration<'a> {
     ///
     /// # Errors
     ///
-    /// `standing` returns the crash of [`Self::value`] for every failed read but an open that
-    /// fails with an error of [`ignored`].
+    /// `standing` returns the crash of [`Self::value`] for every failed read but a walk that
+    /// finds no entry at the file or at a directory above it.
     pub(super) fn standing(&self) -> Result<Option<&Value>, Fault> {
         match self.read() {
             Ok(value) => Ok(Some(value)),

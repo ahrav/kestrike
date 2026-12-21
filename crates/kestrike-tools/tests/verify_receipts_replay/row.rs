@@ -1589,12 +1589,19 @@ pub(super) fn ran(case: &Case) -> Ran {
             .iter()
             .flat_map(|revision| ["--revision", *revision]),
     );
-    tool(&top, &step);
-    assert!(
-        Path::new(&within("receipt.json")).is_file(),
-        "{}: the lane's receipt is saved",
-        case.name
-    );
+    let credited = tool(&top, &step);
+    let saved = Path::new(&within("receipt.json")).is_file();
+    if case.standin == "linked-pins" {
+        // The admission ahead of a credit reads the Quint declaration through no link: over a
+        // commit that holds a link there, `credit` ends in the crash that names the link and
+        // saves no receipt, so no lane run is stored for the case.
+        let said = String::from_utf8_lossy(&credited.stdout);
+        let link = "'verification/quint/expected.json' is a symbolic link";
+        let refused = credited.status.code() == Some(2) && said.contains(link);
+        assert!(refused && !saved, "{}: {credited:?}", case.name);
+    } else {
+        assert!(saved, "{}: the lane's receipt is saved", case.name);
+    }
     edited(&top, case.change);
     // A work tree apart from the checkout, with the judged commit's files as the index records
     // them: named in the tool's environment, it shows Git no change of the checkout's files.
@@ -2987,8 +2994,8 @@ const QUINT: &[Case] = &[
         row: MODEL_ROW, standin: "untracked-pins",
         said: "verification/quint/expected.json is no regular file of the judged commit", ..REFUSED },
     Case { name: "a declaration of the Quint lane that the judged commit holds as a link",
-        shows: "one full commit: a link at the declaration's path compares equal by its text, and a read of the admission or of the lane's judge would follow it; the declaration is a regular file of the judged commit, or the run ends at exit 2 ahead of the checkout's read, with no receipt",
-        row: MODEL_ROW, standin: "linked-pins",
+        shows: "one full commit: a link at the declaration's path compares equal by its text; the declaration is a regular file of the judged commit, or the run ends at exit 2 ahead of the checkout's read, with no receipt. No lane run is stored over such a commit: the admission ahead of a credit reads the declaration through no link and ends the credit in its crash",
+        row: MODEL_ROW, stored: false, standin: "linked-pins",
         said: "verification/quint/expected.json is no regular file of the judged commit", ..REFUSED },
 ];
 
