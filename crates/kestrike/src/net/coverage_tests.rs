@@ -1033,6 +1033,38 @@ fn production_refuses_a_headroom_target_under_the_floor() {
     assert_eq!(start(&broken).err(), Some(expected));
 }
 
+/// Read operations and response buffers that back the request slots past the PUT cap alone, fewer than the table's slots, break no constraint, and production starts over them. One response buffer fewer breaks the buffers' constraint alone, and production start refuses it with the capacity refusal that names the table, the PUT cap and both counts. A model whose two capacity constraints read the whole request table refuses the first derivation.
+#[test]
+fn production_starts_at_the_slots_past_the_put_cap_and_refuses_one_buffer_short() {
+    let mut backed = putting();
+    backed.read_ops = backed.request_slots - backed.puts;
+    backed.response_buffers = backed.read_ops * (2 + backed.read_ahead);
+    assert!(
+        1 <= backed.read_ops && backed.read_ops < backed.request_slots,
+        "{backed:?}"
+    );
+    assert_eq!(backed.violations(), Vec::<&str>::new(), "{backed:?}");
+    assert!(start(&backed).is_ok(), "{backed:?}");
+
+    let mut short = backed;
+    short.response_buffers -= 1;
+    assert_eq!(
+        short.violations(),
+        ["response buffers cover two per slot past the PUT cap and its read-ahead"],
+        "{short:?}"
+    );
+    let expected = format!(
+        "owner: {:?}",
+        OwnerError::Capacity {
+            slots: short.request_slots as u32,
+            puts: short.puts as u32,
+            read_ops: short.read_ops as u32,
+            buffers: short.response_buffers as u32,
+        }
+    );
+    assert_eq!(start(&short).err(), Some(expected));
+}
+
 #[test]
 fn an_owner_without_puts_is_exempt_from_the_floor() {
     let mut putless = putting();
