@@ -5046,7 +5046,8 @@ fn labels(report: &crate::failover::report::HostReport) -> Vec<(Option<Phase>, O
 /// and credits its owned role only under `Parked`, whose process still runs, and `Held`. A final entry of phase
 /// `Starting`, `Recovering`, `Withdrawn` or `Closing` is sealed with its phase and exit label and leaves the
 /// role missing, and so does one of phase `Serving`, which no end builds; with that rule removed each of those
-/// rows reads the role produced.
+/// rows reads the role produced. The agent latches none of these statuses, where it latches a held restart's:
+/// the report sealed past the freshness bound of a row's status holds no entry.
 #[test]
 fn an_owned_role_whose_one_entry_is_an_early_end_s_reads_missing() {
     let rows = [
@@ -5070,6 +5071,9 @@ fn an_owned_role_whose_one_entry_is_an_early_end_s_reads_missing() {
             report.host.producer_missing, expected,
             "{phase:?} {ended:?}"
         );
+        let mut agent = synced(&[record(1, OWN, Some(11))], &[untenured(phase, ended)]);
+        let late = sealed_entries(&mut agent, 10 * STALE_US, &[], None);
+        assert!(late.is_empty(), "{phase:?}: {late:?}");
     }
 }
 
