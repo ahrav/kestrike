@@ -782,3 +782,1078 @@ fn a_status_nested_past_the_reader_depth_is_a_mismatch() {
         }
     }
 }
+
+#[test]
+fn the_state_counts_and_each_state_header_are_read_before_a_verdict() {
+    let session = recorded_session();
+    let zero = Value::Integer(Integer::from(0u64));
+    let safe = Case::try_from(CaseFields {
+        invariant: Some("safety".into()),
+        ..CaseFields::new("stray")
+    })
+    .unwrap();
+    let passing = |counts: &str| {
+        format!(
+            "[ok] No violation found\nModel checking completed. No error has been found.\n{counts}\nThe depth of the complete state graph search is 5.\n"
+        )
+    };
+    let unexplored = || Err("stray: TLC reports no explored state".to_owned());
+    let below =
+        || Err("stray: TLC reports 6 states generated, below its 7 distinct states".to_owned());
+    let damaged = |line: &str| {
+        Err(format!(
+            "stray: the log's last state-count summary is '{line}', not one of the form '<count> \
+             states generated, <count> distinct states found, <count> states left on queue'"
+        ))
+    };
+    for (counts, outcome) in [
+        (
+            "10 states generated, 0 distinct states found, 0 states left on queue",
+            unexplored(),
+        ),
+        (
+            "6 states generated, 7 distinct states found, 0 states left on queue",
+            below(),
+        ),
+        (
+            "7 states generated, 7 distinct states found, 0 states left on queue",
+            Ok([7, 7, 0]),
+        ),
+        (
+            "8 states generated, 7 distinct states found, 0 states left on queue",
+            Ok([8, 7, 0]),
+        ),
+        (
+            "8 states generated, 7 distinct states found, 0 states left on queue.",
+            Ok([8, 7, 0]),
+        ),
+        (
+            "8 states generated, 7 distinct states found, 0 states left on queue.\r",
+            Ok([8, 7, 0]),
+        ),
+        (
+            "8 states generated, 7 distinct states found, 0 states left on queue.\nwrote /x/9 states generated, 1 distinct states found, 0 states left on queue",
+            Ok([8, 7, 0]),
+        ),
+        (
+            "8 states generated, 7 distinct states found, 0 states left on queue.\nProgress: 9 states generated, 7 distinct states found, 0 states left on queue",
+            Ok([8, 7, 0]),
+        ),
+        (
+            "8 states generated, 7 distinct states found, 0 states left on queue.\nProgress(2): 9 states generated (9 s/min), 7 distinct states found (7 ds/min)",
+            Ok([8, 7, 0]),
+        ),
+        (
+            "-8 states generated, 7 distinct states found, 0 states left on queue",
+            damaged("-8 states generated, 7 distinct states found, 0 states left on queue"),
+        ),
+        (
+            "Progress: 8 states generated, 7 distinct states found, 0 states left on queue",
+            unexplored(),
+        ),
+        (
+            "8 states generated, 7 distinct states found, 0 states left on queue at the end",
+            damaged(
+                "8 states generated, 7 distinct states found, 0 states left on queue at the end",
+            ),
+        ),
+        (
+            "8 states generated, 7 distinct states found, 0 states left on queue\n6 states generated, 7 distinct states found, 0 states left on queue",
+            below(),
+        ),
+        (
+            "8 states generated, 7 distinct states found, 0 states left on queue\n-8 states generated, 7 distinct states found, 0 states left on queue",
+            damaged("-8 states generated, 7 distinct states found, 0 states left on queue"),
+        ),
+    ] {
+        let found = judge(&DISPATCH, &safe, &passing(counts), &zero, &session);
+        match outcome {
+            Err(sentence) => assert_eq!(
+                class(&found.unwrap_err()),
+                ("mismatch", sentence.as_str()),
+                "{counts}"
+            ),
+            Ok(read) => {
+                let facts = found.unwrap_or_else(|refused| panic!("{counts}: {refused:?}"));
+                let read = read.map(|count: u64| Value::Integer(Integer::from(count)));
+                assert_eq!(
+                    facts.get("states"),
+                    Some(&Value::Array(read.into())),
+                    "{counts}"
+                );
+            }
+        }
+    }
+
+    let violated = Case::try_from(CaseFields {
+        invariant: Some("safety".into()),
+        expected: Expected::Violation,
+        ..CaseFields::new("stray")
+    })
+    .unwrap();
+    let failing = Value::Integer(Integer::from(1u64));
+    let trace = |second: &str| {
+        format!(
+            "[violation] Found an issue\nError: Invariant q_inv is violated.\nState 1: <Initial predicate>\n/\\ x = 0\n\nState 2: {second}State 3: <step>\n/\\ x = 2\n\n4 states generated, 3 distinct states found, 0 states left on queue\n"
+        )
+    };
+    for (second, outcome) in [
+        (
+            "<step>\n",
+            Err("stray: the trace's state 2 holds no state under its header"),
+        ),
+        (
+            "\n",
+            Err("stray: the trace's state 2 holds no state under its header"),
+        ),
+        (
+            " \n\n",
+            Err("stray: the trace's state 2 holds no state under its header"),
+        ),
+        (
+            "<step line 4, col 3 to line 6, col 9 of module session> \n \n\n",
+            Err("stray: the trace's state 2 holds no state under its header"),
+        ),
+        ("fixture\n", Ok(())),
+        ("<<1, 2>>\n", Ok(())),
+        ("<step>\n/\\ x = 1\n\n", Ok(())),
+    ] {
+        let found = verdict(
+            &violated,
+            &trace(second),
+            &failing,
+            Ok(false),
+            Ok(None),
+            None,
+            &session,
+        );
+        match outcome {
+            Err(sentence) => assert_eq!(
+                class(&found.unwrap_err()),
+                ("mismatch", sentence),
+                "{second:?}"
+            ),
+            Ok(()) => {
+                let facts = found.unwrap_or_else(|refused| panic!("{second:?}: {refused:?}"));
+                assert_eq!(
+                    facts.get("trace"),
+                    Some(&Value::Integer(Integer::from(3u64)))
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn the_last_state_s_text_ends_at_tlc_s_summary_below_its_header() {
+    let session = recorded_session();
+    let failing = Value::Integer(Integer::from(1u64));
+    let violated = Case::try_from(CaseFields {
+        invariant: Some("safety".into()),
+        expected: Expected::Violation,
+        ..CaseFields::new("stray")
+    })
+    .unwrap();
+    let head = "[violation] Found an issue\nError: Invariant q_inv is violated.\n";
+    let counts = "4 states generated, 3 distinct states found, 0 states left on queue\n";
+    let depth = "The depth of the complete state graph search is 2.\n";
+    let first = "State 1: <Initial predicate>\n/\\ x = 0\n\n";
+    let label = "<step line 4, col 3 to line 6, col 9 of module session>";
+    let empty = Err("stray: the trace's state 2 holds no state under its header");
+    for (log, outcome) in [
+        (format!("{head}{first}State 2: <step>\n{counts}"), empty),
+        (
+            format!("{head}{first}State 2: <step>\n\n{counts}{depth}"),
+            empty,
+        ),
+        (
+            format!("{head}{first}State 2: {label}\n{counts}{depth}"),
+            empty,
+        ),
+        (format!("{head}{counts}{first}State 2: <step>\n"), empty),
+        (
+            format!("{head}{first}State 2: <step>\n/\\ x = 1\n\n{counts}{depth}"),
+            Ok(()),
+        ),
+        (
+            format!("{head}{first}State 2: <step>\n/\\ x = 1\n{counts}"),
+            Ok(()),
+        ),
+        (
+            format!("{head}{counts}{first}State 2: <step>\n/\\ x = 1\n\n"),
+            Ok(()),
+        ),
+        (format!("{head}{first}State 2: x = 1\n{counts}"), Ok(())),
+    ] {
+        let found = verdict(
+            &violated,
+            &log,
+            &failing,
+            Ok(false),
+            Ok(None),
+            None,
+            &session,
+        );
+        match outcome {
+            Err(sentence) => assert_eq!(
+                class(&found.unwrap_err()),
+                ("mismatch", sentence),
+                "{log:?}"
+            ),
+            Ok(()) => {
+                let facts = found.unwrap_or_else(|refused| panic!("{log:?}: {refused:?}"));
+                let two = Value::Integer(Integer::from(2u64));
+                assert_eq!(facts.get("trace"), Some(&two), "{log:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_depth_of_the_search_is_read_from_a_whole_line() {
+    let session = recorded_session();
+    let zero = Value::Integer(Integer::from(0u64));
+    let deep = Case::try_from(CaseFields {
+        invariant: Some("safety".into()),
+        depth: Some(Depth::from(Integer::from(5u64))),
+        ..CaseFields::new("stray")
+    })
+    .unwrap();
+    let passing = |depth: &str| {
+        format!(
+            "[ok] No violation found\nModel checking completed. No error has been found.\n8 states generated, 7 distinct states found, 0 states left on queue.\n{depth}\n"
+        )
+    };
+    for (depth, outcome) in [
+        ("The depth of the complete state graph search is 5.", Ok(())),
+        ("The depth of the complete state graph search is 5", Ok(())),
+        (
+            "The depth of the complete state graph search is 5.\r",
+            Ok(()),
+        ),
+        (
+            "Then: The depth of the complete state graph search is 5.",
+            Err("stray: the search reached depth None, not 5"),
+        ),
+        (
+            "The depth of the complete state graph search is 5 or more.",
+            Err(
+                "stray: the log's depth line is 'The depth of the complete state graph search is 5 or more.', not one of the form 'The depth of the complete state graph search is <depth>'",
+            ),
+        ),
+        (
+            "The depth of the complete state graph search is 5.\nThe depth of the complete state graph search is 4.",
+            Ok(()),
+        ),
+        (
+            "The depth of the complete state graph search is 5.\nThe depth of the complete state graph search is 5 or more.",
+            Ok(()),
+        ),
+        (
+            "The depth of the complete state graph search is 5.\nThe depth of the complete state graph search island",
+            Ok(()),
+        ),
+        (
+            "The depth of the complete state graph search is 4.\nThe depth of the complete state graph search is 5.",
+            Err("stray: the search reached depth 4, not 5"),
+        ),
+    ] {
+        let found = judge(&DISPATCH, &deep, &passing(depth), &zero, &session);
+        match outcome {
+            Err(sentence) => {
+                assert_eq!(
+                    class(&found.unwrap_err()),
+                    ("mismatch", sentence),
+                    "{depth}"
+                );
+            }
+            Ok(()) => drop(found.unwrap_or_else(|refused| panic!("{depth}: {refused:?}"))),
+        }
+    }
+}
+
+/// TLC ends a stuttering behavior with the marker `State N: Stuttering` after its last state, numbered
+/// one past that state. The trace's length counts the states before the marker. A state header after
+/// the marker is a mismatch, and so is a marker with another number or with no state before it.
+#[test]
+fn tlc_s_stuttering_marker_ends_the_trace_and_leaves_its_labels() {
+    let session = recorded_session();
+    let failing = Value::Integer(Integer::from(1u64));
+    let temporal = |trace: Option<u64>| {
+        Case::try_from(CaseFields {
+            temporal: Some("progress".into()),
+            expected: Expected::Violation,
+            trace: trace.map(Integer::from),
+            ..CaseFields::new("stray")
+        })
+        .unwrap()
+    };
+    let log = |states: &str| {
+        format!(
+            "[violation] Found an issue\nError: Temporal property q_temporalProps was violated.\n{states}4 states generated, 3 distinct states found, 0 states left on queue\n"
+        )
+    };
+    let first = "State 1: <Initial predicate>\n/\\ x = 0\n\n";
+    let second = "State 2: <step>\n/\\ x = 1\n\n";
+    let stutters = format!("{first}{second}State 3: Stuttering\n");
+    for (states, declared, outcome) in [
+        (
+            format!("{first}State 2: Stuttering\n"),
+            None,
+            Err("stray: the violation holds in the initial state"),
+        ),
+        (stutters.clone(), None, Ok(2u64)),
+        (stutters.clone(), Some(2), Ok(2)),
+        (format!("{first}{second}"), Some(2), Ok(2)),
+        (
+            format!("{stutters}State 4: <step>\n/\\ x = 2\n\n"),
+            None,
+            Err("stray: the trace's state 4 follows the stuttering marker of state 3"),
+        ),
+        (
+            format!("{first}{second}State 99: Stuttering\n"),
+            None,
+            Err(
+                "stray: the trace's stuttering marker is numbered 99, not one past the state before it",
+            ),
+        ),
+        (
+            format!("{first}{second}State 2: Stuttering\n"),
+            None,
+            Err(
+                "stray: the trace's stuttering marker is numbered 2, not one past the state before it",
+            ),
+        ),
+        (
+            "State 1: Stuttering\n".to_owned(),
+            None,
+            Err(
+                "stray: the trace's stuttering marker is numbered 1, not one past the state before it",
+            ),
+        ),
+        (
+            format!("{first}{second}State bad: Stuttering\n"),
+            Some(2),
+            Err("stray: the violation's trace holds 2 states, not states 1 to 2 in order"),
+        ),
+    ] {
+        let found = verdict(
+            &temporal(declared),
+            &log(&states),
+            &failing,
+            Ok(false),
+            Ok(None),
+            None,
+            &session,
+        );
+        match outcome {
+            Err(sentence) => {
+                assert_eq!(
+                    class(&found.unwrap_err()),
+                    ("mismatch", sentence),
+                    "{states}"
+                );
+            }
+            Ok(trace) => {
+                let facts = found.unwrap_or_else(|refused| panic!("{states}: {refused:?}"));
+                let trace = Value::Integer(Integer::from(trace));
+                assert_eq!(facts.get("trace"), Some(&trace), "{states}");
+            }
+        }
+    }
+}
+
+fn recorded_row(rule: &str, held: &str) -> &'static Value {
+    let rows = rule_rows(&ROWS, rule);
+    let passing =
+        |row: &&Value| object(row).get("facts").is_some() && text(get(row, "log")).contains(held);
+    let found: Vec<_> = rows.into_iter().filter(passing).collect();
+    let [row] = found[..] else {
+        panic!("{rule}: one passing row that holds {held:?}")
+    };
+    row
+}
+
+fn rejudged(row: &Value, log: &str) -> Result<Object, Refused> {
+    let (family, steps, bound) = dispatched(row);
+    let status = get(row, "status");
+    verdict(
+        &case(row),
+        log,
+        status,
+        family,
+        steps,
+        bound.as_deref(),
+        &recorded_session(),
+    )
+}
+
+const BACK_EDGE: &str = "Back to state 2: <retry>\n";
+const NO_LASSO: &str = "the counterexample is not one lasso";
+
+#[test]
+fn a_lasso_takes_its_back_edge_from_tlc_s_marker_line_directly_below_the_last_state() {
+    let row = recorded_row("a_lasso_is_one_loop", BACK_EDGE);
+    let log = text(get(row, "log"));
+    assert_eq!(log.matches(BACK_EDGE).count(), 1);
+    let looped = [2u64, 3].map(|state| Value::Integer(Integer::from(state)));
+    let looped = Some(Value::Array(looped.into()));
+    let lasso = |log: &str| rejudged(row, log).map(|facts| facts.get("lasso").cloned());
+    assert_eq!(lasso(log), Ok(looped.clone()));
+    let path = "Trace exploration spec path: /x/Back to state 2/T_TTrace_1.tla\n";
+    assert_eq!(lasso(&format!("{log}{path}")), Ok(looped));
+    let quoted = "/\\ note = \"Back to state 2\"\n";
+    for ending in [
+        format!("{quoted}State 4: Stuttering\n"),
+        quoted.to_owned(),
+        format!("note: {BACK_EDGE}"),
+        format!(" {BACK_EDGE}"),
+    ] {
+        assert_eq!(
+            lasso(&log.replace(BACK_EDGE, &ending)),
+            Err(Refused::Mismatch(NO_LASSO.into())),
+            "{ending:?}"
+        );
+    }
+    let last = "State 3: ";
+    assert_eq!(log.matches(last).count(), 1);
+    let ahead = log
+        .replace(BACK_EDGE, "")
+        .replace(last, &format!("{BACK_EDGE}{last}"));
+    assert_eq!(lasso(&ahead), Err(Refused::Mismatch(NO_LASSO.into())));
+}
+
+#[test]
+fn the_last_state_s_text_ends_at_the_first_line_tlc_prints_below_the_trace() {
+    let last = "State 2: <step>\n/\\ x = 1\n\nError: Invariant q_inv is violated.\n";
+    let row = recorded_row("a_tlc_case_ends_as_declared", last);
+    let log = text(get(row, "log"));
+    let two = Value::Integer(Integer::from(2u64));
+    let held = rejudged(row, log).unwrap();
+    assert_eq!(held.get("trace"), Some(&two));
+    let empty = |name: &str| {
+        Err(Refused::Mismatch(format!(
+            "{name}: the trace's state 2 holds no state under its header"
+        )))
+    };
+    let assigned = "/\\ x = 1\n";
+    assert_eq!(log.matches(assigned).count(), 1);
+    assert_eq!(
+        rejudged(row, &log.replace(assigned, "")),
+        empty("mutant-reuse-epoch")
+    );
+
+    let session = recorded_session();
+    let failing = Value::Integer(Integer::from(1u64));
+    let violated = Case::try_from(CaseFields {
+        invariant: Some("safety".into()),
+        expected: Expected::Violation,
+        ..CaseFields::new("stray")
+    })
+    .unwrap();
+    let head = "[violation] Found an issue\nError: Invariant q_inv is violated.\n";
+    let counts = "4 states generated, 3 distinct states found, 0 states left on queue\n";
+    let first = "State 1: <Initial predicate>\n/\\ x = 0\n\n";
+    for below in [
+        "Error: The behavior up to this point is:\n",
+        "Finished in 01s at (2026-01-01 00:00:00)\n",
+        "Finished checking temporal properties in 00s at 2026-01-01 00:00:00\n",
+        "Back to state 1: <step>\n",
+    ] {
+        let judged = |state: &str| {
+            let log = format!("{head}{first}State 2: <step>\n{state}{below}{counts}");
+            verdict(
+                &violated,
+                &log,
+                &failing,
+                Ok(false),
+                Ok(None),
+                None,
+                &session,
+            )
+        };
+        assert_eq!(judged(""), empty("stray"), "{below}");
+        assert_eq!(judged("\n"), empty("stray"), "{below}");
+        let held = judged(assigned).unwrap_or_else(|refused| panic!("{below}: {refused:?}"));
+        assert_eq!(held.get("trace"), Some(&two), "{below}");
+    }
+}
+
+#[test]
+fn a_lasso_s_last_event_ends_at_the_back_edge_below_its_state() {
+    let row = recorded_row("a_lasso_is_one_loop", BACK_EDGE);
+    let log = text(get(row, "log"));
+    let foreign = "pendingForeign |-> TRUE ]\n";
+    assert_eq!(log.matches(&format!("{foreign}{BACK_EDGE}")).count(), 1);
+    let below = log.replace(
+        &format!("{foreign}{BACK_EDGE}"),
+        &format!("pendingForeign |-> FALSE ]\n{BACK_EDGE}note: {foreign}"),
+    );
+    let refused = "no peer's lasso shows the displaced pending handshake (['c1']), a repeated \
+                   CONFIRM (['c1']) and its mismatch under the foreign pending handshake ([])";
+    assert_eq!(
+        rejudged(row, &below),
+        Err(Refused::Mismatch(refused.into()))
+    );
+}
+
+#[test]
+fn the_stuttering_marker_ends_a_temporal_property_s_trace_and_no_invariant_s() {
+    let session = recorded_session();
+    let failing = Value::Integer(Integer::from(1u64));
+    let declared = |invariant: bool| {
+        let property = Some("held".to_owned());
+        Case::try_from(CaseFields {
+            invariant: property.clone().filter(|_| invariant),
+            temporal: property.filter(|_| !invariant),
+            expected: Expected::Violation,
+            trace: Some(Integer::from(2u64)),
+            ..CaseFields::new("stray")
+        })
+        .unwrap()
+    };
+    let states = "State 1: <Initial predicate>\n/\\ x = 0\n\nState 2: <step>\n/\\ x = 1\n\n";
+    let counts = "4 states generated, 3 distinct states found, 0 states left on queue\n";
+    let judged = |invariant: bool, marker: &str| {
+        let error = if invariant { INVARIANT } else { TEMPORAL };
+        let log = format!("[violation] Found an issue\n{error}\n{states}{marker}{counts}");
+        let found = verdict(
+            &declared(invariant),
+            &log,
+            &failing,
+            Ok(false),
+            Ok(None),
+            None,
+            &session,
+        );
+        found.map(|facts| facts.get("trace").cloned())
+    };
+    let two = Ok(Some(Value::Integer(Integer::from(2u64))));
+    let marker = "State 3: Stuttering\n";
+    assert_eq!(judged(false, marker), two);
+    assert_eq!(judged(false, ""), two);
+    assert_eq!(judged(true, ""), two);
+    for (marker, state) in [(marker, 3), ("State 9: Stuttering\n", 9)] {
+        let refused = format!(
+            "stray: the trace of an invariant's violation holds the stuttering marker of state {state}"
+        );
+        assert_eq!(judged(true, marker), Err(Refused::Mismatch(refused)));
+    }
+}
+
+#[test]
+fn a_depth_line_directly_below_the_summary_is_whole_or_refused_for_every_case() {
+    let session = recorded_session();
+    let zero = Value::Integer(Integer::from(0u64));
+    let undeclared = Case::try_from(CaseFields {
+        invariant: Some("safety".into()),
+        ..CaseFields::new("stray")
+    })
+    .unwrap();
+    let depth = |below: &str| {
+        let log = format!(
+            "[ok] No violation found\nModel checking completed. No error has been found.\n8 states generated, 7 distinct states found, 0 states left on queue.\n{below}\n"
+        );
+        let found = judge(&DISPATCH, &undeclared, &log, &zero, &session);
+        found.map(|facts| facts.get("depth").cloned())
+    };
+    let sentence = "The depth of the complete state graph search is";
+    let five = Value::Integer(Integer::from(5u64));
+    assert_eq!(depth(&format!("{sentence} 5.")), Ok(Some(five.clone())));
+    assert_eq!(
+        depth(&format!("{sentence} 5.\n{sentence} 5 or more.")),
+        Ok(Some(five))
+    );
+    for none in [
+        "Finished in 01s at (2026-01-01 00:00:00)".to_owned(),
+        format!("{sentence}land"),
+        format!("note: {sentence} 5."),
+    ] {
+        assert_eq!(depth(&none), Ok(Some(Value::Null)), "{none}");
+    }
+    for damaged in [
+        format!("{sentence} 5 or more."),
+        format!("{sentence} 5.5."),
+        format!("{sentence} -5."),
+        sentence.to_owned(),
+        format!("  {sentence} 5."),
+    ] {
+        let refused = format!(
+            "stray: the log's depth line is '{damaged}', not one of the form '{sentence} <depth>'"
+        );
+        assert_eq!(
+            depth(&damaged),
+            Err(Refused::Mismatch(refused)),
+            "{damaged}"
+        );
+    }
+}
+
+#[test]
+fn tlc_s_trace_path_line_names_no_counts_and_no_depth_of_the_search() {
+    let session = recorded_session();
+    let failing = Value::Integer(Integer::from(1u64));
+    let violated = Case::try_from(CaseFields {
+        invariant: Some("safety".into()),
+        expected: Expected::Violation,
+        ..CaseFields::new("stray")
+    })
+    .unwrap();
+    let run = "[violation] Found an issue\nError: Invariant q_inv is violated.\nState 1: <Initial predicate>\n/\\ x = 0\n\nState 2: <step>\n/\\ x = 1\n\n4 states generated, 3 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 2.\nFinished in 01s at (2026-01-01 00:00:00)\n";
+    let count = |count: u64| Value::Integer(Integer::from(count));
+    for directory in [
+        "run",
+        "9 states generated, 1 distinct states found, 0 states left on queue",
+        "The depth of the complete state graph search is 9",
+        "The depth of the complete state graph search is 9 or more.",
+    ] {
+        let log = format!("{run}Trace exploration spec path: /x/{directory}/T_TTrace_1.tla\n");
+        let facts = judge(&DISPATCH, &violated, &log, &failing, &session);
+        let facts = facts.unwrap_or_else(|refused| panic!("{directory}: {refused:?}"));
+        let states = Value::Array([4, 3, 0].map(count).into());
+        assert_eq!(facts.get("states"), Some(&states), "{directory}");
+        assert_eq!(facts.get("depth"), Some(&count(2)), "{directory}");
+        assert_eq!(facts.get("trace"), Some(&count(2)), "{directory}");
+    }
+}
+
+#[test]
+fn a_last_summary_or_depth_line_with_other_blanks_between_its_words_is_refused() {
+    let session = recorded_session();
+    let zero = Value::Integer(Integer::from(0u64));
+    let deep = Case::try_from(CaseFields {
+        invariant: Some("safety".into()),
+        depth: Some(Depth::from(Integer::from(17u64))),
+        ..CaseFields::new("stray")
+    })
+    .unwrap();
+    let whole = "8 states generated, 7 distinct states found, 0 states left on queue.\n";
+    let depth = "The depth of the complete state graph search is 17.\n";
+    let judged = |last: &str| {
+        let log = format!(
+            "[ok] No violation found\nModel checking completed. No error has been found.\n{whole}{depth}{last}"
+        );
+        judge(&DISPATCH, &deep, &log, &zero, &session)
+    };
+    let seventeen = Value::Integer(Integer::from(17u64));
+    let found = "7 distinct states found, 0 states left on queue.";
+    let rest = "states generated, 7 distinct states found, 0 states left on queue.";
+    for unread in [
+        String::new(),
+        format!("note:\t9 {rest}\n"),
+        format!("Progress: 9 {rest}\n"),
+        format!("Progress(2): 9 {rest}\n"),
+        format!("wrote /x/9 {rest}\n"),
+        format!("Trace exploration spec path: /x/9 {rest}\n"),
+    ] {
+        let facts = judged(&unread).unwrap_or_else(|refused| panic!("{unread}: {refused:?}"));
+        assert_eq!(facts.get("depth"), Some(&seventeen), "{unread}");
+    }
+    for (last, shown) in [
+        (format!("9\t{rest}"), format!(r"9\t{rest}")),
+        (format!("9  {rest}"), format!("9  {rest}")),
+        (format!("9 \t {rest}"), format!(r"9 \t {rest}")),
+        (format!("\t{rest}"), format!(r"\t{rest}")),
+        (format!("  9 {rest}"), format!("  9 {rest}")),
+        (
+            format!("9 states\tgenerated, {found}"),
+            format!(r"9 states\tgenerated, {found}"),
+        ),
+        (
+            format!("9 states  generated, {found}"),
+            format!("9 states  generated, {found}"),
+        ),
+    ] {
+        let refused = format!(
+            "stray: the log's last state-count summary is '{shown}', not one of the form '<count> \
+             states generated, <count> distinct states found, <count> states left on queue'"
+        );
+        assert_eq!(
+            judged(&format!("{last}\n")),
+            Err(Refused::Mismatch(refused)),
+            "{last}"
+        );
+    }
+    let undeclared = Case::try_from(CaseFields {
+        invariant: Some("safety".into()),
+        ..CaseFields::new("stray")
+    })
+    .unwrap();
+    for (line, shown) in [
+        (
+            "The depth of the complete state graph search\tis 17.",
+            r"The depth of the complete state graph search\tis 17.",
+        ),
+        (
+            "The depth  of the complete state graph search is 17.",
+            "The depth  of the complete state graph search is 17.",
+        ),
+    ] {
+        let log = format!(
+            "[ok] No violation found\nModel checking completed. No error has been found.\n{whole}{line}\n"
+        );
+        let refused = format!(
+            "stray: the log's depth line is '{shown}', not one of the form 'The depth of the \
+             complete state graph search is <depth>'"
+        );
+        assert_eq!(
+            judge(&DISPATCH, &undeclared, &log, &zero, &session),
+            Err(Refused::Mismatch(refused)),
+            "{line}"
+        );
+    }
+}
+
+const COUNTS: &str = "4 states generated, 3 distinct states found, 0 states left on queue\n";
+const FIRST: &str = "State 1: <Initial predicate>\n/\\ x = 0\n\n";
+
+fn stray(invariant: bool) -> Case {
+    let property = Some("held".to_owned());
+    Case::try_from(CaseFields {
+        invariant: property.clone().filter(|_| invariant),
+        temporal: property.filter(|_| !invariant),
+        expected: Expected::Violation,
+        ..CaseFields::new("stray")
+    })
+    .unwrap()
+}
+
+fn traced(case: &Case, states: &str) -> Result<Option<Value>, Refused> {
+    let invariant = case.fields().invariant.is_some();
+    let error = if invariant { INVARIANT } else { TEMPORAL };
+    let log = format!("[violation] Found an issue\n{error}\n{states}");
+    let failing = Value::Integer(Integer::from(1u64));
+    let session = recorded_session();
+    let found = verdict(case, &log, &failing, Ok(false), Ok(None), None, &session);
+    found.map(|facts| facts.get("trace").cloned())
+}
+
+fn length(states: u64) -> Result<Option<Value>, Refused> {
+    Ok(Some(Value::Integer(Integer::from(states))))
+}
+
+fn empty(state: u64) -> Result<Option<Value>, Refused> {
+    Err(Refused::Mismatch(format!(
+        "stray: the trace's state {state} holds no state under its header"
+    )))
+}
+
+#[test]
+fn the_last_state_s_text_ends_at_each_line_the_judge_reads_as_report_output() {
+    let case = stray(true);
+    let rest = "states generated, 7 distinct states found, 0 states left on queue.";
+    for report in [
+        "9 states generated, x distinct\n".to_owned(),
+        format!("9\t{rest}\n"),
+        "[violation] Found an issue\n".to_owned(),
+        "[ok] No violation found\n".to_owned(),
+        format!("Progress(3) at 2026-01-01 00:00:00: 9 {rest}\n"),
+        "Trace exploration spec path: ./stray_TTrace_1.tla\n".to_owned(),
+        "The coverage statistics at 2026-01-01 00:00:00\n".to_owned(),
+        "<step line 4, col 3 to line 6, col 9 of module session>: 1:2\n".to_owned(),
+        "End of statistics.\n".to_owned(),
+        "The depth of the complete state graph search is 2.\n".to_owned(),
+    ] {
+        let judged = |state: &str| {
+            traced(
+                &case,
+                &format!("{FIRST}State 2: <step>\n{state}{report}{COUNTS}"),
+            )
+        };
+        assert_eq!(judged(""), empty(2), "{report}");
+        assert_eq!(judged("/\\ x = 1\n"), length(2), "{report}");
+    }
+    for wrapped in [
+        format!("  9 {rest}\n"),
+        "  [ok] |-> TRUE ]\n".to_owned(),
+        "  [violation] |-> TRUE ]\n".to_owned(),
+        "  Error: |-> 1 ]\n".to_owned(),
+        "  Progress(3) |-> 1 ]\n".to_owned(),
+        "  Trace exploration spec path: 1 ]\n".to_owned(),
+        "  <step line 4, col 3 to line 6, col 9 of module session>: 1:2\n".to_owned(),
+    ] {
+        let states = format!("{FIRST}State 2: <step>\n{wrapped}{COUNTS}");
+        assert_eq!(traced(&case, &states), length(2), "{wrapped}");
+    }
+    for inline in ["State 2: x = 1\n", "State 2: <<1, 2>>\n"] {
+        let states = format!("{FIRST}{inline}[violation] Found an issue\n{COUNTS}");
+        assert_eq!(traced(&case, &states), length(2), "{inline}");
+    }
+    let failing = Value::Integer(Integer::from(1u64));
+    let session = recorded_session();
+    let judged = |log: &str| {
+        let found = verdict(&case, log, &failing, Ok(false), Ok(None), None, &session);
+        found.map(|facts| facts.get("trace").cloned())
+    };
+    let marker = "[violation] Found an issue\n";
+    for feed in ['\u{c}', '\u{b}'] {
+        let error = |state: &str| {
+            format!("{marker}{FIRST}State 2: <step>\n{state}{feed}{INVARIANT}\n{COUNTS}")
+        };
+        assert_eq!(judged(&error("")), empty(2), "{feed:?}");
+        assert_eq!(judged(&error("/\\ x = 1\n")), length(2), "{feed:?}");
+    }
+    let marked = |state: &str, ahead: &str| {
+        format!("{INVARIANT}\n{FIRST}State 2: <step>\n{state}{ahead}{marker}{COUNTS}")
+    };
+    assert_eq!(judged(&marked("", "\u{b}")), empty(2));
+    assert_eq!(judged(&marked("/\\ x = 1\n", "\u{b}")), length(2));
+    assert_eq!(judged(&marked("/\\ x = 1\n", "")), length(2));
+    let unmarked = Err(Refused::Mismatch(format!(
+        "stray: expected '{INVARIANT}' (exit 1)"
+    )));
+    for ahead in ["  ", "note: "] {
+        assert_eq!(judged(&marked("", ahead)), unmarked, "{ahead}");
+        assert_eq!(judged(&marked("/\\ x = 1\n", ahead)), unmarked, "{ahead}");
+    }
+    let passing = Case::try_from(CaseFields {
+        invariant: Some("held".into()),
+        ..CaseFields::new("stray")
+    })
+    .unwrap();
+    let zero = Value::Integer(Integer::from(0u64));
+    let completed = |ahead: &str| {
+        let log = format!(
+            "{ahead}[ok] No violation found\nModel checking completed. No error has been found.\n8 states generated, 7 distinct states found, 0 states left on queue.\n"
+        );
+        verdict(&passing, &log, &zero, Ok(false), Ok(None), None, &session).map(|_| ())
+    };
+    assert_eq!(completed(""), Ok(()));
+    assert_eq!(completed("note\u{b}"), Ok(()));
+    let incomplete = "stray: expected a completed check without violation (exit 0)";
+    for ahead in ["  ", "note: "] {
+        assert_eq!(
+            completed(ahead),
+            Err(Refused::Mismatch(incomplete.into())),
+            "{ahead}"
+        );
+    }
+}
+
+#[test]
+fn every_state_s_text_ends_at_the_first_report_line_below_its_header() {
+    let temporal = stray(false);
+    let finished = "Finished checking temporal properties in 00s at 2026-01-01 00:00:00\n";
+    let marker = "State 3: Stuttering\n";
+    for (report, tail) in [(COUNTS, ""), (finished, COUNTS)] {
+        let judged = |state: &str| {
+            let states = format!("{FIRST}State 2: <step>\n{state}{report}{marker}{tail}");
+            traced(&temporal, &states)
+        };
+        assert_eq!(judged(""), empty(2), "{report}");
+        assert_eq!(judged("/\\ x = 1\n"), length(2), "{report}");
+    }
+    let invariant = stray(true);
+    let heading = "Error: The behavior up to this point is:\n";
+    let judged = |second: &str| {
+        let states =
+            format!("{FIRST}State 2: <step>\n{second}State 3: <step>\n/\\ x = 2\n\n{COUNTS}");
+        traced(&invariant, &states)
+    };
+    assert_eq!(judged(heading), empty(2));
+    assert_eq!(judged(&format!("{heading}/\\ x = 1\n")), empty(2));
+    assert_eq!(judged(&format!("/\\ x = 1\n{heading}")), length(3));
+    assert_eq!(judged("/\\ x = 1\n\n"), length(3));
+
+    let row = recorded_row("a_lasso_is_one_loop", BACK_EDGE);
+    let log = text(get(row, "log"));
+    let repeated = "peer |-> \"c1\", verdict |-> \"confirm\" ]\n";
+    assert_eq!(log.matches(repeated).count(), 1);
+    let counter = "Error: The following behavior constitutes a counter-example:\n";
+    let below = format!("peer |-> \"c1\" ]\n{counter}verdict |-> \"confirm\"\n");
+    let refused = "no peer's lasso shows the displaced pending handshake (['c1']), a repeated \
+                   CONFIRM ([]) and its mismatch under the foreign pending handshake (['c1'])";
+    assert_eq!(
+        rejudged(row, &log.replace(repeated, &below)),
+        Err(Refused::Mismatch(refused.into()))
+    );
+}
+
+#[test]
+fn a_lasso_s_back_edge_follows_the_largest_state_of_a_trace_printed_in_rising_order() {
+    let row = recorded_row("a_lasso_is_one_loop", BACK_EDGE);
+    let log = text(get(row, "log"));
+    let (first, rest) = log.split_once("State 2: ").unwrap();
+    let (second, rest) = rest.split_once("State 3: ").unwrap();
+    let (third, tail) = rest.split_once(BACK_EDGE).unwrap();
+    let printed = |blocks: &[(u64, &str)]| {
+        let block = |&(state, block): &(u64, &str)| match state {
+            1 => block.to_owned(),
+            _ => format!("State {state}: {block}"),
+        };
+        let blocks: String = blocks.iter().map(block).collect();
+        format!("{blocks}{BACK_EDGE}{tail}")
+    };
+    let lasso = |log: &str| rejudged(row, log).map(|facts| facts.get("lasso").cloned());
+    let looped = [2u64, 3].map(|state| Value::Integer(Integer::from(state)));
+    let own = printed(&[(1, first), (2, second), (3, third)]);
+    assert_eq!(own, log);
+    assert_eq!(lasso(&own), Ok(Some(Value::Array(looped.into()))));
+    let longer = [2u64, 4].map(|state| Value::Integer(Integer::from(state)));
+    let fourth = printed(&[(1, first), (2, second), (3, third), (4, third)]);
+    assert_eq!(lasso(&fourth), Ok(Some(Value::Array(longer.into()))));
+    for exchanged in [
+        printed(&[(1, first), (3, third), (2, second)]),
+        printed(&[(2, second), (1, first), (3, third)]),
+        printed(&[(1, first), (3, third), (2, second), (4, third)]),
+    ] {
+        assert_eq!(
+            lasso(&exchanged),
+            Err(Refused::Mismatch(NO_LASSO.into())),
+            "{exchanged}"
+        );
+    }
+}
+
+#[test]
+fn a_lasso_is_read_for_a_temporal_property_s_violation_alone() {
+    let row = recorded_row("a_lasso_is_one_loop", BACK_EDGE);
+    let log = text(get(row, "log"));
+    let session = recorded_session();
+    let declared = |invariant: bool, expected: Expected| {
+        let property = Some("held".to_owned());
+        Case::try_from(CaseFields {
+            invariant: property.clone().filter(|_| invariant),
+            temporal: property.filter(|_| !invariant),
+            expected,
+            lasso: true,
+            ..CaseFields::new("stray")
+        })
+        .unwrap()
+    };
+    let judged = |case: &Case, log: &str, status: u64| {
+        let status = Value::Integer(Integer::from(status));
+        let found = verdict(case, log, &status, Ok(false), Ok(None), None, &session);
+        found.map(|facts| facts.get("lasso").cloned())
+    };
+    let looped = [2u64, 3].map(|state| Value::Integer(Integer::from(state)));
+    let temporal = declared(false, Expected::Violation);
+    assert_eq!(
+        judged(&temporal, log, 1),
+        Ok(Some(Value::Array(looped.into())))
+    );
+    let none = Err(Refused::Mismatch(NO_LASSO.into()));
+    let invariant = declared(true, Expected::Violation);
+    assert_eq!(
+        judged(&invariant, &log.replace(TEMPORAL, INVARIANT), 1),
+        none
+    );
+    let (trace, _) = log.split_once(TEMPORAL).unwrap();
+    assert!(trace.ends_with(BACK_EDGE));
+    let rows = rule_rows(&ROWS, "a_lasso_is_one_loop");
+    let passing = rows.iter().find(|row| named(row, "state::lasso-on-a-pass"));
+    let passing = passing.expect("the recorded passing case that declares a lasso");
+    let passed = format!("{trace}{}", text(get(passing, "log")));
+    for invariant in [true, false] {
+        let case = declared(invariant, Expected::Ok);
+        assert_eq!(judged(&case, &passed, 0), none, "{invariant}");
+    }
+    assert_eq!(
+        rejudged(passing, &passed),
+        Err(Refused::Mismatch(NO_LASSO.into()))
+    );
+}
+
+#[test]
+fn a_state_header_whose_label_is_no_number_is_refused_where_the_labels_go_unread() {
+    let temporal = stray(false);
+    let second = "State 2: <step>\n/\\ x = 1\n\n";
+    assert_eq!(
+        traced(&temporal, &format!("{FIRST}{second}{COUNTS}")),
+        length(2)
+    );
+    let unnumbered = |label: &str| {
+        Err(Refused::Mismatch(format!(
+            "stray: the violation's trace holds the state header 'State {label}: ', whose label is no \
+             state number"
+        )))
+    };
+    let bad = "State bad: <step>\n/\\ x = 2\n\n";
+    let marker = "State 3: Stuttering\n";
+    let back = "Back to state 1: <step>\n";
+    for states in [
+        format!("{FIRST}{second}{bad}"),
+        format!("{FIRST}{bad}{second}"),
+        format!("{FIRST}{second}State bad: Stuttering\n"),
+        format!("{FIRST}{second}{marker}{bad}"),
+        format!("{FIRST}{second}{bad}{back}"),
+        format!("{FIRST}{second}{back}{bad}"),
+    ] {
+        let judged = traced(&temporal, &format!("{states}{COUNTS}"));
+        assert_eq!(judged, unnumbered("bad"), "{states}");
+    }
+    let third = format!("{FIRST}{second}State 3rd: <step>\n/\\ x = 2\n\n{COUNTS}");
+    assert_eq!(traced(&temporal, &third), unnumbered("3rd"));
+    let under = format!("{FIRST}State 2: <step>\n{bad}{COUNTS}");
+    assert_eq!(traced(&temporal, &under), empty(2));
+    let numbered = format!("{FIRST}{second}{marker}State 4: <step>\n/\\ x = 2\n\n{COUNTS}");
+    let follows = "stray: the trace's state 4 follows the stuttering marker of state 3";
+    assert_eq!(
+        traced(&temporal, &numbered),
+        Err(Refused::Mismatch(follows.into()))
+    );
+    let row = recorded_row("a_lasso_is_one_loop", BACK_EDGE);
+    let log = text(get(row, "log"));
+    let headed = "broken-progress: the violation's trace holds the state header 'State bad: ', whose \
+                  label is no state number";
+    for edge in [format!("{bad}{BACK_EDGE}"), format!("{BACK_EDGE}{bad}")] {
+        assert_eq!(
+            rejudged(row, &log.replace(BACK_EDGE, &edge)),
+            Err(Refused::Mismatch(headed.into())),
+            "{edge}"
+        );
+    }
+    let labelled = "stray: the violation's trace holds 2 states labelled ['1', '2', 'bad'], not \
+                    states 1 to N in order";
+    assert_eq!(
+        traced(&stray(true), &format!("{FIRST}{second}{bad}{COUNTS}")),
+        Err(Refused::Mismatch(labelled.into()))
+    );
+}
+
+#[test]
+fn a_simulation_s_and_a_replay_s_report_lines_each_start_a_line() {
+    let simulation = ("a_simulation_is_whole", "average=41.00\nWitnesses:");
+    let passed = "test result: ok. 1 passed;";
+    for ((rule, held), line, refusal) in [
+        (
+            simulation,
+            "[ok] No violation found",
+            "simulation: the simulation found a violation or failed",
+        ),
+        (
+            simulation,
+            "Trace length statistics: ",
+            "simulation: the simulation reported no trace lengths or other witnesses",
+        ),
+        (
+            ("a_bound_replay_reports_its_counts", "traces=22 actions=226"),
+            passed,
+            "tenure-replay: core replay failed or reported no agreement",
+        ),
+        (
+            (
+                "the_connect_replay_reaches_every_action",
+                "0 failed; 0 ignored",
+            ),
+            passed,
+            "connect-replay: the Connect replay diverged, failed or reported no agreement",
+        ),
+    ] {
+        let row = recorded_row(rule, held);
+        let log = text(get(row, "log"));
+        assert_eq!(log.matches(line).count(), 1, "{rule}: {line}");
+        let judged = |ahead: &str| {
+            let moved = log.replace(line, &format!("{ahead}{line}"));
+            rejudged(row, &moved).map(|_| ())
+        };
+        assert_eq!(judged(""), Ok(()), "{rule}: {line}");
+        for ahead in ["note: ", "  "] {
+            assert_eq!(
+                judged(ahead),
+                Err(Refused::Mismatch(refusal.into())),
+                "{rule}: {ahead:?} ahead of {line}"
+            );
+        }
+    }
+}
