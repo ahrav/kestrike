@@ -1961,10 +1961,11 @@ The rule reads text, and these pass it. Each stays the reviewer's, as
   another line than the start (`let python = bin.join("python3");` ahead of `Command::new(python)`),
   by a constant (`Command::new(PYTHON)`) or by a format argument that holds the whole path
   (`exec {python}`): no reader of text can refuse it, since the name is no part of the line that
-  starts the process. Four more texts pass because the forms ask for the name in one place: a join
+  starts the process. Five more texts pass because the forms ask for the name in one place: a join
   inside the call (`Command::new(bin.join("python3"))`), a name behind a quote (`exec "python3"`),
-  a name behind an option of `env` (`env -i /usr/bin/python3`), and in the first form a name behind
-  the `r` of a raw literal (`Command::new(r"python3")`);
+  a name behind an option of `env` (`env -i /usr/bin/python3`), in the first form a name behind
+  the `r` of a raw literal (`Command::new(r"python3")`), and a form that two source lines share,
+  as `Command::new(` with its literal on the next line;
 - a start of Python in a file outside the classes above;
 - a new helper written in shell that starts no Python, at the hooks and in the build: the rule on a
   tree fails no file for being a shell file, and
@@ -2061,11 +2062,13 @@ is not named `build.rs`: a target directory that holds a run of a script of that
 script was before it ran in every build, compiles and runs this one anew.
 
 Cost, measured on an aarch64 worker of the campaign with 16 processors: `cargo check --workspace`
-with nothing else to do takes 0.97 s with the reading of a Rust source and took 0.96 s at the commit
+with nothing else to do, under the two profile values of `AGENTS.md`, takes 0.97 s with the reading
+of a Rust source and took 0.96 s at the commit
 below it (medians of seven runs each, both between 0.96 and 0.98 s), against 0.10 s with a watched
 index on the host of the entry of 2026-12-11. Git sends each regular blob of the index whole
 in every build, so the cost follows the blobs' bytes and not the count of files. The script keeps
-each Rust source whole and finds the lines that hold the letters `python` through the standard
+each Rust source outside the rule's own two directories whole and finds the lines that hold the
+letters `python` through the standard
 library's byte search before it reads one for a form: Cargo builds a build script unoptimized, and
 a walk of every line of every Rust source would take longer than Git takes to write the blobs. The
 entry of 2026-12-11 in `docs/DECISIONS.md` holds the earlier runs and what they leave unmeasured.

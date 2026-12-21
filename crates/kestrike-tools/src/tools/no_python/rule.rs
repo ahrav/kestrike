@@ -62,9 +62,10 @@ fn blank(byte: &u8) -> bool {
 }
 
 /// `scanned` tells whether the rule reads the lines of the file at `path` whose first line is
-/// `first`: a file whose name ends in `.sh`, a script, a `.yml` or `.yaml` file under
+/// `first` by [`starts`]: a file whose name ends in `.sh`, a script, a `.yml` or `.yaml` file under
 /// `.github/`, a file named `Makefile`, `makefile` or `GNUmakefile` or whose name ends in `.mk`,
-/// and a file under `scripts/` whose name ends in neither `.json` nor `.jsonl`.
+/// and a file under `scripts/` whose name ends in neither `.json` nor `.jsonl`. A file it
+/// refuses may still be read by [`launches`], where [`sourced`] takes it.
 pub fn scanned(path: &[u8], first: &[u8]) -> bool {
     let name = last(path);
     let ends = |ending: &[u8]| name.ends_with(ending);

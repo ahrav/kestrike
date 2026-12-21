@@ -295,6 +295,8 @@ fn a_line_of_a_rust_source_starts_an_interpreter_by_one_of_three_forms_alone() {
         "\"#!/usr/bin/env python3\\n\"",
         "b\"#! /usr/bin/env PYTHON3\\n\"",
         "exec python3",
+        "\"exec python3\"",
+        "\"exec python3\\n\"",
         "\"exec\tpython3.12 -m venv v\"",
         "\"exec  \tpython3 x\"",
         "\"pyenv python3 tool\"",

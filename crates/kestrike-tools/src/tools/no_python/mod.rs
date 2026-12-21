@@ -105,7 +105,8 @@ fn help() -> String {
          list, and fails for each other such line and for each line of the list it lacks. A\n\
          tree with no such file has no verdict.\n\n\
          With --since, the tool reads the tree of each commit on COMMIT's first-parent chain\n\
-         that BASE does not reach, and COMMIT's own tree where BASE reaches it. Such a commit\n\
+         that BASE does not reach, and COMMIT's own tree alone, by its own list, where BASE\n\
+         reaches it. A commit of that chain\n\
          also fails for each row of its port list beyond those its first parent allows, where\n\
          that parent holds a list: of one path and line the commit's list may hold as many\n\
          rows as the parent's list holds, or as many as the parent's tree holds lines that\n\
