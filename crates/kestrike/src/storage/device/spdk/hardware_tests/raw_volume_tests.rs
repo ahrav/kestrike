@@ -1408,6 +1408,16 @@ fn scripted_run(max_transfer: u32) -> (String, Vec<(bool, u64, u32)>) {
 /// Runs the case in `arm` over the [`scripted`] volume named for `case` and returns the samples text with each
 /// submit. A run that writes nothing takes the tape as the case cuts it for that arm ahead of its attach.
 fn arm_run(case: &str, max_transfer: u32, arm: Arm) -> (String, Vec<(bool, u64, u32)>) {
+    arm_run_by(case, max_transfer, arm, |_| stepped())
+}
+
+/// [`arm_run`] on the clock that `clock` makes of the driver's statistics handle.
+fn arm_run_by<C: Fn() -> u64>(
+    case: &str,
+    max_transfer: u32,
+    arm: Arm,
+    clock: impl FnOnce(StatisticsHandle) -> C,
+) -> (String, Vec<(bool, u64, u32)>) {
     let (arena, mut disk) = scripted(case, max_transfer);
     let mut out = Vec::new();
     // A plan of three steady seconds beside its one second of each rate part, read from its own text: the tape
@@ -1421,8 +1431,9 @@ fn arm_run(case: &str, max_transfer: u32, arm: Arm) -> (String, Vec<(bool, u64, 
         false => tape,
     };
     let rows = part_rows(tape.open.len(), longer.saturation_s, 8);
+    let clock = clock(disk.statistics());
     let scripted = (&mut disk, &arena);
-    ran_arm(scripted, (&longer, &tape, arm), rows, &stepped(), &mut out).unwrap();
+    ran_arm(scripted, (&longer, &tape, arm), rows, &clock, &mut out).unwrap();
     assert!(idle(), "the run returns with no command outstanding");
     (String::from_utf8(out).unwrap(), submitted())
 }
@@ -3899,7 +3910,9 @@ fn a_run_that_holds_a_read_names_it_in_the_facts_and_counts_it_behind_the_open_p
 /// the held reads between them in the arm that holds one. The header's `facts` state `reads_only` ahead of the
 /// plan's digest, behind the held read's byte where the run holds one. The file holds the parts `open`,
 /// `read-1` and `read` alone, and its open part the tape's six rows of a key of the population, each intended
-/// at its tape row's offset.
+/// at its tape row's offset. PAGE: the run's six readings stand in pairs around its three parts, as [`paired`]
+/// holds them, each with the page of its own reading, in the run that holds a read as in the one that does
+/// not.
 #[test]
 fn a_run_that_writes_nothing_submits_the_default_run_s_reads_alone() {
     let (_, default) = arm_run("default-reads", 256 << 10, Arm::default());
@@ -3916,7 +3929,8 @@ fn a_run_that_writes_nothing_submits_the_default_run_s_reads_alone() {
             format!("\"held_read_offset_bytes\":{GIB},\"reads_only\":true,"),
         ),
     ] {
-        let (text, submits) = arm_run(case, 256 << 10, arm);
+        let numbered = |pages| numbering(pages, stepped());
+        let (text, submits) = arm_run_by(case, 256 << 10, arm, numbered);
         assert!(submits.iter().all(|submit| !submit.0), "{arm:?} writes");
         let stream: Vec<_> = submits
             .iter()
@@ -3950,6 +3964,7 @@ fn a_run_that_writes_nothing_submits_the_default_run_s_reads_alone() {
             .map(|part| (part.name.as_str(), part.depth))
             .collect();
         assert_eq!(named, [("open", 0), ("read-1", 1), ("read", 2)], "{arm:?}");
+        assert_eq!(paired(&text).len(), 3, "{arm:?}");
         let open = &read[0];
         let rows: Vec<_> = open
             .rows
