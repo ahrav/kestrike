@@ -2,9 +2,7 @@
 
 use sha2::{Digest, Sha256};
 
-use super::{
-    ENTRY, Entry, FREE, HEAD_BODY, MAX_SLOTS, MIN_SLOTS, Mark, Regression, SLOT, Watermark, sealed,
-};
+use super::{ENTRY, Entry, FREE, HEAD_BODY, MIN_SLOTS, Mark, Regression, SLOT, Watermark, sealed};
 use crate::failover::records::{CodecError, NamedCheckpoint};
 use crate::net::ownership::{Shard, ShardGeneration};
 use crate::storage::store::{Key, Version};
