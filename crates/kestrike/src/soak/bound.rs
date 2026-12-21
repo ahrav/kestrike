@@ -360,14 +360,16 @@ fn pooled<P: Platform>(
     })
 }
 
+/// `recovery` is the result of [`recovery`], whose CPU set is the calling thread's affinity mask at that call
+/// less the owner's core.
 pub(super) fn storage(
     config: &SoakConfig,
     bound: &BoundConfig,
-    core: u32,
+    recovery: crate::storage::RecoveryLimits,
     shape: &AttachShape,
 ) -> Result<Storage<LinuxPlatform>, String> {
     admit(config, bound)?;
-    let validated = storage_config(config, bound, recovery(core)?, shape)?;
+    let validated = storage_config(config, bound, recovery, shape)?;
     storage_indexed(&validated, bound, LinuxPlatform)
 }
 
@@ -492,7 +494,7 @@ pub(super) fn storage_indexed<P: Platform>(
 /// writes. The mappings check requires the driver to attach the recorded
 /// kind.
 ///
-/// The run opens its instance metadata session after the arena registration
+/// Each attach opens an instance metadata session after the arena registration
 /// and before the attach, so an unreachable metadata service refuses the run
 /// ahead of the attach's own local checks.
 ///
@@ -513,7 +515,6 @@ pub(super) fn storage_indexed<P: Platform>(
 /// its inputs or takes its owner lock.
 ///
 /// Before `storage.register()`, `shape_admitted` checks the attach with `AttachShape::admit_granted`. On refusal, the run returns an error prefixed with `attach shape: `.
-/// After `receipted` succeeds, `storage` calls `admit`, which requires `config.capacity > config.pressure + SHAPE.read_ops + 1`.
 /// `arena_with` maps 2 MiB hugepages on NUMA node 0. Its pools take 6,316,032 bytes with a reservation pool of two 4 KiB buffers, which rounds up to four hugepages.
 pub fn soak_bound<W: Write>(
     mappings: &Path,
@@ -543,9 +544,13 @@ pub fn soak_bound<W: Write>(
     let (mut records, limits) = composed(reach, &mut client, read, reservations);
     let allowed = [pci_address(&nvme.bdf).ok_or("the volume's PCI address")?];
     let core = current_cpu().ok_or("the current CPU")?;
+    admit(&config, &bound)?;
+    // `Environment::initialize` pins this thread to `core`. `recovery` reads the affinity mask before
+    // initialization so every storage build uses the original CPU set.
+    let recovery = recovery(core)?;
     // The storage and the arena come before the native environment, so a
     // configuration they refuse leaves the environment uninitialized.
-    let mut storage = storage(&config, &bound, core, &SHAPE)?;
+    let mut storage = storage(&config, &bound, recovery, &SHAPE)?;
     let arena = match arena_with(
         LinuxPlatform,
         &mut EngineBudget::new(usize::MAX),
@@ -579,12 +584,16 @@ pub fn soak_bound<W: Write>(
     let mut steps = Shipped::<crate::storage::device::Spdk> {
         host: Host::system(),
         lock: &lock,
-        metadata: None,
+        metadata: Box::new(|| {
+            crate::bind::Imds::connect(60)
+                .map(|session| Box::new(session) as Box<dyn crate::bind::Metadata>)
+                .map_err(|error| format!("instance metadata: {error}"))
+        }),
         nvme: &nvme,
         limits,
         claim,
         policy,
-        built: (&config, &bound, core),
+        built: (&config, &bound, recovery),
         native: std::marker::PhantomData,
     };
     let (outcome, watchdog, arena) = attach_and_drive(
@@ -616,15 +625,25 @@ pub(super) trait Attaching<'l, P: Platform, N: Native> {
     fn build(&mut self, shape: &AttachShape) -> Result<(Storage<P>, BufferArena<P>), String>;
 }
 
+/// Each call opens an instance metadata session. [`Shipped`] opens one per attach because a stop, drain, and
+/// rebuild separate the two attaches.
+pub(super) type Sessions<'r> =
+    Box<dyn FnMut() -> Result<Box<dyn crate::bind::Metadata>, String> + 'r>;
+
 pub(super) struct Shipped<'l, 'r, N> {
     pub(super) host: Host,
     pub(super) lock: &'l OwnerLock,
-    pub(super) metadata: Option<Box<dyn crate::bind::Metadata>>,
+    pub(super) metadata: Sessions<'r>,
     pub(super) nvme: &'r NvmeBinding,
     pub(super) limits: Option<ReservationLimits>,
     pub(super) claim: Option<DeviceClaim>,
     pub(super) policy: DmaPolicy,
-    pub(super) built: (&'r SoakConfig, &'r BoundConfig, u32),
+    /// The inputs of [`storage`] that every build shares.
+    pub(super) built: (
+        &'r SoakConfig,
+        &'r BoundConfig,
+        crate::storage::RecoveryLimits,
+    ),
     pub(super) native: std::marker::PhantomData<N>,
 }
 
@@ -643,14 +662,7 @@ impl<'l, N: Native> Attaching<'l, LinuxPlatform, N> for Shipped<'l, '_, N> {
         registration: &mut ArenaRegistration<'_>,
         config: SpdkConfig,
     ) -> Result<SpdkDisk<'l, N>, String> {
-        if self.metadata.is_none() {
-            let metadata = crate::bind::Imds::connect(60)
-                .map_err(|error| format!("instance metadata: {error}"))?;
-            self.metadata = Some(Box::new(metadata));
-        }
-        let Some(metadata) = self.metadata.as_deref() else {
-            return Err("instance metadata".to_owned());
-        };
+        let metadata = (self.metadata)()?;
         let claim = (self.claim.as_ref())
             .map(DeviceClaim::share)
             .transpose()
@@ -662,7 +674,7 @@ impl<'l, N: Native> Attaching<'l, LinuxPlatform, N> for Shipped<'l, '_, N> {
             SpdkDisk::attach_mapped(
                 &self.host,
                 self.lock,
-                metadata,
+                metadata.as_ref(),
                 registration,
                 config,
                 (self.limits, self.nvme, claim),
@@ -675,8 +687,8 @@ impl<'l, N: Native> Attaching<'l, LinuxPlatform, N> for Shipped<'l, '_, N> {
         &mut self,
         shape: &AttachShape,
     ) -> Result<(Storage<LinuxPlatform>, BufferArena<LinuxPlatform>), String> {
-        let (config, bound, core) = self.built;
-        let mut storage = storage(config, bound, core, shape)?;
+        let (config, bound, recovery) = self.built;
+        let mut storage = storage(config, bound, recovery, shape)?;
         match arena_with(
             LinuxPlatform,
             &mut EngineBudget::new(usize::MAX),

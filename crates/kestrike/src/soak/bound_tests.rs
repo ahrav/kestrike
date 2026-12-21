@@ -3,6 +3,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::Path;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -458,7 +459,7 @@ fn a_body_cap_near_the_address_space_is_a_configuration_error() {
         body_cap: usize::MAX,
         ..SMOKE
     };
-    let error = storage(&config, &SMOKE_BOUND, 0, &EBS)
+    let error = storage(&config, &SMOKE_BOUND, crate::storage::test_recovery(), &EBS)
         .err()
         .expect("the storage refuses the cap");
     assert!(error.contains("body cap"), "{error}");
@@ -498,7 +499,7 @@ fn a_capacity_the_volume_can_never_fill_is_a_configuration_error() {
         capacity: usize::MAX / 2,
         ..SMOKE
     };
-    let error = storage(&config, &SMOKE_BOUND, 0, &EBS)
+    let error = storage(&config, &SMOKE_BOUND, crate::storage::test_recovery(), &EBS)
         .err()
         .expect("the storage refuses the capacity");
     assert!(error.contains("capacity"), "{error}");
@@ -2671,12 +2672,31 @@ fn a_failed_release_and_a_failed_drain_between_the_attaches_join_arena_first() {
     assert!(parts[1].starts_with("finalize: "), "{error}");
 }
 
+fn shipped<'l, 'r>(
+    setup: &'l crate::bind::authority_tests::Setup,
+    nvme: &'r NvmeBinding,
+) -> super::bound::Shipped<'l, 'r, crate::storage::device::Scripted> {
+    super::bound::Shipped {
+        host: setup.host().clone(),
+        lock: &setup.lock,
+        metadata: Box::new(|| Ok(Box::new(crate::bind::authority_tests::Placement))),
+        nvme,
+        limits: Some(reservation_limits()),
+        claim: None,
+        policy: crate::native::DmaPolicy {
+            allow_no_iommu: true,
+        },
+        built: (&SMOKE, &SMOKE_BOUND, crate::storage::test_recovery()),
+        native: std::marker::PhantomData,
+    }
+}
+
 #[test]
 fn the_shipped_steps_attach_twice_under_shares_of_the_run_s_claim_and_the_device_lock_holds_between()
  {
     use super::bound::{Shipped, spdk_for};
     use crate::storage::device::connect::stop;
-    use crate::storage::device::{DeviceClaim, Scripted, recorded_serving_attach};
+    use crate::storage::device::{DeviceClaim, recorded_serving_attach};
     let bdf = "0000:5c:1d.0";
     let setup = recorded_serving_attach(bdf);
     let nvme = setup.lock.mappings().unwrap().nvme.unwrap();
@@ -2685,18 +2705,9 @@ fn the_shipped_steps_attach_twice_under_shares_of_the_run_s_claim_and_the_device
     let claim = DeviceClaim::acquire(&host, &nvme).unwrap();
     assert!(!free(), "premise: the run's claim holds the device lock");
     let (env, arena) = (Environment::detached(), registration_tests::new_arena());
-    let mut steps = Shipped::<Scripted> {
-        host: host.clone(),
-        lock: &setup.lock,
-        metadata: Some(Box::new(crate::bind::authority_tests::Placement)),
-        nvme: &nvme,
-        limits: Some(reservation_limits()),
+    let mut steps = Shipped {
         claim: Some(claim),
-        policy: crate::native::DmaPolicy {
-            allow_no_iommu: true,
-        },
-        built: (&SMOKE, &SMOKE_BOUND, 0),
-        native: std::marker::PhantomData,
+        ..shipped(&setup, &nvme)
     };
     for request in [SPDK, spdk_for(&selected(131_072))] {
         let mut registration = registration_tests::ready(&env, &arena);
@@ -2714,6 +2725,85 @@ fn the_shipped_steps_attach_twice_under_shares_of_the_run_s_claim_and_the_device
     }
     drop(steps);
     assert!(free(), "the steps' end released the device lock");
+}
+
+#[test]
+fn the_shipped_steps_build_on_a_thread_pinned_to_the_owner_s_core() {
+    use super::bound::Shipped;
+    use crate::storage::device::recorded_serving_attach;
+    let built = std::thread::spawn(|| {
+        let allowed = CpuSet::current().unwrap();
+        let core = allowed.cpus().next().expect("an allowed CPU");
+        let limits = recovery(core as u32)
+            .expect("premise: the thread may use a CPU apart from the owner's");
+        let setup = recorded_serving_attach("0000:5c:1e.0");
+        let nvme = setup.lock.mappings().unwrap().nvme.unwrap();
+        let refused = SoakConfig {
+            body_cap: usize::MAX,
+            ..SMOKE
+        };
+        let mut steps = Shipped {
+            built: (&refused, &SMOKE_BOUND, limits),
+            ..shipped(&setup, &nvme)
+        };
+        let lone = CpuSet::from_cpus(&[core]).unwrap();
+        lone.apply_current().unwrap();
+        assert_eq!(
+            CpuSet::current().unwrap(),
+            lone,
+            "premise: the thread may use the owner's core alone"
+        );
+        steps.build(&selected(131_072)).map(|_| ())
+    })
+    .join()
+    .unwrap();
+    let error = built.expect_err("the storage refuses the body cap");
+    assert!(
+        error.contains("body cap"),
+        "the build reached the storage's configuration: {error}"
+    );
+}
+
+/// Setting the flag models expiration of the instance metadata session token.
+struct Session(Arc<AtomicBool>);
+
+impl crate::bind::Metadata for Session {
+    fn get(&self, path: &str) -> std::io::Result<String> {
+        if self.0.load(Ordering::Relaxed) {
+            return Err(std::io::ErrorKind::PermissionDenied.into());
+        }
+        crate::bind::Metadata::get(&crate::bind::authority_tests::Placement, path)
+    }
+}
+
+#[test]
+fn the_shipped_steps_open_a_metadata_session_for_each_attach() {
+    use super::bound::{Shipped, spdk_for};
+    use crate::storage::device::connect::stop;
+    use crate::storage::device::recorded_serving_attach;
+    let setup = recorded_serving_attach("0000:5c:1f.0");
+    let nvme = setup.lock.mappings().unwrap().nvme.unwrap();
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let opened = std::cell::RefCell::new(Vec::new());
+    let mut steps = Shipped {
+        metadata: Box::new(|| {
+            let ended = Arc::new(AtomicBool::new(false));
+            opened.borrow_mut().push(ended.clone());
+            Ok(Box::new(Session(ended)))
+        }),
+        ..shipped(&setup, &nvme)
+    };
+    for request in [SPDK, spdk_for(&selected(131_072))] {
+        let mut registration = registration_tests::ready(&env, &arena);
+        let disk = steps
+            .attach(&mut registration, request)
+            .expect("an attach whose own session is live");
+        drop(stop(disk, registration, PATIENT.patience).expect("the proven stop"));
+        for ended in opened.borrow().iter() {
+            ended.store(true, Ordering::Relaxed);
+        }
+    }
+    assert_eq!(opened.borrow().len(), 2, "one session for each attach");
 }
 
 #[test]
