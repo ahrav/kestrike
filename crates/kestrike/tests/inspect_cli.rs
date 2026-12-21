@@ -1442,9 +1442,9 @@ mod clock_probe {
     }
 
     /// `clock-probe` is a command word as the first argument alone, and by its whole text alone. Behind another
-    /// argument it is the image scan's unknown argument and ends 2 with the scan's usage. So is a first argument
-    /// that only starts with the word, one that differs from it by a character or by a letter's case, and the
-    /// word behind an option's dashes.
+    /// argument it is the image scan's unknown argument and ends 2 with the scan's usage, whose last clause
+    /// names the word and its place. So is a first argument that only starts with the word, one that differs
+    /// from it by a character or by a letter's case, and the word behind an option's dashes.
     #[test]
     fn clock_probe_behind_another_argument_is_the_image_scan_s_unknown_argument() {
         let unknown = |args: &[&str], named: &str| {
@@ -1454,7 +1454,7 @@ mod clock_probe {
             assert_eq!(
                 String::from_utf8_lossy(&output.stderr),
                 format!(
-                    "kestrike-inspect: unknown argument {named}; give --image <path> --chunk-len <bytes> [--range <start>:<end>]\n"
+                    "kestrike-inspect: unknown argument {named}; give --image <path> --chunk-len <bytes> [--range <start>:<end>] for the image scan, or clock-probe as the first argument for the clock probe\n"
                 ),
                 "{args:?}"
             );

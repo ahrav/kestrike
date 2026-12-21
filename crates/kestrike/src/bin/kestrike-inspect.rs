@@ -20,6 +20,7 @@
 //! Messages quote the path with its non-UTF-8 bytes escaped, so they name it
 //! exactly. The image is only read.
 //! Each word of the image scan is given once, and a second one is refused.
+//! The usage behind a refused command line names the image scan's words and the word `clock-probe`.
 //!
 //! The image scan writes each line out when it has it: the image's line ahead of the first read, each
 //! candidate's line ahead of the read of the next unit, and the report behind the last unit, so a scan that a
@@ -637,9 +638,11 @@ mod clock_probe {
     }
 }
 
+/// Refuses an image scan's command line with `message` and the two forms a command line takes: the image
+/// scan's words, and the word that selects the clock probe, which answers for its own words.
 fn usage(message: &str) -> ExitCode {
     eprintln!(
-        "kestrike-inspect: {message}; give --image <path> --chunk-len <bytes> [--range <start>:<end>]"
+        "kestrike-inspect: {message}; give --image <path> --chunk-len <bytes> [--range <start>:<end>] for the image scan, or clock-probe as the first argument for the clock probe"
     );
     ExitCode::from(2)
 }
