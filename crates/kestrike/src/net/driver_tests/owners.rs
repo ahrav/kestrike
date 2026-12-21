@@ -35,9 +35,9 @@ use crate::storage::volume_fixture::{MEDIA, prefix_layout};
 use crate::storage::{CacheVersion, EngineBudget, ServingAuthority, Storage};
 
 use super::{
-    Driver, LIMITS, OPEN_US, OperationId, Outcome, POLICY, Plant, ROUND_US, Request, SHAPE, STAND,
-    Stand, Submit, Taken, Terminal, config, fixed, home, plant, refusal_and_table, refusal_over,
-    sealed_holder,
+    Driver, ENTRIES, LIMITS, OPEN_US, OperationId, Outcome, POLICY, Plant, ROUND_US, Request,
+    SHAPE, STAND, Stand, Submit, Taken, Terminal, config, fixed, home, plant, refusal_and_table,
+    refusal_over, sealed_holder,
 };
 
 /// What a case launches an owner under: its shard number, its shard generation and its count of attempts, which order two tenures of one shard.
@@ -64,6 +64,8 @@ struct Cell<'m> {
     silent: bool,
     /// Each key a GET, a PUT BEGIN or an INVALIDATE toward the owner carried.
     keys: BTreeSet<[u8; 32]>,
+    /// Each GET toward the owner, by its key and its request field.
+    gets: BTreeSet<([u8; 32], u64)>,
     /// Each PUT BEGIN toward the owner, by its key and its request field.
     begins: BTreeSet<([u8; 32], u64)>,
     /// Each INVALIDATE toward the owner, by its key and its request field.
@@ -87,8 +89,20 @@ struct Owners<'m> {
     turn: u64,
 }
 
-/// A scene of `endpoints` endpoints under `slots`, over links of seed `seed`, with `homes` storages for the owners its case launches; no owner stands until the case launches one. The driver routes by [`key_number`], each of its clients is the fixtures' client under a boot nonce of its own, and its shard route table holds the routes its build asks for. Every owner's device is made through the builder's controls, so a device control that a body keeps past the builder holds no pending command.
+/// A scene of `endpoints` endpoints under `slots`, over links of seed `seed`, with `homes` storages for the owners its case launches and the fixtures' table of [`ENTRIES`] operations, as [`owners_of`] builds it.
 fn owners(
+    seed: u64,
+    slots: &[Slot<'_>],
+    endpoints: usize,
+    homes: usize,
+    body: impl FnOnce(Owners<'_>),
+) {
+    owners_of(ENTRIES, seed, slots, endpoints, homes, body);
+}
+
+/// A scene of `endpoints` endpoints under `slots`, over links of seed `seed`, with `homes` storages for the owners its case launches and a table of `table` operations; no owner stands until the case launches one. The driver routes by [`key_number`], each of its clients is the fixtures' client under a boot nonce of its own, and its shard route table holds the routes its build asks for. Every owner's device is made through the builder's controls, so a device control that a body keeps past the builder holds no pending command.
+fn owners_of(
+    table: u32,
     seed: u64,
     slots: &[Slot<'_>],
     endpoints: usize,
@@ -130,6 +144,7 @@ fn owners(
             receive,
             silent: false,
             keys: BTreeSet::new(),
+            gets: BTreeSet::new(),
             begins: BTreeSet::new(),
             invalidates: BTreeSet::new(),
             hellos: BTreeSet::new(),
@@ -150,6 +165,7 @@ fn owners(
     let clients = vec![client_config(0); endpoints];
     let config = DriverConfig {
         clients: &clients,
+        entries: table,
         slots,
         key_function: key_number,
         ..config()
@@ -290,6 +306,9 @@ impl Owners<'_> {
                 let asks = matches!(header.kind, Kind::Get | Kind::PutBegin | Kind::Invalidate);
                 if asks {
                     cell.keys.insert(header.key);
+                }
+                if header.kind == Kind::Get {
+                    cell.gets.insert((header.key, header.request));
                 }
                 if header.kind == Kind::PutBegin {
                     cell.begins.insert((header.key, header.request));
@@ -1741,6 +1760,197 @@ fn negative_control_a_recovery_that_never_ends_goes_on_opening_a_deposed_mate() 
 fn negative_control_an_endpoint_with_no_session_that_reads_as_holding_the_route_is_never_shown() {
     let _planted = plant(Plant::SessionlessHolds);
     the_sessionless_standby_behind_the_leaving();
+}
+
+/// The request fields under which `key` left toward `endpoint`'s owner: of its GET frames, and of its PUT BEGIN frames.
+fn sent(scene: &Owners<'_>, endpoint: usize, key: [u8; 32]) -> (usize, usize) {
+    let cell = &scene.cells[endpoint];
+    (
+        cell.gets.iter().filter(|get| get.0 == key).count(),
+        cell.begins.iter().filter(|begin| begin.0 == key).count(),
+    )
+}
+
+/// Fills the engine of endpoint 1, the last endpoint of a slot whose other endpoints are dark: endpoint 1's owner serves under the slot's first tenure and then stops taking turns, and four gets of key 100 are admitted there, which is every request the engine holds.
+fn the_later_endpoint_holds_no_room(scene: &mut Owners<'_>) {
+    scene.launch(1, (SHARDS[0], 1, 0));
+    scene.until(400, "the later endpoint serves", |scene| scene.serves(1));
+    scene.cells[1].silent = true;
+    let held: [OperationId; 4] =
+        std::array::from_fn(|_| scene.submit(key(100), Request::Get, &[], 400_000));
+    scene.round();
+    assert!(
+        (held.iter()).all(|id| scene.driver.admitted_us(*id).is_some()),
+        "the later endpoint's engine admitted fewer than four gets"
+    );
+}
+
+/// A request that waits for the engine's room at a later endpoint revisits the earlier endpoint that took its slot. Slot 0 lists endpoints 0 and 1; no owner stands at endpoint 0, and endpoint 1's engine holds no room, as [`the_later_endpoint_holds_no_room`] leaves it. A fifth request, a get of another key or with `put` a put of it, passes endpoint 0, which refuses it for no session, and waits at endpoint 1: no engine admitted it and no frame of its key left on either link. An owner of the second tenure then starts at endpoint 0. In the turn its READY raises the route, endpoint 1's client refuses the waiting request for no route; the request is offered once to endpoint 0, which now holds the route, and is admitted there in that turn. The get ends `Missing` by endpoint 0, the put `Published` by it, under one request field on endpoint 0's link and none on endpoint 1's. A place that only rises ends the request `OwnerUnavailable` by no endpoint behind endpoint 1's refusal, though no engine ever admitted it. The get runs over a slot that lists a third endpoint first, dark throughout, so the read of the passed prefix passes an endpoint that does not hold the route: a revisit of the slot's first endpoint, whatever it holds, ends that get `OwnerUnavailable` too.
+fn the_waiting_request_revisits(put: bool) {
+    let (seed, listed, endpoints): (u64, &'static [u32], usize) = if put {
+        (0x6E02, &[0, 1], 2)
+    } else {
+        (0x6E01, &[2, 0, 1], 3)
+    };
+    owners(seed, &one_slot(listed), endpoints, 2, |mut scene| {
+        the_later_endpoint_holds_no_room(&mut scene);
+        let (asked, bytes): (Request, &[u8]) = if put {
+            (put_of(1, b"waited"), b"waited")
+        } else {
+            (Request::Get, &[])
+        };
+        let waiting = scene.submit(key(104), asked, bytes, 400_000);
+        scene.round();
+        scene.round();
+        assert!(
+            matches!(scene.driver.take(waiting), Taken::Pending)
+                && scene.driver.admitted_us(waiting).is_none(),
+            "the fifth request does not wait for the later endpoint's room"
+        );
+        assert_eq!(
+            [sent(&scene, 0, key(104)), sent(&scene, 1, key(104))],
+            [(0, 0), (0, 0)],
+            "a frame of the waiting request left"
+        );
+        scene.launch(0, (SHARDS[0], 2, 0));
+        scene.until(2_000, "the earlier endpoint's READY", |scene| {
+            scene.serves(0)
+        });
+        let taken_us = scene.now() - ROUND_US;
+        let ended = scene.end(waiting, 400);
+        let (outcome, fields) = if put {
+            (Outcome::Published, (0, 1))
+        } else {
+            (Outcome::Missing, (1, 0))
+        };
+        assert_eq!(
+            (ended.outcome, ended.endpoint, ended.admitted_us),
+            (outcome, Some(0), Some(taken_us)),
+            "the request that waited at the later endpoint, and the turn that admitted it"
+        );
+        assert_eq!(
+            [sent(&scene, 0, key(104)), sent(&scene, 1, key(104))],
+            [fields, (0, 0)],
+            "the request fields of the waiting request on each link"
+        );
+        assert!(
+            scene.cells.iter().skip(2).all(|cell| cell.keys.is_empty()),
+            "a request frame left toward the endpoint that stayed dark"
+        );
+    });
+}
+
+#[test]
+fn a_get_that_waits_at_a_later_endpoint_is_admitted_at_the_earlier_one_that_took_its_slot() {
+    the_waiting_request_revisits(false);
+}
+
+#[test]
+fn a_put_that_waits_at_a_later_endpoint_is_begun_once_at_the_earlier_one_that_took_its_slot() {
+    the_waiting_request_revisits(true);
+}
+
+/// A revisit that finds no room keeps the request at the earlier endpoint. The table holds ten operations. Slot 0 lists endpoints 0 and 1, endpoint 0 is dark and endpoint 1's engine holds no room, as [`the_later_endpoint_holds_no_room`] leaves it. Five more gets, the last of a key of its own, wait at endpoint 1. An owner of the second tenure starts at endpoint 0, and in the turn its READY raises the route each of the five is refused by endpoint 1's client for no route, once, and offered to endpoint 0: the first four are admitted, which is every request endpoint 0's engine holds, and the fifth finds no room. It waits at endpoint 0, with no admission and no frame of its key on either link, and is admitted there once room returns: it ends `Missing` by endpoint 0 under one request field, and the clients' refusals for no route count five over the whole history, one for each get and none for the turns the fifth waited. A revisit that leaves the request at the later endpoint has endpoint 1's client refuse it again in each of those turns.
+#[test]
+fn a_revisit_that_finds_no_room_waits_at_the_earlier_endpoint_and_is_admitted_there() {
+    owners_of(10, 0x6E03, &a_pair_and_one()[..1], 2, 2, |mut scene| {
+        the_later_endpoint_holds_no_room(&mut scene);
+        let waiting: [OperationId; 5] = std::array::from_fn(|at| {
+            let first = if at < 4 { 102 } else { 104 };
+            scene.submit(key(first), Request::Get, &[], 400_000)
+        });
+        scene.round();
+        let refused = scene.driver.counters().refusals.unrouted;
+        scene.launch(0, (SHARDS[0], 2, 0));
+        scene.until(2_000, "the earlier endpoint's READY", |scene| {
+            scene.serves(0)
+        });
+        let taken_us = scene.now() - ROUND_US;
+        let admitted = waiting.map(|id| scene.driver.admitted_us(id));
+        assert_eq!(
+            admitted,
+            [
+                Some(taken_us),
+                Some(taken_us),
+                Some(taken_us),
+                Some(taken_us),
+                None
+            ],
+            "the turn that admitted each get that waited at the later endpoint"
+        );
+        assert_eq!(
+            [sent(&scene, 0, key(104)), sent(&scene, 1, key(104))],
+            [(0, 0), (0, 0)],
+            "a frame of the get that found no room left"
+        );
+        let ended = scene.end(waiting[4], 400);
+        assert_eq!(
+            (ended.outcome, ended.endpoint),
+            (Outcome::Missing, Some(0)),
+            "the get that waited for the earlier endpoint's room"
+        );
+        assert!(
+            ended
+                .admitted_us
+                .is_some_and(|admitted| admitted > taken_us),
+            "the get that found no room was admitted in the turn of its revisit"
+        );
+        assert_eq!(
+            [sent(&scene, 0, key(104)), sent(&scene, 1, key(104))],
+            [(1, 0), (0, 0)],
+            "the request fields of the get that found no room"
+        );
+        assert_eq!(
+            scene.driver.counters().refusals.unrouted - refused,
+            5,
+            "the refusals for no route behind the takeover"
+        );
+    });
+}
+
+/// An invalidate that waits at a later endpoint is never moved back. Slot 0 lists endpoints 0 and 1; no owner stands at endpoint 0, and endpoint 1's owner serves under the slot's first tenure. The link toward endpoint 1's owner then refuses every send, so an invalidate submitted there passes endpoint 0, which refuses it for no session, and waits at endpoint 1, unsent: the engine reports the refused frame as no room. An owner of the second tenure starts at endpoint 0. In the turn its READY raises the route, endpoint 1's client refuses the invalidate for no route, and it ends `OwnerUnavailable` by no endpoint in that turn, with no INVALIDATE of its key toward either owner. A revisit that took an invalidate too would send it to endpoint 0, whose owner acknowledges it.
+#[test]
+fn an_invalidate_that_waits_at_a_later_endpoint_is_not_moved_to_the_earlier_one_that_took_its_slot()
+{
+    owners(0x6E04, &a_pair_and_one()[..1], 2, 2, |mut scene| {
+        scene.launch(1, (SHARDS[0], 1, 0));
+        scene.until(400, "the later endpoint serves", |scene| scene.serves(1));
+        let blocked = crate::net::link::Faults {
+            would_block: 100,
+            ..Default::default()
+        };
+        scene.cells[1].net.borrow_mut().set_faults(1, blocked);
+        let asked = Request::Invalidate { low: 1, high: 1 };
+        let waiting = scene.submit(key(100), asked, &[], 400_000);
+        scene.round();
+        scene.round();
+        assert!(
+            matches!(scene.driver.take(waiting), Taken::Pending)
+                && scene.driver.admitted_us(waiting).is_none(),
+            "the invalidate does not wait unsent at the later endpoint"
+        );
+        scene.launch(0, (SHARDS[0], 2, 0));
+        scene.until(2_000, "the earlier endpoint's READY", |scene| {
+            scene.serves(0)
+        });
+        let taken_us = scene.now() - ROUND_US;
+        let Taken::Done(ended) = scene.driver.take(waiting) else {
+            panic!("the invalidate outlived the turn that took the earlier endpoint's READY");
+        };
+        assert_eq!(
+            (ended.outcome, ended.endpoint, ended.decided_us),
+            (Outcome::OwnerUnavailable, None, taken_us),
+            "the invalidate that waited at the later endpoint"
+        );
+        for _ in 0..8 {
+            scene.round();
+        }
+        assert_eq!(
+            scene.cells[0].invalidates.len() + scene.cells[1].invalidates.len(),
+            0,
+            "an INVALIDATE of the waiting invalidate left toward an owner"
+        );
+    });
 }
 
 /// [`Record::hastened`](crate::net::driver::Record::hastened) over each standing, at 1,000,000 microseconds under the fixtures' opening time of 25,000: a record that reads down far ahead opens one opening time behind the reset, one that would open sooner keeps its time, and both lose their count of failed openings; an opening in flight and a record that reads up keep their standing; the generation stands; and a reset at the last microsecond opens there.
