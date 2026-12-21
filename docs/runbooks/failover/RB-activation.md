@@ -38,10 +38,13 @@ and approvals. A lab build is no production path: `HostGate::lab` and `StandbyGa
 lab cfg `kestrike_lab`, which no manifest, Cargo configuration, workflow or unit file sets, so a constructor
 compiled only under that cfg is no production constructor. The binary `kestrike-owner` holds its refusal alone
 in a default build, so it is no shipped owner process or supervisor. Under the lab cfg it answers three words.
-`run` runs one incarnation of an owner on a lab host: it builds both gates through `HostGate::lab` and
-`StandbyGate::lab` from the qualification of the state directory's verified assignment, the one caller of the
-two lab constructors outside the lab cases, and calls the incarnation function (`incarnate` of the host
-module) over the lab items; it drives no reconciler write, and a default build compiles none of
+`run` judges its words and its start values, takes the state directory's owner lock and its verified
+assignment, builds both gates through `HostGate::lab` and
+`StandbyGate::lab` from the qualification of that assignment, the one caller of the
+two lab constructors outside the lab cases, and ends at the bound claim of the device's entry, with status 1,
+where that entry holds no mark of the bound instance, which no bind records yet. Behind a claim that passes
+it calls the incarnation function (`incarnate` of the host
+module) over the lab items and runs one incarnation of an owner on a lab host; it drives no reconciler write, and a default build compiles none of
 it. `init` and `reset` construct no gate and reach no owner process, device or reconciler write: `init`
 writes a lab host's principal key file, its host key and an assignment the host signs itself, through a signer
 that compiles for tests and under the lab cfg alone, and `reset` empties a volume's
