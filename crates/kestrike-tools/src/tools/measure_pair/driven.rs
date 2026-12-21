@@ -4,10 +4,14 @@
 //! `end_us` is detected at the phase's closing line and reported at the row's line.
 //!
 //! Line 1 is `{"form":2,"kind":K,"seed":S,"workload_sha256":H,"run":RUN,"members":{NAME:NUMBER,
-//! ...},"zero_unix_us":Z,"caller":C,"debug_assertions":B}`. Every stamp of the file is on the driver's sample
-//! clock, which reads
-//! 0 as the driver starts, and `zero_unix_us` is the client's wall clock at that instant, in
-//! microseconds since the Unix epoch: it places an event of another host among the requests. No
+//! ...},"zero_unix_us":Z,"patches":P,"caller":C,"debug_assertions":B}`. Every stamp of the file
+//! is on the driver's sample clock, which reads
+//! 0 as the driver starts, and `zero_unix_us` is the client's wall clock read in the call
+//! directly behind the reading that is that clock's 0, in microseconds since the Unix epoch:
+//! the client's wall clock at its sample clock's zero, to within the gap between the two
+//! readings. It places an event that is stamped on the client's wall clock among the requests.
+//! It bounds no other host's clock: a reader that places another host's event bounds that
+//! host's offset from the client's clock, and its drift, apart. No
 //! figure reads it, and the reader holds it to a whole number alone. `RUN` is the name of the run,
 //! a text, which no figure reads either: the record of `--record` names it and the members as
 //! the header states them. `debug_assertions` is
@@ -22,10 +26,23 @@
 //! caller's form as the header states it, and nothing of it where the header holds no such
 //! member, so a header's silence states no `polling`.
 //!
+//! `patches` states the patch set of the program that ran the driver, as that program's caller
+//! of the driver stated it: `null` where the program linked no native install, and otherwise
+//! `{"client":{"install":D,"commit":D},"owner":O}`, where `D` is 64 lowercase hexadecimal digits,
+//! an `install` is `null` where the install gave no digest, and `O` is the owner's pair in the
+//! client's form or `null` where the run's order stated none. A header that holds no such
+//! member is refused with the member's name, and so is one in which a pair holds `null` for
+//! the install's digest, one in which a pair's two digests differ and one whose owner's pair
+//! differs from the client's, each with the digests it states: the lines of such a file would
+//! stand on a build that its header does not vouch for. A file whose `patches` is `null` gives
+//! each of its lines the mark `no_install`, and one whose owner's pair is `null` the mark
+//! `owner_unstated`, as [`Driven::mark`] holds it. A header whose `members` name one of the
+//! command's marks is refused, so a line holds a member of a mark's name only as its mark.
+//!
 //! The phases `load`, `steady` and `saturation` follow in that order, each opened by
 //! `{"phase":NAME,"begin_us":N}` and closed by `{"phase":NAME,"end_us":N}`, with
-//! rows `[intended_us,start_us,end_us,op,key,bytes,outcome,compared,attempted_us,owner]` between
-//! the two. The last line is `{"closed":{"hits":H,"compared_bytes":B,"fills":F,"read_back":R}}`.
+//! rows `[intended_us,start_us,end_us,op,key,bytes,outcome,compared,attempted_us,owner,order,
+//! in_flight,engine_us]` between the two. The last line is `{"closed":{"hits":H,"compared_bytes":B,"fills":F,"read_back":R}}`.
 //! Each line holds one JSON value and ends in a line feed, and an object's members stand in any
 //! order, each once. The value starts at the line's first byte and ends directly ahead of the
 //! line feed: white space between its tokens is taken, and white space around it is refused.
@@ -43,15 +60,25 @@
 //! a phase begins at or behind the end of the one before it and ends at or behind its own begin;
 //! `load` holds fills alone and `saturation` GETs alone, since a driver answers no saturation
 //! miss with a fill; `compared` is a whole number in a hit and `null` in every other row; `owner`
-//! is `null` or a whole number.
+//! is `null` or a whole number; `order` is a whole number and `in_flight` one of 1 or more, the
+//! row's own request among those it counts; `engine_us` is `null` or a whole number. `order` is
+//! the count of the run's calls that the client admitted ahead of the row's, and `in_flight`
+//! the count of requests the client held admitted directly behind the row's admission;
+//! `schedule` holds both to the file's stamps. `engine_us` is the instant of the engine's
+//! admission on the sample clock as the client reported it. The reader takes it in its form
+//! and keeps it for nothing: no line, no record and no refusal of a stamp reads it.
 //!
 //! A driver that stopped at a failed comparison writes `{"failed":{"phase":P,"key":K,"why":W,
 //! "offset":N}}` as its last line, in the closing line's place. [`read`] refuses such a file at
 //! that line and names the line's four members.
 //!
-//! Three members stand in the form that no `MEASURE` line reads. The record of `--record` reads
-//! two of them, `attempted_us` through its `lag_us` and `owner` through its `owners`, and the
-//! form carries all three for the campaign's hardware run of an owner's loss under a client's
+//! Six members stand in the form that no `MEASURE` line reads: `attempted_us`, `owner`, `order`,
+//! `in_flight`, `engine_us` and the `failed` line. The record of `--record` reads three of them,
+//! `attempted_us` through its `lag_us`, `owner` through its `owners` and the steady rows'
+//! `in_flight` through its steady count in flight; `schedule` holds `order` and `in_flight` to
+//! the stamps; nothing reads `engine_us`; and the
+//! form carries `attempted_us`, `owner` and the `failed` line for the campaign's hardware run of
+//! an owner's loss under a client's
 //! load. `attempted_us` is the sample clock when the driver first tried to start the request,
 //! ahead of any wait for a slot; for a steady fill it is the first try of the fill behind its
 //! miss, and in `load` and `saturation` it equals `start_us`. `owner` is the index of the owner
@@ -63,7 +90,7 @@
 //! number, and the `failed` line to those words of `P` and `W` with a whole number or `null` as
 //! `N`; it holds no `N` to its cause.
 
-use super::run::{Form, Request, Run, Stage};
+use super::run::{Form, MARKS, NO_INSTALL, OWNER_UNSTATED, Phase, Request, Run, Stage};
 use crate::measure::reader::{self, Value};
 use crate::measure::samples::{LINE_MAX_BYTES, Outcome};
 use crate::measure::sha256;
@@ -72,6 +99,9 @@ pub(super) const FORM: u64 = 2;
 
 /// The header's member that states the driver's build.
 const BUILD: &str = "debug_assertions";
+
+/// The header's member that states the patch set of the program that ran the driver.
+const PATCHES: &str = "patches";
 
 /// The header's member that states how the driver takes the client's decisions, the one member
 /// a header may leave out.
@@ -93,6 +123,10 @@ pub(super) struct Entry {
     pub(super) compared: Option<u64>,
     pub(super) attempted_us: u64,
     pub(super) owner: Option<u64>,
+    /// The count of the run's calls that the client admitted ahead of the row's.
+    pub(super) order: u64,
+    /// The count of requests the client held admitted directly behind the row's admission.
+    pub(super) in_flight: u64,
 }
 
 /// One closed phase. Its row `i` stands on line `line + 1 + i` of the file.
@@ -102,6 +136,15 @@ pub(super) struct Span {
     pub(super) begin_us: u64,
     pub(super) end_us: u64,
     pub(super) entries: Vec<Entry>,
+}
+
+impl Span {
+    /// The greatest `in_flight` among the phase's rows, the driver's own count of the requests
+    /// its client held admitted at one instant, and 0 for a phase of no row.
+    pub(super) fn in_flight(&self) -> u64 {
+        let stated = self.entries.iter().map(|row| row.in_flight);
+        stated.max().unwrap_or(0)
+    }
 }
 
 /// The counts of the closing line.
@@ -128,6 +171,9 @@ pub(super) struct Driven {
     pub(super) caller: Option<String>,
     /// Whether the driver ran with debug assertions on, as the header states.
     pub(super) debug_assertions: bool,
+    /// The mark each line of the file carries: [`NO_INSTALL`] where the header's `patches` is
+    /// `null`, [`OWNER_UNSTATED`] where its owner's pair is, and none where it states both pairs.
+    pub(super) mark: Option<&'static str>,
     pub(super) spans: Vec<Span>,
     pub(super) closing: Closing,
 }
@@ -153,9 +199,14 @@ impl Driven {
                 end_us: entry.end_us,
             })
         }));
-        let spans = staged();
-        let spans = spans.map(|(stage, span)| (stage, span.begin_us, span.end_us));
-        let spans = spans.collect();
+        let phases = staged();
+        let phases = phases.map(|(stage, span)| Phase {
+            stage,
+            begin_us: span.begin_us,
+            end_us: span.end_us,
+            in_flight: span.in_flight(),
+        });
+        let phases = phases.collect();
         Run {
             form: Form::Driven {
                 name: self.name,
@@ -165,7 +216,8 @@ impl Driven {
             seed: self.seed,
             zero_unix_us: u128::from(self.zero_unix_us),
             members: self.members,
-            spans,
+            mark: self.mark,
+            phases,
             requests,
         }
     }
@@ -177,12 +229,14 @@ impl Driven {
 /// row's end against its phase's `end_us` at the phase's closing line. A row of `load` or of
 /// `saturation` whose intended send is earlier than its start is named as that, with its
 /// phase. A header that holds no
-/// member `debug_assertions` is named as that. `the file holds no closing
+/// member `debug_assertions` or no member `patches` is named as that, and one whose `patches`
+/// state no build that vouches for its lines with the digests they state. `the file holds no
+/// closing
 /// line` for a file that ends ahead of it.
 pub(super) fn read(bytes: &[u8]) -> Result<Driven, String> {
     let mut lines = bytes.split_inclusive(|&byte| byte == b'\n').enumerate();
     let header = lines.next().map(|(_, line)| value(line, 1)).transpose()?;
-    let header = header.as_ref().map_or(Err(NO_HEADER), headed);
+    let header = header.as_ref().map_or(Err(NO_HEADER.to_owned()), headed);
     let mut driven = header.map_err(|what| format!("line 1: {what}"))?;
     let mut open: Option<Span> = None;
     let mut closing = None;
@@ -320,24 +374,101 @@ const NO_HEADER: &str = "is no header of form 2";
 /// gives no line, and the refusal names the member.
 const NO_BUILD: &str = "is a header that holds no member debug_assertions";
 
+/// The refusal of a header that holds the member [`BUILD`] and no member [`PATCHES`]. The
+/// member tells which build of the client and of the owner the file's lines stand on, so a
+/// file without it gives no line, and the refusal names the member.
+const NO_PATCHES: &str = "is a header that holds no member patches";
+
 /// The file a header opens, with no phase read yet.
 ///
 /// # Errors
 ///
-/// [`NO_BUILD`] for an object that holds no member [`BUILD`], and [`NO_HEADER`] for every
-/// other value outside the form.
-fn headed(value: &Value) -> Result<Driven, &'static str> {
+/// [`NO_BUILD`] for an object that holds no member [`BUILD`], then [`NO_PATCHES`] for one that
+/// holds no member [`PATCHES`]; [`NO_HEADER`] for every other value outside the form; the
+/// refusal of [`patched`]; and a sentence that names the first of the header's `members`
+/// whose name is one of [`MARKS`].
+fn headed(value: &Value) -> Result<Driven, String> {
     let Value::Object(members) = value else {
-        return Err(NO_HEADER);
+        return Err(NO_HEADER.to_owned());
     };
-    if !members.iter().any(|(name, _)| name == BUILD) {
-        return Err(NO_BUILD);
+    let held = |key: &str| members.iter().find(|(name, _)| name == key);
+    if held(BUILD).is_none() {
+        return Err(NO_BUILD.to_owned());
     }
-    formed(members).ok_or(NO_HEADER)
+    let (_, patches) = held(PATCHES).ok_or(NO_PATCHES)?;
+    let mut driven = formed(members).ok_or(NO_HEADER)?;
+    driven.mark = patched(patches)?;
+    let marks = |(name, _): &&(String, u64)| MARKS.contains(&name.as_str());
+    match driven.members.iter().find(marks) {
+        Some((name, _)) => Err(format!(
+            "is a header whose members name {name}, a mark of this command"
+        )),
+        None => Ok(driven),
+    }
 }
 
-/// The file of a header's `members`, or `None` where they are not the form's: the eight members
-/// every header holds, each in its form, and beside them [`CALLER`] alone, as a text.
+/// The install's digest of a pair of the header's `patches`, where the pair states one, and
+/// its commit's digest; `None` for a value outside the pair's form.
+fn pair(value: &Value) -> Option<(Option<&str>, &str)> {
+    let Value::Object(members) = value else {
+        return None;
+    };
+    let [install, commit] = fields(members, ["install", "commit"])?;
+    let digest = |value| text(value).filter(|digest| sha256::is_hex(digest));
+    let install = match install {
+        Value::Null => None,
+        install => Some(digest(install)?),
+    };
+    Some((install, digest(commit)?))
+}
+
+/// The mark that the header's `patches` give each line of the file: [`NO_INSTALL`] for `null`,
+/// [`OWNER_UNSTATED`] for an owner's pair of `null`, and none where the client's and the
+/// owner's pair each hold one digest twice and the two pairs are equal.
+///
+/// # Errors
+///
+/// [`NO_HEADER`] for a value that is neither `null` nor an object of `client` and `owner`.
+/// Then the client's pair and, where the header states one, the owner's, each in turn:
+/// [`NO_HEADER`] for a pair outside its form, then, with the digests the pair states, a pair
+/// that holds `null` for the install's digest and a pair whose two digests differ. Last an
+/// owner's pair that differs from the client's, with both digests.
+fn patched(value: &Value) -> Result<Option<&'static str>, String> {
+    let members = match value {
+        Value::Null => return Ok(Some(NO_INSTALL)),
+        Value::Object(members) => members,
+        _ => return Err(NO_HEADER.to_owned()),
+    };
+    let [client, owner] = fields(members, ["client", "owner"]).ok_or(NO_HEADER)?;
+    // The one digest of a pair that states it for the install and for the commit alike.
+    let digest = |whose: &str, value: &Value| match pair(value).ok_or(NO_HEADER)? {
+        (Some(install), commit) if install == commit => Ok(commit.to_owned()),
+        (Some(install), commit) => Err(format!(
+            "is a header whose patches state two digests that differ in the {whose}'s pair, \
+             the install's {install} and the commit's {commit}"
+        )),
+        (None, commit) => Err(format!(
+            "is a header whose patches state null for the install's digest in the {whose}'s \
+             pair, beside the commit's {commit}"
+        )),
+    };
+    let client = digest("client", client)?;
+    if *owner == Value::Null {
+        return Ok(Some(OWNER_UNSTATED));
+    }
+    let owner = digest("owner", owner)?;
+    if owner != client {
+        return Err(format!(
+            "is a header whose patches state another pair for the owner than for the client, \
+             {owner} and {client}"
+        ));
+    }
+    Ok(None)
+}
+
+/// The file of a header's `members`, or `None` where they are not the form's: the nine members
+/// every header holds, each in its form, and beside them [`CALLER`] alone, as a text. The file
+/// holds no mark: [`patched`] reads the member [`PATCHES`], which is held here to its place alone.
 fn formed(members: &[(String, Value)]) -> Option<Driven> {
     let keys = [
         "form",
@@ -347,9 +478,10 @@ fn formed(members: &[(String, Value)]) -> Option<Driven> {
         "run",
         "members",
         "zero_unix_us",
+        PATCHES,
         BUILD,
     ];
-    let [form, kind, seed, digest, run, named, zero, built] = found(members, keys)?;
+    let [form, kind, seed, digest, run, named, zero, _, built] = found(members, keys)?;
     let caller = members.iter().find(|(name, _)| name == CALLER);
     let caller = match caller {
         Some((_, caller)) => Some(text(caller)?.to_owned()),
@@ -377,6 +509,7 @@ fn formed(members: &[(String, Value)]) -> Option<Driven> {
         zero_unix_us: integer(zero)?,
         caller,
         debug_assertions: *debug_assertions,
+        mark: None,
         spans: Vec::new(),
         closing: Closing::default(),
     })
@@ -401,6 +534,9 @@ fn entry(items: &[Value], stage: Stage) -> Option<Entry> {
         compared,
         attempted,
         owner,
+        order,
+        in_flight,
+        engine,
     ] = items
     else {
         return None;
@@ -433,7 +569,11 @@ fn entry(items: &[Value], stage: Stage) -> Option<Entry> {
         compared: optional(compared)?,
         attempted_us: integer(attempted)?,
         owner: optional(owner)?,
+        order: integer(order)?,
+        in_flight: integer(in_flight)?,
     };
+    // The engine's admission is held to its form and kept for nothing.
+    optional(engine)?;
     let ordered = row.intended_us <= row.attempted_us
         && row.attempted_us <= row.start_us
         && row.start_us <= row.end_us;
@@ -444,7 +584,8 @@ fn entry(items: &[Value], stage: Stage) -> Option<Entry> {
         Stage::Saturation => !fill,
     };
     let compared_fits = row.compared.is_some() == (outcome == Outcome::Hit);
-    (ordered && at_once && op_fits && compared_fits).then_some(row)
+    let counted = row.in_flight >= 1;
+    (ordered && at_once && op_fits && compared_fits && counted).then_some(row)
 }
 
 fn closed(members: &[(String, Value)]) -> Option<Closing> {
