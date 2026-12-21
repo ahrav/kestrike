@@ -42,18 +42,21 @@ fn a_second_call_takes_the_first_read_s_parse_or_its_failure() {
 }
 
 /// An entry at the path that is no regular file is a declaration that stands and cannot be
-/// read, and no absent one: for a socket and for a directory both calls return the crash. A
-/// reader that took an entry it cannot read for an absent file would hold no `blocked` mapping
-/// of such a checkout to the lane's validation under an upload that lists the directory of the
-/// shard runs.
+/// read, and no absent one: for a socket, for a FIFO and for a directory both calls return the
+/// crash. The FIFO has no writer, and the read opens it for no data, so it does not wait for
+/// one. A reader that took an entry it cannot read for an absent file would hold no `blocked`
+/// mapping of such a checkout to the lane's validation under an upload that lists the
+/// directory of the shard runs.
 #[test]
 fn an_entry_that_is_no_regular_file_is_unreadable_and_not_absent() {
     let crash = Err("Crash: unreadable <path>: it is no regular file".to_owned());
-    let socket = Scratch::new("verify-receipts-quint-declaration");
-    let file = socket.0.join(QUINT_DECLARATION);
-    fs::create_dir_all(file.parent().expect("a directory")).expect("the directory is made");
-    mknodat(CWD, &file, FileType::Socket, Mode::from_raw_mode(0o600), 0).expect("a socket");
-    assert_eq!(read(&socket.0), crash);
+    for kind in [FileType::Socket, FileType::Fifo] {
+        let node = Scratch::new("verify-receipts-quint-declaration");
+        let file = node.0.join(QUINT_DECLARATION);
+        fs::create_dir_all(file.parent().expect("a directory")).expect("the directory is made");
+        mknodat(CWD, &file, kind, Mode::from_raw_mode(0o600), 0).expect("a node at the path");
+        assert_eq!(read(&node.0), crash, "{kind:?}");
+    }
     let folder = Scratch::new("verify-receipts-quint-declaration");
     fs::create_dir_all(folder.0.join(QUINT_DECLARATION)).expect("a directory at the path");
     assert_eq!(read(&folder.0), crash);
