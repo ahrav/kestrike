@@ -247,6 +247,11 @@ fn foreign_holder_refuses_without_io() {
             volume.metadata_outcome(),
             MetadataOutcome::Unfenced(refusal)
         );
+        let seen: &[Pair] = match refusal {
+            GateRefusal::ForeignRegistrant => &[foreign()],
+            _ => &[],
+        };
+        assert_eq!(volume.gate_foreign(), seen, "{refusal:?}");
         assert_eq!(medium(&control), 0, "{refusal:?}");
         assert!(registry.borrow().admissions.is_empty(), "{refusal:?}");
         assert!(storage.is_closed(), "{refusal:?}");

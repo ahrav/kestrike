@@ -340,6 +340,29 @@ macro_rules! format_mismatch {
     };
 }
 
+pub(crate) fn registrant_lines(
+    outcome: MetadataOutcome,
+    seen: &[crate::failover::evidence::Pair],
+) -> Vec<String> {
+    use crate::storage::{GateRefusal, GateStep};
+    let refusal = match outcome {
+        MetadataOutcome::Unfenced(
+            refusal @ (GateRefusal::ForeignRegistrant
+            | GateRefusal::CommandFailed(GateStep::Acquire)),
+        ) => refusal,
+        _ => return Vec::new(),
+    };
+    seen.iter()
+        .map(|pair| {
+            let host: String = pair.exhid.bytes().iter().map(|byte| format!("{byte:02x}")).collect();
+            format!(
+                "the gate's Report beside {refusal:?} lists the registrant of host ID {host} and key {:#018x}",
+                pair.key.encode()
+            )
+        })
+        .collect()
+}
+
 impl SoakFailure {
     /// Whether a volume that never reached `Serving` explains this failure: it admits no fill and no read, so a fill
     /// refused by the volume, a refused or incomplete read, or a lookup or invalidation that finds no published key
@@ -1094,6 +1117,11 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             outcome => Some(outcome),
         };
         if let Some(outcome) = outcome {
+            if self.failure.is_none() {
+                for line in registrant_lines(outcome, self.volume.gate_foreign()) {
+                    bound::complain(format_args!("kestrike-soak: {line}"));
+                }
+            }
             self.fail(SoakFailure::Metadata { outcome });
         }
     }

@@ -815,3 +815,50 @@ fn requested_cancellation_keeps_deadline_live_until_observed_terminal() {
 fn refused_control_cannot_authorize_a_cancelled_terminal() {
     run_case("cancel/refused-after-decision");
 }
+
+#[test]
+fn a_foreign_registrant_and_a_refused_acquire_name_the_registrant_the_gate_s_report_lists() {
+    use crate::failover::evidence::Pair;
+    use crate::failover::identity::{Epoch, Exhid, Incarnation, Key};
+    use crate::storage::{GateRefusal, GateStep};
+    let pair = Pair {
+        exhid: Exhid::new([0x5a; 16]).unwrap(),
+        key: Key::new(Epoch::new(3).unwrap(), Incarnation::new(9).unwrap()),
+    };
+    let line = |refusal: &str| {
+        format!(
+            "the gate's Report beside {refusal} lists the registrant of host ID 5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a and key 0x0000000300000009"
+        )
+    };
+    assert_eq!(
+        super::registrant_lines(
+            MetadataOutcome::Unfenced(GateRefusal::ForeignRegistrant),
+            &[pair]
+        ),
+        [line("ForeignRegistrant")]
+    );
+    assert_eq!(
+        super::registrant_lines(
+            MetadataOutcome::Unfenced(GateRefusal::CommandFailed(GateStep::Acquire)),
+            &[pair]
+        ),
+        [line("CommandFailed(Acquire)")]
+    );
+    for outcome in [
+        MetadataOutcome::Unfenced(GateRefusal::ForeignHolder),
+        MetadataOutcome::Unfenced(GateRefusal::CommandFailed(GateStep::Register)),
+        MetadataOutcome::FormatMismatch,
+    ] {
+        assert!(
+            super::registrant_lines(outcome, &[pair]).is_empty(),
+            "{outcome:?}"
+        );
+    }
+    assert!(
+        super::registrant_lines(
+            MetadataOutcome::Unfenced(GateRefusal::ForeignRegistrant),
+            &[]
+        )
+        .is_empty()
+    );
+}
