@@ -451,6 +451,16 @@ impl Relisted {
     }
 }
 
+/// [`Reconciler::leftover`] returns this result for a volume outside every surveyed shard's active and spare slots.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Leftovers {
+    /// Each witness identifies a listed instance bound by the volume's retired record. The list is empty when the
+    /// store holds no record of the volume or of the shard its record names.
+    Witnessed(Vec<Leftover>),
+    /// The volume's active record names this shard, and the volume lies outside the shard's active and spare slots.
+    Unretired(Shard),
+}
+
 /// LEFTOVER-DETACH: an attachment of a displaced volume that remains after the loss flip. One read of the volume
 /// record showed it retired, naming `shard`, with `host`'s entry `seq` bound to `instance`. A subsequent read of
 /// `shard`'s record showed `volume` outside the shard's active and spare slots. If `instance` relists on `volume`
@@ -1720,29 +1730,41 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// volume record binds gets one witness with the host and sequence number of the latest such entry, in the order
     /// of `instances`; `leftover` skips an instance that no entry binds. The detach call that takes a witness runs
     /// under [`StandbyGate`].
+    /// If either record read returns `StoreError::Absent`, `leftover` returns [`Leftovers::Witnessed`] with an empty
+    /// list. If the volume record is at least active and short of retired, `shared(&record)` succeeds, and `volume`
+    /// lies outside both shard slots, `leftover` returns `Leftovers::Unretired(shard)`.
     ///
     /// # Errors
     ///
-    /// The store client's errors; [`ReconcileError::Conflict`] when the volume record is short of retired or names
-    /// no shard, and when the shard record names `volume` active or spare; [`ReconcileError::SingleReach`] for a
-    /// shard record of `Instance` or `Attached` reach.
+    /// `leftover` propagates store errors other than `StoreError::Absent`. It returns [`ReconcileError::Conflict`]
+    /// if `held.state < VolumeState::Active`, `held.shard` is `None`, or the shared shard lists `volume` as active or
+    /// spare. It returns [`ReconcileError::SingleReach`] for `Instance` or `Attached` reach.
     pub fn leftover(
         &mut self,
         _gate: &StandbyGate,
         volume: VolumeId,
         instances: &[InstanceId],
-    ) -> Result<Vec<Leftover>, ReconcileError> {
-        let read = self.client.read::<VolumeRecord>(Key::Volume(volume))?;
+    ) -> Result<Leftovers, ReconcileError> {
+        let read = match self.client.read::<VolumeRecord>(Key::Volume(volume)) {
+            Err(StoreError::Absent) => return Ok(Leftovers::Witnessed(Vec::new())),
+            read => read?,
+        };
         let held = read.value();
         let shard = held.shard.ok_or(ReconcileError::Conflict)?;
-        if held.state < VolumeState::Retired {
+        if held.state < VolumeState::Active {
             return Err(ReconcileError::Conflict);
         }
-        let record = *self.client.read::<ShardRecord>(Key::Shard(shard))?.value();
+        let record = match self.client.read::<ShardRecord>(Key::Shard(shard)) {
+            Err(StoreError::Absent) => return Ok(Leftovers::Witnessed(Vec::new())),
+            read => *read?.value(),
+        };
         shared(&record)?;
         let spare = record.spare.is_some_and(|(spare, _)| spare == volume);
         if record.active == volume || spare {
             return Err(ReconcileError::Conflict);
+        }
+        if held.state < VolumeState::Retired {
+            return Ok(Leftovers::Unretired(shard));
         }
         let bound = |&instance: &InstanceId| {
             let entry = held
@@ -1758,7 +1780,9 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
                 instance,
             })
         };
-        Ok(instances.iter().filter_map(bound).collect())
+        Ok(Leftovers::Witnessed(
+            instances.iter().filter_map(bound).collect(),
+        ))
     }
 
     /// FLIP-FENCE: the witness ties attachment evidence from the displaced active volume to a specific request and
@@ -3108,10 +3132,16 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         let (owner, standby) = (read.value().owner, read.value().standby);
         // FLIP-MARK: a witnessed flip writes the mark as its displaced record. Where `marked` returns `None`, the flip
         // returns `ReconcileError::Conflict` before writing to `spare`.
+        // FLIP-MARK: `marked` preserves live entries for the shard's standby and for each non-owner host whose live
+        // attach `held` enrolls.
         let witness = match witness {
             Some(witness) => {
-                let mark = marked(active.value(), witness, owner, &[standby])
-                    .ok_or(ReconcileError::Conflict)?;
+                let held = active.value();
+                let enrolled = (held.live_hosts())
+                    .filter(|&host| host != owner && held.enrolled(host).is_some())
+                    .map(Some);
+                let kept: Vec<Option<Host>> = core::iter::once(standby).chain(enrolled).collect();
+                let mark = marked(held, witness, owner, &kept).ok_or(ReconcileError::Conflict)?;
                 Some((witness, mark))
             }
             None => None,
@@ -3120,16 +3150,11 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         // ACTIVATION-FENCE: the write stores the spare's record as read, so it raises the version and names nothing.
         self.client.replace(&spare, spare.value().clone())?;
         if let Some(witness) = witness {
-            let (witness, mark) = witness;
-            // FLIP-MARK: The displaced record preserves entries for both the original standby and the standby named
-            // by the shard reread.
+            let (witness, mut displaced) = witness;
             let reread = self.client.read::<ShardRecord>(Key::Shard(after.shard))?;
-            let named = reread.value().standby;
-            let mut displaced = match named == standby {
-                true => mark,
-                false => marked(active.value(), witness, owner, &[standby, named])
-                    .ok_or(ReconcileError::Conflict)?,
-            };
+            if reread.version() != read.version() {
+                return Err(ReconcileError::Conflict);
+            }
             displaced.state = displaced.state.max(VolumeState::Active);
             displaced.shard = shard;
             // The exact-version replace rejects the flip if a binding changes `active` between the read and the
@@ -4024,10 +4049,8 @@ fn deposed_end(held: &VolumeRecord, seq: u32, lookup: Option<InstanceId>) -> Opt
 /// retirement after the committed flip ends (RETIRE-ENDS in [`Reconciler::retire`]), so a takeover after a refused
 /// flip still reads the owner's entry as live. If `witness` identifies an instance for the owner's live unbound
 /// entry, `marked` returns `None` if `held` already binds that instance or `given` contains it. Otherwise, `marked`
-/// binds the entry to that instance for retirement. `kept` holds the standbys that the flip's shard read and the
-/// displaced write's own shard read name,
-/// because a same-volume takeover or a designation inside the flip's step makes either named standby the owner or
-/// the standby of this volume. At [`MAX_EVENTS`] entries a `Detach` replaces a gone entry that `removable_gone`
+/// binds the entry to that instance for retirement. `marked` preserves live entries for hosts in `kept`.
+/// At [`MAX_EVENTS`] entries a `Detach` replaces a gone entry that `removable_gone`
 /// yields for its host; `marked` relies on the caller's successful `fenced` check with two empty listings when it
 /// replaces a gone entry.
 ///
@@ -4050,9 +4073,9 @@ fn marked(
         if !matches!(entry.kind, EventKind::Attach | EventKind::Ended) {
             continue;
         }
-        if entry.host == owner {
-            let live = held.live(owner) == Some(entry.seq);
-            if let Some(found) = looked_up(owner, entry.seq).filter(|_| live)
+        if entry.host == owner || kept.contains(&Some(entry.host)) {
+            let live = held.live(entry.host) == Some(entry.seq);
+            if let Some(found) = looked_up(entry.host, entry.seq).filter(|_| live)
                 && entry.instance.is_none()
             {
                 if bound(held, found) || given.contains(&found) {
@@ -4061,9 +4084,6 @@ fn marked(
                 given.push(found);
                 entry.instance = Some(found);
             }
-            continue;
-        }
-        if kept.contains(&Some(entry.host)) {
             continue;
         }
         let instance = match entry.instance {

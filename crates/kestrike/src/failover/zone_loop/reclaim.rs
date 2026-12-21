@@ -49,7 +49,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::failover::attachments::{ControlPlane, InstanceId, Peer, Unlisted};
 use crate::failover::loss::{FenceMark, Phase, Request};
 use crate::failover::reconcile::{
-    Deposition, Displacement, Listing, ReconcileError, Settle, StandbyGate, admits,
+    Deposition, Displacement, Leftovers, Listing, ReconcileError, Settle, StandbyGate, admits,
     bound as bound_instance, end_binds, mark_sheds,
 };
 use crate::failover::records::{EventKind, Host, MAX_EVENTS, ShardRecord, VolumeId, VolumeRecord};
@@ -222,6 +222,27 @@ fn foreign<'a>(
     mut rows: impl Iterator<Item = &'a String>,
 ) -> bool {
     rows.any(|row| InstanceId::new(row).is_some_and(|listed| !admits(held, peers, listed)))
+}
+
+pub(super) fn sighted<'a>(tick: &'a Tick<'_>, volume: VolumeId) -> impl Iterator<Item = &'a str> {
+    let rows = (tick.view.volumes.as_ref().ok().into_iter().flatten())
+        .filter(move |row| row.volume == volume);
+    let unread = (rows.clone())
+        .filter(|row| row.condition.state == ListedVolumeState::InUse && row.attachments.is_empty())
+        .map(|_| "");
+    let listed = rows.flat_map(|row| row.attachments.iter().map(String::as_str));
+    let refused = (tick.view.sighted.iter())
+        .filter(move |(at, _)| *at == volume)
+        .flat_map(|(_, ids)| ids.iter().map(String::as_str));
+    let fresh = (tick.fresh.get(&volume).into_iter().flatten()).map(String::as_str);
+    fresh.chain(listed).chain(unread).chain(refused)
+}
+
+/// `sights` treats an unreadable entry as a sighting because the entry could represent the displaced owner's
+/// relisting.
+pub(super) fn sights(tick: &Tick<'_>, witness: &Displacement) -> bool {
+    let invalidates = |id: &str| InstanceId::new(id).is_none() || witness.bound(id).is_some();
+    sighted(tick, witness.volume()).any(invalidates)
 }
 
 impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
@@ -410,8 +431,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
     }
 
-    /// Whether the loop's last detach request for `entry` is younger than `detach_settle_us` at `now_us`, which
-    /// is where the `Detach` step waits `Settling` and sends no repeat request (DETACH-LISTED).
     /// LEFTOVER-DETACH: `leftovers` detaches an instance listed on a retired displaced volume after a loss flip. It
     /// runs only on a survey that read every shard's records. For each row of the survey's volume listing whose volume
     /// sits outside every shard's active and spare slots, it takes the row's readable instances outside the spacing of
@@ -432,10 +451,15 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let Ok(rows) = tick.view.volumes.as_ref() else {
             return;
         };
+        let Ok(census) = tick.view.census.as_ref() else {
+            return;
+        };
         let mut named = BTreeSet::new();
         for held in &tick.view.shards {
-            let Ok(Some(records)) = held.records.as_ref() else {
-                return;
+            let records = match held.records.as_ref() {
+                Ok(Some(records)) => records,
+                Ok(None) if !held.unread(census) => continue,
+                _ => return,
             };
             named.insert(records.record.active);
             named.extend(records.record.spare.map(|(spare, _)| spare));
@@ -443,18 +467,25 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let mut due: BTreeMap<VolumeId, Vec<InstanceId>> = BTreeMap::new();
         for row in rows.iter().filter(|row| !named.contains(&row.volume)) {
             let ids = row.attachments.iter().filter_map(|id| InstanceId::new(id));
-            let settled =
-                ids.filter(|&instance| !self.detach_settling(&(row.volume, instance), tick.now_us));
-            due.entry(row.volume).or_default().extend(settled);
+            let settled: Vec<InstanceId> = (ids)
+                .filter(|&instance| !self.detach_settling(&(row.volume, instance), tick.now_us))
+                .collect();
+            if !settled.is_empty() {
+                due.entry(row.volume).or_default().extend(settled);
+            }
         }
         for (volume, mut instances) in due {
+            if !budget.shared_calls_left() {
+                return;
+            }
             instances.sort_by(|a, b| a.as_str().cmp(b.as_str()));
             instances.dedup();
-            if instances.is_empty() {
-                continue;
-            }
             let witnesses = match self.reconciler.leftover(gate, volume, &instances) {
-                Ok(witnesses) => witnesses,
+                Ok(Leftovers::Witnessed(witnesses)) => witnesses,
+                Ok(Leftovers::Unretired(shard)) => {
+                    self.displaced.entry((shard, volume)).or_insert(None);
+                    continue;
+                }
                 Err(ReconcileError::Conflict) => continue,
                 Err(error) => {
                     self.failed(error);
@@ -486,6 +517,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
     }
 
+    /// `detach_settling` returns `true` when the loop's last detach request for `entry` is less than
+    /// `detach_settle_us` old at `now_us`; the `Detach` step then waits in `Settling`, deferring the next detach
+    /// request (DETACH-LISTED).
     pub(super) fn detach_settling(&self, entry: &(VolumeId, InstanceId), now_us: u64) -> bool {
         let settle_us = self.bounds.config().detach_settle_us;
         let last = self.detached.get(entry);
@@ -1063,14 +1097,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         held: &ShardRecords,
     ) -> Option<Displacement> {
         let fencing = (self.fences.get(&shard)).filter(|fencing| fencing.stands(held))?;
-        let witness = &fencing.witness;
-        let volume = witness.volume();
-        let rows = tick.view.volumes.as_ref().ok().into_iter().flatten();
-        let rows = rows.filter(|row| row.volume == volume);
-        let sighted = tick.fresh.get(&volume).into_iter().flatten();
-        let mut ids = sighted.chain(rows.flat_map(|row| &row.attachments));
-        ids.any(|id| witness.bound(id).is_some())
-            .then(|| witness.clone())
+        sights(tick, &fencing.witness).then(|| fencing.witness.clone())
     }
 
     pub(super) fn fence_restaged(

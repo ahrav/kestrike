@@ -267,6 +267,7 @@ impl Scene {
                 directory,
                 hosts,
                 volumes: Ok(self.volumes.clone()),
+                sighted: Vec::new(),
                 census: Ok(self.census.clone()),
                 shards,
                 unnamed: Some(0),

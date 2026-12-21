@@ -66,8 +66,8 @@ use crate::failover::zone_loop::directory::{
     Directory, HostEntry, ReconcilerProjection, SuccessionRefusal,
 };
 use crate::failover::zone_loop::evidence::{
-    HostEvidence, HostRule, LISTING_GAP_TICKS, ViewRun, VolumeCondition, VolumeJudgement,
-    answers_no_probe, loss_run, tick_evidence,
+    HostEvidence, HostRule, LISTING_GAP_TICKS, ListedVolumeState, ViewRun, VolumeCondition,
+    VolumeJudgement, answers_no_probe, loss_run, tick_evidence,
 };
 use crate::failover::zone_loop::sources::{
     InstanceSource, ListedVolume, ReportSource, Unreachable, VolumeSource,
@@ -183,6 +183,8 @@ pub struct ZoneView {
     /// The hosts of the directory's zone, ascending.
     pub hosts: Vec<HostView>,
     pub volumes: Result<Vec<ListedVolume>, Unlisted>,
+    /// `sighted` preserves attachment entries by volume when `volumes` is `Err(Unlisted)`.
+    pub sighted: Vec<(VolumeId, Vec<String>)>,
     /// An absent census reads as the zone's empty census.
     pub census: Result<Census, Source>,
     /// One view per shard of the directory, ascending.
@@ -402,6 +404,17 @@ fn at_read(record: &ShardRecord, entry: &VolumeEntry, below: bool) -> bool {
     })
 }
 
+fn entries(listed: &[ListedVolume]) -> Vec<(VolumeId, Vec<String>)> {
+    let entry = |row: &ListedVolume| {
+        let unread = row.condition.state == ListedVolumeState::InUse && row.attachments.is_empty();
+        match unread {
+            true => vec![String::new()],
+            false => row.attachments.clone(),
+        }
+    };
+    listed.iter().map(|row| (row.volume, entry(row))).collect()
+}
+
 fn one_form(listed: &[ListedVolume]) -> bool {
     let mut forms = BTreeMap::new();
     listed.iter().all(|row| {
@@ -483,16 +496,25 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             .observe(&directory, listed, tick, now_us)
             .is_ok();
         let volumes = sources.volumes(zone);
-        match &volumes {
-            Ok(listed) => self.forget_sighted(listed),
+        let mut sighted = match &volumes {
+            Ok(listed) => {
+                self.forget_sighted(listed);
+                Vec::new()
+            }
             Err(Unlisted) => {
                 let sighted = sources.sighted();
                 let seen = sighted.iter().map(|(volume, ids)| (*volume, &ids[..]));
                 self.forget_seen(seen);
+                sighted
             }
-        }
-        let volumes =
-            volumes.and_then(|listed| one_form(&listed).then_some(listed).ok_or(Unlisted));
+        };
+        let volumes = match volumes {
+            Ok(listed) if !one_form(&listed) => {
+                sighted = entries(&listed);
+                Err(Unlisted)
+            }
+            volumes => volumes,
+        };
         let conditions: Result<Vec<(_, VolumeCondition)>, Unlisted> = (volumes.as_ref())
             .map(|listed| listed.iter().map(|v| (v.volume, v.condition)).collect())
             .map_err(|&unlisted| unlisted);
@@ -502,7 +524,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             let unavailable: BTreeSet<VolumeId> = self.volumes.unavailable(tick).collect();
             self.uncounted.retain(|volume| unavailable.contains(volume));
         }
-        let volumes = volumes.and_then(|listed| usable.map(|()| listed));
+        let volumes = match (volumes, usable) {
+            (Ok(listed), Err(unlisted)) => {
+                sighted = entries(&listed);
+                Err(unlisted)
+            }
+            (volumes, usable) => volumes.and_then(|listed| usable.map(|()| listed)),
+        };
         if volumes.is_err() {
             self.unlisted();
         }
@@ -555,6 +583,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             directory,
             hosts,
             volumes,
+            sighted,
             census,
             shards,
             unnamed,
