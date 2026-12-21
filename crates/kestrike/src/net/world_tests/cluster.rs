@@ -125,7 +125,7 @@ use super::super::client::SessionState;
 use super::super::fetch::Outcome as Fetched;
 use super::super::geometry::FRAGMENT_LEN;
 use super::super::link::{Draws, Faults, LinkLimits, TxRelease};
-use super::super::observe::{Failure, FirstFailure, Lenses, Registry, boundary, conserved};
+use super::super::observe::{Failure, FirstFailure, Lenses, Registry, boundary_found, conserved};
 use super::super::owner_tests::{OWNER, PRINCIPALS, key, payload};
 use super::super::put_tests::{Drawn, Scene, fenced_coverage, scenes_drawn};
 use super::super::requests::RequestId;
@@ -2514,24 +2514,17 @@ impl Cell for Part<'_, '_> {
         }
         self.standing.walked = None;
         let media = self.scene.media();
-        // The boundary's last step is the conservation rule over the
-        // tables, so a boundary that passes leaves that rule standing too.
-        let passed = match boundary(&media, &self.registry, &mut self.lenses) {
-            Ok(_) => true,
-            Err(failure) => {
-                checker.first.record(failure);
-                false
-            }
-        };
-        self.standing.conserved |= passed;
-        // The header names the upload, so only an object whose header
-        // names a binding a rule refuses is rebuilt in full. The plant's
-        // late effect is read from each header before the rule is, from
-        // this partition's own acknowledgments. A refused binding ends the
-        // walk, and the run then has a failure and reads no effect.
+        // One walk of the bound records serves the registry and media
+        // check and the binding rule. The header names the upload, so only
+        // an object whose header names a binding a rule refuses is rebuilt
+        // in full. The plant's late effect is read from each header before
+        // the rule is, from this partition's own acknowledgments. A refused
+        // binding ends the rule's reading. A failure of the registry and
+        // media check is recorded in a refusal's place. Either way the run
+        // then has a failure and reads no effect.
         let mut late = self.late;
         let mut headers = Vec::new();
-        let refused = self.find_bound(|_, _, payload| {
+        let refused = boundary_found(&media, &self.registry, &mut self.lenses, |payload| {
             let (key, owner, version) = header(payload)?;
             headers.push((key, owner, version));
             late |= owner == self.cell && names(&self.unremoved, key, version);
@@ -2540,7 +2533,10 @@ impl Cell for Part<'_, '_> {
                 .filter(|_| decoded(payload).is_some())
         });
         self.late = late;
-        if passed && matches!(refused, Ok(None)) {
+        // The boundary's last step is the conservation rule over the
+        // tables, so a boundary that passes leaves that rule standing too.
+        self.standing.conserved |= refused.is_ok();
+        if matches!(refused, Ok(None)) {
             self.standing.walked = Some(headers);
         }
         if let Some(Some(rule)) = checker.settled(refused) {
