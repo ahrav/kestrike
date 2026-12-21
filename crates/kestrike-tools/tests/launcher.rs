@@ -369,11 +369,9 @@ fn held(handle: Pinned, past: &str) -> Pinned {
     };
     let leader = handle.pid;
     handle.released();
-    assert_eq!(
-        error.raw_os_error(),
-        Some(libc::ECHILD),
-        "{past}the look at the leader {leader}: {error}"
-    );
+    if error.raw_os_error() != Some(libc::ECHILD) {
+        panic!("{past}the look at the leader {leader}: {error}");
+    }
     panic!("{past}the leader {leader} was reaped outside the helper, which sends no signal");
 }
 
