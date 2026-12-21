@@ -1340,65 +1340,7 @@ the deployment runs on AArch64.
       from a revision that holds that commit, and the record names the commit.
     - Blocked: this tree holds no such reader: `TBD - BLOCKS EXECUTION`.
 
-  The retake rule, which no check of the list reads: a change, before step 13 is signed, of any input this step
-  records takes this step again: a host's architecture; its daemon's running executable, with which the daemon's
-  package, version and build, its build inputs and the reading of its writer in machine order stand; its daemon's
-  arguments or configuration files; an owner process's executable, by its digest, the revision it is built from or
-  the commit of the reader's repair that the revision holds; a build an owner process's supervisor would start, by
-  its digest; the order of starts; the paths, the settings, the user or the access an owner's reader takes; the
-  deployment's evidence that binds those paths to the daemon's segment and the hypervisor's device; a host's time
-  source or its leap-second policy; an owner process's configured clock contract; the deployment's records of the
-  retained state's contracts and of its writing hosts' time sources and leap-second policies, daemon executables
-  with the values they declared, owner executables and the time namespaces its writers ran in; the source of a contract's rate-error bound, of a daemon's
-  declared error bound and drift rate and of a host's suspends, or the maintainers' recorded decision on them; the
-  deployment revision or the change's code; or the hosts and the owner processes the deployment's configuration
-  lists, the hosts of a zone's directory, short of `retired`, whose launch record shows an owner process, or the
-  hosts that the read independent of both lists shows. So does a change of a time namespace
-  that this step compared: a compared link, the clock daemon's `ns/time` or the starter's
-  `ns/time_for_children`, that reads another value at the owner's start than it read at the probe's run; and
-  the owner's own `ns/time`, which the operator reads once the owner's process runs, beside the observation of
-  the owner reader's first reading, where it differs from the link the probe printed. In either
-  case the three reads count as blocked and not passed, and the probe makes them again in the owner's time
-  namespace. A same-host restart of an owner process that the deploy
-  gate admits under a `Start` or a `Rollback` of the release that step 11's record names, onto a build that this
-  step's record holds for it so, is no change of an input of this rule. The owner reader's own observation for
-  that build is owed as for the running one, and its mark stands, as for the build that runs at the first take:
-  the step reads blocked for a build that no warm start has yet run, until a way to observe its reader ahead of a
-  warm start exists. The signed record stands for the inputs it holds: a change of an input this rule names, made
-  behind the signature, wherever it is made, puts each host it bears on outside the record, and a host the
-  deployment's configuration lists that the record does not list was never inside it. A change bears on the host
-  it is made on and on each host whose owner process can recover, by a restart or a takeover, a shard whose
-  checkpoint or suffix an owner process of that host writes. Behind the signature, a new deployment revision is
-  such a change where it changes another input this rule names, and it is none where it changes no such input. No
-  owner process is started or restarted warm on such a host, by an operator or by its supervisor, and no standby
-  there takes over a shard on a nomination, until this step is taken again and step 13 is signed again. No code
-  enforces that. At the signature of step 13, `{approver}` reads again, against this step's record, the deployment
-  revision and the change's commit; the hosts the deployment's configuration lists, with each host of a zone's
-  directory, short of `retired`, whose current launch evidence shows an owner process, and with the hosts that the
-  read independent of both lists, made again then, shows to run or to be able to start an owner process, and the
-  owner processes each runs, each by its served volume and its executable's digest from current launch evidence,
-  which is the digest of a build the record holds for that process, and each build its supervisor would start
-  there, by the same evidence, each of which the record holds for that process, with the revision that executable
-  is built from and the commit of the reader's repair that it holds; each listed host's architecture, its daemon's
-  running executable digest, its daemon's arguments and configuration files, its order of starts and its time
-  source with its leap-second policy; the compared links of each listed host's time namespace, each
-  by `readlink` under its process directory: the clock daemon's `ns/time`, each running owner process's
-  `ns/time` and the `ns/time_for_children` of each process that starts an owner; each owner process's configured clock contract and the paths, the settings,
-  the user and the access its reader takes; the deployment's evidence that binds those paths to the daemon's
-  segment and the hypervisor's device; the deployment's records of the retained state's contracts and of its
-  writing hosts' time sources and leap-second policies, daemon executables with the values they declared, owner
-  executables and the time namespaces its writers ran in; and the source of each contract's rate-error bound, of each daemon's declared error bound and drift
-  rate and of each host's suspends, or the maintainers' recorded decision on them: a difference, a
-  compared link that reads another text than the record holds among them, or an owner
-  process on a listed host that the record does not list, takes this step again, and a value this step owes that
-  cannot be read, a compared link among them, blocks the signature. The three reads of check 12.2, each owner reader's own observation of check
-  12.3 and the reading of the daemon's writer in machine order of check 12.13 are not made again at the signature:
-  they stand for the inputs the record names, and a change of one of those inputs takes them again with the step.
-  Step 11's recheck at the same signature, which is made for every change but one that enters at step 12, confirms
-  from current launch evidence that each process runs the build its record binds and that no process of the kind
-  step 11 counts, beyond the record's, runs on a listed host; it reads no source revision and no commit of the
-  reader's repair, which this reread reads for each owner process's executable. The record covers the daemon
-  executable whose digest it names alone.
+  The retake rule, with the reread at step 13's signature, stands in this step's Retry or reconcile item.
 - **Expected invariant:** every host that runs an owner process of a deployment enabled for warm recovery is an
   x86-64 host whose daemon executable has the digest of an executable whose writer a reading in machine order
   showed in the order check 12.13 states, the owner's executable is built from a revision that holds the
@@ -1478,7 +1420,65 @@ the deployment runs on AArch64.
   accept late service under a stated clock-fault budget for that bound; no source shows that such a host does not
   suspend or that each of its suspends lasts longer than twice the suspend-bracket limit, and the record holds no
   such decision for the suspend premise; or a read this step owes fails or reads blocked: the gate stays closed.
-- **Retry or reconcile:** none.
+- **Retry or reconcile:** The retake rule, which no check of the list reads: a change, before step 13 is signed, of any input this step
+  records takes this step again: a host's architecture; its daemon's running executable, with which the daemon's
+  package, version and build, its build inputs and the reading of its writer in machine order stand; its daemon's
+  arguments or configuration files; an owner process's executable, by its digest, the revision it is built from or
+  the commit of the reader's repair that the revision holds; a build an owner process's supervisor would start, by
+  its digest; the order of starts; the paths, the settings, the user or the access an owner's reader takes; the
+  deployment's evidence that binds those paths to the daemon's segment and the hypervisor's device; a host's time
+  source or its leap-second policy; an owner process's configured clock contract; the deployment's records of the
+  retained state's contracts and of its writing hosts' time sources and leap-second policies, daemon executables
+  with the values they declared, owner executables and the time namespaces its writers ran in; the source of a contract's rate-error bound, of a daemon's
+  declared error bound and drift rate and of a host's suspends, or the maintainers' recorded decision on them; the
+  deployment revision or the change's code; or the hosts and the owner processes the deployment's configuration
+  lists, the hosts of a zone's directory, short of `retired`, whose launch record shows an owner process, or the
+  hosts that the read independent of both lists shows. So does a change of a time namespace
+  that this step compared: a compared link, the clock daemon's `ns/time` or the starter's
+  `ns/time_for_children`, that reads another value at the owner's start than it read at the probe's run; and
+  the owner's own `ns/time`, which the operator reads once the owner's process runs, beside the observation of
+  the owner reader's first reading, where it differs from the link the probe printed. In either
+  case the three reads count as blocked and not passed, and the probe makes them again in the owner's time
+  namespace. A same-host restart of an owner process that the deploy
+  gate admits under a `Start` or a `Rollback` of the release that step 11's record names, onto a build that this
+  step's record holds for it so, is no change of an input of this rule. The owner reader's own observation for
+  that build is owed as for the running one, and its mark stands, as for the build that runs at the first take:
+  the step reads blocked for a build that no warm start has yet run, until a way to observe its reader ahead of a
+  warm start exists. The signed record stands for the inputs it holds: a change of an input this rule names, made
+  behind the signature, wherever it is made, puts each host it bears on outside the record, and a host the
+  deployment's configuration lists that the record does not list was never inside it. A change bears on the host
+  it is made on and on each host whose owner process can recover, by a restart or a takeover, a shard whose
+  checkpoint or suffix an owner process of that host writes. Behind the signature, a new deployment revision is
+  such a change where it changes another input this rule names, and it is none where it changes no such input. No
+  owner process is started or restarted warm on such a host, by an operator or by its supervisor, and no standby
+  there takes over a shard on a nomination, until this step is taken again and step 13 is signed again. No code
+  enforces that. At the signature of step 13, `{approver}` reads again, against this step's record, the deployment
+  revision and the change's commit; the hosts the deployment's configuration lists, with each host of a zone's
+  directory, short of `retired`, whose current launch evidence shows an owner process, and with the hosts that the
+  read independent of both lists, made again then, shows to run or to be able to start an owner process, and the
+  owner processes each runs, each by its served volume and its executable's digest from current launch evidence,
+  which is the digest of a build the record holds for that process, and each build its supervisor would start
+  there, by the same evidence, each of which the record holds for that process, with the revision that executable
+  is built from and the commit of the reader's repair that it holds; each listed host's architecture, its daemon's
+  running executable digest, its daemon's arguments and configuration files, its order of starts and its time
+  source with its leap-second policy; the compared links of each listed host's time namespace, each
+  by `readlink` under its process directory: the clock daemon's `ns/time`, each running owner process's
+  `ns/time` and the `ns/time_for_children` of each process that starts an owner; each owner process's configured clock contract and the paths, the settings,
+  the user and the access its reader takes; the deployment's evidence that binds those paths to the daemon's
+  segment and the hypervisor's device; the deployment's records of the retained state's contracts and of its
+  writing hosts' time sources and leap-second policies, daemon executables with the values they declared, owner
+  executables and the time namespaces its writers ran in; and the source of each contract's rate-error bound, of each daemon's declared error bound and drift
+  rate and of each host's suspends, or the maintainers' recorded decision on them: a difference, a
+  compared link that reads another text than the record holds among them, or an owner
+  process on a listed host that the record does not list, takes this step again, and a value this step owes that
+  cannot be read, a compared link among them, blocks the signature. The three reads of check 12.2, each owner reader's own observation of check
+  12.3 and the reading of the daemon's writer in machine order of check 12.13 are not made again at the signature:
+  they stand for the inputs the record names, and a change of one of those inputs takes them again with the step.
+  Step 11's recheck at the same signature, which is made for every change but one that enters at step 12, confirms
+  from current launch evidence that each process runs the build its record binds and that no process of the kind
+  step 11 counts, beyond the record's, runs on a listed host; it reads no source revision and no commit of the
+  reader's repair, which this reread reads for each owner process's executable. The record covers the daemon
+  executable whose digest it names alone.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the deployment revision and the change's commit that this step read, and under each check's number
   what that check records:
