@@ -1821,8 +1821,8 @@ fn each_inventory_read_counts_a_held_load_s_entry_with_no_refusal() {
     use crate::failover::report::Metadata::{Collided, MetadataFailed};
     use crate::failover::report::tests::held_unrefused;
     let named: [Spoil; 2] = [
-        |world| *world.entry(6) = held_unrefused(&world.entry(6).clone(), Collided),
-        |world| *world.entry(6) = held_unrefused(&world.entry(6).clone(), MetadataFailed),
+        |world| *world.entry(6) = held_unrefused(world.entry(6), Collided),
+        |world| *world.entry(6) = held_unrefused(world.entry(6), MetadataFailed),
     ];
     for spoil in named {
         let removal = |spoil: Spoil| {
@@ -1844,11 +1844,11 @@ fn each_inventory_read_counts_a_held_load_s_entry_with_no_refusal() {
     }
     let own: [Spoil; 2] = [
         |world| {
-            let held = held_unrefused(&world.entry(6).clone(), Collided);
+            let held = held_unrefused(world.entry(6), Collided);
             world.departed.push((host(1), held));
         },
         |world| {
-            let held = held_unrefused(&world.entry(6).clone(), MetadataFailed);
+            let held = held_unrefused(world.entry(6), MetadataFailed);
             world.departed.push((host(1), held));
         },
     ];
