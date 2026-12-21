@@ -524,7 +524,7 @@ fn a_scratch_child_takes_a_directory_and_prints_it() {
 
 /// [`scratch`] judges the lineage of `OUT_DIR`, which passes for the run's user in every case of
 /// this process. The case starts this test binary on the child case above, once a row, under the
-/// preloaded library [`ANSWERED`], and `user` is the id that owns the case's own directory.
+/// preloaded library [`ANSWERED`], and `user` is the process's real user id.
 ///
 /// - As `user`, the child takes a directory in the resolved output directory.
 /// - As `user`, with `/` read under another group id than its owner's, the child takes one too:
@@ -545,7 +545,7 @@ fn scratch_makes_no_directory_below_an_output_lineage_that_the_judgment_refuses(
     let dir = scratch("entry");
     let out = dir.parent().unwrap();
     built(&dir, "cdylib", "answered", ANSWERED);
-    let user = fs::metadata(&dir).unwrap().uid();
+    let user = real_user();
     let other = user + 1;
     let down: Vec<&Path> = out.ancestors().collect();
     let first = down.into_iter().rev().find(|directory| {
