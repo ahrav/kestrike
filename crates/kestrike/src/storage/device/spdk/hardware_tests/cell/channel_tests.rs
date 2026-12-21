@@ -2247,3 +2247,11 @@ fn a_socket_s_removal_leaves_every_entry_that_takes_its_name_behind_the_first_ch
     let server = Server::bind(scratch.path(), Desk::new("run", 4, 9));
     assert!(server.is_ok(), "a stale socket is replaced");
 }
+
+/// The socket cases of this module and of `exercise_tests` build in `storage_unit`, so the library's executable,
+/// which `commands_tests` starts with its own socket cases, holds none of them: this case starts them in the
+/// executable of `storage_unit` under the same temporary directory without room.
+#[test]
+fn the_socket_cases_that_build_in_storage_unit_pass_under_a_temporary_directory_without_room() {
+    super::commands_tests::pass_without_room(&super::commands_tests::STORAGE_UNIT_SOCKET_CASES);
+}
