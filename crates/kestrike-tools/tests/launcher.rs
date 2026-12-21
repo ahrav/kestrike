@@ -282,7 +282,8 @@ fn kill_group(group: u32) {
 /// number, and [`held`] states the one case in which it then names another process than the
 /// leader. Its group signal goes by the group's number, which is the leader's, and only behind a
 /// look through the handle that finds the leader unreaped: an ended process that no wait has taken
-/// keeps its number, so at that look the number names no group but the call's. The look shows
+/// keeps its number, so at that look, where the handle is the leader's, the number names no group
+/// but the call's. The look shows
 /// nothing of that group's members: it also passes a leader that has left its group. Ahead of the
 /// limit no call of the helper reaps an ended leader until the writer and both readers have ended,
 /// and a process that keeps one of the three running holds the call to its limit. At the limit the
@@ -396,8 +397,13 @@ fn status((code, status): (i32, i32)) -> ExitStatus {
 /// processes to end by themselves. A pass of the loop polls the child, through the handle, only
 /// once the writer and both readers have ended, and the loop ends at the poll that reaps the
 /// child. Until then no call of the helper reaps it, and a poll that fails panics with its error:
-/// it finds no child where the leader was reaped outside the helper. At the limit [`held`] looks
-/// first, and panics with the limit and the leader's number where the leader was reaped. Behind a
+/// it finds no child where the leader was reaped outside the helper. A panic of the helper
+/// between its first look and its return, as of a failed poll or of a signal function that
+/// panics, drops the handle armed: the drop sends the leader `SIGKILL` through the handle and
+/// does not wait for it, so the leader's entry stays with the test process until a wait takes it.
+/// At the limit [`held`] looks first, and panics with the limit and the leader's number where the
+/// leader was reaped; where that look fails with another error, it releases the handle and the
+/// helper leaves the call running. Behind a
 /// look that finds the leader unreaped, whether it still runs or has ended, `signal` runs and the
 /// helper sends the leader `SIGKILL` through the handle, so the wait behind that returns once the
 /// leader has ended, which that kill brings about also where `signal` reached nobody: a leader
