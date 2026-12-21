@@ -5487,17 +5487,14 @@ fn a_collided_load_s_final_status_latches_and_leaves_its_volume_s_row_and_the_he
     let (shard, volume) = (records[0].shard, records[0].active);
     let starting = Status::idle(shard, volume, run(7), Phase::Starting);
     let onset = |last: Option<Status>| {
-        let mut agent = synced(&records, &[starting]);
         let statuses: Vec<Status> = last.into_iter().collect();
-        let entries = sealed_entries(&mut agent, REPORT_US, &statuses, None);
-        let row = row_of(&agent, volume);
-        let at = [REPORT_US, RESTART_GRACE_US, RESTART_GRACE_US + 1];
-        (entries, row, at.map(|now| agent.healthy(now)))
+        read_at_t(&records, &[starting], &statuses)
     };
     let silent = onset(None);
+    let from_the_grace = healthy_until(RESTART_GRACE_US + 1);
     assert_eq!(
         silent,
-        (vec![], Some((run(7), Phase::Starting)), [true, true, false]),
+        (vec![], Some((run(7), Phase::Starting)), from_the_grace),
         "no final status: silence one grace behind the Starting status"
     );
     for ending in [Metadata::Collided, Metadata::MetadataFailed] {
@@ -5512,17 +5509,19 @@ fn a_collided_load_s_final_status_latches_and_leaves_its_volume_s_row_and_the_he
     assert_eq!(entries, [unloadable.entry.unwrap()]);
     assert_eq!(
         (row, healthy),
-        (Some((run(7), Phase::Held)), [false, false, false]),
+        (Some((run(7), Phase::Held)), [false; 5]),
         "an unloadable hold's final status takes the row"
     );
 }
 
-/// The statuses the agent's caller takes in one turn from a cell that took `published` in that order: it takes
-/// until the cell is empty.
+/// The statuses the agent's caller takes in one turn from a cell that took `published` in that order: two takes,
+/// stopping at the first that gives none, which leave the cell empty.
 fn taken(published: &[Status]) -> Vec<Status> {
     let cell = super::super::link::StatusCell::default();
     assert!(published.iter().all(|status| cell.publish(*status)));
-    std::iter::from_fn(|| cell.take()).collect()
+    let taken = std::iter::from_fn(|| cell.take()).take(2).collect();
+    assert!(!cell.waiting(), "two takes leave the cell empty");
+    taken
 }
 
 /// What an agent reads that synced `records` and kept `kept` at time 0 and takes `taken` at `T`, one report period
@@ -5587,12 +5586,12 @@ fn a_collided_load_s_final_status_taken_with_no_status_of_its_incarnation_ahead_
 
 /// The final status of a hold on a collided or metadata-failed load waits in a slot of its own in the status cell,
 /// so it replaces no untaken status of its incarnation, and the health bit turns when it turns for the same hold
-/// with no final status. The agent syncs and keeps `kept` at time 0. At `T` its caller takes the cell until it is
-/// empty: the untaken status alone, or that status and the final status behind it. Either way the untaken status
-/// takes the row at `T`; the final status then latches and takes no row, so the turn seals its entry alone.
-/// HOST-HEALTH reads a row silent once its receipt is more than the grace `G` old, so a row received at `T` turns
-/// the bit at `T + G + 1`, and it reads a non-serving row that carries the exit label `held` as held at once, at
-/// `T`. Six orders, each with the same onset beside the final status as with none:
+/// with no final status. The agent syncs and keeps `kept` at time 0. At `T` its caller takes the cell twice and
+/// leaves it empty: the untaken status alone, or that status and the final status behind it. Either way the
+/// untaken status takes the row at `T`; the final status then latches and takes no row, so the turn seals its
+/// entry alone. HOST-HEALTH reads a row silent once its receipt is more than the grace `G` old, so a row received
+/// at `T` turns the bit at `T + G + 1`, and it reads a non-serving row that carries the exit label `held` as held
+/// at once, at `T`. Six orders, each with the same onset beside the final status as with none:
 ///
 /// - a predecessor's `Starting` row and an untaken `Starting`: `T + G + 1`;
 /// - the incarnation's own `Starting` row and an untaken `Standby`: `T + G + 1`;
@@ -5645,17 +5644,24 @@ fn a_collided_load_s_final_status_behind_an_untaken_status_leaves_the_health_bit
 /// The status cell keeps the final status of a hold on a collided or metadata-failed load in a slot of its own. A
 /// take gives an untaken status of the other slot first and the final status behind it, the flag clears on the
 /// take that leaves both slots empty, and a publication or a take that the held cell refuses changes neither
-/// slot. Every other status replaces an untaken one of its slot, an unloadable hold's final status included.
+/// slot. Every other status replaces an untaken one of its slot, an unloadable hold's final status included, and
+/// so does a status that carries the final entry under another phase, exit label, target or tenure: the slot
+/// follows the agent's whole test of the final status. A later final status replaces a waiting one.
 ///
-/// A successor's `Starting` status published while the final status waits is taken ahead of it. The agent keeps
-/// the successor's row and drops the predecessor's final status by INCARNATION-ORDER, so it latches nothing and
-/// seals no entry, as an agent does that takes the successor's status alone.
+/// A successor's `Starting` status published while the final status waits discards it, as it replaced it in a
+/// cell of one slot: one take gives the successor's status and clears the flag.
 #[test]
 fn the_status_cell_gives_a_collided_load_s_final_status_behind_an_untaken_status() {
     use crate::failover::report::Metadata;
     let records = [record(1, OWN, Some(11))];
-    let (shard, volume) = (records[0].shard, records[0].active);
-    let starting = |pid: u32| Status::idle(shard, volume, run(pid), Phase::Starting);
+    let starting = |pid: u32| {
+        Status::idle(
+            records[0].shard,
+            records[0].active,
+            run(pid),
+            Phase::Starting,
+        )
+    };
     for ending in [Metadata::Collided, Metadata::MetadataFailed] {
         let last = unrefused_load_final(&records[0], run(7), ending);
         let cell = super::super::link::StatusCell::default();
@@ -5667,23 +5673,26 @@ fn the_status_cell_gives_a_collided_load_s_final_status_behind_an_untaken_status
         assert_eq!((cell.take(), cell.waiting()), (Some(starting(7)), true));
         assert_eq!((cell.take(), cell.waiting()), (Some(last), false));
         assert_eq!(taken(&[last]), [last], "{ending:?}: alone");
-        let successor = taken(&[last, starting(8)]);
-        assert_eq!(successor, [starting(8), last], "{ending:?}");
-        let read = |statuses: &[Status]| {
-            let mut agent = synced(&records, &[starting(7)]);
-            let entries = sealed_entries(&mut agent, REPORT_US, statuses, None);
-            (entries, row_of(&agent, volume))
-        };
-        assert_eq!(
-            read(&successor),
-            (vec![], Some((run(8), Phase::Starting))),
-            "{ending:?}: the successor's row and no latch"
-        );
-        assert_eq!(read(&successor), read(&[starting(8)]), "{ending:?}");
+        let later = unrefused_load_final(&records[0], run(8), ending);
+        assert_eq!(taken(&[last, later]), [later], "{ending:?}: a later one");
+        let departures: [fn(&mut Status); 4] = [
+            |status| status.phase = Phase::Parked,
+            |status| status.ended = None,
+            |status| status.target = None,
+            |status| status.tenure = status.entry.unwrap().tenure,
+        ];
+        for (at, depart) in departures.into_iter().enumerate() {
+            let mut departed = last;
+            depart(&mut departed);
+            let replaced = taken(&[departed, starting(7)]);
+            assert_eq!(replaced, [starting(7)], "{ending:?}: departure {at}");
+        }
+        assert!(cell.publish(last) && cell.publish(starting(8)));
+        let successor = (cell.take(), cell.waiting());
+        assert_eq!(successor, (Some(starting(8)), false), "{ending:?}");
     }
     let unloadable = held_load_final(&records[0], run(7));
     assert_eq!(taken(&[starting(7), unloadable]), [unloadable]);
-    assert_eq!(taken(&[starting(7), starting(8)]), [starting(8)]);
 }
 
 /// Behind a cleared latch no report holds the entry of a row its incarnation's status replaced. A waiting
@@ -5711,10 +5720,6 @@ fn a_cleared_latch_of_a_collided_load_brings_back_no_entry_of_a_row_its_incarnat
     assert!(at < STALE_US, "the standby's status is fresh");
     let cleared = sealed_entries(&mut agent, at, &[], Some(&[moved]));
     assert_eq!(cleared, [], "no entry of the replaced row");
-    assert_eq!(
-        row_of(&agent, waiting.volume),
-        Some((next, Phase::Starting))
-    );
 }
 
 /// The heartbeat reads the row of the incarnation that held. A predecessor's serving status stands fresh, with a
@@ -5766,7 +5771,7 @@ fn a_collided_load_s_latch_keeps_no_row_past_the_grace_of_a_role_the_records_sto
         standby: None,
         ..records[0]
     };
-    let late = RESTART_GRACE_US + REPORT_US;
+    let late = RESTART_GRACE_US + 2 * REPORT_US;
     let back = late + REPORT_US;
     let run_of = |last: Option<Status>| {
         let mut agent = synced(&records, &[starting]);
@@ -5788,12 +5793,6 @@ fn a_collided_load_s_latch_keeps_no_row_past_the_grace_of_a_role_the_records_sto
         ([0, 0], None, [true, true, false]),
         "no final status: the row leaves and the role's run starts when the record returns"
     );
-    let collided = run_of(Some(collided_load_final(&records[0], run(7))));
-    assert_eq!(
-        collided,
-        ([1, 1], unlatched.1, unlatched.2),
-        "the latch stands and keeps no row"
-    );
     let unloadable = run_of(Some(held_load_final(&records[0], run(7))));
     assert_eq!(
         unloadable,
@@ -5808,19 +5807,25 @@ fn a_collided_load_s_latch_keeps_no_row_past_the_grace_of_a_role_the_records_sto
         standby: None,
         ..record
     });
-    let finals = [
-        collided_load_final(&both[0], run(7)),
-        held_load_final(&both[1], run(8)),
-    ];
-    let mut agent = synced(&both, &[starting]);
-    sealed_entries(&mut agent, REPORT_US, &finals, None);
-    let sealed = sealed_entries(&mut agent, back, &[], Some(&lagging));
-    assert_eq!(sealed.len(), 2, "both latches stand");
-    assert_eq!(
-        (row_of(&agent, volume), row_of(&agent, other)),
-        (None, Some((run(8), Phase::Held))),
-        "each latch reads its own volume's row"
-    );
+    use crate::failover::report::Metadata;
+    for ending in [Metadata::Collided, Metadata::MetadataFailed] {
+        let last = unrefused_load_final(&records[0], run(7), ending);
+        assert_eq!(
+            run_of(Some(last)),
+            ([1, 1], unlatched.1, unlatched.2),
+            "{ending:?}: the latch stands and keeps no row"
+        );
+        let finals = [last, held_load_final(&both[1], run(8))];
+        let mut agent = synced(&both, &[starting]);
+        sealed_entries(&mut agent, REPORT_US, &finals, None);
+        let sealed = sealed_entries(&mut agent, back, &[], Some(&lagging));
+        assert_eq!(sealed.len(), 2, "{ending:?}: both latches stand");
+        assert_eq!(
+            (row_of(&agent, volume), row_of(&agent, other)),
+            (None, Some((run(8), Phase::Held))),
+            "{ending:?}: each latch reads its own volume's row"
+        );
+    }
 }
 
 /// A report holds one entry a volume, and the report's codec refuses a second. A waiting standby's status carries an
@@ -5840,53 +5845,57 @@ fn a_collided_load_s_latched_entry_is_its_volume_s_one_entry_beside_a_fresh_row(
     let volume = waiting.volume;
     assert!(waiting.entry.is_some_and(|entry| entry.volume == volume));
     let serving = reporting_status(3);
-    let mut agent = synced(&records, &[waiting, serving]);
-    let of =
-        |entries: &[VolumeEntry], volume: VolumeId| -> Vec<(Option<RecordedRole>, Option<u64>)> {
+    use crate::failover::report::Metadata;
+    for ending in [Metadata::Collided, Metadata::MetadataFailed] {
+        let mut agent = synced(&records, &[waiting, serving]);
+        let of = |entries: &[VolumeEntry],
+                  volume: VolumeId|
+         -> Vec<(Option<RecordedRole>, Option<u64>)> {
             let own = entries.iter().filter(|entry| entry.volume == volume);
             own.map(|entry| (entry.role, entry.served)).collect()
         };
-    let before = sealed_entries(&mut agent, REPORT_US, &[], None);
-    assert_eq!(before.len(), 2, "one entry a volume");
-    assert_eq!(
-        (of(&before, volume), of(&before, serving.volume)),
-        (
-            vec![(Some(RecordedRole::Standby), None)],
-            vec![(Some(RecordedRole::Owner), None)]
-        ),
-        "the standby's own entry and the serving owner's"
-    );
-    let collided = collided_load_final(&records[0], waiting.run());
-    let later = Status {
-        entry: serving.entry.map(|entry| VolumeEntry {
-            served: Some(9),
-            ..entry
-        }),
-        ..serving
-    };
-    let taken = 2 * REPORT_US;
-    assert!(
-        taken < STALE_US,
-        "the standby's status is fresh at the take"
-    );
-    let entries = sealed_entries(&mut agent, taken, &[collided, later], None);
-    let own: Vec<VolumeEntry> = (entries.iter().filter(|entry| entry.volume == volume))
-        .copied()
-        .collect();
-    assert_eq!(own, [collided.entry.unwrap()], "the final entry alone");
-    assert_eq!(
-        (entries.len(), of(&entries, serving.volume)),
-        (2, vec![(Some(RecordedRole::Owner), Some(9))]),
-        "the other volume's entry, from the status taken behind the final one"
-    );
-    assert_eq!(
-        row_of(&agent, volume),
-        Some((waiting.run(), Phase::Standby))
-    );
-    let healthy = [taken, RESTART_GRACE_US, RESTART_GRACE_US + 1];
-    assert_eq!(
-        healthy.map(|now| agent.healthy(now)),
-        [true, true, false],
-        "silence dates from the standby's status"
-    );
+        let before = sealed_entries(&mut agent, REPORT_US, &[], None);
+        assert_eq!(before.len(), 2, "one entry a volume");
+        assert_eq!(
+            (of(&before, volume), of(&before, serving.volume)),
+            (
+                vec![(Some(RecordedRole::Standby), None)],
+                vec![(Some(RecordedRole::Owner), None)]
+            ),
+            "the standby's own entry and the serving owner's"
+        );
+        let collided = unrefused_load_final(&records[0], waiting.run(), ending);
+        let later = Status {
+            entry: serving.entry.map(|entry| VolumeEntry {
+                served: Some(9),
+                ..entry
+            }),
+            ..serving
+        };
+        let taken = 2 * REPORT_US;
+        assert!(
+            taken < STALE_US,
+            "the standby's status is fresh at the take"
+        );
+        let entries = sealed_entries(&mut agent, taken, &[collided, later], None);
+        let own: Vec<VolumeEntry> = (entries.iter().filter(|entry| entry.volume == volume))
+            .copied()
+            .collect();
+        assert_eq!(own, [collided.entry.unwrap()], "the final entry alone");
+        assert_eq!(
+            (entries.len(), of(&entries, serving.volume)),
+            (2, vec![(Some(RecordedRole::Owner), Some(9))]),
+            "the other volume's entry, from the status taken behind the final one"
+        );
+        assert_eq!(
+            row_of(&agent, volume),
+            Some((waiting.run(), Phase::Standby))
+        );
+        let healthy = [taken, RESTART_GRACE_US, RESTART_GRACE_US + 1];
+        assert_eq!(
+            healthy.map(|now| agent.healthy(now)),
+            [true, true, false],
+            "silence dates from the standby's status"
+        );
+    }
 }

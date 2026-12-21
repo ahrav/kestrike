@@ -2106,7 +2106,7 @@ fn held_load(block: Block, taken: bool) -> HeldLoad {
     .unwrap();
     let link = Link::default();
     let turn = |agent: &mut Agent, now: u64, synced: bool| {
-        let statuses: Vec<Status> = std::iter::from_fn(|| link.status.take()).collect();
+        let statuses: Vec<Status> = std::iter::from_fn(|| link.status.take()).take(2).collect();
         let records = [shard_now(&store)];
         let sync = synced.then_some(Synced {
             records: &records,

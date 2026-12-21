@@ -38,9 +38,9 @@
 //!   lock, so the owner's turn with nothing delivered costs one load. A false load is a missed poll, as a contended
 //!   `try_lock` is, and a later call takes what waits. The flag gates the `try_lock`: the lock orders every read
 //!   and write of the statuses and the queue, so the flag's loads and stores are relaxed. [`StatusCell::waiting`]
-//!   also loads the cell's flag; it orders no data, so a relaxed load gives it the occupancy the last store left.
-//!   A publisher that reads `false` after its own accepted publication learns that a take has followed that
-//!   publication; `true` shows that a status waits, its own or a final status in the cell's second slot.
+//!   also loads the cell's flag; it orders no data, so a relaxed load gives it the occupancy the last store left,
+//!   and a publisher that reads it after its own accepted publication learns whether a take has followed that
+//!   publication: a publication into the first slot leaves no status of an earlier incarnation in the second.
 //! - LINK-CARRIES-VALUES: a nomination starts the takeover sequence, and that sequence's step 1 and its
 //!   compare-and-swap determine whether the takeover commits. A peer read time is an availability input. A status
 //!   and a request carry observations and bytes. The owner's records and its device change only through the
@@ -51,6 +51,7 @@ use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, TryLockError};
 
+use super::agent::Agent;
 use super::exit::Exit;
 use crate::failover::detect::host::Revalidated;
 use crate::failover::records::{Host, VOLUME, VolumeId};
@@ -615,13 +616,12 @@ fn try_hold<T>(mutex: &Mutex<T>) -> Option<MutexGuard<'_, T>> {
 
 /// The owner's untaken statuses: the owner thread writes them and the link side takes them. The cell holds two
 /// slots under one lock. The final status of a bring-up held on a warm load that ended `collided` or
-/// `metadata-failed` ([`VolumeEntry::held_unrefused_load`]) waits in the second, so its publication replaces no
-/// untaken status of the first, where every other status waits and a publication replaces an untaken one. A take
-/// gives the first slot's status ahead of the second's: the agent's caller takes until `None`, so a final status
-/// published behind an untaken status of its incarnation reaches the agent behind that status, in one turn. A
-/// later incarnation's status published while a predecessor's final status waits is taken ahead of it, and the
-/// agent drops the final status it takes behind it (INCARNATION-ORDER in [`agent`](super::agent)), as where the
-/// later publication replaced it.
+/// `metadata-failed`, which the agent gives no status row ([`Agent::unrefused_hold`]), waits in the second, so its
+/// publication replaces no untaken status of the first, where every other status waits and a publication replaces
+/// an untaken one. A take gives the first slot's status ahead of the second's, so two takes in one turn give the
+/// agent a status of the incarnation and then its final status. A publication into the first slot discards a
+/// final status of an earlier incarnation that waits in the second, as it replaced that status in a cell of one
+/// slot: the agent would drop it behind the later status (INCARNATION-ORDER in [`agent`](super::agent)).
 #[derive(Debug, Default)]
 pub struct StatusCell {
     /// True while a slot holds an untaken status. Each side writes it while it holds `slots`.
@@ -631,13 +631,20 @@ pub struct StatusCell {
 
 impl StatusCell {
     /// `publish` returns `false` while the link side holds the cell. Otherwise it stores `status`, replacing any
-    /// untaken status of its slot, and returns `true`.
+    /// untaken status of its slot, and returns `true`. The slot is chosen ahead of the lock, so the lock is held
+    /// for one copy of a status.
     pub fn publish(&self, status: Status) -> bool {
+        let last = Agent::unrefused_hold(&status);
         let Some(mut slots) = try_hold(&self.slots) else {
             return false;
         };
-        let last = (status.entry).is_some_and(|entry| entry.held_unrefused_load());
-        slots[usize::from(last)] = Some(status);
+        let [first, second] = &mut *slots;
+        if last {
+            *second = Some(status);
+        } else {
+            second.take_if(|waiting| waiting.incarnation < status.incarnation);
+            *first = Some(status);
+        }
         self.full.store(true, Ordering::Relaxed);
         true
     }
@@ -651,7 +658,9 @@ impl StatusCell {
 
     /// `take` returns one status written since the last take that left the cell empty, the first slot's ahead of
     /// the second's, and `None` when the cell is empty or the owner thread holds it. A call that loads a false flag
-    /// returns without the lock, and the flag clears only on a take that leaves both slots empty.
+    /// returns without the lock, and the flag clears only on a take that leaves both slots empty. The agent's
+    /// caller takes twice in a turn and stops at the first `None`, so both slots reach the agent in that turn; a
+    /// caller that takes once loses no status and passes the final status at its next take.
     pub fn take(&self) -> Option<Status> {
         if !self.full.load(Ordering::Relaxed) {
             return None;

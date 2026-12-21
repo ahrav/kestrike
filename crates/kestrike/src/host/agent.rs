@@ -101,13 +101,15 @@
 //!   statuses the agent kept ahead of it: unhealthy where the row it kept reads held, or once the agent's receipt of
 //!   that row is more than one restart grace old and the row reads neither `Parked` nor `Closing`, or, where it
 //!   kept none, once the role's unreported run is that old. A successor's first status that carries the exit
-//!   label `held` turns the bit when the agent takes it. The cell holds this final status in a slot of its own
-//!   ([`StatusCell`](super::link::StatusCell)), so its publication replaces no untaken status of its incarnation:
-//!   the agent receives that status first, as the volume's row at the take's time, and the final status behind it
-//!   in the same turn, so the bit turns when it turns for a hold that hands over no final status. While that latch
-//!   stands, a fresh row of its volume seals no entry, so the latched entry is the volume's one entry in each
-//!   report unless the report's entry cap leaves it out, as it is behind every other final held status: the
-//!   report's codec refuses a second entry of one volume, and the writer would seal no report that held both.
+//!   label `held` and does not read `Serving` turns the bit when the agent takes it. The cell holds this final
+//!   status in a slot of its own ([`StatusCell`](super::link::StatusCell)), so its publication replaces no
+//!   untaken status of its incarnation: the agent receives that status first, as the volume's row at the take's
+//!   time, and the final status behind it in the same turn, so the bit turns when it turns for a hold that hands
+//!   over no final status. A take that the final status's publication refuses returns nothing, as a take refused
+//!   by any publication, and the caller's next take gives what waits. While that latch stands, a fresh row of its
+//!   volume seals no entry, so the latched entry is the volume's one entry in each report unless the report's
+//!   entry cap leaves it out, as it is behind every other final held status: the report's codec refuses a second
+//!   entry of one volume, and the writer would seal no report that held both.
 //! - INCARNATION-ORDER: the agent keeps, for each volume, the greatest [`Incarnation`] of a status it took, for as
 //!   long as it runs, and drops every later-received status of a lower incarnation before the replay checks: it
 //!   changes no row, latch, baseline or progress total. A predecessor's final held status or `Closing` status that
@@ -216,7 +218,9 @@ pub struct Synced<'a> {
 
 #[derive(Debug, Clone, Copy)]
 pub struct Inputs<'a> {
-    /// Every status the local processes published since the previous turn. A heartbeat counts each status's ages
+    /// Every status the local processes published since the previous turn, each volume's in the order its cell
+    /// gave them: the caller takes a cell twice in a turn and stops at the first `None`
+    /// ([`StatusCell::take`](super::link::StatusCell::take)). A heartbeat counts each status's ages
     /// from the previous turn's time. A status withheld for more turns reports a read age below its true age.
     pub statuses: &'a [Status],
     pub heartbeats: &'a [&'a [u8]],
@@ -778,7 +782,7 @@ impl Agent {
     /// Whether `status` is the final status of a bring-up held on a warm load that ended `collided` or
     /// `metadata-failed` ([`VolumeEntry::held_unrefused_load`]), which takes no status row and latches where
     /// [`Agent::latch`] latches a final held status (HELD-RESTART-LATCH).
-    fn unrefused_hold(status: &Status) -> bool {
+    pub(super) fn unrefused_hold(status: &Status) -> bool {
         Self::final_held(status)
             && status
                 .entry
