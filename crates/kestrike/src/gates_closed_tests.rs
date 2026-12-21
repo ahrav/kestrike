@@ -130,7 +130,8 @@
 //! The rule judges names in source text. A construction is a subject's name, or `Self` inside an `impl` of it,
 //! directly followed by `(` or `{`, outside an item header and a return type; a pattern of the same shape counts
 //! as one. In the file that declares the subject, where the name of a tuple struct is also its constructor
-//! function, the name counts as well where it stands as a bare value, alone or at the end of a path, between `(`,
+//! function, the name counts as well where it stands as a bare value, alone or at the end of a path, behind
+//! one `&` and one `mut` or not, between `(`,
 //! `,`, `=`, `{`, `;`, `=>`, `return` or `break` and `)`, `,`, `;` or `}`, and where `as` gives it another
 //! name; `Self` inside an
 //! `impl` of the subject counts there wherever it stands outside an item header, a return type, the place
@@ -193,7 +194,8 @@
 //! whose signature names none. A function of a declaring file outside the `impl` blocks of the
 //! qualification and of the verified assignment that writes a field of one is outside clause 2, which lists
 //! those blocks' functions alone. The readers count a construction in the positions the paragraph above names
-//! and in no other: a declaring file that names the constructor function in another position, and a
+//! and in no other: a declaring file that names the constructor function inside brackets or as a field's
+//! value, and a
 //! construction behind text that reads as an item header or a return type, are outside them. A module's
 //! file that a `#[path]` attribute names outside the files the
 //! rule reads is not read: in a declaring file such a module stands under `#[cfg(test)]`, as every module
@@ -1005,8 +1007,15 @@ fn aliased(tokens: &[&str], first: usize, at: usize) -> bool {
     if !(0..at).any(holds) {
         return false;
     }
+    let listed = holder(tokens, first)
+        .is_some_and(|open| open > 0 && tokens[open] == "(" && tokens[open - 1] == "fn");
+    !(listed && tokens[first - 1] == "&")
+}
+
+/// The place of the bracket that opens the innermost group around the token at `first`.
+fn holder(tokens: &[&str], first: usize) -> Option<usize> {
     let mut level = 0usize;
-    let holder = (0..first).rev().find(|place| match tokens[*place] {
+    (0..first).rev().find(|place| match tokens[*place] {
         ")" | "]" | "}" => {
             level += 1;
             false
@@ -1017,19 +1026,18 @@ fn aliased(tokens: &[&str], first: usize, at: usize) -> bool {
         }
         "(" | "[" | "{" => true,
         _ => false,
-    });
-    let listed =
-        holder.is_some_and(|open| open > 0 && tokens[open] == "(" && tokens[open - 1] == "fn");
-    !(listed && tokens[first - 1] == "&")
+    })
 }
 
 /// Whether the subject's name, or `Self`, at `at` stands where the text makes a value of the type: directly ahead
 /// of `(` or `{`, with an empty generic argument list between or not, outside an item header and a return type
 /// ([`signature`]); or, in the file that declares the
 /// subject (`home`), where a tuple struct's name is its constructor function, as a bare value between `(`, `,`,
-/// `=`, `{`, `;`, `=>`, `return` or `break`, with a label or not, and `)`, `,`, `;` or `}`, or ahead of `as`, which gives the name
-/// another. The token
-/// ahead of a bare value is the one ahead of the path that ends in it. `Self` in that file counts wherever it
+/// `=`, `{`, `;`, `=>`, `return` or `break`, with a label or not, and `)`, `,`, `;` or `}`, or ahead of `as`,
+/// which gives the name another. The token
+/// ahead of a bare value is the one ahead of the path that ends in it, read through one `&` and one `mut`, so
+/// a reference to the constructor function is a value as the function is; directly behind `&` in the
+/// parameter list of an `fn` pointer type the name is none. `Self` in that file counts wherever it
 /// stands outside an item header, a return type, the place directly behind `:`, where a type annotation or a
 /// field's value stands, and a path ahead of `::`. In every file the name counts where the text can give the
 /// type another name: inside a `type` alias or an associated type, in every position but one ([`aliased`]),
@@ -1056,10 +1064,21 @@ fn constructs(tokens: &[&str], at: usize, home: bool) -> bool {
         "::" => false,
         _ if home && tokens[at] == "Self" => before != ":" && !signature(tokens, at),
         ")" | "," | ";" | "}" => {
-            let arm = before == ">" && first > 1 && tokens[first - 2] == "=";
-            let labeled = first > 2 && tokens[first - 2] == "'" && tokens[first - 3] == "break";
+            let referenced = |at: usize| at > 0 && tokens[at - 1] == "&";
+            let mutable = first > 1 && tokens[first - 1] == "mut" && referenced(first - 1);
+            let through = if mutable {
+                2
+            } else {
+                usize::from(referenced(first))
+            };
+            let ahead = first - through;
+            let listed = |open: usize| open > 0 && tokens[open] == "(" && tokens[open - 1] == "fn";
+            let pointed = ahead < first && holder(tokens, first).is_some_and(listed);
+            let before = if ahead == 0 { "" } else { tokens[ahead - 1] };
+            let arm = before == ">" && ahead > 1 && tokens[ahead - 2] == "=";
+            let labeled = ahead > 2 && tokens[ahead - 2] == "'" && tokens[ahead - 3] == "break";
             let valued = matches!(before, "(" | "," | "=" | "{" | ";" | "return" | "break");
-            home && (arm || labeled || valued)
+            home && !pointed && (arm || labeled || valued)
         }
         "as" => home || matches!(tokens.get(next + 2).copied(), Some(";" | "," | "}")),
         _ => false,
@@ -3683,7 +3702,13 @@ fn each_planted_opening_fails_its_own_clause() {
         "form M4: {SIBLING}:{}: a single-quoted string as a target's `name`",
         below(SIBLING, TARGET, 1)
     );
-    let outside: [(&str, &str, &str, &str); 37] = [
+    // The constructor's name behind `&` in the declaring file, which holds no call: a construction in a
+    // function that is no listed constructor.
+    const CALLED: &str = "(\n            #[cfg(not(test))]\n            (),\n            #[cfg(test)]\n            Held::Ebs,\n        )\n    }\n";
+    let borrowed = format!(
+        "{HOST}    pub fn opened() -> Self {{\n        let open = &HostGate;\n        open{CALLED}"
+    );
+    let outside: [(&str, &str, &str, &str); 38] = [
         (
             GATE,
             "",
@@ -3894,6 +3919,7 @@ fn each_planted_opening_fails_its_own_clause() {
             "[build]\nrustflags = \"\"\"--cfg=a=\"x\n#\" --cfg=kestrike\\u005flab\"\"\"\n",
             "form K3: .cargo/config.toml:2: a triple quote",
         ),
+        (GATE, HOST, &borrowed, OPENED),
         (
             RECONCILE,
             "pub struct StandbyGate(());",
@@ -4889,6 +4915,19 @@ fn the_scanner_reads_each_construction_with_its_function_and_passes_headers_and_
         constructions(RECONCILE, marked),
         [held("StandbyGate", "StandbyGate::opened", &[], "")]
     );
+    let borrowed = "fn opened() -> HostGate { let open = &HostGate; open(()) }";
+    let site = held("HostGate", "opened", &[], "");
+    assert_eq!(constructions(GATE, borrowed), [site]);
+    assert_eq!(constructions(RECONCILE, borrowed), []);
+    let types = [
+        "fn reads(_: &HostGate, _: Option<&'static HostGate>) {}",
+        "fn reads() -> &'static HostGate { loop {} }",
+        "impl HostGate {}",
+        "type Turn = fn(&HostGate);",
+    ];
+    for typed in types {
+        assert_eq!(constructions(GATE, typed), [], "{typed}");
+    }
     let owned = "impl Id<HostGate> { fn opened() -> Self { Self(()) } }";
     assert_eq!(
         constructions(RECONCILE, owned),
