@@ -746,25 +746,52 @@ fn the_tree_s_cases_under_a_step_that_count_are_the_two_whose_search_the_runner_
 /// holds no statement of a step, so the case it lists reads as no exhaustive check there, and
 /// the reader takes that mark from the case's entry of the fields listing and compares every
 /// other field. A reader that compares the mark ends this read as a crash for cases that
-/// differ in nothing the named form states.
+/// differ in nothing the named form states. The fields form holds no input text and no module,
+/// as the runner's does, and each case's texts stand in the named reply alone, so a reader
+/// that returns the texts of the fields entry, or of another case, returns other texts.
 #[test]
 fn the_texts_of_a_case_under_a_step_read_by_name_whatever_the_named_form_states_of_the_step() {
-    let whole = format!(r#""step": "rooted", "stepped": {WHOLE}, {TEXTS}"#);
-    let cases = format!(
+    let texts = |name: &str| {
+        format!(r#""inputs": {{"{name}.qnt": "module {name} {{}}\n"}}, "module": "{name}""#)
+    };
+    let listed = |name: &str, step: &str, form: &str| {
+        let members = format!(r#"{step}"extra": "  val {name} = y\n", {form}"#);
+        case(name, "a", &members)
+    };
+    let (rooted, bare) = (r#""step": "rooted", "#, r#""inputs": {}, "module": null"#);
+    let fields = format!(
         "[{}, {}]",
-        case("kept", "a", TEXTS),
-        case("whole", "a", &whole)
+        listed("kept", "", bare),
+        listed("whole", &format!(r#"{rooted}"stepped": {WHOLE}, "#), bare)
     );
     let scratch = Scratch::new("quint-cases-stepped-named");
-    let runner = listing(&scratch, &cases);
-    let listed = runner.cases().unwrap();
-    let marks: Vec<_> = listed.iter().map(|case| case.exhaustive).collect();
+    let runner = listing(&scratch, &fields);
+    let named = [
+        listed("kept", "", &texts("kept")),
+        listed("whole", rooted, &texts("whole")),
+    ];
+    for (at, named) in named.iter().enumerate() {
+        let file = scratch.0.join(format!("supervisor.case.{}", at + 1));
+        fs::write(file, named).expect("the named case is written");
+    }
+    let cases = runner.cases().unwrap();
+    let marks: Vec<_> = cases.iter().map(|case| case.exhaustive).collect();
     assert_eq!(marks, [true, true]);
-    let named = fs::read_to_string(scratch.0.join("supervisor.case.2")).unwrap();
-    assert!(named.contains(r#""step": "rooted""#) && !named.contains("stepped"));
-    let chosen: Vec<&Listed> = listed.iter().collect();
-    let texts = runner.passing(&chosen).unwrap();
-    assert_eq!(texts.len(), 2);
+    let chosen: Vec<&Listed> = cases.iter().collect();
+    let read = runner.passing(&chosen).unwrap();
+    let read: Vec<_> = read
+        .into_iter()
+        .map(|passing| (passing.extra, passing.inputs, passing.module))
+        .collect();
+    let expected = ["kept", "whole"].map(|name| {
+        let input = (format!("{name}.qnt"), format!("module {name} {{}}\n"));
+        (
+            format!("  val {name} = y\n"),
+            vec![input],
+            Some(name.to_owned()),
+        )
+    });
+    assert_eq!(read, expected);
     assert_eq!(
         starts(&scratch),
         [start("--fields"), start("--case kept --case whole")]
