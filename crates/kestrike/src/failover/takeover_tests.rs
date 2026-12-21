@@ -4865,3 +4865,117 @@ fn a_transfer_and_a_takeover_over_one_version_commit_exactly_one() {
     assert_eq!(commits(&store), before + 1, "one ownership write");
     assert_eq!(shard_now(&store), won);
 }
+
+/// HOLD-UNDER-NAMED-SHARD at the takeover, over one shard record that names C standby and one retained volume. A
+/// volume record that names another shard refuses at step 1 as a volume contradiction with no recovery tenure, before
+/// the read of the local record, the takeover's compare-and-swap and every device command, with the shard record at
+/// its version and the volume record as it was. The same volume with no shard named, as a shard's first volume has
+/// it, and with its own shard named is taken over: the shard record names C at `E + 1` and the device takes the
+/// full sequence.
+#[test]
+fn a_takeover_refuses_a_volume_whose_record_names_another_shard_before_its_cas() {
+    let another = crate::net::ownership::Shard::new(shard().get() + 1).unwrap();
+    for (named, takes_over) in [(None, true), (Some(shard()), true), (Some(another), false)] {
+        let held = VolumeRecord {
+            shard: named,
+            ..with_c()
+        };
+        let store = restart_tests::store(shard_record(), held.clone());
+        let before = stored(&store);
+        let mut card = card_after_cas(&store, c_pair(), c_host(), &a_holds_c_registered());
+        let local_read = Rc::new(std::cell::Cell::new(false));
+        let flag = local_read.clone();
+        let local = hooked(stored_c(), move || flag.set(true));
+        let ran = takeover_of(&store, c_host()).run(&mut client(&store), &local, &mut card);
+        assert_eq!(
+            local_read.get(),
+            takes_over,
+            "naming {named:?}: step 1 judges the volume ahead of the local record's read"
+        );
+        assert_eq!(volume_now(&store), held, "naming {named:?}");
+        if takes_over {
+            let taken_over = ran.unwrap_or_else(|refused| panic!("naming {named:?}: {refused:?}"));
+            let expected = taken(&shard_record(), c_host());
+            assert_eq!(shard_now(&store), expected, "naming {named:?}");
+            assert_eq!(
+                taken_over.session().target(),
+                Target::of(&expected),
+                "naming {named:?}"
+            );
+            assert_eq!(card.log, FULL, "naming {named:?}");
+            continue;
+        }
+        let refused = ran.unwrap_err();
+        assert_eq!(
+            (refused.check, refused.recovery),
+            (Check::Volume(Trigger::VolumeState), None)
+        );
+        assert!(card.log.is_empty(), "no device command: {:?}", card.log);
+        assert_eq!(stored(&store), before, "the shard record takes no write");
+    }
+}
+
+/// HOLD-UNDER-NAMED-SHARD at the takeover's rereads behind its compare-and-swap. Another shard's name written on the
+/// volume record during Report #1 or during Report #2, with nothing else of the record changed, refuses
+/// `Check::Volume(Trigger::VolumeState)` at the reread after that Report, with the own tenure as the hint and no
+/// capability: behind Report #1 the device takes no Register and no preempt, and behind Report #2 the preempt
+/// stands and the sequence returns nothing. The same write of no name or of the shard's own name takes over.
+#[test]
+fn another_shard_s_name_on_the_volume_record_during_either_report_refuses_at_its_reread() {
+    let another = crate::net::ownership::Shard::new(shard().get() + 1).unwrap();
+    let rows = [(None, true), (Some(shard()), true), (Some(another), false)];
+    for (second, (named, takes_over)) in [false, true]
+        .into_iter()
+        .flat_map(|second| rows.map(|row| (second, row)))
+    {
+        let case = format!("second: {second}, naming {named:?}");
+        let store = restart_tests::store(shard_record(), with_c());
+        let mut card = Card::new(c_pair(), &a_holds_c_registered());
+        let st = store.clone();
+        let hook = Box::new(move || {
+            let mut writer = client(&st);
+            let read = writer
+                .read::<VolumeRecord>(Key::Volume(volume_id()))
+                .unwrap();
+            let next = VolumeRecord {
+                shard: named,
+                ..read.value().clone()
+            };
+            writer.replace(&read, next).unwrap();
+        });
+        if second {
+            card.on_second = Some(hook);
+        } else {
+            card.on_report = Some(hook);
+        }
+        let ran = takeover_of(&store, c_host()).run(&mut client(&store), &stored_c(), &mut card);
+        let held = VolumeRecord {
+            shard: named,
+            ..with_c()
+        };
+        assert_eq!(volume_now(&store), held, "{case}: the name alone moved");
+        assert_eq!(
+            shard_now(&store),
+            taken(&shard_record(), c_host()),
+            "{case}"
+        );
+        if takes_over {
+            let taken_over = ran.unwrap_or_else(|refused| panic!("{case}: {refused:?}"));
+            assert_eq!(taken_over.session().target(), own_target(), "{case}");
+            assert_eq!(card.log, FULL, "{case}");
+            continue;
+        }
+        let refused = ran.unwrap_err();
+        assert_eq!(
+            (refused.check, refused.recovery),
+            (Check::Volume(Trigger::VolumeState), Some(own_target())),
+            "{case}"
+        );
+        let log = if second {
+            FULL.to_vec()
+        } else {
+            TO_REPORT.to_vec()
+        };
+        assert_eq!(card.log, log, "{case}");
+    }
+}

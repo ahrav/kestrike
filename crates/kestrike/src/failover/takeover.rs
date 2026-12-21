@@ -205,7 +205,7 @@ pub enum Check {
     Exhausted(SessionRefusal),
     /// Step 1, or a volume reread after a Report: the volume record retires the volume ([`Trigger`]).
     Volume(Trigger),
-    /// Step 1: the volume record records no pair for the predecessor, on a live attach or an ended entry, so no
+    /// Step 1: the volume record records no pair for the predecessor (`VolumeRecord::records_pair_of`), so no
     /// Report can resolve its holder.
     Predecessor,
     /// Step 1 or a volume reread after a Report that ends this host's own entry (`Local::Ended`); step 2, or a volume
