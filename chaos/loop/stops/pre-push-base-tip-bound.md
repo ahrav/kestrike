@@ -122,3 +122,18 @@ The diff is the sitting's to approve, and the fifteen pairs are the owner's to n
 retirement, or the named delegate's, or a sitting's in the owner's place. Filing this
 note retires no pair, starts no run and lets no session edit a frozen path on a pushed
 tip.
+
+## Answer
+
+Option 2, on 21 December 2026: the change waits, and nothing goes stale. The exact diff
+of the three frozen files was put to a sitting of three judges under the vote rule of the
+entry of 2026-12-10 under "Guidance" in `docs/DECISIONS.md`, and it was not approved: a
+finding that names a wrong result on a stated input blocks a change by that rule. No line
+of the change lands with this note. On the tip that lands it, the three files, the tool's
+root under `crates/kestrike-tools/src/tools/pre_push_checks/`, its cases and
+`.githooks/pre-push` read as `main` has them. No run is made again and no pair is retired:
+the fifteen runs above and their 34 receipts stay the runs of record. A head that merged
+its pull request's base, where that base stands more than 200 commits past `main`, stays
+refused by the count; its author pushes the range in parts or waits for the base to land.
+A later change that brings the further bound writes a stop note of its own ahead of its
+commit.
