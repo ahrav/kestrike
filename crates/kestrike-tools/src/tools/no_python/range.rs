@@ -98,24 +98,28 @@ pub fn gained(
 struct Kept {
     list: Option<Rows>,
     shells: BTreeSet<Vec<u8>>,
-    /// Each starting line of the tree with its path: a copy of the tree's `Starts` findings,
-    /// within the bound on one tree's findings. `ranged` holds the copies of a commit and of
-    /// its first parent beside the findings of the tree it reads.
+    /// Each starting line of the tree with its path, in the buffers of the tree's own `Starts`
+    /// findings: the record copies none. `ranged` holds the findings of the tree it reads and
+    /// the record of that tree's first parent at once, so two trees' sets of findings, each
+    /// within the bound on one tree's findings.
     starting: Vec<(Vec<u8>, Vec<u8>)>,
 }
 
-fn kept(held: &Held) -> Result<Kept, String> {
+/// `kept` takes from `held` what a later comparison reads, and moves each shell path and
+/// each starting line out of the tree's findings.
+fn kept(held: Held) -> Result<Kept, String> {
+    let list = rows(&held)?;
     let mut shells = BTreeSet::new();
     let mut starting = Vec::new();
-    for finding in &held.found {
+    for finding in held.found {
         match finding {
-            Finding::Shell(path) => drop(shells.insert(path.clone())),
-            Finding::Starts(path, line) => starting.push((path.clone(), line.clone())),
+            Finding::Shell(path) => drop(shells.insert(path)),
+            Finding::Starts(path, line) => starting.push((path, line)),
             Finding::Named(_) | Finding::Interpreter(_) => {}
         }
     }
     Ok(Kept {
-        list: rows(held)?,
+        list,
         shells,
         starting,
     })
@@ -149,17 +153,17 @@ pub fn ranged(
     let mut below: Option<(String, Kept)> = None;
     for (commit, parent) in commits {
         let held = read(start, Tree::Commit(&commit))?;
-        let now = kept(&held)?;
-        let list = now.list.as_ref().ok_or_else(missing)?;
-        let mut faults = verdict(&held, list);
+        let list = rows(&held)?.ok_or_else(missing)?;
+        let mut faults = verdict(&held, &list);
+        let now = kept(held)?;
         let before = match (parent, below.take()) {
             (Some(parent), Some((id, tree))) if id == parent => Some(tree),
-            (Some(parent), _) => Some(kept(&read(start, Tree::Commit(&parent))?)?),
+            (Some(parent), _) => Some(kept(read(start, Tree::Commit(&parent))?)?),
             (None, _) => None,
         };
         if let Some(before) = before {
             if let Some(earlier) = &before.list {
-                faults.extend(gained(list, earlier, &before.starting));
+                faults.extend(gained(&list, earlier, &before.starting));
             }
             let added = now.shells.difference(&before.shells);
             faults
@@ -169,4 +173,39 @@ pub fn ranged(
         judged.push((commit, faults));
     }
     Ok(judged)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Finding, Held, kept};
+
+    /// `ranged` holds the record of a commit's tree and of its first parent's at once. Each
+    /// record keeps the buffers of its tree's own findings: a record that copied a starting
+    /// line would hold it at another address, and both trees' lines would stand twice.
+    #[test]
+    fn the_records_of_two_trees_keep_the_buffers_of_their_trees_findings() {
+        let tree = |path: &str, line: &str| Held {
+            found: vec![
+                Finding::Shell(b"run.sh".to_vec()),
+                Finding::Starts(path.as_bytes().to_vec(), line.as_bytes().to_vec()),
+            ],
+            list: None,
+        };
+        let trees = [
+            tree("src/parent.rs", "the first parent's starting line"),
+            tree("src/commit.rs", "the commit's starting line"),
+        ];
+        let places = trees.each_ref().map(|held| match &held.found[1] {
+            Finding::Starts(path, line) => (path.as_ptr(), line.as_ptr()),
+            other => panic!("the tree's second finding is {other:?}"),
+        });
+        let records = trees.map(|held| kept(held).expect("a tree with no list is kept"));
+        for (record, place) in records.iter().zip(places) {
+            let [(path, line)] = record.starting.as_slice() else {
+                panic!("one starting line, not {:?}", record.starting);
+            };
+            assert_eq!((path.as_ptr(), line.as_ptr()), place);
+            assert!(record.shells.contains(b"run.sh".as_slice()));
+        }
+    }
 }
