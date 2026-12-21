@@ -8,14 +8,15 @@ use std::path::Path;
 use std::process::Child;
 use std::time::{Duration, Instant};
 
-use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process, waitid};
+use rustix::process::{Pid, Signal, kill_process};
 
 use super::own_proc;
+use crate::process_support::report;
 use crate::stand_in::{LIMIT, install_with};
 
 /// The shell holds the staged file open as standard output across the stop, and `cat` inherits
 /// the descriptor.
-const STOPS_AT_ITS_OPEN: &str =
+pub(super) const STOPS_AT_ITS_OPEN: &str =
     "set -C; umask 077; exec > executable; kill -STOP $$; exec /bin/cat";
 
 const PAUSE: Duration = Duration::from_millis(2);
@@ -58,31 +59,28 @@ pub(super) fn install_beside_with(
     })
 }
 
-/// `WNOWAIT` leaves each report for the writer's next waiter.
+/// `WNOWAIT` leaves each report for the writer's next waiter. The caller must leave `writer`
+/// unreaped so its process id identifies the writer throughout polling and the procfs reads.
 ///
 /// # Errors
 ///
-/// `stopped_at_its_open` propagates errors from `report` and the procfs reads. A writer exit
+/// `stopped_at_its_open` propagates errors from [`report`] and the procfs reads. A writer exit
 /// report produces an error. If `report` returns `None` and elapsed time exceeds `limit`, the
 /// function returns `TimedOut`. The function requires descriptor 1 of the stopped writer to
 /// target a path with basename `executable` and have access mode `O_WRONLY`. Either mismatch
 /// produces an error.
 pub(super) fn stopped_at_its_open(writer: &Child, limit: Duration) -> io::Result<()> {
-    let asked = WaitIdOptions::EXITED
-        | WaitIdOptions::STOPPED
-        | WaitIdOptions::NOWAIT
-        | WaitIdOptions::NOHANG;
-    let report = || waitid(WaitId::Pid(Pid::from_child(writer)), asked);
+    let (id, asked) = (writer.id(), libc::WEXITED | libc::WSTOPPED | libc::WNOWAIT);
     let begun = Instant::now();
     loop {
-        match report()? {
-            Some(seen) if seen.stopped() => break,
-            Some(seen) => {
-                let ended = seen.exit_status().or_else(|| seen.terminating_signal());
-                let status = ended.map_or_else(String::new, |status| format!(", status {status}"));
+        match report(id, asked)? {
+            Some((libc::CLD_STOPPED, _)) => break,
+            Some((code, status)) => {
+                let ended = matches!(code, libc::CLD_EXITED | libc::CLD_KILLED | libc::CLD_DUMPED);
+                let status = ended.then(|| format!(", status {status}"));
+                let status = status.unwrap_or_default();
                 return Err(io::Error::other(format!(
-                    "the writer ended ahead of its stop: code {}{status}",
-                    seen.raw_code()
+                    "the writer ended ahead of its stop: code {code}{status}"
                 )));
             }
             None if begun.elapsed() > limit => {
@@ -94,7 +92,6 @@ pub(super) fn stopped_at_its_open(writer: &Child, limit: Duration) -> io::Result
             None => std::thread::sleep(PAUSE),
         }
     }
-    let id = writer.id();
     let output = fs::read_link(format!("/proc/{id}/fd/1"))?;
     let status = fs::read_to_string(format!("/proc/{id}/fdinfo/1"))?;
     let flags = status

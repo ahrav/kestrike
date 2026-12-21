@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use super::inputs::{Base, Inputs};
 use super::ops::Drained;
 use super::owner::{Cpus, Cut, FORM};
-use super::phases::{PHASES, Ran};
+use super::phases::{Busy, PHASES, Ran};
 
 pub(crate) const IDENTITY: &str = "cell-identity";
 pub(crate) const SAMPLES: &str = "cell-samples";
@@ -114,6 +114,35 @@ pub(crate) struct Unjudged {
     pub(crate) late: bool,
 }
 
+/// The serialized `busy_ns` member equals `turns.busy_us * 1000` where the product fits `u64`, and is JSON `null` otherwise.
+pub(crate) fn busy_text(busy: &Busy) -> String {
+    let Busy {
+        turns,
+        span_us,
+        cpu_ns,
+        owner_cpu_ns,
+    } = busy;
+    json!({
+        "phase": "saturation",
+        "busy_ns": turns.busy_us.checked_mul(1_000),
+        "busy_turns": turns.busy,
+        "idle_turns": turns.idle,
+        "hits": turns.hits,
+        "span_us": span_us,
+        "cpu_ns": cpu_ns,
+        "owner_cpu_ns": owner_cpu_ns,
+    })
+    .to_string()
+}
+
+pub(crate) fn busy_relayed(mut ended: Ended, ran: Option<&Ran>) -> Ended {
+    let busy = ran.and_then(|ran| ran.busy_in("saturation"));
+    if let (0, Some(busy)) = (ended.exit, busy) {
+        ended.measures.push(format!("BUSY {}", busy_text(&busy)));
+    }
+    ended
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Ended {
     pub(crate) exit: i32,
@@ -195,6 +224,7 @@ pub(crate) fn ended(
         "hugepages": provenance.hugepages,
         "opens": opens,
         "gets_reported_from_draining": drained,
+        "restart_wait_us": ran.and_then(|ran| ran.restart_wait_us),
         "cut": cut.as_deref().map(clipped),
         "teardown": provenance.teardown.as_deref().map(clipped),
         "unstopped": if provenance.unstopped { Some(UNSTOPPED_NOTE) } else { None },

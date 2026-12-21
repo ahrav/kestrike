@@ -223,6 +223,25 @@ fn a_field_runs_to_the_next_field_of_its_step_or_the_step_s_end_joined() {
     );
 }
 
+/// A second item of one name whose label ends its line, with its text on the next line, opens no
+/// line with the label and a blank, so the span of the first item ends at it and holds the first
+/// item's text alone. The field cut counts the lines that open with the bare label and refuses
+/// the two; with the second item under another name the same step gives the first item's text.
+#[test]
+fn a_field_is_refused_where_a_second_label_of_its_name_ends_its_line() {
+    let once = "### Step G1: Deviate\n- **Deviation:** the hold\n  stays.\n- **Evidence:**\n  \
+                release the hold.\n";
+    assert_eq!(
+        text(cut_all(once, &[field("G1", "Deviation")])),
+        "the hold stays."
+    );
+    let twice = once.replace("- **Evidence:**", "- **Deviation:**");
+    assert_eq!(
+        refused(cut_all(&twice, &[field("G1", "Deviation")])),
+        "cut step \"G1\" field \"Deviation\": 2 lines open with it"
+    );
+}
+
 #[test]
 fn a_section_runs_from_its_heading_line_to_the_next_line_that_opens_with_two_hashes() {
     let section = |heading: &str| Cut::Section(heading.to_owned());

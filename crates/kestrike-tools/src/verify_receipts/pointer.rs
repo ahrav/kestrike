@@ -13,21 +13,22 @@
 use std::ffi::OsString;
 use std::path::Path;
 
-use super::admit::CATALOG;
+use super::admit::{CATALOG, INVENTORY};
 use super::checker::QUINT;
 use super::fault::Fault;
 use super::pointer_frozen::{frozen, project_beside};
 use super::pointer_items::{Registered, differing, listed_case, property_items};
 use super::pointer_ledgers::{Kind, Ledger, entries, entry, read, refused, shaped};
 use super::pointer_links::{
-    HELD_BOUNDED, JUDGE_FORM, KEPT, REF_FORM, Selection, UNCHECKED, VALUED, assumed, check, judge,
-    linked, names_catalog, reference, sampled, text, texts, valued,
+    HELD_BOUNDED, JUDGE_FORM, Judge, KEPT, REF_FORM, Selection, UNCHECKED, VALUED, assumed, check,
+    judge, linked, names_catalog, reference, sampled, text, texts, valued,
 };
 use super::pointer_sides::{Tree, plain};
 use super::pointer_standing as standing;
 use super::quint_cases::Runner;
 use super::report::{Refusal, TOOL};
 use super::row::{reported, unexpected};
+use super::row_receipt::absolute;
 use super::shared::nonblank;
 use crate::environ::Environ;
 use crate::json::{Object, Text, Value};
@@ -46,8 +47,12 @@ const PROJECT_FILE: &str = "ledger-project";
 /// The job whose records a row links beside [`QUINT`], and whose tests a row selects by id.
 pub(super) const WORKSPACE: &str = "workspace";
 /// The target by which a judge names a package's library. The library's own name is Cargo's
-/// to give, which the rule does not ask, so it holds no row of that target to the inventory.
+/// to give, which the rule does not ask, so it holds a row of that target to no one name of
+/// the inventory, and by [`library_gap`] to a package that the inventory lists.
 const LIBRARY: &str = "lib";
+/// The inventory's member of the packages whose test targets a lane of Cargo's reports, as
+/// the command `row` reads it for [`reported`].
+const ORDINARY: &str = "ordinary";
 /// The directory of the Quint case runner, a file of which a Quint target's paths hold.
 const QUINT_RUNNER: &str = "crates/kestrike-tools/src/quint_check/";
 /// The family of the Quint cases that check a projection's module of the one model [`JOINS`].
@@ -167,25 +172,91 @@ fn assumed_gap(tree: &Registered, row: &Object) -> Result<Option<Gap>, Fault> {
     Ok(None)
 }
 
+/// `library_gap` says why the lane's run reports the library of `package` under no name that
+/// `inventory` lists: the inventory's packages hold no member of that name with a target
+/// that [`reported`] takes for it, one that no other package lists. The library's own name is
+/// none the rule knows, so a package with one such target passes, whichever target it is: a
+/// package whose listed targets are integration tests alone, and one that has no library,
+/// pass here and are refused by the command `row`, which reads the judged commit's targets.
+fn library_gap(inventory: &Value, package: &str) -> Option<String> {
+    fn under<'a>(held: Option<&'a Value>, name: &str) -> Option<&'a Value> {
+        match held? {
+            Value::Object(held) => held.get(name),
+            _ => None,
+        }
+    }
+    let listed = under(under(Some(inventory), ORDINARY), package);
+    let targets = texts(under(listed, "targets")).unwrap_or_default();
+    let own = |own: &&str| reported(inventory, package, LIBRARY, own).is_ok();
+    (!targets.iter().any(own)).then(|| {
+        format!(
+            "the lane's run names no one target for the judge's {package} {LIBRARY}: {INVENTORY} lists no target for the package {package} that it lists for no other package"
+        )
+    })
+}
+
+/// `module_gap` says why the module of `named`, the judge of a row whose record is of the
+/// judge's job, does not link the row: the module misfits the job, by [`Judge::unfit`], for a
+/// record and for exact tests alike; or, for a record of a keyed job, `record`, the module is
+/// another than the record's own `module`, or the record states none. A module whose run
+/// would credit the record under `credit`'s rule, as a `scheduled` profile's covers a `pr`
+/// record, is refused as another: a row names the module of its record. The record's module
+/// is any text of the catalog, so the refusal shows it quoted and cut, by [`shown`].
+fn module_gap(named: &Judge, record: Option<&Object>) -> Option<String> {
+    if let Some(unfit) = named.unfit("its judge names") {
+        return Some(unfit);
+    }
+    let (module, linked) = (named.module?, named.record()?);
+    match record.and_then(|record| text(record, "module")) {
+        Some(own) if own == module => None,
+        Some(own) => Some(format!(
+            "its judge names the module {module:?}, and its record {linked} states the module {}",
+            shown(own)
+        )),
+        None => Some(format!(
+            "its judge names the module {module:?}, and its record {linked} states no module"
+        )),
+    }
+}
+
 /// `row_gap` says why the link of the row `id` does not resolve in the working tree's catalog:
-/// its judge names another ledger or row than its own or a project file that is no file of the
-/// tree, its record is none of the catalog under the named job, or its exact tests are selected
+/// its judge holds a word that the command `row` refuses as an absolute path, by that
+/// command's reading of its own words ([`absolute`]), as a record's or a row's id that opens
+/// with `/` or holds a `/` behind a `:`; its
+/// judge names another ledger or row than its own or a project file that is no file of the
+/// tree, its record is none of the catalog under the named job, its module misfits its job or
+/// is another than its record's own, by [`module_gap`], behind that refusal of its record and
+/// ahead of each other refusal of its selection, or its exact tests are selected
 /// for another lane than `workspace` or of a target that the command `row` cannot map: the
 /// lane's run reports a target by its executable's name, the judge's word with `_` for each
 /// `-`, which the inventory lists for the judge's package and for no other, by the reading
-/// the command holds its own plan to ([`reported`]); a judge's [`LIBRARY`] is not so held. A row whose
+/// the command holds its own plan to ([`reported`]); a judge's [`LIBRARY`] is held to a
+/// package the inventory lists, by [`library_gap`]. A row whose
 /// `mutant.expect` is a text is held to the form by which the command takes a rejection,
 /// by the command's own reading ([`unexpected`]); the rule reads nothing else of a mutant and runs none. It also says why a row that reads `credited` stands over
 /// a Quint record with a case the lane withholds from credit, whether or not that case's block
 /// changed against a base, or with a case the Quint runner lists not once or whose expected
 /// outcome is not the entry the lane pins for it. A row that it refuses for none of these is
 /// held to the records its `assumptions` name, by [`assumed_gap`].
+///
+/// What it still passes, on which the command `row` gives no verdict: a row with no statement
+/// path or with a mutant that lacks a member, holds an old or a new text of two lines or
+/// states its expected text as no text, which the command refuses by the row alone; under
+/// `--mutant`, an expected text that is a part of a selected test's id and a mutant whose
+/// target no frozen path covers; and each
+/// row that the command refuses by the judged commit's targets, which the rule does not read.
 fn row_gap(head: &Head, ledger: &Ledger, id: &str, row: &Object) -> Result<Option<Gap>, Fault> {
     let tree = head.registered;
     let Some(named) = judge(row) else {
         let reason = format!("its judge is not {JUDGE_FORM}");
         return Ok(Some(Gap::Refused(NO_LINK, reason)));
     };
+    if let Some(word) = named.words().into_iter().find(|word| absolute(word)) {
+        let reason = format!(
+            "its judge holds an absolute path, {word}, which no receipt's key holds, so the command row gives no verdict on the row"
+        );
+        return Ok(Some(Gap::Refused(NO_LINK, reason)));
+    }
     let job = named.job;
     let record = match named.record().map(|linked| tree.record(linked)) {
         Some(found) => match found? {
@@ -217,6 +288,7 @@ fn row_gap(head: &Head, ledger: &Ledger, id: &str, row: &Object) -> Result<Optio
             Selection::Record(linked) if held != Some(job) => format!(
                 "{CATALOG} holds no record {linked} of the job {job}, which its judge names"
             ),
+            _ if let Some(reason) = module_gap(&named, record) => reason,
             Selection::Record(_) if ![WORKSPACE, QUINT].contains(&job) => {
                 format!("the rule reads no link of a row to a record of the job {job}")
             }
@@ -240,16 +312,29 @@ fn row_gap(head: &Head, ledger: &Ledger, id: &str, row: &Object) -> Result<Optio
             Selection::Exact {
                 package, target, ..
             } => {
-                let own = target.replace('-', "_");
-                let mapped = reported(head.inventory, package, target, &own);
-                match mapped.err().filter(|_| target != LIBRARY) {
-                    Some(unmapped) => unmapped.reason().to_string(),
+                let unmapped = match target {
+                    LIBRARY => library_gap(head.inventory, package),
+                    _ => reported(head.inventory, package, target, &target.replace('-', "_"))
+                        .err()
+                        .map(|unmapped| unmapped.reason().to_string()),
+                };
+                match unmapped {
+                    Some(unmapped) => unmapped,
                     None => return assumed_gap(tree, row),
                 }
             }
         }
     };
     Ok(Some(Gap::Refused(LINK, reason)))
+}
+
+/// `family_model` is the model file that the Quint cases of `family` name: the file of the
+/// family, `quint/<family>.qnt`, and the one file of the joined model for the family of its
+/// projections. A case's replacements are made in that file's text, a join case's in the text
+/// of its projection's module there.
+pub(super) fn family_model(family: &str) -> String {
+    let stem = if family == JOIN { JOINS } else { family };
+    format!("{MODELS}/{stem}.qnt")
 }
 
 /// What [`record_models`] reads of a record's cases.
@@ -299,12 +384,7 @@ fn record_models<'a>(head: &Head<'a>, record: &Object) -> Result<Result<Cited<'a
             Err(reason) => return Ok(Err(reason)),
         };
         exhaustive |= at < count && found.exhaustive;
-        let stem = if found.family == JOIN {
-            JOINS
-        } else {
-            &found.family
-        };
-        let model = format!("{MODELS}/{stem}.qnt");
+        let model = family_model(&found.family);
         if !models.contains(&model) {
             models.push(model);
         }

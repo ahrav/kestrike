@@ -289,19 +289,35 @@ pub(super) fn judge(
     open: &Opening,
     event: (Event, Arm),
 ) -> Judged {
-    judge_behind(dir, call, open, (false, event))
+    judge_behind(dir, Some(call), open, (false, event))
+}
+
+/// The cell's judgment of the refused open `open`, behind which no owner answers.
+pub(super) fn judge_refused(dir: &std::path::Path, open: &Opening, event: (Event, Arm)) -> Judged {
+    judge_behind(dir, None, open, (false, event))
 }
 
 fn judge_behind(
     dir: &std::path::Path,
-    call: &mut dyn Call,
+    call: Option<&mut dyn Call>,
     open: &Opening,
     (clean, (event, arm)): (bool, (Event, Arm)),
 ) -> Judged {
     let acts = acts();
     let copy = crate::scratch::own_dir(dir.parent().unwrap(), "judged", 0o700);
     let ledger = super::super::cell::ledger::LEDGER;
-    std::fs::copy(dir.join(ledger), copy.join(ledger)).unwrap();
+    // A cycle whose hold stood in its first start has no fill and no ledger: the cell's check then
+    // creates an empty one, and so does the copy. Only an absent entry reads so: an entry of another
+    // kind than a regular file, a link among them, is no ledger the cell's check would take.
+    match std::fs::symlink_metadata(dir.join(ledger)) {
+        Ok(entry) if entry.is_file() => {
+            std::fs::copy(dir.join(ledger), copy.join(ledger)).unwrap();
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            drop(Book::create(&copy, &header()).unwrap());
+        }
+        other => panic!("the ledger's entry is no regular file: {other:?}"),
+    }
     let (ledger, mut book) = Book::open(&copy, &header()).unwrap().unwrap();
     let scene = Scene {
         pattern: &acts,
@@ -311,7 +327,7 @@ fn judge_behind(
         peer: None,
         start_us: None,
     };
-    judged_under(&scene, (ledger, &mut book), Some(call), &mut clock_us, arm)
+    judged_under(&scene, (ledger, &mut book), call, &mut clock_us, arm)
 }
 
 pub(super) fn ledger(dir: &std::path::Path) -> Ledger {
@@ -715,7 +731,7 @@ fn answered_behind(
         .collect();
     change(&acts, &mut replies);
     let mut call = Answers(replies, open.session.unwrap_or(SESSION));
-    judge_behind(&setup.state, &mut call, open, judged)
+    judge_behind(&setup.state, Some(&mut call), open, judged)
 }
 
 fn reads(row: &str, (result, missed): &Answered, expected: (&str, u64)) {

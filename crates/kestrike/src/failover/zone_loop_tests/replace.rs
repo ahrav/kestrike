@@ -2530,7 +2530,26 @@ fn the_first_survey_over_a_receipt_the_loop_opened_under_a_refused_layout_gives_
         let released = peer(&cell).release_hold(&OperatorRelease::diagnosed(), request);
         assert!(released.unwrap().value().released, "shard {number}");
     }
+    let key = Key::Replacement(shard(1));
+    let reads = |events: &[Event]| {
+        let read = events.iter().filter(|event| **event == Event::Read(key));
+        read.count()
+    };
+    let before = cell.fixture.world.events();
+    let started = before.iter().position(|event| *event == Event::Write(key));
+    let started = started.expect("the loop's write of shard 1's receipt");
+    assert_eq!(
+        reads(&before[started..]),
+        0,
+        "the loop reads shard 1's receipt between its start and the survey"
+    );
     let survey = cell.survey();
+    let surveyed = cell.fixture.world.events();
+    assert_eq!(
+        reads(&surveyed[before.len()..]),
+        1,
+        "the survey reads shard 1's receipt"
+    );
     let replaces = |number: u32| {
         (survey.plan().steps.iter())
             .any(|step| matches!(step, Step::Replace { shard: at, .. } if *at == shard(number)))
