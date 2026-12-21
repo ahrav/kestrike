@@ -81,13 +81,19 @@
 //!   runs neither write part. Its reads lie in the plan's span as an earlier run left it: a default run of the
 //!   case on this volume, by a plan of this `volume_gib` or of a greater, prefilled every byte of the span. The
 //!   case reads the span as it stands and cannot tell a span that no run filled.
-//! - PAGE: the case asks the driver for the device's statistics page twice for each part, ahead of the part's
-//!   begin and behind its last completion, through the driver's sequenced reading of that page. No page is asked
+//! - PAGE: the case takes a reading of the device's statistics page twice for each part, ahead of the part's
+//!   begin and behind its last completion, through the driver's sequenced reading of that page. Each reading
+//!   is one request of the case, until a reading does not return or comes out of sequence, and none behind
+//!   that, as stated below. Behind its request the case makes one service call of the driver after another,
+//!   with the clock read behind each, until the driver has published the reading or the bound has passed:
+//!   one call at the least and no fixed count, as many as the driver takes to poll its own list read, to
+//!   submit the page command and to find it answered. No page is asked
 //!   with a command outstanding, a row's or the held read, and nothing is asked or looked at inside a part: the
 //!   page command is submitted, polled and answered between the parts, so the prefill stands outside every pair
 //!   of readings and no row's span holds a page command. The driver's own read of the Changed Namespace List,
 //!   which it submits behind each page command that ended, stands outstanding across the part that follows
-//!   and is polled at the next reading's first service call: the case makes no service call inside a part,
+//!   and is polled at the next service call the case makes, the first of a reading it asks or a look's: the
+//!   case makes no service call inside a part,
 //!   so nothing is submitted to the admin queue and nothing is polled there. A pair's two readings stand
 //!   around the part with its
 //!   drain, from ahead of its begin to behind the last completion it picked, and name no narrower span. A
@@ -1450,10 +1456,11 @@ impl<D: Disk> Rig<'_, '_, D> {
     /// PAGE: takes one reading of the statistics page between two parts, `at` a part's `open` or its `close`,
     /// and returns the reading's lines for the samples file. Behind each page command that ended the driver
     /// submits a read of the Changed Namespace List by a request of its own, which stands outstanding from
-    /// that reading's return to the next reading's first service call. So the driver submits the first
-    /// reading's page command at the first service call behind the request and a later reading's at the
-    /// second, behind the call that polls the list read, and publishes the reading at the service call that
-    /// finds the page command answered;
+    /// that reading's return to the case's next service call, the next reading's first or a look's. So the
+    /// driver submits the first reading's page command at the first service call behind the request and a
+    /// later reading's at the call behind the one that found the list read answered, the second at the
+    /// earliest, and publishes the reading at the service call that finds the page command answered: a
+    /// reading takes as many calls as that, and no count of them is fixed;
     /// the clock is read ahead of the request and behind each service call, and the reading returned at the
     /// read behind the call that published it.
     ///
