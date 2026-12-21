@@ -3403,7 +3403,7 @@ fn with_a_slot_free_the_driver_opens_one_ladder_behind_the_owners_last_datagram(
     let ladder = ladder_us() / ROUND_US;
     assert!(
         (dark.rounds_behind).is_some_and(|rounds| (ladder..2 * ladder).contains(&rounds)),
-        "with a slot free the opening left {:?} rounds behind the owner's last datagram, against a ladder of {ladder} rounds",
+        "with a slot free the scene read {:?} rounds from the owner's last datagram to the opening's HELLO, against a ladder of {ladder} rounds",
         dark.rounds_behind
     );
 }
@@ -3420,7 +3420,7 @@ fn at_the_slot_cap_the_driver_opens_two_ladders_behind_the_owners_last_datagram(
     let ladder = ladder_us() / ROUND_US;
     assert!(
         (dark.rounds_behind).is_some_and(|rounds| (2 * ladder..3 * ladder).contains(&rounds)),
-        "at the slot cap the opening left {:?} rounds behind the owner's last datagram, against a ladder of {ladder} rounds",
+        "at the slot cap the scene read {:?} rounds from the owner's last datagram to the opening's HELLO, against a ladder of {ladder} rounds",
         dark.rounds_behind
     );
 }
