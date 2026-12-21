@@ -168,6 +168,8 @@ pub(super) enum Plant {
     UnconfiguredUnmappable,
     /// The caller's hook behind the arena's stage unwinds.
     HookUnwinds,
+    /// The caller's claim unwinds.
+    ClaimUnwinds,
 }
 
 /// The calling thread's core under the script.
@@ -862,6 +864,9 @@ impl CallerStage<TestPlatform> for Caller {
     type Error = Refused;
 
     fn claim(&mut self) -> Result<(), Refused> {
+        if self.script.plants(Plant::ClaimUnwinds) {
+            panic!("the caller's claim unwinds");
+        }
         // A stage that holds its claim keeps it: the device lock it holds would refuse a second claim.
         if let (Some((host, nvme)), None) = (&self.claiming, &self.claimed) {
             self.claimed = Some(DeviceClaim::acquire(host, nvme).map_err(|_| Refused)?);
@@ -990,6 +995,9 @@ pub(super) struct Process {
     pub(super) supervisor: Arc<Recorder>,
     /// The inventory each start is given.
     inventory: Mappings,
+    /// The reservation of the process's one environment that the next start is handed, where a case took one
+    /// ahead of it as a hosted start does on its calling thread; a start that is handed none reserves its own.
+    handed: Option<Reservation<'static>>,
     /// The platform log of the last start's arena.
     memory: Option<Log>,
     /// What the last start's budget holds: the stages' charges and the body's.
@@ -1033,6 +1041,7 @@ impl Process {
             },
             supervisor: Arc::new(Recorder::new()),
             inventory: mappings(false),
+            handed: None,
             script,
             memory: None,
             charged: 0,
@@ -1065,7 +1074,7 @@ impl Process {
         self.caller.claiming = Some((host.clone(), nvme.clone()));
     }
 
-    /// One start whose `fail` stage refuses, under `plant`, with `body`: how it ended and the calls it made, in order.
+    /// One start whose `fail` stage refuses, under `plant`, with `body`: how it ended and the calls it made, in order. The start is handed the reservation `handed` holds, which it takes out.
     fn start<R>(
         &mut self,
         fail: Option<Stage>,
@@ -1090,7 +1099,7 @@ impl Process {
             &mut *stages.0,
             config,
             &self.inventory,
-            None,
+            self.handed.take(),
             self.supervisor.clone(),
             platform,
             &mut budget,
@@ -1788,6 +1797,82 @@ fn a_start_that_ends_at_an_unreadable_core_leaves_the_claim_with_its_caller_whos
         .expect("the same caller's next start passes its claim");
     assert_eq!(ups(&log), UP, "every stage ran behind the kept claim");
     released(again.release);
+}
+
+/// A start that is handed its reservation of the process's one environment, as a hosted start hands the one it
+/// took on its calling thread, holds it as it holds one it takes itself: the slot is filled ahead of the
+/// caller's claim, whichever reservation fills it. A claim that refuses gives the handed reservation back: the
+/// start ends with the claim's error ahead of every stage, the process is unlatched, and its next start, which
+/// reserves for itself, is admitted and runs every stage. A claim that unwinds keeps the handed reservation, as
+/// it keeps one the start took: the process stays latched, and its next start returns `Second`. A start that
+/// gave back only a reservation it took itself would leave the process latched behind the refusal, and one that
+/// kept only such a reservation would admit a start behind the unwind.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_handed_reservation_is_given_back_behind_a_refused_claim_and_kept_behind_a_claim_that_unwinds()
+{
+    let (owner, nvme) = claimable();
+    let host = owner.host().clone();
+    let mut process = Process::new();
+    stamp(&host, &nvme, (nvme.pci.0, nvme.pci.1 ^ 0x0100));
+    process.claims(&host, &nvme);
+    process.handed = Reservation::of(process.stages.latch);
+    assert!(
+        process.handed.is_some(),
+        "premise: the case took the reservation"
+    );
+    let (ended, log) = process.served(None, None);
+    assert_eq!(ended.body.err(), Some(StartError::CallerClaim(Refused)));
+    assert_eq!(ended.release, Ok(super::ReleaseReport::default()));
+    assert_eq!(log, [], "the refused start calls no stage");
+    assert!(
+        process.handed.is_none(),
+        "the start took what it was handed"
+    );
+    assert!(
+        !process.latched(),
+        "the refused claim gave the handed reservation back"
+    );
+    stamp(&host, &nvme, nvme.pci);
+    let (next, log) = process.served(None, None);
+    next.body
+        .expect("the process's next start is admitted and passes its claim");
+    assert_eq!(
+        ups(&log),
+        UP,
+        "every stage ran under the reservation the next start took itself"
+    );
+    released(next.release);
+
+    let mut process = Process::new();
+    process.handed = Reservation::of(process.stages.latch);
+    assert!(
+        process.handed.is_some(),
+        "premise: the case took the reservation"
+    );
+    let unwound = catch_unwind(AssertUnwindSafe(|| {
+        process.served(None, Some(Plant::ClaimUnwinds))
+    }));
+    let Err(panic) = unwound else {
+        panic!("the claim's panic leaves the call");
+    };
+    let text = panic.downcast_ref::<&str>().copied();
+    assert_eq!(text, Some("the caller's claim unwinds"));
+    assert!(
+        process.handed.is_none(),
+        "the start took what it was handed"
+    );
+    assert!(
+        process.latched(),
+        "the claim that unwound kept the handed reservation"
+    );
+    let (ended, log) = process.served(None, None);
+    assert_eq!(ended.body.err(), Some(StartError::Second));
+    assert_eq!(ended.release, Ok(super::ReleaseReport::default()));
+    assert!(log.is_empty(), "the next start reaches no stage: {log:?}");
 }
 
 /// A start that cannot begin calls no stage: an unreadable core and an
