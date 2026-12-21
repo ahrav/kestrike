@@ -7,7 +7,8 @@
 //! the kernel crate's case `gates_closed_tests::the_lab_cases_assignment_is_the_one_the_test_build_signs` holds
 //! the stored bytes to it, so a change of the assignment format fails that case with the bytes to store. The
 //! cases of `init` and `reset` drive the lab module's two subcommands over a temporary host: a directory with a
-//! configuration, and a state directory with mappings.
+//! configuration, and a state directory with mappings. The last two cases hold the pair that ends the lab line
+//! to its form and to the two digests the kernel crate's `native` module states.
 
 use std::ffi::OsString;
 use std::fs::{DirBuilder, File};
@@ -41,7 +42,7 @@ use kestrike::host::{HostGate, LabQualification};
 use kestrike::storage::portable::{ClockScale, Trust};
 use kestrike::storage::{OpenReason, ReservationLimits};
 
-use super::lab::{DONE, FAILED, Lab, REFUSED};
+use super::lab::{DONE, FAILED, Lab, REFUSED, pair};
 
 /// The host key the stored assignment's tag verifies under.
 const KEY: [u8; 32] = [0x42; 32];
@@ -1662,4 +1663,50 @@ fn reset_empties_the_volume_s_records_keeps_the_identities_and_refuses_under_a_h
     for dir in [files, state, other_files, other_state] {
         std::fs::remove_dir_all(dir).expect("the directory's removal");
     }
+}
+
+/// Whether `text` is 64 lowercase hexadecimal digits, the form of a patch set's digest.
+fn digest(text: &str) -> bool {
+    text.len() == 64
+        && text
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// The pair that ends the lab line states the two digests the kernel crate's `native` module holds of the
+/// install this build linked: the install's in the first place, in quotes or as `null` where the install gave
+/// none, and the commit's in the second, each 64 lowercase hexadecimal digits, with no space. The expected
+/// text is put together here, member by member, from the module's item.
+#[test]
+fn the_lab_line_s_pair_states_the_native_module_s_two_digests_in_the_samples_header_s_form() {
+    let (install, commit) = kestrike::native::PATCHES;
+    assert!(digest(commit), "{commit}");
+    let install = match install {
+        Some(install) => {
+            assert!(digest(install), "{install}");
+            format!("\"{install}\"")
+        }
+        None => "null".to_owned(),
+    };
+    assert_eq!(
+        pair(kestrike::native::PATCHES),
+        ["{\"install\":", &install, ",\"commit\":\"", commit, "\"}"].concat()
+    );
+}
+
+/// An install that gave no digest reads `null`, with no quotes, in the install's place beside the commit's
+/// digest. The second pair holds two digests that differ: a renderer that wrote the commit's digest in both
+/// places, or the install's behind the commit's, gives the first case its expected text on a build whose two
+/// digests are one, and fails here.
+#[test]
+fn the_pair_reads_null_for_an_install_that_gave_no_digest_beside_the_commit_s_digest() {
+    let (install, commit) = ("0f".repeat(32), "a5".repeat(32));
+    assert_eq!(
+        pair((None, &commit)),
+        format!(r#"{{"install":null,"commit":"{commit}"}}"#)
+    );
+    assert_eq!(
+        pair((Some(&install), &commit)),
+        format!(r#"{{"install":"{install}","commit":"{commit}"}}"#)
+    );
 }

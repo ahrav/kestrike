@@ -40,6 +40,9 @@
 //! other end, a held owner
 //! lock among them. A refused configuration ends ahead of the owner lock: the loader's refusal and the
 //! provision's refusal of the two files' places both stand before it, for `init` and for `reset` alike.
+//!
+//! Beside the two subcommands the module holds [`pair`], the text of a patch set's two digests, which ends
+//! the binary's lab line.
 
 use std::ffi::OsString;
 use std::io::{self, Write};
@@ -105,6 +108,18 @@ pub(crate) fn invoked() -> Option<ExitCode> {
         err: &mut err,
     };
     lab.invoked(std::env::args_os().skip(1)).map(ExitCode::from)
+}
+
+/// The two digests of a patch set as one text, `{"install":H,"commit":H}` with no space and `install` first:
+/// the form in which the header of a driven run's samples file holds a pair, so a run's order copies the
+/// text into that header with no change of a byte. Each `H` is the digest as a JSON string, and `null`
+/// stands in the install's place where the install gave none. The binary's lab line ends with this text of
+/// `kestrike::native::PATCHES`, the two digests of the native install the build linked. A digest is written
+/// as it is given: the binding crate's build states each as 64 lowercase hexadecimal digits, and this
+/// function checks neither.
+pub(crate) fn pair((install, commit): (Option<&str>, &str)) -> String {
+    let install = install.map_or_else(|| "null".to_owned(), |digest| format!("\"{digest}\""));
+    format!("{{\"install\":{install},\"commit\":\"{commit}\"}}")
 }
 
 impl Lab<'_> {
