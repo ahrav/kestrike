@@ -238,6 +238,35 @@ pub(crate) fn membership(
     storage.pool().capture_membership_guard()
 }
 
+pub(crate) fn joined(volume: &mut crate::storage::VolumeConfig, join: u32) -> Result<(), String> {
+    volume.write_join = join;
+    Ok(())
+}
+
+pub(crate) fn joins(join: u32) -> bool {
+    let _ = join;
+    true
+}
+
+pub(crate) fn checkpoint_run<P: crate::storage::Platform, D: crate::storage::Disk>(
+    volume: &crate::storage::Volume<'_, '_, P, D>,
+) -> u32 {
+    volume.checkpoint_run()
+}
+
+pub(crate) fn stage_run<P: crate::storage::Platform, D: crate::storage::Disk>(
+    volume: &mut crate::storage::Volume<'_, '_, P, D>,
+    possible: &crate::storage::checkpoint::PossiblyNamed,
+    stage: &mut crate::storage::checkpoint::StagedCheckpoint,
+    (unit, count): (u32, u32),
+) -> Result<(), crate::storage::UnitRefused> {
+    volume.stage_unit_run(possible, stage, (unit, count))
+}
+
+pub(crate) fn run_written(slot: u32, unit: u32, count: u32) -> crate::storage::UnitDone {
+    crate::storage::UnitDone::Written { slot, unit, count }
+}
+
 #[cfg(test)]
 mod verdict_tests {
     use super::super::ops::{Op, Outcome};

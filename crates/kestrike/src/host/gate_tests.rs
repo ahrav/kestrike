@@ -60,6 +60,7 @@ fn storage_of(shape: AttachShape) -> Storage<TestPlatform> {
         let volume = &mut config.volume;
         (volume.read_ops, volume.read_commands) = (shape.read_ops, shape.read_commands);
         (volume.read_ahead, volume.metadata_commands) = (shape.read_ahead, shape.metadata_commands);
+        volume.write_join = shape.write_join;
     })
 }
 
@@ -363,6 +364,7 @@ fn a_grant_selects_the_ebs_shape_at_262_144_and_above_and_a_power_of_two_buffer_
             buffer_bytes: 131_072,
             table_depth: 24,
             metadata_commands: 1,
+            write_join: 0,
         }
     );
     for granted in [0, 4096] {
@@ -461,6 +463,10 @@ fn refuses_each_input_that_departs(shape: AttachShape, granted: u32) {
         metadata_commands: 2,
         ..shape
     });
+    let joined = storage_of(AttachShape {
+        write_join: 262_144,
+        ..shape
+    });
     for (storage, member, held, held_by_shape) in [
         (
             &more_ops,
@@ -481,6 +487,7 @@ fn refuses_each_input_that_departs(shape: AttachShape, granted: u32) {
             u32::from(shape.read_ahead),
         ),
         (&two_metadata, ShapeMember::MetadataCommands, 2, 1),
+        (&joined, ShapeMember::WriteJoin, 262_144, shape.write_join),
     ] {
         assert_eq!(
             gate.admit(storage, &arena, &disk, depth),

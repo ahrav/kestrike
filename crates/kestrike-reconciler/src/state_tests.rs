@@ -112,7 +112,7 @@ fn init_refuses_a_used_directory_without_a_watermark() {
 #[test]
 fn the_open_removes_a_whole_or_empty_staged_watermark_and_init_then_records() {
     use std::os::unix::fs::OpenOptionsExt;
-    for staged in [Watermark::default().encode(), Vec::new()] {
+    for staged in [Watermark::default().encode().unwrap(), Vec::new()] {
         let scratch = Scratch::new("staged-watermark");
         let path = scratch.path().join("state");
         drop(State::create(&path).unwrap());

@@ -28,6 +28,8 @@ pub struct AttachShape {
     pub table_depth: u16,
     /// `VolumeConfig::metadata_commands`: table slots the metadata commands hold together.
     pub metadata_commands: u32,
+    /// `VolumeConfig::write_join` limits bytes per joined write command; 0 disables joining.
+    pub write_join: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,6 +43,7 @@ pub enum ShapeMember {
     ReceiveBuffer,
     TableDepth,
     MetadataCommands,
+    WriteJoin,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,6 +70,7 @@ impl AttachShape {
     /// - `read_commands`, 8: each single-extent read needs one table slot. [`Volume::write_room`](crate::storage::Volume::write_room) counts lent read slots toward fill-write capacity.
     /// - `read_ahead`, 0: a read's one command carries its whole extent.
     /// - `metadata_commands`, 1: the least attach admits.
+    /// - `write_join`, 0: disables write joining.
     /// - `table_depth`, 16: eight read slots, one metadata slot, two reservation slots (the minimum
     ///   [`ReservationLimits::new`](super::ReservationLimits::new) accepts) and five write slots, the
     ///   `depth - read_commands - metadata_commands - report_commands` that attach gives fills' writes.
@@ -77,6 +81,7 @@ impl AttachShape {
         buffer_bytes: EXTENT_CHARGE_LIMIT as u32,
         table_depth: 16,
         metadata_commands: 1,
+        write_join: 0,
     };
 
     /// # Errors
@@ -123,6 +128,7 @@ impl AttachShape {
                 storage.metadata_commands,
                 self.metadata_commands,
             ),
+            (ShapeMember::WriteJoin, storage.write_join, self.write_join),
         ];
         if let Some(&(member, held, shape)) = members.iter().find(|(_, held, shape)| held != shape)
         {
@@ -163,6 +169,7 @@ impl AttachShape {
             buffer_bytes: buffer,
             table_depth: 24,
             metadata_commands: 1,
+            write_join: 0,
         })
     }
 
