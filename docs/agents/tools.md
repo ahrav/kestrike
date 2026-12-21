@@ -1925,7 +1925,7 @@ one list it reads is the rule's own source file in the tree it judges. A tree fa
   program to start, in one of three forms. The first is the one argument of a `Command::new`, behind
   any `&` and with or without a comma behind it: a string literal that spells the name, alone or as
   the last part of a path, or a constant or static of the same file whose value is such a literal,
-  named alone or by a path to its scope; `<Command>::new` and a generic list behind `new` or in
+  named alone or by a path; `<Command>::new` and a generic list behind `new` or in
   the constant's path are read as the plain form. The second is the value of a constant or
   static: a string literal that spells an absolute path whose last part is the name. The third is a
   string literal that spells a script's text, its first line opening with `#!` and a word, in which
@@ -1950,17 +1950,28 @@ The rule reads text, and these pass it. Each stays the reviewer's, as
 - a line of a here-document that a listed line feeds to an interpreter, and a `#!` line inside a
   here-document that writes a helper, which the rule reads as a comment line;
 - a start of Python in a Rust source in a form the rule does not read: a name the source spells in
-  pieces or builds at run time, a constant of another file, a program that a function looks up on
+  pieces or builds at run time, a constant of another file that no constant of this file shares
+  its name with, a program that a function looks up on
   the `PATH`, a start behind another program or through a function other than `Command::new`, an
   `exec` of the bare name in a script's text, which the `PATH` resolves, a script's text with no
   `#!` line, a line of a script's text that the shell itself joins with the next, the code of a
   doctest, which stands in a comment, a start by `Command::new` with its literal in parentheses, and
   a start through an alias of `Command`. Two texts are refused though they may start nothing: an
   `exec` of such a path in a comment of a script's text, and a constant that the reader cannot
-  place. A path to a constant counts by the scope it names, the block of a `mod` or of an `impl` of
-  the same source, and a bare name by the nearest scope around the start that declares it; a path
-  to a scope that the source does not hold, and a bare name that no scope around the start
-  declares, count as any constant of the source under that name, so the rule fails closed there. The tool `measurement-frame` holds one such start: `python_declarations` of
+  place. The words of a path place its constant, each at a scope the same source holds, the block
+  of a `mod` or of an `impl`: `crate` at the source itself, `self` at the module around the start,
+  `super` at the module above, `Self` at the blocks of the type around the start, another first
+  word at a scope of that name that the scope or the module around the start holds, and each
+  further word at a scope of that name inside the last. A block counts by its type's name alone,
+  wherever the source holds it, since an `impl` stands in any module. A bare name stands in the
+  scope and in the module around the start. A constant so placed counts by the values its name
+  has there, so two scopes of one name that a path could mean, as two blocks of one type, refuse
+  the start where either holds the interpreter's name. A constant that has no place counts as any
+  constant of the source under that name, so the rule fails closed there: a path one of whose
+  words names no scope the source holds at its place, a scope that declares no constant of the
+  name, as a module that brings it by a `use`, a bare name that neither the scope nor the module
+  around the start declares, and a word or a name that a `use` in a scope the reader looks in
+  brings, by itself or by a `*`. The tool `measurement-frame` holds one such start: `python_declarations` of
   `crates/kestrike-tools/src/measurement_frame/declarations.rs` starts the path a lookup gives for the
   name `Sources` holds, for an anchor whose path ends in `.py`. The built tool ends that start at
   once: the `Sources` it makes name no Python command, and it refuses such an anchor with
@@ -2066,9 +2077,13 @@ first two bytes, or the first line where the file starts with `#!`, and drains t
 at most 134,217,728 bytes of one file: a larger file that the rule reads whole, and a larger first
 line, give no verdict. The findings of one tree are charged against 134,217,728 bytes as well,
 each with its path and its line, and a tree whose findings take more has no verdict. The pieces
-that the rule cuts one Rust source into are held to 134,217,728 bytes, and a source whose pieces
-take more has no verdict in one line that names it. A fault shows its line within 4,096 bytes and
-says how many bytes it leaves out.
+that the rule cuts one Rust source into are held to 134,217,728 bytes. The bytes counted are the
+room the reader asks for the pieces ahead of each growth, not the bytes the pieces fill, so a
+source whose pieces would fit in less can pass the limit; a source whose request passes it, and
+one for whose pieces the memory is refused, has no verdict in one line that names it. A fault
+shows its line within 4,096 bytes, counted as the fault writes them. The bound counts neither the
+path and the sentence ahead of the line nor the count behind a cut, which gives the bytes of the
+line itself that the fault leaves out.
 
 Every entry starts Git with `-c core.useReplaceRefs=false` ahead of the subcommand and with
 `GIT_NO_REPLACE_OBJECTS=1`, `GIT_NO_LAZY_FETCH=1`, an empty

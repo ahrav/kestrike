@@ -85,7 +85,8 @@ impl Anchor {
 /// limit of `sources` and under the conditions `output_within` states: the call is each child's only
 /// waiter until the child is reaped, SIGCHLD stays at its default disposition or at a handler without
 /// `SA_NOCLDWAIT`, and SIGPIPE stays ignored until the call returns. Where `sources` names no Python
-/// command, as the sources of the built tool, `resolve` starts none: an anchor whose cited path
+/// command, as the sources of the built tool, `resolve` starts none: an anchor whose symbol is a
+/// declaration and whose cited path
 /// ends in `.py` is invalid there, with the problem
 /// `source <path> is a Python file, and this check reads Rust sources alone`, ahead of a target
 /// and of any look at the file system, and so is one whose resolved path ends so, ahead of the

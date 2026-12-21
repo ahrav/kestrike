@@ -793,10 +793,9 @@ fn the_built_tool_s_sources_refuse_a_python_anchor_and_start_no_interpreter() {
         );
     }
     // A cited path that ends in `.py` is refused by its own text, whatever stands at it: no
-    // file, a file outside the root, and a link to a Rust source that declares the symbol.
+    // file, an empty file outside the root, and a link to a Rust source that declares the symbol.
     fs::write(root.join("lib.rs"), "pub fn real() {}\n").expect("the Rust source is written");
-    fs::write(scratch.0.join("outside.py"), "def real():\n    pass\n")
-        .expect("a source is written");
+    fs::write(scratch.0.join("outside.py"), "").expect("the file outside is written");
     std::os::unix::fs::symlink("lib.rs", root.join("alias.py")).expect("the link is made");
     for (path, symbol, problem) in [
         (

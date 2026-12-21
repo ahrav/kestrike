@@ -633,7 +633,7 @@ fn replied(
             }
             Spent::Scratch => format!(
                 "{}: the pieces of the Rust source take more than the {SCRATCH} bytes the rule \
-                 holds for one file",
+                 holds for one file, or the memory for them is refused",
                 shown(path)
             ),
         })?;
