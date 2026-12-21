@@ -811,6 +811,11 @@ fn refused_with_no_write(lock: &mut OwnerLock, device: &Media, outcome: Metadata
         "{run:?}"
     );
     assert_eq!(run.writes, 0, "a refusal writes nothing to the device");
+    let step = run
+        .failure
+        .as_ref()
+        .and_then(|failure| failure.remedy(Reach::Instance));
+    assert!(step.is_some(), "the refusal prints its step: {run:?}");
     assert!(*device.borrow() == before, "the device keeps every byte");
     assert_eq!(run.label, record.and_then(|record| record.label));
     assert!(!run.witnesses.served);

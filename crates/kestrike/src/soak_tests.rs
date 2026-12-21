@@ -1177,6 +1177,18 @@ fn the_shared_kind_s_remedy_is_the_same_text_for_every_outcome_and_single_reach_
             "{reach:?}: {mismatch}"
         );
         assert!(remedy(MetadataOutcome::BlankDevice).is_some(), "{reach:?}");
+        let other = remedy(MetadataOutcome::OtherDevice)
+            .expect("another device under a single-reach record names its remedy");
+        for part in [
+            "soak-store",
+            "holds no label",
+            "restore the store that last attached this volume",
+            "the volume this store last attached",
+            "new state directory",
+            "sessions a new store would issue again",
+        ] {
+            assert!(other.contains(part), "{reach:?}: {part}: {other}");
+        }
         assert_eq!(
             remedy(MetadataOutcome::StaleSession),
             Some(STALE_SESSION),

@@ -390,6 +390,11 @@ impl SoakFailure {
                 "the volume's root slots are blank while the soak store in the state directory's soak-store directory holds a committed label of this volume, as a zeroing behind that label leaves it. The label stays with the store: restore the volume the store last attached, or replace the volume, and its replacement takes a new state directory; zeroing the root slots leaves its payload records under sessions a new store would issue again",
             ),
             Self::Metadata {
+                outcome: MetadataOutcome::OtherDevice,
+            } if single => Some(
+                "a valid root of the volume carries another format ID than the label the soak store in the state directory's soak-store directory holds, or that store holds no label, as a store made anew does. The label stays with the store: restore the store that last attached this volume, or the volume this store last attached, or replace the volume, and its replacement takes a new state directory; zeroing the root slots leaves its payload records under sessions a new store would issue again",
+            ),
+            Self::Metadata {
                 outcome: MetadataOutcome::StaleSession,
             } => Some(
                 "a valid root slot holds a session at or above the one this run took from the soak store in the state directory's soak-store directory. That store must stay with the volume for the volume's whole life: restore the store that last attached this volume. A volume whose roots a binary wrote with medium-derived generations, or whose store is lost, is replaced, and its replacement takes a new state directory; zeroing the root slots leaves its payload records under sessions a new store would issue again",
