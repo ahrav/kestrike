@@ -831,7 +831,7 @@ fn an_input_beside_or_behind_the_six_committed_lines_is_refused() {
 /// The action drops a comment line, adds the words of a second `--allowedTools` to the first, and
 /// honors an added `--permission-mode bypassPermissions` flag.
 #[test]
-fn a_block_outside_the_seven_flags_is_refused() {
+fn a_block_outside_the_held_flags_is_refused() {
     let shape = "the arguments pass each flag the cases hold once";
     let comment = "          # --allowedTools \"Read,Grep,Glob,mcp__github_inline_comment__create_inline_comment\"\n          claude_args: |\n";
     let inside = format!("            # {}{ALLOWED}", ALLOWED.trim_start());
