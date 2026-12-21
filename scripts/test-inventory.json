@@ -6220,6 +6220,7 @@
             "storage::volume::write_join_tests::a_withdrawal_or_the_storage_cutoff_refuses_a_waiting_run_at_the_flush",
             "storage::volume::write_join_tests::adjacent_segments_append_and_prepend_into_one_command_of_at_most_the_join",
             "storage::volume::write_join_tests::an_unwound_submit_fails_every_member_at_the_proven_stop_and_uncharges_its_slot_once",
+            "storage::volume::write_join_tests::an_unwound_submit_in_the_flush_ahead_of_a_longer_segment_loses_the_volume_and_fails_the_run_behind_it",
             "storage::volume::write_join_tests::close_fails_every_open_run_before_the_quiesce_with_nothing_written",
             "storage::volume::write_join_tests::members_of_several_units_join_by_their_bytes_below_the_member_bound",
             "storage::volume::write_join_tests::negative_control_a_bound_past_the_join_lets_a_third_member_join_and_fails_the_bound_check",
