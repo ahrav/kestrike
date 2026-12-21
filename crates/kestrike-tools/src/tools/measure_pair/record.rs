@@ -76,11 +76,14 @@
 //! word on the driver's build, which is `true` for a rehearsal that gives no line; for a
 //! driver's file `counters`, what the phase lines state of the client's port: for each of the
 //! three phases the six counts at its `begin`, read ahead of the phase, and at its `end`, read
-//! behind it, in the file's order, the port's five allowance counts and then the receiving
-//! port's count of missed frames, with each count's `difference`, the later reading less the
+//! behind it, in the file's order, the port's five allowance counts, of inbound bandwidth,
+//! outbound bandwidth, packets a second, tracked connections and link-local traffic, and then
+//! the receiving port's count of missed frames, with each count's `difference`, in that same
+//! order, the later reading less the
 //! earlier. A count is `null` where its line states `null`, and a difference is `null` where
 //! either reading is missing or the later is the lower, as `run::risen` holds it: a count
-//! that was not read or was reset is never 0. The member is `null` for a file of the earlier
+//! that was not read is never 0, and a count that was reset and passed its earlier reading
+//! again gives a difference under its true rise. The member is `null` for a file of the earlier
 //! form, whose phase lines state no counters. The record names no regime and no tenth of a
 //! phase, and neither the read-back's two lines nor the client's own counters of a phase line
 //! enter it. For a driver's file read beside the client class's sustained rate, which the

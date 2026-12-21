@@ -46,8 +46,11 @@ fn the_kind_s_classes_at_the_kind_s_sustained_rate_give_the_two_caps_of_the_rule
 }
 
 /// The caps follow the rate and hold no literal of one: at twice the kind's rate the same mix
-/// gives 937,500,000 * 273,022 / 281,356 = 909,730,466 and / 282,292 = 906,714,058, which are
-/// not the kind's caps doubled, since each is rounded down by itself. A rate of 8 bits a
+/// gives 937,500,000 * 273,022 / 281,356 = 909,730,466 and / 282,292 = 906,714,058. Each cap
+/// is rounded down by itself and not scaled from another rate's: at a hundred times the
+/// kind's rate, 46,875,000,000 bytes a second, the caps are 45,486,523,301 and 45,335,702,924,
+/// where a hundred times the kind's two caps are 45,486,523,300 and 45,335,702,900. A rate of
+/// 8 bits a
 /// second carries one byte a second on the wire and no whole byte of body, a cap of 0, and a
 /// rate of 9 carries one: 9 * 273,022 = 2,457,198 stands above both 8 * 281,356 = 2,250,848
 /// and 8 * 282,292 = 2,258,336 and under twice either, so both caps are 1.
@@ -59,6 +62,11 @@ fn the_caps_follow_the_sustained_rate_each_rounded_down_by_itself() {
         fill: 906_714_058,
     };
     assert_eq!(caps(&kind, 7_500_000_000), Some(twice));
+    let hundredfold = Caps {
+        hit: 45_486_523_301,
+        fill: 45_335_702_924,
+    };
+    assert_eq!(caps(&kind, 375_000_000_000), Some(hundredfold));
     assert_eq!(caps(&kind, 8), Some(Caps { hit: 0, fill: 0 }));
     assert_eq!(caps(&kind, 9), Some(Caps { hit: 1, fill: 1 }));
 }
@@ -101,6 +109,13 @@ fn the_caps_follow_the_weights_of_the_workload_file_s_classes() {
 /// A workload file's sizes are bounded by 64 bits alone, so a mix can hold more body bytes than
 /// a rate of 64 bits multiplies inside 128: two objects of the greatest size at the greatest
 /// rate. The rule gives no cap there, and gives one for the same mix at a rate that fits.
+///
+/// The greatest rate by itself gives a cap beside a mix that fits, and the cap is exact where
+/// it stands past 2^53: one object of 234 bytes with no metadata costs 468 bytes toward the
+/// client and 702 from it, so at 2^64 - 1 bits a second the caps are that rate over 16 and
+/// over 24, each rounded down: 1,152,921,504,606,846,975 and 768,614,336,404,564,650. A rule
+/// that refused the greatest rate whatever the mix, or that divided in floating point, gives
+/// another answer.
 #[test]
 fn a_product_outside_128_bits_gives_no_cap() {
     let greatest = u64::MAX;
@@ -108,4 +123,10 @@ fn a_product_outside_128_bits_gives_no_cap() {
     let mix = workload([&sizes[0], &sizes[1], &sizes[2]], greatest);
     assert_eq!(caps(&mix, u64::MAX), None);
     assert!(caps(&mix, 3_750_000_000).is_some());
+    let small = workload(["[234]", "[0]", "[1]"], 234);
+    let expected = Caps {
+        hit: 1_152_921_504_606_846_975,
+        fill: 768_614_336_404_564_650,
+    };
+    assert_eq!(caps(&small, u64::MAX), Some(expected));
 }

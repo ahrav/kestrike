@@ -9,7 +9,7 @@ use super::support_tests::{
     Asked, CONCURRENCY, Call, Case, Change, File, POPULATION, Rig, content, differences, drive,
     stops_at,
 };
-use super::{Cause, Decision, Phase, Stop, TURN_US, planted_compare_tests};
+use super::{Bound, Cause, Decision, Phase, Stop, TURN_US, planted_compare_tests};
 
 /// The steady requests that miss, in the tape's order: each reads a key above the loaded ones.
 fn misses(case: &Case) -> Vec<Asked> {
@@ -204,6 +204,19 @@ fn a_read_back_that_differs_misses_is_refused_or_fails_ends_the_run_behind_the_s
                     if key == asked.key && found == cause
             );
             assert!(stopped, "{change:?}: {ended:?}");
+            // The driver asks the end's bound of the phase that stopped as well: the rig is
+            // asked at both bounds of the load, of the steady phase and of the read-back, and
+            // at no bound of a saturation.
+            let bounds: Vec<(Phase, Bound)> = rig
+                .bounds
+                .iter()
+                .map(|(phase, bound, ..)| (*phase, *bound))
+                .collect();
+            let expected: Vec<(Phase, Bound)> = [Phase::Load, Phase::Steady, Phase::ReadBack]
+                .into_iter()
+                .flat_map(|phase| [(phase, Bound::Begin), (phase, Bound::End)])
+                .collect();
+            assert_eq!(bounds, expected, "{change:?}");
             let key = asked.key;
             let failed = format!("{{\"failed\":{{\"phase\":\"read_back\",\"key\":{key},{why}}}}}");
             // The steady phase closed whole and the read-back opened ahead of the failed line,

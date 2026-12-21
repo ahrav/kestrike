@@ -260,6 +260,20 @@ fn a_phase_line_states_each_of_the_port_s_six_counts_at_its_own_place() {
     for (port, counts) in missing {
         assert_eq!(line(port), stated(counts));
     }
+    // A counter's name reaches the line as JSON text: a quote and a backslash each behind a
+    // backslash, and a control character as its escape.
+    let counters = Counters {
+        port: Port::default(),
+        handle: BTreeMap::from([("a \"b\"\\\u{1}".to_owned(), 7)]),
+        poll: Poll::Driver,
+    };
+    let mut out = Vec::new();
+    let mut samples = Samples::new(&mut out, false, None);
+    let written = samples.end(Phase::Saturation, 7, &counters, None);
+    assert!(written.is_ok(), "{written:?}");
+    let escaped = r#"{"phase":"saturation","end_us":7,"counters":[null,null,null,null,null,null],"handle_counters":{"a \"b\"\\\u0001":7}}"#;
+    let line = String::from_utf8(out).expect("UTF-8");
+    assert_eq!(line, format!("{escaped}\n"));
 }
 
 /// A pair holds each digest in the one form the header writes, 64 lowercase hexadecimal digits:

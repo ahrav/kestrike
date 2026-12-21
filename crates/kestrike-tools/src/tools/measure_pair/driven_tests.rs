@@ -231,6 +231,21 @@ fn the_reader_takes_the_form_s_fixture_lines_each_as_the_form_states_it() {
     assert!(length > HEADER_MAX_BYTES, "{length}");
     let refusal = format!("line 2: is longer than {HEADER_MAX_BYTES} bytes");
     assert_eq!(read(past.as_bytes()), Err(refusal));
+    // The bound itself: a phase line of exactly 65,536 bytes ahead of its line feed reads, and
+    // one of a byte more is refused at its line.
+    let edge = |bytes: usize| {
+        let line = format!("{{\"phase\":\"load\",\"begin_us\":0,{NONE}}}\n");
+        let frame = line.replace("\"handle_counters\":{}", "\"handle_counters\":{\"\":0}");
+        // One counter's name fills the line to its length.
+        let name = "a".repeat(bytes + 1 - frame.len());
+        let wide = frame.replace("{\"\":0}", &format!("{{\"{name}\":0}}"));
+        assert_eq!(wide.len(), bytes + 1, "the line and its line feed");
+        counted().replace(&line, &wide)
+    };
+    let at_bound = read(edge(65_536).as_bytes());
+    assert!(at_bound.is_ok(), "a line at the bound reads: {at_bound:?}");
+    let refusal = "line 2: is longer than 65536 bytes".to_owned();
+    assert_eq!(read(edge(65_537).as_bytes()), Err(refusal));
     let unreported = fixture().replace(",1,1,130]", ",1,1,null]");
     assert_eq!(fixture().matches(",1,1,130]").count(), 1);
     assert_eq!(read(unreported.as_bytes()), read(fixture().as_bytes()));
@@ -652,6 +667,12 @@ fn the_reader_holds_every_phase_line_to_the_form_of_the_file_s_first_one() {
         (
             ",\"poll_turns\":7}".to_owned(),
             ",\"poll_turns\":7,\"spare\":0}".to_owned(),
+            format!("line 5: {admits}"),
+        ),
+        // A fifth member of another name: `poll_turns` alone stands behind the two.
+        (
+            ",\"poll_turns\":7}".to_owned(),
+            ",\"poll_spins\":7}".to_owned(),
             format!("line 5: {admits}"),
         ),
         (pair.clone(), String::new(), format!("line 10: {admits}")),

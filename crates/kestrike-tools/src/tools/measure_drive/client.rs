@@ -61,10 +61,12 @@ pub enum Bound {
 ///
 /// `handle` holds the client's own counters, each under the name the client gives it, as
 /// [`Client::members`] names the header's members. A counter the client does not have is
-/// absent from the map and never present as 0. A client that counts the GETs it sent again
-/// where a retry fell due names that counter `fetch.get_retries`: the reader of a driver's
+/// absent from the map and never present as 0. A client that counts the GET retries that
+/// fell due and were queued to be sent again, whether or not a transport then took the frame,
+/// names that counter `fetch.get_retries`: the reader of a driver's
 /// file states its rise over the steady phase beside each latency line, and reads no other
-/// name.
+/// name. The reader of a driver's file takes a phase line of at most 65,536 bytes, so a
+/// client whose names and counts together pass that bound gets a file the reader refuses.
 ///
 /// `poll` names the thread that turns the client's poll, which decides whose count of the
 /// poll's turns the phase line states as [`POLL_TURNS`].
@@ -102,7 +104,10 @@ pub struct Port {
 /// header.
 pub const POLL_TURNS: &str = "poll_turns";
 
-/// The thread that turns a client's poll.
+/// The thread that turns a client's poll. The header's `caller` reads `polling` under either
+/// variant: that word states the driver's loop of calls of [`Client::poll`], which neither
+/// sleeps nor waits blocked between two calls, and says nothing of which thread advances a
+/// client's runtime.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Poll {
     /// The driver's own thread: each call of [`Client::poll`] is one turn of the poll and
@@ -160,7 +165,9 @@ pub trait Client {
     /// of the reading that is a phase's begin and once behind the reading that is its end, the
     /// read-back's among the phases, so the call and the time it takes stand outside every
     /// phase's span, and it offers no request between the call and that reading. The call is no
-    /// turn: the client decides no request in it.
+    /// turn: the client decides no request in it. The driver asks the end's bound of a phase
+    /// that stopped as well: the client may still hold admitted requests then, and the answer
+    /// reaches no line, since a phase that stopped writes no closing line.
     ///
     /// The provided body answers each of the six counts of the port as missing, no counter of
     /// the client's own, and the driver's thread as the one that turns the poll: a client that

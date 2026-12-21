@@ -495,7 +495,8 @@ impl Client for Rig {
             fresh.reverse();
         }
         let now_us = self.inner.now_us();
-        self.turn_ends.push(now_us + self.written_us.get());
+        self.turn_ends
+            .push(now_us + self.written_us.get() + self.read_us);
         for mut one in fresh {
             let request = self.named.remove(&one.token);
             let (request, admitted_us) = request.expect("the stand-in decides a request in flight");

@@ -1,5 +1,6 @@
 //! `measure-pair lines --workload FILE --samples FILE [--samples-sha256 DIGEST] [--plan FILE]
-//! [--targets FILE] [--record FILE] [--member NAME=NUMBER]...` reads one samples file of the
+//! [--sustained-bits-per-second N] [--targets FILE] [--record FILE] [--member NAME=NUMBER]...`
+//! reads one samples file of the
 //! host pair into the `MEASURE` lines of its device kind, on standard output, with its notes
 //! on standard error.
 //!

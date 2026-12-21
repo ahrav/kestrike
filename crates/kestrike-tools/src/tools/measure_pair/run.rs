@@ -122,8 +122,8 @@ pub(super) struct Phase {
     pub(super) counters: Option<[Snapshot; 2]>,
 }
 
-/// The client's counter of GET retries among the counters a phase line names: the count of a
-/// GET sent again where its retry fell due.
+/// The client's counter of GET retries among the counters a phase line names: the count of
+/// GET retries that fell due and were queued to be sent again.
 pub(super) const GET_RETRIES: &str = "fetch.get_retries";
 
 /// What one phase line of a driver's file states of the client's counters at that bound.
@@ -147,7 +147,9 @@ impl Snapshot {
 
 /// How far a count rose between a phase's two bounds: the reading behind the phase less the
 /// reading ahead of it, and `None` where either reading is missing or the later one is the
-/// lower. A count that was not read or was reset between the two is unknown and never 0.
+/// lower, so a count that was not read is unknown and never 0. Two readings show no more: a
+/// count that was reset and then passed its earlier reading ahead of the later one gives a
+/// difference under its true rise.
 pub(super) fn risen(ahead: Option<u64>, behind: Option<u64>) -> Option<u64> {
     behind?.checked_sub(ahead?)
 }

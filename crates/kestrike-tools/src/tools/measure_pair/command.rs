@@ -96,7 +96,9 @@ one more than the count of those that end at or behind its start, the miss that 
 answers not among them.
 Each opening and closing line of a driver's phase states what the client counted at that bound,
 read outside the phase's span: counters, six counts of the client's port in one order, the
-port's five allowance counts and then the receiving port's count of missed frames, each a whole
+port's five allowance counts, of inbound bandwidth, outbound bandwidth, packets a second,
+tracked connections and link-local traffic, and then the receiving port's count of missed
+frames, each a whole
 number or null where the client gave none, and handle_counters, the client's own counters, each
 a whole number under the name the client gives it, with a counter the client does not have
 absent. Behind those two a phase line may state poll_turns, a whole number, the cumulative
@@ -120,9 +122,12 @@ and 42 of Ethernet, IPv4 and UDP headers; an object crosses as its metadata and 
 datagrams of at most 8,192 bytes of payload behind a header of 192; a hit of the mix costs one
 object of each class by its weight toward the client, and a fill one datagram of a header more
 for each object; the cap is the mix's body bytes over those wire bytes, times the rate over 8,
-rounded down. io2.hit-throughput and io2.fill-throughput print the lesser of the phase's figure
+rounded down. The rows hit-throughput and fill-throughput, under the workload file's kind,
+print the lesser of the phase's figure
 and the row's cap for value, low and high. At 3,750,000,000 bits a second and the kind's four
-classes the caps are 454,865,233 bytes a second for hits and 453,357,029 for fills.
+classes the caps are 454,865,233 bytes a second for hits and 453,357,029 for fills. A rate
+whose product with the body bytes of the workload's mix does not stand in 128 bits gives no
+cap: beside it a driver's file is refused at exit 1 and prints no line.
 Beside each latency line it prints from a driver's file the command writes one note on standard
 error that names the row and the phase steady and states how far the client's counter
 fetch.get_retries rose over the phase, its closing reading less its opening one, or the word
@@ -558,7 +563,8 @@ fn judged(asked: &Asked) -> Result<(Ended, Vec<String>), String> {
         })?;
         let caps = cap::caps(&workload, bits).ok_or_else(|| {
             refused(format!(
-                "the cap of {bits} bits a second over the workload's mix does not stand in 128 bits"
+                "the product of {bits} bits a second and the body bytes of the workload's mix \
+                 does not stand in 128 bits"
             ))
         })?;
         let driven = driven::read(&bytes).map_err(refused)?;

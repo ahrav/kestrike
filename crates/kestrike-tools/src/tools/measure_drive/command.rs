@@ -63,7 +63,9 @@ every object of the run in memory. A row's last three members are order, the cou
 calls that the stand-in admitted ahead of it, in_flight, the count of requests the stand-in held
 admitted directly behind its admission, itself among them, and engine_us, the instant of an
 engine's admission, which is null: the stand-in reports none. Each phase's opening and closing
-line holds, behind its stamp, counters, the six counts of the client's port at that bound, each
+line holds, behind its stamp, counters, the six counts of the client's port at that bound, its
+five allowance counts, of inbound bandwidth, outbound bandwidth, packets a second, tracked
+connections and link-local traffic, and then the receiving port's count of missed frames, each
 null on the stand-in, which reads no port, handle_counters, the client's own counters by name,
 an empty map on the stand-in, and poll_turns, the cumulative count of turns of the thread that
 turns the client's poll, read at that bound: the driver's own count of its turns on the
@@ -72,7 +74,10 @@ on a thread of its own writes that runtime's count there, and no such member whe
 gives none; the member is never 0 in a missing count's place and never a member of the header.
 The read-back between the steady phase and the saturation writes
 an opening and a closing line of the word read_back, with the same members and no row between
-them. The driver writes the rows of a
+them. measure-pair lines reads a driver's file only beside its own flag
+--sustained-bits-per-second, the client class's sustained rate, from which and from the
+workload file it derives the cap of each throughput row, as its usage states; a driven run
+reads the client's port alone and not the owner's. The driver writes the rows of a
 phase when the phase closes, so
 a dry run also holds, until its saturation phase closes, one row for each request of that phase: on
 the stand-in that is concurrency * 1,000 * saturation_s rows. The samples file is created with the

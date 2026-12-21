@@ -20,9 +20,10 @@
 //! 3,750,000,000 bits a second the caps are 454,865,233 bytes a second for hits and
 //! 453,357,029 for fills.
 //!
-//! The cap is a bound and no figure of a run: a throughput line prints the lesser of its
-//! figure and the cap, since no run carries more of the mix than the wire's limit, and a
-//! figure above it stands on a burst the class does not sustain.
+//! The cap is a rule of the score at the workload file's mix and no figure of a run: a
+//! throughput line prints the lesser of its figure and the cap. A figure above the cap names
+//! no regime of the wire; the record's readings of the client's port at the phase's two bounds
+//! state what the port counted.
 
 use crate::measure::workload::Workload;
 
@@ -47,8 +48,8 @@ pub struct Caps {
 /// The caps of `workload`'s mix at the sustained rate `bits_per_second`, as the module derives
 /// them, and `None` where the rate times the mix's body bytes, `sum(weight * body)`, does not
 /// stand in 128 bits. A workload file bounds a size by 64 bits and its weights' sum by 2^32,
-/// so a mix can hold up to 2^96 body bytes, and beside such a mix a rate from 2^32 bits a
-/// second on leaves the range.
+/// so a mix can hold up to 2^96 body bytes, and beside such a mix a rate above 2^32 bits a
+/// second leaves the range.
 pub fn caps(workload: &Workload, bits_per_second: u64) -> Option<Caps> {
     let classes = workload.object_bytes().iter();
     let classes = classes

@@ -105,8 +105,12 @@
 //! that section's closing line. [`read`] refuses such a file at
 //! that line and names the line's four members.
 //!
-//! Six members stand in the form that no `MEASURE` line reads: `attempted_us`, `owner`, `order`,
-//! `in_flight`, `engine_us` and the `failed` line. The record of `--record` reads three of them,
+//! Six members of a row and of a file's last line stand in the form that no `MEASURE` line
+//! reads: `attempted_us`, `owner`, `order`,
+//! `in_flight`, `engine_us` and the `failed` line. No `MEASURE` line reads a phase line's
+//! members either: the record reads `counters`, the note beside a latency line reads the
+//! `fetch.get_retries` of `handle_counters`, and nothing reads `poll_turns` or the two lines
+//! of `read_back`. The record of `--record` reads three of the six,
 //! `attempted_us` through its `lag_us`, `owner` through its `owners` and the steady rows'
 //! `in_flight` through its steady count in flight; `schedule` holds `order` and `in_flight` to
 //! the stamps; nothing reads `engine_us`; and the
@@ -243,13 +247,13 @@ impl Driven {
                 end_us: entry.end_us,
             })
         }));
-        let phases = staged();
+        let phases = Stage::ALL.into_iter().zip(self.spans);
         let phases = phases.map(|(stage, span)| Phase {
             stage,
             begin_us: span.begin_us,
             end_us: span.end_us,
             in_flight: span.in_flight(),
-            counters: span.counters.clone(),
+            counters: span.counters,
         });
         let phases = phases.collect();
         Run {

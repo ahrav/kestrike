@@ -74,7 +74,7 @@ fn the_record_holds_each_phase_s_two_readings_of_the_port_and_each_count_s_diffe
     for (at, from, to) in changes {
         lines[at] = stating(&lines[at], from, to);
     }
-    let (ended, record) = recorded(&desk, &lines, "changed.json");
+    let (ended, changed) = recorded(&desk, &lines, "changed.json");
     assert_eq!((&ended.out, &ended.err), (&base.out, &base.err));
     let counters = concat!(
         r#"{"load": {"begin": [null, 0, 0, 0, 0, 0], "end": [0, 7, 0, 0, 0, 0], "#,
@@ -84,8 +84,19 @@ fn the_record_holds_each_phase_s_two_readings_of_the_port_and_each_count_s_diffe
         r#""saturation": {"begin": [0, 7, 0, 0, 0, 2], "end": [3, 6, 0, 0, 0, 2], "#,
         r#""difference": [3, null, 0, 0, 0, 0]}}"#,
     );
-    assert_eq!(held(&record, &["counters"]), counters);
-    assert_eq!(held(&record, &["in_flight", "load"]), "4");
+    assert_eq!(held(&changed, &["counters"]), counters);
+    assert_eq!(held(&changed, &["in_flight", "load"]), "4");
+    // No other member of the record moves but the digest of the file's bytes.
+    let (Value::Object(record), Value::Object(changed)) = (record, changed) else {
+        panic!("a record is no object");
+    };
+    let differing = record
+        .iter()
+        .zip(changed.iter())
+        .filter(|(one, other)| one != other);
+    let differing: Vec<String> = differing.map(|((key, _), _)| key.to_string()).collect();
+    assert_eq!(differing, ["samples_sha256", "counters"]);
+    assert_eq!(record.len(), changed.len());
 }
 
 /// Beside each latency line it prints from a driver's file the command gives one note on
@@ -95,7 +106,7 @@ fn the_record_holds_each_phase_s_two_readings_of_the_port_and_each_count_s_diffe
 /// line alone: beside a targets file of one latency row and one throughput row it is given
 /// once. A rise of 0 is stated as 0. The rise is unknown, and stated in that word, where the
 /// closing line or the opening line does not name the counter and where the later reading is
-/// the lower: a count that was not read or was reset is never 0. No such change moves a line
+/// the lower: a count that was not read is never 0. No such change moves a line
 /// or another note.
 #[test]
 fn a_latency_line_s_note_states_the_rise_of_the_client_s_get_retries_or_that_it_is_unknown() {
@@ -193,6 +204,12 @@ fn a_driver_s_file_of_the_earlier_form_gives_the_same_lines_and_states_no_counte
     let differing: Vec<String> = differing.map(|((key, _), _)| key.to_string()).collect();
     assert_eq!(differing, ["samples_sha256", "counters"]);
     assert_eq!(stated.len(), record.len());
+    // The cap holds the lines of the earlier form as it holds the other's: at the kind's rate
+    // both files print the same lines, the fill line at its cap of 453,357,029.
+    let capped = desk.lines(&driver, &[SUSTAINED, CLASS]);
+    let earlier_capped = desk.lines(&unstated, &[SUSTAINED, CLASS]);
+    assert_eq!(earlier_capped.out, capped.out);
+    assert_eq!(line_of(&earlier_capped.out, ROWS[6])[0], 453_357_029.0);
 }
 
 /// The value, the low and the high of the line of `row` in `out`.
@@ -209,8 +226,9 @@ fn line_of(out: &str, row: &str) -> [f64; 3] {
 /// its low and its high. At 3,750,000,000 bits a second and the kind's four classes, which the
 /// fixture workload holds, the caps are 454,865,233 bytes a second for hits and 453,357,029
 /// for fills, as the rule's text works them. The fixture's load carries its 64 fills in 670
-/// microseconds, a figure far above the fill cap, so `fill-throughput` prints the cap for its
-/// value and its high; its saturation carries 392 hits in a second, a figure under the hit
+/// microseconds, a figure far above the fill cap in each tenth of its span, so
+/// `fill-throughput` prints the cap for its value, its low and its high; its saturation
+/// carries 392 hits in a second, a figure under the hit
 /// cap, so `hit-throughput` prints as it does beside a rate that caps nothing. The record
 /// states the rate as given and, for each of the three phases in the file's order, the
 /// applicable cap and the phase's figure ahead of the cap: for the load and the saturation the
@@ -223,7 +241,11 @@ fn line_of(out: &str, row: &str) -> [f64; 3] {
 ///
 /// The caps follow the rate: at twice the kind's rate they are 909,730,466 and 906,714,058,
 /// and the fill line prints the second; at 8,000,000 bits a second they are 970,379 and
-/// 967,161, under every figure of both lines, and both lines print their caps.
+/// 967,161, under every figure of both lines, and both lines print their caps. Four rates
+/// made from the fixture's own figures put one cap between two figures of one line: the hits'
+/// cap between the hit line's value and its high and between its low and its value, and the
+/// fills' cap in the same two places of the fill line. Each figure of a line is held to the
+/// cap by itself: a line whose high alone stands above the cap keeps its value and its low.
 #[test]
 fn each_throughput_line_prints_the_lesser_of_its_figure_and_its_cap_with_the_figure_in_the_record()
 {
@@ -246,39 +268,54 @@ fn each_throughput_line_prints_the_lesser_of_its_figure_and_its_cap_with_the_fig
     let stated = throughput(120_895_207_799, 121_297_395_470);
     assert_eq!(held(&record, &["throughput"]), stated);
 
-    // A rate whose hit cap stands between the hit line's value and its high, with both caps by
-    // the rule's two wire costs of the kind's mix, 281,356 and 282,292 bytes for 273,022 of
-    // body.
-    assert!(hit[0] < hit[2], "{hit:?}");
-    let between = (hit[0] as u128 + hit[2] as u128) / 2;
-    let split = between * 8 * 281_356 / 273_022 + 8;
-    let by_rule = |wire: u128| (split * 273_022 / (8 * wire)) as u64;
-    let split_rate = split.to_string();
+    // Four rates more, each made from the fixture's own figures so that one cap stands between
+    // two figures of one line, with both caps by the rule's two wire costs of the kind's mix,
+    // 281,356 and 282,292 bytes for 273,022 of body: the rate that puts the cap of the wire
+    // cost `wire` midway between `one` and `other`.
+    let placed = |one: f64, other: f64, wire: u128| {
+        let between = (one as u128 + other as u128) / 2;
+        let rate = between * 8 * wire / 273_022 + 8;
+        let by_rule = |wire: u128| (rate * 273_022 / (8 * wire)) as u64;
+        (rate.to_string(), by_rule(281_356), by_rule(282_292))
+    };
+    assert!(hit[1] < hit[0] && hit[0] < hit[2], "{hit:?}");
+    assert!(fill[1] < fill[0] && fill[0] < fill[2], "{fill:?}");
+    let hit_high = placed(hit[0], hit[2], 281_356);
+    let hit_value = placed(hit[1], hit[0], 281_356);
+    let fill_value = placed(fill[1], fill[0], 282_292);
+    let fill_high = placed(fill[0], fill[2], 282_292);
+    // Each cap stands where its rate was made to put it.
+    let within = |cap: u64, low: f64, high: f64| low < cap as f64 && (cap as f64) < high;
+    assert!(within(hit_high.1, hit[0], hit[2]), "{hit_high:?}");
+    assert!(within(hit_value.1, hit[1], hit[0]), "{hit_value:?}");
+    assert!(within(fill_value.2, fill[1], fill[0]), "{fill_value:?}");
+    assert!(within(fill_high.2, fill[0], fill[2]), "{fill_high:?}");
     let rates = [
-        (CLASS, 454_865_233u64, 453_357_029u64),
-        ("7500000000", 909_730_466, 906_714_058),
-        ("8000000", 970_379, 967_161),
-        (split_rate.as_str(), by_rule(281_356), by_rule(282_292)),
+        (CLASS.to_owned(), 454_865_233u64, 453_357_029u64),
+        ("7500000000".to_owned(), 909_730_466, 906_714_058),
+        ("8000000".to_owned(), 970_379, 967_161),
+        hit_high,
+        hit_value,
+        fill_value,
+        fill_high,
     ];
-    // The four rates put a cap in each of its three places against a line: above the line's
-    // high, where the line prints as it does uncapped; between its value and its high, where
-    // the high alone prints the cap; and under its value, where the value and the high print
-    // the cap and the low the lesser of itself and the cap.
+    // The rates put a cap in each of its places against each line: above the line's high,
+    // where the line prints as it does uncapped; between its value and its high, where the
+    // high alone prints the cap; between its low and its value, where the value and the high
+    // print the cap and the low its own figure; and under its low, where all three print the
+    // cap.
     assert!(
-        hit[2] < 454_865_233.0 && fill[0] > 453_357_029.0,
+        hit[2] < 454_865_233.0 && fill[1] > 453_357_029.0,
         "{hit:?} {fill:?}"
     );
     assert!(hit[1] > 970_379.0, "{hit:?}");
-    let (under, over) = (
-        hit[0] < by_rule(281_356) as f64,
-        hit[2] > by_rule(281_356) as f64,
-    );
-    assert!(under && over, "{hit:?} beside {}", by_rule(281_356));
     for (rate, hit_cap, fill_cap) in rates {
+        let rate = rate.as_str();
         let path = desk.path(&format!("capped-{rate}.json"));
         let words = [SUSTAINED, rate, "--record", path.to_str().expect("UTF-8")];
         let ended = desk.lines(&driver, &words);
         assert_eq!((ended.code, &ended.err), (0, &wide.err), "{rate}");
+        assert_eq!(targets(&ended.out), kind_rows(&ROWS), "{rate}");
         let (hit_cap, fill_cap) = (hit_cap as f64, fill_cap as f64);
         let capped = |line: [f64; 3], cap: f64| line.map(|figure| figure.min(cap));
         assert_eq!(line_of(&ended.out, ROWS[5]), capped(hit, hit_cap), "{rate}");
@@ -316,16 +353,14 @@ fn a_driver_s_file_without_the_sustained_rate_is_refused_and_the_gate_s_file_tak
     let recorded_at = ["--record", record.to_str().expect("UTF-8")];
     let mut unread = driver();
     unread[1] = "{}".to_owned();
-    for lines in [driver(), unread] {
+    for lines in [driver(), unread, earlier(&driver())] {
         for words in [&[][..], &recorded_at[..]] {
             let ended = desk.given(text(&lines).as_bytes(), words);
             assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{:?}", ended.err);
             assert_eq!(ended.err, std::slice::from_ref(&refusal));
         }
-        assert!(
-            fs::symlink_metadata(&record).is_err(),
-            "a refused input creates no record"
-        );
+        let entry = fs::symlink_metadata(&record).expect_err("a refused input creates no record");
+        assert_eq!(entry.kind(), std::io::ErrorKind::NotFound, "{entry}");
     }
 
     let gate = text(&gate());
@@ -358,6 +393,13 @@ fn a_driver_s_file_without_the_sustained_rate_is_refused_and_the_gate_s_file_tak
         assert_eq!((ended.code, ended.out.as_str()), (2, ""), "{value:?}");
         assert!(
             ended.err[0].starts_with(takes),
+            "{value:?}: {:?}",
+            ended.err
+        );
+        // The usage behind the fault names the flag.
+        let synopsis = "[--sustained-bits-per-second N]";
+        assert!(
+            ended.err[0].contains(synopsis),
             "{value:?}: {:?}",
             ended.err
         );
@@ -394,15 +436,13 @@ fn a_driver_s_file_without_the_sustained_rate_is_refused_and_the_gate_s_file_tak
     let ended = desk.lines(&driver(), &words);
     assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{:?}", ended.err);
     let unbounded = format!(
-        "measure-pair: {:?}: the cap of {greatest} bits a second over the workload's mix does \
-         not stand in 128 bits",
+        "measure-pair: {:?}: the product of {greatest} bits a second and the body bytes of the \
+         workload's mix does not stand in 128 bits",
         desk.path("samples.jsonl")
     );
     assert_eq!(ended.err, [unbounded]);
-    assert!(
-        fs::symlink_metadata(&record).is_err(),
-        "a refused input creates no record"
-    );
+    let entry = fs::symlink_metadata(&record).expect_err("a refused input creates no record");
+    assert_eq!(entry.kind(), std::io::ErrorKind::NotFound, "{entry}");
 }
 
 /// The count of the poll's turns belongs to a phase's bound: a driver's file whose header's
