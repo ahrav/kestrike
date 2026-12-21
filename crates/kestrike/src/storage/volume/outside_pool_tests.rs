@@ -127,7 +127,8 @@ fn outside_probe_writes_a_pool() {
     let _facts = held(sealed);
     let (store, entries, named, layout, session, _) = checkpointed(COUNT);
     assert_eq!(entries.len(), usize::from(COUNT));
-    let end = if set("OUTSIDE_POOL_SUFFIX", "1") {
+    let stray = set("OUTSIDE_POOL_SUFFIX", "2");
+    let end = if stray || set("OUTSIDE_POOL_SUFFIX", "1") {
         let removed = entries
             .iter()
             .find(|entry| entry.key == key(REMOVED))
@@ -137,8 +138,12 @@ fn outside_probe_writes_a_pool() {
             session,
             lsn: 0,
         };
+        let mut identity = identity_of(removed);
+        if stray {
+            identity.version += 1;
+        }
         let records = [Record::Remove {
-            identity: identity_of(removed),
+            identity,
             cause: Cause::Invalidate,
         }];
         let blocks = if sealed {
@@ -225,6 +230,7 @@ fn outside_probe_opens_a_pool() {
         |storage, volume, control| {
             load(volume, control);
             let report = volume.recovery_report().warm;
+            println!("OUTSIDE report {report:?}");
             println!(
                 "OUTSIDE warm outcome={:?} readiness={:?} installed={} omitted={} failed_units={} unread_units={} \
                  suffix_tails={} suffix_damage={} resident={} writes={}",
