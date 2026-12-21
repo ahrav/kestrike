@@ -221,10 +221,11 @@ fn scene_with(
     scene_sized(seed, key_function, published, SIZES, body);
 }
 
-/// What a scene is built with beside the fixtures' own values: the client's batch, which is the receive pool's reserve too, the table's entries, the PUTs the owner lets the driver's principal run at once, the client's bootstrap resends for each opening or accepted CHALLENGE, whether an [`Uploader`] stands beside the driver, the driver's two byte limits, and the most body bytes the owner's store takes.
+/// What a scene is built with beside the fixtures' own values: the client's batch, which is the receive pool's reserve too, the client's request slots, which are its one peer's share of its request table, the table's entries, the PUTs the owner lets the driver's principal run at once, the client's bootstrap resends for each opening or accepted CHALLENGE, whether an [`Uploader`] stands beside the driver, the driver's two byte limits, and the most body bytes the owner's store takes.
 #[derive(Debug, Clone, Copy)]
 struct Sizes {
     batch: u32,
+    request_slots: u32,
     entries: u32,
     peer_puts: u32,
     bootstrap_attempts: u32,
@@ -233,9 +234,10 @@ struct Sizes {
     store_body: usize,
 }
 
-/// The sizes of every scene that names none: a batch of eight, [`ENTRIES`] entries, the fixtures' one PUT a peer, the four bootstrap resends [`OPEN_US`] counts on, no uploader, and [`LIMITS`] for the driver and for the store's body.
+/// The sizes of every scene that names none: a batch of eight, the four request slots of [`SHAPE`], [`ENTRIES`] entries, the fixtures' one PUT a peer, the four bootstrap resends [`OPEN_US`] counts on, no uploader, and [`LIMITS`] for the driver and for the store's body.
 const SIZES: Sizes = Sizes {
     batch: SHAPE.batch,
+    request_slots: SHAPE.request_slots,
     entries: ENTRIES,
     peer_puts: OWNER.put.peer_puts,
     bootstrap_attempts: 4,
@@ -303,6 +305,8 @@ fn scene_of(
         (pool(), arena(2), releases.unwrap())
     });
     let shape = EndpointConfig {
+        request_slots: sizes.request_slots,
+        peer_requests: sizes.request_slots,
         receive_reserve: sizes.batch,
         batch: sizes.batch,
         ..SHAPE
@@ -316,7 +320,7 @@ fn scene_of(
         shape.receive_reserve,
     )
     .unwrap();
-    let releases = Releases::new(SHAPE.request_slots, &mut budget).unwrap();
+    let releases = Releases::new(shape.request_slots, &mut budget).unwrap();
     let routes = super::client_tests::routes();
     let capacity = 64.max(2 * sizes.batch as usize);
     let (end, owner_end, net) = network(capacity, 8384, seed, [super::link::Faults::default(); 2]);

@@ -1,4 +1,4 @@
-//! The session policy of the request driver: its decision against its table, the two link cases of its bounds, the histories in which the driver serves again after an owner is relaunched in place, the history in which invalidates alone behind such a relaunch open no session, and the cases in which datagrams the driver's client drops keep arriving: behind such a relaunch, where the driver still opens again, under a healthy owner, whose own datagram alone clears a silence deadline, and at an idle driver, which opens nothing; beside them the case of a put that ended unknown behind a datagram the client accepted, which shows no silence. Three further cases pin which request shows silence and which admission counts: a put that ended not started shows none, a put the caller cancelled behind its first frame shows it as any put that ended unknown, and of two gets that end in one turn the earlier admission sets the deadline. Further cases pin what a handshake brings whose replies reach the client later than one bootstrap resend interval: inside the interval the opening brings the session; later than it the session opens behind the spent HELLO train, through the CHALLENGE to the train's last HELLO and a READY to a CONFIRM of the handshake it resumes, also beside a session that served, where one get whose wait ends ahead of its reply starts the opening; a READY read behind the draw that dropped its handshake opens no session, while the owner ends the one the client holds; and where a resend train ends in a CONFIRM, the READY to a CONFIRM of that train opens the session where the client reads it ahead of the next opening's HELLO, and is refused behind that HELLO. Two cases pin the limit of a turn's one receive: the owner's datagram inside the batch of the deadline's turn clears the deadline behind dropped datagrams, and behind a full batch of them it stands unread and the driver opens. Three cases run a get that the owner parked behind a fill: a slow fill completes the get and opens nothing, which its control fails under an owner that answers no parked get; an owner that stops answering a get it answered while parked is not shown as silent by that get, while a get admitted behind the stop opens the session; and a wait that ends behind an accepted PARKED answer arms nothing, while a get left unanswered behind it opens at the floor.
+//! The session policy of the request driver: its decision against its table, the two link cases of its bounds, the histories in which the driver serves again after an owner is relaunched in place, the history in which invalidates alone behind such a relaunch open no session, and the cases in which datagrams the driver's client drops keep arriving: behind such a relaunch, where the driver still opens again, under a healthy owner, whose own datagram alone clears a silence deadline, and at an idle driver, which opens nothing; beside them the case of a put that ended unknown behind a datagram the client accepted, which shows no silence. Three further cases pin which request shows silence and which admission counts: a put that ended not started shows none, a put the caller cancelled behind its first frame shows it as any put that ended unknown, and of two gets that end in one turn the earlier admission sets the deadline. Further cases pin what a handshake brings whose replies reach the client later than one bootstrap resend interval: inside the interval the opening brings the session; later than it the session opens behind the spent HELLO train, through the CHALLENGE to the train's last HELLO and a READY to a CONFIRM of the handshake it resumes, also beside a session that served, where one get whose wait ends ahead of its reply starts the opening; a READY read behind the draw that dropped its handshake opens no session, while the owner ends the one the client holds; and where a resend train ends in a CONFIRM, the READY to a CONFIRM of that train opens the session where the client reads it ahead of the next opening's HELLO, and is refused behind that HELLO. Two cases pin the limit of a turn's one receive: the owner's datagram inside the batch of the deadline's turn clears the deadline behind dropped datagrams, and behind a full batch of them it stands unread and the driver opens. Three cases run a get that the owner parked behind a fill: a slow fill completes the get and opens nothing, which its control fails under an owner that answers no parked get; an owner that stops answering a get it answered while parked is not shown as silent by that get, while a get admitted behind the stop opens the session; and a wait that ends behind an accepted PARKED answer arms nothing, while a get left unanswered behind it opens at the floor. Two cases pin the time from the owner's last datagram to the opening while two gets stand in flight behind their STARTs: one fetch ladder where the client has a request slot free for the get that then ends in silence, and two where those two gets hold every request slot.
 //!
 //! No case here opens a session of the driver's: the driver's policy makes every opening, the first at its first turn. An owner is relaunched in place by [`Scene::kill`] and [`Scene::launch`]: the standing owner stops, and a new one starts at the same address from a boot nonce of its own, over a storage of its own, holding no session. The cases of a parked get hold a fill open at the owner through the scene's uploader, a second client of the owner on a link of its own, whose one session the fixture opens.
 
@@ -9,6 +9,7 @@ use crate::net::driver::{
     Action, Bounds, DriverConfig, DriverError, Outcome, Record, Request, SessionPolicy, Signal,
     Standing, Taken, decide,
 };
+use crate::net::fetch::FetchConfig;
 use crate::net::frame::{Kind, Status};
 use crate::net::link::{Faults, LinkEnd};
 use crate::net::owner_tests::{client_config, key, payload};
@@ -3277,4 +3278,150 @@ fn a_parked_answer_then_an_unanswered_get() {
 #[test]
 fn a_wait_that_ends_behind_a_parked_answer_arms_nothing_and_an_unanswered_get_opens_at_the_floor() {
     a_parked_answer_then_an_unanswered_get();
+}
+
+/// The START frames in flight toward the driver: those the owner sent in the last round, which the driver's next turn receives.
+fn starts_in_flight(scene: &Scene<'_, '_>) -> usize {
+    let mut starts = 0;
+    scene.net.borrow_mut().retain(0, |bytes| {
+        let header = Message::decode(0, 0, 0, bytes).header;
+        starts += usize::from(header.is_some_and(|header| header.kind == Kind::Start));
+        true
+    });
+    starts
+}
+
+/// What [`a_get_behind_two_the_owner_left_in_flight`] reads of its third get and of the opening.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Dark {
+    /// The client's request slots that held no request when the link went dark.
+    free: u32,
+    /// Whether the turn of the third get's submit admitted it.
+    admitted: bool,
+    /// The engine's refusals in that turn: for a request slot, then for receive room.
+    refused: (u64, u64),
+    /// Rounds from the round whose turn took the owner's last datagram to the round whose turn sent the opening's HELLO.
+    rounds_behind: u64,
+}
+
+/// Two gets of a four-fragment object in flight when the owner falls silent, and a third get submitted behind the owner's last datagram, under a client of `request_slots` request slots. The link carries the two STARTs toward the driver in one round; the next round's turn takes them, and the link then drops every frame from the owner, so that turn took the owner's last datagram. Premises, each asserted here: the fixtures' client runs the shipped ladder of 693 ms; both gets are pending when the link goes dark, and each stands behind its START, since the first retry of each in the dark is an ACK; and the link delivers no datagram toward the driver behind the cut. The two gets heard the owner behind their admission, so their endings show no silence. The third get accepts no datagram, and its ending by its ladder is the first to show silence: the driver opens in that turn, and the HELLO leaves in the next round. Returns what the scene read of the third get's admission and of the opening, which leaves within three ladders of the owner's last datagram.
+fn a_get_behind_two_the_owner_left_in_flight(request_slots: u32) -> Dark {
+    let stored = payload(4 * FRAGMENT, 62);
+    let sizes = Sizes {
+        request_slots,
+        ..SIZES
+    };
+    let mut read = None;
+    scene_sized(
+        0x51F4,
+        slot_zero,
+        &[(key(1), 0, &stored)],
+        sizes,
+        |mut scene| {
+            scene.open(1);
+            let fetch = client_config(0).fetch;
+            let ladder = ladder_us();
+            assert_eq!(
+                (fetch.retry_us, fetch.attempts, ladder),
+                (
+                    FetchConfig::DEFAULT_RETRY_US,
+                    FetchConfig::DEFAULT_ATTEMPTS,
+                    693_000
+                ),
+                "premise: the fixtures' client runs the shipped ladder of 693 ms"
+            );
+            let ack_retries = scene.driver.counters().fetch.ack_retries;
+            let in_flight = [(); 2].map(|()| scene.submit(key(1), Request::Get, &[], 3 * ladder));
+            rounds_until(&mut scene, 20, |scene| starts_in_flight(scene) == 2);
+            scene.round();
+            let last_us = scene.now() - ROUND_US;
+            cut_owner(&scene);
+            let delivered = arrivals(&scene).0;
+            let (census, _) = scene.driver.client().admission_state();
+            assert_eq!(
+                (
+                    in_flight.map(|get| scene.take(get)),
+                    census.active,
+                    census.draining
+                ),
+                ([Taken::Pending, Taken::Pending], 2, 0),
+                "premise: both gets are in flight when the link goes dark"
+            );
+            let refusals = scene.driver.counters().refusals;
+            let submitted_us = scene.now();
+            let third = scene.submit(key(1), Request::Get, &[], 3 * ladder);
+            scene.round();
+            let admitted = scene.driver.admitted_us(third) == Some(submitted_us);
+            let refused = scene.driver.counters().refusals;
+            for _ in 0..=fetch.retry_us / ROUND_US {
+                scene.round();
+            }
+            assert_eq!(
+                scene.driver.counters().fetch.ack_retries - ack_retries,
+                2,
+                "premise: each of the two gets stands behind its START, so its first retry in the dark is an ACK"
+            );
+            let opened_us = (0..3 * ladder / ROUND_US).find_map(|_| {
+                scene.round();
+                scene.hellos.get(1).copied()
+            });
+            let opened_us = opened_us
+                .expect("an opening leaves within three ladders of the owner's last datagram");
+            assert_eq!(
+                arrivals(&scene).0,
+                delivered,
+                "premise: the link delivered no datagram toward the driver behind the owner's last"
+            );
+            read = Some(Dark {
+                free: request_slots - census.active,
+                admitted,
+                refused: (
+                    refused.request_pressure - refusals.request_pressure,
+                    refused.receive_pressure - refusals.receive_pressure,
+                ),
+                rounds_behind: (opened_us - last_us) / ROUND_US,
+            });
+            join_owner(&scene);
+            scene.open(2);
+            for get in in_flight.into_iter().chain([third]) {
+                scene.end(get, 2_000);
+            }
+            scene.drain();
+        },
+    );
+    read.expect("the scene ran")
+}
+
+/// With a request slot free when the owner falls silent, the driver opens one fetch ladder behind the owner's last datagram ([`a_get_behind_two_the_owner_left_in_flight`]). Two gets in flight hold two of the client's four request slots, so the turn of the third get's submit admits it, refused neither for a slot nor for receive room. It is admitted behind the owner's last datagram and accepts none, so it ends in silence one ladder behind its admission, and the opening's HELLO leaves at least one ladder and less than two behind the owner's last datagram.
+#[test]
+fn with_a_slot_free_the_driver_opens_one_ladder_behind_the_owners_last_datagram() {
+    let dark = a_get_behind_two_the_owner_left_in_flight(SIZES.request_slots);
+    assert_eq!(
+        (dark.free, dark.admitted, dark.refused),
+        (2, true, (0, 0)),
+        "premise: a request slot is free, and the turn of the third get's submit admits it, refused neither for a slot nor for receive room: {dark:?}"
+    );
+    let ladder = ladder_us() / ROUND_US;
+    assert!(
+        (ladder..2 * ladder).contains(&dark.rounds_behind),
+        "with a slot free the opening left {} rounds behind the owner's last datagram, against a ladder of {ladder} rounds",
+        dark.rounds_behind
+    );
+}
+
+/// At the slot cap the driver opens two fetch ladders behind the owner's last datagram ([`a_get_behind_two_the_owner_left_in_flight`]). The client holds two request slots, and each holds a get that stands behind its START and is unfinished when the link goes dark, so the third get waits unadmitted, refused for a slot. Each of the two gets ends one ladder behind its last progress and shows no silence, since the client accepted the owner's datagrams behind its admission. The third get takes the first slot that retires, runs a ladder of its own and is the first request to end in silence: the opening's HELLO leaves at least two ladders and less than three behind the owner's last datagram.
+#[test]
+fn at_the_slot_cap_the_driver_opens_two_ladders_behind_the_owners_last_datagram() {
+    let dark = a_get_behind_two_the_owner_left_in_flight(2);
+    assert_eq!(
+        (dark.free, dark.admitted, dark.refused),
+        (0, false, (1, 0)),
+        "premise: a get holds each request slot, and the third get waits unadmitted, refused for a slot: {dark:?}"
+    );
+    let ladder = ladder_us() / ROUND_US;
+    assert!(
+        (2 * ladder..3 * ladder).contains(&dark.rounds_behind),
+        "at the slot cap the opening left {} rounds behind the owner's last datagram, against a ladder of {ladder} rounds",
+        dark.rounds_behind
+    );
 }
