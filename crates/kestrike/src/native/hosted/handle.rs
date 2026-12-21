@@ -30,7 +30,7 @@ pub use crate::net::driver::{Outcome, Refusal};
 pub(crate) struct Shell {
     pub(crate) lock: Shared<Monotonic>,
     turns: Mutex<Turns>,
-    /// Whether a call of the counters came since a turn last took the note. A NOTE WAKES NO THREAD: the call sets it and returns, and the next finished turn takes it.
+    /// Whether a call of the counters came since a turn last took the note. A NOTE WAKES NO THREAD: the call sets it and returns, and the next finished turn takes it where the runtime's transport has a port; over a transport with none it stands untaken.
     noted: AtomicBool,
 }
 
@@ -95,7 +95,7 @@ impl Shell {
         }
     }
 
-    /// Takes the note a call of the counters left, and returns whether one stood. The polling side calls it once a turn; a turn that finds none stores nothing to the note.
+    /// Takes the note a call of the counters left, and returns whether one stood. The polling side calls it once a turn where its transport has a port; a turn that finds none stores nothing to the note.
     pub(crate) fn take_note(&self) -> bool {
         self.noted.load(Ordering::Relaxed) && self.noted.swap(false, Ordering::Relaxed)
     }

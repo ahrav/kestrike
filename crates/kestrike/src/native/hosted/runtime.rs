@@ -20,7 +20,7 @@
 //! - A STOP ENDS EVERY REQUEST ONCE ITS OUTCOME IS KNOWN: [`Runtime::stop`] closes admission, joins the thread behind the bring-up's ordered release, and ends each request that has no terminal only where that release shows the port's stop proven and its proof accepted by the registration, by a release that ran to its end or a held one that got behind the registration's undo: `Stopped`, or `NotStarted` for a put that still waits in its entry, which no turn started. An unproven stop is the supervisor's: the port asks it to contain, and the parking supervisor holds the polling thread and with it the stop.
 //! - THE THREAD'S SLEEP HAS A PERIOD OF ITS OWN: between two turns the thread waits no later than the driver's returned time, and never to that time alone: while it holds a request it turns again within [`OUTSTANDING_PERIOD_US`], and while it holds none within the configuration's `idle_sleep_us`, the period at which an idle runtime services its device. A submit, a cancel and the stop wake it at once. The periods bound what the thread asks of its timed wait; the system's scheduling is not this module's to promise.
 //! - ZERO IS THE PRODUCT'S IDLE SLEEP: the service writes `idle_sleep_us`, which has no default, and zero is the value the product runs at: the polling thread holds one core and never sleeps, the form in which the product's latency is measured. A value above zero costs three things. A request that finds the runtime idle waits for one wake of the sleeping thread ahead of its first turn, whatever the value, since a submit signals the thread. While the thread holds a request it asks its timed wait for no more than the smaller of [`OUTSTANDING_PERIOD_US`] and the value, so that sleep adds up to that much to the time a reply waits to be read, beside the kernel's timer slack; it limits the sleep and bounds no reply's latency, to which a turn's own work, the batches received ahead of the reply, a recovery of the port and the system's scheduling add. And the value itself is the longest sleep an idle runtime asks for between two services of its device.
-//! - THE PORT IS READ ON A NOTE, AT MOST ONCE AN INTERVAL: no turn reads the port's counts for itself. A turn takes the note a call of the counters left and, where the port stands valid and no read was made yet or [`PORT_READ_INTERVAL_US`] have passed since the last read began, has the loan read the port once, behind the transport's reclaim, with neither the table's lock nor the report's held; any other note is dropped, and no timer keeps it. The read's six counts and its instant reach the handles in the one write of that turn's report. The request driver, its counters and the transport's trait take no part: the read is the loan's second word, [`OnLoan`]'s, and its values are copied out to [`PortBoard`], which the turn reads.
+//! - THE PORT IS READ ON A NOTE, AT MOST ONCE AN INTERVAL: no turn reads the port's counts for itself. A turn over a transport that has a port takes the note a call of the counters left and, where the port stands valid and no read was made yet or [`PORT_READ_INTERVAL_US`] have passed since the last read began, has the loan read the port once, behind the transport's reclaim, with neither the table's lock nor the report's held; any other note is dropped, and no timer keeps it. The read's six counts and its instant reach the handles in the one write of that turn's report. The request driver, its counters and the transport's trait take no part: the read is the loan's second word, [`OnLoan`]'s, and its values are copied out to [`PortBoard`], which the turn reads.
 //! - A RECOVERY ENDS THE PORT'S COUNTS: the first turn whose loan finds a recovery of the port begun, whether or not it left the link up, or the link other than up, writes all seven members of the port absent in its report, over a read of the same turn too, and from then on no turn reads the port, for the runtime's life. The loan looks behind the transport's reclaim, which is where a recovery runs, so no device call for a read is made while the link is not up.
 
 use std::cell::Cell;
@@ -674,12 +674,9 @@ impl<'t, D> OnLoan<'t, D> {
         Self::new(transport, |_| false)
     }
 
-    /// This loan with `board` as the place its second word is written.
-    fn over(self, board: &'t PortBoard<'t>) -> Self {
-        Self {
-            board: Some(board),
-            ..self
-        }
+    /// This loan with `board`, where the runtime's body made one, as the place its second word is written.
+    fn over(self, board: Option<&'t PortBoard<'t>>) -> Self {
+        Self { board, ..self }
     }
 }
 
@@ -955,9 +952,9 @@ pub(crate) fn serve<'m, D: Datagrams<'m>, P: Platform>(
     // THE POLLING SIDE'S STORAGE IS CHARGED: its records and its two vectors are debited ahead of their allocation, first of what this body charges.
     let mut polling = Polling::new(config.entries, config.idle_sleep_us, budget)
         .map_err(|exceeded| memory(Failure::Budget(exceeded)))?;
-    // THE PORT IS READ ON A NOTE, AT MOST ONCE AN INTERVAL: the board stands in this frame, ahead of the driver that holds the loan, and the loan writes its second word there.
-    let board = PortBoard::new(shell);
-    let transport = transport.over(&board);
+    // THE PORT IS READ ON A NOTE, AT MOST ONCE AN INTERVAL: the board stands in this frame, ahead of the driver that holds the loan, and the loan writes its second word there. A loan with no second word gets no board, and its turns do nothing for a port.
+    let board = transport.port.map(|_| PortBoard::new(shell));
+    let transport = transport.over(board.as_ref());
     let slots = source_slots(parts.arena);
     let sources = (sources(parts.arena, slots, budget))
         .map_err(|refused| memory(Failure::Sources(refused)))?;
@@ -992,10 +989,10 @@ pub(crate) fn serve<'m, D: Datagrams<'m>, P: Platform>(
     .map_err(|refused| (Stage::Driver, Failure::Driver(refused)))?;
     #[cfg(test)]
     if planted(Plant::AwaitsReady) {
-        polling.await_ready(&mut driver, shell, &board, &mut between)?;
+        polling.await_ready(&mut driver, shell, board.as_ref(), &mut between)?;
     }
     lent();
-    while let Some(until_us) = polling.turn(&mut driver, shell, &board) {
+    while let Some(until_us) = polling.turn(&mut driver, shell, board.as_ref()) {
         // A case's witness of the received fragments the engine holds: the receive view's data leases as this turn left them.
         #[cfg(test)]
         shell.leased(parts.view.report().data);
@@ -1170,14 +1167,14 @@ impl Polling {
             + self.reports.capacity() * size_of::<Report>()
     }
 
-    /// One turn: takes the table's work under the lock, submits each started request to `driver` and passes each cancel on, takes the note a call of the counters left, turns the driver at the turn's time with the lock released, records the driver's counters as the turn left them with what the loan wrote on `board` of the transport's port, publishes under the lock what the turn decided, each admission, each terminal and each retirement under its start's key, and then adds the count of the reports the table refused. Returns the time the thread waits to at the latest, or `None` once admission is closed.
+    /// One turn: takes the table's work under the lock, submits each started request to `driver` and passes each cancel on, takes the note a call of the counters left where the lent transport has a port and so a `board`, turns the driver at the turn's time with the lock released, records the driver's counters as the turn left them with what the loan wrote on `board` of the transport's port, publishes under the lock what the turn decided, each admission, each terminal and each retirement under its start's key, and then adds the count of the reports the table refused. Returns the time the thread waits to at the latest, or `None` once admission is closed.
     ///
     /// THE THREAD'S SLEEP HAS A PERIOD OF ITS OWN: the returned time is the earlier of the driver's own returned time and this turn's time plus the thread's period, [`OUTSTANDING_PERIOD_US`] while the driver holds an operation and the idle period while it holds none. The driver's time alone is no bound: it sees no datagram behind a receive that returned none and no buffer the device returned.
     pub(crate) fn turn<'m, D: Datagrams<'m>>(
         &mut self,
         driver: &mut Driver<'m, D>,
         shell: &Shell,
-        board: &PortBoard<'_>,
+        board: Option<&PortBoard<'_>>,
     ) -> Option<u64> {
         let (now_us, closed) = shell.lock.drain(&mut self.work);
         if closed {
@@ -1246,7 +1243,9 @@ impl Polling {
                 Work::Expired { .. } => {}
             }
         }
-        board.begin(now_us);
+        if let Some(board) = board {
+            board.begin(now_us);
+        }
         let due_us = driver.turn(now_us);
         let mut outstanding = false;
         for slot in &mut self.driven {
@@ -1279,7 +1278,11 @@ impl Polling {
             }
         }
         // A TURN'S COUNTERS STAND AHEAD OF ITS TERMINALS: the engine's counters as this turn left them are recorded first, with the starts the table would not take back, so a caller that holds a completion this turn publishes reads counters that hold the turn. The same write carries what the loan wrote of the port in this turn.
-        shell.report(driver.counters(), unreturned, board.end());
+        shell.report(
+            driver.counters(),
+            unreturned,
+            board.and_then(PortBoard::end),
+        );
         // ONE ANSWER A START, UNDER THE START'S KEY: the table refuses none of a turn that reports each start once, and takes back every start this turn returned.
         let refused = shell.lock.publish(&mut self.reports);
         // A REFUSED REPORT ENDS WITH ITS TURN: the table handed each refused report back whole. This side reported it under its start's key and holds no other key to report it under, so the count is its record and the report is dropped here, outside the lock; its request ends at its deadline by the table's own write, and its entry stays occupied.
@@ -1326,7 +1329,7 @@ impl Polling {
         &mut self,
         driver: &mut Driver<'m, D>,
         shell: &Shell,
-        board: &PortBoard<'_>,
+        board: Option<&PortBoard<'_>>,
         between: &mut impl FnMut(u64),
     ) -> Result<(), (Stage, Failure)> {
         for _ in 0..2_000 {
