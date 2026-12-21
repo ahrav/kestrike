@@ -12,13 +12,17 @@
 
 use std::sync::PoisonError;
 use std::sync::atomic::{
-    AtomicBool, AtomicU32, AtomicU64,
+    AtomicBool, AtomicU32,
     Ordering::{Acquire, Relaxed, Release},
 };
+#[cfg(not(all(test, loom)))]
+use std::sync::atomic::{AtomicBool as Flag, AtomicU64 as Word};
 #[cfg(not(all(test, loom)))]
 use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+#[cfg(all(test, loom))]
+use loom::sync::atomic::{AtomicBool as Flag, AtomicU64 as Word};
 #[cfg(all(test, loom))]
 use loom::sync::{Condvar, Mutex, MutexGuard};
 
@@ -143,12 +147,12 @@ pub(crate) struct Shared<T> {
 }
 
 #[repr(align(64))]
-struct Waiting(AtomicBool);
+struct Waiting(Flag);
 
 #[repr(align(64))]
 struct Pending {
-    generation: AtomicU64,
-    deadline_us: AtomicU64,
+    generation: Word,
+    deadline_us: Word,
 }
 
 /// The bytes the allocator is asked for one entry's waiter: the condition its waits block on, at the size this build gives the condition type this module uses, and the count of the callers parked on it. A caller that charges the lock's memory counts it once for each entry of the table it wraps.
@@ -161,11 +165,11 @@ impl<T: Timer> Shared<T> {
             waiters: (0..table.entries()).map(|_| Condvar::new()).collect(),
             polling_parked: AtomicBool::new(false),
             parked: (0..table.entries()).map(|_| AtomicU32::new(0)).collect(),
-            waiting: Waiting(AtomicBool::new(table.waiting())),
+            waiting: Waiting(Flag::new(table.waiting())),
             pending: (0..table.entries())
                 .map(|_| Pending {
-                    generation: AtomicU64::new(0),
-                    deadline_us: AtomicU64::new(0),
+                    generation: Word::new(0),
+                    deadline_us: Word::new(0),
                 })
                 .collect(),
             table: Mutex::new(table),

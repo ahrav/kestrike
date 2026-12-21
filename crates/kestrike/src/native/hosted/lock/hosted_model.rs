@@ -493,6 +493,7 @@ fn readers(ending: Ending, witnesses: &Witnesses) {
             matches!(early, Taken::Pending { .. }),
             "a take before the deadline read {early:?}"
         );
+        thread::yield_now();
         shared.timer.now_us.store(asked.deadline_us, Relaxed);
         let taken = shared.take(ticket);
         let blocked = shared.timer.blocked.load(Relaxed);
