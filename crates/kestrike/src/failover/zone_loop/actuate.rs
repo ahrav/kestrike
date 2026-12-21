@@ -802,6 +802,10 @@ impl Budget {
         left
     }
 
+    pub(super) fn shared_calls_left(&self) -> bool {
+        self.calls > self.kept
+    }
+
     /// Spends one write and one call together, or neither when either budget is spent.
     pub(super) fn spend_write_and_call(&mut self) -> bool {
         let left = self.writes > 0 && self.calls > 0;
@@ -1012,11 +1016,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 replaced,
             });
         }
-        // `unplanned_barriers` handles SHARD-BARRIER for shards outside the tick's `Step::Replace` set, including
-        // shards under a hold.
         self.unplanned_barriers(gate, &tick);
-        // After the steps, `ZoneLoop::leftovers` uses the remaining calls to detach a retired displaced volume's
+        // `ZoneLoop::leftovers` can spend calls reserved for `Replace` to detach a retired displaced volume's
         // attachments.
+        budget.kept = 0;
         self.leftovers(gate, &mut tick, &mut budget, effects);
         // A kept refusal the provider no longer gives stands through this call's steps, since the plan gave the
         // receipt's step no unit of `replacements_inflight_max`.

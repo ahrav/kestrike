@@ -394,8 +394,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
     }
 
-    /// Whether the loop's last detach request for `entry` is younger than `detach_settle_us` at `now_us`, which
-    /// is where the `Detach` step waits `Settling` and sends no repeat request (DETACH-LISTED).
     /// LEFTOVER-DETACH: `leftovers` detaches an instance listed on a retired displaced volume after a loss flip. It
     /// runs only on a survey that read every shard's records. For each row of the survey's volume listing whose volume
     /// sits outside every shard's active and spare slots, it takes the row's readable instances outside the spacing of
@@ -432,16 +430,19 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let mut due: BTreeMap<VolumeId, Vec<InstanceId>> = BTreeMap::new();
         for row in rows.iter().filter(|row| !named.contains(&row.volume)) {
             let ids = row.attachments.iter().filter_map(|id| InstanceId::new(id));
-            let settled =
-                ids.filter(|&instance| !self.detach_settling(&(row.volume, instance), tick.now_us));
-            due.entry(row.volume).or_default().extend(settled);
+            let settled: Vec<InstanceId> = (ids)
+                .filter(|&instance| !self.detach_settling(&(row.volume, instance), tick.now_us))
+                .collect();
+            if !settled.is_empty() {
+                due.entry(row.volume).or_default().extend(settled);
+            }
         }
         for (volume, mut instances) in due {
+            if !budget.shared_calls_left() {
+                return;
+            }
             instances.sort_by(|a, b| a.as_str().cmp(b.as_str()));
             instances.dedup();
-            if instances.is_empty() {
-                continue;
-            }
             let witnesses = match self.reconciler.leftover(gate, volume, &instances) {
                 Ok(Leftovers::Witnessed(witnesses)) => witnesses,
                 Ok(Leftovers::Unretired(shard)) => {
@@ -478,6 +479,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
     }
 
+    /// `detach_settling` returns `true` when the loop's last detach request for `entry` is less than
+    /// `detach_settle_us` old at `now_us`; the `Detach` step then waits in `Settling`, deferring the next detach
+    /// request (DETACH-LISTED).
     pub(super) fn detach_settling(&self, entry: &(VolumeId, InstanceId), now_us: u64) -> bool {
         let settle_us = self.bounds.config().detach_settle_us;
         let last = self.detached.get(entry);

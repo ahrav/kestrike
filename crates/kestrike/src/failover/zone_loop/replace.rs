@@ -1199,7 +1199,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             Fenced::Mixed => {
                 // SHARD-BARRIER: the listing shows a bound instance, so a flip parked over the earlier shard version
                 // must lose its condition. The foreign instance stops every detach of this listing.
-                drop(self.bar(gate, &witness, false));
+                if let Err(verdict) = self.bar(gate, &witness, false) {
+                    return (verdict, None);
+                }
                 return (Verdict::Alarm(Reason::Foreign), None);
             }
             Fenced::Settled {
@@ -1301,9 +1303,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
     }
 
-    /// SHARD-BARRIER for shards omitted from the tick's `Step::Replace` set, as under an operator's or a zone host's
-    /// hold. `fence_sighted` checks survey attachments and fresh sightings for the displaced volume against the fence
-    /// witness.
+    /// SHARD-BARRIER for each shard of the tick that `self.barriers` omits.
     pub(super) fn unplanned_barriers(&mut self, gate: &StandbyGate, tick: &Tick<'_>) {
         let shards: Vec<Shard> = (tick.ordered.iter())
             .map(|view| view.shard)
