@@ -125,10 +125,12 @@ fn hold_name(record: &LocalRecord) -> String {
 
 /// Checks that the state directory is a 0700 directory of this process's
 /// user that passes `private_canonical`, with a canonical form outside
-/// `/run` and `/var/run`, and returns that user's ID, which `host.key`,
-/// `assignment` and `authority` must carry.
+/// `/run` and `/var/run`, on a file system that `kept_across_reboot` classifies as reboot-persistent, and returns
+/// that user's ID.
 ///
 /// [`volatile`] checks the canonical path against `/run` and `/var/run` by path prefix and directory identity.
+/// The held descriptor ties the file system type check to the checked directory even if `state_dir` changes after
+/// the identity check.
 ///
 /// # Errors
 ///
@@ -138,11 +140,46 @@ fn hold_name(record: &LocalRecord) -> String {
 /// `private_canonical` refuses its path, when [`volatile`] reads the canonical path as volatile, and when a
 /// lookup fails: of the directory, of `/proc/self`, or of the canonical path or a directory above it. After a
 /// prefix miss, `authority_directory` returns `StateDirectory` if either root lookup fails with an error other
-/// than `NotFound`.
+/// than `NotFound`. `authority_directory` also returns `StateDirectory` if the open or descriptor metadata lookup
+/// fails, the directory identity changes, or [`kept`] rejects the file system type result.
 pub(crate) fn authority_directory(state_dir: &Path) -> Result<u32, AdmissionError> {
+    use std::os::fd::AsFd;
+    use std::os::unix::fs::OpenOptionsExt;
     let meta = fs::symlink_metadata(state_dir).map_err(|_| AdmissionError::StateDirectory)?;
-    admitted_directory(state_dir, &meta)
+    let owner = admitted_directory(state_dir, &meta)?;
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_PATH | libc::O_NOFOLLOW | libc::O_DIRECTORY)
+        .open(state_dir)
+        .map_err(|_| AdmissionError::StateDirectory)?;
+    let opened = held
+        .metadata()
+        .map_err(|_| AdmissionError::StateDirectory)?;
+    if (opened.dev(), opened.ino()) != (meta.dev(), meta.ino()) {
+        return Err(AdmissionError::StateDirectory);
+    }
+    kept(super::binder::file_system_type(held.as_fd()))?;
+    Ok(owner)
 }
+
+fn kept(kind: std::io::Result<super::local_fs::Magic>) -> Result<(), AdmissionError> {
+    #[cfg(test)]
+    if STAND_IN_ROOTS.with_borrow(Option::is_some) {
+        return Ok(());
+    }
+    match kind {
+        Ok(kind) if kept_across_reboot(kind) => Ok(()),
+        Ok(_) | Err(_) => Err(AdmissionError::StateDirectory),
+    }
+}
+
+/// A reboot discards tmpfs and ramfs contents.
+pub(super) fn kept_across_reboot(kind: super::local_fs::Magic) -> bool {
+    !matches!(kind, libc::TMPFS_MAGIC | RAMFS_MAGIC)
+}
+
+/// The kernel defines `RAMFS_MAGIC` in `include/uapi/linux/magic.h`.
+pub(super) const RAMFS_MAGIC: super::local_fs::Magic = 0x8584_58f6;
 
 /// [`authority_directory`]'s rule with the directory's type, owner and mode taken from `meta`; the ancestors and
 /// the canonical form are those of `state_dir`.
@@ -478,7 +515,8 @@ impl OwnerLock {
     /// `check_authority_directory` applies [`authority_directory`]'s rule to the locked directory. The check reads
     /// the file system type, owner and mode from the held descriptor and requires the state directory path's own
     /// final entry to match the held directory by device and inode. The check rejects the directory before record
-    /// access if the type read fails or `local_fs::local` rejects the type. The check establishes the directory and
+    /// access if the type read fails or `local_fs::local` rejects the type, and rejects a held directory whose type
+    /// [`kept_across_reboot`] rejects. These checks establish the directory and
     /// path conditions only at the time of the reads. The lock's record reads, writes and removals that follow the
     /// check resolve their names in the held directory, whatever directory the path names by then.
     ///
@@ -504,6 +542,7 @@ impl OwnerLock {
         if (named.dev(), named.ino()) != (held.dev(), held.ino()) {
             return Err(AdmissionError::StateDirectory);
         }
+        kept(self.directory().file_system())?;
         #[cfg(test)]
         super::replay_control::act_ahead_of("directoryChecked");
         Ok(owner)
