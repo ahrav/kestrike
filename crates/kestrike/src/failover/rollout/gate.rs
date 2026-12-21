@@ -1011,8 +1011,8 @@ struct Admitted {
     latched: Latched,
 }
 
-/// - Handled: the transfer's outgoing owner reported the action's exit withdrawn, waiting or exited on an entry
-///   of the shard whose withdrawal reads the planned cause, so the owner withdrew for the plan. A withdrawal of
+/// - Handled: a fresh report of the transfer's outgoing owner showed an exit under the action's operation id as
+///   withdrawn, waiting or exited on an entry of the shard whose withdrawal reads the planned cause. A withdrawal of
 ///   its tenure for another cause can yield the same labels on a pending request and is no such reading.
 /// - Recovered: a tick read the target at the tenure of its own bump by a completed lineage recovery
 ///   ([`graded`]), so the target holds the shard by the transfer and by no takeover.
