@@ -4373,6 +4373,18 @@ struct CargoTest {
     names: usize,
 }
 
+/// `VALUED` lists the options of the test executable that take the next word as their value where
+/// the option's own word holds no `=`.
+const VALUED: [&str; 7] = [
+    "--skip",
+    "--logfile",
+    "--test-threads",
+    "--color",
+    "--format",
+    "--shuffle-seed",
+    "-Z",
+];
+
 /// `cargo_test` reads `words`, the words of one line's code, as a Cargo test command that is
 /// written out on the line, and returns `None` for any other line. The command starts at the
 /// first word `cargo`, and the reader takes no word ahead of it. The word `test` stands directly
@@ -4380,9 +4392,16 @@ struct CargoTest {
 /// stands between them, `cargo` can be an operand of the command the shell runs, as in
 /// `env -u cargo -u test`, and the reader takes no command. Every word from `cargo` on is text
 /// alone, and one `-p` or
-/// `--package` names a package by a plain name. A command with `--workspace` or `--all` tests
+/// `--package` names a package by a plain name. Cargo reads a package from `-pNAME` and from a
+/// group of short options that ends in `p` as well, as in `-qp NAME`, where the options ahead of
+/// `p` are of `q`, `r` and `v`, which take no value: the reader takes no command with such a
+/// word, so it counts no package short. A command with `--workspace` or
+/// `--all` tests
 /// every package whatever `-p` names, and behind a second `--` the test executable takes each
-/// word as a filter, an option's name among them: the reader takes neither command. The command
+/// word as a filter, an option's name among them: the reader takes neither command. Behind the
+/// command's `--` an option of [`VALUED`] takes the next word as its value, whatever that word
+/// is: the reader takes no command in which such an option stands directly ahead of a word that
+/// opens with `-`, so it reads no option's value as `--skip` or `--exact`. The command
 /// selects the library's target by
 /// `--lib`, by `--tests`, by `--all-targets` or by naming no target, and a test target by a
 /// `--test` of its own. The reader lists no default targets of a package: on a command that names
@@ -4425,6 +4444,13 @@ fn cargo_test(words: &[Word]) -> Option<CargoTest> {
             "--doc" | "--bins" | "--bin" | "--examples" | "--example" | "--benches" | "--bench" => {
                 others = true
             }
+            glued
+                if glued.strip_prefix('-').is_some_and(|flags| {
+                    flags.trim_start_matches(['q', 'r', 'v']).starts_with('p')
+                }) =>
+            {
+                return None;
+            }
             _ => {}
         }
     }
@@ -4436,6 +4462,11 @@ fn cargo_test(words: &[Word]) -> Option<CargoTest> {
         return None;
     }
     if words[names..].iter().any(|word| word.text == "--") {
+        return None;
+    }
+    let valued = |word: &Word| VALUED.contains(&word.text.as_str());
+    let taken = |pair: &[Word]| valued(&pair[0]) && pair[1].text.starts_with('-');
+    if words[names..].windows(2).any(taken) {
         return None;
     }
     let reach = if package == "kestrike" {

@@ -8056,9 +8056,12 @@ fn a_keeper_s_module_whole_on_a_command_of_the_library_s_target_answers_for_its_
 
 /// A command that the reader does not take explains no name, and the name is read as a placement
 /// in the library's target: no package, two packages, a package that is no plain name, a package
-/// beside `--workspace`, an expansion among the command's words, a brace list among them, which
+/// beside `--workspace`, a package option glued to its value or to another short option, which
+/// Cargo reads as a second package, an expansion among the command's words, a brace list among
+/// them, which
 /// Bash would expand into the option of a target or of a second package, a redirection behind
-/// them and a second `--`, behind which
+/// them, an option of the test executable that takes the next word as its value directly ahead
+/// of `--skip`, which leaves the name behind it a filter, and a second `--`, behind which
 /// the test executable takes `--skip` and the name as filters. A test of `host` is then refused
 /// as one the library's target does not build, though its command names `failover_unit`, and a
 /// keeper's test, which that target builds, is refused because nothing shows that its command
@@ -8089,6 +8092,22 @@ fn a_command_that_the_reader_does_not_take_explains_no_name() {
         ),
         (
             format!("--workspace -p sim-host --lib -- --exact {HOST_CASE}"),
+            vec![placed.clone()],
+        ),
+        (
+            format!("-p sim-host -pkestrike --lib -- --exact {HOST_CASE}"),
+            vec![placed.clone()],
+        ),
+        (
+            format!("-p sim-host -qp kestrike --lib -- --exact {HOST_CASE}"),
+            vec![placed.clone()],
+        ),
+        (
+            format!("-p kestrike --lib -- --skip --skip {HOST_CASE}"),
+            vec![placed.clone()],
+        ),
+        (
+            format!("-p kestrike --lib -- --logfile --skip {HOST_CASE}"),
             vec![placed.clone()],
         ),
         (
