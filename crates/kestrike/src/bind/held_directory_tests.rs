@@ -702,6 +702,38 @@ fn a_name_replaced_between_the_pin_and_the_reopen_is_read_as_the_pinned_entry_al
 }
 
 #[test]
+fn a_pin_by_path_makes_its_open_through_the_bounded_loop_and_returns_interrupted_once_its_retries_are_spent()
+ {
+    use super::held_directory::{CALLS, INTERRUPTED};
+    let interrupted = Err((ErrorKind::Interrupted, Some(libc::EINTR)));
+    let mut seen = Vec::new();
+    let mut expected = Vec::new();
+    for (scripted, answer, calls) in [
+        (0, Ok(()), 2),
+        (8, Ok(()), 2),
+        (9, interrupted, 0),
+        (12, interrupted, 0),
+    ] {
+        let dir = scratch("interrupted-pin");
+        fs::write(dir.join("record"), b"kept").unwrap();
+        CALLS.set(0);
+        INTERRUPTED.set(scripted);
+        let opened = HeldDirectory::regular_at(&dir.join("record"), false)
+            .map(drop)
+            .map_err(|error| (error.kind(), error.raw_os_error()));
+        let made = scripted - INTERRUPTED.replace(0);
+        fs::remove_dir_all(&dir).unwrap();
+        seen.push((scripted, opened, made, CALLS.replace(0)));
+        expected.push((scripted, answer, scripted.min(9), calls));
+    }
+    assert_eq!(
+        seen, expected,
+        "(the attempts scripted to end with EINTR, the open's answer, the interrupted attempts made, the open \
+         calls the loop made: one for the pin and one for the reopen)"
+    );
+}
+
+#[test]
 fn a_reopen_that_every_attempt_interrupts_returns_interrupted_once_its_retries_are_spent() {
     use super::held_directory::{INTERRUPTED, PINNED};
     let interrupted = Err((ErrorKind::Interrupted, Some(libc::EINTR)));
