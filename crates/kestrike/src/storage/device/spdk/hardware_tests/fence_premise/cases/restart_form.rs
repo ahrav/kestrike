@@ -20,7 +20,7 @@ use super::super::session::{Side, held, write_until};
 use super::super::stamp::Form;
 use super::super::tap::Taps;
 use super::super::writer::Writer;
-use super::{DEPTH, POLICY, STOP, finish, open, say_refused, writing};
+use super::{DEPTH, POLICY, STOP, finish, open, say_refused, start_alone, writing};
 use crate::bind::{Host, OwnerLock};
 use crate::failover::restart::LocalSource;
 use crate::host::fencer::Release;
@@ -70,6 +70,10 @@ fn earlier<'a>(
     ended(side, (registration, table), arena, trial, writer)
 }
 
+/// The fault of a trial that would read `counted` over a table that read a loss, as [`ended`] states.
+const LOST: &str =
+    "the earlier incarnation's table read a loss of its device behind its proven stop";
+
 /// The end of an earlier incarnation behind its writing, over any native: the proven stop of its table, a
 /// controller disable written with the writes of `writer` outstanding, with no shutdown notice, wait or abort
 /// ahead of it, proven by CC.EN and CSTS.RDY read as zero, and then the detach. An incarnation with no write
@@ -80,6 +84,14 @@ fn earlier<'a>(
 /// nothing returns: the trial's line and the record's end are written with the stop's failure leading the
 /// trial's fault, and the case then parks with its table, its registration and every buffer held, as the
 /// shared proven stop does.
+///
+/// A trial whose table read a loss of its device behind the proven stop takes a fault where its meeting would
+/// else count it, so it reads `failure` and never `counted`. The table reads the loss that its driver
+/// reported at a poll, at a submit or ahead of the stop's request, as where a completion poll failed or a
+/// callback staged a controller's event. The driver's proven disable discards each status that a poll staged
+/// and did not deliver, and the table returns such a write with no status, as it returns a write that the
+/// disable alone ended: a write with no end is then no witness of the form. A meeting that reads `apart`, as
+/// one that holds a write a delivered event ended, keeps its word.
 ///
 /// Returns the error of the shared proven stop where it failed. Such an error follows the proven disable and
 /// consumes both of the driver's handles, with the controller attached or the arena registered for the
@@ -97,7 +109,7 @@ pub(in super::super) fn ended<'a, N: Native>(
     // hold it as the stop's time.
     let (tokens, at) = (writer.tokens(), pace.now());
     let mut out = Vec::with_capacity(tokens.len());
-    let mut unclean = None;
+    let (mut unclean, mut lost) = (None, false);
     let note = if tokens.is_empty() {
         // The table may still own a reservation command that passed its deadline, which the shared stop ends.
         if let Err(error) = connect::stop_table(table, registration, STOP).map(drop) {
@@ -109,6 +121,8 @@ pub(in super::super) fn ended<'a, N: Native>(
         let note = match stop_outstanding(&mut table, arena, &mut out, patient) {
             Ok(stopped) => {
                 check_stopped(&stopped, &tokens);
+                // The stopped table answers from its own record and calls no driver.
+                lost = table.lost();
                 let proof = stopped.reports.last().expect("a proving register read");
                 let (cc, csts) = (proof.cc, proof.csts);
                 format!(
@@ -150,6 +164,11 @@ pub(in super::super) fn ended<'a, N: Native>(
     trial.notes.push((at, note));
     if let Err(fault) = writer.stopped(out, at) {
         trial.fault.get_or_insert(fault);
+    }
+    // The writes with no end are no witness over a table that read a loss, so a meeting that would count the
+    // trial gives it the fault; one that reads `apart` keeps its word.
+    if lost && !writer.apart() {
+        trial.fault.get_or_insert(LOST.to_owned());
     }
     trial.writes = Some(writer);
     let Some(stop) = unclean else {
@@ -205,6 +224,7 @@ pub(in super::super) fn tapped(side: &Side<'_>, pace: &Wall, trial: &mut Trial, 
 }
 
 pub(in super::super) fn restart() {
+    start_alone();
     let (lock, env) = bound();
     assert!(
         connect::file_size_signal_blocked(),
@@ -311,5 +331,9 @@ pub(in super::super) fn restart() {
     if let Some(fault) = retained {
         panic!("{fault}");
     }
-    finish(env, guard, clean);
+    // This form's end has no one stop whose watchdog could cover the finish: none where the last trial ended
+    // behind its earlier incarnation's own stop or at a successor's registration that failed and kept nothing,
+    // and else the successor's or the failed release's. The finish runs under one of its own.
+    let watchdog = Watchdog::arm(STOP, Arc::new(Unreachable)).unwrap();
+    finish(env, watchdog, guard, clean);
 }

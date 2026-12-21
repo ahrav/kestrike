@@ -331,8 +331,8 @@ labels! {
         /// pair of the host. A deposed owner's pair on the same volume reads as standby until a fence drops it. The
         /// role reports enrollment: the shard record's named standby, which alone holds takeover authority, and any
         /// other enrolled host both read as standby. A waiting process's entry reads standby only on a volume whose
-        /// record reads neither retired nor deleted, for an enrolled pair whose live attach binds the waiting host's
-        /// instance or none.
+        /// record reads neither retired nor deleted and names no other shard than the shard record's, for an enrolled
+        /// pair whose live attach binds the waiting host's instance or none.
         Standby,
         /// The shard record names the volume and host as its spare.
         Replacement,
@@ -468,8 +468,11 @@ labels! {
 
 labels! {
     /// The check that refused the last recovery attempt: one label per top-level check variant of the restart, the
-    /// takeover and the fresh first acquisition, a variant name the sequences share reading as one label. The
-    /// restart's `Lineage` refusals read `RecordedHolder`, the hold they share with a recorded holder.
+    /// takeover and the fresh first acquisition, a variant name the sequences share reading as one label. Three
+    /// kinds of variant read another label than their name's. The restart's `Lineage` refusals read
+    /// `RecordedHolder`, the hold they share with a recorded holder. The `Reach` of the restart and of the fresh first
+    /// acquisition reads `Records`. The fresh first acquisition's `PageCap` reads `Fencing`, the label of the fence's
+    /// refusal of the same page cap.
     RecoveryCheck, CHECKS, [
         Records, Deposed, RecordedHolder, Unheld, Fresh, Volume, Exhausted, SuffixOnly, Local, Driver, Ready,
         HostId, FirstReport, NotHolding, Unobserved, Bump, Preempt, SecondReport, NotSole, Coverage, Stale,

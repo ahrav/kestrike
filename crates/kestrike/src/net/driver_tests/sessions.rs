@@ -360,7 +360,7 @@ fn the_policys_two_values_are_refused_at_their_bounds() {
             silence_floor_us: floor,
         };
         let config = DriverConfig {
-            client,
+            clients: &[client],
             policy,
             ..config()
         };
@@ -621,7 +621,7 @@ fn a_short_wait_ends_under_a_long_put(ahead: usize) {
         );
         scene.drain();
         assert_eq!(
-            (scene.driver.session_generation(), scene.hellos.len()),
+            (scene.driver.session_generation(0), scene.hellos.len()),
             sessions,
             "the sessions and the HELLOs behind the deadline's turn"
         );
@@ -686,7 +686,7 @@ fn relaunch(scene: &mut Scene<'_, '_>, puts_alone: bool, wait_us: u64, failed: u
     if failed == 0 {
         scene.launch();
     }
-    let before = (scene.hellos.len(), scene.driver.session_generation());
+    let before = (scene.hellos.len(), scene.driver.session_generation(0));
     let (timed_out, begun) = (
         scene.driver.counters().fetch.outcomes.timed_out,
         scene.begins.len(),
@@ -777,7 +777,7 @@ fn the_driver_serves_after_each_of_two_relaunches(puts_alone: bool) {
         );
         serve(&mut scene, 3, puts_alone);
         scene.drain();
-        assert_eq!(scene.driver.session_generation(), 3);
+        assert_eq!(scene.driver.session_generation(0), 3);
     });
 }
 
@@ -956,7 +956,7 @@ fn invalidates_alone_behind_an_owners_relaunch_open_no_session_and_a_get_of_thei
         let read = |scene: &Scene<'_, '_>| {
             (
                 scene.driver.record().standing,
-                scene.driver.session_generation(),
+                scene.driver.session_generation(0),
                 scene.driver.client().state(),
                 scene.hellos.len(),
             )
@@ -1046,7 +1046,7 @@ fn a_sent_get_is_cancelled_behind_a_relaunch_in_place() {
         let read = |scene: &Scene<'_, '_>| {
             (
                 scene.driver.record().standing,
-                scene.driver.session_generation(),
+                scene.driver.session_generation(0),
                 scene.driver.client().state(),
                 scene.hellos.len(),
             )
@@ -1315,7 +1315,7 @@ fn an_abandoned_opening_leaves_the_standing_session_and_no_late_reply_reopens_it
             scene.round();
             assert!(failed(&scene), "no reply reopens the abandoned opening");
         }
-        assert_eq!(scene.driver.session_generation(), 1);
+        assert_eq!(scene.driver.session_generation(0), 1);
         assert_eq!(scene.allocated, 0, "no driver call allocated");
     });
 }
@@ -1422,7 +1422,7 @@ fn an_earlier_session_serves_through_the_backoff_and_the_scheduled_opening_repla
             let read = |scene: &Scene<'_, '_>| {
                 (
                     scene.driver.record().standing,
-                    scene.driver.session_generation(),
+                    scene.driver.session_generation(0),
                     state(scene),
                 )
             };
@@ -1442,7 +1442,7 @@ fn an_earlier_session_serves_through_the_backoff_and_the_scheduled_opening_repla
             let first = scene.submit(key(3), asked, &[], 400_000);
             let second = scene.submit(key(3), asked, &[], 400_000);
             let mut ready_us = 0;
-            while scene.driver.session_generation() == 1 {
+            while scene.driver.session_generation(0) == 1 {
                 assert!(
                     scene.now() < next_open_us + OPEN_US,
                     "the scheduled opening brought no session"
@@ -1493,7 +1493,7 @@ fn an_earlier_session_serves_through_the_backoff_and_the_scheduled_opening_repla
             assert_eq!(
                 (
                     scene.begins.len() - begun,
-                    scene.driver.session_generation()
+                    scene.driver.session_generation(0)
                 ),
                 (2, 2),
                 "the long put was sent once, and the put behind the READY once"
@@ -1676,7 +1676,7 @@ fn an_opening_the_session_table_refuses_fails_in_the_next_turn_and_backs_off() {
             "the next opening is refused alike and backs off two opening times"
         );
         assert_eq!(
-            (scene.hellos.len(), scene.driver.session_generation()),
+            (scene.hellos.len(), scene.driver.session_generation(0)),
             (1, 1),
             "no HELLO left beside the first session's"
         );
@@ -1746,6 +1746,15 @@ fn a_put_its_session_ends_inside_a_turns_offers_sets_the_silence_deadline_in_tha
             (ended.outcome, ended.decided_us),
             (Outcome::Unknown, now),
             "its session ended a put whose BEGIN had left"
+        );
+        // The engine's observer behind that ending: the spent send sequence took the session out of the engine's session table, so the observer reads no active session, while the engine's state still reads `Active` and its count of activating READYs stands at one.
+        let seen = (scene.driver.peers().next())
+            .expect("the one endpoint's row")
+            .session;
+        assert_eq!(
+            (seen.state, seen.activations, seen.active),
+            (SessionState::Active, 1, None),
+            "the observer behind a spent send sequence"
         );
         let admitted_us = ended.admitted_us.expect("the engine admitted the put");
         let silent = Standing::Up {
@@ -1901,7 +1910,7 @@ fn a_request_admitted_at_the_generations_last_value_shows_the_policy_nothing() {
                 assert_eq!(
                     (
                         scene.driver.record().standing,
-                        scene.driver.session_generation()
+                        scene.driver.session_generation(0)
                     ),
                     (Standing::Up { silence_us: None }, u64::MAX),
                     "a get of the session before opened a session from generation {generation}"
@@ -1987,7 +1996,7 @@ fn stray_deliveries(scene: &Scene<'_, '_>, logged: usize) -> Vec<u64> {
 fn reads(scene: &Scene<'_, '_>) -> (Standing, u64, SessionState, usize) {
     (
         scene.driver.record().standing,
-        scene.driver.session_generation(),
+        scene.driver.session_generation(0),
         scene.driver.client().state(),
         scene.hellos.len(),
     )
@@ -2066,11 +2075,11 @@ fn a_driver_behind_a_relaunch_in_place_opens_again_under_datagrams_its_client_dr
             "premise: the route bound the earlier session's tenure until the opening"
         );
         let heal_us = ended.decided_us + POLICY.silence_floor_us + 2 * OPEN_US;
-        while scene.driver.session_generation() == 1 && scene.now() <= heal_us {
+        while scene.driver.session_generation(0) == 1 && scene.now() <= heal_us {
             scene.round();
         }
         assert_eq!(
-            scene.driver.session_generation(),
+            scene.driver.session_generation(0),
             2,
             "the READY starts the next generation within the floor and two opening times of the get's end"
         );
@@ -2087,7 +2096,7 @@ fn a_driver_behind_a_relaunch_in_place_opens_again_under_datagrams_its_client_dr
         );
         scene.drain();
         assert_eq!(
-            (scene.driver.session_generation(), scene.hellos.len()),
+            (scene.driver.session_generation(0), scene.hellos.len()),
             (2, 2),
             "one HELLO opened the one session that healed the client"
         );
@@ -2171,7 +2180,7 @@ fn a_deadline_stands_under_dropped_datagrams_and_the_owners_datagram_clears_it()
         );
         scene.drain();
         assert_eq!(
-            (scene.driver.session_generation(), scene.hellos.len()),
+            (scene.driver.session_generation(0), scene.hellos.len()),
             (1, 1),
             "no session opened behind the first"
         );
@@ -2352,7 +2361,7 @@ pub(super) fn owner_epoch(scene: &Scene<'_, '_>) -> Option<u64> {
 fn late(scene: &Scene<'_, '_>, first_epoch: Option<u64>) -> Late {
     let owner = scene.owner.as_ref().expect("an owner stands");
     Late {
-        generation: scene.driver.session_generation(),
+        generation: scene.driver.session_generation(0),
         first_epoch,
         client_epoch: scene.driver.client().session_epoch(),
         owner_epoch: owner_epoch(scene),
@@ -2391,7 +2400,7 @@ fn an_opening_over_a_late_link(rounds: u64, sizes: Sizes) -> (Late, Opened) {
         for _ in 0..20 * OPEN_US / ROUND_US {
             scene.round();
             let down = matches!(scene.driver.record().standing, Standing::Down { .. });
-            failed_first |= scene.driver.session_generation() == 1
+            failed_first |= scene.driver.session_generation(0) == 1
                 && (down || scene.driver.client().state() == SessionState::Failed);
         }
         let hellos = scene.hellos.len() - sent;
@@ -2474,7 +2483,7 @@ fn a_handshake_whose_four_flights_fit_the_opening_time_opens_one_session_at_both
         let failed = std::cell::Cell::new(0);
         rounds_until(&mut scene, 2 * OPEN_US / ROUND_US, |scene| {
             failed.set(failed.get().max(scene.driver.record().failed));
-            scene.driver.session_generation() == 2
+            scene.driver.session_generation(0) == 2
         });
         let left = late(&scene, first_epoch);
         assert_eq!(
@@ -2617,14 +2626,14 @@ fn readys_held(sizes: Sizes, lost: u32, rounds: u64) -> Held {
         scene.driver.lose_session(now);
         let backoff = std::cell::Cell::new(None);
         rounds_until(&mut scene, rounds + confirm_span_rounds(), |scene| {
-            let failed = scene.driver.session_generation() == 1
+            let failed = scene.driver.session_generation(0) == 1
                 && scene.driver.client().state() == SessionState::Failed;
             if let (true, None, Standing::Down { next_open_us }) =
                 (failed, backoff.get(), scene.driver.record().standing)
             {
                 backoff.set(Some(next_open_us));
             }
-            scene.driver.session_generation() == 2
+            scene.driver.session_generation(0) == 2
                 || refused(scene) - before == u64::from(train - lost)
         });
         left = Some(Held {
@@ -2835,7 +2844,7 @@ fn one_short_wait_over_a_late_link_opens_a_session_that_serves() {
             let again = scene.submit(key(1), Request::Get, &[], 60_000);
             let ended = scene.end(again, 700);
             assert_eq!(
-                (ended.outcome, scene.driver.session_generation()),
+                (ended.outcome, scene.driver.session_generation(0)),
                 (Outcome::Complete, 2),
                 "the get the first session served is served by the second"
             );
