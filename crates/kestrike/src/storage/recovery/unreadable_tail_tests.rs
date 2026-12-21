@@ -373,10 +373,19 @@ fn the_decode_gives_the_replay_a_marked_block_as_unreadable_and_any_other_failed
 }
 
 #[test]
-fn a_block_that_a_completed_read_returned_stays_unread_when_its_second_read_is_unreadable() {
+fn a_block_that_a_completed_read_returned_stays_unread_behind_an_unreadable_second_read_unless_the_third_returns_the_first_s_bytes()
+ {
     let (_, units, written) = removals(2);
     let followed = [suffix(0, 0, 5), suffix(5, 5, 6)];
-    for first in [zeros(), chunk_torn(&written[1]).to_vec()] {
+    let torn = chunk_torn(&written[1]).to_vec();
+    for (first, third) in [
+        (zeros(), torn.clone()),
+        (torn.clone(), zeros()),
+        (zeros(), zeros()),
+        (torn.clone(), torn.clone()),
+    ] {
+        let returned = first == third;
+        let what = format!("the third read returns the first's bytes: {returned}");
         let mut decode = chain_decode(&units, &followed);
         feed(&mut decode, 0, &written[0][..]);
         feed(&mut decode, 1, &first);
@@ -387,17 +396,66 @@ fn a_block_that_a_completed_read_returned_stays_unread_when_its_second_read_is_u
         assert_eq!(decode.take_reread(true), Some(again));
         decode.unreadable(1);
         feed(&mut decode, 1, &[]);
-        confirm_holes(&mut decode);
-        assert!(decode.done());
+        let (mut rounds, mut thirds) = (0, 0);
+        while let Some(Reread::Blocks { lsn, count }) = decode.take_reread(true) {
+            assert_eq!(count, 1, "each block is its own read");
+            let bytes = if lsn == 1 { third.clone() } else { zeros() };
+            thirds += usize::from(lsn == 1);
+            feed(&mut decode, lsn, &bytes);
+            rounds += 1;
+        }
+        assert!(rounds <= CONFIRM_ROUNDS, "{what}: {rounds}");
+        assert_eq!(thirds, 1, "{what}: the load reads block 1 a third time");
+        assert!(decode.done(), "{what}");
         let load = decode.finish().expect("no helper failed");
+        let unread: &[u64] = if returned { &[] } else { &[1] };
         assert_eq!(
             (
                 &load.suffix.unread[..],
                 &load.suffix.followed_unreadable[..]
             ),
-            (&[1][..], &[][..])
+            (unread, &[][..]),
+            "{what}"
         );
-        assert!(!load.installable());
+        let tail = load.suffix.tails.iter().any(|hole| hole.lsn == 1);
+        assert!(
+            tail,
+            "{what}: block 1 is the first hole of its suffix and its class is the tail"
+        );
+        assert_eq!(load.installable(), returned, "{what}");
+    }
+}
+
+#[test]
+fn a_unit_absent_from_the_first_issue_gives_a_third_read_no_bytes_to_agree_with() {
+    let (_, units, written) = removals(2);
+    let ancestry = [suffix(0, 0, 2)];
+    let (torn, later) = (chunk_torn(&written[0]), chunk_torn(&written[1]));
+    let read = Reread::Blocks { lsn: 0, count: 2 };
+    for (absent, unread) in [(0b10, &[1][..]), (0, &[][..])] {
+        let what = format!("absent mask {absent:#b} in the first issue");
+        let mut decode = chain_decode(&units, &ancestry);
+        let issues = [
+            ([&torn[..], &zeros()[..]].concat(), absent),
+            ([&torn[..], &later[..]].concat(), 0),
+            ([&torn[..], &zeros()[..]].concat(), 0),
+        ];
+        for (at, (bytes, absent)) in issues.into_iter().enumerate() {
+            if at > 0 {
+                assert_eq!(decode.take_reread(true), Some(read), "{what}: issue {at}");
+            }
+            decode.blocks_absent(0, 2, bytes, absent);
+            super::checkpoint_tests::settle(&mut decode, None);
+        }
+        assert_eq!(
+            decode.take_reread(true),
+            None,
+            "{what}: three issues settle"
+        );
+        assert!(decode.done(), "{what}");
+        let load = decode.finish().expect("no helper failed");
+        assert_eq!(&load.suffix.unread[..], unread, "{what}");
+        assert_eq!(load.installable(), unread.is_empty(), "{what}");
     }
 }
 
