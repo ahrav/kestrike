@@ -689,6 +689,43 @@ fn a_stop_ahead_of_the_first_publish_refuses_the_open_and_stops_the_driver_once(
     assert_eq!(shard_record(&setup).checkpoint, None);
 }
 
+/// A restart over a shard record that names no checkpoint seeds nothing and opens cold, and its start's record
+/// states the open as the cause of its first Publish: the word follows the record's `checkpoint_named` and not
+/// what the start seeded.
+#[test]
+fn a_restart_over_a_record_that_names_no_checkpoint_states_the_open_as_its_first_publish_s_cause() {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let run = Run {
+        stopped: true,
+        ..Run::of(1)
+    };
+    let first = tenured_by(&mut rig, &mut doubled, &setup, run);
+    assert_eq!(
+        (first.open, &first.stopped),
+        (Opened::Refused, &Stopped::Clean),
+        "{first:?}"
+    );
+    assert_eq!(shard_record(&setup).checkpoint, None);
+
+    let second = tenured_by(&mut rig, &mut doubled, &setup, Run::of(2));
+    assert_eq!(
+        (second.open, second.code.as_str(), &second.stopped),
+        (Opened::Cold, "opened cold", &Stopped::Clean),
+        "{second:?}"
+    );
+    let start = record(&setup, "cell-gated.2");
+    assert_eq!(
+        (&start["checkpoint_named"], &start["seeded"]),
+        (&false.into(), &serde_json::json!([])),
+        "{start}"
+    );
+    assert_eq!(start["first_publish"]["cause"], "cold-open", "{start}");
+    assert!(start["first_publish"]["turn_us"].is_u64(), "{start}");
+}
+
 fn refused_with_no_driver(setup: &Setup, run: Run<'_>, code: &str) -> Tenured {
     let arena = shape().arena(TestPlatform::heap(4096));
     let (mut rig, drivers) = rig(&arena);
