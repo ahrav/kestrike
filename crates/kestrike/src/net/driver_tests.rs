@@ -280,13 +280,18 @@ fn scene_of(
     };
     let (storage, buffers) = build();
     let later: Vec<_> = (0..spares).map(|_| build()).collect();
+    // The owner's packet arena and the uploader's, which stand ahead of every pool, link end and owner that borrows them and are unmapped at the scene's end.
+    let owner_packets = test_arena(8 + 24.max(puts * asked.put.window), 16_384);
+    let upload_packets = (sizes.uploader).then(|| test_arena(32, 16_384));
     // Declared behind every arena a device of the scene stands over, so each device's pending commands are dropped ahead of its arena.
     let controls = super::put_tests::Controls::default();
-    let owner_receive = super::packet::test_pool(8 + 24.max(puts * asked.put.window), 8).unwrap();
+    let owner_receive =
+        PacketPool::new(&owner_packets, crate::storage::PoolKind::PacketReceive, 8).unwrap();
     // The uploader's receive pool, its source arena and its release set, which stand ahead of every link end of the scene.
-    let upload_memory = (sizes.uploader).then(|| {
+    let upload_memory = upload_packets.as_ref().map(|packets| {
         let releases = Releases::new(client_config(1).caps.slots, &mut EngineBudget::new(1 << 20));
-        (pool(), arena(2), releases.unwrap())
+        let receive = PacketPool::new(packets, crate::storage::PoolKind::PacketReceive, 8);
+        (receive.unwrap(), arena(2), releases.unwrap())
     });
     let shape = EndpointConfig {
         request_slots: asked.caps.slots,
