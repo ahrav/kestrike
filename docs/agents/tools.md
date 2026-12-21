@@ -608,15 +608,27 @@ that lays `over` into the head the recorder printed, which `over.step` names. Th
 starts on a commit of the overlay tree, where its own check of a clean checkout passes, and the last
 step sets `commit` back to the base. The judge's program starts on the overlay as changes in the
 base's worktree, with its one assertion of a clean worktree replaced by `pass`: the step before it
-checks that `git status` lists the overlay's paths, the registry and the loss family's files alone,
-each path's blob and the registry's SHA-256. The loss family's files stand in that tree beside the
+checks that `git status` lists the overlay's paths, the registry, the loss family's files, the
+watchdog family's two files and the session family's two files alone, each path's blob and the
+registry's SHA-256. The loss family's
+files stand in that tree beside the
 overlay, as the header's `note` states them: `quint/loss.qnt` and its 118 traces as the commit that
 holds the rows holds them, and the loss check program as the base's text with the declarations of
-`crates/kestrike-tools/src/quint_check/loss.rs` entered by hand. The case
+`crates/kestrike-tools/src/quint_check/loss.rs` entered by hand. The watchdog family's two files
+stand beside them: `quint/watchdog.qnt` as the commit that holds the rows holds it, and the watchdog
+check program as the base's text with the outcome that
+`crates/kestrike-tools/src/quint_check/watchdog.rs` states for the directed run
+`watchdog-run-disarm-then-rearm` entered by hand. The session family's two files stand beside
+them as well: `quint/session.qnt` as the commit that holds the rows holds it, and the runner
+`quint/check.py` as the base's text with the mutation that
+`crates/kestrike-tools/src/quint_check/session_cases.rs` declares for
+`mutant-ready-skips-pending` entered by hand; the header's `runner` names the base's blob of the
+runner. The case
 `a_head_whose_over_or_command_disagrees_with_its_base_blobs_or_registry_is_refused` of
 `tests/judge_quint_replay.rs` builds its `command` from the header's own commit, `over`, registry
-path and registry digest, and from `LOSS_MODEL`, `LOSS_CHECK` and `LOSS_TRACES` of its module, which
-name those files with the blob of the model and of the check program. The case
+path and registry digest, and from `LOSS_MODEL`, `LOSS_CHECK`, `LOSS_TRACES`, `WATCHDOG_MODEL`,
+`WATCHDOG_CHECK`, `SESSION_MODEL` and `SESSION_RUNNER` of its module, which name those files with
+the blob of each model, of each check program and of the runner. The case
 `a_head_whose_over_or_command_disagrees_with_its_base_or_blobs_is_refused` of
 `tests/quint_replay_report/controls.rs` builds its `command` from the header's own commit and
 `over`, and compares `over.blobs` with the header's own `blobs`, a member the judge's header does

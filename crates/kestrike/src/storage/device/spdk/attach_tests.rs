@@ -220,7 +220,7 @@ pub(super) fn configure_binding<'l>(
             config,
             Some(limits),
             Some(own()),
-            registration,
+            (registration, None),
         )
     }
 }
@@ -888,6 +888,7 @@ pub(crate) enum Live {
     Nmic1,
     NoQpair,
     DetachRefused,
+    Unconnected,
 }
 
 pub(crate) fn recorded_attach(
@@ -898,7 +899,9 @@ pub(crate) fn recorded_attach(
     let recorded = RECORDED[row];
     let setup = recorded_setup(&recorded, bdf);
     let scripted = match live {
-        Live::Recorded | Live::DetachRefused | Live::Nmic1 | Live::NoQpair => recorded,
+        Live::Recorded | Live::DetachRefused | Live::Nmic1 | Live::NoQpair | Live::Unconnected => {
+            recorded
+        }
         Live::Serial(serial) => Recorded { serial, ..recorded },
         Live::VolatileCache => Recorded {
             fields: Fields {
@@ -930,6 +933,9 @@ pub(crate) fn recorded_attach(
         SCRIPT.with_borrow_mut(|script| script.detach.push_back(-libc::ENOMEM));
     }
     assert!(attached().remove(bdf));
+    if let Live::Unconnected = live {
+        SCRIPT.with_borrow_mut(|script| script.controller = None);
+    }
     setup
 }
 
@@ -2854,6 +2860,34 @@ fn attach_refusal(setup: &crate::bind::authority_tests::Setup) -> Option<SpdkAtt
         crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap(),
     )
     .err()
+}
+
+#[test]
+fn a_test_s_write_of_its_identify_fixtures_during_a_paused_call_leaves_the_attach_as_an_unpaused_one()
+ {
+    let attach = |bdf: &'static str, paused: Option<super::disk_tests::Paused>| {
+        std::thread::spawn(move || {
+            let setup = recorded_attach(0, Live::Recorded, bdf);
+            if let Some(paused) = paused {
+                Scripted::entering(Call::Pci, paused);
+            }
+            (attach_refusal(&setup), calls())
+        })
+    };
+    let plain = attach("0000:ae:0d.0", None).join().unwrap();
+    let (pause, paused) = super::disk_tests::pause();
+    let attaching = attach("0000:ae:0d.1", Some(paused));
+    pause.entered();
+    SCRIPT.with_borrow_mut(|script| {
+        script.controller = None;
+        script.namespace_data = None;
+    });
+    assert_eq!(calls(), [], "this thread's script logged no call");
+    pause.resume();
+    let (refusal, log) = attaching.join().unwrap();
+    assert_eq!((&refusal, &log), (&plain.0, &plain.1));
+    let at = log.iter().position(|call| *call == Call::Pci).unwrap();
+    assert!(log[at + 1..].contains(&Call::NamespaceData), "{log:?}");
 }
 
 #[test]
