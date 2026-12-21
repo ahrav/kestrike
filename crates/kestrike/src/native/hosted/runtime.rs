@@ -431,6 +431,104 @@ pub(super) fn native(config: &Config) -> Result<Rig<bringup::Native, LinuxPlatfo
 ///
 /// The process that calls this owns the runtime: from this call until the process exits it is not to be forked, and every other process a service needs is created before it. Where a refused start's release is held, the process keeps the memory of the held stage and of every stage behind it, and where a port's stop stays unproven the supervisor holds the polling thread, so this call does not return. A hold with the port's stop unproven leaves memory the device may still reach, and the process is to stay alive until the host or the device is confirmed contained from outside; a release held behind the port's proven stop, which its stages show by the registration's undo among them, leaves the device stopped and binds the process to nothing but that memory.
 ///
+/// # A first program
+///
+/// A service's whole use of the runtime, written from outside the crate as a service writes it: one configuration, the start, one get and the stop. Its configuration passes every check of `config` and names a mappings' directory that does not stand, so the start is refused as `Config`, naming `mappings`, ahead of any native step: the answer a start gives on a host whose network device `kestrike-bind` has not bound. So the program runs as an ordinary user on a host with no bound device, where the lines behind the refusal are compiled only. The values are an example held to those checks alone; `docs/agents/hosted-client.md` states each field.
+///
+/// ```
+/// use std::net::Ipv4Addr;
+/// use std::path::PathBuf;
+/// use std::time::Duration;
+///
+/// use kestrike::native::DmaPolicy;
+/// use kestrike::native::hosted::{
+///     Config, ConfigError, Dataplane, Outcome, PrincipalKey, StartError, Taken, start,
+/// };
+/// use kestrike::net::{Caps, ClientConfig, FetchConfig, UploadConfig};
+/// use kestrike::storage::{HugepageSize, NodeMask, PoolKind, PoolSpec};
+///
+/// let pool = |kind, count, buffer_len| PoolSpec { kind, count, buffer_len };
+/// // One client for the one peer, under the runtime's principal.
+/// let client = ClientConfig {
+///     endpoint: 1,
+///     principal: 7,
+///     caps: Caps { slots: 64, window: 64 },
+///     fetch: FetchConfig {
+///         retry_us: FetchConfig::DEFAULT_RETRY_US,
+///         attempts: FetchConfig::DEFAULT_ATTEMPTS,
+///         window: 64,
+///         // At least the fetch window, and at most the receive pool's count less the reserve.
+///         boxes: 256,
+///     },
+///     upload: UploadConfig { retry_us: 10_000, attempts: 5 },
+///     bootstrap_retry_us: 10_000,
+///     // Above the engine's CONFIRM repeats.
+///     bootstrap_attempts: 5,
+///     // 1 through 64, and at most the reserve.
+///     batch: 8,
+/// };
+/// let config = Config {
+///     dataplane: Dataplane {
+///         // Nine pages of 2 MiB. A hosted client puts, so the arena holds a `ReadResponse` buffer of at least one fragment.
+///         pools: vec![
+///             pool(PoolKind::ReadResponse, 1, 16_384),
+///             pool(PoolKind::PacketReceive, 1_024, 16_384),
+///             pool(PoolKind::PacketHeader, 508, 4_096),
+///         ],
+///         page: HugepageSize::TwoMiB,
+///         nodes: NodeMask::from_nodes(&[0]).expect("node 0 is a node"),
+///         // Below the receive pool's count, and at least the started port's receive ring plus the client's batch.
+///         reserve: 600,
+///         descriptors: 256,
+///         batch: 8,
+///         port: 9_000,
+///         hugepage_dir: PathBuf::from("/dev/hugepages"),
+///         dma: DmaPolicy { allow_no_iommu: false },
+///         recovery: Duration::from_secs(30),
+///         teardown: Duration::from_secs(60),
+///         peers: vec![(Ipv4Addr::new(10, 0, 2, 7), 9_000)],
+///         engine_bytes: 64 << 20,
+///     },
+///     // A service names the `mappings` file of the state directory `kestrike-bind` wrote for the host's network device.
+///     mappings: PathBuf::from("/nonexistent/kestrike/mappings"),
+///     principal: 7,
+///     key: PrincipalKey::from_bytes([0x5a; 32]),
+///     key_epoch: 1,
+///     clients: vec![client],
+///     // At least the client's request slots.
+///     entries: 64,
+///     metadata_cap: 1_024,
+///     body_cap: 65_536,
+///     idle_sleep_us: 0,
+///     // At least the client's opening time, its bootstrap resends and one more each one retry time apart.
+///     backoff_ceiling_us: 1_000_000,
+///     // At least the larger retry interval of the client's fetch and upload.
+///     silence_floor_us: 1_000_000,
+/// };
+///
+/// let runtime = match start(config) {
+///     Ok(runtime) => runtime,
+///     Err(StartError::Config(ConfigError::Mappings(cause))) => {
+///         println!("no bound device: {cause}");
+///         return;
+///     }
+///     Err(refused) => panic!("{refused:?}"),
+/// };
+///
+/// let handle = runtime.handle();
+/// let now = handle.now_us();
+/// let deadline = now.checked_add(1_000_000).expect("an instant on the runtime's clock");
+/// let submitted = handle.get([0x11; 32], now, deadline).expect("an idle table holds a free entry");
+/// match handle.wait(submitted.ticket) {
+///     Taken::Done(completion) => match completion.outcome() {
+///         Outcome::Complete => println!("{} bytes", completion.bytes().len()),
+///         other => println!("{other:?}, status {:?}", completion.status()),
+///     },
+///     Taken::Pending | Taken::Gone => unreachable!("a wait answers a held ticket with its completion"),
+/// }
+/// println!("{:?}", runtime.stop());
+/// ```
+///
 /// # Errors
 ///
 /// `Config` ahead of any native step; `Started` for a second start in the process, also behind a stop; `Stage` for a stage that refused, behind the thread's join and the release.
