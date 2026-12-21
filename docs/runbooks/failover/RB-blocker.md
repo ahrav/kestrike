@@ -781,9 +781,10 @@ The drop is issued exactly when all of these hold (`decide` and `fall_back`, mod
   the second read verifies, the load goes on with those bytes. A unit whose second read fails another check,
   fails on other bytes or returns fewer bytes counts as unread and holds. A block whose second read fails a
   check on other bytes than its first read's has its read issued a third time: the block takes its class where
-  the second and third reads fail a check of the same kind and agree on whether the block verifies under the
-  other block-write encoding, and it loads where the third read verifies. It counts as unread and holds where
-  the third read fails a check of another kind, and where no round of `CONFIRM_ROUNDS` is left for the third
+  the third read returns the second read's bytes, or where both fail the header's magic check, as reads of a
+  block that was never written do, and it loads where the third read verifies. It counts as unread and holds
+  where the second and third reads fail on other bytes, where a read verified the block and its third read
+  fails, and where no round of `CONFIRM_ROUNDS` is left for the third
   read; a first hole in a read issued once behind the last round counts as unread as well
   (CONFIRM-BEFORE-COUNT in `storage/recovery/checkpoint.rs`). The class of a first hole at or above its
   suffix's certified end, damage or tail, rests on one read of each block behind it. The tenure's recovery line
