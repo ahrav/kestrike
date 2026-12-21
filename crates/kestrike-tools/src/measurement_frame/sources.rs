@@ -18,6 +18,12 @@ use crate::json::{Object, Value};
 use crate::paths;
 use crate::text::{Text, text};
 
+/// This item names `crate::ownership::execute_access`, so the function counts as used in every
+/// build of the crate and the lints pass over the file that defines it. Nothing calls it through
+/// the item, which leaves with the function.
+#[cfg(target_os = "linux")]
+const _: fn(&std::path::Path) -> std::io::Result<()> = crate::ownership::execute_access;
+
 /// The answer [`classed`] gives for an anchor. Each member but `Production` holds the problem
 /// [`resolve`] returns for that anchor.
 ///
