@@ -6,7 +6,8 @@
 //! build configuration: `plan` computes the SHA-256 of the workload file's bytes for the plan's
 //! last line, and `dry` reads this build's `cfg!(debug_assertions)` for the samples header,
 //! states for the header's `patches` that this tool links no native install, and computes the
-//! SHA-256 of the samples file it closed for its one line on standard output.
+//! SHA-256 of the bytes the driver wrote into the samples file, which it holds the file to at
+//! one read, for its one line on standard output.
 //!
 //! `run` returns the exit status: 0 where the plan is printed, or the samples file closed and
 //! its digest line is printed; 1 where the driver stopped ahead of the closing line, the samples
@@ -15,6 +16,7 @@
 //! cannot be caught. A run that exits 2 prints nothing on standard output and creates no file,
 //! and a dry run prints its line at exit 0 alone, short of a line that is not printed whole.
 
+use std::cmp::Ordering;
 use std::ffi::{OsStr, OsString};
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufWriter, Read, Seek, Write};
@@ -176,30 +178,64 @@ pub(super) fn dried<C: Client>(
         .mode(0o644)
         .open(samples);
     let file = created.map_err(|error| (2, format!("{samples:?}: {error}")))?;
-    dried_into(client, tape, file, samples)
+    dried_into(client, tape, file, samples, || ())
+}
+
+/// A writer that counts and hashes the bytes `out` accepts: what the run wrote into its
+/// samples file, whatever the file holds later.
+struct Taken<W> {
+    out: W,
+    count: u64,
+    hash: Sha256,
+}
+
+impl<W: Write> Write for Taken<W> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let taken = self.out.write(bytes)?;
+        self.hash.update(&bytes[..taken]);
+        self.count += taken as u64;
+        Ok(taken)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.out.flush()
+    }
 }
 
 /// Runs the driver on `client` into `file`, the samples file of the run, open for reading and
 /// writing, with this build's word on debug assertions and no patch set for the header: this
-/// tool links no native install. Behind a run that closed it syncs the file's data, reads the
-/// file from its start through `file`, closes `file` and returns the one line of a dry run's
-/// standard output: `samples_sha256`, a space, the SHA-256 of the bytes read and a line feed.
-/// The digest is of the file the run wrote, whatever entry stands by then at `samples`, the
-/// path that a reason names.
+/// tool links no native install. The run's writer counts and hashes the bytes `file` accepts.
+/// Behind a run that closed it syncs the file's data, runs `synced`, reads the file from its
+/// start through `file`, at the most one byte past that count, closes `file` and returns the
+/// one line of a dry run's standard output: `samples_sha256`, a space, the SHA-256 of the
+/// bytes the run wrote and a line feed. The line is given only where the bytes read are those
+/// bytes, by their count and their SHA-256, so it states what the file held at that read,
+/// whatever entry stands by then at `samples`, the path that a reason names, and promises
+/// nothing of the file behind the read. `synced` is the command's step between the sync and
+/// the read, which does nothing.
 ///
 /// # Errors
 ///
 /// The exit status 1 and its reason, and no line: a driver's stop, with the file left as the
-/// driver wrote it, and a sync, a read or a close of the file that fails.
+/// driver wrote it, a sync, a read or a close of the file that fails, and a file that holds
+/// other bytes at its read than the run wrote, more or fewer among them, which is a file not
+/// read for its digest.
 pub(super) fn dried_into<C: Client>(
     client: &mut C,
     tape: &Tape,
     file: File,
     samples: &Path,
+    synced: impl FnOnce(),
 ) -> Result<String, (u8, String)> {
-    let out = BufWriter::new(&file);
+    let mut taken = Taken {
+        out: &file,
+        count: 0,
+        hash: Sha256::new(),
+    };
+    let out = BufWriter::new(&mut taken);
     let driven = drive(client, tape, cfg!(debug_assertions), None, out);
     driven.map_err(|stop| (1, stop.to_string()))?;
+    let (count, wrote) = (taken.count, hex(&taken.hash.finalize()));
     let failed = |step: &'static str| {
         move |error: io::Error| {
             (
@@ -211,24 +247,46 @@ pub(super) fn dried_into<C: Client>(
     // The sync and the close report a write that the kernel took from the driver and the file's
     // storage then refused.
     file.sync_data().map_err(failed("synced"))?;
-    let digest = digest(&file).map_err(failed("read for its digest"))?;
+    synced();
+    let read = digest(&file, count).map_err(failed("read for its digest"))?;
+    if read != wrote {
+        let other = format!("the file holds other bytes than the {count} the run wrote");
+        return Err(failed("read for its digest")(io::Error::other(other)));
+    }
     close(file).map_err(failed("closed"))?;
-    Ok(format!("samples_sha256 {digest}\n"))
+    Ok(format!("samples_sha256 {wrote}\n"))
 }
 
 /// The SHA-256 of the bytes of `file` from its start to its end, read through `file` in blocks
-/// of 64 KiB, in 64 lowercase hexadecimal digits.
-fn digest(mut file: &File) -> io::Result<String> {
+/// of 64 KiB, in 64 lowercase hexadecimal digits, where the file holds `count` bytes. The read
+/// ends one byte past `count`, which shows a longer file.
+///
+/// # Errors
+///
+/// A seek or a read that fails, and a file of more bytes than `count` or fewer.
+fn digest(mut file: &File, count: u64) -> io::Result<String> {
     file.rewind()?;
-    let (mut hash, mut block) = (Sha256::new(), vec![0; 1 << 16]);
+    let mut bounded = file.take(count.saturating_add(1));
+    let (mut hash, mut block, mut held) = (Sha256::new(), vec![0; 1 << 16], 0u64);
     loop {
-        match file.read(&mut block) {
-            Ok(0) => return Ok(hex(&hash.finalize())),
-            Ok(count) => hash.update(&block[..count]),
+        match bounded.read(&mut block) {
+            Ok(0) => break,
+            Ok(read) => {
+                hash.update(&block[..read]);
+                held += read as u64;
+            }
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
             Err(error) => return Err(error),
         }
     }
+    let other = match held.cmp(&count) {
+        Ordering::Equal => return Ok(hex(&hash.finalize())),
+        Ordering::Less => {
+            format!("the file holds {held} bytes, fewer than the {count} the run wrote")
+        }
+        Ordering::Greater => format!("the file holds more than the {count} bytes the run wrote"),
+    };
+    Err(io::Error::other(other))
 }
 
 /// Writes `text` to `out`, syncs the data of `out` through `sync` where `out` is a regular
