@@ -99,7 +99,7 @@ fn recorded_only(listing: Vec<Value>) -> Vec<Value> {
 fn the_listing_holds_the_frozen_listing_row_by_row() {
     use crate::python::hexdigest;
     use crate::quint_check::case_tests::{array, count, object, text};
-    use crate::quint_check::{recorded_tests, sweep_tests};
+    use crate::quint_check::{names_tests, recorded_tests, sweep_tests};
 
     const RECORD: &str = include_str!("sweep_listing_recorded.json");
     assert_eq!(hexdigest(RECORD.as_bytes()), LISTING_SHA256);
@@ -111,7 +111,12 @@ fn the_listing_holds_the_frozen_listing_row_by_row() {
     assert_eq!(projections.len(), 25);
     assert_eq!(digests.len(), 2723);
 
-    let listing = recorded_only(listed(top(), RUN_TABLE).unwrap());
+    let whole = recorded_only(listed(top(), RUN_TABLE).unwrap());
+    let listing: Vec<_> = whole
+        .iter()
+        .filter(|case| !names_tests::added(text_of(object(case), "name")))
+        .collect();
+    assert_eq!(whole.len(), listing.len() + names_tests::ADDED.len());
     let names: Vec<_> = listing
         .iter()
         .map(|case| text_of(object(case), "name"))
@@ -263,7 +268,10 @@ fn a_listing_of_named_cases_holds_the_frozen_rows_of_those_cases() {
     assert_eq!(listed, recorded);
 
     let fields = recorded_only(listed_fields(top()).unwrap());
-    assert_eq!(fields.len(), digests.len());
+    assert_eq!(
+        fields.len(),
+        digests.len() + crate::quint_check::names_tests::ADDED.len()
+    );
     for case in &named {
         let Value::Object(mut emptied) = case.clone() else {
             panic!("a listed case is an object");
