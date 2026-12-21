@@ -49,6 +49,8 @@ pub(super) struct Peer {
     fault: Option<Shard>,
     /// Whether this turn's poll took an activating READY.
     pub(super) activated: bool,
+    #[cfg(test)]
+    tripped: Option<(u64, u64)>,
 }
 
 /// The slots in configuration order and each endpoint's state.
@@ -72,6 +74,8 @@ impl Router {
                 admitted: false,
                 fault: None,
                 activated: false,
+                #[cfg(test)]
+                tripped: None,
             })
             .collect();
         for (at, slot) in slots.iter().enumerate() {
@@ -145,7 +149,27 @@ impl Router {
     }
 
     /// Whether `endpoint` holds its slot's fault, so that an offer passes it over.
-    pub(super) fn faulted(&self, endpoint: usize) -> bool {
+    pub(super) fn faulted(&mut self, endpoint: usize, now_us: u64) -> bool {
+        #[cfg(not(test))]
+        let _ = now_us;
+        #[cfg(test)]
+        if let Some(trial_us) = crate::net::driver_tests::passes_over_down() {
+            let peer = &mut self.peers[endpoint];
+            let down = !peer.record.up() && peer.record.failed > 0;
+            peer.tripped = match (down, peer.tripped) {
+                (false, _) => None,
+                (true, None) => Some((peer.accepted, now_us)),
+                (true, tripped) => tripped,
+            };
+            if let Some((accepted, due_us)) = peer.tripped
+                && peer.accepted == accepted
+            {
+                if now_us < due_us {
+                    return true;
+                }
+                peer.tripped = Some((accepted, now_us.saturating_add(trial_us)));
+            }
+        }
         self.peers[endpoint].fault.is_some()
     }
 
