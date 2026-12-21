@@ -316,7 +316,9 @@ impl Local {
     }
 
     fn stated_location(&self, serial: &str) -> Result<Resolved, StatedLocationError> {
-        tests::stated_location_called();
+        if let Some(reason) = tests::stated_location_called() {
+            return Err(StatedLocationError::Mismatch(reason));
+        }
         if serial != self.stated.serial {
             let reason = LocationMismatch::Serial(serial.to_owned());
             return Err(StatedLocationError::Mismatch(reason));

@@ -2793,10 +2793,31 @@ impl Drop for Probes {
 
 thread_local! {
     static LOCATIONS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static MISMATCH: std::cell::Cell<Option<fn() -> super::LocationMismatch>> =
+        const { std::cell::Cell::new(None) };
 }
 
-pub(super) fn stated_location_called() {
+/// `stated_location_called` counts the call and returns the mismatch that a live `Answering` scripts on the calling thread.
+pub(super) fn stated_location_called() -> Option<super::LocationMismatch> {
     LOCATIONS.set(LOCATIONS.get() + 1);
+    MISMATCH.get().map(|reason| reason())
+}
+
+/// While an `Answering` lives on the calling thread, `stated_location_called` invokes its script for each call.
+struct Answering;
+
+impl Answering {
+    fn with(reason: fn() -> super::LocationMismatch) -> Self {
+        let earlier = MISMATCH.replace(Some(reason));
+        assert!(earlier.is_none(), "one script a thread");
+        Self
+    }
+}
+
+impl Drop for Answering {
+    fn drop(&mut self) {
+        MISMATCH.set(None);
+    }
 }
 
 pub(super) fn after_resolution() {
@@ -6519,6 +6540,11 @@ fn a_stop_with_no_record_of_this_boot_refuses_a_stated_serial_on_another_kind_s_
     let unmodelled = at(("Another Disk", INSTANCE_STORAGE.1));
     let unpaired = at((INSTANCE_STORAGE.0, "0xcd09"));
     let own_pair = at((EBS.0, DIRECT_DISK.1));
+    let revendored = |host: &Host, serial: &str| {
+        hdd_row(host, serial);
+        let function = host.sys().join("bus/pci/devices").join(BDF);
+        std::fs::write(function.join("vendor"), "0x1234\n").unwrap();
+    };
     let without = |relative: &'static str| {
         move |host: &Host, serial: &str| {
             stated_row(host, serial);
@@ -6545,7 +6571,7 @@ fn a_stop_with_no_record_of_this_boot_refuses_a_stated_serial_on_another_kind_s_
         std::fs::create_dir_all(host.sys().join("class")).unwrap();
         std::fs::write(class(host), "").unwrap();
     };
-    let rows: [(&str, Subject<'_>, Plant<'_>, Expect<'_>); 17] = [
+    let rows: [(&str, Subject<'_>, Plant<'_>, Expect<'_>); 18] = [
         (
             "no controller of the serial",
             nvme,
@@ -6620,6 +6646,12 @@ fn a_stop_with_no_record_of_this_boot_refuses_a_stated_serial_on_another_kind_s_
             nvme,
             &unpaired,
             Passes("KindPci { kind: nvme, read: Some((7439, 52489)) }"),
+        ),
+        (
+            "a function of another vendor under kind hdd's device ID",
+            nvme,
+            &revendored,
+            Passes("KindPci { kind: nvme, read: Some((4660, 52482)) }"),
         ),
         (
             "a namespace whose size is unread",
@@ -6745,6 +6777,62 @@ fn a_stop_with_no_record_of_this_boot_refuses_a_stated_serial_on_another_kind_s_
                     assert_eq!((exit, stopped), (1, vec![unit]), "{what}");
                     assert_eq!(cycle.stood().1, before.1, "{what}");
                 }
+            }
+        }
+    }
+}
+
+/// The unscripted preflight accepts the same host in every boot-record state, isolating the effect of each scripted mismatch.
+#[test]
+fn a_stop_with_no_record_of_this_boot_refuses_the_serial_and_the_controller_reason() {
+    let _quiet = spawn_quiet();
+    let pairs = [(VOLUME, CACHE_NAME), (SERIAL, LOCAL_SERIAL)];
+    type Reason<'r> = (&'r str, fn() -> super::LocationMismatch, &'r str);
+    let reasons: [Reason<'_>; 2] = [
+        (
+            "the serial reason",
+            || super::LocationMismatch::Serial(SPARE_SERIAL.to_owned()),
+            "the serial \"AWS1F2E3D4C5B6A7981\" is not the stated one",
+        ),
+        (
+            "the controller reason",
+            || super::LocationMismatch::Controller,
+            "the controller's kind, PCI pair or serial is not the stated one",
+        ),
+    ];
+    let states = [
+        ("no record", None),
+        ("a record of an earlier boot", Some(EARLIER_BOOT)),
+        ("a record of this boot", Some(super::super::BOOT)),
+    ];
+    for (reason, scripted, text) in reasons {
+        for (state, boot) in states {
+            let what = format!("{reason} beside {state}");
+            let current = boot == Some(super::super::BOOT);
+            let cycle = Cycle::of("nvme", &pairs, LOCAL_SERIAL);
+            planted(&cycle.host, "nvme1", BDF, LOCAL_SERIAL, INSTANCE_STORAGE);
+            if let Some(boot) = boot {
+                let mut record = Record::local();
+                record.0.boot = boot.to_owned();
+                record.write(&cycle.held());
+            }
+            let unscripted = cycle.unstopped(&["WORKLOAD"]);
+            assert_eq!(unscripted, None, "{what}: the resolver's own answer");
+            let _answering = Answering::with(scripted);
+            let refused = (!current).then(|| format!("the stated serial: {text}"));
+            assert_eq!(cycle.unstopped(&["WORKLOAD"]), refused, "{what}");
+            assert_eq!(
+                cycle.attempts.get(),
+                u64::from(!current),
+                "{what}: the preflight's resolutions"
+            );
+            if current {
+                continue;
+            }
+            let before = cycle.stood();
+            if let Some((exit, stopped, _)) = cycle.stop_run() {
+                assert_eq!((exit, stopped.len()), (2, 0), "{what}");
+                assert_eq!(cycle.stood(), before, "{what}");
             }
         }
     }
