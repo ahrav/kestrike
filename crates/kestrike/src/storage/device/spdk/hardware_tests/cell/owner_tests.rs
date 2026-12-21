@@ -38,17 +38,6 @@ impl Scratch {
         }
     }
 
-    pub(crate) fn checked() -> Self {
-        let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
-        Self::selected(&std::env::temp_dir(), home.as_deref())
-    }
-
-    fn selected(temp: &std::path::Path, home: Option<&std::path::Path>) -> Self {
-        let owner = super::commands_tests::euid();
-        let base = crate::scratch::select(temp, home, owner);
-        Self::under(&base.unwrap_or_else(|refusal| panic!("{refusal}")))
-    }
-
     pub(crate) fn under(root: &std::path::Path) -> Self {
         Self(super::device_tests::BuildScratch::made(root, "cell"))
     }
@@ -83,41 +72,6 @@ impl Scratch {
 
 const SEED: u64 = 6;
 pub(super) const KEYS: u64 = 12;
-
-#[test]
-fn a_cell_scratch_below_a_directory_that_others_can_write_takes_the_home_fallback() {
-    use std::os::unix::fs::PermissionsExt;
-    let outer = Scratch::checked();
-    let open = outer.path().join("open");
-    std::fs::create_dir(&open).unwrap();
-    std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o777)).unwrap();
-    let temp = open.join("temp");
-    std::fs::create_dir(&temp).unwrap();
-    let sentinel = open.join("sentinel");
-    std::fs::write(&sentinel, b"kept").unwrap();
-    let home = outer.path().join("home");
-    std::fs::create_dir(&home).unwrap();
-    let owner = super::commands_tests::euid();
-    match crate::scratch::select(&temp, Some(&home), owner) {
-        Ok(fallback) => {
-            assert!(fallback.starts_with(&home), "{}", fallback.display());
-            let inner = Scratch::selected(&temp, Some(&home));
-            assert_eq!(inner.path().parent(), Some(fallback.as_path()));
-        }
-        Err(refusal) => {
-            let made = std::panic::catch_unwind(|| Scratch::selected(&temp, Some(&home)));
-            assert!(made.is_err(), "{refusal}");
-        }
-    }
-    let made = std::fs::read_dir(&temp).unwrap().count();
-    assert_eq!(made, 0, "nothing is made below the open directory");
-    assert_eq!(std::fs::read(&sentinel).unwrap(), b"kept");
-    assert_eq!(
-        std::fs::read_dir(&open).unwrap().count(),
-        2,
-        "temp and the sentinel"
-    );
-}
 
 pub(super) fn zero<'a, R: CellRig<'a>>(
     rig: &mut R,

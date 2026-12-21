@@ -326,6 +326,7 @@ impl Local {
     }
 
     fn stated_location(&self, serial: &str) -> Result<Resolved, StatedLocationError> {
+        #[cfg(test)]
         if let Some(reason) = tests::stated_location_called() {
             return Err(StatedLocationError::Mismatch(reason));
         }

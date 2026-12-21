@@ -71,6 +71,52 @@ impl Record {
     }
 }
 
+impl Scratch {
+    fn checked() -> Self {
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        Self::selected(&std::env::temp_dir(), home.as_deref())
+    }
+
+    fn selected(temp: &Path, home: Option<&Path>) -> Self {
+        let base = crate::scratch::select(temp, home, euid());
+        Self::under(&base.unwrap_or_else(|refusal| panic!("{refusal}")))
+    }
+}
+
+#[test]
+fn a_cell_scratch_below_a_directory_that_others_can_write_takes_the_home_fallback() {
+    use std::os::unix::fs::PermissionsExt;
+    let outer = Scratch::checked();
+    let open = outer.path().join("open");
+    std::fs::create_dir(&open).unwrap();
+    std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o777)).unwrap();
+    let temp = open.join("temp");
+    std::fs::create_dir(&temp).unwrap();
+    let sentinel = open.join("sentinel");
+    std::fs::write(&sentinel, b"kept").unwrap();
+    let home = outer.path().join("home");
+    std::fs::create_dir(&home).unwrap();
+    match crate::scratch::select(&temp, Some(&home), euid()) {
+        Ok(fallback) => {
+            assert!(fallback.starts_with(&home), "{}", fallback.display());
+            let inner = Scratch::selected(&temp, Some(&home));
+            assert_eq!(inner.path().parent(), Some(fallback.as_path()));
+        }
+        Err(refusal) => {
+            let made = std::panic::catch_unwind(|| Scratch::selected(&temp, Some(&home)));
+            assert!(made.is_err(), "{refusal}");
+        }
+    }
+    let made = std::fs::read_dir(&temp).unwrap().count();
+    assert_eq!(made, 0, "nothing is made below the open directory");
+    assert_eq!(std::fs::read(&sentinel).unwrap(), b"kept");
+    assert_eq!(
+        std::fs::read_dir(&open).unwrap().count(),
+        2,
+        "temp and the sentinel"
+    );
+}
+
 fn var(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<std::ffi::OsString> + use<> {
     let named: HashMap<String, String> = (pairs.iter())
         .map(|(short, value)| (Reader::name(short), (*value).to_owned()))
@@ -2841,6 +2887,56 @@ pub(super) fn after_resolution() {
 
 pub(super) fn control_write(path: &Path, value: &str) -> Option<std::io::Result<()>> {
     CONTROL_PROBE.with_borrow_mut(|probe| probe.as_mut()?.as_mut()(path, value))
+}
+
+fn names_the_test_module(line: &str) -> bool {
+    line.match_indices("tests::").any(|(at, _)| {
+        let ahead = line[..at].chars().next_back();
+        !ahead.is_some_and(|ahead| matches!(ahead, ':' | '_') || ahead.is_alphanumeric())
+    })
+}
+
+/// `spdk/mod.rs` compiles `hardware_tests` under `any(test, feature = "measure")`, and `kinds.rs` declares `tests` under `#[cfg(test)]`. `#[cfg(test)]` keeps references to `tests` in builds where the module exists.
+#[test]
+fn each_line_of_the_entries_that_names_the_test_module_follows_a_cfg_test_line() {
+    let lines: Vec<&str> = include_str!("kinds.rs").lines().collect();
+    let naming: Vec<usize> = (0..lines.len())
+        .filter(|&at| names_the_test_module(lines[at]))
+        .collect();
+    let ungated: Vec<(usize, &str)> = (naming.iter())
+        .filter(|&&at| at == 0 || lines[at - 1].trim() != "#[cfg(test)]")
+        .map(|&at| (at + 1, lines[at].trim()))
+        .collect();
+    assert_eq!(
+        ungated,
+        Vec::<(usize, &str)>::new(),
+        "a line names the test module in a build that holds none"
+    );
+    let hooks = [
+        "after_resolution",
+        "stated_location_called",
+        "control_write",
+    ];
+    for hook in hooks {
+        let call = format!("tests::{hook}(");
+        let calls = naming.iter().filter(|&&at| lines[at].contains(&call));
+        assert_eq!(calls.count(), 1, "the scan finds the call of {hook}");
+    }
+    for (line, names) in [
+        ("        tests::after_resolution();", true),
+        (
+            "    let scripted = tests::control_write(path, value);",
+            true,
+        ),
+        (
+            "    \"storage::device::spdk::hardware_tests::cell::commands::owner\";",
+            false,
+        ),
+        ("    super::kinds::tests::after_resolution();", false),
+        ("mod tests;", false),
+    ] {
+        assert_eq!(names_the_test_module(line), names, "{line}");
+    }
 }
 
 fn bind_once<T>(
