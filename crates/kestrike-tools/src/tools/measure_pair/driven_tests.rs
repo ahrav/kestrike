@@ -1,9 +1,10 @@
 //! The reader of form 2 on the form's own fixture lines and on lines outside the form.
 
+use super::super::fixtures::{Desk, driver, number, rows, with};
 use super::*;
 
 /// The fixture lines of form 2, with `H` in the place of the workload file's digest.
-const FIXTURE: &str = r#"{"form":2,"kind":"io2","seed":1,"workload_sha256":"H","run":"fixture","members":{},"zero_unix_us":0,"debug_assertions":false}
+const FIXTURE: &str = r#"{"form":2,"kind":"io2-served","seed":1,"workload_sha256":"H","run":"fixture","members":{},"zero_unix_us":0,"debug_assertions":false}
 {"phase":"load","begin_us":0}
 [0,0,40,"fill",0,8192,"acked",null,0,0]
 {"phase":"load","end_us":50}
@@ -56,12 +57,13 @@ fn the_reader_takes_the_form_s_fixture_lines_each_as_the_form_states_it() {
         row([1766, 1800, 1800, 1900], true, 1, Outcome::Acked),
     ];
     let expected = Driven {
-        kind: "io2".to_owned(),
+        kind: "io2-served".to_owned(),
         seed: 1,
         workload_sha256: "ab".repeat(32),
         name: "fixture".to_owned(),
         members: Vec::new(),
         zero_unix_us: 0,
+        caller: None,
         debug_assertions: false,
         spans: vec![
             span(2, 0, 50, vec![row([0, 0, 0, 40], true, 0, Outcome::Acked)]),
@@ -91,11 +93,19 @@ fn the_reader_takes_the_form_s_fixture_lines_each_as_the_form_states_it() {
     let debug = fixture().replace("\"debug_assertions\":false}", "\"debug_assertions\":true}");
     let debug = read(debug.as_bytes()).expect("a header of a driver with debug assertions reads");
     assert!(debug.debug_assertions);
+    // The fixture's header holds no member `caller`; a header that states one reads with its
+    // word, whatever the word.
+    for word in ["polling", "waiting"] {
+        let stated = format!("\"caller\":\"{word}\",\"debug_assertions\":false}}");
+        let stated = fixture().replace("\"debug_assertions\":false}", &stated);
+        let stated = read(stated.as_bytes()).expect("a header that states its caller reads");
+        assert_eq!(stated.caller.as_deref(), Some(word));
+    }
     let unowned = fixture().replace(",1800,0]", ",1800,null]");
     let unowned = read(unowned.as_bytes()).expect("a row with no owner reads");
     assert_eq!(unowned.spans[1].entries[2].owner, None);
-    let waited = fixture().replace(LOAD_ROW, "[0,1,40,\"fill\",0,8192,\"acked\",null,1,0]");
-    let waited = read(waited.as_bytes()).expect("a load row started behind its intended send");
+    let waited = fixture().replace(LOAD_ROW, "[1,1,40,\"fill\",0,8192,\"acked\",null,1,0]");
+    let waited = read(waited.as_bytes()).expect("a load row intended at its start reads");
     assert_eq!(waited.spans[0].entries[0].start_us, 1);
     let spaced = fixture()
         .replace(
@@ -109,7 +119,9 @@ fn the_reader_takes_the_form_s_fixture_lines_each_as_the_form_states_it() {
 const LOAD_ROW: &str = "[0,0,40,\"fill\",0,8192,\"acked\",null,0,0]";
 
 /// The reader refuses, at its line, a row whose four times are out of order, a row intended
-/// before its phase begins, a closed-loop row started behind its first attempt, a GET that
+/// before its phase begins, a closed-loop row started behind its first attempt, a row of the
+/// load or of the saturation whose intended send is earlier than its start, with the phase's
+/// name, where the fixture's steady miss, intended ahead of its start, reads, a GET that
 /// ended as `acked` and a fill that ended as a miss, an owner or a
 /// `zero_unix_us` that is no whole number, a `compared` beside another outcome than a hit, a GET
 /// in `load`, a fill in `saturation`, a phase out of order or closed before it begins, a row past
@@ -119,7 +131,8 @@ const LOAD_ROW: &str = "[0,0,40,\"fill\",0,8192,\"acked\",null,0,0]";
 /// the third phase's end, inside an open phase and behind two closed ones, a `failed` line
 /// whose phase or cause is outside the form's words or whose key or offset is no whole number,
 /// a header whose digest is no SHA-256 or whose `run` is no text, a header that holds no member
-/// `debug_assertions`, under that name, or holds it as another value than a boolean, and a file
+/// `debug_assertions`, under that name, or holds it as another value than a boolean, a header
+/// whose `caller` is no text or that holds a ninth member beside it, and a file
 /// with
 /// no final line feed. A file that ends ahead of its closing line is refused with no line
 /// number.
@@ -131,7 +144,23 @@ fn the_reader_refuses_a_line_outside_the_form_at_its_number() {
     let closing = "{\"closed\":{\"hits\":2,\"compared_bytes\":16480,\"fills\":2,\"read_back\":1}}";
     let unfailed = "line 13: is no failed line of form 2";
     let unheaded = "line 1: is no header of form 2";
+    let early = |line: u64, phase: &str| {
+        format!(
+            "line {line}: is a row of the closed phase {phase} whose intended send is earlier \
+             than its start"
+        )
+    };
     for (from, to, refusal) in [
+        (
+            LOAD_ROW,
+            "[0,1,40,\"fill\",0,8192,\"acked\",null,1,0]",
+            early(3, "load"),
+        ),
+        (
+            "[2000,2000,2050,\"get\",0,8192,\"hit\",8240,2000,0]",
+            "[2000,2001,2050,\"get\",0,8192,\"hit\",8240,2001,0]",
+            early(11, "saturation"),
+        ),
         (
             LOAD_ROW,
             long.as_str(),
@@ -248,6 +277,16 @@ fn the_reader_refuses_a_line_outside_the_form_at_its_number() {
             "line 1: is no header of form 2".to_owned(),
         ),
         (
+            "\"debug_assertions\":false}",
+            "\"caller\":7,\"debug_assertions\":false}",
+            "line 1: is no header of form 2".to_owned(),
+        ),
+        (
+            "\"debug_assertions\":false}",
+            "\"caller\":\"polling\",\"debug_assertions\":false,\"spare\":0}",
+            "line 1: is no header of form 2".to_owned(),
+        ),
+        (
             "{\"phase\":\"load\",\"end_us\":50}",
             "{\"phase\":\"load\",\"end_us\":50,\"spare\":0}",
             "line 4: is no phase line the file's order admits".to_owned(),
@@ -329,5 +368,47 @@ fn the_reader_refuses_a_line_outside_the_form_at_its_number() {
         assert_eq!(fixture.matches(from).count(), 1, "{from} stands once");
         let changed = fixture.replace(from, to);
         assert_eq!(read(changed.as_bytes()), Err(refusal), "{from} to {to}");
+    }
+}
+
+/// A closed loop sends a request as a slot frees, so a row of the load or of the saturation is
+/// intended at its start. The command refuses the driver's fixture with one row of either
+/// phase intended a microsecond ahead of its start, by the row's line with the phase's name,
+/// at exit 1 with no line, so it prints no figure of that phase; with such a row in each
+/// phase the load's, the first in the file, is named. Each changed row is still intended
+/// behind its phase's begin. The fixture itself, whose rows of both phases are intended at
+/// their starts, gives its seven lines.
+///
+/// The case rejects a reader that holds a closed phase's row to the order of its stamps alone.
+#[test]
+fn the_command_refuses_a_closed_phase_s_row_intended_ahead_of_its_start() {
+    let desk = Desk::new();
+    let driver = driver();
+    let read = desk.lines(&driver, &[]);
+    assert_eq!(read.code, 0, "{:?}", read.err);
+    assert_eq!(read.out.lines().count(), 7, "{}", read.out);
+    let early = |lines: &[String], phase: &str| {
+        let at = rows(lines, phase).start + 5;
+        let mut lines = lines.to_vec();
+        lines[at] = with(&lines[at], 0, number(&lines[at], 1) - 1);
+        let line = at + 1;
+        let refusal = format!(
+            "line {line}: is a row of the closed phase {phase} whose intended send is earlier \
+             than its start"
+        );
+        (lines, refusal)
+    };
+    let (load, in_load) = early(&driver, "load");
+    let (saturation, in_saturation) = early(&driver, "saturation");
+    let (both, _) = early(&load, "saturation");
+    for (lines, refusal) in [
+        (&load, &in_load),
+        (&saturation, &in_saturation),
+        (&both, &in_load),
+    ] {
+        let ended = desk.lines(lines, &[]);
+        assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{:?}", ended.err);
+        assert_eq!(ended.err.len(), 1, "{:?}", ended.err);
+        assert!(ended.err[0].ends_with(refusal.as_str()), "{:?}", ended.err);
     }
 }

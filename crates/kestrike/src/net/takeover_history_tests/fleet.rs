@@ -14,7 +14,8 @@
 //! `settle` (`Fleet::rise`). Each host holds one supervisor core a volume (`supervised`): every incarnation of an owner process takes
 //! its start from that core, and each status the fleet builds for the process carries the run the start gave. A
 //! standby's takeover in a host scenario (`hosts`) runs
-//! one `host::stand_by` view period (`owners::stand_by`) through a fencer over the standby's device double, and its
+//! one view period of the standby branch of `begin` (`owners::stand_by`, `host::incarnation::standby`), whose
+//! `host::stand_by` takes over through a fencer over the standby's device double, and its
 //! tenure starts through the same production bring-up (`Fleet::rise`). The `actors` module holds the owner turn and
 //! the reconciler tick.
 //!
@@ -1220,6 +1221,10 @@ impl Config {
         Self::repair(root, Scenario::ImpairedBrief)
     }
 
+    pub(crate) fn impaired_reread(root: u64) -> Self {
+        Self::repair(root, Scenario::ImpairedReread)
+    }
+
     pub(crate) fn stall(root: u64) -> Self {
         Self::repair(root, Scenario::Stall)
     }
@@ -1521,7 +1526,7 @@ pub(crate) const BOOT_INVALIDATE: u8 = 1;
 
 /// The format tag [`Config::identity`] hashes first.
 pub(crate) const IDENTITY_TAG: &[u8] =
-    b"fleet-v108-a-supervisor-core-numbers-each-run-and-a-host-s-agent-receives-the-statuses-its-incarnations-publish";
+    b"fleet-v109-a-successor-of-a-hold-carries-the-held-label-and-a-drawn-stall-charges-a-takeover-of-each-shard-its-host-holds";
 
 /// One tenure that started, loaded from the source it carried and opened its client session: warm from the
 /// checkpoint its shard record named, or cold where the record named none, as on a replacement volume.
@@ -2858,9 +2863,10 @@ struct Cell {
     /// The coverage pages the seeded shard record declares.
     pages: u16,
     recoveries: Vec<Recovered>,
-    /// Each tenure of the shard that a crash of its host dropped while its bring-up ran, before its client session
-    /// opened (`Fleet::lose_host`): it entered no activation in the shard's history and reached no sweep, so the
-    /// retained-set check counts no sweep due from it ([`Retention::activations`]).
+    /// Each tenure whose bring-up ended before its client session opened, by its host's crash
+    /// (`Fleet::lose_host`) or by a committed takeover that deposed it (`Fleet::take_over`). Such a tenure admitted
+    /// nothing and reaches no sweep: the retained-set check counts no activation of it (`Retention::activations`),
+    /// so it asks no sweep of it.
     dropped_rising: Vec<Tenure>,
     /// Each entry pairs a sweep's tenure with an eligible object that the sweep's exact count excludes.
     unserved: Vec<(Tenure, u8)>,
@@ -2939,7 +2945,8 @@ struct Cell {
     /// `host::recover::standing` built from that period's role read. A named standby's wait and an unnamed host's
     /// wait of one cell each keep their own.
     published: std::cell::RefCell<Vec<(Host, crate::host::link::Status)>>,
-    /// Whether the last `owners::stand_by` period of the cell published a status to its period's status cell.
+    /// Whether the last view period of a wait of the cell (`owners::stand_by`, `owners::unnamed`) published a
+    /// status to its period's status cell.
     period_published: std::cell::Cell<bool>,
     /// What the cell's supervisors and the incarnations of its owner processes did, in order
     /// ([`supervised::Supervised`]).
@@ -6820,8 +6827,10 @@ fn duties_ended(serving: &mut Serving<'_>) {
 
 /// Steps `serving` with its serving duties, at most [`OPEN_ROUNDS`] rounds, until a turn's duties acknowledge the
 /// held INVALIDATE of object `n`: its coverage write's acknowledged commit, which the duties adopted (ACK-ON-COMMIT).
-/// Records the INVALIDATE event in `world` and returns true then. A tenure whose duties named an exit acknowledges
-/// nothing. `turn` runs each round: `actors::duties`, or `actors::duties_between_reports` for turns at the owner's
+/// Records the INVALIDATE event in `world` and returns true then. A tenure whose duties had named an exit before
+/// the call takes no turn and acknowledges nothing; the acknowledgments of a turn that ran are read ahead of that
+/// turn's exit, so a turn that acknowledges the held key and names an exit reads as acknowledged. `turn` runs
+/// each round: `actors::duties`, or `actors::duties_between_reports` for turns at the owner's
 /// last round's time. The World's capture observation ([`note_capture`]) follows each round, the round that ends at
 /// an exit included, so a Publish the tenure committed is recorded before the call returns.
 fn duties_acknowledged(
@@ -6849,14 +6858,17 @@ fn duties_acknowledged_each(
         if pending.is_empty() {
             break;
         }
-        let exited = serving.duty_exit.is_some() || turn(serving).is_some();
+        // A tenure that had exited takes no turn, and its last turn's list is no acknowledgment of this offer.
+        let ran = serving.duty_exit.is_none();
+        let exited = !ran || turn(serving).is_some();
         note_capture(world, serving);
-        if exited {
+        if !ran {
             break;
         }
         let Some(duties) = serving.duties.as_ref() else {
             break;
         };
+        // The turn that ran is read ahead of the break on its exit: a turn may adopt the commit and name an exit.
         let adopted = duties.acknowledged();
         let committed = |n: &u8| {
             let key = crate::storage::warm_sim::object_key(*n);
@@ -6868,6 +6880,9 @@ fn duties_acknowledged_each(
             let tenure = Some(serving.tenure);
             world.events.push(super::Event::Invalidate { n, tenure });
             acknowledged.push(n);
+        }
+        if exited {
+            break;
         }
     }
     acknowledged
