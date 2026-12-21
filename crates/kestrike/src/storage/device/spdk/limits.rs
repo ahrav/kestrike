@@ -61,8 +61,9 @@ pub enum LimitsError {
     SectorSize(u32),
     /// The capacity is below 4 KiB or overflows `u64`.
     ZeroCapacity,
-    /// The optimal I/O boundary, in sectors, is neither zero nor a power of two. Under SPDK's mask such a
-    /// boundary splits a command into more child requests than the depth counts trackers for.
+    /// The optimal I/O boundary, in sectors, is neither zero nor a power of two. SPDK's mask then ends a
+    /// command's pieces at other sectors than the boundary's multiples, and a command can split into more child
+    /// requests than the depth counts trackers for.
     Boundary(u32),
     /// The largest transfer is zero, not sector-aligned, or below 4 KiB.
     Transfer(u32),
