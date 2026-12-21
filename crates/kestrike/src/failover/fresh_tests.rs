@@ -3186,3 +3186,66 @@ fn a_flipped_record_stays_unnamed_behind_a_refused_foreign_name_and_its_fresh_ac
     let warm = crate::storage::WarmSource::new(&confirmed, layout, activated.session(), coverage);
     assert!(warm.is_none(), "the tenure of an unnamed record opens cold");
 }
+
+/// HOLD-UNDER-NAMED-SHARD at the fresh first acquisition, over one shard record and one volume. A volume record that
+/// names another shard refuses at the record checks as a volume contradiction, before the local record, the
+/// enrollment write, the bump and every device command, with the volume record and the shard record at their one
+/// commit. It requests the flip at the read tenure, as each volume contradiction does; the reconciler's flip refuses
+/// a displaced volume whose record names another shard (NAME-UNDER-NAMED-SHARD in `failover::reconcile`). The same
+/// volume with no shard named, as a shard's first volume has it, and with its own shard named activates.
+#[test]
+fn a_fresh_acquisition_refuses_a_volume_whose_record_names_another_shard_before_its_enrollment() {
+    let another = Shard::new(shard().get() + 1).unwrap();
+    for (named, activates) in [(None, true), (Some(shard()), true), (Some(another), false)] {
+        let held = VolumeRecord {
+            shard: named,
+            ..unactivated_record()
+        };
+        let store = store(shard_record(0), held.clone());
+        let log = Log::default();
+        let mut local = records(&log);
+        let ran = run(&store, &mut plane(), &mut local, &mut Card::new(&log));
+        let stored = client(&store)
+            .read::<VolumeRecord>(Key::Volume(volume_id()))
+            .unwrap()
+            .into_value();
+        if activates {
+            let activated = ran.unwrap_or_else(|refused| panic!("naming {named:?}: {refused:?}"));
+            assert_eq!(*log.borrow(), FULL, "naming {named:?}");
+            assert_eq!(
+                activated.session().target(),
+                Target::of(&shard_record(1)),
+                "naming {named:?}"
+            );
+            assert_eq!(
+                (stored.shard, stored.enrolled(host())),
+                (named, Some(own())),
+                "naming {named:?}: the enrollment keeps the name"
+            );
+            continue;
+        }
+        let refused = ran.unwrap_err();
+        assert_eq!(
+            (refused.check, refused.flip),
+            (
+                Check::Volume(Trigger::VolumeState),
+                Some(Target::of(&shard_record(0)))
+            )
+        );
+        assert!(
+            log.borrow().is_empty(),
+            "no local record, bump or device command: {:?}",
+            log.borrow()
+        );
+        assert_eq!(stored, held, "the volume record takes no enrollment");
+        let commits = |key| store.0.borrow().commit_count(&key);
+        assert_eq!(
+            (
+                commits(Key::Volume(volume_id())),
+                commits(Key::Shard(shard()))
+            ),
+            (1, 1),
+            "neither record takes a write"
+        );
+    }
+}
