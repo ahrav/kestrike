@@ -917,6 +917,27 @@ where
     C: FnOnce() -> Connected<Reserving>,
     R: HoldSource + HoldRecords,
 {
+    traced_recovery_on(
+        role,
+        store,
+        fencer,
+        (local, peers, refusals),
+        Box::new(ZeroClock),
+    )
+}
+
+/// [`traced_recovery`] whose tenure would read `serving` as its serving clock.
+pub(super) fn traced_recovery_on<'a, C, R>(
+    role: Role,
+    store: &Shared,
+    fencer: Fencer<'a, TestPlatform, Reserving, C>,
+    (local, peers, refusals): (&mut R, &[Peer], &mut Refusals),
+    serving: Box<dyn crate::storage::ServingClock>,
+) -> (Recovery<'a, TestPlatform, Reserving>, Vec<(bool, Key)>)
+where
+    C: FnOnce() -> Connected<Reserving>,
+    R: HoldSource + HoldRecords,
+{
     let (mut client, recorder) = traced_client(store);
     let recovery = recover(
         &HostGate::qualified(),
@@ -929,7 +950,7 @@ where
             refusals,
         },
         fencer,
-        Box::new(ZeroClock),
+        serving,
         (&mut RecoveryStatus::NO_ATTEMPT.clone(), 0),
     );
     (recovery, super::wait_tests::keyed(&recorder))
@@ -2311,5 +2332,476 @@ fn a_role_that_runs_no_sequence_leaves_the_recovery_status_as_it_found_it() {
             assert_eq!(&ending, ends, "{role:?} over {found:?}");
             assert_eq!(status, found, "{role:?}");
         }
+    }
+}
+
+/// A serving clock whose drop unwinds, as an end with no tenure drops the clock that no authority took and as the
+/// authority of a tenure that is not brought up drops it. It skips its unwind while its thread is panicking, so a
+/// clock that drops as an unwind passes it shows as a failing case and not as an abort.
+pub(super) struct SourClock;
+
+impl crate::storage::ServingClock for SourClock {
+    fn now_us(&self) -> Option<u64> {
+        Some(0)
+    }
+}
+
+impl Drop for SourClock {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            std::panic::resume_unwind(Box::new("the serving clock's drop unwound"));
+        }
+    }
+}
+
+/// A serving clock whose drop unwinds whether or not its thread is panicking: where it drops as an unwind passes
+/// it, its drop is a second panic and the process aborts.
+pub(super) struct BitterClock;
+
+impl crate::storage::ServingClock for BitterClock {
+    fn now_us(&self) -> Option<u64> {
+        Some(0)
+    }
+}
+
+impl Drop for BitterClock {
+    fn drop(&mut self) {
+        std::panic::resume_unwind(Box::new("the serving clock's drop unwound"));
+    }
+}
+
+/// A serving clock for one run of a case that compares a clock whose drop unwinds with one that drops in quiet.
+fn serving_clock(sours: bool) -> Box<dyn crate::storage::ServingClock> {
+    match sours {
+        true => Box::new(SourClock),
+        false => Box::new(ZeroClock),
+    }
+}
+
+/// What a case of an unused serving clock reads of a recovery that ended with the table its fencer released: the
+/// exit, the cause and the refusal's class. The table, which still owns a command, ends through the proven stop.
+fn ended_with_its_table(
+    recovery: Recovery<'_, TestPlatform, Reserving>,
+    control: &SimControl,
+) -> (Exit, Option<super::cause::Cause>, Option<Class>) {
+    let Recovery::Ended(ended) = recovery else {
+        panic!("the recovery did not end");
+    };
+    let super::recover::Ended {
+        exit,
+        device,
+        refusal,
+        cause,
+        ..
+    } = *ended;
+    let Release::Outstanding(table) = device else {
+        panic!("the fencer's table did not come back");
+    };
+    drop(stop(table, control));
+    (exit, cause, class_of(refusal))
+}
+
+/// A role that takes no fencer and is given one that had connected ends `Fault` with what that fencer released,
+/// and the serving clock it never used drops inside an unwind boundary behind that end: a waiting role, and a
+/// restart over a record of single reach. Where the clock's drop unwinds, no unwind leaves `recover`: the exit
+/// reads `Rerun(Unwound)`, the cause is the fault the quiet drop ends with, and the table that still owns its
+/// Report comes back for the proven stop, once, with no store request.
+#[test]
+fn a_connected_fencer_s_table_comes_back_where_the_unused_clock_s_drop_unwinds() {
+    use crate::failover::records::Reach;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    let arena = arena_with(16, 9);
+    let clock = Ticking::default();
+    let log = fresh_tests::Log::default();
+    let waiting = fresh_tests::store(fresh_tests::shard_record(0), fresh_tests::volume_record());
+    let single = store(shard_record(4), with_c());
+    crate::failover::takeover::tests::rewrite(&single, |record| {
+        crate::failover::single_reach::tests::single(record, Reach::Attached)
+    });
+    let standby = Role::Standby {
+        target: Target::of(&fresh_tests::shard_record(1)),
+    };
+    for (role, records, taker) in [
+        (Role::Unnamed, &waiting, "a waiting role"),
+        (standby, &waiting, "a waiting role"),
+        (Role::Restart, &single, "a single-reach sequence"),
+    ] {
+        let [quiet, sour] = [false, true].map(|sours| {
+            let registry = shared_table(vec![registrant(own(), 1, true)]);
+            let (disk, control) = driver(&registry);
+            let mut fencer = fencer_of(disk, own(), &arena, &clock);
+            restart_seq::Device::start(&mut fencer).unwrap();
+            registry.borrow_mut().budget = Some(0);
+            restart_seq::Device::ready(&mut fencer).unwrap();
+            assert!(restart_seq::Device::report(&mut fencer).is_err());
+            let run = AssertUnwindSafe(|| {
+                let sources = (&mut restart_local(&log), &[][..], &mut Refusals::default());
+                traced_recovery_on(role, records, fencer, sources, serving_clock(sours))
+            });
+            let (recovery, calls) = catch_unwind(run).expect("no unwind leaves recover");
+            assert!(calls.is_empty(), "{role:?}: no store request");
+            ended_with_its_table(recovery, &control)
+        });
+        let fault = Exit::Fault(format!("{taker} took a fencer that had connected"));
+        assert_eq!(quiet, (fault.clone(), None, None), "{role:?}");
+        let unwound = Exit::Rerun(Rerun::Unwound);
+        let kept = Some(super::cause::Cause::Exit(fault));
+        assert_eq!(sour, (unwound, kept, None), "{role:?}: the exit alone");
+    }
+}
+
+/// A restart whose first Report never completes refuses with its class and its cause, and the serving clock it
+/// never took drops behind the record of that refusal, inside an unwind boundary. Where the clock's drop unwinds,
+/// the exit alone reads `Rerun(Unwound)`: the refusal's class and its cause stand as beside a quiet clock, the
+/// attempt reads refused on the volume's recovery status, and the table that still owns the Report comes back.
+#[test]
+fn a_refused_restart_keeps_its_class_and_cause_where_the_unused_clock_s_drop_unwinds() {
+    use crate::failover::restart::Failed;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    let [quiet, sour] = [false, true].map(|sours| {
+        let records = store(shard_record(4), with_c());
+        let registry = own_holds();
+        registry.borrow_mut().budget = Some(0);
+        let (disk, control) = driver(&registry);
+        let (arena, ticking) = (arena_with(16, 9), Ticking::default());
+        let mut status = RecoveryStatus::NO_ATTEMPT;
+        let run = AssertUnwindSafe(|| {
+            let marks = (&mut status, STARTED_US);
+            let serving = serving_clock(sours);
+            recovered_on(
+                Role::Restart,
+                &records,
+                disk,
+                &arena,
+                &ticking,
+                serving,
+                marks,
+            )
+        });
+        let recovery = catch_unwind(run).expect("no unwind leaves recover");
+        let ended = ended_with_its_table(recovery, &control);
+        (ended, status.recovery(STARTED_US + AGE_US))
+    });
+    let ((exit, cause, class), part) = quiet;
+    let withheld = super::cause::Cause::Restart(Check::FirstReport(Failed(None)));
+    assert_eq!(cause, Some(withheld), "the quiet refusal's cause");
+    assert!(class.is_some(), "the quiet refusal's class");
+    assert_ne!(
+        exit,
+        Exit::Rerun(Rerun::Unwound),
+        "the quiet refusal's exit"
+    );
+    let outcome = crate::failover::report::RecoveryOutcome::Refused;
+    assert_eq!(part.outcome, Some(outcome), "the attempt ended refused");
+    let ((soured, kept_cause, kept_class), kept_part) = sour;
+    assert_eq!(soured, Exit::Rerun(Rerun::Unwound), "the exit alone");
+    assert_eq!(
+        (kept_cause, kept_class, kept_part),
+        (cause, class, part),
+        "the refusal's cause, its class and the status stand as beside a quiet clock"
+    );
+}
+
+/// A sequence that unwinds leaves the serving clock out of its unwinding frame: `recover` holds the clock until a
+/// success takes it, so a clock whose drop unwinds whether or not its thread is panicking drops behind the end,
+/// inside an unwind boundary. The restart that unwinds behind its first Report ends `Rerun(Unwound)` with the
+/// table that still owns the Report. Where the clock drops as the sequence's unwind passes it, its drop is a
+/// second panic and the process aborts.
+#[test]
+fn a_sequence_that_unwinds_leaves_the_clock_whose_drop_always_unwinds_for_the_guarded_drop() {
+    let records = store(shard_record(4), with_c());
+    let registry = own_holds();
+    registry.borrow_mut().budget = Some(0);
+    let unwinding = UnwindsAfterSubmit::over(&registry, None);
+    let (disk, control) = driver(&registry);
+    let arena = arena_with(16, 9);
+    let mut status = RecoveryStatus::NO_ATTEMPT;
+    let marks = (&mut status, STARTED_US);
+    let serving = Box::new(BitterClock);
+    let recovery = recovered_on(
+        Role::Restart,
+        &records,
+        disk,
+        &arena,
+        &unwinding,
+        serving,
+        marks,
+    );
+    let (exit, cause, class) = ended_with_its_table(recovery, &control);
+    let unwound = Exit::Rerun(Rerun::Unwound);
+    assert_eq!(exit, unwound);
+    let kept = Some(super::cause::Cause::Exit(unwound));
+    assert_eq!(
+        (cause, class),
+        (kept, None),
+        "an unwound sequence refused nothing, and the clock's drop keeps its exit as the cause"
+    );
+    assert!(
+        status.running(),
+        "an unwound sequence leaves its attempt running"
+    );
+}
+
+/// The roles that run no sequence leave the serving clock unused, and `recover` drops it inside an unwind
+/// boundary. Where its drop unwinds, a retired role ends `Rerun(Unwound)` with the retired exit as its cause, and a
+/// waiting role ends `Rerun(Unwound)` with no cause in the place of `Waits`: each with nothing connected, no store
+/// request and no unwind out of `recover`. Under a clock that drops in quiet the same roles end `Retired` and wait.
+#[test]
+fn a_role_without_a_sequence_ends_unwound_with_nothing_connected_where_its_unused_clock_s_drop_unwinds()
+ {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    let store = fresh_tests::store(fresh_tests::shard_record(0), fresh_tests::volume_record());
+    let arena = arena_with(16, 9);
+    let clock = Ticking::default();
+    let log = fresh_tests::Log::default();
+    let unused = || -> Connected<Reserving> { panic!("a role without a sequence connected") };
+    let standby = Role::Standby {
+        target: Target::of(&fresh_tests::shard_record(1)),
+    };
+    for role in [Role::Unnamed, standby, Role::Retired] {
+        let retired = (role == Role::Retired).then_some(Exit::Retired);
+        let [quiet, sour] = [false, true].map(|sours| {
+            let fencer = Fencer::new(&HostGate::qualified(), unused, limits(), &arena, &clock);
+            let run = AssertUnwindSafe(|| {
+                let sources = (&mut restart_local(&log), &[][..], &mut Refusals::default());
+                traced_recovery_on(role, &store, fencer, sources, serving_clock(sours))
+            });
+            let (recovery, calls) = catch_unwind(run).expect("no unwind leaves recover");
+            assert!(calls.is_empty(), "{role:?}: no store request");
+            match recovery {
+                Recovery::Waits => None,
+                Recovery::Ended(ended) => {
+                    assert!(matches!(ended.device, Release::Unconnected), "{role:?}");
+                    assert_eq!(ended.refusal, None, "{role:?}: no sequence refused");
+                    Some((ended.exit, ended.cause))
+                }
+                Recovery::Tenure(_) => panic!("{role:?} built a tenure"),
+            }
+        });
+        assert_eq!(quiet, retired.clone().map(|exit| (exit, None)), "{role:?}");
+        let cause = retired.map(super::cause::Cause::Exit);
+        assert_eq!(sour, Some((Exit::Rerun(Rerun::Unwound), cause)), "{role:?}");
+    }
+}
+
+/// A restart whose sequence succeeded while its fencer kept a command builds no tenure, and the authority it built
+/// drops inside an unwind boundary behind the end that holds the fencer's table. Where that drop unwinds, through
+/// the serving clock the authority owns, the exit reads `Rerun(Unwound)`, the cause is the held exit of the quiet
+/// drop, and the table that still owns the command comes back for the proven stop, once, with the attempt left
+/// running as the quiet drop leaves it.
+#[test]
+fn a_kept_command_s_discarded_authority_ends_unwound_with_the_held_exit_as_its_cause_where_its_drop_unwinds()
+ {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    let [quiet, sour] = [false, true].map(|sours| {
+        let records = store(shard_record(4), with_c());
+        // The device completes the restart's three commands and leaves the Report the release submits pending.
+        let registry = own_holds();
+        registry.borrow_mut().budget = Some(3);
+        super::fencer::KEEPS_COMMAND.with(|keeps| keeps.set(true));
+        let (disk, control) = driver(&registry);
+        let (arena, ticking) = (arena_with(16, 9), Ticking::default());
+        let mut status = RecoveryStatus::NO_ATTEMPT;
+        let run = AssertUnwindSafe(|| {
+            let marks = (&mut status, STARTED_US);
+            let serving = serving_clock(sours);
+            recovered_on(
+                Role::Restart,
+                &records,
+                disk,
+                &arena,
+                &ticking,
+                serving,
+                marks,
+            )
+        });
+        let recovery = catch_unwind(run).expect("no unwind leaves recover");
+        let untaken = super::fencer::KEEPS_COMMAND.with(std::cell::Cell::get);
+        assert!(!untaken, "the release took the kept command");
+        let ended = ended_with_its_table(recovery, &control);
+        (ended, commands(&registry), status.running())
+    });
+    let held = Exit::Held {
+        recovery: Target::of(&shard_record(5)),
+    };
+    let issued = ["report", "preempt", "report", "report"];
+    assert_eq!(quiet.0, (held.clone(), None, None), "the quiet drop");
+    assert_eq!((&quiet.1[..], quiet.2), (&issued[..], true));
+    let kept = Some(super::cause::Cause::Exit(held));
+    assert_eq!(sour.0, (Exit::Rerun(Rerun::Unwound), kept, None));
+    assert_eq!(
+        (&sour.1, sour.2),
+        (&quiet.1, quiet.2),
+        "the commands and the attempt"
+    );
+}
+
+/// The drops a case watches of the two values a recovery's caller gives it, in their order: which value dropped,
+/// and whether its thread was panicking as it did.
+pub(super) type Watch = std::rc::Rc<std::cell::RefCell<Vec<(&'static str, bool)>>>;
+
+/// The watched drops of a recovery that used neither value: the serving clock and then the connector, each
+/// while its thread was not panicking.
+pub(super) const CLOCK_THEN_CONNECTOR: [(&str, bool); 2] = [("clock", false), ("connector", false)];
+
+/// A serving clock that enters its drop in `watch` and then unwinds where `unwinds` is set and its thread is not
+/// panicking. A drop it enters as panicking is the one a clock whose drop always unwinds turns into a second
+/// panic, which aborts the process: a case reads the entry and fails as a case.
+pub(super) struct WatchedClock {
+    pub(super) watch: Watch,
+    pub(super) unwinds: bool,
+}
+
+impl crate::storage::ServingClock for WatchedClock {
+    fn now_us(&self) -> Option<u64> {
+        Some(0)
+    }
+}
+
+impl Drop for WatchedClock {
+    fn drop(&mut self) {
+        let panicking = std::thread::panicking();
+        self.watch.borrow_mut().push(("clock", panicking));
+        if self.unwinds && !panicking {
+            std::panic::resume_unwind(Box::new("the serving clock's drop unwound"));
+        }
+    }
+}
+
+/// What a case's connect closure holds beside its driver, watched as [`WatchedClock`] is. A connector that was
+/// never called drops with what it holds.
+pub(super) struct WatchedCapture {
+    pub(super) watch: Watch,
+    pub(super) unwinds: bool,
+}
+
+impl Drop for WatchedCapture {
+    fn drop(&mut self) {
+        let panicking = std::thread::panicking();
+        self.watch.borrow_mut().push(("connector", panicking));
+        if self.unwinds && !panicking {
+            std::panic::resume_unwind(Box::new("the connector's capture unwound"));
+        }
+    }
+}
+
+/// What `recover` returned to a case of an uncalled connector: `None` for a role that waits, and the exit, the
+/// cause and the refusal's class of an end whose fencer released nothing connected.
+type Uncalled = Option<(Exit, Option<super::cause::Cause>, Option<Class>)>;
+
+/// One `recover` of `role` over `store` through a fencer whose connector is never called, under a watched
+/// serving clock and with a watched capture in the connector, each of which unwinds as it drops where its flag
+/// of `unwinds` is set. Returns what `recover` returned and the watched drops. An unwind that leaves `recover`,
+/// a connect that ran and a release of anything connected fail the case.
+fn recovered_uncalled(
+    role: Role,
+    store: &Shared,
+    (clock_unwinds, connector_unwinds): (bool, bool),
+) -> (Uncalled, Vec<(&'static str, bool)>) {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    let watch = Watch::default();
+    let arena = arena_with(16, 9);
+    let clock = Ticking::default();
+    let log = fresh_tests::Log::default();
+    let held = WatchedCapture {
+        watch: std::rc::Rc::clone(&watch),
+        unwinds: connector_unwinds,
+    };
+    let connect = move || -> Connected<Reserving> {
+        let _held = &held;
+        panic!("a recovery that reaches no device step connected")
+    };
+    let fencer = Fencer::new(&HostGate::qualified(), connect, limits(), &arena, &clock);
+    let serving = Box::new(WatchedClock {
+        watch: std::rc::Rc::clone(&watch),
+        unwinds: clock_unwinds,
+    });
+    let run = AssertUnwindSafe(|| {
+        let sources = (&mut restart_local(&log), &[][..], &mut Refusals::default());
+        traced_recovery_on(role, store, fencer, sources, serving).0
+    });
+    let recovery = catch_unwind(run).unwrap_or_else(|payload| {
+        panic!(
+            "an unwind left `recover` with {:?} behind the drops {:?}",
+            payload.downcast_ref::<&str>(),
+            watch.borrow()
+        )
+    });
+    let end = match recovery {
+        Recovery::Waits => None,
+        Recovery::Ended(ended) => {
+            let super::recover::Ended {
+                exit,
+                device,
+                refusal,
+                cause,
+                ..
+            } = *ended;
+            assert!(
+                matches!(device, Release::Unconnected),
+                "the fencer released nothing connected"
+            );
+            Some((exit, cause, class_of(refusal)))
+        }
+        Recovery::Tenure(_) => panic!("the recovery took a tenure"),
+    };
+    let drops = watch.borrow().clone();
+    (end, drops)
+}
+
+/// A restart that its first record read refuses reaches no device step, so its connector is never called.
+/// `recover` drops the unused serving clock inside an unwind boundary ahead of the fencer's release, and takes
+/// the uncalled connector out of the fencer and drops it inside a boundary of its own. So no unwind leaves
+/// `recover` beside a connector whose drop unwinds, with a clock that drops in quiet or one whose drop unwinds:
+/// the clock drops first and neither drops while its thread is panicking, the end's exit reads
+/// `Rerun(Unwound)` as the rule of a caller's value whose drop unwinds has it, and the end keeps the refusal's
+/// class, its cause and its unconnected release as the run with two quiet drops reads them.
+#[test]
+fn a_restart_refused_ahead_of_its_connect_keeps_its_end_beside_a_connector_whose_drop_unwinds() {
+    let refused = |unwinds: (bool, bool)| {
+        let records = store(shard_record(4), with_c());
+        records.schedule(Arm::Unavailable);
+        let (end, drops) = recovered_uncalled(Role::Restart, &records, unwinds);
+        assert_eq!(drops, CLOCK_THEN_CONNECTOR, "{unwinds:?}");
+        end.expect("a refused restart ends")
+    };
+    let (exit, cause, class) = refused((false, false));
+    assert_ne!(exit, Exit::Rerun(Rerun::Unwound), "the quiet end's exit");
+    assert!(
+        matches!(cause, Some(super::cause::Cause::Restart(_))) && class.is_some(),
+        "the refusal's cause and class: {cause:?} {class:?}"
+    );
+    for unwinds in [(false, true), (true, true)] {
+        let burst = refused(unwinds);
+        assert_eq!(
+            burst,
+            (Exit::Rerun(Rerun::Unwound), cause.clone(), class),
+            "{unwinds:?}: the exit alone changes"
+        );
+    }
+}
+
+/// A waiting role runs no sequence, so the connector of the fencer it is given is never called. `recover` drops
+/// the unused serving clock inside an unwind boundary ahead of the fencer's release, and takes the uncalled
+/// connector out of the fencer and drops it inside a boundary of its own. The role waits where both drop in
+/// quiet. Beside a connector whose drop unwinds, with a clock that drops in quiet or one whose drop unwinds, no
+/// unwind leaves `recover` and no connect runs: the clock drops first and neither drops while its thread is
+/// panicking, and the role ends `Rerun(Unwound)` with nothing connected, no refusal and no cause.
+#[test]
+fn a_waiting_role_connects_nothing_and_ends_unwound_beside_a_connector_whose_drop_unwinds() {
+    let waited = |unwinds: (bool, bool)| {
+        let records =
+            fresh_tests::store(fresh_tests::shard_record(0), fresh_tests::volume_record());
+        let (end, drops) = recovered_uncalled(Role::Unnamed, &records, unwinds);
+        assert_eq!(drops, CLOCK_THEN_CONNECTOR, "{unwinds:?}");
+        end
+    };
+    assert_eq!(waited((false, false)), None, "the role waits");
+    for unwinds in [(false, true), (true, true)] {
+        assert_eq!(
+            waited(unwinds),
+            Some((Exit::Rerun(Rerun::Unwound), None, None)),
+            "{unwinds:?}"
+        );
     }
 }

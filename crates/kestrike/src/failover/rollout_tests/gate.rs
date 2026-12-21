@@ -543,89 +543,27 @@ fn a_build_that_reads_volume_formats_2_to_3_is_refused_beside_this_build() {
     }
 }
 
-/// This build reads and writes reconciler status exclusively in schema 3.
-/// The gate rejects upgrades from and rollbacks to status schema 2 because the present build cannot read the status
-/// the target writes. A zone on status schema 2 reaches this build through a build that reads schemas 2 and 3 and
-/// writes 2, then one that reads both and writes 3. The gate rejects a direct upgrade from the first bridge because
-/// its schema 2 writes fall outside this build's read range.
+fn status_schema_lines(source: &str) -> Vec<&str> {
+    (source.lines())
+        .map(|line| line.split("//").next().unwrap_or_default())
+        .filter(|code| code.contains("status::SCHEMA"))
+        .collect()
+}
+
 #[test]
-fn a_build_of_status_schema_2_is_refused_beside_this_build() {
-    let current = FormatSet::current();
-    let status = current.versions(Family::Status);
-    assert_eq!((status.reads, status.writes), ((3, 3), (3, 3)));
-    let with_status = |versions: Versions| {
-        let mut rows = Family::ALL.map(|family| current.versions(family));
-        rows[Family::Status as usize] = versions;
-        FormatSet::new(rows).unwrap()
-    };
-    let before = with_status(Versions::one(2));
-    assert_eq!(
-        compatible(&before, &current),
-        Err(FormatRefusal::PresentReads(Family::Status)),
-        "this build over a build of status schema 2"
-    );
-    assert_eq!(
-        compatible(&current, &before),
-        Err(FormatRefusal::PresentReads(Family::Status)),
-        "this build rolled back to a build of status schema 2"
-    );
-    let first = with_status(Versions {
-        reads: (2, 3),
-        writes: (2, 2),
-    });
-    let second = with_status(Versions {
-        reads: (2, 3),
-        writes: (3, 3),
-    });
-    for (present, target, why) in [
-        (&before, &first, "schema 2 to the first bridge"),
-        (&first, &second, "the first bridge to the second"),
-        (&second, &current, "the second bridge to this build"),
-    ] {
-        assert_eq!(compatible(present, target), Ok(()), "{why}");
-        assert_eq!(compatible(target, present), Ok(()), "{why}, rolled back");
-    }
-    assert_eq!(
-        compatible(&first, &current),
-        Err(FormatRefusal::TargetReads(Family::Status)),
-        "the first bridge straight to this build"
-    );
-    let (ok, no) = (Decision::Accepted, Decision::Refused(Reason::Incompatible));
-    for (what, back, present, target, expected) in [
-        (
-            "a start over a build of schema 2",
-            false,
-            before,
-            current,
-            no,
-        ),
-        ("a start of a build of schema 2", false, current, before, no),
-        (
-            "a rollback over a build of schema 2",
-            true,
-            before,
-            current,
-            no,
-        ),
-        (
-            "a rollback to a build of schema 2",
-            true,
-            current,
-            before,
-            no,
-        ),
-        ("a start over the second bridge", false, second, current, ok),
-        ("a rollback to the second bridge", true, current, second, ok),
-    ] {
-        let outcome = sent(back, present, target);
-        assert_eq!(outcome.decisions, [expected], "{what}");
-        assert_eq!(
-            outcome.admitted.is_empty(),
-            expected == no,
-            "{what}: {:?}",
-            outcome.admitted
-        );
-    }
+fn the_format_table_s_source_names_no_status_schema() {
+    let source = include_str!("../rollout/formats.rs");
+    assert!(source.contains("pub fn current() -> Self"));
+    assert_eq!(status_schema_lines(source), [""; 0]);
+    let row = "Family::Probe => Versions::one(version(detect::probe::VERSION)),";
+    let bound = "Family::Probe => Versions::one(version(report::status::SCHEMA)),";
+    let planted = source.replacen(row, bound, 1);
+    let reported: Vec<&str> = (status_schema_lines(&planted).into_iter())
+        .map(str::trim)
+        .collect();
+    assert_eq!(reported, [bound]);
+    let comment = "//! A step of `report::status::SCHEMA` changes a row.";
+    assert_eq!(status_schema_lines(comment), [""; 0]);
 }
 
 fn sent(back: bool, present: FormatSet, target: FormatSet) -> TickOutcome {
@@ -837,7 +775,6 @@ fn each_row_of_the_format_table_holds_its_codec_s_version() {
         (Family::Mappings, one(crate::bind::MAPPINGS_VERSION)),
         (Family::Link, one(crate::host::link::VERSION.into())),
         (Family::Report, one(report::SCHEMA.into())),
-        (Family::Status, one(report::status::SCHEMA.into())),
         (Family::Request, one(planned::SCHEMA.into())),
         (Family::Heartbeat, one(detect::beat::VERSION.into())),
         (Family::Probe, one(detect::probe::VERSION.into())),
