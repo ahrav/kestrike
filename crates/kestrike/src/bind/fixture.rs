@@ -160,7 +160,9 @@ pub(super) struct Fixture {
 /// waits until none lives, and holds no fixture or lock while it calls it.
 /// A fixture made [`unlisted`](Fixture::unlisted) holds only paths and no
 /// open descriptor, and stays outside this count, so its test may spawn
-/// while it holds it.
+/// while it holds it. A fixture on a thread that `apart_or_quiet` gave a
+/// descriptor table of its own stays outside it as well: its descriptors
+/// stand in that table alone, which no other thread's child copies.
 pub(super) static LIVE: (Mutex<u32>, Condvar) = (Mutex::new(0), Condvar::new());
 
 #[cfg(test)]
