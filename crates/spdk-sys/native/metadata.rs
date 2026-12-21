@@ -313,7 +313,8 @@ enum Token<'a> {
 /// when named by `-l`. The plan checks a file in `libdir` for each archive
 /// and for each bundled archive; a system library is a name alone, so an
 /// archive of the install that the metadata names by `-l` gets no file
-/// check here, and the build tracks and hashes no file for it.
+/// check here, and the build stages and hashes no file for it; the build
+/// script names such an archive, or a link to its place, as a rerun input.
 fn classify(token: &str) -> Result<Token<'_>, String> {
     let (lib, by_path) = match token {
         "-pthread" | "-Wl,--as-needed" | "-Wl,--export-dynamic" => return Ok(Token::Ignored),
