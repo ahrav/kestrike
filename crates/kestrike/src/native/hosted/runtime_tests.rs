@@ -22,7 +22,7 @@ use super::config::{Charged, Config, ConfigError, PrincipalKey};
 use super::config_tests::{self, config};
 use super::handle::{Completion, Handle, LeftBehind, Refusal, Shell, Taken, Ticket};
 use super::runtime::{
-    Failure, Held, OnLoan, PLANT, Parts, Plant, Polling, Runtime, Silent, Stage, StageRefusal,
+    Failure, OnLoan, PLANT, Parts, Plant, Polling, Runtime, Silent, Stage, StageRefusal,
     StartError, StopReport, Wire, native, placed, returned, serve, source_slots, spawn,
 };
 use super::trust::client_inventory;
@@ -35,6 +35,7 @@ use crate::net::{
     ClientError, DatagramError, Datagrams, EndpointConfigError, EntropyError, FRAGMENT_LEN, Kind,
     Outgoing, PacketLease, PacketPool, Received, SourcesError, Status,
 };
+use crate::records::Held;
 use crate::storage::{CpuSet, EngineBudget, EngineBudgetExceeded, PoolKind, PoolSpec};
 
 const KEY: [u8; 32] = [9; 32];
@@ -1008,7 +1009,20 @@ fn the_held_entries_read_back_in_ascending_order_across_words() {
     }
     assert_eq!(held.count(), 4);
     assert_eq!(walk(&held), [0, 63, 127, 128]);
+    assert_eq!(held.iter().collect::<Vec<_>>(), [0, 63, 127, 128]);
     assert_eq!([held.next(129), held.next(130), held.next(192)], [None; 3]);
+    let mut place = held.walk();
+    let mut stepped = Vec::new();
+    while let Some(at) = held.step(&mut place) {
+        stepped.push(at);
+        held.clear(at);
+        held.mark(0);
+    }
+    assert_eq!(
+        (stepped, held.count(), held.next(0)),
+        (vec![0, 63, 127, 128], 1, Some(0)),
+        "a walk returns the entries marked at its start, each cleared behind its step"
+    );
     let bytes = [0, 1, 64, 65].map(Held::bytes);
     assert_eq!(bytes, [Some(0), Some(8), Some(8), Some(16)]);
 }

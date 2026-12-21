@@ -25,7 +25,7 @@
 
 use std::collections::VecDeque;
 
-use crate::records::Records;
+use crate::records::{Held, Records};
 use crate::storage::EngineBudget;
 
 use super::auth::{EntropyError, KeyEntry};
@@ -91,6 +91,8 @@ pub struct Driver<'m, D> {
     key_function: KeyFunction,
     /// The table: each operation under its entry and the count of the entry's earlier operations, which its handle carries.
     operations: Records<Operation>,
+    /// Entry `i` is marked exactly while `operations` holds an operation in slot `i`.
+    held: Held,
     /// The entries whose operations wait for the engine to admit them, in submit order. A turn's last pass over it keeps exactly those, so it never holds an entry twice and never grows past the table.
     waiting: VecDeque<u32>,
     bounds: Bounds,
@@ -132,7 +134,8 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
         let mut staged = *budget;
         // The table, and each entry's place in the waiting queue.
         let table = Records::<Operation>::metadata_bytes(config.entries)
-            .saturating_add(entries.saturating_mul(size_of::<u32>()));
+            .saturating_add(entries.saturating_mul(size_of::<u32>()))
+            .saturating_add(Held::bytes(entries).unwrap_or(usize::MAX));
         staged.charge(table).map_err(DriverError::Budget)?;
         let requests = (memory.endpoint.request_table(&mut staged)).map_err(DriverError::Budget)?;
         let memory = ClientMemory {
@@ -158,6 +161,7 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
             limits: config.limits,
             key_function: config.key_function,
             operations: Records::new(config.entries),
+            held: Held::new(entries),
             waiting: VecDeque::with_capacity(entries),
             bounds,
             record: Record::START,
@@ -194,6 +198,7 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
         let Ok((entry, generation)) = self.operations.insert(Operation::new(submit, slot)) else {
             unreachable!("a free entry takes the operation")
         };
+        self.held.mark(entry as usize);
         self.waiting.push_back(entry);
         Ok(OperationId { entry, generation })
     }
@@ -211,6 +216,7 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
         let taken = operation.take();
         if operation.released() {
             self.operations.remove(id.entry);
+            self.held.clear(id.entry as usize);
         }
         taken
     }
@@ -258,11 +264,11 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
             generation: self.record.generation,
             accepted: self.accepted,
         };
-        // Every entry at or above the table's high-water mark has always been free.
-        let high = self.operations.high_water();
         // Whether a sent invalidate is pending, read behind each step and each offer, and whether an INVALIDATE this turn offered stayed unsent.
         let (mut sent, mut unsent) = (false, false);
-        for at in 0..high {
+        let mut walk = self.held.walk();
+        while let Some(at) = self.held.step(&mut walk) {
+            let at = at as u32;
             let Some((_, operation)) = self.operations.slot_mut(at) else {
                 continue;
             };
@@ -271,6 +277,7 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
             sent |= operation.invalidation().is_some();
             if operation.released() {
                 self.operations.remove(at);
+                self.held.clear(at as usize);
             }
             if let Some(shown) = shown {
                 opened |= self.signal(shown, now_us);
@@ -279,8 +286,9 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
         self.acknowledge(now_us);
         // The acknowledgments come first, the offers last: every invalidate still sent and pending here went out before the READY this poll took, and no INVALIDATED the engine admitted ahead of that READY named it.
         if activated {
-            for at in 0..high {
-                if let Some((_, operation)) = self.operations.slot_mut(at) {
+            let mut walk = self.held.walk();
+            while let Some(at) = self.held.step(&mut walk) {
+                if let Some((_, operation)) = self.operations.slot_mut(at as u32) {
                     operation.outlive(now_us);
                 }
             }
@@ -290,7 +298,10 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
             let live = |at| self.operations.get(at, self.operations.generation_of(at)?);
             let deferred = sent
                 && live(at).is_some_and(|new| {
-                    new.unsent() && (0..high).filter_map(live).any(|out| out.defers(new))
+                    new.unsent()
+                        && (self.held.iter())
+                            .filter_map(|out| live(out as u32))
+                            .any(|out| out.defers(new))
                 });
             deferred
                 || (self.operations.slot_mut(at)).is_some_and(|(_, operation)| {
@@ -311,8 +322,9 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
         });
         // An INVALIDATE the engine did not send may have spent the session's send sequence, which ends the session's gets and puts inside the engine behind this turn's step: each is read once more, and what its ending shows the session policy with it.
         if unsent {
-            for at in 0..high {
-                let shown = (self.operations.slot_mut(at))
+            let mut walk = self.held.walk();
+            while let Some(at) = self.held.step(&mut walk) {
+                let shown = (self.operations.slot_mut(at as u32))
                     .and_then(|(_, operation)| operation.settle(&mut self.client, turn));
                 if let Some(shown) = shown {
                     opened |= self.signal(shown, now_us);
@@ -399,7 +411,8 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
 
     /// The operations in entry order.
     fn each(&self) -> impl Iterator<Item = &Operation> {
-        (0..self.operations.high_water()).filter_map(|at| {
+        self.held.iter().filter_map(|at| {
+            let at = at as u32;
             let generation = self.operations.generation_of(at)?;
             self.operations.get(at, generation)
         })
@@ -416,7 +429,8 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
                     .unwrap_or(invalidated.request),
                 ..invalidated
             };
-            let named = (0..self.operations.high_water()).find_map(|at| {
+            let named = self.held.iter().find_map(|at| {
+                let at = at as u32;
                 let generation = self.operations.generation_of(at)?;
                 let operation = self.operations.get(at, generation)?;
                 (operation.acknowledged_by(&invalidated)).then_some((at, generation))

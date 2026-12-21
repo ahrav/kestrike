@@ -54,6 +54,7 @@ use crate::net::{
     DatagramError, Datagrams, EntropyError, KeyEntry, Outgoing, PacketLease, PacketPool, Received,
     Releases, ShardRoutes, SourcesError, sources,
 };
+use crate::records::Held;
 use crate::storage::{
     BufferArena, CpuSet, EngineBudget, EngineBudgetExceeded, LinuxPlatform, Platform, PoolKind,
 };
@@ -1019,58 +1020,6 @@ struct Driven {
     kept: Option<Box<[u8]>>,
 }
 
-/// `Held` sets bit `i` of `words` exactly while entry `i` is marked; `count` is the number of set bits.
-pub(crate) struct Held {
-    words: Box<[u64]>,
-    count: u32,
-}
-
-impl Held {
-    pub(crate) fn bytes(entries: usize) -> Option<usize> {
-        entries.div_ceil(64).checked_mul(size_of::<u64>())
-    }
-
-    pub(crate) fn new(entries: usize) -> Self {
-        Self {
-            words: (0..entries.div_ceil(64)).map(|_| 0).collect(),
-            count: 0,
-        }
-    }
-
-    pub(crate) fn count(&self) -> u32 {
-        self.count
-    }
-
-    pub(crate) fn mark(&mut self, at: usize) {
-        let bit = 1u64 << (at % 64);
-        if self.words[at / 64] & bit == 0 {
-            self.words[at / 64] |= bit;
-            self.count += 1;
-        }
-    }
-
-    pub(crate) fn clear(&mut self, at: usize) {
-        let bit = 1u64 << (at % 64);
-        if self.words[at / 64] & bit != 0 {
-            self.words[at / 64] &= !bit;
-            self.count -= 1;
-        }
-    }
-
-    /// `next` returns `Some(i)` for the lowest marked index `i` at or above `from`, or `None` if none qualifies.
-    pub(crate) fn next(&self, from: usize) -> Option<usize> {
-        let mut at = from / 64;
-        let mut word = *self.words.get(at)? & (u64::MAX << (from % 64));
-        loop {
-            if word != 0 {
-                return Some(at * 64 + word.trailing_zeros() as usize);
-            }
-            at += 1;
-            word = *self.words.get(at)?;
-        }
-    }
-}
-
 /// The polling side of one runtime: the operations the driver holds for the table's entries, and the turn that moves requests in and terminals out.
 pub(crate) struct Polling {
     driven: Box<[Option<Driven>]>,
@@ -1129,7 +1078,7 @@ impl Polling {
         self.driven.len() * size_of::<Option<Driven>>()
             + self.work.capacity() * size_of::<Work>()
             + self.reports.capacity() * size_of::<Report>()
-            + self.held.words.len() * size_of::<u64>()
+            + self.held.allocated()
     }
 
     /// One turn: takes the table's work under the lock, submits each started request to `driver` and passes each cancel on, turns the driver at the turn's time with the lock released, records the driver's counters as the turn left them, publishes under the lock what the turn decided, each admission, each terminal and each retirement under its start's key, and then adds the count of the reports the table refused. Returns the time the thread waits to at the latest, or `None` once admission is closed.
@@ -1211,14 +1160,8 @@ impl Polling {
         }
         let due_us = driver.turn(now_us);
         let mut outstanding = false;
-        let mut left = self.held.count();
-        let mut from = 0;
-        while left > 0 {
-            let Some(at) = self.held.next(from) else {
-                break;
-            };
-            left -= 1;
-            from = at + 1;
+        let mut walk = self.held.walk();
+        while let Some(at) = self.held.step(&mut walk) {
             let slot = &mut self.driven[at];
             let Some(driven) = slot else { continue };
             let started = driven.started;

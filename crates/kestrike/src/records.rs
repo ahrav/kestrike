@@ -189,6 +189,92 @@ impl<T> Records<T> {
     }
 }
 
+/// `Held` sets bit `i` of `words` exactly while entry `i` is marked; `count` is the number of set bits.
+pub(crate) struct Held {
+    words: Box<[u64]>,
+    count: u32,
+}
+
+impl Held {
+    pub(crate) fn bytes(entries: usize) -> Option<usize> {
+        entries.div_ceil(64).checked_mul(size_of::<u64>())
+    }
+
+    pub(crate) fn new(entries: usize) -> Self {
+        Self {
+            words: (0..entries.div_ceil(64)).map(|_| 0).collect(),
+            count: 0,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn count(&self) -> u32 {
+        self.count
+    }
+
+    #[cfg(test)]
+    pub(crate) fn allocated(&self) -> usize {
+        self.words.len() * size_of::<u64>()
+    }
+
+    pub(crate) fn walk(&self) -> Walk {
+        Walk {
+            left: self.count,
+            from: 0,
+        }
+    }
+
+    /// `step` returns marked indexes in ascending order, up to the count at the start of `walk`. It returns `None` when `walk.left` reaches zero or the search from `walk.from` finds no marked index.
+    pub(crate) fn step(&self, walk: &mut Walk) -> Option<usize> {
+        if walk.left == 0 {
+            return None;
+        }
+        let at = self.next(walk.from)?;
+        walk.left -= 1;
+        walk.from = at + 1;
+        Some(at)
+    }
+
+    pub(crate) fn iter(&self) -> impl Iterator<Item = usize> + '_ {
+        let mut walk = self.walk();
+        std::iter::from_fn(move || self.step(&mut walk))
+    }
+
+    pub(crate) fn mark(&mut self, at: usize) {
+        let bit = 1u64 << (at % 64);
+        if self.words[at / 64] & bit == 0 {
+            self.words[at / 64] |= bit;
+            self.count += 1;
+        }
+    }
+
+    pub(crate) fn clear(&mut self, at: usize) {
+        let bit = 1u64 << (at % 64);
+        if self.words[at / 64] & bit != 0 {
+            self.words[at / 64] &= !bit;
+            self.count -= 1;
+        }
+    }
+
+    /// `next` returns `Some(i)` for the lowest marked index `i` at or above `from`, or `None` if none qualifies.
+    pub(crate) fn next(&self, from: usize) -> Option<usize> {
+        let mut at = from / 64;
+        let mut word = *self.words.get(at)? & (u64::MAX << (from % 64));
+        loop {
+            if word != 0 {
+                return Some(at * 64 + word.trailing_zeros() as usize);
+            }
+            at += 1;
+            word = *self.words.get(at)?;
+        }
+    }
+}
+
+pub(crate) struct Walk {
+    left: u32,
+    from: usize,
+}
+
 /// A copy with the free list's order and capacity, so the copy's insert and
 /// removal allocate nothing either; a copy whose allocator returned more
 /// capacity panics.
