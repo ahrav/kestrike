@@ -823,19 +823,9 @@ impl<'m> Scene<'_, 'm> {
     /// [`end`](Self::end), with the status of each frame of `kind` the owner sent toward the driver on the way, as the wire carried it.
     fn end_seeing(&mut self, id: OperationId, rounds: u64, kind: Kind) -> (Terminal, Vec<u16>) {
         let mut seen = Vec::new();
-        for _ in 0..rounds {
-            self.round();
-            // What the owner sent in this round is in flight toward the driver until the next round's turn.
-            self.net.borrow_mut().retain(0, |bytes| {
-                let header = Message::decode(0, 0, 0, bytes).header;
-                seen.extend(header.filter(|h| h.kind == kind).map(|h| h.status));
-                true
-            });
-            if let Taken::Done(terminal) = self.take(id) {
-                return (terminal, seen);
-            }
-        }
-        panic!("the operation ends within {rounds} rounds");
+        let terminal = end_noting(self, id, rounds, &mut seen);
+        let of_kind = seen.into_iter().filter(|(sent, _)| *sent == kind);
+        (terminal, of_kind.map(|(_, status)| status).collect())
     }
 
     fn cancel(&mut self, id: OperationId) -> bool {
@@ -3451,7 +3441,7 @@ fn a_get_parked_behind_a_fill_expires_at_its_own_deadline_first() {
     );
 }
 
-/// Adds to `seen` the kind and the status of each frame the owner sent toward the driver in the round before, read while the frames stand on the link.
+/// Adds to `seen` the kind and the status of each frame the owner sent toward the driver in the round before, read while the frames stand on the link: what the owner sends in a round is in flight toward the driver until the next round's turn.
 fn sent_by_the_owner(scene: &Scene<'_, '_>, seen: &mut Vec<(Kind, u16)>) {
     scene.net.borrow_mut().retain(0, |bytes| {
         let header = Message::decode(0, 0, 0, bytes).header;
