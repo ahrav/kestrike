@@ -1384,17 +1384,19 @@ fn a_close_a_device_loss_or_a_withdrawal_with_several_slot_reads_in_flight_insta
                 maintenance,
                 source,
                 |storage, volume, control| {
-                    for _ in 0..staged {
-                        control.refuse_next(full);
-                    }
                     let _ = volume.poll_storage(0, &mut Vec::with_capacity(16));
+                    if staged > 0 {
+                        control.tick(staged as u32);
+                        control.refuse_next(full);
+                        let _ = volume.poll_storage(0, &mut Vec::with_capacity(16));
+                    }
                     assert_eq!(
                         (
                             prefix_reads(control).len(),
                             control.outstanding(),
                             volume.metadata.staged as usize
                         ),
-                        (flight, flight, staged),
+                        (flight + staged, flight, staged),
                         "{cut:?}: {flight} slot reads at the device and {staged} staged over {maintenance} buffers"
                     );
                     match cut {
@@ -1428,7 +1430,7 @@ fn a_close_a_device_loss_or_a_withdrawal_with_several_slot_reads_in_flight_insta
                     assert_eq!(volume.recovery_report().warm.installed, 0, "{cut:?}");
                     assert_eq!(writes(control), 0, "{cut:?}");
                     let peak = volume.recovery_report().warm_reads_peak as usize;
-                    assert_eq!(peak, flight, "{cut:?}");
+                    assert_eq!(peak, flight + staged, "{cut:?}");
                 },
             );
             assert!(*store.borrow() == before, "{cut:?}: the media is unchanged");
