@@ -9,8 +9,8 @@ use serde_json::Value;
 
 use super::binding::{Check, OwnerLock, Record, Recorded};
 use super::binding_tests::{
-    Bound, EBS, RESTORED, SERIAL, THIRD_SERIAL, UNRESTORED, locked, on_driver, planted, renew,
-    stated,
+    Bound, EBS, RESTORED, SERIAL, THIRD_SERIAL, UNRESTORED, beside_a_kernel_bind, locked,
+    on_driver, planted, renew, stated,
 };
 use super::channel::{Call, Desk, Replied, Reply, SOCKET, Server};
 use super::commands::{
@@ -1261,15 +1261,27 @@ fn an_owner_of_kind_ebs_writes_a_clean_end_record_behind_a_read_inside_its_parti
         ),
         ("an end already passed", Some(1), false, Ended::Failed, 0),
         ("a zero end", Some(0), false, Ended::Failed, 0),
+        (
+            "a zero end behind the release's own bind",
+            Some(0),
+            false,
+            Ended::Failed,
+            0,
+        ),
         ("an unread end", None, false, Ended::Failed, 0),
     ];
     for (row, until, expires_on_open, ended, reads) in rows {
+        let own_bind = row == "a zero end behind the release's own bind";
         let bound = Bound::on("nvme");
         let (base, binding) = parting_on(&bound);
         let state = bound.state.as_path();
         let (_, boot) = bound.mappings.pair();
         let binder = bound.binder();
         assert!(!super::commands::Owner::waits_behind_its_bind(&binder));
+        if own_bind {
+            let pci = binder.host().sys().join("bus/pci/devices");
+            std::fs::remove_file(pci.join(binding.bdf()).join("driver")).unwrap();
+        }
         let rdev = planted_ebs_block(&binder, &binding);
         let (now, reads_started) = (Arc::new(AtomicU64::new(1)), Arc::new(AtomicUsize::new(0)));
         let counted = |host: &dyn Reads, serial: &str, whole: &Recorded, ahead: Ahead<'_>| {
@@ -1302,10 +1314,22 @@ fn an_owner_of_kind_ebs_writes_a_clean_end_record_behind_a_read_inside_its_parti
             stop_asked: &|| false,
             pause: &|_, _| {},
         };
-        let exit = owned(&base, 1, |lock| {
-            taken(state, 1, boot, false).unwrap();
-            hand.parted(boot.to_owned(), &binding, Clean, (lock, until))
-        });
+        let parted = || {
+            owned(&base, 1, |lock| {
+                taken(state, 1, boot, false).unwrap();
+                hand.parted(boot.to_owned(), &binding, Clean, (lock, until))
+            })
+        };
+        let (exit, bind) = match own_bind {
+            true => beside_a_kernel_bind(&bound, parted),
+            false => (parted(), None),
+        };
+        let own = own_bind.then_some(binding.bdf());
+        assert_eq!(bind.as_deref(), own, "{row}: the release's own bind");
+        if own_bind {
+            let restored = (RESTORED.to_owned(), UNRESTORED.to_owned());
+            assert_eq!(bound.overrides(), restored, "{row}: the saved override");
+        }
         assert_eq!(exit, i32::from(ended == Ended::Failed), "{row}");
         let end = state::read(state, &record_name("end", 1)).unwrap();
         assert_eq!(
@@ -2378,13 +2402,10 @@ fn a_clean_end_whose_confirmation_fails_over_another_entry_leaves_that_entry_wha
     }
 }
 
-/// The owner's clean end line is refused because another file took the staging name as the line's file sync was
-/// reached. The file at the staging name keeps its bytes behind the confirmation. Other text that stands at the
-/// end name by then is another writer's entry and stays. Where the end name is absent, the confirmation installs
-/// the failed line by a link of a file that has no name.
+/// The writer rejects the owner's clean end line when another file occupies the end record's staging name, and
+/// the writer preserves that file's bytes.
 #[test]
 fn an_end_whose_clean_line_is_refused_for_another_file_at_the_staging_name_leaves_that_file() {
-    use super::binding::RecordStep;
     if include_str!("binding.rs") == include_str!("binding_start.rs") {
         return;
     }
@@ -2404,8 +2425,7 @@ fn an_end_whose_clean_line_is_refused_for_another_file_at_the_staging_name_leave
             }
             let (target, staging) = (dir.join(name), dir.join(format!("{name}.tmp")));
             let observe = Box::new(move |step| {
-                if step == RecordStep::FileSync {
-                    std::fs::remove_file(&staging).unwrap();
+                if step == super::owner_tests::link_step() {
                     std::fs::write(&staging, b"another writer's file").unwrap();
                     std::fs::remove_file(&target).unwrap();
                     if other {
@@ -4066,7 +4086,7 @@ fn the_owner_s_digest_check_on_low_cpus() {
     use super::binding::{Binder, Host};
     use super::commands::{Owner, owner_by, start_by};
     use super::owner::{Shape, Storages, clean_stop, open, stop};
-    use crate::storage::owner_fixture::TestPlatform;
+    use crate::storage::test_platform::TestPlatform;
     const NAME: &str = "KESTRIKE_CELL_WORKLOAD_SHA256";
     let host = Host::system();
     if host.in_initial_pid_namespace().ok() != Some(true) {
@@ -8820,8 +8840,13 @@ fn a_refused_input_exits_2_where_the_error_stream_is_a_full_device() {
     let scratch = Scratch::new();
     for (row, case) in [super::units::OWNER_CASE, stop].into_iter().enumerate() {
         let launch = (&[][..], &[][..]);
-        let words =
-            super::units::cased_words("unit", 1, launch, executable.to_str().unwrap(), case);
+        let words = super::units::cased_words(
+            "unit",
+            1,
+            launch,
+            executable.to_str().unwrap(),
+            (case, super::subcommands::Started::Case),
+        );
         let named = executable.display().to_string();
         let lane = &words[words.iter().position(|word| *word == named).unwrap() + 1..];
         assert!(lane.iter().any(|word| word == "--nocapture"), "{lane:?}");
@@ -9369,6 +9394,16 @@ impl Cell {
 
     /// `checked` may probe the socket only when `opened()` returns `Opened::Refused`.
     fn check(&self, seen: &Seen, mem: Option<&mut Mem>) -> (i32, String) {
+        self.check_through(seen, mem, None)
+    }
+
+    /// `check_through` is [`Cell::check`] with the report handed to `publisher`, where a case hands one.
+    fn check_through(
+        &self,
+        seen: &Seen,
+        mem: Option<&mut Mem>,
+        publisher: Option<super::commands::Publish<'_>>,
+    ) -> (i32, String) {
         let (warm, answers) = (self.opened() != Opened::Refused, mem.is_some());
         let listening = |_: &Path| -> Result<bool, String> {
             assert!(!warm, "check probed the socket behind a warm or cold open");
@@ -9385,6 +9420,7 @@ impl Cell {
             (listening, connect),
             &mut clock,
             &mut out,
+            publisher,
         );
         (exit, String::from_utf8(out).unwrap())
     }
@@ -9542,7 +9578,14 @@ fn check_behind_an_opened_owner_with_no_pattern_record_exits_2_and_writes_nothin
             };
             let (mut out, mut clock) = (Vec::new(), || Some(3_000_000));
             let seen = seen("b1", true);
-            let exit = checked(&cell.exercise, &seen, (probed, dial), &mut clock, &mut out);
+            let exit = checked(
+                &cell.exercise,
+                &seen,
+                (probed, dial),
+                &mut clock,
+                &mut out,
+                None,
+            );
             let what = format!("{open:?}, a ledger {ledger}");
             assert_eq!(
                 (exit, out.as_slice(), dialled.get()),
@@ -9557,7 +9600,14 @@ fn check_behind_an_opened_owner_with_no_pattern_record_exits_2_and_writes_nothin
             ] {
                 state::publish(&cell.held(), &record_name("end", 1), end.as_bytes()).unwrap();
                 let ended = tree(cell.dir());
-                let exit = checked(&cell.exercise, &seen, (probed, dial), &mut clock, &mut out);
+                let exit = checked(
+                    &cell.exercise,
+                    &seen,
+                    (probed, dial),
+                    &mut clock,
+                    &mut out,
+                    None,
+                );
                 assert_eq!(
                     (exit, out.as_slice(), dialled.get()),
                     (2, &b""[..], 0),
@@ -9567,7 +9617,14 @@ fn check_behind_an_opened_owner_with_no_pattern_record_exits_2_and_writes_nothin
             }
             state::remove(cell.dir(), &record_name("end", 1)).unwrap();
             cell.pattern_published();
-            let exit = checked(&cell.exercise, &seen, (probed, dial), &mut clock, &mut out);
+            let exit = checked(
+                &cell.exercise,
+                &seen,
+                (probed, dial),
+                &mut clock,
+                &mut out,
+                None,
+            );
             assert_eq!(
                 (exit, dialled.get()),
                 (1, 1),
@@ -9637,6 +9694,7 @@ fn check_and_fill_behind_an_ended_owner_exit_1_without_reaching_the_socket() {
                     (probed, refused),
                     &mut clock,
                     &mut out,
+                    None,
                 );
                 assert_eq!((exit, out.as_slice()), (1, &b""[..]), "{what}");
                 assert_eq!(tree(cell.dir()), before, "{what}: check");
@@ -9660,6 +9718,7 @@ fn check_and_fill_behind_an_ended_owner_exit_1_without_reaching_the_socket() {
             (probed, refused),
             &mut clock,
             &mut out,
+            None,
         );
         assert_eq!((exit, out.as_slice()), (2, &b""[..]), "{what}");
         assert_eq!(filled(&cell.exercise, refused), 2, "{what}");
@@ -9727,6 +9786,7 @@ fn fill_and_check_refuse_the_end_record_and_stop_releases_where_the_failed_line_
             (probed, refused),
             &mut clock,
             &mut out,
+            None,
         );
         assert_eq!((exit, out.as_slice()), (1, &b""[..]), "{what}: check");
         assert_eq!(tree(dir), before, "{what}: check");
@@ -9792,7 +9852,14 @@ fn a_state_directory_past_the_scan_budget_refuses_each_scan_and_one_at_it_reads_
     assert_eq!(filled(&cell.exercise, dial), 2, "fill");
     let (mut out, mut clock) = (Vec::new(), || Some(3_000_000));
     let seen = seen("b1", true);
-    let exit = checked(&cell.exercise, &seen, (probed, dial), &mut clock, &mut out);
+    let exit = checked(
+        &cell.exercise,
+        &seen,
+        (probed, dial),
+        &mut clock,
+        &mut out,
+        None,
+    );
     assert_eq!((exit, out.as_slice()), (2, &b""[..]), "check");
 }
 
@@ -9847,6 +9914,7 @@ fn start_fill_and_check_keep_their_reserve_of_the_scan_budget_and_write_nothing_
                     (probed, unanswered),
                     &mut clock,
                     &mut out,
+                    None,
                 ),
                 false => checked(
                     &cell.exercise,
@@ -9854,6 +9922,7 @@ fn start_fill_and_check_keep_their_reserve_of_the_scan_budget_and_write_nothing_
                     (probed, refused),
                     &mut clock,
                     &mut out,
+                    None,
                 ),
             };
             assert!(out.is_empty(), "{command}");
@@ -10094,7 +10163,14 @@ fn fill_and_check_behind_a_refused_open_exit_1_and_leave_a_torn_ledger_as_it_sto
     let before = tree(cell.dir());
     let (mut out, mut clock) = (Vec::new(), || Some(3_000_000));
     let seen = seen("b1", true);
-    let exit = checked(&cell.exercise, &seen, (probed, dial), &mut clock, &mut out);
+    let exit = checked(
+        &cell.exercise,
+        &seen,
+        (probed, dial),
+        &mut clock,
+        &mut out,
+        None,
+    );
     assert_eq!((exit, out.as_slice()), (1, &b""[..]));
     assert_eq!(tree(cell.dir()), before, "check");
 }
@@ -10149,6 +10225,7 @@ fn a_pending_ready_record_of_another_workload_refuses_fill_and_check_behind_a_re
             (listening, refused),
             &mut clock,
             &mut out,
+            None,
         );
         let out = String::from_utf8(out).unwrap();
         assert_eq!((exit, probed.get()), (exits.1, probes), "{digest}: {out}");
@@ -10216,6 +10293,7 @@ fn check_behind_a_refused_open_reads_an_answering_owner_of_the_session_it_names(
         (answering, remote),
         &mut clock,
         &mut out,
+        None,
     );
     done.store(true, Ordering::Relaxed);
     owner.join().unwrap();
@@ -10286,7 +10364,14 @@ fn fill_and_check_refuse_a_pattern_record_that_cannot_be_read() {
                 assert_eq!(tree(cell.dir()), before, "{what}: fill");
                 let (mut out, mut clock) = (Vec::new(), || Some(3_000_000));
                 let seen = seen("b1", true);
-                let exit = checked(&cell.exercise, &seen, (probed, dial), &mut clock, &mut out);
+                let exit = checked(
+                    &cell.exercise,
+                    &seen,
+                    (probed, dial),
+                    &mut clock,
+                    &mut out,
+                    None,
+                );
                 assert_eq!((exit, out.as_slice()), (2, &b""[..]), "{what}");
                 assert_eq!(tree(cell.dir()), before, "{what}: check");
             }
@@ -10433,6 +10518,7 @@ fn check_behind_a_refused_open_exits_1_over_an_end_record_it_cannot_read() {
             (listening, connect),
             &mut || Some(3_000_000),
             &mut out,
+            None,
         );
         assert_eq!((exit, out.len()), (1, 0));
     }
@@ -10452,6 +10538,7 @@ fn check_behind_a_refused_open_exits_1_over_an_end_record_it_cannot_read() {
         (listening, connect),
         &mut || Some(3_000_000),
         &mut out,
+        None,
     );
     assert_eq!((exit, out.len()), (1, 0), "a clean end record");
 }
@@ -10479,6 +10566,7 @@ fn check_over_a_refused_open_beside_a_clean_end_record_exits_1_and_creates_no_le
             (listening, connect),
             &mut || Some(3_000_000),
             &mut out,
+            None,
         );
         assert_eq!((exit, out.len()), (1, 0), "{ledger:?}");
         assert_eq!(cell.dir().join(LEDGER).exists(), ledger.is_some());
@@ -10503,6 +10591,7 @@ fn check_over_a_refused_open_beside_a_pending_clean_end_record_exits_1_and_creat
         (listening, connect),
         &mut || Some(3_000_000),
         &mut out,
+        None,
     );
     assert_eq!((exit, out.len()), (1, 0));
     assert!(!cell.dir().join(LEDGER).exists());
@@ -10679,9 +10768,9 @@ fn a_final_ready_publish_that_another_file_replaced_confirms_nothing_and_leaves_
         ),
         (
             "the staging name links another file",
-            RecordStep::FileSync,
+            super::owner_tests::link_step(),
             1,
-            "InvalidData",
+            "AlreadyExists",
             "cell-ready.1.tmp",
         ),
     ];
@@ -10698,16 +10787,18 @@ fn a_final_ready_publish_that_another_file_replaced_confirms_nothing_and_leaves_
             0,
         );
         let observe = Box::new(move |at| {
-            if at != step || !staged.exists() {
+            if at != step || (step == RecordStep::Rename && !staged.exists()) {
                 return;
             }
             reached_staged += 1;
             if reached_staged != 2 {
                 return;
             }
-            std::fs::remove_file(&staged).unwrap();
             let other = match step {
-                RecordStep::Rename => &staged,
+                RecordStep::Rename => {
+                    std::fs::remove_file(&staged).unwrap();
+                    &staged
+                }
                 _ => {
                     std::fs::write(&staged, b"another writer's file").unwrap();
                     std::fs::remove_file(&at_name).unwrap();
@@ -11224,7 +11315,7 @@ fn an_announcement_refused_over_an_unread_ready_record_stops_the_driver() {
     let (base, dir) = (&cell.exercise.base, cell.dir());
     let owner = Scratch::new();
     let shape = super::owner_tests::shape();
-    let arena = shape.arena(crate::storage::owner_fixture::TestPlatform::heap(4096));
+    let arena = shape.arena(crate::storage::test_platform::TestPlatform::heap(4096));
     let mut rig = super::sim::Sim::new(&arena, shape.bytes);
     super::owner::zero(&mut rig, owner.path(), &shape, &mut || Ok(())).unwrap();
     let storages = super::owner::Storages::default();
@@ -11299,7 +11390,7 @@ fn a_final_ready_publication_that_succeeds_is_served_with_no_read_back() {
     let (base, dir) = (&cell.exercise.base, cell.dir());
     let owner = Scratch::new();
     let shape = super::owner_tests::shape();
-    let arena = shape.arena(crate::storage::owner_fixture::TestPlatform::heap(4096));
+    let arena = shape.arena(crate::storage::test_platform::TestPlatform::heap(4096));
     let mut rig = super::sim::Sim::new(&arena, shape.bytes);
     super::owner::zero(&mut rig, owner.path(), &shape, &mut || Ok(())).unwrap();
     let storages = super::owner::Storages::default();
@@ -11560,7 +11651,7 @@ fn a_ready_record_s_cleanup_behind_a_rebound_state_path_acts_in_the_held_directo
         let (mut renames, mut stagings, mut syncs, mut rebound) = (0, 0, 0, false);
         let observe = Box::new(move |step: RecordStep| {
             renames += usize::from(step == rename);
-            stagings += usize::from(step == RecordStep::TemporaryUnlink);
+            stagings += usize::from(step == RecordStep::Create);
             syncs += usize::from(step == sync);
             let ready = at.join("cell-ready.1");
             if rebind == Rebind::ReadBack && renames == 2 && step == rename {
@@ -11568,9 +11659,9 @@ fn a_ready_record_s_cleanup_behind_a_rebound_state_path_acts_in_the_held_directo
                 super::owner_tests::put(&ready, planted.as_bytes()).unwrap();
             }
             let due = match rebind {
-                Rebind::Pending => stagings == 1 && step == RecordStep::TemporaryUnlink,
+                Rebind::Pending => stagings == 1 && step == RecordStep::Create,
                 Rebind::Removal => syncs == 2 && step == sync,
-                Rebind::Publication => stagings == 2 && step == RecordStep::TemporaryUnlink,
+                Rebind::Publication => stagings == 2 && step == RecordStep::Create,
                 Rebind::ReadBack => renames == 2 && step == rename,
                 Rebind::Cleanup => step == RecordStep::Unlink,
             };
@@ -12049,7 +12140,7 @@ fn a_refused_announcement_stops_the_driver_and_hands_back_ahead_of_a_stalled_dia
         };
         taken(state, 1, boot, false).unwrap();
         let shape = super::owner_tests::shape();
-        let arena = shape.arena(crate::storage::owner_fixture::TestPlatform::heap(4096));
+        let arena = shape.arena(crate::storage::test_platform::TestPlatform::heap(4096));
         let mut rig = super::sim::Sim::new(&arena, shape.bytes);
         super::owner::zero(&mut rig, &owner, &shape, &mut || Ok(())).unwrap();
         let storages = super::owner::Storages::default();
@@ -17839,6 +17930,7 @@ fn fill_and_check_hold_the_lifecycle_lock_through_the_ledger_s_creation_alone() 
             (unprobed, connect),
             &mut clock,
             &mut out,
+            None,
         )
     };
 
@@ -18453,7 +18545,7 @@ fn an_ebs_stop_over_a_record_of_another_kind_or_volume_ends_no_unit() {
 #[test]
 fn the_ebs_stop_takes_its_refusal_and_its_serial_from_one_call_of_the_reader() {
     let source = include_str!("commands.rs");
-    let stop = &source[source.find("\nfn stop_command(").unwrap()..];
+    let stop = &source[source.find("\npub(crate) fn stop_command(").unwrap()..];
     let stop = crate::oracle::guard_tests::tokens(&stop[..stop.find("\n}\n").unwrap()]).concat();
     assert!(
         stop.ends_with("{stop_of(var,&|binder,_|ebs_stop(var,binder))"),
@@ -19232,7 +19324,7 @@ fn an_owner_reaches_its_hand_back_and_its_end_record_ahead_of_a_stalled_diagnost
             pause: &|delay, _| std::thread::sleep(delay),
         };
         let shape = super::owner_tests::shape();
-        let arena = shape.arena(crate::storage::owner_fixture::TestPlatform::heap(4096));
+        let arena = shape.arena(crate::storage::test_platform::TestPlatform::heap(4096));
         let mut rig = super::sim::Sim::new(&arena, shape.bytes);
         super::owner::zero(&mut rig, &owner, &shape, &mut || Ok(())).unwrap();
         let storages = super::owner::Storages::default();
@@ -20164,6 +20256,135 @@ fn a_check_whose_report_cannot_be_published_exits_1_and_prints_no_result() {
     assert_eq!(lines_of(&out, "RESULT").len(), 1, "{out}");
 }
 
+/// With no publisher, `check` writes its report itself under the final name, in the event arm and in the control
+/// arm, and in the event arm under `cut`, whose report states the replacement member: the entry holds the bytes
+/// that `check_report` builds for the judged start, the printed `RESULT` and the count of missed fills, and
+/// names its arm.
+#[test]
+fn a_check_with_no_publisher_writes_the_report_s_bytes_under_the_final_name_in_each_arm() {
+    use super::rules::Arm;
+    let turns = [
+        (Arm::Event, Event::Plain),
+        (Arm::Control, Event::Plain),
+        (Arm::Event, Event::Cut),
+    ];
+    for (arm, event) in turns {
+        let mut cell = Cell::new(Opened::Warm);
+        let mut mem = Mem::new();
+        assert_eq!(cell.fill(&mut mem), 0);
+        (cell.exercise.arm, cell.exercise.event) = (arm, event);
+        if event == Event::Cut {
+            // A check of a cut refuses a pattern line under the judged open's session, so the judged open is a
+            // later session than the one that filled.
+            let session = OWN + 2;
+            let planted = OpenRecord {
+                generation: Some(session >> 32),
+                session: Some(session),
+                ..opened(Opened::Warm)
+            };
+            let line = open_record(&cell.exercise.base, 1, &planted);
+            state::publish(&cell.held(), &record_name("open", 1), line.as_bytes()).unwrap();
+            mem.session = session;
+        }
+        let arm = format!("{} under {event:?}", arm.word());
+        let (exit, out) = cell.check(&seen("b1", true), Some(&mut mem));
+        assert_eq!(exit, 0, "{arm}: {out}");
+        let result = tagged(&out, "RESULT").expect("a RESULT line");
+        let built = super::commands::check_report(&cell.exercise, 1, &result, 0);
+        let entry = state::read(cell.dir(), &record_name("check", 1)).unwrap();
+        let entry = entry.expect("the check's own entry");
+        assert_eq!(entry, built, "{arm}");
+        let report: Value = serde_json::from_str(entry.trim_end()).unwrap();
+        assert_eq!(report["arm"], cell.exercise.arm.word(), "{arm}: {report}");
+        assert_eq!(
+            report.get("replacement").is_some(),
+            event == Event::Cut,
+            "{arm}: the report states the replacement member under a cut alone: {report}"
+        );
+    }
+}
+
+/// A caller's publisher takes the place of the check's own publication, in the event arm and in the control arm,
+/// and in the event arm under `cut`, whose report states the replacement member.
+/// The check hands it the state directory, the record's name and the bytes it would have written, as a replacing
+/// write, writes no entry under the final name, and prints and exits as a check with no publisher does. The
+/// publisher's error is the publication's: exit 1 and no `RESULT`. A publisher serves the one call it is handed
+/// to, so the next check with none writes its entry itself.
+#[test]
+fn a_check_hands_a_caller_s_publisher_the_name_and_the_bytes_and_writes_no_entry_under_the_final_name()
+ {
+    use super::rules::Arm;
+    let turns = [
+        (Arm::Event, Event::Plain),
+        (Arm::Control, Event::Plain),
+        (Arm::Event, Event::Cut),
+    ];
+    for (arm, event) in turns {
+        let mut cell = Cell::new(Opened::Warm);
+        let mut mem = Mem::new();
+        assert_eq!(cell.fill(&mut mem), 0);
+        (cell.exercise.arm, cell.exercise.event) = (arm, event);
+        if event == Event::Cut {
+            // A check of a cut refuses a pattern line under the judged open's session, so the judged open is a
+            // later session than the one that filled.
+            let session = OWN + 2;
+            let planted = OpenRecord {
+                generation: Some(session >> 32),
+                session: Some(session),
+                ..opened(Opened::Warm)
+            };
+            let line = open_record(&cell.exercise.base, 1, &planted);
+            state::publish(&cell.held(), &record_name("open", 1), line.as_bytes()).unwrap();
+            mem.session = session;
+        }
+        let arm = format!("{} under {event:?}", arm.word());
+        let name = record_name("check", 1);
+        let entry = || state::read(cell.dir(), &name).unwrap();
+        let mut handed = Vec::new();
+        let mut hold = |dir: &Path, name: &str, report: &[u8], form: Put| {
+            handed.push((dir.to_owned(), name.to_owned(), report.to_vec(), form));
+            Ok(())
+        };
+        let held = cell.check_through(&seen("b1", true), Some(&mut mem), Some(&mut hold));
+        assert_eq!(entry(), None, "{arm}: no entry stands under the final name");
+        let mut refuse = |_: &Path, _: &str, _: &[u8], _: Put| -> std::io::Result<()> {
+            Err(std::io::ErrorKind::PermissionDenied.into())
+        };
+        let (exit, out) = cell.check_through(&seen("b1", true), Some(&mut mem), Some(&mut refuse));
+        assert_eq!(
+            exit, 1,
+            "{arm}: a publisher's error is the publication's: {out}"
+        );
+        assert_eq!(lines_of(&out, "RESULT"), Vec::<&str>::new(), "{arm}: {out}");
+        assert_eq!(lines_of(&out, "CLOCK"), Vec::<&str>::new(), "{arm}: {out}");
+        assert_eq!(
+            entry(),
+            None,
+            "{arm}: a refused publication writes no entry either"
+        );
+        let own = cell.check(&seen("b1", true), Some(&mut mem));
+        assert_eq!(own.0, 0, "{arm}: {}", own.1);
+        assert_eq!(
+            held, own,
+            "{arm}: the exit, RESULT and CLOCK are those of a check with no publisher"
+        );
+        let written = entry().expect("the next check, with no publisher, writes its entry itself");
+        let report: Value = serde_json::from_str(written.trim_end()).unwrap();
+        assert_eq!(report["arm"], cell.exercise.arm.word(), "{arm}: {report}");
+        assert_eq!(
+            report.get("replacement").is_some(),
+            event == Event::Cut,
+            "{arm}: the report states the replacement member under a cut alone: {report}"
+        );
+        let dir = cell.exercise.base.state.clone();
+        assert_eq!(
+            handed,
+            [(dir, name.clone(), written.into_bytes(), Put::Replacing)],
+            "{arm}: one call, with the directory, the name and the bytes that the check writes under it"
+        );
+    }
+}
+
 #[test]
 fn check_counts_missed_fills_at_each_key_s_first_read_ahead_of_its_refill() {
     let cell = Cell::new(Opened::Cold);
@@ -20468,7 +20689,14 @@ fn fill_and_check_name_the_owner_of_the_gated_start_s_record_where_the_last_star
     };
     let (mut out, mut clock) = (Vec::new(), || Some(3_000_000));
     let seen = seen("b1", true);
-    let exit = checked(&cell.exercise, &seen, (probed, dial), &mut clock, &mut out);
+    let exit = checked(
+        &cell.exercise,
+        &seen,
+        (probed, dial),
+        &mut clock,
+        &mut out,
+        None,
+    );
     assert_eq!((exit, out.as_slice()), (2, &b""[..]));
     assert_eq!((cell.connects.get(), tree(cell.dir())), (0, before));
     let whole = format!("{record}\n");
@@ -21531,7 +21759,7 @@ fn fill_and_check_refuse_a_gated_successor_behind_each_gated_open_with_and_witho
                 let (mut out, mut clock) = (Vec::new(), || Some(3_000_000));
                 let seen = seen("b1", true);
                 let seams = (listening, connect);
-                let exit = checked(&cell.exercise, &seen, seams, &mut clock, &mut out);
+                let exit = checked(&cell.exercise, &seen, seams, &mut clock, &mut out, None);
                 assert_eq!(
                     (exit, out.as_slice(), probes.get(), connects.get()),
                     (2, &b""[..], 0, 0),

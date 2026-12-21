@@ -1,0 +1,377 @@
+# Policy
+
+The owner's answers. The harness task of a unit reads the objectives under the heading
+that carries the unit's id and writes them into the unit's rows.
+
+The head lead ruled the row's metric in the owner's place: the unit aims at the time
+the owner's thread is busy for a verified hit, since the campaign saves every nanosecond
+it can while correctness holds. The notes under `campaign-perf/survey/` record three
+surveys on c-ebs-6. The first was taken while the row's metric was `hit_throughput`,
+which is now a guardrail (`noise.md`, `profile.md`, `objectives.md`). The second read
+`cpu_ns_per_hit`, the process's processor time a verified hit, and showed that it is the
+saturation interval divided by the hits, because the owner's thread polls with no sleep
+(`noise-cpu.md`). The head lead then re-aimed the row at that thread's busy time. The
+third read `busy_ns_per_hit` in twenty runs of the build that counts the busy turns,
+beside twenty runs of the build with no count (`noise-busy.md`).
+
+Values marked **working** stand until the head lead rules them in the owner's place.
+The ruling replaces each working value here in the head lead's words, and the row's
+numbers equal it.
+
+Values marked **provisional** are the head lead's ruling. They stand until the
+enrollment's calibration reads the paired-block noise and the sensitivity to
+`min_effect` at its own commit on c-ebs-6, as the unit's section states under "The
+provisional numbers".
+
+## ebs-hit-path
+
+One run is one measure run of the cell's committed measure command on the bound ebs
+volume of c-ebs-6: the workload `campaign-perf/bench/workload.json` with the seed the
+driver takes for the run, under the shape record `campaign-perf/bench/shape.json`, class
+`characterization`, in a fresh state directory under a fresh run name. The driver takes
+the seed as `seeds[CAMPAIGN_SEED mod n]`, with `n` the count of that workload's seeds,
+and names the seed taken on the first line of its standard output. The workload is the
+short workload the head lead ruled:
+`verification/measurement/targets/workload-ebs.json` with its object
+sizes, weights, keys, miss share and seeds kept, at `rates.concurrency` 16, the
+closed-loop depth at which c-ebs-6's raw ceiling sets reach their plateau (which also
+sets the load phase's depth), with `sizes.population_objects` 60,000 and the
+saturation phase as the one timed phase of length: `durations.steady_s` and
+`durations.restart_span_s` are 1, the least the measure's input check admits, and
+`durations.refill_cap_s` is 300, a bound the refill of 60,000 objects ends well inside,
+since a refill that reaches its cap cuts the run. The shape record is the
+derived shape of the ebs ceiling section at depth 16 (**working**, until the head lead
+rules which shape the ceiling runs read): 16 read operations, 16 read commands, no
+read-ahead, buffers of 262,144 bytes, a command table of 24 and one metadata command.
+
+The workload file is the sealed one, line for line, with those five values changed
+(concurrency, population, the steady and restart spans, the refill cap). Its `inputs`
+list equals the `inputs` list of `verification/measurement/targets/workload-ebs.json`
+byte for byte: each merge of `main` into the contract's branch sets the list again from
+the merged sealed file. A case of the check compares the two files whole and admits the
+five values alone as their difference.
+
+A harness task changes none of `campaign-perf/bench/check/`,
+`campaign-perf/bench/workload.json` and `campaign-perf/bench/shape.json`. They are the
+contract's correctness check and the unit's two inputs, and they stand under
+`campaign-perf/bench/` because the campaign's judge keeps that directory alone of the
+contract in its session, smoke and doctor copies. The driver's own files are
+`campaign-perf/bench/Cargo.toml`, `campaign-perf/bench/Cargo.lock`, its sources under
+`campaign-perf/bench/src/` and its run files.
+
+The metric is `busy_ns_per_hit`, and lower is better: the time the owner's thread spends
+in the busy turns of the saturation phase's timed loop, in nanoseconds, divided by the
+verified hits of that phase. The driver prints it as `METRIC busy_ns_per_hit=<number>`,
+and it prints `busy_ns`, `cpu_ns` and the hits of the saturation with it.
+
+- The measure counts the turns and prints the count. Beside exit 0 it prints one line
+  of its standard output, `BUSY` followed by a JSON object, behind its `MEASURE` lines
+  and ahead of `RECORD`. The object holds `busy_ns`, `busy_turns`, `idle_turns`, `hits`,
+  `span_us`, `cpu_ns` and `owner_cpu_ns` of the saturation phase. The driver reads
+  `busy_ns` and `hits` from that line and divides.
+- A turn of the timed loop (`timed.rs` under
+  `crates/kestrike/src/storage/device/spdk/hardware_tests/cell/`) runs from the loop's
+  clock reading ahead of one poll of the volume to its reading ahead of the next poll,
+  or to the loop's last reading. A turn is busy where its poll hands the loop a read
+  event, which is a verified chunk or a read's end, and idle otherwise. `busy_ns` is the
+  summed length of the busy turns.
+- A busy turn holds the poll that found the work. That poll is the volume's tick, which
+  applies the device's terminals, verifies the arrived bytes by their checksums and
+  submits the next commands, so the turn holds the execution of the surface on the
+  owner's thread. It also holds the harness's settle behind the poll, with the byte
+  comparison of each chunk, and the starts of the gets that follow.
+- The count reads no clock of its own. The loop reads `CLOCK_MONOTONIC` ahead of each
+  poll and behind it on every turn, for its cuts and its sample times. The count takes
+  the reading ahead of each poll and the loop's last reading. They are whole
+  microseconds, so `busy_ns` is a multiple of 1,000, and one stretch of busy turns is
+  good to one microsecond. An idle turn adds one to `idle_turns` and nothing to
+  `busy_ns`.
+- The phase's first turn begins at the reading ahead of its first poll, behind the
+  starts that fill the slots. Its last busy turn ends at the loop's last reading, which
+  can stand ahead of that turn's settle, so at most one settle of a phase stays outside
+  `busy_ns`.
+- The hits are the saturation phase's get rows that read `hit`, the count the guardrail
+  `verified_hits` holds. `hits` of the `BUSY` line is that count as the loop takes it.
+  `span_us` is the phase's `end_us` less its `begin_us`, in `CLOCK_MONOTONIC`
+  microseconds, as the run's samples file states them.
+- `cpu_ns` is the measured process's processor time from the saturation loop's entry to
+  its return, of every thread, in user and in system mode, and `owner_cpu_ns` is the
+  owner thread's own. The measure reads `CLOCK_PROCESS_CPUTIME_ID` and
+  `CLOCK_THREAD_CPUTIME_ID` at those two points. The row reads neither: the owner's
+  thread polls with no sleep, so its processor time is the interval
+  (`survey/noise-cpu.md`).
+- The metric holds the work of the owner's thread alone. `cpu_ns` less `owner_cpu_ns`
+  is the processor time of the process's other threads over the loop. Where those
+  threads run the surface, `busy_ns` reads below the surface's cost.
+- The surface runs in the measure process, the executable
+  `target/campaign-perf/measure` that `check verify` and the driver start, on the
+  thread that runs the timed loop.
+- The measure's harness compares each hit's bytes with its key's pattern in the
+  measured process (`Local::settle` of `cell/ops.rs` under
+  `crates/kestrike/src/storage/device/spdk/hardware_tests/`), and that function holds
+  87.9 percent of the first survey's saturation samples (`survey/profile.md`). The
+  comparison is held constant: its code stands outside the surface, so the two builds
+  of a session run the same comparison on the same workload and seed, and the metric
+  moves with the surface. `busy_ns` holds the comparison's time, since the settle of a
+  busy turn runs it.
+
+Throughput is bounded at this workload and shape. The first survey's runs read 15,669
+hits a second, 97.9 percent of the 16,000 operations a second the volume serves, so
+`hit_throughput` can rise by at most 2.1 percent (`survey/noise.md`).
+
+The second survey's twenty runs read the measured process's processor time over the
+saturation interval at the interval itself, to one clock tick of 10 milliseconds. So
+the processor time a hit costs was the interval divided by the hits there, one quantity
+with the guardrails `verified_hits` and `hit_throughput` (`survey/noise-cpu.md`), and
+the head lead re-aimed the row at the busy time.
+
+The third survey's twenty runs read `busy_ns_per_hit` at 59,523.6 nanoseconds at the
+mean run, with a standard deviation of 0.000892 on the log scale
+(`survey/noise-busy.md`). The count of busy turns does not move the hit rate beyond
+the noise of that survey's two sets of runs: 15,302.0 hits a second with the count and
+15,307.4 with none. The owner's thread spends the whole interval on the processor, and
+the process's other threads spend 31 microseconds beside it in 60 seconds.
+
+**The limit of what the metric reads.** `busy_ns_per_hit` stays the row's metric by the
+head lead's ruling, with this limit, which the freeze report states with the row. In
+the third survey's twenty runs of one build:
+
+- The correlation of ln `busy_ns_per_hit` with ln `hits` is -0.805, with a 95 percent
+  interval of -0.920 to -0.563. It means that the metric moves with the hit count
+  between runs of one build: a run that holds more hits reads a lower busy time a hit,
+  and 64.8 percent of the variance of ln `busy_ns_per_hit` goes with ln `hits`. For
+  `cpu_ns_per_hit` the correlation was -0.998, a near identity.
+- The slope of ln `busy_ns` on ln `hits` is 0.583, with the interval 0.430 to 0.735. It
+  means that the busy time rises 0.583 percent for each percent more hits. A slope of 1
+  is a metric that stands apart from the hit count, and a slope of 0 is a time that is
+  the same whatever the hits. So `busy_ns_per_hit` falls 0.417 percent for each percent
+  more hits: a difference of one standard deviation of ln `hits`, 0.001720, moves it by
+  0.000718 on the log scale, 0.14 of `min_effect`.
+- Both figures are of runs of one build. They do not say how the metric moves where a
+  change of the surface moves the hits.
+
+The metric takes no automatic adjustment for the hits, since a real saving may raise
+them.
+
+**The check on a block's hits.** The hits of a block differ between its arms by the
+difference of the two arms' mean ln `hits` in that block, which is the block's contrast
+of the guardrail `verified_hits`. Where that difference is more than one standard
+deviation of ln `hits` on either side, 0.001720 by the third survey, the report on the
+session gives the block's covariate-adjusted contrast beside its plain one: the
+calibration's report for a null session, and the audit of a kept change for a session
+that credits it. The adjusted contrast is the plain contrast of `busy_ns_per_hit` less
+0.417 times the contrast of `verified_hits`, each positive toward better as the judge
+records it. That is the contrast of one quantity, ln `busy_ns` less 0.583 times
+ln `hits`. The keep rule reads the plain contrast alone. The adjusted contrast is a
+check for the reader and decides no session.
+
+**The provisional numbers.** `min_effect`, `design_effect` and `max_block_regression`
+below are the head lead's ruling of the effect sizes, which the ruling on the busy time
+keeps, and each is **provisional**. The third survey's figures are their source until
+the enrollment's calibration reads two things at its own commit on c-ebs-6:
+
+- The paired-block noise: `s`, 1.4826 times the median absolute deviation of the block
+  contrasts of the calibration's null sessions, where a block holds two runs of each
+  build in turn.
+- The sensitivity to `min_effect`: the block count that `s` gives at a `min_effect` of
+  0.003, of 0.005 and of 0.01, the block count and the power the calibration records
+  for the row, and the effect two sessions keep with probability 0.8. Where 12 blocks
+  resolve 0.003 there, a later enrollment may take it.
+
+The freeze report states both readings beside the three numbers. The survey's figures
+are of twenty runs of one build inside 55 minutes, with no block and no second build.
+
+- Smallest effect worth keeping (`min_effect`): 0.005 (**provisional**). It is 297.6
+  nanoseconds a hit at the third survey's mean run. That survey's standard deviation of
+  0.000892 gives a null session the least count of 12 blocks, with `70 · (s / m)²` at
+  2.21, and the count stays 12 while the calibration's `s` stands at or under 0.002075
+  (`survey/noise-busy.md`).
+- Design effect the judge must detect (`design_effect`): 0.0075 (**provisional**). It
+  is 1.5 times `min_effect`, 446.4 nanoseconds a hit at that mean run. It stands at or
+  below f/(1+f) for the slow factor f, and at or below twice `min_effect`.
+- Slow control: under `CAMPAIGN_SLOW=f`, the driver spends `f` times the run's
+  `busy_ns` of processor time on one thread of its own process, after the measure
+  returns. It measures that spend by `CLOCK_PROCESS_CPUTIME_ID` and adds it to
+  `busy_ns` before it divides. An ordinary run prints the measured figure unchanged.
+- Guardrail `hit_throughput`, higher is better: the body bytes a second of the
+  saturation phase's get rows that read `hit`, as the measure's judge computes its line
+  `ebs.hit-throughput` (the sum of those rows' bytes over the phase's span from its
+  `begin_us` to its `end_us`, in `CLOCK_MONOTONIC` microseconds). The driver reads it
+  from the run's `MEASURE` line and prints it as `METRIC hit_throughput=<number>`. It
+  may fall by at most 1 percent.
+- Guardrail `fill_throughput`, higher is better: the body bytes a second of the load
+  phase's acknowledged fills over that phase's span, as the judge computes
+  `ebs.fill-throughput`. It may fall by at most 1 percent. It is read in interleaved
+  runs: each block of a session holds both builds' runs in turn, and the guardrail's
+  contrast is read inside a block. Two sets of runs taken one behind the other do not
+  read it: the third survey's two sets, started 80 minutes apart, differ by 0.051
+  percent in it, 4.9 standard errors, and do not say whether that difference is the
+  count's or the hour's (`survey/noise-busy.md`).
+- Guardrail `verified_hits`, higher is better: the count of the saturation phase's get
+  rows that read `hit`. It may fall by at most 1 percent.
+- Guardrail `hit_p99_us`, lower is better: the 99th percentile of `end_us - start_us`
+  over the saturation phase's get rows that read `hit` (closed loop: a row's intended
+  time equals its start). It may grow by at most 1 percent.
+- Worst block (`max_block_regression`): 0.05 (**provisional**). No block of a session
+  may be more than 5 percent worse than its baseline. That is 0.0513 on the contrast
+  scale, 57.5 times the third survey's standard deviation (`survey/noise-busy.md`).
+- Correctness command: `target/campaign-perf/check verify`, the check that `check build`
+  publishes beside the measure, run as it stands so that every status the judge reads is
+  the check's own. It makes one measure run that fails by an assertion (status
+  101) where the measure exits non-zero, where a get row of the saturation phase reads
+  `error`, or where that phase holds no hit; it exits 128, an unknown outcome that the
+  campaign's judge reads as no assertion, where it starts no measure, where the run's
+  samples file cannot be read whole in the writer's five phases, or where it cannot write
+  one of its two lines to standard output, as where the reader of that output has gone:
+  it writes each line through a locked standard output and ends at 128 on the first line
+  before any measure starts, or on the last behind a verified run. Status 101 means a
+  refused result alone, one of the three assertions above. The measure compares
+  each hit chunk with its key's pattern and writes a mismatch as `error`; a device error
+  writes `error` too, so a candidate can be refused for a device fault and is never kept
+  on a wrong byte of a saturation get.
+- The commit `check verify` hands the measure as `KESTRIKE_CELL_COMMIT`: the base commit
+  that `CAMPAIGN_PERF_BASE_COMMIT` names, which `env_pass` carries to a judged command
+  where the campaign's driver sets it, and otherwise the Git tree id of the checkout's
+  files, the id `git write-tree` gives for its regular files and links outside `.git`,
+  `target/` and every directory a `CACHEDIR.TAG` marks. In a session copy those files
+  are the tree the judge laid from the freeze commit and the session's surface; on a
+  clean checkout the id is its head's tree. The check never reads the head of a Git
+  repository that encloses the copy. It names the commit and its source, `base-commit`
+  or `tree`, in the file `check-commit` of the run directory and on the first line of its
+  standard output.
+- Oracle mutant, one, on a line of the surface: the byte shift on `ValidatedChunk::bytes`
+  (`crates/kestrike/src/storage/volume/read.rs`), which hands its caller a chunk one byte
+  late, with its length kept, where the chunk's range ends at byte 65,536 of its buffer
+  or beyond. `check verify` refuses it through an assertion, as the correctness command
+  must refuse each row's oracle mutant. The survey's record on c-ebs-6 with the mutant in
+  place: `check build --survey` exits 0, and `check verify` exits 101, with 231,127 of the
+  saturation's 916,796 get rows reading `error`. The trigger is one the short workload
+  reaches: the cell's records use windows of 8,192 bytes, so a get of the largest class
+  (a payload of 241,059 bytes) hands its chunk from byte 232 of a 262,144-byte buffer,
+  and that chunk ends beyond byte 65,536, while a chunk of the three smaller classes
+  ends under byte 16,000. A trigger on a chunk that starts 64 KiB or more into its
+  buffer fires on no chunk of this workload.
+- A second guard, which is no oracle mutant: the checksum-loop mutant of
+  `crates/kestrike/src/storage/volume/tick.rs`, under which the loop skips a byte of the
+  buffer it reads. The recipe's probe case refuses it at `check build`, so it reaches no
+  run, and it is no oracle session of the calibration.
+- Surface (**working**): `storage/volume/read.rs`, `storage/volume/tick.rs` and
+  `storage/record/crc32c.rs` under `crates/kestrike/src/`, from reading the hit path.
+  The saturation-phase profile on c-ebs-6 names the files its samples pass through
+  under `crates/kestrike/src/storage/`; `storage/device/spdk/hardware_tests/` stays
+  outside.
+- Share of attributed cost (`share.value`): 0.043, the share of the measured processor
+  time's samples on c-ebs-6 that pass through the surface's files, with the comparison's
+  time counted: 779 of the 18,002 samples of the first survey's saturation profile,
+  whose command and sums `survey/profile.md` holds. That profile is of the first
+  survey's build, which holds no count, and a sample there names no turn, so no figure
+  of the surface's time inside a busy turn stands. The enrollment reads the share again
+  from a profile of its own commit: the samples through the surface's files over the
+  owner thread's samples, divided by the busy share of that run, with the surface's
+  samples in idle turns counted in.
+- Artifact: `target/campaign-perf/measure`, the measure executable `check build`
+  publishes. The bench command is `target/campaign-perf/driver` followed by a run file
+  under `campaign-perf/bench/`.
+
+### Confirmation
+
+Each gain the search keeps is confirmed at the sealed shape before its pull request
+leaves draft: `verification/measurement/targets/workload-ebs.json` at depth 16 (its
+600,000 objects and all five phases), five runs a side, interleaved, of the kept change
+and its base, each read as a run of the unit is read. A gain counts where the median
+difference of `busy_ns_per_hit` stands above both `min_effect` and twice the noise of
+one run that the third survey reads, scaled to five runs. Every floor row stands inside
+its sealed floor. A kept change counts as a gain of the work run once its confirmation
+holds.
+
+### What must stay
+
+- Every hit a run counts is a hit the measure compared byte for byte with its key's
+  pattern. No code under `crates/` changes outside the surface, and the oracle mutant
+  stands in the campaign's session copies alone.
+- A saving is time of the owner's thread that a hit no longer costs. The measurement is
+  the busy turns of the owner's thread over the saturation phase. Work that a change
+  moves outside it is no saving, though `busy_ns_per_hit` falls by it: work moved to
+  another thread or process, into a turn whose poll hands the loop no read event, or
+  outside the phase. The audit's lens on a kept change reads whether the change moves a
+  verification out of a busy turn, and the audit refuses a change that does.
+- The owner's thread polls the volume with no sleep between polls, the volume keeps
+  its limit of 16,000 operations a second, and the count of busy turns is read in the
+  cell's harness, outside the product's code. A change of one of the three reopens what
+  the metric reads.
+- The read path verifies the checksum of each chunk before it hands the chunk to its
+  caller; a change that serves unverified bytes is a wrong result even where the bytes
+  match on a healthy device.
+- The ceiling bound the campaign ruled for ebs: hit latency at most 1.10 times the raw
+  device's latency at the same depth and load. No `METRIC` line carries it; the ebs
+  seal's append seals it, and no sealed target holds it at the start commit.
+- The driver is a std-only Rust package under `campaign-perf/bench/` with its own
+  `[workspace]` and lock, beside the check under `campaign-perf/bench/check/`, a package
+  of its own `[workspace]` and lock: no shell file, no `[[bench]]` target, no benchmark
+  harness crate, and no file that spells the measure tick's variable whole. The bench
+  command is the built driver followed by a committed run file under
+  `campaign-perf/bench/`. A `bench-driver` finding goes to the head lead.
+- `check build` takes the measure tick's assignment from the measure build line of the
+  cell's start recipe (its section "A later build of the kind") and builds the three
+  executables through the one link `CAMPAIGN_PERF_BUILD_LINK` names, under its lock,
+  so two copies of one tree give the same bytes. It holds `target/campaign-perf.lock` of
+  its checkout from before it withdraws the published executables until it ends, so one
+  build of a checkout runs at a time. It reads the probe case's standard output and
+  standard error through one pipe, under the recipe's bound of 65,536 bytes.
+- Each measure run runs as root in the host's PID namespace, as the cell's recipe
+  starts it, and judged commands keep their cleared environment; the cell's device,
+  volume serial, manifest, state root and build link pass by name through `env_pass`,
+  and so does `KESTRIKE_ALLOW_NO_IOMMU`, which `check verify` hands the measure with the
+  caller's value where the caller sets it, as every gate of the cell does under VFIO's
+  no-IOMMU mode.
+- A run overwrites the metadata units of the volume `CAMPAIGN_PERF_DEVICE` names and
+  writes the workload's objects inside the run's bytes: the variable names a disposable
+  volume of this cell alone, and `check verify` and the driver start no measure unless
+  that device's serial, as `/sys/block/<name>/device/serial` states it without its
+  trailing newline and trailing spaces and read while the run holds `device.lock`,
+  equals `CAMPAIGN_PERF_VOLUME`, which is not empty.
+- Every measure run on the cell's volume holds the lock `device.lock` under
+  `CAMPAIGN_PERF_STATE_ROOT` from before its state directory is made until the measure
+  exits; `check verify` takes it, the driver takes the same lock, and a run that cannot
+  take it within 120 seconds, or within its limit where that is shorter, exits 128. Under
+  the lock, and in this order, the run reads the stop marks and bind records of the state
+  root's run directories, the volume's serial and the root's free bytes, and only then
+  makes its state directory. The contract's `kill_seconds` stays at or above `--limit-s`
+  plus 300 seconds, which hold the wait and the measure's teardown.
+- `CAMPAIGN_PERF_STATE_ROOT` stands outside `/run`, `/var/run`, the cell's device
+  directory `/var/lib/kestrike-cell` and its staging names
+  `/var/lib/.kestrike-cell.staging.<pid>`, and holds none of them; it and each directory
+  above it are owned by root or the run's user and writable by neither group nor others,
+  with no exemption for a sticky directory. The link's directory follows the same rule,
+  where a sticky ancestor is admitted.
+- The state root holds run directories and `device.lock` alone: `check verify` and the
+  driver start no measure while it holds a link or another entry, or a run directory
+  that someone other than root or the run's user owns or that its group or others may
+  write.
+- A run whose stop stays unproven leaves `cell-unstopped` in its state directory, and
+  the host reboots before the next bind: `check verify` and the driver start no measure
+  while a run directory under `CAMPAIGN_PERF_STATE_ROOT` holds such a mark of the current
+  boot, or of no boot. A run killed between its bind and the cell's mark, or between its
+  release's restore and the removal of its bind record, leaves the record `mappings` in
+  its state directory or in its handoff `cell-release/`: `check verify` and the driver
+  start no measure while a run directory holds such a record of the current boot, or of
+  no boot, until the cell's pass that empties that directory or a reboot ends it. Each
+  reads a mark or a record through one descriptor opened without blocking and refuses one
+  whose device and inode differ from the entry it typed.
+- A run directory that holds no stop mark and no bind record may be archived and removed
+  between sessions; one that holds either stays until the host has rebooted or the cell's
+  pass has emptied it. `check verify` starts no measure while the state root's file
+  system holds fewer than 9 GiB that an unprivileged writer may take, the judge's 8 GiB
+  bound on a samples file and the measure's 1 GiB bound on a record; a run at the short
+  workload writes about 66 MB.
+- `check build` publishes the measure executable, `kestrike-tools` and the check itself
+  once both pass, and then builds the driver; a refused driver step exits 1, names its
+  cause and leaves those three published. `check build --survey` stops before the driver
+  step and exits 0, for the survey's runs before the driver exists.
+- A measured run on c-ebs-6 waits while a ceiling set, a series or exercise of the
+  cell, or another session holds it; the host lock orders the contract's own.
+
+## findings
+
+A kept change is one the benchmark judge credits in two sessions and the three lenses
+pass.

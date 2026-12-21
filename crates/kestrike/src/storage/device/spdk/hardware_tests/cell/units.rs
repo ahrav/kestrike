@@ -13,6 +13,7 @@ use super::measure::{clock_us, inside};
 use super::owner::{FORM, Opened};
 use super::rules::Opening;
 use super::state;
+use super::subcommands::{Started, lane};
 use super::tools::{Clock, Watched, stopped, threaded, until};
 
 pub(crate) const POLL: Duration = Duration::from_millis(50);
@@ -419,13 +420,20 @@ pub(crate) fn stop_timeout_ms(limit_s: u64) -> u64 {
     limit_s.saturating_mul(500)
 }
 
+#[cfg(test)]
 pub(crate) fn run_words(
     unit: &str,
     limit_s: u64,
     env: &[(String, String)],
     executable: &str,
 ) -> Vec<String> {
-    cased_words(unit, limit_s, (env, &[]), executable, OWNER_CASE)
+    cased_words(
+        unit,
+        limit_s,
+        (env, &[]),
+        executable,
+        (OWNER_CASE, Started::Case),
+    )
 }
 
 /// `TimeoutStopSec` bounds how long systemd waits for a hung owner to exit before forcing termination.
@@ -435,7 +443,7 @@ pub(crate) fn cased_words(
     limit_s: u64,
     (env, unset): (&[(String, String)], &[String]),
     executable: &str,
-    case: &str,
+    (case, started): (&str, Started),
 ) -> Vec<String> {
     let mut words = vec![
         format!("--unit={unit}"),
@@ -452,6 +460,12 @@ pub(crate) fn cased_words(
     let unset = unset.iter();
     words.extend(unset.map(|name| format!("--property=UnsetEnvironment={name}")));
     words.push(executable.to_owned());
+    words.extend(lane(case, started));
+    words
+}
+
+/// Pass these arguments after the test executable to run only the ignored test named exactly `case`.
+pub(crate) fn libtest_lane(case: &str) -> Vec<String> {
     let lane = [
         "--exact",
         case,
@@ -459,8 +473,7 @@ pub(crate) fn cased_words(
         "--ignored",
         "--nocapture",
     ];
-    words.extend(lane.map(str::to_owned));
-    words
+    lane.map(str::to_owned).to_vec()
 }
 
 /// `system_tool` searches only `TOOL_PATH` for `program`.

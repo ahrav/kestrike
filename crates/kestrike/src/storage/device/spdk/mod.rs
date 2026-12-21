@@ -32,12 +32,22 @@
 //!   driver submits the EBS statistics log-page command once a
 //!   [`StatisticsHandle`] asked for it, and polls the admin queue once per
 //!   call while that command is outstanding; quiesce polls it during the
-//!   disable. A terminal staged during the service call's admin poll turns
+//!   disable. Behind each statistics page the driver reads the Changed
+//!   Namespace List by a request of its own, which the same polls advance:
+//!   SPDK leaves that list unread, so a namespace notice would stay
+//!   uncleared and the controller would report no later one. A list that
+//!   names the driver's namespace or every namespace, or a read that fails,
+//!   turns the driver gone. A terminal staged during the service call's admin poll turns
 //!   the driver gone. A failed poll, a failed
 //!   controller, a terminal staged outside a healthy poll, or a Command Abort
 //!   Requested or SQ Deletion status turns the driver gone, records the first
 //!   such event for `controller_event`, and holds later terminals until a
-//!   proven stop.
+//!   proven stop. A statistics admin poll can serve a namespace notice,
+//!   behind which SPDK reads the namespace again in place: the driver reads
+//!   SPDK's cache behind each such poll and turns gone where the namespace
+//!   is no longer the one the attach accepted, since its commands are sized
+//!   from that geometry. A driver that holds a pair polls its admin queue
+//!   nowhere else until its stop: the Host Identifier command refuses it.
 //! - Quiesce refuses new work, starts the controller disable, and returns
 //!   `Stopped` only after valid register reads show CC.EN = 0 and
 //!   CSTS.RDY = 0; only then does it free the qpair and discard every staged
@@ -45,10 +55,26 @@
 //!   disable read, so the proving read is the stop's certificate. A
 //!   `Stopped` quiesce publishes `DeviceGone` for the statistics command and
 //!   requests. The timeout callback counts reports and records the last
-//!   `(qpair, command ID)`.
+//!   `(qpair, command ID)`. The disable a quiesce starts is the driver's one
+//!   controller reset: the driver binds no other reset and no reconnect. A
+//!   controller keeps a host identifier until its reset, and SPDK sends none
+//!   again behind a reset where the connect's options held none, so the
+//!   identifier that Get Features confirmed, at the attach or at the install
+//!   on a withheld attachment, holds for every reservation command of the
+//!   driver only because the driver resets at its stop alone.
 //! - Detach runs only on a stopped driver after the registration was undone,
 //!   and a detach SPDK refuses leaves the driver stopped with its address
 //!   reserved.
+//! - For tests and under the lab cfg alone, `withheld` resets and connects
+//!   this host's own controller under no authority, with both host
+//!   identifiers zero and the
+//!   medium withheld, and installs an authority on that attachment through
+//!   the admission the standing attaches run. A default build's one attach
+//!   without an authority is the inspection's, whose handle offers the
+//!   acceptance record and the stop alone and is never promoted to a driver
+//!   that serves; the startup canary and the attach that takes
+//!   a pair with no admission compile for tests and under the feature
+//!   `measure`, whose binary reaches both, and in no other build.
 
 #[cfg(test)]
 mod accepted_submit_tests;
@@ -71,8 +97,10 @@ mod deposition_tests;
 mod disk;
 #[cfg(test)]
 mod disk_tests;
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 mod hardware_tests;
+#[cfg(test)]
+mod host_id_tests;
 #[cfg(test)]
 mod inline_refusal_tests;
 mod limits;
@@ -103,6 +131,10 @@ mod statistics_tests;
 mod stop_register_tests;
 #[cfg(test)]
 mod stop_tests;
+#[cfg(any(test, kestrike_lab))]
+pub(crate) mod withheld;
+#[cfg(test)]
+mod withheld_tests;
 
 #[cfg(test)]
 pub(crate) use attach_tests::{Live, bind_driver, on_detach, recorded_attach};
@@ -110,23 +142,28 @@ pub use checks::IdentityPart;
 pub(crate) use checks::{Unattached, attaches_binding, recorded_identity, unattached};
 #[cfg(test)]
 pub(crate) use connect_tests::isolated;
+#[cfg(any(test, kestrike_lab))]
+pub use disk::BoundClaim;
 #[cfg(test)]
 pub use disk::CanaryError;
 #[cfg(test)]
 pub(super) use disk::DriverWitness;
 pub use disk::{DeviceClaim, HostIdFailure, SpdkAttachError, SpdkConfig, SpdkDisk};
 #[cfg(test)]
-pub(crate) use disk_tests::{Call, Scripted, calls};
+pub(crate) use disk_tests::{Call, Scripted, calls, pause};
 #[cfg(test)]
 pub(crate) use hardware_tests::cpus_of as cell_cpus_of;
+#[cfg(all(feature = "measure", not(test)))]
+#[doc(hidden)]
+pub use hardware_tests::measure;
 pub use limits::LimitsError;
 #[cfg(test)]
 pub(super) use limits::MAX_COMMAND;
 pub(crate) use native::{Native, Spdk};
 #[cfg(test)]
 pub(crate) use outstanding_tests::{
-    scripted_attached, scripted_connect_host_id, scripted_device_commanded, scripted_silent,
-    scripted_silent_over, scripted_table,
+    scripted_attached, scripted_connect_host_id, scripted_device_commanded, scripted_registers,
+    scripted_silent, scripted_silent_over, scripted_table,
 };
 #[cfg(test)]
 pub(crate) use reservation_tests::{scripted_reserving, withdraw_with};

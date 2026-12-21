@@ -995,7 +995,7 @@ impl Coverage {
     }
 
     /// The exact blocked set of `values`, the values of pages `0..B` in order.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "measure"))]
     pub(crate) fn of_pages(pages: NonZeroU16, values: &[CoveragePage]) -> Self {
         let unbounded = Limits {
             intervals: usize::MAX,
@@ -1361,7 +1361,8 @@ pub enum Withdraw {
     /// saturated write, and any other error, lands here.
     Store(StoreError),
     /// Page `page` holds entry bytes that do not decode, an entry whose key lies on another page, an encoding longer
-    /// than `C_page`, or more intervals of one key than the tenure's interval bound.
+    /// than `C_page`, more intervals of one key than the tenure's interval bound, or a set saturation flag beside
+    /// entries.
     Malformed { page: u16 },
     /// The caller named page `page`, at or past the shard's page count `B`.
     NoPage { page: u16 },
@@ -1767,9 +1768,10 @@ impl Fencing {
     /// # Errors
     ///
     /// [`Withdraw::NewerFence`] when the page's fence is above the tenure's session; [`Withdraw::Malformed`] when
-    /// its entries do not decode or hold a key of another page, its encoding exceeds `C_page`, or it holds more
-    /// intervals per key than `self.coverage.limits.intervals.max(1)`, as a page written under a larger bound can;
-    /// [`Withdraw::Store`] for any other client error.
+    /// its entries do not decode or hold a key of another page, its encoding exceeds `C_page`, it holds more
+    /// intervals per key than `self.coverage.limits.intervals.max(1)`, as a page written under a larger bound can,
+    /// or it reads saturated and holds entries, which no coverage write produces; [`Withdraw::Store`] for any other
+    /// client error.
     fn checked(
         &self,
         page: u16,
@@ -1791,9 +1793,12 @@ impl Fencing {
             .collect();
         keys.sort_unstable();
         let bound = self.coverage.limits.intervals.max(1);
+        // A saturated page excludes every version of every key on it and holds no entry. A page that reads saturated
+        // beside entries is damaged, so its flag is no evidence for the versions it would exclude.
         if read.value().encoded_len() > self.coverage.limits.page_bytes
             || !entries_on(&read.value().entries, page, self.coverage.pages)
             || keys.chunk_by(|a, b| a == b).any(|run| run.len() > bound)
+            || (read.value().saturated && !read.value().entries.is_empty())
         {
             return Err(Withdraw::Malformed { page });
         }
@@ -1982,8 +1987,8 @@ impl Fencing {
     ///
     /// # Errors
     ///
-    /// The latched withdrawal, with no request; [`Fencing::checked`]'s errors on a re-read;
-    /// [`Withdraw::Store`] for any other write error.
+    /// The latched withdrawal, with no request; otherwise [`Fencing::cover_end`]'s errors other than
+    /// [`Withdraw::Unpaired`], in that list's order.
     ///
     /// # Panics
     ///
@@ -2073,9 +2078,13 @@ impl Fencing {
     /// # Errors
     ///
     /// [`Withdraw::Unpaired`], with nothing applied, when `reply` answers no request the fencing awaits. Otherwise
-    /// the latched withdrawal; [`Fencing::checked`]'s errors on a re-read; [`Withdraw::Store`] with
-    /// [`StoreError::Regression`] for a re-read whose fence is below the tenure's session; [`Withdraw::Store`] for a
-    /// rejected saturated write and any other write error. Each error but `Unpaired` latches.
+    /// the latched withdrawal; [`Fencing::checked`]'s errors on a re-read, which answer ahead of the re-read's test
+    /// of the fence: a read page below the tenure's fence that reads saturated beside entries and is valid in every
+    /// other respect, read through a client that holds no mark for the page, answers [`Withdraw::Malformed`] with no
+    /// authority event and no regression, and a client whose mark for the page holds the tenure's fence answers the
+    /// regression first; [`Withdraw::Store`] with [`StoreError::Regression`] for a re-read that `checked` accepts and
+    /// whose fence is below the tenure's session; [`Withdraw::Store`] for a rejected saturated write and any other
+    /// write error. Each error but `Unpaired` latches.
     pub fn cover_end(&mut self, reply: PageReply) -> Result<Cover, Withdraw> {
         let awaited = (self.awaiting).map(|n| Step {
             fencing: self.id,

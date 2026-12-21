@@ -1,9 +1,16 @@
-//! Each per-shard owner incarnation reads its role with `host::survey` and runs `host::recover` through a
-//! `host::Fencer` over its host's `Reserving` device double on the shard's media. The fencer and every host's device
+//! Each per-shard owner incarnation that reads its role is one call of `host::incarnation::begin`, the phase the
+//! hardware's driver runs first: it publishes its `Starting` status, reads its role and runs its sequence through a
+//! `host::Fencer` over its host's `Reserving` device double on the shard's media. A role read that names the host
+//! standby reaches the standby branch inside that call, which the fleet cuts at its first view period. Each later
+//! view period of a named standby runs `host::incarnation::standby`, the branch `begin` dispatches to, and no
+//! `begin` ([`stand_by`]); the view period of an attached host that the volume record does not enroll runs
+//! `host::stand_by`, the wait `begin` leaves to its caller ([`unnamed`]). The fencer and every host's device
 //! double of one volume share the cell's reservation table (`World::reservation`), so a fencer's commands and a
 //! tenure's Reports read one table. `host::serve::start_up_with_nonce`, the steps of `start_up` under the boot nonce
-//! the fleet scripts from the cell's count of tenures served, starts the tenure `recover` returns, and each of its
+//! the fleet scripts from the cell's count of tenures served, starts the tenure `begin` returns, and each of its
 //! owner turns in the round loop is one `host::serve::turn_up` until the bring-up reads `Live` or ends short of it.
+//! The fleet steps many owners on one thread, so it drives the phases and not the two loops of the hardware's
+//! driver, `host::serve::bring_up` and `host::serve::serve`.
 //! A blank volume's format ID is the one `turn_up` draws from the operating system. In a host scenario a rising
 //! tenure joins the fleet's bring-ups in progress ([`Rise`]) and the host loop goes on with its queued work, so a
 //! second recovery of the same host starts while the first loads and the round loop steps both loads in each round.
@@ -24,12 +31,16 @@ use crate::failover::restart::tests::Stored;
 use crate::failover::restart::{Local, LocalSource};
 use crate::failover::retire::Target;
 use crate::failover::single_reach::{HoldRecords, HoldSource};
-use crate::host::{self, Exit, HostGate, Recovery, Role};
+use crate::host::incarnation::Begun;
+use crate::host::link::Run;
+use crate::host::{self, Exit, HostGate, Role};
 use crate::oracle::Tenure;
 use crate::storage::device::sim::{SimControl, sim_attached};
 use crate::storage::gate_fixture::{OwnerClock, Reserving, limits, reserving_as};
 use crate::storage::owner_fixture::TestPlatform;
-use crate::storage::store::{Client, Store, StoreError, WatermarkLog};
+use crate::storage::store::{
+    Alarm, Client, Key, RecordClass, Regression, Store, StoreError, Tallied, WatermarkLog,
+};
 use crate::storage::volume_fixture::{BUFFER, DEPTH, TICK, config_for, facts};
 use crate::storage::{EngineBudget, ServingClock};
 
@@ -37,6 +48,7 @@ use super::super::super::link::{Faults, network};
 use super::super::super::owner::Keys;
 use super::super::super::owner_tests::{Mux, OWNER, PRINCIPALS, entries};
 use super::super::{Grounds, Pools, ROUND_US, Serving};
+use super::supervised::{HAND_OVER_TRIES, Supervised, Wire};
 use super::topology::Member;
 use super::{Cell, Fleet, Live, Stopped, fleet_instance};
 
@@ -183,16 +195,23 @@ fn device(cell: &Cell, pair: Pair) -> (Reserving, SimControl) {
     )
 }
 
-/// The incarnation of the owner process of `of`, issuing as `pair`, for `cell` at fleet round `round`: the role read
-/// through `client`, then `host::recover` through a fencer over the host's device double, on the arena and clock of
-/// `grounds`, under the cell's bounds and serving clock.
+/// What an incarnation is started with: the fleet's round, the run its supervisor's core gave it, the exit
+/// label of the run ahead of it as the fleet carries it ([`Fleet::behind`](super::Fleet::behind)), which its
+/// `Starting` status and each ordinary status of the run carry, and its volume's link on its host, which it
+/// announces on ([`Fleet::wire`](super::Fleet::wire)).
+pub(super) type Started = (u64, Run, Option<crate::failover::report::Ended>, Rc<Wire>);
+
+/// The incarnation of the owner process of `of`, issuing as `pair`, for `cell` at fleet round `round`, publishing as
+/// `run`: [`host::incarnation::begin`] over the fleet's doubles, whose role read goes through `client` and whose
+/// sequence runs through a fencer over the host's device double, on the arena and clock of `grounds`, under the
+/// cell's bounds and serving clock.
 ///
 /// # Panics
 ///
-/// The incarnation panics when `host::recover` ends `Rerun(Unwound)` for a restart or a fresh activation.
+/// The incarnation panics when `begin` ends `Rerun(Unwound)` for a restart or a fresh activation.
 pub(super) fn incarnate<'w, S, L, R, K>(
     cell: (&Cell, Member, Pair),
-    round: u64,
+    started: Started,
     grounds: &'w Grounds,
     client: &mut Client<S, L>,
     sources: (&mut R, &mut K, &mut Refusals),
@@ -203,16 +222,74 @@ where
     R: HoldSource + HoldRecords,
     K: ControlPlane,
 {
-    incarnate_read(cell, round, grounds, client, sources).0
+    incarnate_read(cell, started, grounds, client, sources).0
+}
+
+/// What a store client shows of a failed read ahead of a role read: its alarm, and the reads of the volume and
+/// shard classes it tallied unavailable.
+pub(super) fn read_state<S: Store, L: WatermarkLog>(client: &Client<S, L>) -> (Alarm, u64) {
+    let tally = client.outcomes();
+    let unavailable = [RecordClass::Volume, RecordClass::Shard]
+        .map(|class| tally.get(class, Tallied::Unavailable));
+    (client.alarm(), unavailable.iter().sum())
+}
+
+/// The error of the role read that `begin` ended `Rerun::Records` on. `begin` keeps no value of that error, so the
+/// fleet names it from what the read left on `client` since `before` ([`read_state`]): a client that was withdrawn
+/// ahead of the read refused it, an alarm the read raised names its withdrawal, and a read the client tallied
+/// unavailable returned no value. Each alarm names the one regression the client raises it for: `Regression` a
+/// value below the mark, named by the shard record's key, since the fleet's store faults regress no volume record,
+/// and `Checkpoint` a shard record below the checkpoint the client adopted. A read that left neither, an absent
+/// record or one that does not decode, is not rebuilt: it fails the test, since no fleet scenario stores such a
+/// record.
+pub(super) fn unread<S: Store, L: WatermarkLog>(
+    client: &Client<S, L>,
+    before: (Alarm, u64),
+    shard: crate::net::ownership::Shard,
+) -> StoreError {
+    let (alarm, unavailable) = read_state(client);
+    if before.0 != Alarm::Clear {
+        return StoreError::Withdrawn;
+    }
+    match alarm {
+        Alarm::Clear if unavailable > before.1 => StoreError::Unavailable,
+        Alarm::Clear => {
+            panic!("a role read failed and left no alarm and no unavailable read on its client")
+        }
+        Alarm::Regression => StoreError::Regression(Regression::Value(Key::Shard(shard))),
+        Alarm::Checkpoint => StoreError::Regression(Regression::Checkpoint(shard)),
+        Alarm::Namespace => StoreError::Namespace,
+        Alarm::Log => StoreError::Log,
+    }
 }
 
 /// [`incarnate`], with the role its role read returned, none for a role read that failed, and the tenure that read
-/// named for the host as owner ahead of a restart's bump: the tenure of the shard record the read returned when the
-/// role is `Role::Restart`. A fresh role names none, since its record holds no attempt of the host for a restart to
-/// bump, and neither does a waiting or retired role or a role read that failed.
+/// named for the host as owner ahead of a restart's bump: the tenure of the shard record the role read returned,
+/// as `begin` hands it to its vetting step, when the role is `Role::Restart`. A restart that ends ahead of the
+/// vetting step names none; the fleet's records are of shared reach, so none does. A fresh role names none,
+/// since its record holds no attempt of the host for a restart to bump, and
+/// neither does a waiting or retired role or a role read that failed.
+///
+/// The incarnation publishes its `Starting` status to its volume's link on its host and waits one reading of its
+/// turn clock for the take. That reading takes the status as the link side does ahead of an agent's turn
+/// ([`Wire::take`]), so the host's agent receives it at its next turn, and the cell's supervision log
+/// ([`Supervised::Starting`]) keeps the run, the phase and the exit label it carried with the store requests and
+/// the reservation
+/// commands the volume counted between the incarnation's start and the take, which the Starting-order oracle
+/// reads. The store requests are the reads and writes of the shard's record and of the volume's record, the two
+/// records the role read reads, and the log keeps the same two counts at the return of the role read and the
+/// sequence ([`Supervised::Recovered`]). Every reading of the turn clock is the round's time. The `Starting`
+/// status carries `ended`, the label the run was started with. A restart that ends held behind its bump hands
+/// its held status over to the same cell, where it stands for the agent's next turn
+/// ([`Fleet::announced`](super::Fleet::announced)).
+///
+/// # Panics
+///
+/// When `begin` returns a held status unpublished: the fleet takes the cell on the incarnation's own thread, so
+/// no publish try finds it held.
 pub(super) fn incarnate_read<'w, S, L, R, K>(
     (cell, of, pair): (&Cell, Member, Pair),
-    round: u64,
+    (round, run, ended, wire): Started,
     grounds: &'w Grounds,
     client: &mut Client<S, L>,
     (local, plane, refusals): (&mut R, &mut K, &mut Refusals),
@@ -226,13 +303,7 @@ where
     let volume = cell.placement.volume;
     let holder = crate::failover::takeover::tests::holder_on(volume, of.host, of.instance);
     let shard = cell.placement.shard;
-    let (role, volume, record) = match host::survey(client, shard, &holder) {
-        Ok(surveyed) => surveyed,
-        Err(error) => return (Incarnation::Unread(error), None, None),
-    };
-    let named = matches!(role, Role::Restart).then(|| tenure_at(Target::of(&record)));
-    let peers = host::inputs::peers(&holder, &volume, fleet_instance)
-        .expect("the holder's own volume record");
+    let before = read_state(client);
     let inputs = host::Inputs::new(shard, holder, cell.world.bounds, limits(), 4)
         .expect("limits that agree with the bounds");
     let now = Rc::new(Slot::new(round * ROUND_US));
@@ -244,64 +315,165 @@ where
     let released = Released(&grounds.fencer);
     grounds.fencer.drive(&control);
     let gate = HostGate::qualified();
-    let fencer = host::fencer::Fencer::new(
-        &gate,
-        move || Ok((disk, pair)),
-        limits(),
-        &grounds.buffers,
-        &grounds.fencer,
-    );
+    let standby = crate::failover::reconcile::StandbyGate::qualified();
+    let announce = host::incarnation::Announce {
+        link: &wire.link,
+        run,
+        ended,
+        tries: HAND_OVER_TRIES,
+        taken_us: 1,
+    };
+    let device = host::incarnation::Device {
+        connect: move || Ok((disk, pair)),
+        arena: &grounds.buffers,
+        clock: &grounds.fencer,
+    };
     let sources = host::Sources {
-        client,
+        client: &mut *client,
         local,
         plane,
         refusals,
     };
-    // The incarnation starts at the round's time on the host agents' clock, which dates its report entry.
+    // What the volume counted when the incarnation started: the store's requests for the two records the role
+    // read reads, reads and writes alike, and the reservation commands.
+    let counted = || {
+        let store = cell.world.records.0.borrow();
+        let requests = store.requests(&Key::Shard(shard)) + store.requests(&Key::Volume(volume));
+        (requests, cell.world.reservation.borrow().log.len())
+    };
+    let from = counted();
+    // The incarnation starts at the round's time on the host agents' clock, which dates its report entry. A
+    // reading that finds a status in the volume's cell is the link side's take of it.
+    let now_us = || {
+        if let Some(status) = wire.take() {
+            let (requests, commands) = counted();
+            cell.supervised.borrow_mut().push(Supervised::Starting {
+                host: of.host,
+                run: status.run(),
+                phase: status.phase,
+                ended: status.ended,
+                requests: requests - from.0,
+                commands: commands - from.1,
+            });
+        }
+        round * ROUND_US
+    };
     let mut recovery = cell.marked(of.host);
-    let (recovered, kept) = keeping(cell, || {
-        host::recover(
-            &gate,
-            (
-                role,
-                host::Reached::of(&record, crate::failover::single_reach::execution(b"fleet")),
-            ),
-            (&inputs, &peers),
+    let execution = crate::failover::single_reach::execution(b"fleet");
+    // The fleet's owners vet nothing beside the role read: the vetting step passes every record. It keeps the
+    // tenure a restart's role read named, from the shard record that read returned.
+    let named = std::cell::Cell::new(None);
+    let vet = |_: &mut Client<S, L>, role: Role, _: &VolumeRecord, record: &ShardRecord| {
+        if matches!(role, Role::Restart) {
+            named.set(Some(tenure_at(Target::of(record))));
+        }
+        Ok(())
+    };
+    // A standby role's incarnation is cut at its first view period: the period signal sets the stop flag at its
+    // first call, so the standby branch returns `Exit::Stopped` behind the role read with no period run, no
+    // witness read and nothing persisted. Each later view period of the process enters the branch ([`stand_by`]).
+    let cut = std::sync::atomic::AtomicBool::new(false);
+    let waiting = host::incarnation::Waiting {
+        stop: &cut,
+        period: |_| {
+            cut.store(true, std::sync::atomic::Ordering::Release);
+            true
+        },
+        now: || round * ROUND_US,
+        window_us: ROUND_US,
+        persist: |_| Err(AdmissionError::AttemptConsumed),
+    };
+    let (begun, kept) = keeping(cell, || {
+        host::incarnation::begin(
+            (&gate, &standby),
+            &announce,
+            (&inputs, &fleet_instance, execution, vet),
             sources,
-            fencer,
+            device,
             Box::new(clock),
-            (&mut recovery, round * ROUND_US),
+            (&mut recovery, now_us),
+            waiting,
         )
     });
     cell.mark(of.host, recovery);
-    // The fencer reads its clock only inside `recover`.
+    // The fencer reads its clock only inside `begin`.
     drop(released);
-    let incarnation = match recovered {
-        Recovery::Tenure(tenure) => Incarnation::Tenure(tenure, control, now),
-        Recovery::Ended(ended) => {
-            let host::recover::Ended {
+    let (requests, commands) = counted();
+    let recovered = Supervised::Recovered {
+        host: of.host,
+        run,
+        requests: requests - from.0,
+        commands: commands - from.1,
+    };
+    cell.supervised.borrow_mut().push(recovered);
+    let named = named.get();
+    match begun {
+        Begun::Tenure { tenure, role } => {
+            (Incarnation::Tenure(tenure, control, now), Some(role), named)
+        }
+        Begun::Waits(role) => {
+            // `begin` returns that a role waits for the unnamed role alone: a standby role's wait runs inside it.
+            assert_eq!(
+                role,
+                Role::Unnamed,
+                "a standby role returned as a role that waits"
+            );
+            (Incarnation::Waits(role), Some(role), None)
+        }
+        Begun::Ended(ended) => {
+            let host::incarnation::Unbegun {
                 exit,
                 device,
                 refusal,
+                role,
+                unpublished,
                 ..
             } = *ended;
+            assert!(
+                unpublished.is_none(),
+                "the volume's cell refused the held status of an incarnation on every try"
+            );
+            // A standby role's incarnation ended at the cut of its first view period, with no device connected:
+            // its process waits, and the fleet reads it as the waiting incarnation.
+            if let Some(role @ Role::Standby { .. }) = role {
+                assert_eq!(
+                    exit,
+                    Exit::Stopped,
+                    "a standby's incarnation ends at the cut of its first view period"
+                );
+                let unconnected = matches!(device, host::fencer::Release::Unconnected);
+                assert!(
+                    unconnected && cut.load(std::sync::atomic::Ordering::Acquire),
+                    "the cut ran in the branch's view period, and the branch connected no device"
+                );
+                return (Incarnation::Waits(role), Some(role), None);
+            }
             // A table that still owns a command ends through the proven stop, which returns its buffers to the
             // arena the slot's next tenure attaches over.
             if let host::fencer::Release::Outstanding(table) = device {
                 stop_kept(table, &control, cell, kept);
             }
-            // `recover` contains its sequence's unwind and ends `Rerun(Unwound)`. The incarnation fails here, outside
-            // that boundary, so a sequence that panicked fails its test; the message names the role read.
-            assert_ne!(
-                exit,
-                Exit::Rerun(host::Rerun::Unwound),
-                "the {role:?} sequence unwound"
-            );
-            Incarnation::Ended(exit, refusal)
+            // `begin` contains an unwind of its role read and of its sequence and ends `Rerun(Unwound)`. The
+            // incarnation fails here, outside that boundary, so a sequence that panicked fails its test; the
+            // message names the role read.
+            let unwound = exit == Exit::Rerun(host::Rerun::Unwound);
+            let Some(role) = role else {
+                // An end ahead of the role is a role read that failed: the volume's cell is taken on the
+                // incarnation's own thread alone and takes its `Starting` status, and the volume read returns
+                // the holder's own volume record. An
+                // unwind ahead of the role ends `Rerun(Unwound)` and fails here with its exit.
+                assert_eq!(
+                    exit,
+                    Exit::Rerun(host::Rerun::Records),
+                    "an incarnation ended ahead of its role"
+                );
+                let error = unread(client, before, shard);
+                return (Incarnation::Unread(error), None, None);
+            };
+            assert!(!unwound, "the {role:?} sequence unwound");
+            (Incarnation::Ended(exit, refusal), Some(role), named)
         }
-        Recovery::Waits => Incarnation::Waits(role),
-    };
-    (incarnation, Some(role), named)
+    }
 }
 
 /// Runs `recovery` with the fencer's `KEEPS_COMMAND` set from `cell`'s kept command, through a guard that clears the
@@ -357,23 +529,49 @@ pub(super) enum Stood<'w> {
     Ended(Exit, Option<RecoveryRefusal>),
 }
 
-/// One view period of the wait of the owner process of `of`, issuing as `pair`, for `cell` at fleet round `round`:
-/// `host::stand_by` over `client` and `local`, whose `period` passes at each call and sets the stop flag on its
-/// second. The wait publishes its status to a cell of this period, and the period keeps the last one under `of`'s
-/// host in the cell's `published`, which `Fleet::statuses` turns over to that host's agent. The period reads
-/// `witness` at the time it carries, and the takeover it starts
+/// The production entry a view period runs through.
+enum Entry<'p> {
+    /// `host::incarnation::standby`, the branch `begin` dispatches to for a standby role, for a named standby's
+    /// period.
+    Branch {
+        /// The witness the period's inbox holds, with the time the period reads it at.
+        witness: Option<(crate::failover::detect::host::Revalidated, u64)>,
+        /// Whether the branch's plant starts the fencer's device ahead of the arm
+        /// (`host::incarnation::EARLY`).
+        early: bool,
+        /// The log of the period's shard-record writes.
+        acked: Option<&'p Acked>,
+    },
+    /// `host::stand_by` itself, the wait `begin` leaves to the caller of a role that waits, for the period of
+    /// an attached host that the volume record does not enroll: the period holds no witness. The fleet takes
+    /// this entry by the missing pair, whatever the shard record names: a host it names standby with no
+    /// enrolled pair enrolls here too, where its production process would enroll through the branch, which
+    /// a seam case of the host test modules holds and no fleet run does.
+    Arm,
+}
+
+/// One view period of the wait of the owner process of `of`, a named standby issuing as `pair`, for `cell` at
+/// fleet round `round`: `host::incarnation::standby`, the branch that `begin` dispatches to for a standby role,
+/// over `client` and `local`, whose `period` passes at each call and sets the stop flag on its second. The
+/// process's `begin` was cut at its first view period ([`incarnate_read`]), or the fleet started the process at
+/// a period ([`Fleet::run_or_start`](super::Fleet::run_or_start)); the fleet's one thread steps the arm a view
+/// period a call, and a `begin` a period would publish `Starting` and read the role again. The branch builds the
+/// fencer, unconnected, from the period's connect, and takes its nominations from the inbox of a link of this
+/// period, which holds `witness`. The wait publishes its status to that link's cell, and the period keeps the last
+/// one under `of`'s host in the cell's `published`, which `Fleet::statuses` turns over to that host's agent. The
+/// period reads `witness` at the time it carries, and the takeover it starts
 /// runs through a fencer over the host's device double on the arena and clock of `grounds`. Its connect records
 /// whether the shard record already names `of`'s host owner with no standby, read from `store` with no request, and,
 /// with `acked`, whether the period's own last write of the shard record had an acknowledged `Committed` reply;
 /// `client` then writes through an [`AckLogged`] store over that log, and a period with no witness passes `None`,
-/// under which any device call fails the assertion. Once `host::stand_by` returns the period asserts that every
+/// under which any device call fails the assertion. Once the branch returns the period asserts that every
 /// device call followed the committed takeover (CAS-BEFORE-DEVICE, [`follows`]) and that no takeover unwound. Under
-/// `early`, the fencer starts the device before the period runs and before any takeover write. With a witness that
-/// early call fails the assertion. With no witness the wait returns the device with `Exit::Fault` before its first
-/// period, and the period skips the assertion for that exit.
+/// `early`, the branch's plant starts the fencer's device ahead of the arm and before any takeover write. With a
+/// witness that early call fails the assertion. With no witness the wait returns the device with `Exit::Fault`
+/// before its first period, and the period skips the assertion for that exit.
 pub(super) fn stand_by<'w, S, L>(
     (cell, of, pair): (&Cell, Member, Pair),
-    (round, store): (u64, &crate::storage::store::sim::Shared),
+    ((round, run), store): ((u64, Run), &crate::storage::store::sim::Shared),
     grounds: &'w Grounds,
     (client, local): (&mut Client<S, L>, &Stored),
     (witness, early, acked): (
@@ -387,6 +585,57 @@ where
     S: Store,
     L: WatermarkLog,
 {
+    let entry = Entry::Branch {
+        witness,
+        early,
+        acked,
+    };
+    let (cell, started, records) = ((cell, of, pair), ((round, run), store), (client, local));
+    view_period(cell, started, grounds, records, entry, persist)
+}
+
+/// One view period of the wait of the owner process of `of`, an attached host that the volume record does not
+/// enroll ([`Fleet::unnamed_waits`](super::Fleet::unnamed_waits)), as [`stand_by`] runs a named standby's but
+/// through `host::stand_by` itself: `begin` returns that an unnamed role waits, and its caller runs that role's
+/// wait. The period holds no witness, so it starts no takeover and its fencer never connects.
+pub(super) fn unnamed<'w, S, L>(
+    (cell, of, pair): (&Cell, Member, Pair),
+    ((round, run), store): ((u64, Run), &crate::storage::store::sim::Shared),
+    grounds: &'w Grounds,
+    (client, local): (&mut Client<S, L>, &Stored),
+    persist: impl FnMut(crate::failover::identity::Key) -> Result<LocalRecord, AdmissionError>,
+) -> Stood<'w>
+where
+    S: Store,
+    L: WatermarkLog,
+{
+    let (cell, started, records) = ((cell, of, pair), ((round, run), store), (client, local));
+    view_period(cell, started, grounds, records, Entry::Arm, persist)
+}
+
+/// The view period [`stand_by`] and [`unnamed`] run, through the production entry `entry` names.
+fn view_period<'w, S, L>(
+    (cell, of, pair): (&Cell, Member, Pair),
+    ((round, run), store): ((u64, Run), &crate::storage::store::sim::Shared),
+    grounds: &'w Grounds,
+    (client, local): (&mut Client<S, L>, &Stored),
+    entry: Entry<'_>,
+    persist: impl FnMut(crate::failover::identity::Key) -> Result<LocalRecord, AdmissionError>,
+) -> Stood<'w>
+where
+    S: Store,
+    L: WatermarkLog,
+{
+    // The period's witness, its plant and its write log, which the branch alone takes: the arm's period holds
+    // no witness, starts no device early and logs no write.
+    let (branch, witness, early, acked) = match entry {
+        Entry::Branch {
+            witness,
+            early,
+            acked,
+        } => (true, witness, early, acked),
+        Entry::Arm => (false, None, false, None),
+    };
     let volume = cell.placement.volume;
     let holder = crate::failover::takeover::tests::holder_on(volume, of.host, of.instance);
     let shard = cell.placement.shard;
@@ -401,13 +650,13 @@ where
     let (store, host) = (store.clone(), of.host);
     // The device double is made at the connect, the takeover's first device call, so a period that starts no
     // takeover makes none. The record a device call met before the committed takeover is judged once
-    // `host::stand_by` returns, outside its unwind boundary.
+    // the production entry returns, outside its unwind boundary.
     let connected: RefCell<Option<SimControl>> = RefCell::new(None);
     // The record the connect met: its owner and standby, or `None` for an absent or undecodable record or one of
-    // another shard, each of which the assertion after `host::stand_by` fails.
+    // another shard, each of which the assertion after the production entry's return fails.
     type Met = Option<(Host, Option<Host>)>;
     let early_call: Slot<Option<Met>> = Slot::new(None);
-    // The connect drives the grounds' clock, and the fencer reads it only inside `host::stand_by`.
+    // The connect drives the grounds' clock, and the fencer reads it only inside the production entry.
     let released = Released(&grounds.fencer);
     let connect = || {
         let met = {
@@ -427,11 +676,6 @@ where
         *connected.borrow_mut() = Some(control);
         Ok((disk, pair))
     };
-    let mut fencer =
-        host::fencer::Fencer::new(&gate, connect, limits(), &grounds.buffers, &grounds.fencer);
-    if early {
-        let _ = crate::failover::takeover::Device::start(&mut fencer);
-    }
     let stop = std::sync::atomic::AtomicBool::new(false);
     let periods = Slot::new(0_u32);
     let period = |_| {
@@ -443,37 +687,72 @@ where
     };
     let waiting = witness.is_none();
     let read_at = witness.as_ref().map_or(round * ROUND_US, |(_, at)| *at);
-    let status = host::link::StatusCell::default();
-    let mut witness = witness.map(|(witness, _)| witness);
+    // The link of this period: the wait publishes to its cell, and a standby's branch takes the period's
+    // witness from its inbox, as an owner process takes its host agent's nominations.
+    let link = host::Link::default();
     let mut recovery = cell.marked(of.host);
-    let signals = host::Signals {
-        stop: &stop,
-        period,
-        nominations: || witness.take(),
-        now: || read_at,
-        status: &status,
-        run: super::hosts::run(0, 0),
-        // The fleet's detector window is one round.
-        window_us: ROUND_US,
-        recovery: &mut recovery,
-    };
     let standby = crate::failover::reconcile::StandbyGate::qualified();
-    let (stood, kept) = keeping(cell, || {
-        host::stand_by(
-            (&gate, &standby),
-            (&inputs, &fleet_instance),
-            client,
-            local,
+    let (stood, kept) = if branch {
+        if let Some((witness, _)) = witness {
+            let delivered = link.inbox.deliver(host::Inbound::Nominate(witness));
+            assert!(delivered, "an empty inbox takes the period's witness");
+        }
+        let device = host::incarnation::Device {
+            connect,
+            arena: &grounds.buffers,
+            clock: &grounds.fencer,
+        };
+        let waiting = host::incarnation::Waiting {
+            stop: &stop,
+            period,
+            now: || read_at,
+            // The fleet's detector window is one round.
+            window_us: ROUND_US,
             persist,
-            fencer,
-            Box::new(clock),
-            signals,
-        )
-    });
+        };
+        let _planted = host::incarnation::Early::set(early);
+        keeping(cell, || {
+            host::incarnation::standby(
+                (&gate, &standby),
+                (&link, run),
+                (&inputs, &fleet_instance),
+                (client, local),
+                device,
+                Box::new(clock),
+                &mut recovery,
+                waiting,
+            )
+        })
+    } else {
+        let (arena, steps) = (&grounds.buffers, &grounds.fencer);
+        let fencer = host::fencer::Fencer::new(&gate, connect, limits(), arena, steps);
+        let signals = host::Signals {
+            stop: &stop,
+            period,
+            nominations: || None,
+            now: || read_at,
+            status: &link.status,
+            run,
+            window_us: ROUND_US,
+            recovery: &mut recovery,
+        };
+        keeping(cell, || {
+            host::stand_by(
+                (&gate, &standby),
+                (&inputs, &fleet_instance),
+                client,
+                local,
+                persist,
+                fencer,
+                Box::new(clock),
+                signals,
+            )
+        })
+    };
     cell.mark(of.host, recovery);
     drop(released);
     // The status the wait published last: the host's agent turns it over through `Fleet::statuses`.
-    let status = status.take();
+    let status = link.status.take();
     cell.period_published.set(status.is_some());
     if let Some(status) = status {
         let mut published = cell.published.borrow_mut();
@@ -505,7 +784,7 @@ where
                 let control = control.as_ref().expect("a connected device");
                 stop_kept(table, control, cell, kept);
             }
-            // `host::stand_by` contains a takeover's unwind and ends `Rerun(Unwound)`. The period fails here,
+            // The production entry contains a takeover's unwind and ends `Rerun(Unwound)`. The period fails here,
             // outside that boundary.
             assert_ne!(
                 exit,
@@ -586,7 +865,11 @@ impl Fleet<'_> {
     /// Starts the tenure `recover` returned through `host::serve::start_up` and puts it into `live[at]` with its
     /// bring-up rising. A takeover's [`Fleet::fence_committed`] already emitted the tenure's `Fenced` step, and `rise`
     /// asserts that the started tenure is that one; on every other path `rise` emits the step itself. Returns the
-    /// tenure, or `None` when the bring-up ended before the owner's first poll, which is the cell's blocker.
+    /// tenure, or `None` when the bring-up ended before the owner's first poll, which is the cell's blocker. A
+    /// bring-up refused there reaches no `host::incarnation::settle`: its setup left no owner for the fleet to
+    /// step, its fallback would keep the checkpoint with no store request, and its value drops with its custody,
+    /// as a crash drops one. The supervisor of the process reads its end under the setup's exit
+    /// ([`Fleet::note_exit`]).
     ///
     /// # Panics
     ///
@@ -651,7 +934,9 @@ impl Fleet<'_> {
         let owner = match started {
             Ok(owner) => owner,
             Err(unbrought) => {
+                let holder = cell.holder;
                 cell.refuse(format!("{:?}", unbrought.exit), false);
+                self.note_exit(holder, at, &unbrought.exit);
                 return None;
             }
         };
@@ -1014,9 +1299,9 @@ pub(super) fn follows(met: Option<(Host, Option<Host>)>, host: Host, own: bool) 
 }
 
 /// The shard-record writes a takeover period's store client made, each with whether its reply was an acknowledged
-/// `Committed`, in order.
+/// `Committed` and the record its value decodes as, in order.
 #[derive(Default)]
-pub(crate) struct Acked(RefCell<Vec<(crate::net::ownership::Shard, bool)>>);
+pub(crate) struct Acked(RefCell<Vec<(crate::net::ownership::Shard, bool, Option<ShardRecord>)>>);
 
 impl Acked {
     /// The shard-record writes the period issued, whatever their replies.
@@ -1027,8 +1312,20 @@ impl Acked {
     /// Whether the last write of `shard`'s record had an acknowledged `Committed` reply.
     pub(super) fn last_acknowledged(&self, shard: crate::net::ownership::Shard) -> bool {
         let writes = self.0.borrow();
-        let last = writes.iter().rev().find(|(of, _)| *of == shard);
-        last.is_some_and(|(_, acknowledged)| *acknowledged)
+        let last = writes.iter().rev().find(|(of, ..)| *of == shard);
+        last.is_some_and(|(_, acknowledged, _)| *acknowledged)
+    }
+
+    /// The record the period's last write of `shard`'s record carried, with whether its reply was an acknowledged
+    /// `Committed`: `None` for a period that issued no such write, and for a last write whose value decodes as no
+    /// shard record.
+    pub(super) fn last_written(
+        &self,
+        shard: crate::net::ownership::Shard,
+    ) -> Option<(ShardRecord, bool)> {
+        let writes = self.0.borrow();
+        let last = writes.iter().rev().find(|(of, ..)| *of == shard)?;
+        last.2.map(|record| (record, last.1))
     }
 }
 
@@ -1055,7 +1352,10 @@ impl<S: Store> Store for AckLogged<'_, S> {
         let outcome = self.inner.write(key, write);
         if let crate::storage::store::Key::Shard(shard) = key {
             let committed = matches!(outcome, crate::storage::store::Outcome::Committed(_));
-            self.log.0.borrow_mut().push((*shard, committed));
+            let (crate::storage::store::Write::Create(value)
+            | crate::storage::store::Write::Exact { value, .. }) = write;
+            let record = ShardRecord::decode(value).ok();
+            self.log.0.borrow_mut().push((*shard, committed, record));
         }
         outcome
     }
@@ -1265,7 +1565,12 @@ impl Fleet<'_> {
     /// shard's records to `Cell::waited`, by key. Each
     /// period's reads and writes join the shard's wait tally (`Cell::waits`), and a period that ended other than
     /// `Exit::Stopped` is listed with its round and its host (`Cell::wait_exits`), where the host scenario's outcome
-    /// judges a rerun exit (`hosts::unscripted_wait`); the untouched-shard rule bounds every period at two reads and
+    /// judges a rerun exit (`hosts::unscripted_wait`), and ends its process: the supervisor reads that child's
+    /// end, once and under the exit's label, where the host next runs the process, at the wait's next period
+    /// or at the rerun the period queued ([`Fleet::note_waited`]), under a start of its own, and a period that
+    /// ended `Stopped` keeps its child. A process that ended at a rerun exit and whose next incarnation is
+    /// queued runs no period here until that incarnation's turn ([`Fleet::awaits_rerun`]). The untouched-shard rule
+    /// bounds every period at two reads and
     /// no write. Under [`super::Plant::StandbyExtraRead`] the standby of the shard the index names reads a shard
     /// record once more in each period: its own, or the one the index also names. A waiting process whose host the record names owner while another
     /// member holds the cell, the target of a planned handoff, keeps its period too: that period reads the restart
@@ -1316,6 +1621,11 @@ impl Fleet<'_> {
             let Some(member) = waiter else {
                 continue;
             };
+            // A process that ended at a rerun exit runs no period ahead of its queued incarnation, whose role
+            // read starts its wait again.
+            if self.awaits_rerun(member, at) {
+                continue;
+            }
             let cell = &self.cells[at];
             // A process whose inbox holds a nomination for the shard's active volume runs its period with the
             // witness, in `Fleet::take_over`, and one whose period holds the witness it read runs no other period.
@@ -1344,7 +1654,7 @@ impl Fleet<'_> {
             let exit = WAITS.with(|grounds| {
                 let stood = stand_by(
                     (cell, of, pair),
-                    (self.round, &self.store),
+                    ((self.round, self.run_or_start(member, at)), &self.store),
                     grounds,
                     (&mut client, &local),
                     (None, early, None),
@@ -1371,6 +1681,10 @@ impl Fleet<'_> {
                 });
                 let shard = cell.placement.shard.get();
                 self.end_wait(at, member);
+                // The period's exit is its process's, and the process ended there: the supervisor reads the
+                // child's end under that label where the host next runs the process, the wait's next
+                // period or its rerun, which takes a start of its own from the core.
+                self.note_waited(member, at, &exit);
                 let rerun = matches!(
                     exit,
                     Exit::Rerun(crate::host::Rerun::RoleChanged | crate::host::Rerun::Records)
@@ -1397,7 +1711,10 @@ impl Fleet<'_> {
     /// enrollment write. Once the volume record enrolls the pair the persisted record carries, the cell keeps it as
     /// the host's local record. In an enrollment crash cell the period's enrollment write, the one write a wait
     /// issues, ends as the cell names when the cell is the repaired one and the host the one the loop's status names
-    /// for its need. A period that leaves its enrollment write in the store unapplied, as a delayed or parked write,
+    /// for its need. A period that ends with another exit than `Exit::Stopped` ends its process: the supervisor
+    /// reads that child's end where the host next runs the process, under a start of its own
+    /// ([`Fleet::note_waited`]), and a period that ended `Stopped` keeps its child. A period that leaves
+    /// its enrollment write in the store unapplied, as a delayed or parked write,
     /// panics by name: the cell keeps no persisted record for a write that commits after its period.
     pub(super) fn unnamed_waits(&mut self) {
         use super::hosts::{Scenario, Up};
@@ -1437,6 +1754,10 @@ impl Fleet<'_> {
             }
         }
         for (at, member) in due {
+            // A process that ended at a rerun exit runs no period ahead of its queued incarnation.
+            if self.awaits_rerun(member, at) {
+                continue;
+            }
             let of = self.topology.members[member];
             let placement = self.cells[at].placement;
             let aimed = || {
@@ -1475,12 +1796,11 @@ impl Fleet<'_> {
             let mut persisted = None;
             let persist = |key| Ok(persisted.insert(self.local_record(at, member, key)).clone());
             let exit = WAITS.with(|grounds| {
-                let stood = stand_by(
+                let stood = unnamed(
                     (&self.cells[at], of, pair),
-                    (self.round, &self.store),
+                    ((self.round, self.run_or_start(member, at)), &self.store),
                     grounds,
                     (&mut client, &local),
-                    (None, false, None),
                     persist,
                 );
                 let Stood::Ended(exit, _) = stood else {
@@ -1494,6 +1814,15 @@ impl Fleet<'_> {
             );
             drop(client);
             self.cells[at].note_wait_exit(Wait::Unnamed, &exit);
+            // A period that ended `Stopped` ends no process and keeps its child. Every other exit is its
+            // process's, and the process ended there: its wait ends, as an idle period's does, so the agent's
+            // turn builds no status of the wait and takes no start for one, and the supervisor reads the
+            // child's end under that label where the host next runs the process, which takes a start of its
+            // own from the core.
+            if exit != Exit::Stopped {
+                self.end_wait(at, member);
+                self.note_waited(member, at, &exit);
+            }
             assert!(
                 failed.borrow().is_empty(),
                 "host {member}'s view period of s{at} read values the layer cannot decode under their keys: {:?}",

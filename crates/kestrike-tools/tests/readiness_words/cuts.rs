@@ -366,6 +366,7 @@ fn cut_text(reading: &Reading, each: &Cut) -> Result<Found, Failure> {
         Cut::Step(step) => reading.slice(step_at(reading, step)?).joined(),
         Cut::Field { step, field } => {
             let step = reading.slice(step_at(reading, step)?);
+            one_label(&step.mask, field)?;
             let span = field_span(&step.mask, field).map_err(|opened| opened.to_string())?;
             step.slice(span).joined()
         }
@@ -444,6 +445,21 @@ fn step_at(reading: &Reading, step: &str) -> Result<Range<usize>, String> {
 
 fn line_starts(text: &str) -> impl Iterator<Item = usize> + '_ {
     std::iter::once(0).chain(text.match_indices('\n').map(|(at, _)| at + 1))
+}
+
+/// `one_label` holds where exactly one line of `step` opens with the bare label of `field`,
+/// `- **{field}:**`, whatever follows the label on its line. [`field_span`] counts the lines that
+/// open with the label and a blank, so a second item whose label ends its line is no second
+/// opening to it: it ends the first item's span and stands on the page as an item of the same
+/// name.
+fn one_label(step: &str, field: &str) -> Result<(), String> {
+    let label = format!("- **{field}:**");
+    let labels = line_starts(step).filter(|&start| line_at(step, start).starts_with(&label));
+    match labels.count() {
+        1 => Ok(()),
+        0 => Err("no line opens with it".to_owned()),
+        count => Err(format!("{count} lines open with it")),
+    }
 }
 
 /// `opening` is the start of the one line of `reading` that opens with `mark` at a place that

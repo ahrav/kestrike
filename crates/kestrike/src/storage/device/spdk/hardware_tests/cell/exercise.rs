@@ -19,7 +19,7 @@ use crate::storage::warm_cycle::{Patience, Rig};
 
 pub(crate) const USAGE: &str = "\
 owner, start, fill, stop, check: one exercise cycle on a bound EBS volume.
-The owner runs from the kestrike test build; no shipped binary serves here. Two compositions of the owner
+The owner runs from the kestrike test build or the measure binary; no shipped binary serves here. Two compositions of the owner
 stand, each reached by its own cases: the fixture owner of the cases cell::commands::owner and start, which
 runs under a fixture authority with harness-saved coverage and whose open records name fixture and harness,
 and the cache's own owner of the cases gated::commands::owner and start, which run the cache's recover,
@@ -41,6 +41,9 @@ open carries a null fallback.
 Run each ignored case as root in the host's PID namespace:
   <test executable> --ignored --exact storage::device::spdk::hardware_tests::cell::commands::<case> --nocapture
   <test executable> --ignored --exact storage::device::spdk::hardware_tests::gated::commands::<case> --nocapture
+  <binary> <case>
+where <binary> is the measure binary, whose subcommands owner, start, fill, stop and check run the cases of
+cell::commands.
 start runs the case owner as the transient unit <run>-<cycle>-<ordinal> and prints OPEN; fill writes the
 pattern and the ledger; stop ends the unit, releases the device and prints RELEASE; check reads every key,
 holds each answer to the seven rules and prints RESULT and CLOCK. Behind a cold open that rule 3 admits,
@@ -451,6 +454,7 @@ impl Exercise {
             .map_err(|_| Reader::name("WORKLOAD"))
     }
 
+    #[cfg(test)]
     pub(crate) fn loaded(&self) -> Result<(Pattern, Shape), String> {
         self.shaped(&self.snapshot()?, None)
     }
@@ -764,14 +768,17 @@ thread_local! {
 
 /// `Composed` restores the earlier composition of its thread at its drop, on return and on unwind.
 #[must_use = "the earlier composition is restored when this guard drops"]
+#[cfg(test)]
 pub(crate) struct Composed(Composition, std::marker::PhantomData<*const ()>);
 
+#[cfg(test)]
 impl Drop for Composed {
     fn drop(&mut self) {
         COMPOSED.set(self.0);
     }
 }
 
+#[cfg(test)]
 pub(crate) fn composing(composition: Composition) -> Composed {
     Composed(COMPOSED.replace(composition), std::marker::PhantomData)
 }
@@ -1294,6 +1301,7 @@ fn pinned(session: Option<u64>, reply: &Reply) -> Result<(), String> {
 }
 
 /// `fill` records acknowledgments for the caller-supplied `session`. A session mismatch returns an error before `fill` appends the act's ledger row.
+#[cfg(test)]
 pub(crate) fn fill(
     call: &mut dyn Call,
     dir: &Path,
@@ -1384,6 +1392,7 @@ fn rises(tail: Option<u64>, session: u64) -> bool {
     tail.is_none_or(|tail| session >= tail)
 }
 
+#[cfg(test)]
 pub(crate) fn check(
     scene: &Scene<'_>,
     held: (Ledger, &mut Book),
@@ -1428,6 +1437,7 @@ pub(crate) fn resolved(
 /// `judged` is `check` with the count of keys whose last ledger line is a fill and whose first read answered a
 /// miss when `scene.clean` is false. For `Composition::Cache`, `judged` resolves a version-0 hit to the first
 /// version of its key's `issued` list whose content equals its bytes, and keeps version 0 where none does.
+#[cfg(test)]
 pub(crate) fn judged(
     scene: &Scene<'_>,
     held: (Ledger, &mut Book),

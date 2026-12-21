@@ -25,6 +25,9 @@
 //! Three histories list a process under the test process's own ID: two
 //! over a table that names no calling process, where the walk owes the
 //! process every read, and one over a table that names it.
+//! Two histories state when a walk whose walker failed ends: behind the
+//! round or the closing pass in which the walker failed, ahead of any
+//! further round and of that pass's wait.
 //!
 //! [`Table`] is a scripted process table. Its rounds are those of
 //! `task_change_tests::walk`: one walker over the processes
@@ -40,20 +43,29 @@
 //! fixture host through `Host::opened`, which waits by the clock, and one
 //! reads the running host's own count on both sides of a thread's start.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::ffi::{CStr, CString};
 use std::io;
+use std::path::Path;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use super::super::fixture::Fixture;
+use super::super::fixture::{Fixture, listened};
 use super::super::host::Host;
+use super::super::identity::{ring_label, walk_label};
+use super::super::reading_label_tests::printed;
+use super::super::tool_tests::refuse;
 use super::{
-    CLOSINGS, ENTRY, Facts, Listed, Node, Os, Queue, ROUNDS, Status, TASK_LINKS, Walker, answer,
-    closed, ended, entered, entry_guard,
+    ENTRY, Facts, Listed, Node, Os, Queue, ROUNDS, STALLS, Status, TASK_LINKS, Unanswered, Walker,
+    answer, closed, ended, entered, entry_guard, settled, slept,
 };
+use crate::exact_child;
+
+/// The time a case's child has to end.
+const CHILD_DEADLINE: Duration = Duration::from_secs(60);
 
 /// The ID a scripted table lists a history's task number zero under, above
 /// every ID the kernel assigns, so no task of the table is the test's own.
@@ -175,6 +187,9 @@ enum Fault {
     /// This comparison of a thread's table with its leader's, which reports
     /// no shared table, as a `kcmp` that fails does.
     Comparison(usize),
+    /// This open of a descriptor table, which the host refuses for a
+    /// reason other than a task that left.
+    Table(usize),
 }
 
 /// A directory the walk opened.
@@ -238,6 +253,8 @@ struct State {
     /// Listings and opens of the process table so far.
     listings: usize,
     opens: usize,
+    /// Opens of a descriptor table so far.
+    tables: usize,
     /// Listings of a process's threads, and comparisons of a thread's table
     /// with its leader's, so far.
     thread_listings: usize,
@@ -378,6 +395,11 @@ impl Os for Table {
                 } else {
                     format!("/{tid}")
                 };
+                state.tables += 1;
+                if state.fault == Some(Fault::Table(state.tables)) {
+                    state.trace.push(format!("table {pid}{thread} unread"));
+                    return Err(io::Error::other("the descriptor table did not open"));
+                }
                 state.trace.push(format!("table {pid}{thread}"));
             }
         }
@@ -487,6 +509,8 @@ struct History {
 /// What one walk over a [`History`] did.
 struct Walked {
     answer: Option<Vec<Node>>,
+    /// The cause of a walk that has no answer.
+    unanswered: Option<Unanswered>,
     /// The listings, the opens of descriptor tables, the counts, the waits
     /// and the changes of tasks, in order.
     trace: Vec<String>,
@@ -518,6 +542,7 @@ impl History {
                 reads: Vec::new(),
                 listings: 0,
                 opens: 0,
+                tables: 0,
                 thread_listings: 0,
                 comparisons: 0,
                 trace: Vec::new(),
@@ -529,7 +554,7 @@ impl History {
             begun: Some(BEGUN),
             walkers: 1,
         };
-        let found = Mutex::new(Some(Vec::new()));
+        let found = Mutex::new(Ok(Vec::new()));
         let matches = |_| true;
         let round = |seen: &mut BTreeSet<Listed>| {
             let queue = Queue::<Place>::default();
@@ -546,10 +571,13 @@ impl History {
             let mut state = table.state.lock().unwrap();
             state.trace.push("wait".to_owned());
             state.at(Read::Waited);
+            Ok(())
         };
         let walked = ended(&table, &matches, facts, &found, round, Some((count, wait)));
+        let answer = answer(found, walked);
         Walked {
-            answer: answer(found, walked),
+            unanswered: answer.as_ref().err().copied(),
+            answer: answer.ok(),
             trace: table.state.into_inner().unwrap().trace,
         }
     }
@@ -1525,6 +1553,7 @@ fn a_walk_whose_rounds_do_not_end_has_no_answer_where_a_closing_pass_would_end_i
         .filter(|entry| entry.starts_with("list"));
     assert_eq!(listings.count(), ROUNDS, "premise: {:?}", walked.trace);
     assert_eq!(walked.answer, None);
+    assert_eq!(walked.unanswered, Some(Unanswered::Listing));
     assert_eq!(walked.closing(), [""; 0], "the walk made a closing pass");
 }
 
@@ -1540,6 +1569,7 @@ fn a_closing_pass_whose_listing_fails_fails_the_walk() {
     .walk();
     assert_eq!(walked.rounds(), ["list [100]", "list [100]"], "premise");
     assert_eq!(walked.answer, None);
+    assert_eq!(walked.unanswered, Some(Unanswered::Unread));
     assert_eq!(walked.closing(), ["count"]);
 }
 
@@ -1557,6 +1587,7 @@ fn a_closing_pass_that_cannot_open_the_process_table_fails_the_walk() {
     .walk();
     assert_eq!(walked.rounds(), ["list [100]", "list [100]"], "premise");
     assert_eq!(walked.answer, None);
+    assert_eq!(walked.unanswered, Some(Unanswered::Unread));
     assert_eq!(walked.closing(), ["count"]);
 }
 
@@ -1603,13 +1634,30 @@ fn a_closing_pass_that_lists_a_process_without_a_start_tick_again_fails_the_walk
         walked.trace
     );
     assert_eq!(walked.answer, None);
+    assert_eq!(
+        walked.unanswered,
+        Some(Unanswered::Unread),
+        "a process no listing can identify is a cause the list does not name"
+    );
     assert_eq!(walked.closing(), listed_again, "the walk went on");
 }
 
 /// Runs [`closed`] over closures that record their calls. Each pass
-/// reports `pass`, and each count reads the next of `counts`, or nothing
-/// once they are used up.
-fn close(counts: &[Option<u64>], pass: bool) -> (bool, Vec<&'static str>) {
+/// returns `pass`, and each count reads the next of `counts`, or nothing
+/// once they are used up. Returns what `closed` returned and the calls.
+fn closed_over(
+    counts: &[Option<u64>],
+    pass: Result<(), Unanswered>,
+) -> (Result<(), Unanswered>, Vec<&'static str>) {
+    closed_behind(counts, pass, || Ok(()))
+}
+
+/// [`closed_over`] with each wait returning what `waited` returns.
+fn closed_behind(
+    counts: &[Option<u64>],
+    pass: Result<(), Unanswered>,
+    waited: impl Fn() -> io::Result<()>,
+) -> (Result<(), Unanswered>, Vec<&'static str>) {
     let calls = RefCell::new(Vec::new());
     let count = || {
         let mut calls = calls.borrow_mut();
@@ -1623,9 +1671,21 @@ fn close(counts: &[Option<u64>], pass: bool) -> (bool, Vec<&'static str>) {
             pass
         },
         count,
-        || calls.borrow_mut().push("wait"),
+        || {
+            calls.borrow_mut().push("wait");
+            waited()
+        },
     );
     (ended, calls.into_inner())
+}
+
+/// [`closed_over`] with passes that succeed when `pass` is set and fail as
+/// an unread table otherwise, and whether the walk ended in place of what
+/// `closed` returned.
+fn close(counts: &[Option<u64>], pass: bool) -> (bool, Vec<&'static str>) {
+    let pass = pass.then_some(()).ok_or(Unanswered::Unread);
+    let (ended, calls) = closed_over(counts, pass);
+    (ended.is_ok(), calls)
 }
 
 #[test]
@@ -1642,6 +1702,15 @@ fn a_pass_ends_the_walk_when_the_count_behind_its_wait_equals_the_count_before_i
 fn a_pass_that_follows_a_moved_count_is_judged_by_that_count() {
     let calls = vec!["count", "pass", "wait", "count", "pass", "wait", "count"];
     assert_eq!(close(&[Some(1), Some(2), Some(2)], true), (true, calls));
+}
+
+/// A count below the count before it has moved as one above it has: the
+/// window it closes is not quiet, and the pass behind it is judged by the
+/// lower count.
+#[test]
+fn a_count_that_fell_across_a_window_has_moved_and_does_not_end_the_walk() {
+    let calls = vec!["count", "pass", "wait", "count", "pass", "wait", "count"];
+    assert_eq!(close(&[Some(2), Some(1), Some(1)], true), (true, calls));
 }
 
 #[test]
@@ -1666,16 +1735,638 @@ fn a_failed_closing_pass_fails_the_walk_before_its_wait() {
     );
 }
 
-/// Each count is one above the count before it, so no pass ends the walk.
+/// Each count is one above the count before it, so no pass ends the walk:
+/// it fails once 300 windows have each shown a moved count, and the check
+/// prints that cause under the moving label of the reading that met it.
 #[test]
 fn a_count_that_moves_across_every_closing_pass_fails_the_walk_at_the_bound() {
-    let counts: Vec<Option<u64>> = (0..).map(Some).take(CLOSINGS + 8).collect();
+    let counts: Vec<Option<u64>> = (0..).map(Some).take(308).collect();
+    let (ended, calls) = closed_over(&counts, Ok(()));
+    let made = |call: &str| calls.iter().filter(|made| **made == call).count();
+    assert_eq!(
+        (ended, made("pass"), made("wait"), made("count")),
+        (Err(Unanswered::Moving), 300, 300, 301)
+    );
+    let moving = ended.unwrap_err();
+    assert_eq!(
+        printed(walk_label(moving)),
+        "kestrike-bind: identity: unverifiable what=processes-moving"
+    );
+    assert_eq!(
+        printed(ring_label(moving)),
+        "kestrike-bind: identity: unverifiable what=rings-moving"
+    );
+}
+
+/// The count moves across each of the first sixteen passes and stands
+/// across the seventeenth, as on a host where unrelated tasks start during
+/// sixteen windows in a row: the one quiet window ends the walk.
+#[test]
+fn a_count_that_moves_across_sixteen_passes_and_then_stands_ends_the_walk() {
+    let counts: Vec<Option<u64>> = (0..=16).chain([16]).map(Some).collect();
     let (ended, calls) = close(&counts, true);
     let made = |call: &str| calls.iter().filter(|made| **made == call).count();
     assert_eq!(
         (ended, made("pass"), made("wait"), made("count")),
-        (false, CLOSINGS, CLOSINGS, CLOSINGS + 1)
+        (true, 17, 17, 18)
     );
+}
+
+/// The last window of the budget still ends the walk: the count moves
+/// across 299 windows and stands across the 300th.
+#[test]
+fn a_count_that_stands_across_the_last_window_of_the_budget_ends_the_walk() {
+    let counts: Vec<Option<u64>> = (0..=299).chain([299]).map(Some).collect();
+    let (ended, calls) = closed_over(&counts, Ok(()));
+    let made = |call: &str| calls.iter().filter(|made| **made == call).count();
+    assert_eq!(
+        (ended, made("pass"), made("wait"), made("count")),
+        (Ok(()), 300, 300, 301)
+    );
+}
+
+/// Two hosts start the same 300 tasks across the 300 windows of one
+/// budget, ten a second where a window is its wait alone. The first starts
+/// one task in every window and the reading has no answer behind 300
+/// waits. The second starts all 300 inside the first window and the
+/// reading ends at its second window. Two readings of the count taken the
+/// budget apart are the same pair on both hosts, 0 and 300, so a mean rate
+/// of starts does not tell which of the two a host is.
+#[test]
+fn the_same_starts_in_one_window_end_a_reading_that_one_start_a_window_refuses() {
+    let waits = |calls: &[&'static str]| calls.iter().filter(|made| **made == "wait").count();
+    let spread: Vec<Option<u64>> = (0..=300).map(Some).collect();
+    let (ended, calls) = closed_over(&spread, Ok(()));
+    assert_eq!((ended, waits(&calls)), (Err(Unanswered::Moving), 300));
+    let burst: [Option<u64>; 3] = [Some(0), Some(300), Some(300)];
+    let (ended, calls) = closed_over(&burst, Ok(()));
+    assert_eq!((ended, waits(&calls)), (Ok(()), 2));
+    assert_eq!(
+        (spread[0], spread[300]),
+        (burst[0], burst[2]),
+        "premise: both hosts show the same two counts a budget apart"
+    );
+}
+
+/// A count that cannot be read fails the reading as a failed read, ahead
+/// of the first pass and behind a pass alike, and a pass that fails gives
+/// the reading its own cause ahead of its wait. Neither goes on to a
+/// further pass or wait, and the check prints the unread count under the
+/// label of the reading that met it.
+#[test]
+fn an_unread_count_and_a_failed_pass_fail_the_reading_at_once_with_their_cause() {
+    let (uncounted, calls) = closed_over(&[None], Ok(()));
+    assert_eq!((uncounted, calls), (Err(Unanswered::Unread), vec!["count"]));
+    assert_eq!(
+        closed_over(&[Some(1), None], Ok(())),
+        (
+            Err(Unanswered::Unread),
+            vec!["count", "pass", "wait", "count"]
+        )
+    );
+    let failed = [
+        Unanswered::Threads,
+        Unanswered::Descriptors,
+        Unanswered::Reads,
+        Unanswered::Passes,
+        Unanswered::Walker,
+        Unanswered::Unread,
+    ];
+    for cause in failed {
+        assert_eq!(
+            closed_over(&[Some(1), Some(2)], Err(cause)),
+            (Err(cause), vec!["count", "pass"]),
+            "{cause:?}"
+        );
+    }
+    let unread = uncounted.unwrap_err();
+    assert_eq!(
+        printed(walk_label(unread)),
+        "kestrike-bind: identity: unverifiable what=processes-unread"
+    );
+    assert_eq!(
+        printed(ring_label(unread)),
+        "kestrike-bind: identity: unverifiable what=rings-unread"
+    );
+}
+
+/// A wait that failed was no window. The counts here stand, so a wait
+/// that returned would end the reading: the reading fails at once as a
+/// failed read, takes no count behind the failed wait and makes no
+/// further pass, and the check prints the cause under the unread label of
+/// the reading that met it.
+#[test]
+fn a_wait_that_fails_fails_the_reading_at_once_with_no_count_behind_it() {
+    let refused = || Err(io::Error::from_raw_os_error(libc::EPERM));
+    let (ended, calls) = closed_behind(&[Some(1), Some(1)], Ok(()), refused);
+    assert_eq!(
+        (ended, calls),
+        (Err(Unanswered::Unread), vec!["count", "pass", "wait"])
+    );
+    let unread = ended.unwrap_err();
+    assert_eq!(
+        printed(walk_label(unread)),
+        "kestrike-bind: identity: unverifiable what=processes-unread"
+    );
+    assert_eq!(
+        printed(ring_label(unread)),
+        "kestrike-bind: identity: unverifiable what=rings-unread"
+    );
+}
+
+/// The wait behind a closing pass takes no path through the standard
+/// library's sleep, which panics on an error answer of its system call. A
+/// filter answers the two sleep calls of this thread with `EPERM`, as a
+/// host's system call policy can. The reading's own wait, over counts
+/// that stand, then fails the reading as a failed read behind its first
+/// pass, with no count behind the refused wait: the caller gets a refusal
+/// with its cause, where a panic would pass by the caller's handling of a
+/// refusal.
+#[test]
+fn a_sleep_the_host_refuses_fails_the_reading_as_unread_and_raises_no_panic() {
+    exact_child::run(
+        "bind::walk::closing_tests::a_sleep_the_host_refuses_fails_the_reading_as_unread_and_raises_no_panic",
+        CHILD_DEADLINE,
+        || {
+            refuse(libc::SYS_clock_nanosleep, libc::EPERM);
+            refuse(libc::SYS_nanosleep, libc::EPERM);
+            let (_count, wait) = entry_guard(Path::new("/proc"));
+            let calls = RefCell::new(Vec::new());
+            let ended = closed(
+                || {
+                    calls.borrow_mut().push("pass");
+                    Ok(())
+                },
+                || {
+                    calls.borrow_mut().push("count");
+                    Some(1)
+                },
+                wait,
+            );
+            assert_eq!(
+                (ended, calls.into_inner()),
+                (Err(Unanswered::Unread), vec!["count", "pass"])
+            );
+        },
+    );
+}
+
+/// A sleep the kernel ran and a signal interrupted reports the span it
+/// left, which is above zero. A filter answers the two sleep calls of this
+/// thread with `EINTR` and runs no sleep, so no call reports a span left.
+/// The wait fails on its first call, where a wait that slept on through
+/// that answer would return with no span waited or turn without end, and
+/// the reading's own wait, over counts that stand, fails the reading as a
+/// failed read behind its first pass, with no count behind the wait.
+#[test]
+fn an_interrupt_that_reports_nothing_left_fails_the_wait_and_the_reading_as_unread() {
+    exact_child::run(
+        "bind::walk::closing_tests::an_interrupt_that_reports_nothing_left_fails_the_wait_and_the_reading_as_unread",
+        CHILD_DEADLINE,
+        || {
+            refuse(libc::SYS_clock_nanosleep, libc::EINTR);
+            refuse(libc::SYS_nanosleep, libc::EINTR);
+            let waited = slept(ENTRY);
+            assert_eq!(
+                waited.as_ref().map_err(io::Error::kind),
+                Err(io::ErrorKind::Interrupted),
+                "the wait: {waited:?}"
+            );
+            let (_count, wait) = entry_guard(Path::new("/proc"));
+            let calls = RefCell::new(Vec::new());
+            let ended = closed(
+                || {
+                    calls.borrow_mut().push("pass");
+                    Ok(())
+                },
+                || {
+                    calls.borrow_mut().push("count");
+                    Some(1)
+                },
+                wait,
+            );
+            assert_eq!(
+                (ended, calls.into_inner()),
+                (Err(Unanswered::Unread), vec!["count", "pass"])
+            );
+        },
+    );
+}
+
+/// The sleep calls a case lets a wait make before the listener completes
+/// one. A wait that sleeps on through a span that stands reaches that
+/// call and returns, so the case judges what the wait returned and waits
+/// for no deadline.
+const TURNS: usize = 64;
+
+/// Runs `body` on a thread of its own whose two sleep calls a listener
+/// answers in the kernel's place, as a host's system call policy can, and
+/// returns `body`'s value with the span each call asked for, in order.
+/// `left` gets that span. Where it returns a span, the call fails with
+/// `EINTR` and reports that span as what the sleep left; where it returns
+/// `None`, the call returns 0. No call runs a sleep.
+fn answered_sleeps<T: Send>(
+    body: impl FnOnce() -> T + Send,
+    mut left: impl FnMut(Duration) -> Option<Duration>,
+) -> (T, Vec<Duration>) {
+    use std::os::unix::fs::FileExt;
+    // A `timespec` is two words of 64 bits on the hosts these cases run
+    // on: its seconds, then its nanoseconds.
+    const WORD: usize = size_of::<u64>();
+    const _: () = assert!(size_of::<libc::timespec>() == 2 * WORD);
+    let statement = |code: u32, k: u32| libc::sock_filter {
+        code: u16::try_from(code).expect("a BPF code fits 16 bits"),
+        jt: 0,
+        jf: 0,
+        k,
+    };
+    let reported = |call: libc::c_long, jt: u8| libc::sock_filter {
+        jt,
+        ..statement(
+            libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K,
+            u32::try_from(call).expect("a system call number"),
+        )
+    };
+    // The system call's number is the first word of `seccomp_data`.
+    let filter = [
+        statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0),
+        reported(libc::SYS_nanosleep, 2),
+        reported(libc::SYS_clock_nanosleep, 1),
+        statement(libc::BPF_RET, libc::SECCOMP_RET_ALLOW),
+        statement(libc::BPF_RET, libc::SECCOMP_RET_USER_NOTIF),
+    ];
+    let memory = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("/proc/self/mem")
+        .expect("premise: this process's memory opens for the listener");
+    let mut asked = Vec::new();
+    let value = listened(&filter, body, |call| {
+        // `nanosleep` takes the span and the remainder as its first two
+        // arguments, `clock_nanosleep` behind a clock and its flags.
+        let first = if libc::c_long::from(call.nr) == libc::SYS_nanosleep {
+            0
+        } else {
+            2
+        };
+        let (span, remainder) = (call.args[first], call.args[first + 1]);
+        let mut words = [0u8; 2 * WORD];
+        (memory.read_exact_at(&mut words, span)).expect("premise: the call's span is readable");
+        let word = |at: usize| {
+            let word = words[at * WORD..][..WORD].try_into().expect("one word");
+            u64::from_ne_bytes(word)
+        };
+        let nanos = u32::try_from(word(1)).expect("premise: the wait asks for a valid span");
+        let span = Duration::new(word(0), nanos);
+        asked.push(span);
+        Some(match left(span) {
+            Some(left) => {
+                let nanos = u64::from(left.subsec_nanos());
+                let words = [left.as_secs().to_ne_bytes(), nanos.to_ne_bytes()].concat();
+                (memory.write_all_at(&words, remainder))
+                    .expect("premise: the call's remainder is writable");
+                libc::EINTR
+            }
+            None => 0,
+        })
+    });
+    (value, asked)
+}
+
+/// A sleep that ran leaves less than it was asked for, so an interrupt
+/// that reports the span asked for, or more, shows no time slept. A
+/// listener answers the sleep calls of the waiting thread in the kernel's
+/// place, as a host's system call policy can. Where every interrupt
+/// reports the span asked for, the wait asks for the same span at each
+/// call and fails with the interrupt at its bound of eight such interrupts
+/// in a row, where a wait that slept on through that answer would last as
+/// long as the answer repeats. Where every interrupt reports twice the
+/// span asked for, the wait asks for no more than its span and fails at
+/// the same bound. The reading's own wait, over counts that stand, then
+/// fails the reading as a failed read behind its first pass, with no
+/// count behind the wait. Controls: an interrupt that leaves the span
+/// asked for and then interrupts that each leave half end in a completed
+/// wait; so do seven interrupts that leave the span, one that leaves half
+/// and seven more that leave that half, since a span that fell sets the
+/// count back; and an interrupt that reports nothing left fails the wait
+/// at its first call.
+#[test]
+fn a_wait_whose_interrupts_leave_its_span_standing_fails_at_its_bound_of_them() {
+    exact_child::run(
+        "bind::walk::closing_tests::a_wait_whose_interrupts_leave_its_span_standing_fails_at_its_bound_of_them",
+        CHILD_DEADLINE,
+        || {
+            // Interrupts each call with what `left` makes of the span asked
+            // for, and completes the call that is one of `TURNS`.
+            let every = |left: fn(Duration) -> Duration| {
+                let mut calls = 0;
+                move |asked: Duration| {
+                    calls += 1;
+                    (calls < TURNS).then(|| left(asked))
+                }
+            };
+            let interrupt = Err(io::ErrorKind::Interrupted);
+            let stood: fn(Duration) -> Duration = |asked| asked;
+            let rose: fn(Duration) -> Duration = |asked| 2 * asked;
+            for (left, stated) in [
+                (stood, "the span asked for"),
+                (rose, "twice the span asked for"),
+            ] {
+                let (waited, asked) = answered_sleeps(|| slept(ENTRY), every(left));
+                assert_eq!(
+                    waited.as_ref().map_err(io::Error::kind),
+                    interrupt,
+                    "a wait whose every interrupt left {stated}, behind {} calls",
+                    asked.len()
+                );
+                assert_eq!(asked, [ENTRY; STALLS], "interrupts that left {stated}");
+            }
+            let reading = || {
+                let (_count, wait) = entry_guard(Path::new("/proc"));
+                let calls = RefCell::new(Vec::new());
+                let ended = closed(
+                    || {
+                        calls.borrow_mut().push("pass");
+                        Ok(())
+                    },
+                    || {
+                        calls.borrow_mut().push("count");
+                        Some(1)
+                    },
+                    wait,
+                );
+                (ended, calls.into_inner())
+            };
+            let (ended, asked) = answered_sleeps(reading, every(stood));
+            assert_eq!(ended, (Err(Unanswered::Unread), vec!["count", "pass"]));
+            assert_eq!(asked, [ENTRY; STALLS], "the reading's wait");
+            assert_eq!(
+                printed(ring_label(Unanswered::Unread)),
+                "kestrike-bind: identity: unverifiable what=rings-unread"
+            );
+            assert_eq!(
+                printed(walk_label(Unanswered::Unread)),
+                "kestrike-bind: identity: unverifiable what=processes-unread"
+            );
+
+            let mut calls = 0;
+            let (waited, asked) = answered_sleeps(
+                || slept(ENTRY),
+                |asked| {
+                    calls += 1;
+                    match calls {
+                        1 => Some(asked),
+                        2 | 3 => Some(asked / 2),
+                        _ => None,
+                    }
+                },
+            );
+            assert!(
+                waited.is_ok(),
+                "control: a span that falls behind one that stood: {waited:?}"
+            );
+            assert_eq!(asked, [ENTRY, ENTRY, ENTRY / 2, ENTRY / 4]);
+
+            let mut calls = 0;
+            let (waited, asked) = answered_sleeps(
+                || slept(ENTRY),
+                |asked| {
+                    calls += 1;
+                    match calls {
+                        fell if fell == STALLS => Some(asked / 2),
+                        stood if stood < 2 * STALLS => Some(asked),
+                        _ => None,
+                    }
+                },
+            );
+            assert!(
+                waited.is_ok(),
+                "control: a fall between two runs one short of the bound: {waited:?}"
+            );
+            let halved = [ENTRY / 2; STALLS];
+            assert_eq!(asked, [[ENTRY; STALLS], halved].concat());
+
+            let (waited, asked) = answered_sleeps(|| slept(ENTRY), |_| Some(Duration::ZERO));
+            assert_eq!(
+                waited.as_ref().map_err(io::Error::kind),
+                interrupt,
+                "control: an interrupt that reports nothing left: {waited:?}"
+            );
+            assert_eq!(asked, [ENTRY]);
+        },
+    );
+}
+
+/// Signals this case's handler has taken.
+static TAKEN: AtomicUsize = AtomicUsize::new(0);
+
+/// Counts a signal in [`TAKEN`].
+extern "C" fn taken(_signal: libc::c_int) {
+    TAKEN.fetch_add(1, Ordering::Relaxed);
+}
+
+/// A signal ends the kernel's sleep early, and the wait sleeps on through
+/// what the signal left: a wait that returned lasted its whole span, so a
+/// window is never shorter than the quiet-window rule takes it to be. A
+/// second thread signals the waiting thread every few milliseconds, with
+/// a handler installed, through a wait of three times the entry wait.
+#[test]
+fn a_wait_that_signals_interrupt_lasts_its_whole_span() {
+    exact_child::run(
+        "bind::walk::closing_tests::a_wait_that_signals_interrupt_lasts_its_whole_span",
+        CHILD_DEADLINE,
+        || {
+            // SAFETY: a zeroed `sigaction` is a valid value of the type.
+            let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
+            action.sa_sigaction = taken as extern "C" fn(libc::c_int) as libc::sighandler_t;
+            // SAFETY: `action` is a valid `sigaction` whose handler only
+            // adds to an atomic, and a null third argument is allowed.
+            let installed =
+                unsafe { libc::sigaction(libc::SIGWINCH, &raw const action, std::ptr::null_mut()) };
+            assert_eq!(installed, 0, "premise: the handler is installed");
+            // SAFETY: `pthread_self` takes no argument and cannot fail.
+            let waiter = unsafe { libc::pthread_self() };
+            let done = AtomicBool::new(false);
+            let span = 3 * ENTRY;
+            let (waited, took) = thread::scope(|scope| {
+                scope.spawn(|| {
+                    while !done.load(Ordering::Acquire) {
+                        // SAFETY: `waiter` names the thread that holds this
+                        // scope open, so it is alive.
+                        unsafe { libc::pthread_kill(waiter, libc::SIGWINCH) };
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                });
+                let began = Instant::now();
+                let waited = slept(span);
+                let took = began.elapsed();
+                done.store(true, Ordering::Release);
+                (waited, took)
+            });
+            assert!(
+                TAKEN.load(Ordering::Relaxed) > 0,
+                "premise: a signal reached the waiting thread"
+            );
+            assert!(waited.is_ok(), "the wait failed: {waited:?}");
+            assert!(took >= span, "the wait returned after {took:?}");
+        },
+    );
+}
+
+/// Rounds that each list a process no earlier round listed, and rounds
+/// that each follow a fall of the last task ID, do not settle: the reading
+/// fails once it has made its sixteen listings, and the check prints that
+/// cause under the listing label of the reading that met it. A round that
+/// fails gives the reading its own cause at once.
+#[test]
+fn rounds_that_do_not_settle_fail_the_reading_under_the_listing_label() {
+    let mut listings = 0u32;
+    let new_each = |seen: &mut BTreeSet<u32>| {
+        listings += 1;
+        seen.insert(listings);
+        Ok(())
+    };
+    let unsettled = settled(new_each, || None);
+    assert_eq!((unsettled, listings), (Err(Unanswered::Listing), 16));
+
+    let (mut listings, last) = (0u32, Cell::new(1_000u32));
+    let falling = || {
+        last.set(last.get() - 1);
+        Some(last.get())
+    };
+    let none_new = |_: &mut BTreeSet<u32>| {
+        listings += 1;
+        Ok(())
+    };
+    assert_eq!(settled(none_new, falling), Err(Unanswered::Listing));
+    assert_eq!(listings, 16);
+
+    let mut listings = 0u32;
+    let failing = |_: &mut BTreeSet<u32>| {
+        listings += 1;
+        Err(Unanswered::Threads)
+    };
+    assert_eq!(settled(failing, || None), Err(Unanswered::Threads));
+    assert_eq!(listings, 1);
+
+    let listing = unsettled.unwrap_err();
+    assert_eq!(
+        printed(walk_label(listing)),
+        "kestrike-bind: identity: unverifiable what=processes-listing"
+    );
+    assert_eq!(
+        printed(ring_label(listing)),
+        "kestrike-bind: identity: unverifiable what=rings-listing"
+    );
+}
+
+/// The changes of a host that enters a process behind the wait of every
+/// window, where the process it entered behind the window before leaves:
+/// the count of entered tasks moves across each of 300 windows while the
+/// table stays two processes long.
+fn a_task_entered_in_every_window() -> Vec<(Read, usize, Vec<Change>)> {
+    (1..=300u32)
+        .map(|window| {
+            let enters = Change::Enter(Task::leader(1_000 + window, BEGUN + 1, false));
+            let leaves = (window > 1).then(|| Change::Leave(1_000 + window - 1));
+            let changes = [enters].into_iter().chain(leaves).collect();
+            (Read::Waited, window as usize, changes)
+        })
+        .collect()
+}
+
+/// The host enters a process behind every closing pass, and the process it
+/// entered behind the pass before leaves, so the count of entered tasks
+/// moves across every window while the table stays two processes long.
+/// Each pass reads the process entered behind the pass before it, and the
+/// walk fails as moving once it has waited its 300 windows, through its
+/// own rounds and closing passes.
+#[test]
+fn a_host_that_enters_a_task_in_every_window_fails_the_walk_as_moving() {
+    let walked = History {
+        tasks: vec![Task::leader(100, 800, false)],
+        last: 100,
+        script: a_task_entered_in_every_window(),
+        fault: None,
+    }
+    .walk();
+    let made = |entry: &str| {
+        walked
+            .closing()
+            .iter()
+            .filter(|made| **made == entry)
+            .count()
+    };
+    assert_eq!(
+        (walked.unanswered, made("wait"), made("count")),
+        (Some(Unanswered::Moving), 300, 301),
+        "{:?}",
+        &walked.trace[walked.trace.len().saturating_sub(12)..]
+    );
+    assert!(
+        walked.closing_read("table 1299"),
+        "premise: the last pass read the process entered behind the pass before it"
+    );
+}
+
+/// The closing listings of the process table, the waits and the counts a
+/// walk made, with the cause it has no answer for.
+fn windows(walked: &Walked) -> (Option<Unanswered>, usize, usize, usize) {
+    let closing = walked.closing();
+    let made = |entry: &str| {
+        closing
+            .iter()
+            .filter(|made| made.starts_with(entry))
+            .count()
+    };
+    (walked.unanswered, made("list"), made("wait"), made("count"))
+}
+
+/// A walker that fails ends the walk at once with its cause. The host
+/// enters a task behind every window, so a walk that went on would wait
+/// through its 300 windows. The round reads the one process's table twice,
+/// at its listing and at its recheck. The first closing pass reads that
+/// table under the process's ID again, and the host refuses that open: the
+/// pass's walker fails, and the walk returns its cause behind that one
+/// pass, ahead of the pass's wait.
+#[test]
+fn a_walker_that_fails_in_a_closing_pass_ends_the_walk_behind_that_pass_with_its_cause() {
+    let walked = History {
+        tasks: vec![Task::leader(100, 800, false)],
+        last: 100,
+        script: a_task_entered_in_every_window(),
+        fault: Some(Fault::Table(3)),
+    }
+    .walk();
+    assert!(
+        (walked.behind_the_rounds()).starts_with(&["count", "list [100]", "table 100 unread"]),
+        "premise: the first closing pass's own read failed: {:?}",
+        &walked.trace[..walked.trace.len().min(12)]
+    );
+    assert_eq!(windows(&walked), (Some(Unanswered::Unread), 1, 0, 1));
+}
+
+/// A walker that failed in a round ends the walk behind that round: the
+/// host refuses the round's first open of the one process's table, the
+/// round joins its walkers, and the walk returns the walker's cause with
+/// no further round, no count and no closing pass. The host enters a task
+/// behind every window, so a walk that went on to its closing passes
+/// would wait through its 300 windows.
+#[test]
+fn a_walker_that_failed_in_a_round_ends_the_walk_behind_that_round_with_its_cause() {
+    let walked = History {
+        tasks: vec![Task::leader(100, 800, false)],
+        last: 100,
+        script: a_task_entered_in_every_window(),
+        fault: Some(Fault::Table(1)),
+    }
+    .walk();
+    assert_eq!(
+        walked.trace,
+        ["list [100]", "table 100 unread", "table 100"],
+        "the walk made its first round, whose first read of the table failed, and nothing more"
+    );
+    assert_eq!(windows(&walked), (Some(Unanswered::Unread), 0, 0, 0));
 }
 
 #[test]

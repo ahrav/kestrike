@@ -381,7 +381,7 @@ impl<P: Platform> Storage<P> {
         policy.started(now)?;
         Ok(Some(counter))
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "measure"))]
     pub(crate) fn start_capture(
         &self,
         n_max: usize,
@@ -431,7 +431,7 @@ impl<P: Platform> Storage<P> {
         pool.suffix_wake(&capture.suffix);
         Ok(super::recovery::CaptureStarted { counter, t0 })
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "measure"))]
     pub fn capture_next(&self, counter: u32) -> Result<Option<CaptureEntry>, CaptureError> {
         let mut found = None;
         self.capture_visit(counter, 1, |entry| found = Some(entry.clone()))?;

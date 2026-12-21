@@ -200,6 +200,89 @@ pub(super) fn untraced_text(listed: &Value) -> Option<String> {
     Some(json::text(&Value::Object(frozen)))
 }
 
+/// Each witness of the session model with the states of its shortest trace, as the record of the
+/// one-worker runs of the pinned checker holds them.
+pub(super) fn least_traces() -> Vec<(String, usize)> {
+    let record = json::parse_unique(include_str!("session_least_recorded.json")).unwrap();
+    let trace = |row: &Value| {
+        let [witness, states] = array(row) else {
+            panic!("a row holds a witness and its states: {row:?}")
+        };
+        let Value::Integer(states) = states else {
+            panic!("a count of states: {row:?}")
+        };
+        (
+            text(witness).to_owned(),
+            states.to_string().parse().unwrap(),
+        )
+    };
+    let traces = array(object(&record).get("traces").unwrap());
+    traces.iter().map(trace).collect()
+}
+
+/// For a listed reach case of the session family whose `after` is the recorded states of its witness's
+/// shortest trace less one, `unfloored_text` returns the JSON text the frozen digest row covers, with
+/// the `after` set to null: the frozen listing holds each of those cases with no floor under its trace.
+pub(super) fn unfloored_text(listed: &Value) -> Option<String> {
+    let Value::Object(members) = listed else {
+        return None;
+    };
+    let stated = |member: &str| match members.get(member) {
+        Some(Value::String(text)) => text.to_str(),
+        _ => None,
+    };
+    let witness = stated("name")?.strip_prefix("reach-")?;
+    let (_, least) = least_traces()
+        .into_iter()
+        .find(|(name, _)| name == witness)?;
+    let floor = Value::Integer(Integer::from(least - 1));
+    let extra = format!("  val unreached = not({witness})\n");
+    if stated("family") != Some("session")
+        || stated("extra") != Some(extra.as_str())
+        || members.get("after") != Some(&floor)
+    {
+        return None;
+    }
+    let mut frozen = members.clone();
+    frozen.insert("after", Value::Null);
+    Some(json::text(&Value::Object(frozen)))
+}
+
+/// Rejects a comparison that passes a session reach row at another floor than its witness's recorded
+/// one, a row of two states at `after` 0 among them, or a row of another family, name or witness.
+#[test]
+fn the_unfloored_text_of_a_session_reach_case_at_its_recorded_floor_holds_a_null_after_alone() {
+    let row = |family: &str, name: &str, witness: &str, after: &str| {
+        json::parse_unique(&format!(
+            r#"{{"name": "{name}", "command": "tlc", "settings": {{}}, "invariant": "unreached", "temporal": null, "extra": "  val unreached = not({witness})\n", "expected": "violation", "lasso": false, "family": "{family}", "recipe": [], "mutations": [], "step": null, "trace": null, "depth": null, "after": {after}, "deadline": null, "inputs": {{}}, "module": null}}"#
+        ))
+        .unwrap()
+    };
+    let restart = |after: &str| row("session", "reach-witnessRestart", "witnessRestart", after);
+    assert_eq!(
+        unfloored_text(&restart("11")),
+        Some(json::text(&restart("null")))
+    );
+    for after in ["null", "10", "12"] {
+        assert_eq!(unfloored_text(&restart(after)), None, "{after}");
+    }
+    let reboot = |after: &str| row("session", "reach-witnessReboot", "witnessReboot", after);
+    assert_eq!(
+        unfloored_text(&reboot("1")),
+        Some(json::text(&reboot("null")))
+    );
+    assert_eq!(unfloored_text(&reboot("0")), None);
+    for other in [
+        row("mint", "reach-witnessRestart", "witnessRestart", "11"),
+        row("session", "witnessRestart", "witnessRestart", "11"),
+        row("session", "reach-witnessRestart", "witnessRekey", "11"),
+        row("session", "reach-witnessOther", "witnessOther", "11"),
+    ] {
+        assert_eq!(unfloored_text(&other), None, "{other:?}");
+    }
+    assert_eq!(unfloored_text(&Value::Null), None);
+}
+
 #[test]
 fn a_departure_is_a_reach_twin_s_exact_trace_over_a_frozen_null_one_and_nothing_else() {
     let mut frozen = forms::declaration("gate", "gate-run-given-reached".into());
@@ -626,6 +709,8 @@ const MODEL_WITNESSES: [&str; 8] = [
     "extent", "grace", "lookup", "mint", "pool", "reclaim", "register", "report",
 ];
 
+const UNRENDERED_REPLAYS: [&str; 1] = ["loss"];
+
 const SEVEN: [&str; 7] = [
     "episode",
     "identity",
@@ -750,7 +835,7 @@ pub(super) fn sixteen_fields(row: &Value) -> bool {
 
 /// Compares the recording with the family's cases, argv and input texts read under `top`. The
 /// returned notice lists the checks `compare` skips while the model blob differs.
-fn compare(document: &str, name: &str, top: &Path) -> Result<Compared, String> {
+pub(super) fn compare(document: &str, name: &str, top: &Path) -> Result<Compared, String> {
     let entry = DISPATCH
         .family_checks(&forms::safety(name).map_err(|e| e.to_string())?)
         .map_err(|e| e.to_string())?;
@@ -838,6 +923,13 @@ fn compare(document: &str, name: &str, top: &Path) -> Result<Compared, String> {
         };
         let texts = member(input, "texts")?;
         if matches!(texts, Value::Null) {
+            let bound = matches!(DISPATCH.replay_traces(&probe), Ok(Some(_)));
+            if bound && UNRENDERED_REPLAYS.contains(&name) {
+                DISPATCH
+                    .inputs(&probe, &source)
+                    .map_err(|e| format!("{n}: the dispatch refuses the bound replay: {e}"))?;
+                continue;
+            }
             let wanted = format!("{n}: the {name} replay requires committed traces");
             match DISPATCH.inputs(&probe, &source) {
                 Err(refusal) if refusal.to_string() == wanted => continue,
@@ -883,6 +975,24 @@ fn compare(document: &str, name: &str, top: &Path) -> Result<Compared, String> {
         same,
         notice,
     })
+}
+
+#[test]
+fn a_bound_replay_s_recorded_texts_taken_out_fail_the_family_whose_recorder_gave_them() {
+    let document = include_str!("creation_recorded.json");
+    let row = document
+        .lines()
+        .find(|line| line.starts_with(r#"{"name": "creation-replay", "argv""#))
+        .unwrap();
+    let at = row.find(r#""texts": "#).unwrap();
+    let end = row.rfind('}').unwrap();
+    let emptied = format!("{}\"texts\": null{}", &row[..at], &row[end..]);
+    let changed = document.replacen(row, &emptied, 1);
+    assert_ne!(changed, document);
+    assert_eq!(
+        compare(&changed, "creation", &top()).unwrap_err(),
+        "creation-replay: the dispatch gives inputs the recording has none of"
+    );
 }
 
 /// Prints a notice when the checkout's model blob differs from the recorded blob.
@@ -1476,7 +1586,9 @@ fn a_run_table_family_s_recording_holds_in_a_tree_without_its_module() {
         ("window", include_str!("window_recorded.json"), 63),
     ];
     let named = documents.iter().map(|(name, ..)| *name);
-    let held = RUN_TABLE.iter().filter(|name| !OWN_CASES.contains(name));
+    let born = names_tests::born();
+    let own = |name: &&str| OWN_CASES.contains(name) || born.iter().any(|b| b.family == *name);
+    let held = RUN_TABLE.iter().filter(|name| !own(name));
     assert!(named.eq(held.copied()), "{RUN_TABLE:?}");
     let dir = Scratch::new("retired-module");
     modelled(&dir.0, &documents.map(|(name, ..)| format!("{name}.qnt")));

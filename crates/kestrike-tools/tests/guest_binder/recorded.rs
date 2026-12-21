@@ -12,7 +12,7 @@ use std::time::Duration;
 use kestrike_tools::guest_binder::TEST;
 use kestrike_tools::json::{self, Value};
 
-use crate::genmc_declaration::{Scratch, array, member, object, string};
+use crate::genmc_declaration::{Stage, array, member, object, string};
 use crate::restart::bounded;
 
 pub(super) fn unpack(value: &Value) -> String {
@@ -35,7 +35,7 @@ pub(super) fn unpack(value: &Value) -> String {
 
 fn run(row: &Value, args: &[Value], console: &str, mode: &str, test: Option<&str>, flood: &str) {
     let name = string(member(row, "name"));
-    let scratch = Scratch::new("guest-binder");
+    let scratch = Stage::new("guest-binder");
     let state = scratch.path().join("state");
     fs::DirBuilder::new().mode(0o700).create(&state).unwrap();
     scratch.write("test volume", b"volume data");

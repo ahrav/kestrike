@@ -456,7 +456,8 @@ fn tenure_on(
             done,
             super::super::checkpoint::UnitDone::Written {
                 slot: stage.slot(),
-                unit
+                unit,
+                count: 1
             }
         );
     }
@@ -1071,7 +1072,9 @@ pub(crate) fn checkpoint_entries(
 pub(crate) fn payload_unit(entry: &CaptureEntry) -> u32 {
     let locator = super::ExtentLocator::from_bits(entry.extents[0]);
     assert_eq!((entry.extents.len(), locator.len_units()), (1, 1));
-    (PREFIX + locator.start_unit()) as u32
+    let address = PREFIX + locator.start_unit();
+    u32::try_from(address)
+        .unwrap_or_else(|_| panic!("the payload unit's address {address} does not fit 32 bits"))
 }
 
 /// The shard's store: the record names A owner at `E = 4` with C as standby, the checkpoint `named` at cut 0 and no

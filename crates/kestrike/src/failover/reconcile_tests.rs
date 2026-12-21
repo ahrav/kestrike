@@ -55,6 +55,11 @@ fn reconciler(store: &Shared) -> Reconciler<AsReconciler<Shared>, MemLog> {
 }
 
 /// The shard provisioner, over the store as its principal reaches it.
+fn provisioner(store: &Shared) -> Reconciler<AsProvisioner<Shared>, MemLog> {
+    Reconciler::new(Client::open(AsProvisioner(store.clone()), MemLog::default()).unwrap())
+}
+
+/// A provider whose `read_volume` lists `volume` at `UNITS` units under the layout tag [`layout`].
 fn listing(volume: VolumeId) -> Provisioner {
     let listed = crate::failover::loss::ListedLayout {
         units: crate::failover::zone_loop::tests::world::UNITS,
@@ -64,10 +69,6 @@ fn listing(volume: VolumeId) -> Provisioner {
         listed: vec![(volume, listed)],
         ..Provisioner::default()
     }
-}
-
-fn provisioner(store: &Shared) -> Reconciler<AsProvisioner<Shared>, MemLog> {
-    Reconciler::new(Client::open(AsProvisioner(store.clone()), MemLog::default()).unwrap())
 }
 
 /// [`record`] with no spare: the record a shard is created with.
@@ -2565,9 +2566,74 @@ fn a_page_zero_fence_whose_low_word_is_no_activated_epoch_records_no_standby() {
     }
 }
 
+/// SPARE-CLOSES-ATTACH: a named spare closes the active volume to a standby's attach entry only while the receipt
+/// that records it as created names the generation after the shard record's. A receipt at the shard's own
+/// generation, as an earlier replacement leaves it once another volume's flip took that generation, closes
+/// nothing: `record_standby` writes the standby's entry as with no receipt.
+#[test]
+fn a_named_spare_closes_a_standby_entry_only_under_a_receipt_of_the_next_generation() {
+    let gate = StandbyGate::qualified();
+    let active = record().active;
+    let made = vol("vol-0f");
+    for next in [true, false] {
+        let store = activated();
+        bump(&store);
+        name_spare(&store, sid(), made, 13);
+        let tenure = *client(&store)
+            .read::<ShardRecord>(Key::Shard(sid()))
+            .unwrap()
+            .value();
+        let Decision::Provision(request) = decide(&tenure, (active, Health::Lost), 0) else {
+            panic!("the loss of the active volume provisions");
+        };
+        let request = match next {
+            true => request,
+            false => Request {
+                generation: tenure.generation,
+                ..request
+            },
+        };
+        let receipt = Receipt {
+            request,
+            layout: layout(),
+            attempt: 1,
+            phase: Phase::Created(made),
+            held: false,
+            released: true,
+        };
+        let stored = client(&store).create(Key::Replacement(sid()), receipt);
+        assert!(stored.is_ok(), "{next}: {stored:?}");
+        assert_eq!(
+            reconciler(&store).spare_pending(&tenure),
+            Ok(next),
+            "{next}"
+        );
+        let before = commits(&store, Key::Volume(active));
+        let recorded = reconciler(&store).record_standby(
+            &gate,
+            sid(),
+            active,
+            host(SPARE),
+            ERA,
+            &wide(),
+            &crate::failover::sim::binding(host(SPARE)),
+        );
+        match next {
+            true => assert_eq!(recorded.map(drop), Err(ReconcileError::Conflict)),
+            false => assert!(recorded.is_ok(), "{recorded:?}"),
+        }
+        let written = usize::from(!next);
+        assert_eq!(
+            commits(&store, Key::Volume(active)),
+            before + written,
+            "{next}"
+        );
+    }
+}
+
 /// OWNER-FENCED-BEFORE-STANDBY at the generation ceiling: a page 0 fence of generation `2^32 - 1`, the generation
 /// [`crate::storage::Session::activate`] refuses, matches a shard record of that generation and
-/// carries an activated low word, and admits no standby.
+/// carries an activated low word. The fence blocks standby admission.
 #[test]
 fn a_page_zero_fence_of_the_exhausted_generation_records_no_standby() {
     let gate = StandbyGate::qualified();
@@ -6775,6 +6841,35 @@ fn an_open_receipt_is_issued_only_for_a_layout_the_provider_admits() {
         stored_receipt(&store).phase,
         Phase::Created(made.value().volume)
     );
+}
+
+/// After the provider makes the volume at `UNITS` units, its configured capacity changes to `layout().units + 1`,
+/// on which `Provider::admits` refuses the receipt's layout. `read_volume` returns the volume's capacity and tag
+/// as created, and `create_replacement` returns the volume's record.
+#[test]
+fn a_recorded_volume_listed_as_created_settles_under_a_provider_spec_that_refuses_its_layout() {
+    use crate::failover::loss::ListedLayout;
+    use crate::failover::zone_loop::tests::world::UNITS;
+    let store = world();
+    bump(&store);
+    let open = crate::failover::loss::tests::receipt();
+    client(&store)
+        .create(Key::Replacement(sid()), open)
+        .unwrap();
+    let mut provider = Provisioner::default();
+    let made = create(&store, &mut provider).unwrap().value().volume;
+    assert_eq!(stored_receipt(&store).phase, Phase::Created(made));
+    assert_eq!((provider.calls, provider.volume_reads), (1, 1));
+    provider.volume_units = Some(layout().units + 1);
+    assert!(provider.admits(&layout()).is_err());
+    let settled = create(&store, &mut provider);
+    assert_eq!(settled.map(|record| record.value().volume), Ok(made));
+    assert_eq!((provider.calls, provider.volume_reads), (1, 2));
+    let as_created = ListedLayout {
+        units: UNITS,
+        layout: Some(layout()),
+    };
+    assert_eq!(provider.read_volume(made), Ok(as_created));
 }
 
 /// An issued receipt keeps its token under the floor check. The provider refuses the layout, so the create step

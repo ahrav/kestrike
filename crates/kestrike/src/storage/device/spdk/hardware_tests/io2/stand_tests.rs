@@ -15,7 +15,8 @@ use super::cell_form::{agreed, tenures};
 use super::stand::{ELSEWHERE, ELSEWHERE_NAMED, Held, TWO_ADMITTED, UNREAD, Volume, tenured};
 use super::tenure::{Stand, admitted, captured, held_form, held_path, identity, numbers_of};
 use super::tenure_tests::{
-    Dir, FIRST_US, Restored, STEP_US, Swap, TAPE, entries, furnished, plan, swapped, zeroed,
+    Dir, FIRST_US, Restored, STEP_US, Swap, TAPE, block_commented, doubled, entries,
+    form_functions, furnished, plan, swapped, zeroed,
 };
 use crate::native::Environment;
 use crate::storage::BufferArena;
@@ -382,31 +383,64 @@ fn a_tenure_whose_values_state_another_admitted_directory_is_refused_ahead_of_it
     );
 }
 
-/// The two forms of the file that holds the module's calls of the cell's changed items hold the same functions with the same signatures, and neither is selected by a `cfg`: the form for this tree's cell, which this build compiles, and the form for the start commit's cell, which no build of this tree compiles and the recipe of the baseline's executor copies over the first.
+/// `cell_form.rs` and `cell_form.start.rs` must expose identical sequences of unconditional `pub(super)` function signatures. Each parsed top-level function contributes one entry, preserving duplicates.
 #[test]
 fn the_two_forms_of_the_cell_s_calls_hold_the_same_functions_with_the_same_signatures() {
-    fn signatures(source: &str) -> Vec<String> {
-        let (mut rest, mut found) = (source, Vec::new());
-        while let Some(at) = rest.find("\npub(super) fn ") {
-            let item = &rest[at + 1..];
-            let end = item.find(" {\n").expect("a function's body");
-            let words: Vec<&str> = item[..end].split_whitespace().collect();
-            found.push(words.join(" "));
-            rest = &item[end..];
-        }
-        found
-    }
     let forms = [
         include_str!("cell_form.rs"),
         include_str!("cell_form.start.rs"),
     ];
-    let [head, start] = forms.map(signatures);
+    let [head, start] =
+        forms.map(|form| form_functions(form).unwrap_or_else(|why| panic!("{why}")));
     assert!(!head.is_empty(), "premise: the file holds a function");
     assert_eq!(head, start);
-    for form in forms {
-        assert!(!form.contains("#[cfg") && !form.contains("cfg!("));
-        let items = form.matches("\nfn ").count() + form.matches("\npub(crate) fn ").count();
-        assert_eq!(items, 0, "each function is the module's own");
+    let [compiled, start] = forms;
+    let commented = form_functions(&block_commented(start, "guarded")).unwrap();
+    let doubled = form_functions(&doubled(start, "guarded")).unwrap();
+    let named =
+        |found: &[(String, String)]| found.iter().filter(|(name, _)| name == "guarded").count();
+    assert_eq!(
+        (named(&head), named(&commented), named(&doubled)),
+        (1, 0, 2)
+    );
+    assert_ne!(form_functions(compiled).unwrap(), commented);
+    for (form, refused) in [
+        (
+            "#[cfg(test)]\npub(super) fn guarded() {}\n",
+            "the form selects by an attribute `cfg`",
+        ),
+        (
+            "pub(super) fn guarded() -> bool {\n    cfg!(test)\n}\n",
+            "the form selects by a macro `cfg!`",
+        ),
+        (
+            "fn guarded() {}\n",
+            "guarded: a function other than `pub(super)`",
+        ),
+        (
+            "pub(crate) fn guarded() {}\n",
+            "guarded: a function other than `pub(super)`",
+        ),
+        ("pub(super) fn guarded( {}\n", "the form does not parse"),
+        (
+            "pub(super) fn guarded() -> bool {\n    core::cfg!(test)\n}\n",
+            "the form selects by a macro `cfg!`",
+        ),
+        (
+            "pub(super) fn guarded() {\n    assert!(matches!(cfg!(test), true));\n}\n",
+            "the form selects by a macro `cfg!`",
+        ),
+        (
+            "macro_rules! chosen {\n    () => {\n        #[cfg(test)]\n        fn kept() {}\n    };\n}\npub(super) fn guarded() {}\n",
+            "the form selects by an attribute `cfg`",
+        ),
+        (
+            "pub(super) fn guarded() {\n    chosen! { #![cfg_attr(test, allow(unused))] }\n}\n",
+            "the form selects by an attribute `cfg`",
+        ),
+    ] {
+        let why = form_functions(form).expect_err(form);
+        assert!(why.starts_with(refused), "{form}: {why}");
     }
 }
 
@@ -453,6 +487,54 @@ fn the_start_form_s_scratch_rule_takes_its_owner_from_the_calling_thread_s_effec
     let status = |line: &&str| line.contains("/proc/self/status");
     let named: Vec<&str> = start.lines().filter(code).filter(status).collect();
     assert!(named.is_empty(), "a code line names the file: {named:?}");
+}
+
+/// The start commit's form of the serial's read starts its two records, of `statx` and of `fstatfs`, zeroed, so `assume_init` reads no byte that was never written where a call returns 0 and wrote nothing: such a record names no mount id and no file system, and the read gives no serial. No build of this tree compiles that form, so its text is held: each record is made by `MaybeUninit::zeroed()`, and no code line of the read makes one by `uninit()`.
+#[test]
+fn the_start_form_s_serial_read_starts_its_two_records_zeroed() {
+    let start = include_str!("cell_form.start.rs");
+    let opened = "\npub(super) fn serial_shown(";
+    let body = &start[start.find(opened).expect("the read")..];
+    let code = |line: &&str| !line.trim_start().starts_with("//");
+    let lines: Vec<&str> = body.lines().filter(code).collect();
+    let made = |form: &str| lines.iter().filter(|line| line.contains(form)).count();
+    assert_eq!(made("MaybeUninit::<libc::statx>::zeroed()"), 1);
+    assert_eq!(made("MaybeUninit::<libc::statfs>::zeroed()"), 1);
+    assert_eq!(made("uninit()"), 0, "no record starts unwritten");
+    assert_eq!(made(".assume_init()"), 2, "the two records alone");
+}
+
+/// An in-place rewrite preserves the record's inode. After moving the entry aside, `removed_as_read` checks its identity and rereads its contents from offset 0. An `Ok(true)` reread authorizes `Files::discard`.
+#[test]
+fn the_start_form_s_removal_rereads_the_moved_entry_ahead_of_its_unlink() {
+    let code = |line: &&str| !line.trim_start().starts_with("//");
+    let start = include_str!("cell_form.start.rs");
+    let opened = "\npub(super) fn removed_as_read(";
+    let body = &start[start.find(opened).expect("the removal")..];
+    let body = &body[..body.find("\n}\n").expect("the removal's end")];
+    let body = body.lines().filter(code).collect::<Vec<_>>().join("\n");
+    let held = [
+        "    match state::aside(&target, &taken) {",
+        "    let again = state::installed(&taken, &file).and_then(|()| accepted());",
+        "    if matches!(again, Ok(true)) {\n        return Files::discard(&taken).map(|()| true);\n    }",
+        "    state::aside(&taken, &target).map_err(|error| {",
+    ];
+    let at: Vec<Option<usize>> = held.iter().map(|line| body.find(line)).collect();
+    assert!(at.iter().all(Option::is_some), "{at:?}: {body}");
+    assert!(at.is_sorted(), "{at:?}: {body}");
+    for (word, times) in [
+        ("Files::discard(", 1),
+        ("accepted()", 2),
+        ("remove_read(", 0),
+    ] {
+        assert_eq!(body.matches(word).count(), times, "{word}: {body}");
+    }
+    let reread = "\n        whole.rewind()?;\n";
+    assert_eq!(body.matches(reread).count(), 1, "each read starts at 0");
+    let driver: Vec<&str> = include_str!("measure.rs").lines().filter(code).collect();
+    let calls = |form: &str| driver.iter().filter(|line| line.contains(form)).count();
+    let called = (calls(" removed_as_read("), calls("remove_read("));
+    assert_eq!(called, (1, 0), "the driver removes by the form's function");
 }
 
 /// The start commit's form of the scratch rule holds the text of the kernel's overflow user as the crate's rule holds it for the form this build compiles: one user ID in digits, followed by one newline. Its code takes the text's one final newline off and no other byte, takes what stands ahead of that newline where it is digits alone, and trims nothing, so a text with a space, a tab or a sign, with no newline or with two, is refused with the overflow user's file. No build of this tree compiles that form, so the case holds it by its text, the code lines of the body of its `scratch_checked` alone: no such line calls a `trim`, the text is read once and handed as it was read to the one chain that parses it, and that chain is the four lines below. A comment may name a trim, so the lines that are comments are left out.

@@ -951,15 +951,17 @@ fn the_gated_connect_starts_the_device_rig_s_driver_under_the_medium_gate_ahead_
     assert_eq!(connect.matches("rig.borrow_mut()").count(), 1, "{connect}");
     assert_eq!(connect.matches("Relayed::over(").count(), 1, "{connect}");
     // The tenure's one fencer is the incarnation's: the gated owner hands its connect to the incarnation's device
-    // and builds no fencer of its own, and `begin` builds the reserving fencer over that device's connect.
+    // and builds no fencer of its own. The incarnation's file builds a fencer at two places, the sequence's in
+    // `begin` and a standby's in the branch `begin` dispatches to, each in this one form over that device's
+    // connect: the count of the whole statement is the count of `Fencer::new(` there.
     let handed_on = "device:Device{connect,arena,clock:&turns,},";
     let whole = tokens(owner).concat();
     assert_eq!(whole.matches(handed_on).count(), 1);
     assert_eq!(whole.matches("Fencer::new(").count(), 0);
     let incarnation = tokens(include_str!("../../../../../host/incarnation.rs")).concat();
     let fenced = "letfencer=Fencer::new(gate,connect,inputs.limits(),arena,steps);";
-    assert_eq!(incarnation.matches(fenced).count(), 1);
-    assert_eq!(incarnation.matches("Fencer::new(").count(), 1);
+    assert_eq!(incarnation.matches(fenced).count(), 2);
+    assert_eq!(incarnation.matches("Fencer::new(").count(), 2);
 
     assert!(calls("match rig.borrow_mut().driver() {", "driver"));
     assert!(calls("CellRig::driver(rig)", "driver"));
@@ -4745,6 +4747,41 @@ fn a_waiting_role_whose_clock_fails_behind_the_entry_reading_still_waits_with_it
     assert_eq!(reads.get(), 2, "the entry reading is the last one taken");
 }
 
+/// A record that names the host standby ends the gated tenure `Exit::Stopped` at its first view period. The
+/// incarnation runs a standby's wait, whose view period is the tenure's park, and the park stores the halt
+/// flag at every call: the wait ends at its first call with no role read of its own, as a refused open with
+/// no driver. The hook counts the park's calls and fails the case at the second, so a wait that its first view
+/// period did not end fails there, whatever flag the park stores: the park runs outside the wait's unwind
+/// boundary, and the hook's unwind leaves the tenure.
+#[test]
+fn a_record_that_names_the_host_standby_ends_the_tenure_stopped_at_its_first_view_period() {
+    let setup = owner_setup();
+    let named = |record: &mut ShardRecord| {
+        record.standby = Some(record.owner);
+        record.owner = Host::new(2).unwrap();
+    };
+    seeded_for(&setup, named, true);
+    let parks = Rc::new(Cell::new(0_u32));
+    let counted = Rc::clone(&parks);
+    let counting = move || {
+        counted.set(counted.get() + 1);
+        assert_eq!(counted.get(), 1, "the park's first call ended no wait");
+    };
+    super::owner::PARKING.with(|hook| *hook.borrow_mut() = Some(Box::new(counting)));
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, drivers) = rig(&arena);
+    let before = store_records(&setup);
+    let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, Run::of(1));
+    super::owner::PARKING.with(|hook| drop(hook.borrow_mut().take()));
+    assert_eq!(parks.get(), 1, "one view period: {tenured:?}");
+    assert_eq!(
+        (tenured.open, tenured.code.as_str(), &tenured.stopped),
+        (Opened::Refused, "Exit::Stopped", &Stopped::Clean)
+    );
+    assert_eq!(store_records(&setup), before, "the store's records");
+    assert_eq!((drivers.get(), rig.stops, rig.contained), (0, 0, 0));
+}
+
 #[test]
 fn a_clock_that_fails_at_the_reading_the_duties_are_built_at_starts_no_lane_and_runs_no_turn() {
     let arena = shape().arena(TestPlatform::heap(4096));
@@ -5048,7 +5085,6 @@ fn planted(dir: &std::path::Path, name: &str, bytes: &[u8]) -> io::Result<()> {
     let mut placed = false;
     let observe = Box::new(move |step| {
         if step == RecordStep::FileSync && !std::mem::replace(&mut placed, true) {
-            std::fs::remove_file(&staging).unwrap();
             std::fs::write(&staging, FOREIGN).unwrap();
         }
     });
@@ -5091,7 +5127,6 @@ fn staged(how: Staged, dir: &std::path::Path, name: &str, bytes: &[u8]) -> io::R
             let mut placed = false;
             let observe = Box::new(move |step| {
                 if step == RecordStep::FileSync && !std::mem::replace(&mut placed, true) {
-                    std::fs::remove_file(&staging).unwrap();
                     std::fs::write(&staging, FOREIGN).unwrap();
                 }
             });
