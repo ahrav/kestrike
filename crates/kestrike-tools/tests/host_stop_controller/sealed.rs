@@ -26,7 +26,7 @@ use super::sealing::{
 use super::steps::{Held, Step, errno, links};
 use super::stop_run::time;
 use super::{CHILD, Case, child, killed_run, listing, member, set, started_again};
-use crate::host_stop_support::{Scratch, TARGET, bounded, free_lock, lock_within, remove, value};
+use crate::host_stop_support::{TARGET, bounded, free_lock, lock_within, remove, scratch, value};
 
 const SKEW: f64 = 5.0;
 
@@ -1113,7 +1113,7 @@ const EMPTY: &str =
 #[test]
 fn an_empty_evidence_path_seals_and_restores_nothing_in_the_working_directory() {
     if started_again(CHILD).is_none() {
-        let place = Scratch::new("seal-empty-child");
+        let place = scratch("seal-empty-child");
         let (status, shown) = child(EMPTY, &place.0, &[]);
         assert!(status.success(), "{shown}");
         assert!(shown.contains("1 passed"), "{shown}");

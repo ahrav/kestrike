@@ -83,8 +83,18 @@ fn top() -> &'static Path {
     Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
 }
 
+const LISTING_SHA256: &str = "bc530e0ff7c241ff528e81e9679516ef4062d5df50a4614861ba0127d6011ae9";
+
+fn recorded_only(listing: Vec<Value>) -> Vec<Value> {
+    use crate::quint_check::case_tests::{object, text};
+    use crate::quint_check::names_tests::recorded;
+    recorded(listing, |case| text(object(case).get("family").unwrap()))
+}
+
 /// The frozen listing records each case by its name and the SHA-256 of its JSON text, and each
-/// projected join case by its position, its name and its module.
+/// projected join case by its position, its name and its module. A row whose text has another digest
+/// is a directed reach twin, frozen with a null `trace`, or a reach case of the session family, frozen
+/// with a null `after`.
 #[test]
 fn the_listing_holds_the_frozen_listing_row_by_row() {
     use crate::python::hexdigest;
@@ -92,15 +102,16 @@ fn the_listing_holds_the_frozen_listing_row_by_row() {
     use crate::quint_check::{recorded_tests, sweep_tests};
 
     const RECORD: &str = include_str!("sweep_listing_recorded.json");
+    assert_eq!(hexdigest(RECORD.as_bytes()), LISTING_SHA256);
     for (path, id) in recorded_tests::blobs(RECORD).unwrap() {
         assert_eq!(sweep_tests::frozen_blob(&path), id, "{path}");
     }
     let projections = recorded_tests::rows(RECORD, "joins").unwrap();
     let digests = recorded_tests::rows(RECORD, "rows").unwrap();
     assert_eq!(projections.len(), 25);
-    assert_eq!(digests.len(), 2722);
+    assert_eq!(digests.len(), 2723);
 
-    let listing = listed(top(), RUN_TABLE).unwrap();
+    let listing = recorded_only(listed(top(), RUN_TABLE).unwrap());
     let names: Vec<_> = listing
         .iter()
         .map(|case| text_of(object(case), "name"))
@@ -115,7 +126,7 @@ fn the_listing_holds_the_frozen_listing_row_by_row() {
         })
         .collect();
     assert_eq!(names, recorded);
-    let mut departed = 0;
+    let (mut twins, mut floored) = (0, 0);
     for (case, row) in listing.iter().zip(&digests) {
         let [name, digest] = array(row) else {
             panic!("a digest row has a name and digest");
@@ -124,12 +135,15 @@ fn the_listing_holds_the_frozen_listing_row_by_row() {
         if digest_of(&json::text(case)) == text(digest) {
             continue;
         }
-        let untraced = recorded_tests::untraced_text(case);
-        let frozen = untraced.as_deref().map(digest_of);
+        let (frozen, departed) = match recorded_tests::untraced_text(case) {
+            Some(untraced) => (Some(untraced), &mut twins),
+            None => (recorded_tests::unfloored_text(case), &mut floored),
+        };
+        let frozen = frozen.as_deref().map(digest_of);
         assert_eq!(frozen.as_deref(), Some(text(digest)), "{}", text(name));
-        departed += 1;
+        *departed += 1;
     }
-    assert_eq!(departed, 176);
+    assert_eq!((twins, floored), (176, 29));
     let modules = listing
         .iter()
         .enumerate()
@@ -199,7 +213,9 @@ fn the_operands_select_the_whole_listing_the_fields_or_named_cases() {
 }
 
 /// A listing of named cases holds those cases alone, in the runner's order whatever the order of
-/// the names, each as the frozen listing records it. The list of fields holds the same case with
+/// the names, each with the fields the whole listing gives it: the frozen listing records such a case
+/// with a null `trace` where it is a directed reach twin and a null `after` where it is a reach case of
+/// the session family. The list of fields holds the same case with
 /// empty inputs and a null module. A name that no case holds ends the listing with the unknown
 /// names, sorted and each once.
 #[test]
@@ -209,6 +225,7 @@ fn a_listing_of_named_cases_holds_the_frozen_rows_of_those_cases() {
     use crate::quint_check::recorded_tests;
 
     const RECORD: &str = include_str!("sweep_listing_recorded.json");
+    assert_eq!(hexdigest(RECORD.as_bytes()), LISTING_SHA256);
     let digests = recorded_tests::rows(RECORD, "rows").unwrap();
     let projections = recorded_tests::rows(RECORD, "joins").unwrap();
     let [_, joined, _] = array(&projections[0]) else {
@@ -245,7 +262,7 @@ fn a_listing_of_named_cases_holds_the_frozen_rows_of_those_cases() {
         .collect();
     assert_eq!(listed, recorded);
 
-    let fields = listed_fields(top()).unwrap();
+    let fields = recorded_only(listed_fields(top()).unwrap());
     assert_eq!(fields.len(), digests.len());
     for case in &named {
         let Value::Object(mut emptied) = case.clone() else {

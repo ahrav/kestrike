@@ -7,7 +7,9 @@ use std::mem::offset_of;
 
 use super::{IdentityPart, SpdkAttachError};
 
-use super::identify::{AttachFacts, BlockWrite, IdentifyMalformed, IdentifyRaw, IdentifySnapshot};
+use super::identify::{
+    AttachFacts, BlockWrite, IdentifyMalformed, IdentifyRaw, IdentifySnapshot, ReadShare,
+};
 use super::identify_fixture::{EBS, Fields, HDD_8061, HDD_CD02, NVME_CD01, facts};
 use super::profile::{AtomicsRefusal, DeriveRefusal, ProfileRefusal, UnitSource};
 use crate::bind::{DeviceKind, NvmeBinding};
@@ -195,7 +197,6 @@ fn the_report_writes_its_instance_and_boot_as_one_word_each() {
         ),
         "{forged}"
     );
-    let words: Vec<&str> = forged.split(' ').collect();
     assert_eq!(
         (
             forged.matches("instance=").count(),
@@ -205,11 +206,15 @@ fn the_report_writes_its_instance_and_boot_as_one_word_each() {
         (1, 1, 0),
         "a blank or `=` of an ID adds no field to the line: {forged}"
     );
+    let serial = Fields {
+        serial: "s nsid=9 kind=x",
+        ..EBS
+    };
+    let record = form(DeviceKind::Ebs, serial).report(MAPPED).to_string();
+    let line = record.lines().next().unwrap();
     assert!(
-        words[0].starts_with("instance=")
-            && words[1].starts_with("boot=")
-            && words[2].starts_with("address="),
-        "{forged}"
+        line.ends_with(r" kind=ebs serial=s\u{20}nsid\u{3d}9\u{20}kind\u{3d}x nsid=1"),
+        "a blank or `=` of the controller's serial adds no field to the line: {line}"
     );
 }
 
@@ -1484,9 +1489,51 @@ fn form_over_writes_the_s2_verdict_into_the_facts_it_returns() {
             assert_eq!(returned.block_write, expected, "{kind}");
             assert_eq!(record.block_write(), expected, "{kind}");
             given.block_write = expected;
+            given.read_share = record.read_share();
             assert_eq!(returned, given, "{kind}: every other fact stands");
         }
     }
+}
+
+/// `HDD_8061`, the `st1` row, carries the `EBS` row's Identify model and controller identity, and its `hdd` kind
+/// alone keeps the read share.
+#[test]
+fn form_over_writes_the_kind_s_read_share_into_the_facts_it_returns() {
+    for (kind, fields, pci, expected) in [
+        (DeviceKind::Ebs, EBS, EBS_PCI, ReadShare::Lent),
+        (
+            DeviceKind::Nvme,
+            NVME_CD01,
+            (0x1d0f, 0xcd01),
+            ReadShare::Kept,
+        ),
+        (DeviceKind::Hdd, HDD_CD02, (0x1d0f, 0xcd02), ReadShare::Kept),
+        (DeviceKind::Hdd, HDD_8061, EBS_PCI, ReadShare::Kept),
+    ] {
+        for held in [ReadShare::Lent, ReadShare::Kept] {
+            let mut given = facts(fields);
+            given.read_share = held;
+            let (returned, record) = DeviceAcceptance::form_over(
+                kind,
+                "0000:00:1f.0".to_owned(),
+                fields.model.to_owned(),
+                pci,
+                given.clone(),
+                true,
+            );
+            let row = format!("{kind} at {pci:04x?}");
+            assert_eq!(returned.read_share, expected, "{row}");
+            assert_eq!(record.read_share(), expected, "{row}");
+            given.read_share = expected;
+            given.block_write = record.block_write();
+            assert_eq!(returned, given, "{row}: every other fact stands");
+        }
+    }
+    assert_eq!(
+        (HDD_8061.model, HDD_8061.vid),
+        (EBS.model, EBS.vid),
+        "the st1 row's Identify data name the EBS block store"
+    );
 }
 
 #[test]
@@ -2095,28 +2142,41 @@ fn a_volume_with_upper_case_digits_is_named_only_on_a_row_whose_serial_is_the_vo
         (DeviceKind::Hdd, EBS_PCI, Ok(())),
         (DeviceKind::Nvme, CD01, Err(r#"Format("nvme.volume")"#)),
         (DeviceKind::Hdd, CD02, Err(r#"Format("nvme.volume")"#)),
+        (DeviceKind::Nvme, EBS_PCI, Err(r#"Format("nvme.volume")"#)),
+        (DeviceKind::Ebs, CD01, Err(r#"Format("nvme.volume")"#)),
     ] {
-        let named = |volume: &str| {
+        let printed = |volume: &str| {
             let mut changed = device.clone();
             (changed.kind, changed.pci) = (kind, pci);
             volume.clone_into(&mut changed.volume);
-            Named::of(&changed)
-                .map(|named| named.entry().volume.clone())
-                .map_err(|error| format!("{error:?}"))
+            let named = Named::of(&changed).map_err(|error| format!("{error:?}"))?;
+            let line = OpenReport::of(named, MAPPED, Err(&SpdkAttachError::Connect))
+                .map_err(|unreported| format!("{unreported:?}"))?
+                .to_string();
+            let word = line
+                .split(' ')
+                .find_map(|word| word.strip_prefix("volume="));
+            word.map(str::to_owned).ok_or(line)
         };
         for volume in ["vol-0123456789ABCDEF0", "vol-0123456789abcdeF0"] {
             assert_eq!(
-                named(volume),
+                printed(volume),
                 upper_case
                     .map(|()| volume.to_owned())
                     .map_err(str::to_owned),
                 "{kind:?} {pci:x?} {volume}"
             );
         }
-        assert_eq!(named(VOLUME), Ok(VOLUME.to_owned()), "{kind:?} {pci:x?}");
+        for volume in ["vol-0", "vol-01234567", VOLUME] {
+            assert_eq!(
+                printed(volume),
+                Ok(volume.to_owned()),
+                "{kind:?} {pci:x?} {volume}"
+            );
+        }
         for volume in ["vol0123456789abcdef0", "vol-0123456789abcdef01", "vol-"] {
             assert_eq!(
-                named(volume),
+                printed(volume),
                 Err(r#"Format("nvme.volume")"#.to_owned()),
                 "{kind:?} {pci:x?} {volume}"
             );
@@ -2209,4 +2269,92 @@ fn only_the_acceptance_mode_s_inspection_forms_an_open_report() {
             "{module} exports the report to the crate alone"
         );
     }
+}
+
+/// What a running driver holds of the two Identify structures its attach captured: each fact the attach decodes
+/// and reads, NMIC bit 0, the torn-write fields and RESCAP, at the byte the NVMe specifications and the EBS
+/// vendor data give each, and nothing else. Later bytes that differ in one such field do not hold; bytes that
+/// differ in an allocation count or in a field no reading takes still hold, so a refresh of the namespace's
+/// count of used blocks alone is no change of the device. A snapshot whose pages did not decode is held whole.
+#[test]
+fn the_running_compare_holds_each_accepted_fact_and_passes_the_allocation_counts() {
+    use super::acceptance::facts_hold;
+    let accepted = facts(EBS).identify;
+    let raw = accepted.raw();
+    let holds = |of_controller: bool, at: usize, bits: u8| {
+        let (mut c, mut n) = (*raw.controller(), *raw.namespace());
+        let page = if of_controller { &mut c } else { &mut n };
+        page[at] ^= bits;
+        facts_hold(&accepted, &c, &n)
+    };
+    assert!(
+        facts_hold(&accepted, raw.controller(), raw.namespace()),
+        "equal bytes"
+    );
+    let held = [
+        ("the controller's vendor", true, 0, 1),
+        ("the serial", true, 4, 1),
+        ("the model", true, 24, 1),
+        ("the firmware", true, 64, 1),
+        ("MDTS", true, 77, 1),
+        ("the version", true, 81, 1),
+        ("CTRATT", true, 96, 1),
+        ("ONCS", true, 520, 0x20),
+        ("the volatile write cache", true, 525, 1),
+        ("AWUN", true, 526, 1),
+        ("AWUPF", true, 528, 1),
+        ("ACWU", true, 532, 1),
+        ("NSZE", false, 0, 1),
+        ("NSFEAT bit 1", false, 24, 1 << 1),
+        ("NSFEAT bit 6", false, 24, 1 << 6),
+        ("the active format's index", false, 26, 1),
+        ("NMIC bit 0", false, 30, 1),
+        ("RESCAP", false, 31, 1),
+        ("NAWUN", false, 34, 1),
+        ("NAWUPF", false, 36, 1),
+        ("NACWU", false, 38, 1),
+        ("NABSN", false, 40, 1),
+        ("NABO", false, 42, 1),
+        ("NABSPF", false, 44, 1),
+        ("NOIOB", false, 46, 1),
+        ("the active format's metadata size", false, 128, 1),
+        ("the active format's block size", false, 130, 1),
+        ("NTWPU", false, 640, 1),
+        ("NTWPG", false, 642, 1),
+        ("NTWPB", false, 644, 1),
+    ];
+    for (name, of_controller, at, bits) in held {
+        assert!(!holds(of_controller, at, bits), "{name} is held");
+    }
+    let passed = [
+        ("NCAP", false, 8, 1),
+        ("NUSE", false, 16, 1),
+        ("NSFEAT bit 0", false, 24, 1),
+        ("NMIC bit 1", false, 30, 1 << 1),
+        ("FPI", false, 32, 1),
+        ("NVMCAP", false, 48, 1),
+        ("NGUID", false, 104, 1),
+        ("an unselected format", false, 132, 1),
+        ("a vendor byte beside the torn-write fields", false, 648, 1),
+        ("the controller's OACS", true, 256, 1),
+        ("the controller's last vendor byte", true, 4095, 1),
+    ];
+    for (name, of_controller, at, bits) in passed {
+        assert!(
+            holds(of_controller, at, bits),
+            "{name} is no fact the attach takes"
+        );
+    }
+    let mut undecodable = Box::new(*raw.namespace());
+    undecodable[130] = 0;
+    let parts = IdentifyRaw::from_parts(1, Box::new(*raw.controller()), undecodable);
+    let whole = IdentifySnapshot::new(parts, accepted.transfer());
+    assert!(whole.decoded().is_err(), "premise: the pages do not decode");
+    let (c, mut n) = (*whole.raw().controller(), *whole.raw().namespace());
+    assert!(facts_hold(&whole, &c, &n), "the same undecodable pages");
+    n[16] ^= 1;
+    assert!(
+        !facts_hold(&whole, &c, &n),
+        "pages that did not decode are held byte for byte"
+    );
 }

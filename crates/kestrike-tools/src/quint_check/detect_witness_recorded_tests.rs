@@ -6,8 +6,8 @@
 //! `quint/detect.qnt` is the blob the recording names. Under another model the cases print a notice
 //! and pass over the digests; the rows' names and the listing of the fixtures hold under any model.
 
+use std::cell::RefCell;
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
@@ -15,11 +15,12 @@ use regex::bytes::Regex;
 
 use super::case_tests::{array, text};
 use super::dispatch::DETECT_WITNESS_REPLAY;
-use super::recorded_tests::other_blob;
+use super::recorded_tests::{noticed, other_blob};
 use super::{DISPATCH, sweep_tests};
 use crate::json::{self, Value};
 use crate::paths::tests::{Scratch, names_in};
 use crate::python::hexdigest;
+use crate::red_green::tree::blob_id;
 
 const DOCUMENT: &str = include_str!("detect_witness_fixtures_recorded.json");
 /// The freeze commit, at which the writer ran.
@@ -48,9 +49,15 @@ fn digest(name: &str, bytes: &[u8]) -> Result<String, String> {
 }
 
 /// `held` checks the recording's head, its rows' names against the declared traces and against the
-/// listing of `fixtures`, and each trace's digest against its row. Where `model` is another blob
-/// than the recorded one it prints a notice and passes over the digests.
-fn held(document: &str, fixtures: &Path, model: &Path) -> Result<usize, String> {
+/// listing of `fixtures`, and each trace's digest against its row. Where the blob of `model`
+/// differs from the blob the recording names, `held` passes over the trace digests and reports the
+/// skip through `say`.
+fn held(
+    document: &str,
+    fixtures: &Path,
+    model: &Path,
+    say: &dyn Fn(&str),
+) -> Result<usize, String> {
     let Ok(Value::Object(document)) = json::parse_unique(document) else {
         return Err("the recording is no JSON object".into());
     };
@@ -109,12 +116,10 @@ fn held(document: &str, fixtures: &Path, model: &Path) -> Result<usize, String> 
     let recorded = sweep_tests::frozen_blob(MODEL_PATH);
     let other = other_blob(model, recorded);
     if let Some(tree) = &other {
-        writeln!(
-            std::io::stderr(),
+        say(&format!(
             "{MODEL_PATH} is blob {tree}, recorded {recorded}: passed over are the digests of the \
              witness traces"
-        )
-        .unwrap();
+        ));
     }
     for row in rows {
         let [name, id] = array(row) else {
@@ -159,7 +164,7 @@ fn copied(change: impl FnOnce(&Path)) -> Scratch {
 
 #[test]
 fn the_recording_holds_each_committed_witness_trace() {
-    assert_eq!(held(DOCUMENT, &fixtures(), &model()), Ok(32));
+    assert_eq!(held(DOCUMENT, &fixtures(), &model(), &noticed), Ok(32));
 }
 
 #[test]
@@ -167,7 +172,7 @@ fn another_commit_writer_or_interpreter_is_refused() {
     let refused = |from: &str, to: &str| {
         let changed = DOCUMENT.replacen(from, to, 1);
         assert_ne!(changed, DOCUMENT, "{from}");
-        held(&changed, &fixtures(), &model()).unwrap_err()
+        held(&changed, &fixtures(), &model(), &noticed).unwrap_err()
     };
     let other = "the head names another commit or interpreter";
     assert_eq!(refused(COMMIT, &"0".repeat(40)), other);
@@ -191,7 +196,7 @@ fn a_missing_row_no_row_a_missing_trace_and_a_changed_trace_are_refused() {
     let removed = rows.remove(0);
     let short = json::text(&Value::Object(document.clone()));
     assert!(
-        held(&short, &fixtures(), &model())
+        held(&short, &fixtures(), &model(), &noticed)
             .unwrap_err()
             .starts_with("the rows name ")
     );
@@ -201,14 +206,14 @@ fn a_missing_row_no_row_a_missing_trace_and_a_changed_trace_are_refused() {
     rows.clear();
     let none = json::text(&Value::Object(document));
     assert_eq!(
-        held(&none, &fixtures(), &model()),
+        held(&none, &fixtures(), &model(), &noticed),
         Err("the recording holds no trace".into())
     );
 
     let name = text(&array(&removed)[0]).to_owned();
     let missing = copied(|dir| fs::remove_file(dir.join(format!("{name}.itf.json"))).unwrap());
     assert!(
-        held(DOCUMENT, &missing.0, &model())
+        held(DOCUMENT, &missing.0, &model(), &noticed)
             .unwrap_err()
             .starts_with("the fixtures hold ")
     );
@@ -221,7 +226,7 @@ fn a_missing_row_no_row_a_missing_trace_and_a_changed_trace_are_refused() {
     });
     if *RECORDED_MODEL {
         assert_eq!(
-            held(DOCUMENT, &changed.0, &model()),
+            held(DOCUMENT, &changed.0, &model(), &noticed),
             Err(format!("{name}: the trace differs from the recording"))
         );
     }
@@ -251,16 +256,44 @@ fn another_model_passes_over_the_digests_and_keeps_the_names_and_the_listing() {
         bytes.insert(last, b' ');
         fs::write(path, bytes).unwrap();
     });
-    assert_eq!(held(DOCUMENT, &changed.0, &edited), Ok(32));
+    let said = RefCell::new(Vec::new());
+    let say = |line: &str| said.borrow_mut().push(line.to_owned());
+    assert_eq!(held(DOCUMENT, &changed.0, &edited, &say), Ok(32));
     let missing = copied(|dir| fs::remove_file(dir.join(format!("{name}.itf.json"))).unwrap());
     assert!(
-        held(DOCUMENT, &missing.0, &edited)
+        held(DOCUMENT, &missing.0, &edited, &say)
             .unwrap_err()
             .starts_with("the fixtures hold ")
     );
     assert!(
-        held(&short, &fixtures(), &edited)
+        held(&short, &fixtures(), &edited, &say)
             .unwrap_err()
             .starts_with("the rows name ")
+    );
+    let tree = blob_id::<sha1::Sha1>(&fs::read(&edited).unwrap());
+    let recorded = sweep_tests::frozen_blob(MODEL_PATH);
+    assert_eq!(
+        said.take(),
+        [format!(
+            "{MODEL_PATH} is blob {tree}, recorded {recorded}: passed over are the digests of the \
+             witness traces"
+        )]
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_cases_of_the_detect_witness_recording_leave_the_standard_error_of_their_process_empty() {
+    use crate::restart::case_id;
+    const NAME: &str =
+        "the_cases_of_the_detect_witness_recording_leave_the_standard_error_of_their_process_empty";
+    let notices = case_id(
+        module_path!(),
+        "another_model_passes_over_the_digests_and_keeps_the_names_and_the_listing",
+    );
+    crate::restart::quiet(
+        &case_id(module_path!(), ""),
+        &case_id(module_path!(), NAME),
+        &[&notices],
     );
 }

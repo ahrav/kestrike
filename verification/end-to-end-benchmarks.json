@@ -1,3 +1,5 @@
 {
-  "admitted": []
+  "admitted": [
+    {"path": "campaign-perf/bench/", "reason": "The benchmark driver of the performance contract campaign-perf, with the contract's correctness check under campaign-perf/bench/check/ and its unit's workload and shape record: std-only Rust packages and inputs that the campaign binary reads at campaign-perf/bench/ alone and that wrap the measurement cell's committed measure command, as the entry of 2026-12-15 under What is committed in docs/DECISIONS.md states."}
+  ]
 }

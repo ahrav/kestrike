@@ -9,9 +9,10 @@
 //! - [`encode`] writes the header for at most two borrowed payload slices, folding the body crc over the slices and the header crc over the header, without concatenating payload; it refuses a header that [`parse`] would refuse, so every encoded frame is canonical.
 //! - The MAC input is a 16-byte domain block (the owner endpoint identifier, the direction, eleven zero bytes), the canonical header bytes `[0, 176)`, then the covered body: the whole declared body of every kind except DATA, and for DATA the 16-byte digest of its body (see [`KeyRing::mac_input`](super::KeyRing::mac_input)). Parsing bounds every length before the tag, so the MAC reads only bytes the header declares.
 //! - Zero is reserved: the client boot nonce is nonzero on every frame, and the owner boot nonce and the peer session epoch are zero exactly on HELLO, which precedes both, so every session epoch an endpoint issues is at least 1.
-//! - The version field holds [`VERSION`]: a frame with any other value, version 2 included, fails with `FrameError::Version` after the magic and header-length checks. [`Kind`] and [`Status`] are closed sets: an unlisted value rejects the frame. The eleven bootstrap and GET kinds are 1 to 11, the nine PUT kinds 12 to 20, the six ownership kinds 21 to 26, and INVALIDATE and INVALIDATED 27 and 28. The 23 GET statuses are 1 to 23 and the five PUT statuses 24 to 28.
+//! - The version field holds [`VERSION`]: a frame with any other value, version 2 included, fails with `FrameError::Version` after the magic and header-length checks. [`Kind`] and [`Status`] are closed sets: an unlisted value rejects the frame. The eleven bootstrap and GET kinds are 1 to 11, the nine PUT kinds 12 to 20, the six ownership kinds 21 to 26, INVALIDATE and INVALIDATED 27 and 28, and PARKED 29. The 23 GET statuses are 1 to 23 and the five PUT statuses 24 to 28.
 //! - HELLO, CHALLENGE and CONFIRM carry the 8-byte control body, and READY the body [`ReadyBody`](super::ownership::ReadyBody) decodes. Each ownership kind's body is the envelope [`OwnershipBody`](super::ownership::OwnershipBody) decodes, and its header follows the bootstrap kinds' field rules with the request field free.
 //! - INVALIDATE and INVALIDATED carry the request, the key and the inclusive version interval, its low end in the allocation field and its high end in the offset field, with every other object, length, fragment, grant, status and duration field zero; an interval whose low end exceeds its high end refuses the frame. INVALIDATED echoes the INVALIDATE it acknowledges.
+//! - PARKED carries the request and the key of the GET it answers, as START does, with every other object, length, fragment, grant, status and duration field zero and no body, so it binds no manifest and ends no request. An end that lists no kind 29 drops the frame as it drops every unlisted kind, and the dropped frame still takes a place of that end's receive batch, so the order of rollout is required, readers first: every reader takes the kind before an owner that sends it serves that reader. A reader that has not taken the kind still reads every other frame of such an owner; what it can lose is the place of its receive batch that a dropped PARKED frame took.
 //! - A wire slot's operation is decidable from the kind alone: GET's ERROR and CANCEL carry only the 23 GET statuses, and PUT has its own error and cancel kinds.
 //! - PUT fields: PUT BEGIN carries the request, the key and the authority duration in `remaining_ms`, nonzero, with the allocation, manifest, fragment and grant fields zero, and the FILL's cache version, the per-key version of its source read, in the offset field; any value, 0 included, is canonical, and the owner's coverage check judges version 0 by its key. PUT AUTHORITY carries the request, the key and the nonzero fill serial in the allocation field, and every later PUT kind names its fill attempt by that serial; PUT ERROR and PUT CANCEL leave the allocation field free, zero before any serial exists and the serial afterward. PUT PREPARE carries the manifest (the two lengths, their sum as the total and its fragment count) and the time to live in `remaining_ms`, nonzero. PUT READY carries the manifest and the initial cumulative grant, at most the count and at most [`MAX_WINDOW`]. PUT DATA carries one canonical fragment exactly as DATA does. PUT ACK carries the manifest, the cumulative receipt base, a receipt mask naming only fragments below the grant, and the cumulative grant, from the base to the count and at most [`MAX_WINDOW`] above the base. A cumulative grant never decreases, so every fragment the owner holds stays below it. PUT RESULT carries the request, the key, the serial and the manifest of the published object, with `remaining_ms` zero.
 //! - The owner keeps a PUT's retained outcome only for its configured linger after the request's deadline or end, as it keeps a GET's cached terminal; no field carries that horizon, so a PUT RESULT's `remaining_ms` is zero. A deployment keeps the linger at least the longest gap between a client's retries, so a retry inside the client's deadline finds the outcome.
@@ -125,12 +126,14 @@ pub enum Kind {
     Invalidate = 27,
     /// Owner to client: the INVALIDATE of the same request, key and interval is acknowledged.
     Invalidated = 28,
+    /// Owner to client: the owner holds the GET of the same request and key parked behind a fill of that key.
+    Parked = 29,
 }
 
 impl Kind {
     /// Every kind, in wire order from 1.
     #[cfg(test)]
-    pub(super) const ALL: [Self; 28] = [
+    pub(super) const ALL: [Self; 29] = [
         Self::Hello,
         Self::Challenge,
         Self::Confirm,
@@ -159,6 +162,7 @@ impl Kind {
         Self::ProbeReply,
         Self::Invalidate,
         Self::Invalidated,
+        Self::Parked,
     ];
 
     pub(super) fn from_wire(byte: u8) -> Option<Self> {
@@ -191,6 +195,7 @@ impl Kind {
             26 => Self::ProbeReply,
             27 => Self::Invalidate,
             28 => Self::Invalidated,
+            29 => Self::Parked,
             _ => return None,
         })
     }
@@ -244,7 +249,8 @@ impl Kind {
             | Self::PutAck
             | Self::PutResult
             | Self::PutError
-            | Self::Invalidated => Direction::OwnerToClient,
+            | Self::Invalidated
+            | Self::Parked => Direction::OwnerToClient,
         }
     }
 }
@@ -698,7 +704,8 @@ pub(super) fn canonical(head: &[u8; HEADER_LEN], body: &[u8]) -> Option<Kind> {
                 && index_only() | word(OFFSET_AT) | word(DATAGRAM_AT) | status_word() == 0
                 && manifest()
         }
-        Kind::Error | Kind::Cancel | Kind::PutError | Kind::PutCancel => {
+        // PARKED carries no status, which `status_listed` holds to zero, and its other fields are a GET ERROR's.
+        Kind::Error | Kind::Cancel | Kind::Parked | Kind::PutError | Kind::PutCancel => {
             let zeroed = if kind.is_put() { shape() } else { object() };
             zeroed | word(DATAGRAM_AT) == 0 && !remaining_set() && status_listed(kind, status())
         }
@@ -891,7 +898,7 @@ fn check_kind(header: &Header, body: &[u8]) -> Result<(), Field> {
             zeros(&[(Field::Remaining, remaining), (Field::Grant, grant)])?;
             fragment(header)
         }
-        Kind::Error | Kind::Cancel | Kind::PutError | Kind::PutCancel => {
+        Kind::Error | Kind::Cancel | Kind::Parked | Kind::PutError | Kind::PutCancel => {
             zeros(&[(Field::DatagramLen, datagram)])?;
             // A PUT's error or cancel may precede its serial, so its allocation field is free.
             if kind.is_put() {

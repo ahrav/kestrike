@@ -52,7 +52,7 @@ const fn shaped(
     }
 }
 
-const INVENTORY: [Row; 43] = [
+const INVENTORY: [Row; 44] = [
     row("HELLO", 1, &["v3 v3-hello", "golden hello"]),
     row("CHALLENGE", 2, &["v3 v3-challenge", "golden challenge"]),
     row("CONFIRM", 3, &["v3 v3-confirm", "golden confirm"]),
@@ -214,6 +214,7 @@ const INVENTORY: [Row; 43] = [
     row("PROBE REPLY", 26, &["v3 v3-probe-reply"]),
     row("INVALIDATE", 27, &["v3 v3-invalidate"]),
     row("INVALIDATED", 28, &["v3 v3-invalidated"]),
+    row("PARKED", 29, &["v3 v3-parked"]),
 ];
 
 fn empty_object(header: &Header) -> bool {
@@ -1275,7 +1276,7 @@ fn frames_of(vector: &str) -> Option<Vec<Vec<u8>>> {
 }
 
 fn check_inventory(rows: &[Row]) -> Result<(), String> {
-    for kind in 1..=28u8 {
+    for kind in 1..=29u8 {
         if !rows.iter().any(|row| row.kind == kind) {
             return Err(format!("kind {kind} has no row"));
         }

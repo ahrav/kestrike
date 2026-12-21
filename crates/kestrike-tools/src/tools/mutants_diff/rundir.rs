@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::stop::{Fault, Stop};
+use crate::host_stop::civil_from_days;
 use crate::ownership::{PrivateError, make_private, real_uid};
 use crate::temp_dir::{self, TempDirError};
 use crate::text::text;
@@ -42,19 +43,8 @@ fn utc_stamp() -> String {
 /// `utc_stamp_at` writes `seconds` after the Unix epoch as the UTC time `YYYYmmddTHHMMSSZ-`.
 pub(super) fn utc_stamp_at(seconds: u64) -> String {
     let (days, rest) = (seconds / 86_400, seconds % 86_400);
-    let days = i64::try_from(days).expect("the day count fits i64") + 719_468;
-    let era = days.div_euclid(146_097);
-    let of_era = days.rem_euclid(146_097);
-    let year_of_era = (of_era - of_era / 1460 + of_era / 36_524 - of_era / 146_096) / 365;
-    let of_year = of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-    let shifted = (5 * of_year + 2) / 153;
-    let day = of_year - (153 * shifted + 2) / 5 + 1;
-    let month = if shifted < 10 {
-        shifted + 3
-    } else {
-        shifted - 9
-    };
-    let year = year_of_era + era * 400 + i64::from(month <= 2);
+    let (year, month, day) =
+        civil_from_days(i64::try_from(days).expect("a u64 second count over a day fits i64"));
     let (hour, minute, second) = (rest / 3600, rest / 60 % 60, rest % 60);
     format!("{year:04}{month:02}{day:02}T{hour:02}{minute:02}{second:02}Z-")
 }

@@ -1,7 +1,7 @@
 //! Whether `status` is canonical for `kind`. GET's ERROR carries a GET status, PUT ERROR any
 //! status, both CANCEL kinds `Cancelled` or `TimedOut`, and every other kind zero.
 //!
-//! The base frame of each of the 28 kinds is the first committed version 3 vector of that kind
+//! The base frame of each of the 29 kinds is the first committed version 3 vector of that kind
 //! (`fuzz/corpus/frame`), which parses as it stands. The first two tests set the status field of every base to
 //! every value from 0 through 29 and to `u16::MAX`, and the third to every value from 29 through `u16::MAX`.
 //! Each leaves every other field canonical and compares what the frame code accepts with `listed`, a table
@@ -73,8 +73,8 @@ fn bases() -> Vec<(Kind, Header, Vec<u8>)> {
     let kinds: Vec<u8> = bases.iter().map(|(kind, _, _)| *kind as u8).collect();
     assert_eq!(
         kinds,
-        (1..=28).collect::<Vec<u8>>(),
-        "premise every-kind: the vectors hold a canonical frame of each of the 28 kinds"
+        (1..=29).collect::<Vec<u8>>(),
+        "premise every-kind: the vectors hold a canonical frame of each of the 29 kinds"
     );
     bases
 }
@@ -121,7 +121,7 @@ fn the_parser_takes_exactly_the_listed_statuses_of_every_kind() {
             }
         }
     }
-    assert_eq!(tried, 28 * 31, "every kind met every status");
+    assert_eq!(tried, 29 * 31, "every kind met every status");
     assert!(
         wrong.is_empty(),
         "the parser takes a status exactly when the kind lists it: {wrong:#?}"
@@ -156,7 +156,7 @@ fn the_encoder_takes_exactly_the_listed_statuses_of_every_kind() {
             }
         }
     }
-    assert_eq!(tried, 28 * 31, "every kind met every status");
+    assert_eq!(tried, 29 * 31, "every kind met every status");
     assert!(
         wrong.is_empty(),
         "the encoder takes a status exactly when the kind lists it: {wrong:#?}"
@@ -214,7 +214,7 @@ fn every_number_past_the_listed_statuses_is_refused_for_every_kind() {
     }
     assert_eq!(
         tried,
-        28 * (u32::from(u16::MAX) - 28),
+        29 * (u32::from(u16::MAX) - 28),
         "every kind met every number from 29 through u16::MAX"
     );
     assert!(

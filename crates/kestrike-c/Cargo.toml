@@ -1,0 +1,26 @@
+[package]
+name = "kestrike-c"
+version = "0.1.0"
+edition = "2024"
+description = "Kestrike's C interface: a shared library over the hosted client, with the native layer inside."
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/ahrav/kestrike"
+publish = false
+
+# The library is a shared object alone, so no Rust crate links it and it
+# holds no test of its own. `test` and `bench` keep Cargo's default
+# selections from building a harness executable of it, which would link the
+# native layer once more; a command that names `--lib` builds one all the
+# same. The table sets no `doctest` field: Cargo runs no doctest of a
+# shared object. The crate's tests are its integration targets, which read
+# the built object through `nm` and `readelf` and load it from a C program.
+[lib]
+name = "kestrike_c"
+crate-type = ["cdylib"]
+test = false
+bench = false
+
+# The cache crate is the whole dependency list. The tests start `cargo`,
+# `cc`, `nm` and `readelf` as child processes and link no crate.
+[dependencies]
+kestrike = { path = "../kestrike" }

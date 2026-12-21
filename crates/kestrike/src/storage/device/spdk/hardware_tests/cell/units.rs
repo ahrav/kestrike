@@ -13,6 +13,7 @@ use super::measure::{clock_us, inside};
 use super::owner::{FORM, Opened};
 use super::rules::Opening;
 use super::state;
+use super::subcommands::{Started, lane};
 use super::tools::{Clock, Watched, stopped, threaded, until};
 
 pub(crate) const POLL: Duration = Duration::from_millis(50);
@@ -419,13 +420,20 @@ pub(crate) fn stop_timeout_ms(limit_s: u64) -> u64 {
     limit_s.saturating_mul(500)
 }
 
+#[cfg(test)]
 pub(crate) fn run_words(
     unit: &str,
     limit_s: u64,
     env: &[(String, String)],
     executable: &str,
 ) -> Vec<String> {
-    cased_words(unit, limit_s, (env, &[]), executable, OWNER_CASE)
+    cased_words(
+        unit,
+        limit_s,
+        (env, &[]),
+        executable,
+        (OWNER_CASE, Started::Case),
+    )
 }
 
 /// `TimeoutStopSec` bounds how long systemd waits for a hung owner to exit before forcing termination.
@@ -435,7 +443,7 @@ pub(crate) fn cased_words(
     limit_s: u64,
     (env, unset): (&[(String, String)], &[String]),
     executable: &str,
-    case: &str,
+    (case, started): (&str, Started),
 ) -> Vec<String> {
     let mut words = vec![
         format!("--unit={unit}"),
@@ -452,6 +460,12 @@ pub(crate) fn cased_words(
     let unset = unset.iter();
     words.extend(unset.map(|name| format!("--property=UnsetEnvironment={name}")));
     words.push(executable.to_owned());
+    words.extend(lane(case, started));
+    words
+}
+
+/// Pass these arguments after the test executable to run only the ignored test named exactly `case`.
+pub(crate) fn libtest_lane(case: &str) -> Vec<String> {
     let lane = [
         "--exact",
         case,
@@ -459,8 +473,7 @@ pub(crate) fn cased_words(
         "--ignored",
         "--nocapture",
     ];
-    words.extend(lane.map(str::to_owned));
-    words
+    lane.map(str::to_owned).to_vec()
 }
 
 /// `system_tool` searches only `TOOL_PATH` for `program`.
@@ -898,20 +911,29 @@ pub(crate) fn awaited_by(
     }
 }
 
-/// `ended` sends one stop request to each listed unit that [`Units::launched_over`] accepts for `state`, the device
+/// `ended` sends a stop request to each listed unit that [`Units::launched_over`] accepts for `state`, the device
 /// and inode of the state directory whose lifecycle lock the caller holds. It polls until the listing holds none
-/// of those units. `ended` checks each unit at most once and records the unit name and reason when
-/// [`Units::launched_over`] returns `Err`.
+/// of those units. `ended` records the unit name and reason when [`Units::launched_over`] returns `Err`.
 ///
 /// # Errors
 ///
-/// `ended` returns an error that names each recorded unit and its reason. A listing error, a stop request's error,
-/// a row that names no unit and a listing at or past `limit_us` return an error as well.
+/// `ended` returns an error if [`Units::active`] or [`Units::stop`] fails, or if a row names no unit of the cycle.
+/// `ended` also returns an error if the clock reading after a listing is missing or at least `limit_us`.
 pub(crate) fn ended(
     base: &Base,
     state: (u64, u64),
     units: &mut dyn Units,
+    clock: Clock<'_>,
+) -> Result<bool, String> {
+    ended_by(base, state, units, clock, &mut std::thread::sleep)
+}
+
+pub(crate) fn ended_by(
+    base: &Base,
+    state: (u64, u64),
+    units: &mut dyn Units,
     (clock, limit_us): Clock<'_>,
+    pause: &mut dyn FnMut(Duration),
 ) -> Result<bool, String> {
     let (mut ended_now, mut asked) = (false, Vec::new());
     let mut left: Vec<(String, String)> = Vec::new();
@@ -929,6 +951,8 @@ pub(crate) fn ended(
         let listed = units
             .active(&prefix(base), limit_us)
             .map_err(|error| beside(error, &left))?;
+        left.retain(|(unit, _)| listed.iter().any(|live| live.may_be(unit)));
+        asked.retain(|unit: &String| listed.iter().any(|live| live.may_be(unit)));
         let kept = |live: &Live| live.named && left.iter().any(|(unit, _)| *unit == live.unit);
         let live: Vec<Live> = listed.into_iter().filter(|live| !kept(live)).collect();
         if !clock().is_some_and(|now| now < limit_us) {
@@ -944,7 +968,7 @@ pub(crate) fn ended(
                 false => Err(named(&left).join("; ")),
             };
         }
-        let (mut refused, mut awaited) = (Vec::new(), false);
+        let mut refused = Vec::new();
         for live in live {
             if !live.named {
                 refused.push(format!(
@@ -954,7 +978,6 @@ pub(crate) fn ended(
                 continue;
             }
             if asked.contains(&live.unit) {
-                awaited = true;
                 continue;
             }
             if let Err(why) = units.launched_over(&live.unit, state, limit_us) {
@@ -962,19 +985,18 @@ pub(crate) fn ended(
                 continue;
             }
             match units.stop(&live.unit, limit_us) {
-                Ok(stopped) => ended_now |= stopped == Stopped::Ended,
+                Ok(Stopped::Ended) => {
+                    ended_now = true;
+                    asked.push(live.unit);
+                }
+                Ok(Stopped::Absent) => {}
                 Err(error) => refused.push(error),
             }
-            asked.push(live.unit);
-            awaited = true;
         }
         if !refused.is_empty() {
             return Err(beside(refused.join("; "), &left));
         }
-        if !awaited {
-            return Err(named(&left).join("; "));
-        }
-        std::thread::sleep(POLL);
+        pause(POLL);
     }
 }
 

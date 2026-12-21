@@ -513,14 +513,20 @@ fn judged_selection(
     })
 }
 
-/// The names a run passed and the names it failed.
-type Names = (Vec<Text>, Vec<Text>);
+/// The names a run passed, each list under the target that reported it, in the order of the
+/// run's targets. A receipt lists them under `executed` as one sorted list, which names no
+/// target.
+pub(super) type Passed = Vec<(Text, Vec<Text>)>;
 
-/// `ran` returns the names a run passed and the names it failed, each in the order of
-/// `summaries`, a document of the run's parsed summaries by target.
+/// The names a run passed, by target, and the names it failed.
+type Names = (Passed, Vec<Text>);
+
+/// `ran` returns the names a run passed, by target, and the names it failed, each in the order
+/// of `summaries`, a document of the run's parsed summaries by target.
 fn ran(summaries: &Object) -> Result<Names, Fault> {
-    let (mut executed, mut failed) = (Vec::new(), Vec::new());
-    for (_, summary) in summaries.iter() {
+    let (mut passed, mut failed) = (Vec::new(), Vec::new());
+    for (target, summary) in summaries.iter() {
+        let mut executed = Vec::new();
         for (names, kind) in [(&mut executed, "ok"), (&mut failed, "FAILED")] {
             let Value::Array(listed) = member(summary, kind)? else {
                 return Err(Fault::new(
@@ -538,11 +544,13 @@ fn ran(summaries: &Object) -> Result<Names, Fault> {
                 names.push(name.clone());
             }
         }
+        passed.push((target.clone(), executed));
     }
-    Ok((executed, failed))
+    Ok((passed, failed))
 }
 
-/// `parsed_run` returns the names the text of `run` passed and the names it failed. The inner
+/// `parsed_run` returns the names the text of `run` passed, by target, and the names it
+/// failed. The inner
 /// `Err` is the refusal's reason where `run` holds a refusal or `selector::parse_summaries`
 /// refuses the text, and the outer `Err` is a `ValueError` fault where either holds a fault.
 fn parsed_run(run: &Selected) -> Result<Result<Names, Text>, Fault> {
@@ -552,17 +560,16 @@ fn parsed_run(run: &Selected) -> Result<Result<Names, Text>, Fault> {
     };
     match parsed {
         Ok(summaries) => {
-            let names = |pick: fn(&selector::Summary) -> &[String]| -> Vec<Text> {
-                summaries
-                    .iter()
-                    .flat_map(|(_, summary)| pick(summary))
-                    .map(|name| Text::from(name.as_str()))
-                    .collect()
+            let texts = |names: &[String]| -> Vec<Text> {
+                names.iter().map(|name| Text::from(name.as_str())).collect()
             };
-            Ok(Ok((
-                names(selector::Summary::ok),
-                names(selector::Summary::failed_names),
-            )))
+            let passed = summaries
+                .iter()
+                .map(|(target, summary)| (Text::from(target.as_str()), texts(summary.ok())));
+            let failed = summaries
+                .iter()
+                .flat_map(|(_, summary)| texts(summary.failed_names()));
+            Ok(Ok((passed.collect(), failed.collect())))
         }
         Err(selector::Error::Refused(refusal)) => Ok(Err(refusal.reason().clone())),
         Err(selector::Error::Fault(words)) => Err(Fault::new("ValueError", words)),
@@ -629,6 +636,18 @@ fn digests(lane: &LaneRun<'_>, held: &mut Held<'_>, fuzz: bool) -> Result<Object
 /// code of a lane without [`selection_args`] is no integer, where the inventory lacks a member a
 /// rule reads, and where a committed file cannot be read.
 pub fn build_receipt(lane: &LaneRun<'_>, evidence: &Path) -> Result<Value, Fault> {
+    derived(lane, evidence).map(|(receipt, _)| receipt)
+}
+
+/// `derived` is [`build_receipt`] with, beside the receipt, the names that the lane's run
+/// passed under the target that reported each: the names the receipt lists as one sorted list
+/// under `executed`, from the same reading of the run. A lane whose receipt lists no executed
+/// name gives none.
+///
+/// # Errors
+///
+/// The faults of [`build_receipt`].
+pub(super) fn derived(lane: &LaneRun<'_>, evidence: &Path) -> Result<(Value, Passed), Fault> {
     let (job, module) = (lane.job, lane.module);
     let fuzz = declared_lanes(lane.inventory, false)?.contains(job);
     let report_path = named(evidence, "report.json");
@@ -696,7 +715,7 @@ pub fn build_receipt(lane: &LaneRun<'_>, evidence: &Path) -> Result<Value, Fault
         Some(judged) => judged.report.as_ref().unwrap_or(&empty),
         None => report.as_ref().unwrap_or(&empty),
     };
-    let (mut executed, mut failed) = (Vec::new(), Vec::new());
+    let (mut passed, mut failed) = (Passed::new(), Vec::new());
     let mut executions = Integer::from(0u64);
     if fuzz {
         let path = named(evidence, "fuzz.json");
@@ -713,7 +732,7 @@ pub fn build_receipt(lane: &LaneRun<'_>, evidence: &Path) -> Result<Value, Fault
             None => parsed_run(run)?,
         };
         match names {
-            Ok(names) => (executed, failed) = names,
+            Ok(names) => (passed, failed) = names,
             Err(refusal) if refusal.contains(&Text::from(CANCELLED)) => {
                 (completion, detail) = (Completion::Timeout, Value::String(refusal));
             }
@@ -738,6 +757,7 @@ pub fn build_receipt(lane: &LaneRun<'_>, evidence: &Path) -> Result<Value, Fault
         executions = Integer::sum(counts)
             .ok_or_else(|| Fault::new("MemoryError", "the sum of the targets' executions"))?;
     }
+    let mut executed: Vec<Text> = passed.iter().flat_map(|(_, names)| names.clone()).collect();
     executed.sort();
     failed.sort();
     let pins: Vec<Value> = held
@@ -842,7 +862,7 @@ pub fn build_receipt(lane: &LaneRun<'_>, evidence: &Path) -> Result<Value, Fault
         Value::String(text!("bash scripts/rust-lane.sh ", name)),
     );
     receipt.insert("ci", Value::Object(lane.ci.clone()));
-    Ok(Value::Object(receipt))
+    Ok((Value::Object(receipt), passed))
 }
 
 #[cfg(test)]

@@ -1,0 +1,37 @@
+{
+  "key": {
+    "command": [
+      "chaos-judge-validity",
+      "ks-closed-owner-admits-no-fill"
+    ],
+    "defect": "",
+    "detail": "valid: k5-closed-admits-nothing 3988704 pass of 500 required, 79 replays",
+    "evidence": {
+      "findings.json": "b1ad033a239efa75bd330685f46f03117f82992da1169eefe7a84f59e1c50f8d",
+      "history.jsonl": "1721a84467b469349082e19a14e8224c323f512f37ff08ff632b88d26c6bc15a",
+      "run.json": "a14093a5e5ff3f3c5a597e734022f29f158636c9ae86e99a666a892963e7c548",
+      "suspects.jsonl": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "sweep-status.json": "f9aef662f7159e8f2d59b53d9c18be8a5994be23fd9acfe864f0cfb903644451"
+    },
+    "harness": {
+      "chaos-run-scenario": "91803d2351d9ff620c8eff6474d70e7746549555bf54760d8e22e19af4e01177"
+    },
+    "judge": {
+      "chaos-judge-validity": "91803d2351d9ff620c8eff6474d70e7746549555bf54760d8e22e19af4e01177"
+    },
+    "mode": "live",
+    "outcome": "held",
+    "row": "ks-closed-owner-admits-no-fill",
+    "rows": {
+      "ks-closed-owner-admits-no-fill": "98658d4659e5804d134954d35ea333c5ecb6bca1e7ca3ed8ee16ac6df1601694"
+    },
+    "scenario": "ks-closed-owner-admits-no-fill",
+    "system_build": "223b1d4cc92c6e866ef38ef529b2cbc2de3b56ffa2be8cef436c54367abc2853"
+  },
+  "run": {
+    "interpreter": "chaos-judge-validity 0.1.0",
+    "judged": "2026-12-17T21:55:39Z",
+    "run_id": "closed-owner-live-1-1217b",
+    "started": "2026-12-17T21:53:35Z"
+  }
+}

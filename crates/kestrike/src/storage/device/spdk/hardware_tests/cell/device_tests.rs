@@ -33,7 +33,7 @@ use super::state;
 use super::tape::Tape;
 use crate::failover::evidence::Pair;
 use crate::native::EnvConfig;
-use crate::storage::owner_fixture::TestPlatform;
+use crate::storage::test_platform::TestPlatform;
 use crate::storage::test_platform::{Fail, Op};
 use crate::storage::{BufferArena, CpuSet, ServingAuthority};
 
@@ -428,6 +428,7 @@ impl BuildScratch {
         left
     }
 
+    /// `removed` propagates a `boundary` error before descending into `dir`. `boundary` refuses `dir` where its device differs from `device`, and where `mounted` answers `Ok(true)` or an error for it.
     /// `mounted` receives `dir`, so `boundary` reads `dir`'s device and inode on both sides of that call and requires the two reads to agree.
     fn boundary(dir: &std::fs::File, device: u64, mounted: Mounted<'_>) -> Result<(), String> {
         let before = Self::identity(dir)?;
@@ -495,6 +496,7 @@ struct Walk<'m> {
 impl<'m> Walk<'m> {
     /// `ENTRIES` bounds the total names listed across the walk. The fourfold margin lets cleanup handle test fixtures that exceed `SCAN_ENTRIES`.
     const ENTRIES: usize = 4 * super::exercise::SCAN_ENTRIES;
+    /// `LEVELS` bounds the depth of the walk below the root: `removed` returns an error for a directory below that depth and leaves it.
     const LEVELS: usize = 16;
 
     fn new(device: u64, mounted: Mounted<'m>) -> Self {
@@ -613,6 +615,77 @@ fn a_dropped_scratch_removes_its_tree_and_its_own_name_and_neither_opens_nor_lis
     let bound = super::binding_tests::Bound::on("nvme");
     let root = bound.state.parent().unwrap().to_owned();
     unlinked(&root, || drop(bound));
+}
+
+/// Running this test alone in the child isolates its descriptor allocations from other tests.
+#[test]
+fn a_build_scratch_walk_holds_one_descriptor_a_level_of_its_tree() {
+    crate::exact_child::run(
+        "storage::device::spdk::hardware_tests::cell::device_tests::a_build_scratch_walk_holds_one_descriptor_a_level_of_its_tree",
+        std::time::Duration::from_secs(60),
+        walked_with_one_descriptor_a_level,
+    );
+}
+
+fn walked_with_one_descriptor_a_level() {
+    const DEPTH: usize = 6;
+    let scratch = BuildScratch::new();
+    let mut depths = std::collections::HashMap::new();
+    depths.insert(scratch.inode, 0);
+    let mut deepest = scratch.path().to_owned();
+    for level in 1..=DEPTH {
+        let side = deepest.join(format!("side-{level}"));
+        std::fs::create_dir(&side).unwrap();
+        put(&side.join("leaf"), b"made").unwrap();
+        depths.insert(std::fs::metadata(&side).unwrap().ino(), level);
+        deepest.push(format!("level-{level}"));
+        std::fs::create_dir(&deepest).unwrap();
+        depths.insert(std::fs::metadata(&deepest).unwrap().ino(), level);
+    }
+    put(&deepest.join("leaf"), b"made").unwrap();
+    let open = || {
+        let listing = std::fs::read_dir("/proc/self/fd").unwrap();
+        let names: std::io::Result<Vec<_>> = listing.collect();
+        names.unwrap().len()
+    };
+    let counts = std::cell::RefCell::new(Vec::new());
+    let mounted = |dir: &std::fs::File| {
+        let inode = dir.metadata()?.ino();
+        counts.borrow_mut().push((inode, depths[&inode], open()));
+        super::owner::mount_root(dir)
+    };
+    let before = open();
+    let left = scratch.walked(Walk::new(scratch.device, &mounted));
+    assert!(left.is_empty(), "{left:?}");
+    assert!(absent(scratch.path()), "the walk removes the tree");
+    assert_eq!(
+        open(),
+        before,
+        "the walk holds no descriptor behind its return"
+    );
+    let counts = counts.into_inner();
+    let visited = 2 * DEPTH + 1;
+    let (mut admitted, mut entered) = (std::collections::HashSet::new(), None);
+    for &(inode, depth, count) in &counts {
+        if admitted.insert(inode) {
+            let at = "one descriptor a level at an admission";
+            assert_eq!(count, before + depth, "{at}: {counts:?}");
+            entered = Some(depth);
+            continue;
+        }
+        let entered = entered.expect("an admission ahead of each name's read");
+        let named = "a name's read of an ancestor of the entered directory";
+        assert!(depth < entered, "{named}: {counts:?}");
+        let held = "one descriptor a level and the name's own";
+        assert_eq!(count, before + entered + 1, "{held}: {counts:?}");
+    }
+    assert_eq!(
+        admitted.len(),
+        visited,
+        "the root and each directory: {counts:?}"
+    );
+    assert_eq!(counts[0].1, 0, "the root first: {counts:?}");
+    std::mem::forget(scratch);
 }
 
 /// `moves` counts the completed setup moves that `restored` has yet to undo. Where a destination holds an entry, `state::aside` refuses the move and keeps both entries.
@@ -2043,7 +2116,7 @@ struct Stored<'a, 'b> {
 
 impl<'a, 'b> Stored<'a, 'b> {
     fn new(
-        arena: &'a BufferArena<crate::storage::owner_fixture::TestPlatform>,
+        arena: &'a BufferArena<crate::storage::test_platform::TestPlatform>,
         plan: &Plan,
         lock: &'b mut OwnerLock,
         dir: &'b Path,
@@ -2485,6 +2558,66 @@ fn private() -> Cut {
     Cut::new("the state directory is no private directory")
 }
 
+#[test]
+fn a_state_directory_replaced_behind_the_load_s_open_takes_no_owner_or_scope_line_of_its_clean_stop()
+ {
+    if include_str!("binding.rs") == include_str!("binding_start.rs") {
+        return;
+    }
+    let (plan, ours) = (plan(), BuildScratch::new());
+    let (locked, aside) = (ours.path().join("state"), ours.path().join("aside"));
+    let private = || std::fs::DirBuilder::new().mode(0o700).create(&locked);
+    private().unwrap();
+    let stored = ours.with_state(|held| stored_at(&locked, held));
+    let (mut lock, _) = stored.unwrap();
+    let (armed, swapped) = (Cell::new(false), Cell::new(false));
+    let arm = || armed.set(true);
+    let tape = Tape::parse(TAPE).unwrap();
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let (now, left) = (Cell::new(FIRST_US), Cell::new(None));
+    let mut bench = Stored::new(&arena, &plan, &mut lock, &locked, (&now, &left));
+    bench.retarget = Some((1, &arm));
+    bench.interrupt = Some((2, 0));
+    let (media, prefix) = (Rc::clone(&bench.sim.media), bench.prefix);
+    let published = std::cell::RefCell::new(None);
+    let mut tick = ticking(&now, &left);
+    let clock = || {
+        let formatted = || media.borrow()[..prefix].iter().any(|&byte| byte != 0);
+        if armed.get() && !swapped.get() && formatted() {
+            let unpublished = state::read(&locked, state::OWNER).unwrap();
+            assert_eq!(unpublished, None, "the swap stands ahead of the clean stop");
+            std::fs::rename(&locked, &aside).unwrap();
+            private().unwrap();
+            swapped.set(true);
+        }
+        if swapped.get() && published.borrow().is_none() {
+            *published.borrow_mut() = state::read(&aside, state::OWNER).unwrap();
+        }
+        tick()
+    };
+    let ran = five_phases(&mut bench, &locked, &plan, &tape, clock);
+    assert!(swapped.get(), "the swap stands behind the load's format");
+    assert_eq!(ran.cut, Some(Cut::new("clock")), "the second zeroing");
+    let order = [Stretch::Zero, Stretch::Serve, Stretch::Zero];
+    assert_eq!(bench.stretches, order);
+    let none = Vec::<std::ffi::OsString>::new();
+    assert_eq!(listed(&locked), none, "the substitute");
+    let opens: Vec<_> = (ran.opens.iter())
+        .map(|open| (open.open, open.owner_file, open.fallback))
+        .collect();
+    let read = [(Opened::Cold, false, false), (Opened::Cold, true, true)];
+    assert_eq!(opens, read, "the restart finds the owner file");
+    let retired = state::read(&aside, state::OWNER).unwrap();
+    assert_eq!(retired, None, "the restart retires the held owner file");
+    let owner: Option<String> = published.into_inner();
+    let owner = owner.expect("the held directory's owner line");
+    let scope = state::read(&aside, state::SCOPE).unwrap();
+    let scope = scope.expect("the held directory's scope line");
+    let scope = super::owner::OwnerScope::parse(&scope);
+    let digest = super::tools::sha256_of(owner.as_bytes());
+    assert_eq!(scope.map(|scope| scope.owner_sha256), Some(digest));
+}
+
 /// If an ancestor symlink changes target after admission, the run continues in the lock's directory. Each draw finds that directory zeroed with its store removed, and the symlink's new target keeps its owner file, its store's identity and every byte of its records.
 #[test]
 fn a_linked_ancestor_retargeted_behind_the_admission_leaves_the_run_in_the_lock_s_directory() {
@@ -2712,24 +2845,49 @@ fn identity_of(root: &Path) -> String {
 }
 
 /// Store removal publishes the retirement marker, syncs the directory after renaming the store to staging, syncs it again after removing staging, then unlinks the marker and syncs the directory.
-const RETIREMENT: [RecordStep; 14] = [
-    RecordStep::TemporaryUnlink,
-    RecordStep::Create,
-    RecordStep::Write,
-    RecordStep::FileSync,
-    RecordStep::Rename,
-    RecordStep::DirectoryOpen,
-    RecordStep::DirectorySync,
-    RecordStep::DirectoryOpen,
-    RecordStep::DirectorySync,
-    RecordStep::DirectoryOpen,
-    RecordStep::DirectorySync,
-    RecordStep::Unlink,
-    RecordStep::DirectoryOpen,
-    RecordStep::DirectorySync,
-];
-const MARKER_CREATE: usize = 1;
-const MARKER_FILE_SYNC: usize = 3;
+fn retirement() -> [RecordStep; 14] {
+    let [first, second, third, fourth] =
+        match include_str!("binding.rs") == include_str!("binding_start.rs") {
+            true => [
+                super::owner_tests::writer_step("TemporaryUnlink"),
+                RecordStep::Create,
+                RecordStep::Write,
+                RecordStep::FileSync,
+            ],
+            false => [
+                RecordStep::Create,
+                RecordStep::Write,
+                RecordStep::FileSync,
+                super::owner_tests::link_step(),
+            ],
+        };
+    [
+        first,
+        second,
+        third,
+        fourth,
+        RecordStep::Rename,
+        RecordStep::DirectoryOpen,
+        RecordStep::DirectorySync,
+        RecordStep::DirectoryOpen,
+        RecordStep::DirectorySync,
+        RecordStep::DirectoryOpen,
+        RecordStep::DirectorySync,
+        RecordStep::Unlink,
+        RecordStep::DirectoryOpen,
+        RecordStep::DirectorySync,
+    ]
+}
+
+fn marker_create() -> usize {
+    usize::from(include_str!("binding.rs") == include_str!("binding_start.rs"))
+}
+
+fn marker_file_sync() -> usize {
+    marker_create() + 2
+}
+
+const MARKER_LINK: usize = 3;
 const MARKER_RENAME: usize = 4;
 const SYNC_BEHIND_MARKER: usize = 6;
 const SYNC_BEHIND_STAGING: usize = 8;
@@ -2823,7 +2981,7 @@ fn a_store_refused_behind_a_zeroing_is_removed_before_the_second_draw_and_no_lat
     if include_str!("binding.rs") == include_str!("binding_start.rs") {
         return;
     }
-    assert_eq!(retirement_steps(), RETIREMENT);
+    assert_eq!(retirement_steps(), retirement());
     let seconds = [Second::Eager, Second::Deferred, Second::Refused];
     for ((second, refused), repeats) in seconds
         .into_iter()
@@ -2872,7 +3030,7 @@ fn a_store_refused_behind_a_zeroing_is_removed_before_the_second_draw_and_no_lat
         let (drawn, _) = scripted(Vec::new(), observe, || drawn_behind_zero(dir, draw));
         let case = format!("{second:?}, the first batch's refusal at {refused}, {repeats}");
         assert_eq!(calls, 2, "{case}");
-        let at_redraw = (Vec::<String>::new(), RETIREMENT.to_vec());
+        let at_redraw = (Vec::<String>::new(), retirement().to_vec());
         assert_eq!(found, Some(at_redraw), "{case}");
         if second == Second::Refused {
             let twice = Cut::new("the soak store refuses a session");
@@ -2918,11 +3076,11 @@ fn a_store_refused_behind_a_zeroing_is_removed_before_the_second_draw_and_no_lat
 
 #[test]
 fn a_removal_cut_behind_a_refused_draw_makes_one_draw_and_no_later_step_installs_a_store() {
-    assert_eq!(retirement_steps(), RETIREMENT);
+    assert_eq!(retirement_steps(), retirement());
     let marked = ["soak-store", RETIRING];
     let staged = ["soak-store.removed", RETIRING];
     let cuts: [(&str, usize, &[&str]); 7] = [
-        ("the marker's file sync", MARKER_FILE_SYNC, &marked[..1]),
+        ("the marker's file sync", marker_file_sync(), &marked[..1]),
         ("the marker's rename", MARKER_RENAME, &marked[..1]),
         (
             "the sync behind the marker's rename",
@@ -2963,7 +3121,7 @@ fn a_removal_cut_behind_a_refused_draw_makes_one_draw_and_no_later_step_installs
         let arena = shape().arena(TestPlatform::heap(4096));
         let mut rig = Sim::new(&arena, shape().bytes);
         let (mut lock, earlier, refusing) = refusing_behind_zero(&scratch, &mut rig);
-        let failed = (RETIREMENT[place], Scripted::Errno(libc::EIO));
+        let failed = (retirement()[place], Scripted::Errno(libc::EIO));
         let script = cut_script(place);
         let mut calls = 0;
         let draw = || {
@@ -2978,13 +3136,13 @@ fn a_removal_cut_behind_a_refused_draw_makes_one_draw_and_no_later_step_installs
             batch.iter().map(drawn).collect::<VecDeque<_>>()
         };
         let (drawn, reached) = scripted(script, Box::new(|_| {}), || drawn_behind_zero(dir, draw));
-        let outcome = |at: usize| match (RETIREMENT[at] == failed.0, at == place) {
+        let outcome = |at: usize| match (retirement()[at] == failed.0, at == place) {
             (true, true) => Some(failed.1),
             (true, false) => Some(Scripted::Pass),
             (false, _) => None,
         };
         let through: Vec<_> = (0..=place)
-            .map(|at| (RETIREMENT[at], outcome(at)))
+            .map(|at| (retirement()[at], outcome(at)))
             .collect();
         assert_eq!(reached, through, "{case}");
         assert_eq!(
@@ -3018,14 +3176,15 @@ fn a_removal_cut_behind_a_refused_draw_makes_one_draw_and_no_later_step_installs
     }
 }
 
-/// `cut_script` fails the step at `place` of `RETIREMENT` with `EIO` and passes each earlier occurrence of that step's kind. Steps of every other kind make their calls unscripted.
+/// `cut_script` fails the step at `place` of [`retirement`] with `EIO` and passes each earlier occurrence of that step's kind. Steps of every other kind make their calls unscripted.
 fn cut_script(place: usize) -> Vec<(RecordStep, Scripted)> {
     cut_with(place, Scripted::Errno(libc::EIO))
 }
 
 fn cut_with(place: usize, outcome: Scripted) -> Vec<(RecordStep, Scripted)> {
-    let failed = RETIREMENT[place];
-    let ahead = RETIREMENT[..place].iter();
+    let steps = retirement();
+    let failed = steps[place];
+    let ahead = steps[..place].iter();
     let mut script = vec![(failed, Scripted::Pass); ahead.filter(|step| **step == failed).count()];
     script.push((failed, outcome));
     script
@@ -3043,7 +3202,7 @@ fn cut_by<T>(
 ) -> T {
     let (done, reached) = scripted(cut_with(place, outcome), observe, act);
     let (steps, outcomes): (Vec<_>, Vec<_>) = reached.into_iter().unzip();
-    assert_eq!(steps, RETIREMENT[..=place], "the record steps of the cut");
+    assert_eq!(steps, retirement()[..=place], "the record steps of the cut");
     let failed = Some(outcome);
     assert_eq!(outcomes.last(), Some(&failed), "the cut at step {place}");
     done
@@ -3107,7 +3266,7 @@ fn a_repeating_guard_puts_back_the_line_that_stood_before_it_on_return_and_on_un
 #[test]
 fn a_store_made_behind_a_cut_removal_gives_its_sessions_though_it_repeats_the_removed_store_s_identity()
  {
-    assert_eq!(retirement_steps(), RETIREMENT);
+    assert_eq!(retirement_steps(), retirement());
     for place in [SYNC_BEHIND_REMOVAL, MARKER_UNLINK] {
         let scratch = BuildScratch::new();
         let dir = scratch.path();
@@ -3155,7 +3314,7 @@ fn a_store_made_behind_a_cut_removal_gives_its_sessions_though_it_repeats_the_re
 /// If `RETIRING` identifies the staged or kept store, a draw that creates a replacement preserves `RETIRING`. Retirement removes the staged store and its marker. If `RETIRING` identifies the kept store, `drawn_behind_zero` returns a `Cut` before the first record step and preserves all directory entries. `recover_store` retires the kept store and preserves the replacement.
 #[test]
 fn a_draw_that_makes_a_store_leaves_a_marker_that_names_the_staged_or_the_kept_store() {
-    assert_eq!(retirement_steps(), RETIREMENT);
+    assert_eq!(retirement_steps(), retirement());
     for kept in [false, true] {
         let scratch = BuildScratch::new();
         let dir = scratch.path();
@@ -3515,7 +3674,7 @@ fn a_refused_draw_removes_the_store_of_the_held_directory_when_another_takes_the
         state::aside(&names.2, &names.0).unwrap();
     });
     let at_the_marker = move |step| {
-        if step == RETIREMENT[0]
+        if step == retirement()[0]
             && let Some(substituted) = pending.take()
         {
             substituted();
@@ -3527,7 +3686,7 @@ fn a_refused_draw_removes_the_store_of_the_held_directory_when_another_takes_the
     let (drawn, reached) = scripted(Vec::new(), Box::new(at_the_marker), draw);
     let reached = steps_of(reached);
     assert!(
-        reached.ends_with(&RETIREMENT),
+        reached.ends_with(&retirement()),
         "the refused store's removal ran whole: {reached:?}"
     );
     assert_eq!(drawn, Err(Cut::new(super::owner::STATE_REFUSED)));
@@ -3768,7 +3927,7 @@ fn a_removal_syncs_the_state_directory_ahead_of_a_leftover_marker_s_unlink() {
 #[test]
 fn a_store_whose_removal_ended_behind_its_marker_gives_no_session_until_a_draw_behind_a_zeroing_finishes_it()
  {
-    let cuts = (MARKER_CREATE..=SYNC_BEHIND_STAGING).map(|place| (Some(place), false));
+    let cuts = (marker_create()..=SYNC_BEHIND_STAGING).map(|place| (Some(place), false));
     for (retry, repeats) in [(None, false), (None, true)].into_iter().chain(cuts) {
         let fails = format!("{retry:?}");
         let scratch = BuildScratch::new();
@@ -3838,7 +3997,7 @@ fn cut_retry(dir: &Path, sessions: &mut Sessions<'_>, place: usize, staged: bool
     let before = (identity_of(&live), entries(dir));
     let seen = Rc::new(std::cell::RefCell::new(Vec::new()));
     let (state, notes) = (dir.to_owned(), Rc::clone(&seen));
-    let observe = at_steps(place - 1..=place, move || {
+    let observe = at_steps(place.saturating_sub(1)..=place, move || {
         let found = |name: &str| {
             let path = state.join(name);
             path.exists().then(|| identity_of(&path))
@@ -3846,7 +4005,7 @@ fn cut_retry(dir: &Path, sessions: &mut Sessions<'_>, place: usize, staged: bool
         let names = (found("soak-store"), found("soak-store.removed"));
         notes.borrow_mut().push((names, descriptors_on(&state)));
     });
-    let outcome = match RETIREMENT[place] {
+    let outcome = match retirement()[place] {
         RecordStep::DirectorySync => eio_on(dir),
         _ => Scripted::Errno(libc::EIO),
     };
@@ -3854,9 +4013,14 @@ fn cut_retry(dir: &Path, sessions: &mut Sessions<'_>, place: usize, staged: bool
     let cut = Cut::new("soak-store InputOutputError");
     assert_eq!(again, Err(cut), "{fails}");
     let seen = seen.take();
-    let [(_, ahead), (names, held)] = &seen[..] else {
-        panic!("the observer read {} steps: {fails}", seen.len());
+    let (Some((_, ahead)), Some((names, held))) = (seen.first(), seen.last()) else {
+        panic!("the observer read no step: {fails}");
     };
+    assert_eq!(
+        seen.len(),
+        place.min(1) + 1,
+        "the observer's reads: {fails}"
+    );
     let stored = Some(marked.to_owned());
     let expected = match staged {
         true => (None, stored),
@@ -3866,7 +4030,7 @@ fn cut_retry(dir: &Path, sessions: &mut Sessions<'_>, place: usize, staged: bool
         *names, expected,
         "the live and the staging name as the failed step began: {fails}"
     );
-    if RETIREMENT[place] == RecordStep::DirectorySync {
+    if retirement()[place] == RecordStep::DirectorySync {
         let opened = held.iter().filter(|number| !ahead.contains(number));
         assert_eq!(
             opened.count(),
@@ -3930,7 +4094,7 @@ fn marked_store(scratch: &BuildScratch) -> (OwnerLock, Vec<u64>, String) {
 #[test]
 fn a_marker_that_holds_one_field_of_the_live_store_s_identity_leaves_the_store_drawable_and_its_removal_publishes_the_store_s_own_line()
  {
-    assert_eq!(retirement_steps(), RETIREMENT);
+    assert_eq!(retirement_steps(), retirement());
     for shared in ["the inode number", "the birth time"] {
         let scratch = BuildScratch::new();
         let dir = scratch.path();
@@ -3964,8 +4128,8 @@ fn a_marker_that_holds_one_field_of_the_live_store_s_identity_leaves_the_store_d
         let cut = Cut::new("soak-store InputOutputError");
         assert_eq!(drawn, Err(cut), "{shared}");
         let steps = steps_of(reached);
-        let leftover = &RETIREMENT[SYNC_BEHIND_STAGING + 1..];
-        let own_removal = &RETIREMENT[..=SYNC_BEHIND_STAGING];
+        let leftover = &retirement()[SYNC_BEHIND_STAGING + 1..];
+        let own_removal = &retirement()[..=SYNC_BEHIND_STAGING];
         assert_eq!(
             steps,
             [leftover, own_removal].concat(),
@@ -3985,7 +4149,7 @@ fn a_marker_that_holds_one_field_of_the_live_store_s_identity_leaves_the_store_d
 }
 
 #[test]
-fn a_retry_refuses_a_link_or_a_directory_at_the_marker_s_staging_name_and_republishes_over_a_regular_file_there()
+fn a_retry_refuses_a_file_a_link_or_a_directory_at_the_marker_s_staging_name_and_republishes_once_it_is_removed()
  {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     enum Staging {
@@ -3993,8 +4157,12 @@ fn a_retry_refuses_a_link_or_a_directory_at_the_marker_s_staging_name_and_republ
         Directory,
         Link,
     }
-    assert_eq!(retirement_steps(), RETIREMENT);
+    assert_eq!(retirement_steps(), retirement());
+    let start_form = include_str!("binding.rs") == include_str!("binding_start.rs");
     for staging in [Staging::File, Staging::Directory, Staging::Link] {
+        if start_form && staging == Staging::File {
+            continue;
+        }
         let scratch = BuildScratch::new();
         let dir = scratch.path();
         let live = dir.join("soak-store");
@@ -4009,37 +4177,45 @@ fn a_retry_refuses_a_link_or_a_directory_at_the_marker_s_staging_name_and_republ
             Staging::Link => std::os::unix::fs::symlink(RETIRING, &name).unwrap(),
         }
         let mut sessions = Sessions::new(&mut lock);
-        if staging != Staging::File {
-            let stands = entries(dir);
-            let link = std::fs::symlink_metadata(&name).unwrap();
-            for draw in 0..2 {
-                let (drawn, reached) = scripted(Vec::new(), Box::new(|_| {}), || sessions.draw(1));
-                let refused = Cut::new("the retirement marker's staging name is no file");
-                assert_eq!(drawn, Err(refused), "{staging:?} {draw}");
-                assert_eq!(reached, [], "a record step: {staging:?} {draw}");
-                assert_eq!(entries(dir), stands, "{staging:?} {draw}");
-                assert_eq!(identity_of(&live), marked, "{staging:?} {draw}");
-                let found = std::fs::symlink_metadata(&name).unwrap();
-                assert_eq!(
-                    (found.file_type(), found.ino()),
-                    (link.file_type(), link.ino()),
-                    "the entry at the staging name: {staging:?} {draw}"
-                );
-                if staging == Staging::Link {
+        let stands = entries(dir);
+        let link = std::fs::symlink_metadata(&name).unwrap();
+        for draw in 0..2 {
+            let (drawn, reached) = scripted(Vec::new(), Box::new(|_| {}), || sessions.draw(1));
+            let (refused, steps) = match staging {
+                Staging::File => ("soak-store AlreadyExists", &retirement()[..=MARKER_LINK]),
+                _ => ("the retirement marker's staging name is no file", &[][..]),
+            };
+            assert_eq!(drawn, Err(Cut::new(refused)), "{staging:?} {draw}");
+            assert_eq!(steps_of(reached), steps, "{staging:?} {draw}");
+            assert_eq!(entries(dir), stands, "{staging:?} {draw}");
+            assert_eq!(identity_of(&live), marked, "{staging:?} {draw}");
+            let found = std::fs::symlink_metadata(&name).unwrap();
+            assert_eq!(
+                (found.file_type(), found.ino()),
+                (link.file_type(), link.ino()),
+                "the entry at the staging name: {staging:?} {draw}"
+            );
+            match staging {
+                Staging::Link => {
                     let target = std::fs::read_link(&name).unwrap();
                     assert_eq!(target, Path::new(RETIRING), "the link: {draw}");
                 }
+                Staging::File => {
+                    let bytes = std::fs::read(&name).unwrap();
+                    assert_eq!(bytes, b"a cut publish's file\n", "the file: {draw}");
+                }
+                Staging::Directory => {}
             }
-            match staging {
-                Staging::Directory => std::fs::remove_dir(&name).unwrap(),
-                _ => std::fs::remove_file(&name).unwrap(),
-            }
+        }
+        match staging {
+            Staging::Directory => std::fs::remove_dir(&name).unwrap(),
+            _ => std::fs::remove_file(&name).unwrap(),
         }
         let (drawn, reached) = scripted(Vec::new(), Box::new(|_| {}), || sessions.draw(1));
         assert_eq!(drawn, Ok(()), "{staging:?}");
         let steps = steps_of(reached);
         assert!(
-            steps.starts_with(&RETIREMENT),
+            steps.starts_with(&retirement()),
             "the retry's republish and removal: {staging:?}: {steps:?}"
         );
         let taken = numbers(&sessions.take());
@@ -4055,12 +4231,12 @@ fn a_retry_refuses_a_link_or_a_directory_at_the_marker_s_staging_name_and_republ
 #[test]
 fn a_retry_whose_republish_meets_another_writer_s_file_leaves_the_store_at_its_live_name_with_its_records()
  {
-    assert_eq!(retirement_steps(), RETIREMENT);
+    assert_eq!(retirement_steps(), retirement());
     let rows: [(usize, &'static [u8], &str); 3] = [
         (
-            MARKER_FILE_SYNC,
+            MARKER_LINK,
             b"another writer's file\n",
-            "soak-store InvalidData",
+            "soak-store AlreadyExists",
         ),
         (
             MARKER_RENAME,
@@ -4070,10 +4246,7 @@ fn a_retry_whose_republish_meets_another_writer_s_file_leaves_the_store_at_its_l
         (MARKER_RENAME, b"7 11\n", "soak-store Other"),
     ];
     for (place, foreign, refused) in rows {
-        // At `MARKER_FILE_SYNC`, the start form reports `soak-store Other`; the row expects `soak-store InvalidData`.
-        if place == MARKER_FILE_SYNC
-            && include_str!("binding.rs") == include_str!("binding_start.rs")
-        {
+        if place == MARKER_LINK && include_str!("binding.rs") == include_str!("binding_start.rs") {
             continue;
         }
         let case = format!("step {place}, {:?}", String::from_utf8_lossy(foreign));
@@ -4087,7 +4260,9 @@ fn a_retry_whose_republish_meets_another_writer_s_file_leaves_the_store_at_its_l
         let published = inode();
         let at = staging.clone();
         let observe = at_steps(place..=place, move || {
-            std::fs::remove_file(&at).unwrap();
+            if place == MARKER_RENAME {
+                std::fs::remove_file(&at).unwrap();
+            }
             put(&at, foreign).unwrap();
         });
         let mut sessions = Sessions::new(&mut lock);
@@ -4097,9 +4272,9 @@ fn a_retry_whose_republish_meets_another_writer_s_file_leaves_the_store_at_its_l
         let installed = place == MARKER_RENAME;
         let through = match installed {
             true => SYNC_BEHIND_MARKER,
-            false => MARKER_FILE_SYNC,
+            false => MARKER_LINK,
         };
-        assert_eq!(steps, RETIREMENT[..=through], "{case}");
+        assert_eq!(steps, retirement()[..=through], "{case}");
         assert_eq!(identity_of(&live), marked, "{case}");
         assert_eq!(under(&live), records, "the marked store's records: {case}");
         let marker = || std::fs::read(dir.join(RETIRING)).unwrap();
@@ -4113,6 +4288,10 @@ fn a_retry_whose_republish_meets_another_writer_s_file_leaves_the_store_at_its_l
             assert_eq!(inode(), published, "the marker's file: {case}");
             let staged = std::fs::read(&staging).unwrap();
             assert_eq!(staged, foreign, "the other writer's file: {case}");
+            let (kept, _) = scripted(Vec::new(), Box::new(|_| {}), || sessions.draw(1));
+            assert_eq!(kept, Err(Cut::new(refused)), "{case}");
+            assert_eq!(std::fs::read(&staging).unwrap(), foreign, "{case}");
+            std::fs::remove_file(&staging).unwrap();
         }
 
         let (next, reached) = scripted(Vec::new(), Box::new(|_| {}), || sessions.draw(1));
@@ -4121,7 +4300,7 @@ fn a_retry_whose_republish_meets_another_writer_s_file_leaves_the_store_at_its_l
         match (installed, foreign == b"7 11\n") {
             (false, _) => {
                 assert_eq!(next, Ok(()), "{case}");
-                assert!(steps.starts_with(&RETIREMENT), "{case}: {steps:?}");
+                assert!(steps.starts_with(&retirement()), "{case}: {steps:?}");
                 assert_eq!(taken, &earlier[..2], "a fresh store's sessions: {case}");
                 assert_eq!(leftovers(dir), ["soak-store"], "{case}");
             }
@@ -4208,7 +4387,7 @@ fn a_removal_that_fails_between_two_record_steps_makes_one_draw() {
         };
         let (drawn, reached) = scripted(Vec::new(), observe, || drawn_behind_zero(dir, draw));
         let steps = steps_of(reached);
-        assert_eq!(steps, RETIREMENT[..=place], "{call}");
+        assert_eq!(steps, retirement()[..=place], "{call}");
         assert_eq!((drawn, calls), (Err(Cut::new(cut)), 1), "{call}");
         assert_eq!(leftovers(dir), left, "{call}");
         let moved = if place == SYNC_BEHIND_MARKER {
@@ -4227,34 +4406,34 @@ fn under(root: &Path) -> Entries {
         .collect()
 }
 
-/// If a substitute directory takes the live name at `MARKER_FILE_SYNC` or the staging name at `SYNC_BEHIND_STAGING`, `drawn_behind_zero` returns a `Cut` naming the entry the substitute took, regardless of whether `RETIRING` already existed. Both directories retain their contents, and `RETIRING` identifies the moved store.
+/// If a substitute directory takes the live name at `marker_file_sync()` or the staging name at `SYNC_BEHIND_STAGING`, `drawn_behind_zero` returns a `Cut` naming the entry the substitute took, regardless of whether `RETIRING` already existed. Both directories retain their contents, and `RETIRING` identifies the moved store.
 #[test]
 fn a_directory_that_takes_the_store_s_name_during_its_retirement_is_refused_and_both_keep_their_records()
  {
     let rows: [(Option<usize>, usize, &'static str, &[RecordStep]); 4] = [
         (
             None,
-            MARKER_FILE_SYNC,
+            marker_file_sync(),
             "soak-store",
-            &RETIREMENT[..=SYNC_BEHIND_MARKER],
+            &retirement()[..=SYNC_BEHIND_MARKER],
         ),
         (
             Some(SYNC_BEHIND_MARKER),
-            MARKER_FILE_SYNC,
+            marker_file_sync(),
             "soak-store",
-            &RETIREMENT[..=SYNC_BEHIND_MARKER],
+            &retirement()[..=SYNC_BEHIND_MARKER],
         ),
         (
             None,
             SYNC_BEHIND_STAGING,
             "soak-store.removed",
-            &RETIREMENT[..=SYNC_BEHIND_STAGING],
+            &retirement()[..=SYNC_BEHIND_STAGING],
         ),
         (
             Some(SYNC_BEHIND_MARKER),
             SYNC_BEHIND_STAGING,
             "soak-store.removed",
-            &RETIREMENT[..=SYNC_BEHIND_STAGING],
+            &retirement()[..=SYNC_BEHIND_STAGING],
         ),
     ];
     for (first, place, taken, through) in rows {
@@ -4438,7 +4617,7 @@ fn a_directory_that_takes_the_staging_name_behind_the_rename_or_behind_the_recor
             "the descriptors the sync's open added on the state directory: {case}"
         );
         let steps = steps_of(reached);
-        assert_eq!(steps, RETIREMENT[..=SYNC_BEHIND_STAGING], "{case}");
+        assert_eq!(steps, retirement()[..=SYNC_BEHIND_STAGING], "{case}");
         let (refused, stands): (&str, &[&str]) = match left {
             Left::Directory => (
                 "soak-store.removed is another directory than the admitted store",
@@ -4492,7 +4671,7 @@ fn a_store_that_reads_as_a_mount_point_behind_its_admission_is_refused_at_the_ne
     }
     let rows = [
         (
-            Covered::At(MARKER_FILE_SYNC),
+            Covered::At(marker_file_sync()),
             "soak-store",
             SYNC_BEHIND_MARKER,
         ),
@@ -4541,7 +4720,7 @@ fn a_store_that_reads_as_a_mount_point_behind_its_admission_is_refused_at_the_ne
         assert!(!unrun, "premise: the seam ran: {case}");
         assert_eq!(reports.get(), 1, "the mounts the reader reported: {case}");
         let steps = steps_of(reached);
-        assert_eq!(steps, RETIREMENT[..=through], "{case}");
+        assert_eq!(steps, retirement()[..=through], "{case}");
         let refused = format!("{name} is a mount point");
         assert_eq!(removed, Err(Cut::new(refused)), "{case}");
         assert_eq!(leftovers(dir), [name, RETIRING], "{case}");
@@ -4556,15 +4735,15 @@ fn a_store_that_reads_as_a_mount_point_behind_its_admission_is_refused_at_the_ne
     }
 }
 
-/// `Opens` owns an inotify descriptor. `of` watches opens and reads on `dirs` and their immediate entries. `with` watches each path in `dirs` for events matching `mask`. Inotify can coalesce identical unread events.
-pub(crate) struct Opens(std::fs::File);
+/// `Opens` owns an inotify descriptor. `of` watches opens and reads on `dirs` and their immediate entries. Inotify can coalesce identical unread events.
+struct Opens(std::fs::File);
 
 impl Opens {
     fn of(dirs: &[&Path]) -> Self {
         Self::with(dirs, libc::IN_OPEN | libc::IN_ACCESS)
     }
 
-    pub(crate) fn with(dirs: &[&Path], mask: u32) -> Self {
+    fn with(paths: &[&Path], mask: u32) -> Self {
         use std::os::fd::FromRawFd;
         use std::os::unix::ffi::OsStrExt;
         // SAFETY: `inotify_init1` takes flags alone and returns a new descriptor or -1.
@@ -4572,8 +4751,8 @@ impl Opens {
         assert!(fd >= 0, "{}", std::io::Error::last_os_error());
         // SAFETY: `fd` is an open descriptor that this function alone owns.
         let watch = unsafe { std::fs::File::from_raw_fd(fd) };
-        for dir in dirs {
-            let path = std::ffi::CString::new(dir.as_os_str().as_bytes()).unwrap();
+        for path in paths {
+            let path = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
             // SAFETY: `path` owns its NUL-terminated string for the duration of the call.
             let added = unsafe { libc::inotify_add_watch(fd, path.as_ptr(), mask) };
             assert!(added >= 0, "{}", std::io::Error::last_os_error());
@@ -4582,7 +4761,7 @@ impl Opens {
     }
 
     /// `taken` drains the queue and returns the number of events it held.
-    pub(crate) fn taken(&mut self) -> usize {
+    fn taken(&mut self) -> usize {
         use std::io::Read;
         const HEADER: usize = 16;
         let (mut events, mut buffer) = (0, [0_u8; 4096]);
@@ -5855,22 +6034,24 @@ fn the_binding_receives_the_pair_the_admission_accepted_when_the_rig_s_field_cha
     let env = crate::native::Environment::detached();
     let own = crate::storage::gate_fixture::own();
     let foreign = crate::storage::gate_fixture::foreign();
-    let authorities = authorities(&mut lock, 1);
-    let mut rig = rig_under(&lock, &env, &arena, &plan, own, authorities);
-    let authority = rig.authority().unwrap();
-    let accepted = rig.admitted(&authority);
-    assert_eq!(accepted, Ok(own));
-    rig.pair = foreign;
-    assert_eq!(rig.admitted(&authority), Err(Refused::new("pair")));
-    let (handed, refused) = handoff(&mut rig, accepted.unwrap());
-    assert_eq!(
-        handed,
-        Some(own),
-        "the binding's pair, against the pair the admission accepted"
-    );
-    assert_eq!(refused.as_deref(), Some("Config"));
-    assert!(rig.registration.is_none() && rig.io.is_none() && !rig.unstopped);
-    drop(rig);
+    for serial in ["", "vol0123456789abcdef0"] {
+        let authorities = authorities(&mut lock, 1);
+        let mut rig = rig_under(&lock, &env, &arena, &plan, own, authorities);
+        rig.serial = serial.to_owned();
+        let authority = rig.authority().unwrap();
+        let accepted = rig.admitted(&authority);
+        assert_eq!(accepted, Ok(own), "{serial:?}");
+        rig.pair = foreign;
+        assert_eq!(rig.admitted(&authority), Err(Refused::new("pair")));
+        let (handed, refused) = handoff(&mut rig, accepted.unwrap());
+        assert_eq!(
+            handed,
+            Some(own),
+            "the binding's pair, against the pair the admission accepted, serial {serial:?}"
+        );
+        assert_eq!(refused.as_deref(), Some("Config"), "{serial:?}");
+        assert!(rig.registration.is_none() && rig.io.is_none() && !rig.unstopped);
+    }
     let released = arena.release().map_err(|blocked| blocked.registrations);
     assert!(released.is_ok(), "{released:?}");
 }
@@ -5885,28 +6066,47 @@ fn the_binding_receives_the_foreign_pair_the_admission_accepted_when_the_rig_s_f
     let own = crate::storage::gate_fixture::own();
     let foreign = crate::storage::gate_fixture::foreign();
     let head = include_str!("binding.rs") != include_str!("binding_start.rs");
-    let mut rig = rig_under(&lock, &env, &arena, &plan, foreign, VecDeque::new());
     let session = crate::storage::recovery::session_at(3, 0);
     let authority = ServingAuthority::fixture_pair_under(limits().unwrap(), session, foreign);
-    let accepted = rig.admitted(&authority);
-    if !head {
-        assert_eq!(super::binding::authority_pair(&authority), Some(own));
-        assert_eq!(accepted, Err(Refused::new("pair")));
-        return;
+    for serial in ["", "vol0123456789abcdef0"] {
+        let mut rig = rig_under(&lock, &env, &arena, &plan, foreign, VecDeque::new());
+        rig.serial = serial.to_owned();
+        let accepted = rig.admitted(&authority);
+        if !head {
+            assert_eq!(super::binding::authority_pair(&authority), Some(own));
+            assert_eq!(accepted, Err(Refused::new("pair")), "{serial:?}");
+            continue;
+        }
+        assert_eq!(super::binding::authority_pair(&authority), Some(foreign));
+        assert_eq!(accepted, Ok(foreign), "{serial:?}");
+        let gated = Cell::new(None);
+        let refused = rig.start_under(
+            &authority,
+            |env, arena, _| Ok(crate::native::registration_tests::registered(env, arena)),
+            |_, _, _, _, pair, _| {
+                gated.set(Some(pair));
+                Err(crate::storage::SpdkAttachError::Config)
+            },
+        );
+        assert_eq!(
+            gated.get(),
+            Some(foreign),
+            "the bind step's pair through start_under, serial {serial:?}"
+        );
+        let refused = refused.err().map(|refused| refused.code);
+        assert_eq!(refused.as_deref(), Some("Config"), "{serial:?}");
+        assert!(rig.registration.is_none() && !rig.unstopped, "{serial:?}");
+        rig.pair = own;
+        assert_eq!(rig.admitted(&authority), Err(Refused::new("pair")));
+        let (handed, refused) = handoff(&mut rig, accepted.unwrap());
+        assert_eq!(
+            handed,
+            Some(foreign),
+            "the binding's pair, against the foreign pair the admission accepted, serial {serial:?}"
+        );
+        assert_eq!(refused.as_deref(), Some("Config"), "{serial:?}");
+        assert!(rig.registration.is_none() && rig.io.is_none() && !rig.unstopped);
     }
-    assert_eq!(super::binding::authority_pair(&authority), Some(foreign));
-    assert_eq!(accepted, Ok(foreign));
-    rig.pair = own;
-    assert_eq!(rig.admitted(&authority), Err(Refused::new("pair")));
-    let (handed, refused) = handoff(&mut rig, accepted.unwrap());
-    assert_eq!(
-        handed,
-        Some(foreign),
-        "the binding's pair, against the foreign pair the admission accepted"
-    );
-    assert_eq!(refused.as_deref(), Some("Config"));
-    assert!(rig.registration.is_none() && rig.io.is_none() && !rig.unstopped);
-    drop(rig);
     let released = arena.release().map_err(|blocked| blocked.registrations);
     assert!(released.is_ok(), "{released:?}");
 }
@@ -5947,6 +6147,134 @@ fn a_retained_registration_error_latches_the_rig_s_unstopped_state_and_an_unreta
             "{row}"
         );
         assert_eq!(rig.unstopped, unstopped, "the rig's unstopped state, {row}");
+    }
+}
+
+#[test]
+fn a_rig_is_idle_with_no_registration_standing_and_no_stop_unproven_and_the_owner_s_stop_reads_it()
+{
+    let (plan, scratch) = (plan(), BuildScratch::new());
+    let lock = OwnerLock::acquire(scratch.path()).unwrap();
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let env = crate::native::Environment::detached();
+    let own = crate::storage::gate_fixture::own();
+    for (registered, unstopped) in [(false, false), (false, true), (true, false), (true, true)] {
+        let row = format!("registered {registered}, unstopped {unstopped}");
+        let mut rig = rig_under(&lock, &env, &arena, &plan, own, VecDeque::new());
+        rig.unstopped = unstopped;
+        if registered {
+            let registration = crate::native::registration_tests::registered(&env, &arena);
+            rig.registration = Some(registration);
+        }
+        assert_eq!(rig.idle(), !registered && !unstopped, "{row}");
+        if let Some(registration) = rig.registration.take() {
+            let _ = crate::native::registration_tests::undone(registration);
+            assert_eq!(rig.idle(), !unstopped, "behind the undo, {row}");
+        }
+    }
+    let released = arena.release().map_err(|blocked| blocked.registrations);
+    assert!(released.is_ok(), "{released:?}");
+
+    let commands = include_str!("commands.rs");
+    let body = &commands[commands.find("\nfn tenure(").unwrap()..];
+    let body = &body[..body.find("\n}\n").unwrap()];
+    let stop = concat!(
+        "    let idle = rig.idle();\n",
+        "    drop(rig);\n",
+        "    drop(unwound);\n",
+        "    drop(guard);\n",
+        "    let stopped = tenure_stopped_by(idle, (env, arena), |(env, arena)| finish(env, arena));\n",
+    );
+    assert_eq!(body.matches(stop).count(), 1, "{body}");
+    for (call, count) in [("finish(", 1), ("tenure_stopped_by(", 1), ("forget(", 0)] {
+        assert_eq!(body.matches(call).count(), count, "{call}");
+    }
+}
+
+#[test]
+fn the_owner_s_stop_under_a_retained_registration_error_s_latch_keeps_the_environment_the_arena_and_the_lock()
+ {
+    crate::exact_child::run(
+        "storage::device::spdk::hardware_tests::cell::device_tests::the_owner_s_stop_under_a_retained_registration_error_s_latch_keeps_the_environment_the_arena_and_the_lock",
+        std::time::Duration::from_secs(60),
+        the_owner_s_stop_with_and_without_the_latch,
+    );
+}
+
+fn the_owner_s_stop_with_and_without_the_latch() {
+    use super::commands::{tenure_stopped_by, yielded};
+    use super::device::finish_by;
+    use super::measure::Stopped;
+    use crate::storage::test_platform::Op;
+    let (plan, scratch) = (plan(), BuildScratch::new());
+    let dir = scratch.path();
+    let own = crate::storage::gate_fixture::own();
+    let session = crate::storage::recovery::session_at(3, 0);
+    let authority = ServingAuthority::fixture_pair_under(limits().unwrap(), session, own);
+    for retained in [false, true] {
+        let lock = OwnerLock::acquire(dir).unwrap();
+        let platform = TestPlatform::heap(4096);
+        let log = platform.log();
+        let arena = plan.shape.arena(platform);
+        let env = crate::native::Environment::detached();
+        let mut rig = rig_under(&lock, &env, &arena, &plan, own, VecDeque::new());
+        let refused = rig.start_under(
+            &authority,
+            |_, _, _| Err(registration_refused(retained)),
+            |_, _, _, _, _, _| panic!("the bind step runs behind a refused registration"),
+        );
+        let refused = refused.err().map(|refused| refused.code);
+        assert_eq!(refused.as_deref(), Some("registration"), "{retained}");
+        assert!(rig.registration.is_none(), "{retained}");
+        let idle = rig.idle();
+        drop(rig);
+        let ranges = log.mapped();
+        assert!(!ranges.is_empty(), "the arena's mappings");
+        let mut finished = 0;
+        let stopped = tenure_stopped_by(idle, (env, arena), |pair| {
+            finish_by(pair, |env| {
+                finished += 1;
+                drop(env);
+                Ok(())
+            })
+        });
+        let unmapped = log.calls(Op::Unmap);
+        let maps = std::fs::read_to_string("/proc/self/maps").unwrap();
+        let spans: Vec<(usize, usize)> = (maps.lines())
+            .filter_map(|line| line.split(' ').next()?.split_once('-'))
+            .map(|(from, to)| {
+                let address = |text| usize::from_str_radix(text, 16).unwrap();
+                (address(from), address(to))
+            })
+            .collect();
+        let mapped = |&(base, len): &(usize, usize)| {
+            let within = |&(from, to): &(usize, usize)| from <= base && base + len <= to;
+            spans.iter().any(within)
+        };
+        match retained {
+            true => {
+                assert!(matches!(stopped, Stopped::Unproven(_)), "{stopped:?}");
+                assert!(unmapped.is_empty(), "the kept arena stays mapped");
+                assert!(ranges.iter().all(mapped), "the kept arena's ranges stand");
+                assert_eq!(finished, 0, "the kept environment is not finished");
+            }
+            false => {
+                assert_eq!(stopped, Stopped::Clean, "the idle rig's stop finishes both");
+                assert!(!unmapped.is_empty(), "the released arena unmaps");
+                assert_eq!(finished, 1, "the idle rig's pair is finished once");
+            }
+        }
+        let custody = (0, Some(BOOT.to_owned()), false);
+        let release = |_: OwnerLock| -> Result<(), String> { panic!("no release runs") };
+        assert!(!yielded(dir, custody, stopped, lock, release, |_| {}));
+        let again = OwnerLock::acquire(dir)
+            .map(drop)
+            .map_err(|error| error.kind());
+        let held = Err(std::io::ErrorKind::WouldBlock);
+        match retained {
+            true => assert_eq!(again, held, "the lock stays held behind the latch"),
+            false => assert_eq!(again, Ok(()), "the lock is free behind the idle rig's stop"),
+        }
     }
 }
 
