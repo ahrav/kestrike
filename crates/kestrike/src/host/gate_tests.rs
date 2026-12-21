@@ -3,6 +3,7 @@ use std::rc::Rc;
 use std::sync::atomic::AtomicBool;
 
 use super::HostGate;
+use crate::entropy::EntropyError;
 use crate::failover::fresh::Refusals;
 use crate::failover::fresh::tests as fresh_tests;
 use crate::failover::report::RecoveryStatus;
@@ -13,8 +14,11 @@ use crate::host::fencer_tests::{Driving, commands, connected, shared_table};
 use crate::host::recover::{Role, Sources, Tenure, recover};
 use crate::host::recover_tests::{Watch, WatchedClock, fresh_own, inputs, reached_over, tenure};
 use crate::host::serve::tests::{Wire, endpoint, inline, release, turns, unread};
-use crate::host::serve::{Attachment, Custody, Endpoint, Served, bring_up, serve, start_up};
-use crate::net::owner_tests::OWNER;
+use crate::host::serve::{
+    Attachment, Custody, Endpoint, Served, bring_up, serve, start_up, start_up_with_nonce,
+};
+use crate::net::owner_tests::{Mux, OWNER};
+use crate::net::{DatagramError, Datagrams, Outgoing, PacketLease, PacketPool, Received};
 use crate::storage::device::sim::{
     Mode, SCRIPT, SimConfig, SimControl, StatusForm, media, sim_attached,
 };
@@ -555,5 +559,120 @@ fn reservation_limits_that_unwind_inside_the_attach_reach_the_caller_behind_the_
             ),
         };
         drop(release(custody, &control));
+    }
+}
+
+/// A transport whose ring read unwinds.
+struct RingUnwinds<'a>(Mux<'a>);
+
+impl<'a> Datagrams<'a> for RingUnwinds<'a> {
+    fn receive<'p>(
+        &mut self,
+        pool: &'p PacketPool<'a>,
+        into: &mut [Option<PacketLease<'p>>],
+        meta: &mut [Received],
+    ) -> Result<usize, DatagramError> {
+        self.0.receive(pool, into, meta)
+    }
+
+    fn rx_ring(&self) -> u32 {
+        std::panic::resume_unwind(Box::new("the transport's ring read unwound"))
+    }
+
+    fn reclaim(&mut self) {
+        self.0.reclaim();
+    }
+
+    fn send(&mut self, batch: &[Outgoing<'_, 'a>]) -> Result<usize, DatagramError> {
+        self.0.send(batch)
+    }
+}
+
+/// The owner's start calls the caller's code twice with its bundle in the frame, whose volume took the tenure's
+/// authority: the transport's ring read and, behind it, the nonce fill. Where either unwinds, the start catches
+/// the unwind, drops the bundle inside an unwind boundary and resumes the same payload: the caller of the
+/// start-up receives the call's own payload, and the authority's serving clock drops once, while its thread is
+/// not panicking, under a clock whose drop unwinds and under one that drops in quiet. Where the bundle stands
+/// in the start's frame as the unwind passes it, the clock drops while its thread is panicking, which a clock
+/// whose drop always unwinds turns into a second panic.
+#[test]
+fn an_unwind_inside_the_owner_s_start_reaches_the_caller_behind_the_bundle_s_drop() {
+    let fill = "the nonce fill unwound";
+    for (ring, unwinds) in [(true, true), (true, false), (false, true), (false, false)] {
+        let gate = HostGate::serving();
+        let registry = shared_table(Vec::new());
+        let (disk, control) = device(&registry, u32::from(EBS.table_depth), EBS.buffer_bytes);
+        let arena = arena(EBS.buffer_bytes, EBS.buffer_bytes);
+        let clock = Driving::new(&control, []);
+        let watch = Watch::default();
+        let serving = Box::new(WatchedClock {
+            watch: Rc::clone(&watch),
+            unwinds,
+        });
+        let tenure = acquired_on(&gate, disk, &arena, &clock, serving);
+
+        let storage = storage_of(EBS);
+        let wire = Wire::new();
+        let receive = wire.pool();
+        let mut budget = EngineBudget::new(1 << 26);
+        let attachment = attachment(&storage, EBS.table_depth);
+        let Endpoint {
+            config,
+            keys,
+            transport,
+            receive,
+        } = endpoint(&wire, &receive);
+        let started = catch_unwind(AssertUnwindSafe(|| match ring {
+            true => {
+                let transport = RingUnwinds(transport);
+                let endpoint = Endpoint {
+                    config,
+                    keys,
+                    transport,
+                    receive,
+                };
+                start_up(&gate, tenure, attachment, endpoint, &mut budget, None).is_ok()
+            }
+            false => {
+                let endpoint = Endpoint {
+                    config,
+                    keys,
+                    transport,
+                    receive,
+                };
+                let nonce = |_: &mut [u8; 16]| -> Result<(), EntropyError> {
+                    std::panic::resume_unwind(Box::new(fill))
+                };
+                start_up_with_nonce(
+                    &gate,
+                    tenure,
+                    attachment,
+                    endpoint,
+                    (&mut budget, None),
+                    nonce,
+                )
+                .is_ok()
+            }
+        }));
+        let at = format!("{ring} {unwinds}");
+        let payload = started.expect_err("the start-up returned");
+        let unwound = match ring {
+            true => "the transport's ring read unwound",
+            false => fill,
+        };
+        assert_eq!(
+            payload.downcast_ref::<&str>(),
+            Some(&unwound),
+            "{at}: the call's unwind leaves with its own payload"
+        );
+        assert_eq!(
+            *watch.borrow(),
+            [("clock", false)],
+            "{at}: the authority dropped once, outside the unwind"
+        );
+        assert!(
+            storage.is_issued(),
+            "{at}: the unwind stood behind the attach"
+        );
     }
 }

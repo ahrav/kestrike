@@ -308,9 +308,9 @@ pub type BringUp<'s, 'a, 'm, P, D, T> =
 /// A turn that unwinds ends [`Rerun::Unwound`] with the owner in builds whose panics unwind; [`Volume::attach`] and
 /// [`Owner::start`] take the driver by value and run outside that boundary. The start-up contains the drop of
 /// the tenure's unused authority, with its serving clock, until the volume's attach takes it, as `start_up`
-/// states, and the attach contains that drop behind its claim of the storage;
+/// states, and the attach and the owner's start contain that drop on the paths `start_up` names for them;
 /// LENT-DROPS in [`super`] lists those paths among the drops the host contains, and every other value the caller
-/// lends here (the driver, the transport, the clock inside a volume) drops without unwinding.
+/// lends here (the driver, the transport, the clock inside a volume on its other paths) drops without unwinding.
 /// [`Unbrought::unpublished`] holds the
 /// HELD-LOAD status if all `held.tries` hand-over attempts fail. A bring-up that ends [`Exit::Held`] on a warm load
 /// refused with cause [`LoadCause::Clock`] calls `held.sink.write` once with `clock_line` before the hand-over
@@ -688,8 +688,11 @@ pub const SINGLE_REACH_FOREIGN: &str =
 /// an unwind boundary, and past the driver, in this frame or in the attach's, and the transport and the nonce
 /// fill in this frame, which LENT-DROPS in [`super`] holds to a drop that does not unwind. Behind its claim the
 /// attach drops the authority itself, inside a boundary of its own, where its command table's build refuses or
-/// unwinds, and a drop that unwinds there changes neither end ([`Volume::attach_lent`]). From the volume the
-/// attach returns on, the serving clock drops inside its volume's authority, under the same rule. [`Exit::Held`]
+/// unwinds, and a drop that unwinds there changes neither end ([`Volume::attach_lent`]). An unwind of the
+/// transport's ring read or of the nonce fill inside the owner's start leaves the start-up with its own payload
+/// behind the drop of the bundle, with the volume that took the authority, inside a boundary of that start
+/// ([`Owner::start`]). On every other path the serving clock drops inside its volume's authority, under the same
+/// rule. [`Exit::Held`]
 /// at the tenure's target, with the owner unpolled, for a volume label other than `Labeled::Shared` when `records` is
 /// `None` or the tenure's enrollment supplies no read that names the tenure.
 pub(crate) fn start_up<'s, 'a, 'm, P, D, T>(
