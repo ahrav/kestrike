@@ -1548,7 +1548,8 @@ fn the_unknown_write_runbook_s_capture_keeps_each_reply_once_and_its_check_reads
         assert_eq!(asked(&text(&checked.stderr)), "", "{name}");
     }
     fs::write(dir.join("record.reply"), &good).unwrap();
-    let fixed = "date() { echo 20260101T000000.000000000Z; }";
+    // These two runs turn the harness's noclobber off, so the refusal of a taken name is the capture's own.
+    let fixed = "set +C\ndate() { echo 20260101T000000.000000000Z; }";
     let first = run_script(&dir, fixed, &capture, b"shard#7\n", "cat \"$RECORD.reply\"");
     assert_eq!(first.status.code(), Some(0), "{}", text(&first.stderr));
     fs::write(dir.join("record.reply"), format!("{{{CAPACITY}}}\n")).unwrap();
