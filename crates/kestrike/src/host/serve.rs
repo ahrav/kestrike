@@ -1303,14 +1303,33 @@ pub fn wait<S: Store, L: WatermarkLog>(
     stop: &AtomicBool,
     period: impl FnMut(),
 ) -> Exit {
-    let parked = |read: Surveyed, _: &mut Client<S, L>| match read {
-        Ok((Role::Standby { .. } | Role::Unnamed, ..)) => {
-            Some(Err(Exit::Rerun(Rerun::RoleChanged)))
+    wait_seen(gate, waiting, (shard, holder), client, stop, period, |_| {})
+}
+
+/// [`wait`], with each role read shown to `seen` ahead of the park's judgment of it: every read that returned, and
+/// every read that failed on a usable client. A role read that unwinds, and one that fails on a withdrawn client,
+/// ends the park and reaches no `seen`. The park issues no read for `seen`: it sees the reads [`wait`] makes, the
+/// first of them ahead of the first period. `seen` runs outside the read's unwind boundary, as `period` does.
+pub fn wait_seen<S: Store, L: WatermarkLog>(
+    gate: &HostGate,
+    waiting: Role,
+    (shard, holder): (Shard, &Holder),
+    client: &mut Client<S, L>,
+    stop: &AtomicBool,
+    period: impl FnMut(),
+    mut seen: impl FnMut(&Surveyed),
+) -> Exit {
+    let parked = |read: Surveyed, _: &mut Client<S, L>| {
+        seen(&read);
+        match read {
+            Ok((Role::Standby { .. } | Role::Unnamed, ..)) => {
+                Some(Err(Exit::Rerun(Rerun::RoleChanged)))
+            }
+            Ok((read @ (Role::Restart | Role::Fresh), ..)) if read != waiting => {
+                Some(Err(Exit::Rerun(Rerun::RoleChanged)))
+            }
+            _ => None::<Result<std::convert::Infallible, Exit>>,
         }
-        Ok((read @ (Role::Restart | Role::Fresh), ..)) if read != waiting => {
-            Some(Err(Exit::Rerun(Rerun::RoleChanged)))
-        }
-        _ => None::<Result<std::convert::Infallible, Exit>>,
     };
     match wait_with(gate, (shard, holder), client, stop, period, parked) {
         Err(exit) => exit,
