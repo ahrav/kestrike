@@ -233,8 +233,12 @@ fn a_pair_of_digests_behind_the_head_is_held_to_its_form_and_the_head_to_its_byt
             whole.replacen("\"install\"", "\"installed\"", 1),
         ),
         (
-            "one member alone",
+            "the commit's member alone",
             format!(r#"lab build patches={{"commit":{given}}}"#),
+        ),
+        (
+            "the install's member alone",
+            format!(r#"lab build patches={{"install":{stated}}}"#),
         ),
         ("a byte behind the pair", format!("{whole} ")),
         ("a carriage return behind the pair", format!("{whole}\r")),
