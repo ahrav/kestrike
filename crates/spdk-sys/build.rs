@@ -46,7 +46,9 @@
 //! stands as a rerun input and keeps, for each that does not, a link to its
 //! place in a directory of its own that it names, so an archive that
 //! appears there behind that look reruns the script at the next build,
-//! which holds it to the prefix's `lib` as the others. The prefix
+//! which holds it to the prefix's `lib` as the others. Where it cannot make
+//! that directory or a link, it names each place itself, and Cargo reruns
+//! the script at every build while one is missing. The prefix
 //! is resolved once, ahead of the record's read: the record's file is
 //! resolved under it, with each link followed, and read only where the
 //! resolved file stands under the resolved prefix, the archives are staged
@@ -96,6 +98,8 @@ use std::fmt::Write as _;
 use std::fs;
 use std::io::{self, Read as _};
 use std::iter;
+#[cfg(unix)]
+use std::os::unix::fs::symlink as linked;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::thread;
@@ -274,10 +278,17 @@ fn main() {
         .unwrap_or_else(|reason| fail(&reason));
     // The watch for the archives of bare names is armed ahead of the check that reads them below: an
     // archive that stands at the watch's look is read by the check, and one that appears behind the
-    // look, ahead of the check's read or behind it, reruns the script at the next build.
+    // look, ahead of the check's read or behind it, reruns the script at the next build. Where the
+    // watch's directory or a link in it cannot be made, as on a file system or a host that has no
+    // such links, the place of each such archive is named to Cargo itself: the build goes on, Cargo
+    // reruns the script at every build while one of the places is missing, and the check reads the
+    // library directory at each of those runs.
     let out = PathBuf::from(env::var("OUT_DIR").unwrap_or_else(|_| fail("OUT_DIR is unset")));
-    watch(&libdir, &plan.system, &out)
-        .unwrap_or_else(|e| fail(&format!("watching {} for archives: {e}", libdir.display())));
+    let named = |name: &String| libdir.join(format!("lib{name}.a"));
+    if watch(&libdir, &plan.system, &out).is_err() {
+        let places = plan.system.iter().map(named);
+        places.for_each(|place| println!("cargo::rerun-if-changed={}", place.display()));
+    }
     // The record under the prefix describes the linked archives only where they are the prefix's
     // own: the library directory resolves, through links, to the `lib` of the resolved prefix, and
     // each archive of the link plan to a file under it. A library the plan names bare is left to the
@@ -285,7 +296,6 @@ fn main() {
     // name; an entry of that name there, a link that leads nowhere among them, is held as a planned
     // archive is. Each planned archive is resolved once here, and the staging copies from the paths
     // this check read.
-    let named = |name: &String| libdir.join(format!("lib{name}.a"));
     let planned = plan.archives.iter().chain(&plan.bundled);
     let sources: Vec<Option<PathBuf>> = planned
         .map(|name| fs::canonicalize(named(name)).ok())
@@ -402,8 +412,9 @@ fn copy_file(archive: &str) -> String {
 ///
 /// # Errors
 ///
-/// The system's error for the directory or a link that is not made, and a sentence of its own
-/// where a link's time has not passed the directory's making within [`TICK_SECONDS`].
+/// The system's error for the directory or a link that is not made or timed, behind which the
+/// caller names each archive's place itself. A link whose time has not passed the directory's
+/// making within [`TICK_SECONDS`] fails the build here, since no input would rerun it.
 fn watch(libdir: &Path, system: &[String], out: &Path) -> io::Result<()> {
     let watched = out.join(CANDIDATES);
     match fs::remove_dir_all(&watched) {
@@ -421,26 +432,36 @@ fn watch(libdir: &Path, system: &[String], out: &Path) -> io::Result<()> {
             continue;
         }
         let link = watched.join(&file);
-        std::os::unix::fs::symlink(&candidate, &link)?;
+        linked(&candidate, &link)?;
         // The file system stamps a link with the time of its last clock tick: a link made within
         // the tick of the directory's making is made again behind it.
         while fs::symlink_metadata(&link)?.modified()? <= made {
             if Instant::now() > limit {
-                return Err(io::Error::other(format!(
-                    "a link made in {} still bears the time of that directory's making after \
-                     {TICK_SECONDS} seconds: the clock that stamps the output directory does not \
-                     advance, so Cargo would rerun no build for an archive that appears",
+                fail(&format!(
+                    "watching {} for archives: a link made in {} still bears the time of that \
+                     directory's making after {TICK_SECONDS} seconds: the clock that stamps the \
+                     output directory does not advance, so Cargo would rerun no build for an \
+                     archive that appears",
+                    libdir.display(),
                     watched.display()
-                )));
+                ));
             }
             thread::sleep(Duration::from_millis(1));
             fs::remove_file(&link)?;
-            std::os::unix::fs::symlink(&candidate, &link)?;
+            linked(&candidate, &link)?;
         }
     }
     fs::File::open(&watched)?.set_modified(SystemTime::UNIX_EPOCH)?;
     println!("cargo::rerun-if-changed={}", watched.display());
     Ok(())
+}
+
+/// Makes at its second path a link that leads to its first, for [`watch`]: on Unix the standard
+/// library's, imported under this name; a host that is no Unix makes no such link here, and
+/// [`watch`]'s caller names each place itself.
+#[cfg(not(unix))]
+fn linked(_: &Path, _: &Path) -> io::Result<()> {
+    Err(io::ErrorKind::Unsupported.into())
 }
 
 /// The digest of the patch set the build reads, by the rule of the word `patches` of the tool

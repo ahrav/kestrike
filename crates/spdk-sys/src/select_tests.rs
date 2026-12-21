@@ -4564,6 +4564,77 @@ fn an_archive_of_a_bare_name_that_appears_in_the_libdir_reruns_the_script_with_n
     assert!(handed(&fifth, APPLIED), "{fifth}");
 }
 
+/// Where the build script cannot make the directory of its links to the places of the bare
+/// libraries' archives, the build goes on and names each place to Cargo itself. Over a copy of the
+/// host's install whose record states one patch set, with `SPDK_SYS_ARCHIVES` unset in every build
+/// of one target directory, the first build names that directory and hands on the record's digest.
+/// A file then stands in the directory's place, which reruns the script: the second build passes,
+/// names the place of each bare library's archive in the copy's `lib` and no directory, and hands
+/// on the digest. A third build with nothing changed runs the script again, since a named place is
+/// missing. A link then stands at one of those places and leads to a file outside the copy: the
+/// fourth build runs the script, whose check reads the link and hands on no digest. A build script
+/// that failed where it cannot make the directory fails at the second build; one that went on and
+/// named no place fails there too, at the lines it hands Cargo, and would run no script behind it.
+#[cfg(not(spdk_sys_asan))]
+#[test]
+fn a_build_that_cannot_keep_its_links_names_each_bare_archive_s_place_to_cargo() {
+    const APPLIED: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    let warm = Warm::new("bare-fallback");
+    let record = warm.lib.with_file_name("share").join("spdk-sys/build.txt");
+    std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+    std::fs::write(&record, std::format!("Patches: {APPLIED}\n")).unwrap();
+    // The script's output directory, its lines, and the inode of the link plan its last run published.
+    let built = || {
+        let built = warm.cargo(&["build"], None::<&str>, None);
+        assert!(built.passed, "the install's copy builds:\n{}", built.stderr);
+        let out = built.script.unwrap().out;
+        let lines = std::fs::read_to_string(out.with_file_name("output")).unwrap();
+        let published = inode(&out.join("link-plan.txt"));
+        (out, lines, published)
+    };
+    let named = |lines: &str, path: &Path| {
+        let line = std::format!("cargo::rerun-if-changed={}", path.display());
+        lines.lines().any(|held| held == line)
+    };
+    let digest = |stated: &str| std::format!("cargo::rustc-env=SPDK_SYS_INSTALL_PATCHES={stated}");
+    let (out, first, linked) = built();
+    let watched = out.join("candidates");
+    assert!(named(&first, &watched), "{first}");
+    assert!(first.lines().any(|line| line == digest(APPLIED)), "{first}");
+    std::fs::remove_dir_all(&watched).unwrap();
+    std::fs::write(&watched, "").unwrap();
+    let (_, second, fallen) = built();
+    assert_ne!(
+        fallen, linked,
+        "the file in the directory's place ran no script"
+    );
+    let bare: Vec<PathBuf> = second
+        .lines()
+        .filter_map(|line| line.strip_prefix("cargo::rustc-link-lib=dylib="))
+        .map(|name| warm.lib.join(std::format!("lib{name}.a")))
+        .collect();
+    assert!(!bare.is_empty(), "{second}");
+    for place in &bare {
+        assert!(named(&second, place), "{}: {second}", place.display());
+    }
+    assert!(!named(&second, &watched), "{second}");
+    assert!(
+        second.lines().any(|line| line == digest(APPLIED)),
+        "{second}"
+    );
+    let (_, _, again) = built();
+    assert_ne!(
+        again, fallen,
+        "a build with a named place missing ran no script"
+    );
+    let outside = warm.tree.0.join("outside.a");
+    std::fs::write(&outside, "!<arch>\n").unwrap();
+    std::os::unix::fs::symlink(&outside, &bare[0]).unwrap();
+    let (_, fourth, appeared) = built();
+    assert_ne!(appeared, again, "the archive that appeared ran no script");
+    assert!(fourth.lines().any(|line| line == digest("")), "{fourth}");
+}
+
 #[cfg(not(spdk_sys_asan))]
 #[test]
 fn the_build_refuses_a_metadata_path_with_an_entry_that_is_no_absolute_path() {
