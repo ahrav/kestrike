@@ -783,7 +783,9 @@ fn ended<N: Native>(
 #[ignore = "needs a cell: root, a bound Multi-Attach io2 volume shared with the non-holder's host, whose first 32 KiB the run overwrites, and KESTRIKE_MAPPINGS and KESTRIKE_PAIR_HOLDER_SECONDS of the module documentation"]
 fn the_holder_keeps_checked_reads_and_writes_in_flight_and_prints_its_reservation_each_second() {
     use super::super::super::native::Spdk;
-    use super::super::{AbortOnUnwind, CONFIG, Unreachable, arena_on, bound, recorded};
+    use super::super::{
+        AbortOnUnwind, CONFIG, Unreachable, arena_on, bound, held_to_entry, recorded,
+    };
     use super::inputs;
     use super::station::{Started, limits, on_stderr};
     use crate::bind::{Host, Imds};
@@ -795,8 +797,9 @@ fn the_holder_keeps_checked_reads_and_writes_in_flight_and_prints_its_reservatio
     let started = Started::now();
     let (mut lock, env) = bound();
     let host = Host::system();
-    recorded(&mut lock, &host, 0);
     let metadata = Imds::connect(60).unwrap();
+    recorded(&mut lock, &host, &metadata, 0);
+    held_to_entry(&lock, 0).unwrap_or_else(|why| panic!("{why}"));
     let arena = arena_on(TestPlatform::linux(), 16, 5);
     let policy = DmaPolicy {
         allow_no_iommu: true,

@@ -496,7 +496,9 @@ fn parked() {
 #[ignore = "needs a cell: root, a bound Multi-Attach io2 volume shared with the holder's host, and KESTRIKE_MAPPINGS and KESTRIKE_PAIR_RUN of the module documentation"]
 fn the_non_holder_hands_the_library_no_command_its_run_does_not_name() {
     use super::super::super::native::Spdk;
-    use super::super::{AbortOnUnwind, CONFIG, arena_on, bound, locked_as_read, mapped, recorded};
+    use super::super::{
+        AbortOnUnwind, CONFIG, arena_on, bound, held_to_entry, locked_as_read, mapped, recorded,
+    };
     use super::inputs;
     use super::station::{Started, limits, on_stderr};
     use crate::bind::Imds;
@@ -517,7 +519,8 @@ fn the_non_holder_hands_the_library_no_command_its_run_does_not_name() {
     // read and the lock's end the case here, ahead of every attach.
     locked_as_read(&lock, &read).unwrap_or_else(|why| panic!("{why}"));
     if run == Run::Register {
-        recorded(&mut lock, &host, 1);
+        recorded(&mut lock, &host, &Imds::connect(60).unwrap(), 1);
+        held_to_entry(&lock, 1).unwrap_or_else(|why| panic!("{why}"));
     }
     let arena = arena_on(TestPlatform::linux(), 16, 5);
     let registration = ArenaRegistration::register(&env, &arena, dma(run)).unwrap();

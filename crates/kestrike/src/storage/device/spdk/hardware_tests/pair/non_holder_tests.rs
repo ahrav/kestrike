@@ -18,7 +18,7 @@ use super::super::super::disk::{BoundClaim, SpdkAttachError, attached};
 use super::super::super::disk_tests::{Call, SCRIPT, Scripted, calls};
 use super::super::super::native::Native;
 use super::super::super::withheld::{Pending, StopCause};
-use super::super::{PATIENCE, held_to_entry, locked_as_read, masks};
+use super::super::{PATIENCE, held_to_entry, locked_as_read, masks, recorded};
 use super::found::Found;
 use super::inputs::{End, Form, Run};
 use super::non_holder::{REGISTRATION, ahead, dma, register, withheld};
@@ -699,6 +699,24 @@ fn a_state_directory_s_records_are_held_to_the_attach_entry_of_the_run() {
                 .to_owned()
         )
     );
+}
+
+/// The records helper leaves a directory's standing records as they are, another attach entry's among them: the
+/// production attach case shares the helper and attaches under the pair its directory records. The fixture's
+/// records are entry 0's. Called for entry 1, the helper writes nothing over them and refuses nothing; the hold
+/// to an entry is a pair's case's own, behind the helper, and refuses the directory there.
+#[test]
+fn the_records_helper_keeps_another_entry_s_records_and_the_hold_to_an_entry_is_the_pair_s_own() {
+    let mut rig = rig("0000:d2:02.0", left_enabled);
+    let host = rig.setup.host().clone();
+    let standing = rig.setup.lock.local().unwrap().pair();
+    recorded(&mut rig.setup.lock, &host, &Placement, 1);
+    assert_eq!(
+        rig.setup.lock.local().unwrap().pair(),
+        standing,
+        "the standing records are entry 0's still"
+    );
+    assert!(held_to_entry(&rig.setup.lock, 1).is_err());
 }
 
 /// WAITS-FOR-A-KILL: a kill run whose verdict already failed at the wait does not wait. A barred command reaches

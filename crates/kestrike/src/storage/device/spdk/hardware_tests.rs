@@ -2476,21 +2476,20 @@ fn arena_on<P: crate::storage::Platform>(platform: P, read: u32, receive: u32) -
 
 /// The owner's records a production attach admits for the volume's attach entry `entry`, written where the state
 /// directory lacks them: a host key, an assignment signed under it that names this instance, the bound volume and
-/// its zone and carries the entry's key incarnation, and the local record the fresh path writes at attempt 0. The
-/// state directory is the owner lock's: a 0700 directory of this user outside `/run`. Records that stood before
-/// the call are kept, and the directory's local record is then held to `entry` ([`held_to_entry`]): a directory
-/// that another attach entry's run filled would give this attach that entry's pair.
+/// the zone `metadata` gives and carries the entry's key incarnation, and the local record the fresh path writes
+/// at attempt 0. The state directory is the owner lock's: a 0700 directory of this user outside `/run`. Records
+/// that stood before the call are kept as they are, another attach entry's among them, and the attach behind the
+/// call then takes the pair they record. A case that attaches as `entry` and as no other holds the directory to
+/// it behind this call ([`held_to_entry`]).
 #[cfg(test)]
-fn recorded(lock: &mut OwnerLock, host: &Host, entry: u32) {
-    use crate::bind::Metadata;
+fn recorded(lock: &mut OwnerLock, host: &Host, metadata: &dyn crate::bind::Metadata, entry: u32) {
     use crate::failover::assignment::{Assignment, Content};
     use crate::failover::identity::Incarnation;
     use std::fs;
     use std::os::unix::fs::OpenOptionsExt;
     let (instance, _) = host.instance_and_boot().unwrap();
     let volume = lock.mappings().unwrap().nvme.unwrap().volume;
-    let az = crate::bind::Imds::connect(60)
-        .unwrap()
+    let az = metadata
         .get("placement/availability-zone")
         .unwrap()
         .trim()
@@ -2542,11 +2541,11 @@ fn recorded(lock: &mut OwnerLock, host: &Host, entry: u32) {
         )
         .expect("the state directory's assignment is of this attach entry");
     }
-    held_to_entry(lock, entry).unwrap_or_else(|why| panic!("{why}"));
 }
 
 /// Holds the local record of `lock`'s state directory to the attach entry `entry`: the key of the record's pair
-/// carries that entry's key incarnation, `entry + 1`, as the entry's assignment does.
+/// carries that entry's key incarnation, `entry + 1`, as the entry's assignment does. A directory that another
+/// attach entry's run filled would give an attach that entry's pair.
 ///
 /// # Errors
 ///
@@ -2584,7 +2583,12 @@ fn a_production_attach_reaches_live_and_serving_on_the_volume() {
     use crate::storage::ReservationLimits;
     let (mut lock, env) = bound();
     let host = Host::system();
-    recorded(&mut lock, &host, 0);
+    recorded(
+        &mut lock,
+        &host,
+        &crate::bind::Imds::connect(60).unwrap(),
+        0,
+    );
     let authority = crate::soak::recorded_tenure_authority(&mut lock, &host);
     let limits = ReservationLimits::new(2, 2, 10, 10).unwrap();
     let storage = hardware_storage_on(RAW, 3 * 16384, 64);
