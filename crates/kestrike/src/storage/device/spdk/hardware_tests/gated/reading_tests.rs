@@ -26,7 +26,9 @@ use super::super::cell::sim::{CYCLE, RUN, Sim};
 use super::super::cell::state;
 use super::super::cell::tools::sha256_of;
 use super::check::{READING_TAG, Witness, check_by, filed};
-use super::commands::{Cased, Worded, admitted, counted, recorded, start_under, worded};
+use super::commands::{
+    Cased, Records, Worded, admitted, counted, local_records, recorded, start_under, worded,
+};
 use super::commands_tests::custody::Cycle;
 use super::commands_tests::{
     Lingering, Raised, SECOND_BOOT, acts, judge, killed, rebooted, served,
@@ -45,7 +47,7 @@ use super::reading::{
     refusal, replay, replay_within, replayed, standing, standing_within, timed,
 };
 use super::sizing;
-use crate::bind::authority_tests::{Setup, owner_setup};
+use crate::bind::authority_tests::{Setup, owner_records, owner_setup};
 use crate::failover::records::{FIRST_SLOT_UNIT, Layout, ROOT_UNITS, VolumeRecord};
 use crate::storage::device::identify_fixture;
 use crate::storage::device::sim::{Fault as DeviceFault, QuiesceMode, SimControl, Unwind};
@@ -8736,11 +8738,13 @@ fn a_skipped_hold_leaves_no_trip_record_and_reads_check_held_unit() {
 ///
 /// Behind `root-slot-write` the second start opens cold, the cell's judgment passes it, and the check
 /// passes with the held unit read as it stood. Behind `activation-write` the second open is refused as
-/// `local` with the reason `Retained`. That is the cache's own invariant RetainedRefusal, stated at the
-/// head of `failover/fresh.rs`: the fresh sequence lays its retained refusal ahead of the activation
-/// write and releases it on activation, so an interruption at that state leaves it, and the next start
-/// refuses at its local-record step. The cell's rules read a refused open as the failed rule `open`. The
-/// reading still read the held unit as it stood. The retention does not outlive the exercise's wipe.
+/// `local` with the reason `Retained`, read through the local source the cell's commands build
+/// (`commands::local_records`), which demands the stored record's own binding beside its retained marker.
+/// That is the cache's own invariant RetainedRefusal, stated at the head of `failover/fresh.rs`: the fresh
+/// sequence lays its retained refusal ahead of the activation write and releases it on activation, so an
+/// interruption at that state leaves it, and the next start refuses at its local-record step. The cell's
+/// rules read a refused open as the failed rule `open`. The reading still read the held unit as it stood.
+/// The retention does not outlive the exercise's wipe.
 #[test]
 fn each_cycle_held_in_its_first_start_runs_through_its_second_start_and_the_check() {
     for instant in [Instant::RootSlotWrite, Instant::ActivationWrite] {
@@ -8789,8 +8793,14 @@ fn each_cycle_held_in_its_first_start_runs_through_its_second_start_and_the_chec
                 retained(&entries_of(&dir)),
                 "the retained refusal stands at the second start"
             );
+            let stood = owner_records(&setup);
+            let records = Records {
+                host: stood.host,
+                metadata: stood.metadata,
+            };
             let run = Run {
                 pattern: counted(&acts()),
+                local: Some(local_records(&setup.lock, &records)),
                 ..Run::of(2)
             };
             let second = tenured_by(&mut rig, &mut doubled, &setup, run);
