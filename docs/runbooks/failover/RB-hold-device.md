@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 42 |
+| Revision | 43 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -102,7 +102,9 @@ the device acceptance record, so no hold stands on that record's refusal.
   [RB-blocker step 1](RB-blocker.md#step-1-find-the-blocked-shard) routes that state. Step D2 does not run for that
   entry. For the owner's
   entry reached through the blocker: a check `recorded-holder` of kind `lineage` is the arm's refusal or a full
-  table; go to [step L1](#step-l1-read-the-arms-refusal). A check `driver` on a shard whose record states single
+  table; go to [step L1](#step-l1-read-the-arms-refusal). The route that follows, to the sentence "A record with
+  neither line keeps the routes below.", is for a check `driver` on a shard whose record states single reach;
+  every other entry goes on behind that sentence. A check `driver` on a shard whose record states single
   reach (`Reach::Instance` or `Reach::Attached`): the single-reach sequence reports each attach error the driver
   returned as `driver` (`failover/report/recovery.rs`), a held address, lock or binding among them, which the
   entry does not tell apart. Outside the crate's test build the build attaches no `nvme` or `hdd` kind: the
@@ -128,7 +130,11 @@ the device acceptance record, so no hold stands on that record's refusal.
   escalate to `{escalation_owner}` with the record, the notice where one was read and the process's state.
   The mode's standard output is one report of that attach
   (`OpenReport` in `storage/device/acceptance.rs`), and the report's last line is the device line:
-  `device kind=<kind> serial=<serial> volume=<volume> verdict=<accepted|refused>`, then the reasons. Use an
+  `device kind=<kind> serial=<serial> volume=<volume> verdict=<accepted|refused>`, then the reasons. While the
+  boot ID read on the owner's host, which each use of an output needs, reads `TBD - BLOCKS EXECUTION` below, no
+  output routes: route the entry as a `driver` entry whose device no record was printed for, by the escalation
+  at the end of this route, and send no line of an output with it. The rules from here to that escalation say
+  what an output meets once that read exists. Use an
   output only with the exit status of the run that printed it (`exit_status` in `soak/acceptance.rs`), and only
   where that status is 0 or 1: the output of a run that exited with another status, that a signal ended or that
   has not exited routes nothing in this step. The run
