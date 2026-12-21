@@ -59,8 +59,9 @@ fn looped() -> String {
     format!("soak-store/looped: {error}")
 }
 
-fn cannot(receipt: &Path) -> String {
-    format!("{} cannot be created", receipt.display())
+fn cannot(receipt: &Path, code: i32) -> String {
+    let cause = std::io::Error::from_raw_os_error(code);
+    format!("{} cannot be created: {cause}", receipt.display())
 }
 
 /// `staging` returns the result of `call` with the number of `Entry::stage` calls it made on this thread.
@@ -185,7 +186,7 @@ fn a_file_another_writer_makes_at_the_receipt_s_name_while_the_open_validates_ke
     );
     assert_eq!(
         refused,
-        Some(cannot(&receipt)),
+        Some(cannot(&receipt, libc::EEXIST)),
         "the publish replaces no entry"
     );
     assert_eq!(
@@ -239,7 +240,7 @@ fn another_writer_s_entry_of_each_kind_made_at_the_receipt_s_name_while_the_open
         let target: Option<std::path::PathBuf> = fs::read_link(&receipt).ok();
         let entries = records(&state);
         fs::remove_dir_all(&state).unwrap();
-        let unpublished = refused == Some(cannot(&receipt));
+        let unpublished = refused == Some(cannot(&receipt, libc::EEXIST));
         let is_kind = stands.is_ok_and(|named| is(&named));
         let unnamed = (stages, staged.get());
         seen.push((
@@ -2441,7 +2442,7 @@ fn a_receipt_at_a_dangling_link_to_an_absent_reserved_name_is_refused_and_create
     }
     fs::remove_dir(&outside).unwrap();
     remove(&state);
-    let expected = format!("{} cannot be created", link.to_string_lossy());
+    let expected = cannot(&link, libc::EEXIST);
     for (name, refusal, entries, still_link) in results {
         assert_eq!(
             refusal,
@@ -2796,11 +2797,76 @@ fn a_receipt_in_a_directory_the_user_cannot_read_is_refused_and_creates_no_file(
     let created = lookup(&receipt);
     fs::remove_dir_all(&parent).unwrap();
     remove(&state);
+    let denied = std::io::Error::from_raw_os_error(libc::EACCES);
     assert_eq!(
         refused,
-        Some(format!("{} cannot be created", receipt.display()))
+        Some(format!(
+            "{} cannot be created: its directory cannot be read: {denied}",
+            receipt.display()
+        ))
     );
     assert_eq!(created, Some(std::io::ErrorKind::NotFound));
+}
+
+#[test]
+fn a_refused_receipt_s_text_carries_the_cause_of_its_refusal() {
+    let state = state("receipt-causes");
+    let outside = state.with_extension("receipts");
+    fs::create_dir(&outside).unwrap();
+    fs::create_dir(outside.join("directory")).unwrap();
+    std::os::unix::fs::symlink("loop", outside.join("loop")).unwrap();
+    let os = std::io::Error::from_raw_os_error;
+    let shown = |path: &Path| path.display().to_string();
+    let created =
+        |path: &Path, cause: String| format!("{} cannot be created: {cause}", shown(path));
+    let opened = |path: &Path, code: i32| format!("receipt: {}: {}", shown(path), os(code));
+    let (absent, slash) = (outside.join("absent/receipt"), outside.join("receipt/"));
+    let (directory, looped) = (outside.join("directory"), outside.join("loop"));
+    let long = outside.join("r".repeat(256));
+    let rows = [
+        (
+            "an empty path",
+            std::path::PathBuf::new(),
+            "KESTRIKE_SOAK_RECEIPT names no path".to_owned(),
+        ),
+        (
+            "a directory that does not exist",
+            absent.clone(),
+            created(&absent, format!("its directory: {}", os(libc::ENOENT))),
+        ),
+        (
+            "a path that ends in a slash",
+            slash.clone(),
+            created(&slash, "the path ends in no file name".to_owned()),
+        ),
+        (
+            "a directory at the name",
+            directory.clone(),
+            opened(&directory, libc::EISDIR),
+        ),
+        (
+            "a link to itself at the name",
+            looped.clone(),
+            opened(&looped, libc::ELOOP),
+        ),
+        (
+            "a name of 256 bytes",
+            long.clone(),
+            opened(&long, libc::ENAMETOOLONG),
+        ),
+    ];
+    let refused = rows.each_ref().map(|(_, path, _)| open(path, &state).err());
+    let left = (fs::read_dir(&outside).unwrap().count(), records(&state));
+    fs::remove_dir_all(&outside).unwrap();
+    remove(&state);
+    for ((place, _, expected), refused) in rows.iter().zip(refused) {
+        assert_eq!(refused.as_ref(), Some(expected), "{place}");
+    }
+    assert_eq!(
+        left,
+        (2, 0),
+        "(the planted entries beside the refused names, the state directory's records)"
+    );
 }
 
 fn make_fifo(path: &Path) {
@@ -2919,8 +2985,7 @@ fn write_only(path: &Path) -> Result<(), Option<i32>> {
         .map_err(|error| error.raw_os_error())
 }
 
-/// A process with no controlling terminal fails a write-only `O_NONBLOCK` open of `/dev/tty` with `ENXIO`. For a
-/// receipt that links this character device, `open` reports `ENXIO` as `<link> cannot be created`.
+/// A process with no controlling terminal fails a write-only `O_NONBLOCK` open of `/dev/tty` with `ENXIO`.
 #[test]
 fn a_receipt_at_a_character_device_that_fails_with_enxio_keeps_the_unopenable_text() {
     in_child(
@@ -2962,9 +3027,10 @@ fn a_receipt_at_a_character_device_that_fails_with_enxio_keeps_the_unopenable_te
                 Err(Some(libc::ENXIO)),
                 "the premise: the link to /dev/tty fails ENXIO"
             );
+            let refused = std::io::Error::from_raw_os_error(libc::ENXIO);
             assert_eq!(
                 refusal,
-                Some(Some(format!("{} cannot be created", receipt.display())))
+                Some(Some(format!("receipt: {}: {refused}", receipt.display())))
             );
         },
     );
@@ -3139,7 +3205,6 @@ fn a_receipt_at_an_unlinked_regular_file_opens_through_its_descriptor_path_and_i
     }
 }
 
-/// When a write-only FIFO open fails with `EACCES`, `open` returns `<path> cannot be created`.
 #[test]
 fn a_receipt_at_a_fifo_the_user_cannot_write_keeps_the_unopenable_text() {
     use std::os::unix::fs::PermissionsExt;
@@ -3163,9 +3228,10 @@ fn a_receipt_at_a_fifo_the_user_cannot_write_keeps_the_unopenable_text() {
         Err(Some(libc::EACCES)),
         "the premise: the FIFO refuses a write-only open"
     );
+    let refused = std::io::Error::from_raw_os_error(libc::EACCES);
     assert_eq!(
         refusal,
-        Some(Some(format!("{} cannot be created", fifo.display())))
+        Some(Some(format!("receipt: {}: {refused}", fifo.display())))
     );
 }
 
@@ -3909,7 +3975,14 @@ fn a_receipt_path_at_or_past_the_path_limit_is_refused_and_one_byte_under_it_ope
     );
     assert_eq!(
         refused,
-        [&over, &at].map(|path| (Some(format!("{} cannot be created", path.display())), 0)),
+        [&over, &at].map(|path| {
+            let held = path.as_os_str().len();
+            let refusal = format!(
+                "receipt: the path holds {held} bytes, and a path holds at most {} bytes",
+                limit - 1
+            );
+            (Some(refusal), 0)
+        }),
         "(the refusal, the files the open staged) of the path past the limit and of the path at it"
     );
     assert_eq!(after_refusals, 0, "the refused paths leave no entry");
@@ -4008,7 +4081,7 @@ fn a_new_receipt_is_refused_where_eintr_spends_the_retries_of_its_umask_read_or_
                 let interrupted = io::Error::from_raw_os_error(libc::EINTR);
                 format!("receipt: {UMASK_SOURCE}: {interrupted}")
             } else {
-                cannot(&path)
+                cannot(&path, libc::EINTR)
             };
             expected.push(if scripted > OPEN_RETRIES {
                 let stages = usize::from(site == OPEN);

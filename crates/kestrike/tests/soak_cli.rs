@@ -352,7 +352,10 @@ fn a_receipt_through_a_dangling_link_is_refused_before_any_file_appears() {
     let output = soak(&mappings, &link, "1");
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(2), "{stderr}");
-    assert!(stderr.contains("cannot be created"), "{stderr}");
+    assert!(
+        stderr.contains("cannot be created: File exists"),
+        "{stderr}"
+    );
     assert!(!target.exists(), "the link's target stays absent");
 }
 

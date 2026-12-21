@@ -55,8 +55,11 @@ impl Locked<'_> {
     /// - `receipt: the soak-store name resolves otherwise at the alias scan than at this run's first open of it`
     ///   when the scanned and held store directories differ in device, inode, or mount, or only one exists.
     /// - `receipt: the soak-store directory: <error>` when the run's first open of [`STORE_DIR`] failed.
-    /// - `<path> cannot be created` when `path` is at least `PATH_MAX` bytes long or the receipt name already
-    ///   exists at publication.
+    /// - `KESTRIKE_SOAK_RECEIPT names no path` when `path` is empty.
+    /// - `receipt: the path holds <n> bytes, and a path holds at most <limit> bytes` when `path` is at least
+    ///   `PATH_MAX` bytes long; `<limit>` is `PATH_MAX - 1`.
+    /// - `<path> cannot be created: <cause>` when [`Entry::of`] fails, when creating the unnamed file fails with
+    ///   an error the fallback handles, or when the receipt name already exists at publication.
     /// - `receipt: /proc/thread-self/status: <error>` when the receipt name is absent and reading the calling
     ///   thread's umask fails.
     /// - `receipt: <path>: a receipt that does not exist yet needs a directory whose file system makes a file with
@@ -78,11 +81,20 @@ fn opened(path: &Path, state: &OwnerLock, store: &Hold) -> Result<File, String> 
     if std::fs::metadata(path).is_ok_and(|named| named.file_type().is_block_device()) {
         return Err(block.to_owned());
     }
-    let cannot = || format!("{} cannot be created", path.to_string_lossy());
-    if path.as_os_str().len() >= libc::PATH_MAX as usize {
-        return Err(cannot());
+    let cannot = |cause: &dyn std::fmt::Display| {
+        format!("{} cannot be created: {cause}", path.to_string_lossy())
+    };
+    let length = path.as_os_str().len();
+    if length == 0 {
+        return Err("KESTRIKE_SOAK_RECEIPT names no path".to_owned());
     }
-    let entry = Entry::of(path).map_err(|_| cannot())?;
+    if length >= libc::PATH_MAX as usize {
+        return Err(format!(
+            "receipt: the path holds {length} bytes, and a path holds at most {} bytes",
+            libc::PATH_MAX - 1
+        ));
+    }
+    let entry = Entry::of(path).map_err(|unplaced| cannot(&unplaced))?;
     #[cfg(test)]
     if let Some(pause) = BEHIND_PARENT.take() {
         pause();
@@ -106,10 +118,7 @@ fn opened(path: &Path, state: &OwnerLock, store: &Hold) -> Result<File, String> 
         Err(error) if error.raw_os_error() == Some(libc::ENXIO) && entry.fifo_or_socket() => {
             return Err(NO_READER.to_owned());
         }
-        Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-            return Err(format!("receipt: {}: {error}", path.display()));
-        }
-        Err(_) => return Err(cannot()),
+        Err(error) => return Err(format!("receipt: {}: {error}", path.display())),
     };
     let own = file
         .metadata()
@@ -143,7 +152,7 @@ fn opened(path: &Path, state: &OwnerLock, store: &Hold) -> Result<File, String> 
         entry.still_parent()?;
         if let Err(error) = entry.publish(&file) {
             let failed = || match error.kind() {
-                io::ErrorKind::AlreadyExists => cannot(),
+                io::ErrorKind::AlreadyExists => cannot(&error),
                 _ => format!("receipt: publishing {}: {error}", path.display()),
             };
             let may_stand = |seen: &dyn std::fmt::Display| {
@@ -182,10 +191,11 @@ struct Entry<'p> {
 }
 
 impl<'p> Entry<'p> {
-    fn of(path: &'p Path) -> io::Result<Self> {
-        let (directory, name) = HeldDirectory::containing(path)?;
+    fn of(path: &'p Path) -> Result<Self, Unplaced> {
+        let (parent, name) = HeldDirectory::split(path).map_err(|_| Unplaced::Name)?;
+        let directory = HeldDirectory::open(parent).map_err(Unplaced::Directory)?;
         // `of` requires read permission on the receipt's directory.
-        directory.readable()?;
+        directory.readable().map_err(Unplaced::Unread)?;
         Ok(Self {
             directory,
             name,
@@ -270,14 +280,33 @@ impl<'p> Entry<'p> {
     }
 }
 
+/// [`Entry::of`] returns `Unplaced` on failure. Its `Display` text supplies `<cause>` in
+/// `<path> cannot be created: <cause>`.
+#[derive(Debug)]
+enum Unplaced {
+    Name,
+    Directory(io::Error),
+    Unread(io::Error),
+}
+
+impl std::fmt::Display for Unplaced {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Name => f.write_str("the path ends in no file name"),
+            Self::Directory(error) => write!(f, "its directory: {error}"),
+            Self::Unread(error) => write!(f, "its directory cannot be read: {error}"),
+        }
+    }
+}
+
 fn unstaged(path: &Path, error: &io::Error) -> String {
     match error.raw_os_error() {
         Some(libc::EOPNOTSUPP | libc::EISDIR) => format!(
             "receipt: {}: a receipt that does not exist yet needs a directory whose file system makes a file with \
-             no name (O_TMPFILE): {error}",
+             no name (O_TMPFILE): {error}; a file that already stands at the name opens there",
             path.display()
         ),
-        _ => format!("{} cannot be created", path.to_string_lossy()),
+        _ => format!("{} cannot be created: {error}", path.to_string_lossy()),
     }
 }
 

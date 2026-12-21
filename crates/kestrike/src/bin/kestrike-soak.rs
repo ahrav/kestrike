@@ -25,6 +25,9 @@
 //! even when it fails later. That store stays with the bound volume for the
 //! volume's whole life; a store refusal exits 2 before any device access.
 //!
+//! `KESTRIKE_SOAK_RECEIPT` names the receipt file.
+//! Creating a receipt at a new path requires a file system that supports `O_TMPFILE`.
+//!
 //! With 4 KiB reservation buffers, the soak run maps four 2 MiB hugepages on NUMA node 0 for its DMA arena. Larger buffers require additional hugepages when the arena exceeds 8 MiB.
 //! In IOMMU mode the arena's registration requires a memlock limit of at least the arena's extent, 8 MiB for four hugepages.
 //!
