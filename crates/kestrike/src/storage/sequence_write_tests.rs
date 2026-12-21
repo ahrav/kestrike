@@ -415,6 +415,69 @@ fn a_failed_sequence_at_the_hold_cap_holds_its_last_extent_and_returns_the_rest_
     );
 }
 
+/// Service reports as reclaimed the bytes of the units that rejoin the free
+/// set. The hold set takes the last extent of a failed fill, at a partial
+/// return for a fill of three extents and at the slot's final return for a
+/// fill of one, and that extent adds no byte; a full extent exceeds the
+/// hold set's unit cap and adds its whole charge. Behind a hold set planted
+/// full, every extent of either fill adds its whole charge.
+#[test]
+fn service_reports_as_reclaimed_only_the_units_that_rejoin_the_free_set() {
+    for (extents, full) in [(3, false), (1, false), (3, true), (1, true)] {
+        let storage = storage();
+        let buffers = arena_with(4, 4);
+        let mut dev = Device::new(&storage, &buffers);
+        if full {
+            fill_holds(&storage, HOLD_LIMIT);
+        }
+        let free = pool(&storage).0.free / IO_UNIT;
+        let failing = payload(extents, 10);
+        let mut fill = reserve(&storage, &key(1), &failing);
+        let total = free - pool(&storage).0.free / IO_UNIT;
+        stream(&mut dev, &mut fill, &failing, |dev, count, token| {
+            if count == 0 {
+                dev.control
+                    .fault(token, Fault::Status(DeviceStatus::Kernel(-5)));
+            }
+        });
+        assert!(fill.progress(&dev.volume).failed, "premise: the set failed");
+        fill.abort();
+        settle(&mut dev.volume, &dev.control);
+        let (mut reclaimed, mut returns) = (0, 0);
+        for _ in 0..8 {
+            service(&storage);
+            let report = storage.service(&mut budget()).expect("service runs");
+            reclaimed += report.reclaimed_bytes;
+            returns += report.partial + report.serviced;
+        }
+        let case = format!("{extents} extents, full {full}");
+        assert_eq!(
+            returns, extents,
+            "{case}: premise: service returned each extent, the first with its slot"
+        );
+        let held = write_holds(&storage).1 as usize;
+        assert_eq!(
+            held > 0,
+            !full,
+            "{case}: premise: the hold set takes the last extent unless planted full"
+        );
+        assert!(
+            held < total || extents == 1,
+            "{case}: premise: the hold set leaves a full extent"
+        );
+        assert_eq!(
+            pool(&storage).0.free / IO_UNIT,
+            free - held,
+            "{case}: premise: every unit the hold set leaves is free again"
+        );
+        assert_eq!(
+            reclaimed,
+            (total - held) * IO_UNIT,
+            "{case}: the report counts the units that rejoined the free set"
+        );
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Landed {
     New,
