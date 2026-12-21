@@ -44,8 +44,8 @@ pub(super) struct Listed {
     pub replacements: Vec<(String, String)>,
     /// The step the case names, and `None` for a case that names none or the empty text.
     pub step: Option<String>,
-    /// The count of the actions of the recipe the case follows.
-    pub recipe: usize,
+    /// Every member the case holds in both forms of the listing, as listed.
+    pub declared: Declared,
     /// Whether the case is a `tlc` case among those that follows no recipe and searches every
     /// state within its bounds: it names no step, or the fields listing states of its step
     /// what [`unscripted`] holds. A `simulate` case samples the states, a case with a recipe
@@ -69,6 +69,22 @@ pub(super) struct Passing {
     pub inputs: Vec<(String, String)>,
     /// The projection module of `joins.qnt` that a case of the family `join` checks.
     pub module: Option<String>,
+}
+
+/// The members of a listed case that only one form of the listing states: the fields form
+/// leaves `inputs` empty and `module` null, and it alone holds `stepped`.
+const FORM: [&str; 3] = ["inputs", "module", "stepped"];
+
+/// A listed case less its members of [`FORM`]: what the fields form and the named form both
+/// state of the case's declaration, each member as the runner listed it. Two are equal by
+/// [`same_json`], whatever the order of their members.
+#[derive(Debug)]
+pub(super) struct Declared(Value);
+
+impl PartialEq for Declared {
+    fn eq(&self, other: &Self) -> bool {
+        same_json(&self.0, &other.0)
+    }
 }
 
 fn unlisted(reason: &str) -> Fault {
@@ -148,11 +164,13 @@ fn unscripted(step: &str) -> Value {
     Value::Object(stated)
 }
 
-/// `case` reads a listed case's fields, and the texts of a case that passes.
-fn case(listed: &Value) -> Result<(Listed, Option<Passing>), Fault> {
-    let Value::Object(case) = listed else {
+/// `case` reads a listed case's fields, and the texts of a case that passes, and keeps the
+/// members of its declaration that both forms of the listing hold.
+fn case(listed: Value) -> Result<(Listed, Option<Passing>), Fault> {
+    let Value::Object(mut listed) = listed else {
         return Err(unlisted("a case is no object"));
     };
+    let case = &listed;
     let Value::Array(mutations) = held(case, "mutations")? else {
         return Err(unlisted("a case's mutations are no array"));
     };
@@ -176,20 +194,26 @@ fn case(listed: &Value) -> Result<(Listed, Option<Passing>), Fault> {
         true => format!("{expected} {}", property.as_deref().unwrap_or_default()),
         false => expected.clone(),
     };
+    let (name, family) = (word(case, "name")?, word(case, "family")?);
+    let passes = checks && replacements.is_empty();
+    let exhaustive = tlc && passes && recipe.is_empty() && whole;
+    let texts = passes.then(|| passing(case)).transpose()?;
+    for member in FORM {
+        listed.remove(member);
+    }
     let fields = Listed {
-        name: word(case, "name")?,
-        family: word(case, "family")?,
+        name,
+        family,
         property,
-        passes: checks && replacements.is_empty(),
-        exhaustive: tlc && checks && replacements.is_empty() && recipe.is_empty() && whole,
+        passes,
+        exhaustive,
         outcome,
         counted: tlc && expected == "ok",
         expected,
         replacements,
         step,
-        recipe: recipe.len(),
+        declared: Declared(Value::Object(listed)),
     };
-    let texts = fields.passes.then(|| passing(case)).transpose()?;
     Ok((fields, texts))
 }
 
@@ -215,7 +239,7 @@ fn printed(starts: &Starts, words: &[OsString]) -> Result<Vec<Value>, Fault> {
 /// `listed` returns the fault of [`printed`], and `quint-check cases printed no list of cases:
 /// <reason>` for a case that lacks a member the verifier reads or holds it as another kind.
 fn listed(starts: &Starts, words: &[OsString]) -> Result<Vec<(Listed, Option<Passing>)>, Fault> {
-    printed(starts, words)?.iter().map(case).collect()
+    printed(starts, words)?.into_iter().map(case).collect()
 }
 
 /// The exit code with which `quint-check cases` refuses a listing of its own accord, by one
@@ -283,9 +307,10 @@ impl Runner {
     ///
     /// `passing` returns the fault of [`listed`], and `quint-check cases printed no list of
     /// cases: <reason>` for a listing that holds a case under a name `chosen` lacks and for one
-    /// whose passing cases are other cases than `chosen`, by any field but the exhaustive mark:
-    /// the fields listing alone states what a step scripts, so a named case takes that mark
-    /// from its entry of `chosen`.
+    /// whose passing cases are other cases than `chosen`: by a member of the declaration that
+    /// both forms hold, or by any field read from them but the exhaustive mark. The fields
+    /// listing alone states what a step scripts, so a named case takes that mark from its
+    /// entry of `chosen`.
     pub(super) fn passing(&self, chosen: &[&Listed]) -> Result<Vec<Passing>, Fault> {
         if chosen.is_empty() {
             return Ok(Vec::new());

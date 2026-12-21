@@ -424,6 +424,51 @@ fn a_listing_of_other_cases_than_the_ones_named_is_a_crash() {
     }
 }
 
+/// A listing of named cases whose case differs from the case of that name in the fields
+/// listing in one member of its declaration ends the read as a crash, also where the reader
+/// takes no field from that member: the definitions the case adds, the depth it declares, and
+/// one action of a recipe of the same length. A reader that compares the fields it reads of a
+/// case alone, with a recipe as the count of its actions, takes each of the three as the case
+/// named. A reply that differs in the members one form alone states, the input texts and the
+/// module, is the case named.
+#[test]
+fn a_named_case_that_differs_from_its_fields_entry_in_one_declared_member_is_a_crash() {
+    let other = "its passing cases differ from the cases named";
+    let declared = |extra: &str, depth: u8, action: &str, form: &str| {
+        let members =
+            format!(r#""extra": "{extra}", "depth": {depth}, "recipe": ["{action}"], {form}"#);
+        format!("[{}]", case("scripted", "a", &members))
+    };
+    let (y, z) = (r"  val x = y\n", r"  val x = z\n");
+    let texts = r#""inputs": {"a.qnt": "module a {}\n"}, "module": "m""#;
+    let fields = declared(y, 12, "seal", r#""inputs": {}, "module": null"#);
+    let read = [
+        ("the case named", declared(y, 12, "seal", texts)),
+        ("extra", declared(z, 12, "seal", texts)),
+        ("depth", declared(y, 13, "seal", texts)),
+        ("recipe", declared(y, 12, "bind", texts)),
+    ]
+    .map(|(kind, named)| {
+        let scratch = Scratch::new("quint-cases-declared");
+        let runner = answering(&scratch, &fields, &named);
+        let chosen: Vec<&Listed> = runner.cases().unwrap().iter().collect();
+        let read = runner.passing(&chosen).map(|texts| texts.len());
+        (kind, read.map_err(|fault| fault.to_string()))
+    });
+    let crash = || {
+        Err(format!(
+            "Crash: quint-check cases printed no list of cases: {other}"
+        ))
+    };
+    let expected = [
+        ("the case named", Ok(1)),
+        ("extra", crash()),
+        ("depth", crash()),
+        ("recipe", crash()),
+    ];
+    assert_eq!(read, expected);
+}
+
 /// An output that is no array of cases, and a case that lacks a member or holds it as another
 /// kind, ends the listing as a crash that names the command and the reason. A case that holds
 /// no `step` member is such a crash and never reads as a case that names no step. A start that
