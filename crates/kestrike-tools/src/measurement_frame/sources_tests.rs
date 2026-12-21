@@ -710,6 +710,35 @@ fn the_built_tool_s_sources_refuse_a_python_anchor_and_start_no_interpreter() {
             "producer {producer}"
         );
     }
+    // A cited path that ends in `.py` is refused by its own text, whatever stands at it: no
+    // file, an empty file outside the root, and a link to a Rust source that declares the symbol.
+    fs::write(root.join("lib.rs"), "pub fn real() {}\n").expect("the Rust source is written");
+    fs::write(scratch.0.join("outside.py"), "").expect("the file outside is written");
+    std::os::unix::fs::symlink("lib.rs", root.join("alias.py")).expect("the link is made");
+    for (path, symbol, problem) in [
+        (
+            "absent.py",
+            "def real",
+            "source absent.py is a Python file, and this check reads Rust sources alone",
+        ),
+        (
+            "../outside.py",
+            "def real",
+            "source ../outside.py is a Python file, and this check reads Rust sources alone",
+        ),
+        (
+            "alias.py",
+            "fn real",
+            "source alias.py is a Python file, and this check reads Rust sources alone",
+        ),
+    ] {
+        let found = resolve(&mut sources, &anchor(path, symbol), false, None, None);
+        assert_eq!(
+            found.expect("the refusal is no fault"),
+            Some(Text::from(problem)),
+            "{path}"
+        );
+    }
     assert_eq!(starts(&log), Vec::<String>::new());
 }
 

@@ -67,11 +67,14 @@ impl Anchor {
 
 /// `resolve` checks the `path` and `symbol` strings in `source`. It returns `Ok(Some(problem))` for
 /// an invalid anchor or `Ok(None)` where the path resolves to a Rust file below the root of
-/// `sources` that declares the symbol. An anchor whose path, as cited or as resolved, ends in `.py`
-/// is invalid, with the problem `source <path> is a Python file, and this check reads Rust sources
-/// alone`, whatever the file holds and whether or not it exists: `resolve` judges the cited path
-/// ahead of its resolution and the resolved one ahead of the root check and of any read of the
-/// file, and starts no interpreter. With `producer` set, `resolve` rejects test files and
+/// `sources` that declares the symbol. For every `sources`, an anchor whose symbol is a declaration
+/// or an enum variant and whose cited path's bytes end in `.py`, a path that is `.py` alone among
+/// them, is invalid, with the problem `source <path> is a Python file, and this check reads Rust
+/// sources alone`, whatever the file holds and whether or not it exists, and so is one whose
+/// resolved path's last name is longer than `.py` and ends in it: `resolve` judges the cited path
+/// by its text, ahead of a target and of any look at the file system, and the resolved one ahead of
+/// the root check and of any read of the file, and starts no interpreter. With `producer` set,
+/// `resolve` rejects test files and
 /// requires the Rust declaration to belong to the production build; a Rust producer is also test code
 /// where `spelled_gates` finds every line that declares its module gated out of a build without
 /// `test`. `resolve` prefixes a refusal of the lister or `spelled_gates` with
@@ -157,7 +160,10 @@ pub fn classed(
             " is a Python file, and this check reads Rust sources alone"
         ))
     };
-    if suffixed(path, ".py") {
+    // A cited path whose bytes end in `.py` is refused by its own text, a path that is `.py` alone
+    // among them, ahead of a target and of any look at the file system. The resolved path is
+    // judged below, by its last name.
+    if path.as_bytes().ends_with(b".py") {
         return Ok(python());
     }
     let (file, spelled) = match target {

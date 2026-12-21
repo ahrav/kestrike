@@ -12,7 +12,9 @@
 //! - NoEpochReuse: the serving authority comes only from the sequence's own result, whose session is its own
 //!   acknowledged bump. A refusal builds no authority, and the next incarnation runs its sequence from step 1. A
 //!   [`Tenure`]'s fields are private to the host composition, so only [`recover`] and [`stand_by`] build one, and
-//!   only the crate-visible first step of [`bring_up`](super::serve::bring_up), `start_up`, takes it apart.
+//!   only the crate-visible first step of [`bring_up`](super::serve::bring_up), `start_up`, takes it apart to
+//!   serve; the incarnation's driver takes the driver alone out of a standby's tenure that it ends unwound ahead
+//!   of its bring-up, and the authority and the fencing drop there.
 //! - RecordsBeforeDevice: `recover` issues no device command of its own; the fencer connects at the sequence's first
 //!   device step.
 //! - HOST-LOSS-KEEPS-VOLUME: an exit requests a flip only where the sequence's refusal requested it.
@@ -41,6 +43,7 @@ use super::gate::HostGate;
 use super::inputs::{self, Inputs};
 use super::link::{Run, Status, StatusCell};
 use std::cell::{Cell, RefCell};
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::serve::{Surveyed, wait_with};
@@ -90,6 +93,8 @@ pub enum Role {
     Unnamed,
     /// The volume is retired: its record shows retired or deleted, or shows active while the shard record names
     /// another active volume (`flip::volume_state`). This takes precedence over the shard record's host assignments.
+    /// A volume whose record names another shard than the shard record's reads `Retired` as well: it is that shard's
+    /// volume, and this host issues it no command (HOLD-UNDER-NAMED-SHARD in `failover::flip`).
     Retired,
 }
 
@@ -187,13 +192,18 @@ pub fn survey<S: Store, L: WatermarkLog>(
     Ok((role, volume.into_value(), record.into_value()))
 }
 
-/// A retired volume, by [`volume_state`], takes precedence over the shard record's host assignments.
+/// A retired volume, by [`volume_state`], takes precedence over the shard record's host assignments, and so does a
+/// volume whose record names another shard.
 fn classify(holder: &Holder, shard: &ShardRecord, volume: &VolumeRecord) -> Role {
     match volume_state(shard, volume) {
         Ok(VolumeState::Active) => {}
         Ok(VolumeState::Provisioning | VolumeState::Fresh) => return Role::Unnamed,
         Ok(VolumeState::Retired | VolumeState::Deleted)
-        | Err(VolumeMismatch::ActiveElsewhere | VolumeMismatch::RetiredNamedActive) => {
+        | Err(
+            VolumeMismatch::ActiveElsewhere
+            | VolumeMismatch::RetiredNamedActive
+            | VolumeMismatch::ForeignShard,
+        ) => {
             return Role::Retired;
         }
     }
@@ -216,7 +226,7 @@ fn classify(holder: &Holder, shard: &ShardRecord, volume: &VolumeRecord) -> Role
 /// that the owner installs, the driver the fencer released once each of its commands reached its terminal, and the
 /// fencer's arena, the one whose memory that driver registered and the volume attaches over. The fields are private
 /// to the host composition: only [`recover`] and a [`stand_by`] takeover build a tenure, and only `start_up`, the
-/// crate-visible first step of [`bring_up`](super::serve::bring_up), takes it apart. The fencing reaches the owner's `install_coverage` with no hold or cover write after the sequence
+/// crate-visible first step of [`bring_up`](super::serve::bring_up), takes it apart to serve. The fencing reaches the owner's `install_coverage` with no hold or cover write after the sequence
 /// returned, so a warm restart's load filters its restored entries against the coverage the live fencing holds.
 ///
 /// A caller outside the host composition names a tenure:
@@ -347,7 +357,9 @@ impl<P: Platform, D> Tenure<'_, P, D> {
 /// [`Release::Unconnected`] as [`Fencer::release`] returned it. The exit is the one a refusal maps to,
 /// [`Exit::Retired`], [`Rerun::Unwound`] when the sequence unwound, a hold at the acquired tenure's `(g, owner, E)`
 /// when the sequence succeeded, its bump committed, and the fencer still held a command, or [`Exit::Fault`] when a
-/// waiting role was given a fencer that had connected. The caller ends a returned driver or table through the proven
+/// waiting role was given a fencer that had connected. Where what the end left unused, the serving clock no
+/// authority took or the authority of a success whose fencer held a command, unwound as it dropped, the exit is
+/// [`Rerun::Unwound`] in the place of any of these. The caller ends a returned driver or table through the proven
 /// stop.
 pub struct Ended<'a, D: Disk> {
     pub exit: Exit,
@@ -360,12 +372,17 @@ pub struct Ended<'a, D: Disk> {
     /// The typed cause of the refusal: the check of the sequence's own refusal, or the attach error the fencer kept
     /// where the connect returned one and the sequence's check does not name it: a restart or a takeover whose
     /// ready step refused behind an attach error that names no driver condition, and a fresh path whose host-ID
-    /// step refused behind any attach error. `None` for the ends `refusal` reads `None` for.
+    /// step refused behind any attach error. `None` for the ends `refusal` reads `None` for, except an end whose
+    /// unused clock or authority unwound as it dropped: it keeps the exit it had ahead of that drop here, as
+    /// [`Cause::Exit`], where it carried no cause.
     pub cause: Option<Cause>,
-    /// Whether a fresh first acquisition's refusal shows its bump acknowledged: the flip target the refusal
-    /// carries is past `E = 0`, or, for a refusal that carries no target, its check is one that follows the
-    /// acknowledged bump with the record as the bump wrote it (`fresh::Check::restarts`), as the coverage
-    /// refusals that park are. A bump of unknown reply and every refusal ahead of the bump read false, as does
+    /// Whether a fresh first acquisition's refusal shows the record bumped, which selects the restart's role for the
+    /// park: the flip target the refusal carries is past `E = 0`, or, for a refusal that carries no target, its check
+    /// is one that follows the acknowledged bump with the record as the bump wrote it (`fresh::Check::restarts`), as
+    /// the fence's refusals that park are. A `fresh::Check::Restart` reads true as well: its record already stood
+    /// past `E = 0` when the attempt read it, and the attempt sent no bump of its own. A bump of unknown reply and
+    /// every other refusal ahead of the bump read false, the page cap that the record checks refuse and the host
+    /// parks among them, as does
     /// every end of another sequence. Behind an acknowledged bump the records name the host for a restart. The
     /// fresh arm of single reach reads the refusal's recovery target in its place, the record as that sequence
     /// observed it, which a refusal ahead of the bump can carry past `E = 0` as well; `incarnation::begin`
@@ -404,6 +421,13 @@ pub struct Sources<'r, S: Store, L: WatermarkLog, R, K> {
 /// release is [`Release::Unconnected`]. [`Role::Retired`] ends with [`Exit::Retired`]; [`Role::Standby`] and
 /// [`Role::Unnamed`] return [`Recovery::Waits`] when the fencer never connected, and end [`Exit::Fault`] with its
 /// driver or table otherwise. A role or refusal that reaches no device step drops the connect closure uncalled.
+/// `clock` goes into the authority of the sequence's tenure, taken inside the sequence's unwind boundary on its
+/// success. Every end with no tenure drops it inside an unwind boundary, behind the sequence's mapping of its
+/// refusal and ahead of the fencer's release, and a connector that was never called is taken from the fencer
+/// and drops inside a boundary of its own. A drop of either that unwinds changes the end's exit to
+/// [`Rerun::Unwound`] and keeps its refusal, its cause and its device ([`Ended::cause`]), and a waiting role
+/// where either unwinds as it drops ends [`Rerun::Unwound`] with [`Release::Unconnected`] and no cause in the
+/// place of [`Recovery::Waits`].
 /// With a [`Reached`] of `Instance` or `Attached` reach, [`Role::Restart`] runs the single-reach restart sequence
 /// and [`Role::Fresh`] the single-reach fresh sequence, and `single_exit` maps each refusal to one [`Exit`]. The
 /// restart and fresh reservation sequences refuse shard records with `Instance` or `Attached` reach on their first
@@ -445,7 +469,7 @@ where
     if matches!(role, Role::Restart | Role::Fresh) && reached.single().is_some() {
         fencer = match deviceless(fencer, "a single-reach sequence") {
             Ok(fencer) => fencer,
-            Err(ended) => return Recovery::Ended(ended),
+            Err(ended) => return Recovery::Ended(discarded(clock, ended)),
         };
     }
     match role {
@@ -454,12 +478,21 @@ where
         Role::Retired | Role::Standby { .. } | Role::Unnamed => {}
     }
     let mut bumped = false;
+    // The clock stays in this frame until a sequence's success takes it for its authority, inside the sequence's
+    // unwind boundary. A sequence that refuses or unwinds leaves it here, for the guarded drop behind the record
+    // of its end: its drop never runs ahead of the refusal's mapping, and no unwind of a sequence passes it.
+    let mut clock = Some(clock);
+    // One arm runs one sequence, whose success maps once: the clock stands for that take.
+    let mut serving_clock = || {
+        let clock = clock.take();
+        clock.expect("one sequence's success takes the serving clock once")
+    };
     let sequence = match (role, reached.single()) {
         (Role::Restart, Some(single)) => contain(|| {
             inputs::single_restart(inputs, peers, single)
                 .run(client, &*local, &mut fencer)
                 .map(|(acquired, read)| {
-                    let taken = serving(inputs, clock, acquired.0);
+                    let taken = serving(inputs, serving_clock(), acquired.0);
                     Taken {
                         authority: enrolled(taken.authority, read.read()),
                         enrolled: Some(Enrollment::of(read)),
@@ -473,7 +506,7 @@ where
                 .run(client, local, &mut fencer)
                 .map(|(acquired, read)| {
                     let (authority, fencing) =
-                        ServingAuthority::activated(inputs.bounds(), clock, acquired.0);
+                        ServingAuthority::activated(inputs.bounds(), serving_clock(), acquired.0);
                     Taken {
                         authority: enrolled(authority, read.read()),
                         fencing,
@@ -490,7 +523,7 @@ where
         (Role::Restart, None) => contain(|| {
             inputs::restart(inputs, peers)
                 .run(client, &*local, &mut fencer)
-                .map(|restarted| serving(inputs, clock, restarted))
+                .map(|restarted| serving(inputs, serving_clock(), restarted))
                 .map_err(|refused| {
                     let class = RecoveryRefusal::from(&refused);
                     let cause = Cause::Restart(refused.check.clone());
@@ -502,7 +535,7 @@ where
                 .run(client, plane, local, &mut fencer, refusals)
                 .map(|activated| {
                     let (authority, fencing) =
-                        ServingAuthority::activated(inputs.bounds(), clock, activated);
+                        ServingAuthority::activated(inputs.bounds(), serving_clock(), activated);
                     Taken {
                         authority,
                         fencing,
@@ -512,8 +545,9 @@ where
                     }
                 })
                 .map_err(|refused| {
-                    // A refusal with no flip target takes the bump's state from its check: the coverage
-                    // refusals that park follow the acknowledged bump and carry no target.
+                    // A refusal with no flip target takes the bump's state from its check: the fence's
+                    // refusals that park follow the acknowledged bump and carry no target, and the page cap
+                    // that the record checks refuse parks ahead of the bump.
                     let restarts = refused.check.restarts();
                     bumped = refused.flip.map_or(restarts, |flip| flip.attempts > 0);
                     let class = RecoveryRefusal::from(&refused);
@@ -526,18 +560,42 @@ where
         (Role::Standby { .. } | Role::Unnamed, _) => {
             return match deviceless(fencer, "a waiting role") {
                 Ok(fencer) => {
-                    let _ = fencer.release();
-                    Recovery::Waits
+                    // A waiting role ends through no exit. Where the clock it never used or the connector that
+                    // was never called unwinds as it drops, that unwind is the role's end, with nothing
+                    // connected. The clock drops ahead of the fencer's release, and the connector inside a
+                    // boundary of its own.
+                    let sour = soured(clock);
+                    let (device, burst) = released(fencer);
+                    match sour || burst {
+                        false => Recovery::Waits,
+                        true => Recovery::Ended(Box::new(Ended {
+                            exit: Exit::Rerun(Rerun::Unwound),
+                            device,
+                            refusal: None,
+                            cause: None,
+                            bumped: false,
+                        })),
+                    }
                 }
-                Err(ended) => Recovery::Ended(ended),
+                Err(ended) => Recovery::Ended(discarded(clock, ended)),
             };
         }
     };
     // An unwound sequence resumes nothing; the fencer's release keeps every command it still owns.
     let acquired = sequence.unwrap_or(Err((Exit::Rerun(Rerun::Unwound), None)));
+    // No authority took the clock of an end with no tenure. It drops here, inside an unwind boundary, behind the
+    // sequence's mapping of its refusal and ahead of the fencer's release in `finish`, so that no unwind of that
+    // release passes a clock in this frame.
+    let sour = soured(clock);
     match finish(acquired, fencer, recovery) {
         Ok(tenure) => Recovery::Tenure(tenure),
-        Err(ended) => Recovery::Ended(Box::new(Ended { bumped, ..*ended })),
+        Err(ended) => {
+            let ended = Ended { bumped, ..*ended };
+            Recovery::Ended(match sour {
+                true => unwound(ended),
+                false => Box::new(ended),
+            })
+        }
     }
 }
 
@@ -547,7 +605,11 @@ where
 /// refused with the refusal the exit carries. A success whose fencer keeps a command, and an exit with no refusal,
 /// leave `recovery` as it is. The end's cause is the sequence's check, except that the attach error the fencer
 /// kept stands for a check that refused behind the failed connect and names no cause of its own: the ready step of
-/// a restart or a takeover, and the fresh path's host-ID step. An end with no refusal has no cause.
+/// a restart or a takeover, and the fresh path's host-ID step. An end with no refusal has no cause. The authority
+/// and the fencing of a success whose fencer kept a command drop here through `discarded`, behind the end that
+/// holds the fencer's table. A sequence that refused ahead of its connect never called its connector, which
+/// drops here inside an unwind boundary of its own (`released`): a drop that unwinds changes the end's exit to
+/// [`Rerun::Unwound`], and the refusal, its cause and the unconnected release stand.
 fn finish<'a, P, D, C>(
     acquired: Result<Taken, Unacquired>,
     fencer: Fencer<'a, P, D, C>,
@@ -559,7 +621,7 @@ where
     C: Connect<D>,
 {
     let arena = fencer.arena();
-    let (exit, device, refusal, cause) = match acquired {
+    match acquired {
         Ok(Taken {
             authority,
             fencing,
@@ -572,7 +634,7 @@ where
                     recovery.lineage();
                 }
                 recovery.complete();
-                return Ok(Box::new(Tenure {
+                Ok(Box::new(Tenure {
                     authority,
                     fencing,
                     disk,
@@ -580,17 +642,22 @@ where
                     lineage,
                     enrolled,
                     named,
-                }));
+                }))
             }
             // DEVICE-FAILURE-HOLD: the tenure's driver stays in custody, so its session drops with a hold.
-            device => (
-                Exit::Held {
-                    recovery: authority.session().target(),
-                },
-                device,
-                None,
-                None,
-            ),
+            // No tenure takes what the sequence built, so it drops here, inside an unwind boundary, with the
+            // released device in the end outside it.
+            device => {
+                let target = authority.session().target();
+                let held = Box::new(Ended {
+                    exit: Exit::Held { recovery: target },
+                    device,
+                    refusal: None,
+                    cause: None,
+                    bumped: false,
+                });
+                Err(discarded((authority, fencing, enrolled, named), held))
+            }
         },
         Err((exit, refused)) => {
             let (refusal, check) = refused.unzip();
@@ -609,16 +676,77 @@ where
             );
             let attach = fencer.refused_attach().filter(|_| unnamed).cloned();
             let cause = attach.map(|error| Cause::Open(OpenReason::Driver(error)));
-            (exit, fencer.release(), refusal, cause.or(check))
+            // A sequence that refused ahead of its connect never called its connector, which `released` drops
+            // inside a boundary of its own: an unwind of that drop changes the exit as the clock's does, and the
+            // refusal, its cause and the unconnected release stand.
+            let (device, burst) = released(fencer);
+            let ended = Ended {
+                exit,
+                device,
+                refusal,
+                cause: cause.or(check),
+                bumped: false,
+            };
+            Err(match burst {
+                true => unwound(ended),
+                false => Box::new(ended),
+            })
         }
-    };
-    Err(Box::new(Ended {
+    }
+}
+
+/// Releases `fencer` behind the drop of a connector that was never called. The connector is the caller's value,
+/// as the serving clock is, and its drop runs inside an unwind boundary of its own, apart from the clock's.
+/// Returns what the fencer released and whether that drop unwound.
+fn released<'a, P, D, C>(mut fencer: Fencer<'a, P, D, C>) -> (Release<'a, D>, bool)
+where
+    P: Platform,
+    D: Disk,
+    C: Connect<D>,
+{
+    let burst = soured(fencer.uncalled());
+    (fencer.release(), burst)
+}
+
+/// Drops what an end with no tenure leaves unused, inside an unwind boundary: the serving clock no authority
+/// took, or the authority and the fencing of a success whose fencer kept a command. `ended` stands outside the
+/// boundary with the device its fencer released, so that device reaches the caller's stop whatever the drop
+/// does (an incarnation ends through one exit). A drop that unwinds changes the end's exit to
+/// [`Rerun::Unwound`] and nothing else of it: the cause it carried stays, and an end that carried none keeps
+/// the exit it had as its cause, so the refused open reads as it does behind a drop that returns. The
+/// incarnation's phases pass the ends they build ahead of a sequence through it as well, with nothing connected.
+pub(super) fn discarded<'a, D: Disk, U>(unused: U, ended: Box<Ended<'a, D>>) -> Box<Ended<'a, D>> {
+    match soured(unused) {
+        true => unwound(*ended),
+        false => ended,
+    }
+}
+
+/// Drops `unused` inside an unwind boundary and returns whether that drop unwound: the first half of
+/// [`discarded`], for an end whose fencer is yet to be released. The clock drops ahead of that release, so no
+/// unwind of it passes a clock in the frame, and `released` drops a connector that was never called the same
+/// way.
+fn soured<U>(unused: U) -> bool {
+    contain(move || drop(unused)).is_err()
+}
+
+/// `ended` as an end whose unused value unwound as it dropped: the second half of [`discarded`]. The exit
+/// reads [`Rerun::Unwound`], and the cause is the one the end carried, or the exit it had.
+fn unwound<'a, D: Disk>(ended: Ended<'a, D>) -> Box<Ended<'a, D>> {
+    let Ended {
         exit,
         device,
         refusal,
         cause,
-        bumped: false,
-    }))
+        bumped,
+    } = ended;
+    Box::new(Ended {
+        cause: cause.or(Some(Cause::Exit(exit))),
+        exit: Exit::Rerun(Rerun::Unwound),
+        device,
+        refusal,
+        bumped,
+    })
 }
 
 /// A waiting role requires a deviceless fencer. If the fencer holds a device, `deviceless` returns the released
@@ -685,7 +813,11 @@ pub struct Signals<'w, W, N, T> {
 
 /// The standby arm and the unnamed arm of the recovery: holds a host the records name standby, or name in no role,
 /// through [`wait_with`], and calls `fencer` only inside a takeover, so a fencer that connects at its first
-/// command holds no device during the wait. Each view period, after the role read:
+/// command holds no device during the wait. A controller that the caller's stage attached ahead of the records,
+/// by the withheld attach (which resets and connects this host's own controller, with no host identifier, no
+/// reservation command and no read or write: the WITHHELD invariant of `storage::device::spdk::withheld`), is the
+/// caller's to quiesce to its proven stop ahead of the wait's
+/// first status. Each view period, after the role read:
 ///
 /// - `Role::Unnamed` or `Role::Standby`,
 ///   while the role read's volume record shows this host's live attach with no enrolled pair
@@ -730,7 +862,8 @@ pub struct Signals<'w, W, N, T> {
 /// publishes that read's status to `signals.status` before the period acts on it: phase `Standby`, the process id
 /// and incarnation `signals.run`, the shard record's `(g, owner, E)` as its target, no tenure, and an entry with no
 /// tenure and no serving state whose role is `Standby` while the volume read lists this host's enrolled pair for a live
-/// attach that binds this host's instance or none, on an active volume the shard record names active, and `Unrecorded`
+/// attach that binds this host's instance or none, on an active volume the shard record names active whose record
+/// names no other shard than the shard record's, and `Unrecorded`
 /// otherwise, with `named` and `volume_state` from the same records and every other field absent or unavailable. The
 /// arm waits out a view period in calls of `signals.period` bounded by the smaller of [`STATUS_US`] and half of
 /// `signals.window_us`, and by one microsecond at least. After each call that returns before the period passed, and
@@ -749,6 +882,13 @@ pub struct Signals<'w, W, N, T> {
 ///
 /// If `fencer` holds a device at entry, the arm returns that device with [`Exit::Fault`] before the first view
 /// period.
+///
+/// `clock` goes into the authority of a takeover's tenure. Every return with no tenure drops it inside an
+/// unwind boundary, ahead of the fencer's release, and a connector that was never called drops inside a
+/// boundary of its own: a drop of either that unwinds changes the exit of the end that holds what the fencer
+/// released to [`Rerun::Unwound`] and keeps its cause and its device ([`Ended::cause`]). An unwind of the
+/// caller's code inside the wait is caught at the wait's call: the clock and then the fencer, which holds no
+/// disk there, drop inside unwind boundaries, and the unwind goes on with its own payload.
 ///
 /// [`Takeover::nominated`]: crate::failover::takeover::Takeover::nominated
 /// [`Takeover::run`]: crate::failover::takeover::Takeover::run
@@ -778,7 +918,12 @@ where
     N: FnMut() -> Option<Revalidated>,
     T: FnMut() -> u64,
 {
-    let mut fencer = deviceless(fencer, "a waiting role")?;
+    // The fault's end holds the driver or the table the fencer released, so the clock no wait will use drops
+    // inside an unwind boundary ahead of the return.
+    let mut fencer = match deviceless(fencer, "a waiting role") {
+        Ok(fencer) => fencer,
+        Err(ended) => return Err(discarded(clock, ended)),
+    };
     let Signals {
         stop,
         mut period,
@@ -879,25 +1024,52 @@ where
             }
         }
     };
-    let acquired = match wait_with(
-        host,
-        (inputs.shard(), &holder),
-        client,
-        stop,
-        &mut wait,
-        act,
-    ) {
-        Ok(Ok(restarted)) => Ok(serving(inputs, clock, restarted)),
-        Ok(Err(refused)) => Err(refused),
-        Err(exit) => Err((exit, None)),
+    // The caller's code that the wait calls outside its boundary may unwind through this call: the view period,
+    // the witness clock, the persist step, a store request of the enrollment, the lookup a takeover asks. The
+    // clock would then drop in this frame as that unwind passes it, and the fencer with its connector that was
+    // never called, where a drop that unwinds is a second panic and aborts the process. So the unwind is caught
+    // with its payload kept, the clock and then the fencer are dropped, each inside an unwind boundary, and the
+    // same payload resumes; the fencer holds no disk on that path.
+    let waited = catch_unwind(AssertUnwindSafe(|| {
+        wait_with(
+            host,
+            (inputs.shard(), &holder),
+            client,
+            stop,
+            &mut wait,
+            act,
+        )
+    }));
+    let waited = match waited {
+        Ok(waited) => waited,
+        Err(payload) => {
+            let _ = contain(move || drop(clock));
+            let _ = contain(move || drop(fencer));
+            resume_unwind(payload)
+        }
     };
-    finish(acquired, fencer, recovery)
+    let unacquired = match waited {
+        Ok(Ok(restarted)) => {
+            return finish(Ok(serving(inputs, clock, restarted)), fencer, recovery);
+        }
+        Ok(Err(refused)) => refused,
+        Err(exit) => (exit, None),
+    };
+    // No authority took the clock. The end may hold the driver or the table the takeover's fencer released, so
+    // the clock drops inside an unwind boundary, and ahead of that release, whose uncalled connector drops inside
+    // a boundary of its own: the end reaches the caller's stop either way, and no unwind passes the clock.
+    let sour = soured(clock);
+    finish(Err(unacquired), fencer, recovery).map_err(|ended| match sour {
+        true => unwound(*ended),
+        false => ended,
+    })
 }
 
 /// The status a waiting host publishes for one view period's role read: phase `Standby` at the shard record's
 /// `(g, owner, E)` with no tenure, and an entry with no tenure and no serving state whose role is `Standby` while the
 /// volume read lists this host's enrolled pair for a live attach that binds this host's instance or none
-/// (INSTANCE-BOUND, `restart::enrolled`), on an active volume the shard record names active, and `Unrecorded`
+/// (INSTANCE-BOUND, `restart::enrolled`), on an active volume the shard record names active whose record names no
+/// other shard than the shard record's (HOLD-UNDER-NAMED-SHARD in `failover::flip`), and `Unrecorded`
 /// otherwise. The entry's `named` and `volume_state` come from the same two records, and every other field is
 /// absent or unavailable.
 pub(crate) fn standing(
@@ -1124,7 +1296,8 @@ fn serving(inputs: &Inputs, clock: Box<dyn ServingClock>, restarted: restart::Re
 enum Coverage {
     /// A page holds a later tenure's fence: the tenure is deposed.
     Deposed,
-    /// The refusal recurs on every rerun over the same pages, each of which would take another `E`.
+    /// The refusal recurs on every rerun over the same record and pages. A rerun whose refusal stands behind its
+    /// bump would take another `E` each time.
     Parks,
     /// The sequence's own split decides.
     Sequence,
@@ -1194,7 +1367,8 @@ fn split(refused: &restart::Refused) -> Exit {
 ///
 /// - a deposing or superseding record, and a coverage page a later tenure fenced, end `Deposed`;
 /// - a failed record read and a step-1 record of the restart rerun as `Rerun(Records)`;
-/// - the coverage refusals that recur on every rerun park as `Refused`;
+/// - the coverage refusals that recur on every rerun park as `Refused`, the page cap that the record checks refuse
+///   ahead of the bump among them;
 /// - every other refusal ends the incarnation as `Rerun(Unactivated)`, and the next role read finds the record's
 ///   current `E`.
 pub(super) fn fresh_exit(refused: &fresh::Refused, volume: VolumeId) -> Exit {
@@ -1218,6 +1392,8 @@ fn fresh_class(check: &fresh::Check, outer: &fresh::Check) -> Exit {
         F::Records(_) | F::Restart | F::Reach(_) => Exit::Rerun(Rerun::Records),
         F::Fence(withdraw) => fenced(FenceRefused::Fence(*withdraw)),
         F::Fencing(refusal) => fenced(FenceRefused::Fencing(*refusal)),
+        // The page cap the record checks refused is the fence's `PageCap` ahead of the bump, and parks as it does.
+        F::PageCap => fenced(FenceRefused::Fencing(FencingRefusal::PageCap)),
         F::UnresolvedPage { page } => fenced(FenceRefused::Unresolved { page: *page }),
         F::Unobserved
         | F::Volume(_)

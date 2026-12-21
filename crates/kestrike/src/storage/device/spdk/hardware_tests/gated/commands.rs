@@ -1,3 +1,7 @@
+macro_rules! unit_test {
+    ($($test:tt)*) => { $crate::command_unit_test! { $($test)* } };
+}
+
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
@@ -90,9 +94,11 @@ const NO_ROOT_SLOT_LANDED: &str = "root-slot-landed is no point of the network-d
 /// refusal more. Under the event arm the check judges the reading of a cycle that holds a state of the write
 /// path. A word of a crash's instant names no such state, and a start and an owner route it to the crash's
 /// reader; a check that read it as no instant would hold nothing, read no reading and let the cell's pass
-/// stand as the verdict of an event check. So the check refuses the word under the event arm. A crash
-/// exercise's check runs with the instant's word unset, or under the control arm, where the case reads no
-/// instant's word and prints the cell's verdict.
+/// stand as the verdict of an event check. So the check refuses the word under the event arm; under the
+/// control arm the case reads no instant's word and prints the cell's verdict. That rule of the word is
+/// `gated::commands::check`'s alone. A crash exercise's cycle is judged by `gated::crash::check`, which
+/// reads no instant's word and takes each interrupted start's instant from its `cell-armed.<ordinal>`
+/// record under either arm.
 ///
 /// # Errors
 ///
@@ -106,10 +112,11 @@ pub(super) fn judging(var: Var<'_>) -> Result<Option<Instant>, String> {
     }
 }
 
-/// The rule a gated check refuses a crash's instant by under the event arm.
-pub(super) const CRASH_AT_CHECK: &str = "a crash's instant names no state of the write path, and a check \
-    under the event arm judges a state's reading: it takes no pass on such a word; unset the word for a \
-    crash exercise's check, or run it under control";
+/// The rule `gated::commands::check` refuses a crash's instant by under the event arm.
+pub(super) const CRASH_AT_CHECK: &str = "a crash's instant names no state of the write path, and this \
+    check under the event arm judges a state's reading: it takes no pass on such a word; a crash \
+    exercise's cycle is judged by gated::crash::check, which reads no instant's word and takes each \
+    interrupted start's instant from its cell-armed.<ordinal> record under either arm";
 
 /// `arms` reads what the words of `var` arm beside the writes record of `dir`, for a command of `(run, cycle)`
 /// on the network-disk kind.
@@ -481,9 +488,11 @@ pub(crate) fn local_records<'r>(
 }
 
 /// The binding a gated tenure demands of the local record: the record's own, its attachment included, where
-/// the record reads and its instance and volume are the locked mappings file's; else the mappings file's
+/// the record decodes and its instance and volume are the locked mappings file's; else the mappings file's
 /// instance and volume, each empty where the file gives none, with an empty attachment, which no record holds.
-/// So the tenure compares a record's attachment with nothing but itself.
+/// So the tenure compares a record's attachment with nothing but itself. The record's binding is taken between
+/// its decode and the read of its refusal marker, so a record whose own marker is retained keeps its binding,
+/// and the tenure's local step refuses it as `Retained`.
 pub(crate) fn local_binding(lock: &crate::bind::OwnerLock) -> Binding {
     let mappings = lock.mappings().ok();
     let volume = (mappings
@@ -495,14 +504,18 @@ pub(crate) fn local_binding(lock: &crate::bind::OwnerLock) -> Binding {
         volume: volume.unwrap_or_default(),
         attachment: String::new(),
     };
-    match LocalSource::local(lock) {
-        Ok(record)
-            if (
-                record.binding().instance.as_str(),
-                record.binding().volume.as_str(),
-            ) == (mapped.instance.as_str(), mapped.volume.as_str()) =>
+    let stored = std::cell::RefCell::new(None);
+    // The read's answer decides nothing here: `live` sees each record that decodes, whatever its marker reads.
+    let _ = LocalSource::local_where(lock, &|record| {
+        *stored.borrow_mut() = Some(record.binding().clone());
+        Ok(())
+    });
+    match stored.into_inner() {
+        Some(binding)
+            if (binding.instance.as_str(), binding.volume.as_str())
+                == (mapped.instance.as_str(), mapped.volume.as_str()) =>
         {
-            record.binding().clone()
+            binding
         }
         _ => mapped,
     }
@@ -866,7 +879,8 @@ pub(super) fn recorded(base: &Base, ordinal: u64, armed: hold::Armed) -> Result<
 /// the layout it sized. Over a store that stands with another layout the arming is void: the gated owner
 /// tells its adapter the layout of the volume record its sizing read, and the hold then takes no write
 /// ([`Writes::laid`]). `park` runs once the hold stands: the owner's command passes the unit's, which
-/// returns only with the process's end. Every other arming, and a
+/// returns only with the process's end. Where the record armed a hold, it then states the regions that
+/// hold was armed by, in a line of its own behind its header ([`Writes::regioned`]). Every other arming, and a
 /// record over a shape that does not size, pass as they are: the owner's own sizing refuses that tenure.
 pub(super) fn holding(
     mut arming: Arming,
@@ -876,8 +890,12 @@ pub(super) fn holding(
 ) -> Arming {
     if let Arming::Recorded(writes) = &mut arming
         && let Ok(sized) = sizing::sized(shape, pattern, &BOUNDS)
+        && writes.arm(&sized.layout, park).is_some()
     {
-        writes.arm(&sized.layout, park);
+        // The record states the regions its hold was armed by, ahead of the tenure's first driver: a
+        // replay holds the hold to the write its state names by them. A line that does not sync has
+        // latched the record, and the tenure then passes no write on.
+        let _latched_where_unsynced = writes.regioned();
     }
     arming
 }
@@ -1055,8 +1073,9 @@ fn tenure(
     }
     if latched {
         told(format_args!(
-            "{WRITES} latched with no hold standing: the record lacks a line, or its hold's trip record \
-             did not publish"
+            "{WRITES} latched with no hold standing: the record lacks a line, its hold's trip record \
+             did not publish or was withdrawn behind a mark that did not come away, or a token was \
+             submitted again over a write whose submit unwound"
         ));
     }
     parted && served && !latched

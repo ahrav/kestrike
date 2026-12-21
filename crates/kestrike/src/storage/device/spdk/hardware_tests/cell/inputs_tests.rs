@@ -9,7 +9,7 @@ use std::path::Path;
 
 use super::binding::without_eni;
 use super::inputs::{Inputs, Reader, Workload};
-use super::measure::checked;
+use super::measure::cell_checked;
 use super::measure_tests::{WORKLOAD, on_low_cpus, variables};
 use super::owner_tests::Scratch;
 use super::phases::{Plan, five_phases};
@@ -46,10 +46,10 @@ pub(crate) fn given(
 
 pub(crate) fn refusal(whole: &HashMap<String, String>, changes: &[(&str, &str)]) -> Option<String> {
     let changed = given(whole, changes);
-    on_low_cpus(|| checked(&|name| changed.get(name).cloned().map(Into::into)).err())
+    on_low_cpus(|| cell_checked(&|name| changed.get(name).cloned().map(Into::into)).err())
 }
 
-/// `probed` runs `checked` on its own thread and waits up to ten seconds for its result. On timeout or channel disconnect, `probed` attempts a nonblocking writer open on `fifo` to unblock a waiting reader before panicking.
+/// On timeout or channel disconnect, `probed` attempts a nonblocking writer open on `fifo` to unblock a waiting reader before panicking.
 fn probed(
     whole: &HashMap<String, String>,
     changes: &[(&str, &str)],
@@ -70,12 +70,12 @@ fn probed(
                 .custom_flags(libc::O_NONBLOCK)
                 .open(fifo);
             drop(writer);
-            panic!("`checked` returned no result within ten seconds of {changes:?}");
+            panic!("`cell_checked` returned no result within ten seconds of {changes:?}");
         }
     }
 }
 
-/// Before state directory creation, `checked` reports which variable points to a FIFO or a file larger than 1 MiB.
+/// Before state directory creation, `cell_checked` reports which variable points to a FIFO or a file larger than 1 MiB.
 #[test]
 fn a_special_or_oversized_input_file_is_refused_before_any_effect() {
     let scratch = Scratch::new();
@@ -1420,7 +1420,8 @@ fn a_malformed_step_or_a_descriptor_that_is_no_pipe_end_of_its_side_is_refused_b
             // SAFETY: `F_SETFD` takes only the descriptor, command and flag arguments.
             assert_eq!(unsafe { libc::fcntl(number, libc::F_SETFD, 0) }, 0);
         }
-        let checked = on_low_cpus(|| checked(&|name| changed.get(name).cloned().map(Into::into)));
+        let checked =
+            on_low_cpus(|| cell_checked(&|name| changed.get(name).cloned().map(Into::into)));
         let checked = checked.unwrap_or_else(|why| panic!("{why}"));
         assert!(checked.step.is_some());
         for (number, on_pipe) in numbers.into_iter().zip([held_on(&go), held_on(&ready)]) {

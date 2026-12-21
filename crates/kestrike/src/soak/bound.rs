@@ -5,7 +5,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use super::output::said;
-use super::store::Opened;
+use super::store::{Hold, Locked, Opened};
 use super::{Closed, Ended, SMOKE, Soak, SoakConfig, SoakFailure};
 use crate::bind::{
     Host, Mappings, NvmeBinding, OwnerLock, authority_directory, private_canonical_outside_proc,
@@ -273,6 +273,23 @@ pub fn complain(line: impl std::fmt::Display) {
     let _ = said(std::io::stderr().as_fd(), &line, SMOKE.patience);
 }
 
+/// Writes `line` and its newline to `stream` as [`complain`] writes a line to standard error, within `patience`.
+/// The hardware cases reach the soak's bounded line writer through this entry.
+///
+/// # Errors
+///
+/// The write's own error; one of kind `TimedOut` where the write did not end within `patience`; and the error
+/// of a duplicate, of a writer thread or of a signal mask that could not be made. Behind any of them the line
+/// is not known to stand whole on the stream, and a line that timed out can still arrive.
+#[cfg(test)]
+pub(crate) fn complain_within(
+    stream: std::os::fd::BorrowedFd<'_>,
+    line: impl std::fmt::Display,
+    patience: Duration,
+) -> std::io::Result<()> {
+    said(stream, &line, patience)
+}
+
 const STAT_BYTES: u64 = 4096;
 
 /// The calling thread's CPU, field 39 of `/proc/thread-self/stat`. The read takes one byte beyond [`STAT_BYTES`] to
@@ -387,6 +404,7 @@ pub(super) fn storage_config(
         read_commands: SHAPE.read_commands,
         read_ahead: SHAPE.read_ahead,
         metadata_commands: SHAPE.metadata_commands,
+        write_join: SHAPE.write_join,
         metadata_retries: 4,
         clock: CLOCK,
         feed: FEED,
@@ -504,6 +522,8 @@ pub(super) fn storage_indexed<P: Platform>(
 /// default thread attributes carry no signal mask. A run whose mask call fails returns an error before it reads
 /// its inputs or takes its owner lock.
 ///
+/// The run takes its device claim behind its store and ahead of its storage, its arena and its environment ([`claimed`]), and its attach connects under that claim.
+///
 /// Before `storage.register()`, `shape_admitted` checks the attach against `SHAPE` ([`AttachShape::EBS`]). On refusal, the run returns an error prefixed with `attach shape: `.
 /// After `receipted` succeeds, `storage` calls `admit`, which requires `config.capacity > config.pressure + SHAPE.read_ops + 1`.
 /// `arena_with` maps 2 MiB hugepages on NUMA node 0. Its pools take 6,316,032 bytes with a reservation pool of two 4 KiB buffers, which rounds up to four hugepages.
@@ -511,7 +531,7 @@ pub fn soak_bound<W: Write>(
     mappings: &Path,
     config: SoakConfig,
     bound: BoundConfig,
-    receipt: impl FnOnce(&OwnerLock) -> Result<W, String>,
+    receipt: impl FnOnce(&Locked<'_>) -> Result<W, String>,
 ) -> Result<Option<(SoakFailure, Reach)>, String> {
     if !file_size_signal_blocked() {
         return Err(
@@ -527,6 +547,7 @@ pub fn soak_bound<W: Write>(
             .map_err(|error| format!("serving inputs: {error}"))?;
     let mut lock = owner_lock(mappings)?;
     let (receipt, (nvme, reach, opened, claim)) = receipted(&Host::system(), &mut lock, receipt)?;
+    let claim = claimed(&Host::system(), &nvme, claim)?;
     let Opened {
         session,
         mut client,
@@ -577,7 +598,7 @@ pub fn soak_bound<W: Write>(
             &metadata,
             registration,
             SPDK,
-            (limits, &nvme, claim),
+            (limits, &nvme, Some(claim)),
         )
     })
     .map_err(|error| format!("attach: {error}"))?;
@@ -611,15 +632,36 @@ pub(super) fn composed<'c>(
 
 pub(super) type StoreOpened = (NvmeBinding, Reach, Opened, Option<DeviceClaim>);
 
+/// The run's device claim, ahead of its environment: the claim the store's open took, or for a shared reach,
+/// whose open takes none, the claim of `nvme` taken now. Under the claim's device lock the PCI pair the host reads
+/// at the recorded address reads as the recorded pair, the environment's initialization is then given that
+/// address, and the run's attach connects under the same lock. A device that took the recorded address, or a lock
+/// held elsewhere, ends the run here, with no environment initialized.
+///
+/// # Errors
+///
+/// The claim's refusal, as the run's attach words it.
+pub(super) fn claimed(
+    host: &Host,
+    nvme: &NvmeBinding,
+    claim: Option<DeviceClaim>,
+) -> Result<DeviceClaim, String> {
+    match claim {
+        Some(claim) => Ok(claim),
+        None => DeviceClaim::acquire(host, nvme).map_err(|error| format!("attach: {error}")),
+    }
+}
+
 /// `receipted` reads the mappings under the lock once. When [`admitted`](super::policy::admitted) refuses the
 /// recorded volume, `receipted` returns the refusal before calling `receipt`, for any recorded instance and boot.
 /// After `receipt` returns `Ok`, `receipted` propagates any mappings read error or [`current`] error.
 pub(super) fn receipted<W>(
     host: &Host,
     lock: &mut OwnerLock,
-    receipt: impl FnOnce(&OwnerLock) -> Result<W, String>,
+    receipt: impl FnOnce(&Locked<'_>) -> Result<W, String>,
 ) -> Result<(W, StoreOpened), String> {
-    let read = lock
+    let locked = Locked::under(lock);
+    let read = locked
         .mappings()
         .map_err(|error| format!("mappings: {error:?}"));
     if let Ok(Mappings {
@@ -629,14 +671,26 @@ pub(super) fn receipted<W>(
         super::policy::admitted(nvme, super::store::reach(nvme))
             .map_err(|refused| refused.to_string())?;
     }
-    let receipt = receipt(lock)?;
+    let receipt = receipt(&locked)?;
+    let held = locked.into_store();
     let Recorded { nvme, .. } = current(host, read?)?;
-    Ok((receipt, store_opened(host, lock, nvme)?))
+    Ok((receipt, held_store(host, lock, held, nvme)?))
 }
 
+#[cfg(test)]
 pub(super) fn store_opened(
     host: &Host,
     lock: &mut OwnerLock,
+    nvme: NvmeBinding,
+) -> Result<StoreOpened, String> {
+    let held = Hold::take(lock);
+    held_store(host, lock, held, nvme)
+}
+
+fn held_store(
+    host: &Host,
+    lock: &mut OwnerLock,
+    held: Hold,
     nvme: NvmeBinding,
 ) -> Result<StoreOpened, String> {
     let reach = super::store::reach(&nvme);
@@ -645,7 +699,7 @@ pub(super) fn store_opened(
         .then(|| DeviceClaim::acquire(host, &nvme))
         .transpose()
         .map_err(|error| format!("attach: {error}"))?;
-    let opened = super::store::open(lock, &nvme)?;
+    let opened = super::store::open_held(lock, held, &nvme)?;
     Ok((nvme, reach, opened, claim))
 }
 
@@ -860,8 +914,8 @@ pub(super) fn drive<N: Native, P: Platform, W: Write>(
     )
 }
 
-/// Every failure after the controller attached, a mapping, verification or
-/// reservation-enable failure included, ends the run only after [`stop`] proved the
+/// Every failure after the controller attached, a refused sample of the controller and a
+/// mapping, verification or reservation-enable failure included, ends the run only after [`stop`] proved the
 /// controller disabled, because a read the volume issued and timed out may still write
 /// its buffer. The storage then drains to [`Finalization::Drained`], so an
 /// obligation the soak left behind fails the run. The run's outcome comes
@@ -915,14 +969,22 @@ pub(super) fn conclude(outcome: Outcome, drained: Result<(), String>) -> Outcome
     }
 }
 
+/// Samples the controller, then maps and verifies `registration` and enables `disk`'s reservation commands. The
+/// sample stands ahead of every step that leads to the run's first reservation command: a controller that does
+/// not read enabled and ready, or that reports a fatal status or the library's failure flag, is refused here,
+/// and the caller's stop then runs over a driver that issued no reservation command.
 fn ready<N: Native>(
     registration: &mut ArenaRegistration<'_>,
     disk: &mut SpdkDisk<'_, N>,
 ) -> Result<(), String> {
+    if !disk.reach_ready() {
+        return Err("controller: not ready, or it reports a fatal status".to_owned());
+    }
     connect::ready(registration, disk).map_err(|unready| match unready {
         Unready::Map(error) => format!("map: {error:?}"),
         Unready::Verify(error) => format!("verify: {error:?}"),
         Unready::Reservations(error) => format!("reservation DMA: {error:?}"),
+        Unready::Install(error) => format!("install: {error}"),
     })
 }
 

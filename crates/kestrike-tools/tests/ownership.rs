@@ -28,18 +28,13 @@ struct Layout {
 }
 
 impl Layout {
-    /// `new` follows symbolic links to resolve the scratch directory and checks the resolved path's
-    /// lineage with [`shared_directories`], against the process's real uid. It then creates the
-    /// layout's root with mode 0700 under a fresh name, restricting access to the shared entries to
-    /// the owner. On a name collision, `new` preserves the existing entry and tries the next name.
+    /// `new` takes the scratch directory as the test support's `judged` returns it: resolved, with
+    /// its lineage judged against the process's real uid. It holds that lineage to
+    /// [`foreign_toolchain_paths`] as well, and then creates the layout's root with mode 0700 under a
+    /// fresh name, restricting access to the shared entries to the owner. On a name collision, `new`
+    /// preserves the existing entry and tries the next name.
     fn new(name: &str) -> Self {
-        let scratch = fs::canonicalize(crate::scratch_support::scratch_root())
-            .expect("the scratch directory resolves");
-        let shared = shared_directories(&scratch).expect("the scratch lineage reads");
-        assert!(
-            shared.is_empty(),
-            "another user owns or can write {shared:?}; run the tests under a private directory"
-        );
+        let scratch = crate::scratch_support::judged(crate::scratch_support::scratch_root());
         let foreign = foreign_toolchain_paths(&scratch).expect("the scratch lineage reads");
         assert!(
             foreign.is_empty(),
