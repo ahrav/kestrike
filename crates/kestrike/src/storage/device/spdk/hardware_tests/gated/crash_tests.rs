@@ -9188,6 +9188,58 @@ fn a_reuse_record_that_states_every_range_covered_beside_other_bytes_or_a_furthe
     );
 }
 
+/// The reader of a reuse record takes each record that one pass over its exercise's keys writes. A pass over
+/// 200,000 keys lists each key it read, and that list alone renders in 1,288,891 bytes: 1,088,890 digits,
+/// 199,999 commas and two brackets, beyond `state::TEXT_LIMIT`. A pass whose every read missed names each key
+/// a second time. Both records, published as `reuse` publishes its tally, read back as they were published
+/// under an exercise of that count of keys. The bound follows the exercise: the same bytes under the cycle's
+/// own exercise of eight keys, which no pass over eight keys writes, are refused unread.
+#[test]
+fn a_reuse_record_of_a_pass_over_200_000_keys_reads_as_published_under_its_exercise_and_is_refused_under_one_of_eight_keys()
+ {
+    const PASS: u64 = 200_000;
+    let cycle = Cycle::new();
+    let (dir, base, name) = (cycle.dir(), cycle.base(), record_name("reuse", 2));
+    let wide = Exercise {
+        keys: PASS,
+        ..cycle.exercise.clone()
+    };
+    let keys: Vec<u64> = (0..PASS).collect();
+    assert_eq!(serde_json::to_string(&keys).unwrap().len(), 1_288_891);
+    let pass = |exact: u64, missed: &[u64]| -> Reused {
+        let record = json!({
+            "form": 1, "run": base.run, "cycle": base.cycle, "ordinal": 2, "earlier": 1,
+            "read": PASS, "keys": keys, "exact": exact, "other": [], "missed": missed,
+            "ranges": 0, "covered": 0,
+        });
+        serde_json::from_value(record).unwrap()
+    };
+    let passes = [
+        ("every read a hit", pass(PASS, &[])),
+        ("every read a miss", pass(0, &keys)),
+    ];
+    for (row, published) in passes {
+        let text = line(&published);
+        assert!(
+            text.len() > state::TEXT_LIMIT,
+            "{row}: {} bytes",
+            text.len()
+        );
+        state::publish(dir, &name, text.as_bytes()).unwrap();
+        let read = Reused::read(&wide, 2).map(|read| read.as_ref() == Some(&published));
+        assert_eq!(
+            read,
+            Ok(true),
+            "{row}: the record under an exercise of {PASS} keys"
+        );
+        assert_eq!(
+            Reused::read(&cycle.exercise, 2).map(|read| read.is_some()),
+            Err(format!("{name}: InvalidData")),
+            "{row}: the record under an exercise of {KEYS} keys"
+        );
+    }
+}
+
 #[test]
 fn two_interrupted_starts_under_one_session_are_no_result_and_under_two_sessions_each_keeps_its_debt()
  {
