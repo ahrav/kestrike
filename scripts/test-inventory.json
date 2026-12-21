@@ -4764,6 +4764,7 @@
             "storage::device::spdk::disk_tests::commands_are_refused_until_the_canary_passes",
             "storage::device::spdk::disk_tests::drained_reads_true_only_for_a_healthy_poll_below_its_effective_budget_that_delivers_everything",
             "storage::device::spdk::disk_tests::the_scripted_driver_s_word_reads_the_loss_a_refused_submit_latches_behind_its_stop",
+            "storage::device::spdk::hardware_tests::cell::shape_tests::a_record_s_optional_write_join_reaches_the_plan_and_the_attach_check_and_an_absent_one_reads_zero",
             "storage::device::spdk::outstanding_tests::a_report_only_timeout_retains_every_command_and_bounds_admission",
             "storage::device::spdk::outstanding_tests::a_rewritten_status_reaches_the_failed_terminal_unchanged",
             "storage::device::spdk::reach_tests::a_fatal_status_or_a_set_failure_flag_beside_enable_and_ready_leaves_no_statement_no_fence_and_no_admission",
