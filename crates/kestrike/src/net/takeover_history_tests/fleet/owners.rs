@@ -1299,9 +1299,9 @@ pub(super) fn follows(met: Option<(Host, Option<Host>)>, host: Host, own: bool) 
 }
 
 /// The shard-record writes a takeover period's store client made, each with whether its reply was an acknowledged
-/// `Committed`, in order.
+/// `Committed` and the record its value decodes as, in order.
 #[derive(Default)]
-pub(crate) struct Acked(RefCell<Vec<(crate::net::ownership::Shard, bool)>>);
+pub(crate) struct Acked(RefCell<Vec<(crate::net::ownership::Shard, bool, Option<ShardRecord>)>>);
 
 impl Acked {
     /// The shard-record writes the period issued, whatever their replies.
@@ -1312,8 +1312,20 @@ impl Acked {
     /// Whether the last write of `shard`'s record had an acknowledged `Committed` reply.
     pub(super) fn last_acknowledged(&self, shard: crate::net::ownership::Shard) -> bool {
         let writes = self.0.borrow();
-        let last = writes.iter().rev().find(|(of, _)| *of == shard);
-        last.is_some_and(|(_, acknowledged)| *acknowledged)
+        let last = writes.iter().rev().find(|(of, ..)| *of == shard);
+        last.is_some_and(|(_, acknowledged, _)| *acknowledged)
+    }
+
+    /// The record the period's last write of `shard`'s record carried, with whether its reply was an acknowledged
+    /// `Committed`: `None` for a period that issued no such write, and for a last write whose value decodes as no
+    /// shard record.
+    pub(super) fn last_written(
+        &self,
+        shard: crate::net::ownership::Shard,
+    ) -> Option<(ShardRecord, bool)> {
+        let writes = self.0.borrow();
+        let last = writes.iter().rev().find(|(of, ..)| *of == shard)?;
+        last.2.map(|record| (record, last.1))
     }
 }
 
@@ -1340,7 +1352,10 @@ impl<S: Store> Store for AckLogged<'_, S> {
         let outcome = self.inner.write(key, write);
         if let crate::storage::store::Key::Shard(shard) = key {
             let committed = matches!(outcome, crate::storage::store::Outcome::Committed(_));
-            self.log.0.borrow_mut().push((*shard, committed));
+            let (crate::storage::store::Write::Create(value)
+            | crate::storage::store::Write::Exact { value, .. }) = write;
+            let record = ShardRecord::decode(value).ok();
+            self.log.0.borrow_mut().push((*shard, committed, record));
         }
         outcome
     }

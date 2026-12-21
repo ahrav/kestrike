@@ -601,8 +601,14 @@ fn lane_refusal(refusal: Refusal) -> Refused {
     }
 }
 
-pub(super) fn admission_refusals(checkout: &Checkout<'_>) -> Result<Vec<Refused>, Fault> {
-    let (refusals, _) = checkout.admission()?;
+/// `admission_refusals` is the refusals of the admission of `checkout`, whose census stages
+/// its files under `root`: the process's temporary directory for a lane's command, and the
+/// directory that the command `row` checked for its run.
+pub(super) fn admission_refusals(
+    checkout: &Checkout<'_>,
+    root: &Path,
+) -> Result<Vec<Refused>, Fault> {
+    let (refusals, _) = checkout.admission(root)?;
     Ok(refusals.into_iter().map(lane_refusal).collect())
 }
 
@@ -677,7 +683,7 @@ pub(super) fn lane_command(top: &Path, values: &Values, environ: &Environ) -> Ou
         let admission = if command == "receipt" {
             Vec::new()
         } else {
-            admission_refusals(&checkout)?
+            admission_refusals(&checkout, &std::env::temp_dir())?
         };
         let revision = match values
             .get("--revision")
