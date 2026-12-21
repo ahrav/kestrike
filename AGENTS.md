@@ -87,10 +87,16 @@ block device.
   that define their own `unit_test!` to its lists of them, holds `host` to
   `failover_unit` by the one `unit_test!` of its `mod.rs`, with no module
   that defines its own, refuses a name of `storage` that `storage_unit` or
-  `cell_unit` builds and each path of `host` in a line of the lane script outside its
+  `cell_unit` builds and a path of `host`, in a line of the lane script outside its
   comment (a documentation case's filter behind `--doc` and a counted entry of
   the lane's list of documentation cases are read as none) and in a string of
-  the keyops driver, and requires in
+  the keyops driver, where no target that the name's command selects builds it,
+  and a name that the library's target keeps where its command does not select
+  that target: it takes the package and the targets of that command from a
+  `cargo test` command written out on the line or from its table of the
+  script's declarations, reads a command that names no target as one of the
+  library's target alone, passes a name on a command of another package, and
+  refuses a path that neither form explains, and requires in
   the inventory's entries of `storage_unit`, `failover_unit`, `net_unit` and `cell_unit`
   each test of that target a `workspace` record cites; the pre-push hook
   starts it for a change at or under
