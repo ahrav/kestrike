@@ -1595,6 +1595,13 @@ fn reset_order(
 /// that lasts of the file, so it keeps no plan, and the look goes on as over a watermark that keeps no
 /// refusal of its own.
 ///
+/// The watermark's writer stages under one exact name, which the directory resolves, so the look resolves
+/// that name through the held directory as well. Where it resolves to an entry that the listing does not
+/// hold under that name, as on a directory that equates names by a rule the look's scan does not read, the
+/// writer's link of its staging name meets that entry and the plan is refused; so it is where that look
+/// fails otherwise than by finding nothing. The entry is told by its device and inode alone: the look claims
+/// nothing of a directory's rule of equal names.
+///
 /// The look writes nothing: it seeds no watermark, runs no open of a client and creates or bumps
 /// no record. The page is judged as the store's load and the client's check of a page it finds judge it,
 /// through `store`; `watermark` is the device and inode the watermark's name resolved to.
@@ -1610,6 +1617,7 @@ fn unguarded(
     stored: (&[String], &[(u64, u64)]),
     recorded: &[(std::ffi::OsString, (u64, u64))],
 ) -> Result<(), String> {
+    use crate::bind::record_step::{RecordStep, step};
     use crate::failover::records::{CoveragePage, Record};
 
     /// Whether `name`, an entry of the store directory, is a staging entry of the watermark's that the sweep
@@ -1682,6 +1690,31 @@ fn unguarded(
         return Err(format!(
             "soak store: with no shard record the next open refuses this store for the staging entry {name:?} of its watermark, which the sweep of that open keeps; {stopped}: remove that entry, with no owner started over the store meanwhile, and run the reset again"
         ));
+    }
+    // The watermark's exact staging name, looked up through the held directory as the reset looks up the two
+    // names the next open reads. A directory can resolve that name to an entry it lists under another
+    // spelling, by a rule of equal names that the scan above does not read, and the writer's link of its
+    // staging name then meets that entry. The entry the name resolves to is told by its device and inode.
+    let staging = format!("watermark{STAGING_SUFFIX}");
+    match step(RecordStep::Probe, || {
+        std::fs::symlink_metadata(store.dir.at(&staging))
+    }) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Ok(entry) => {
+            let file = (entry.dev(), entry.ino());
+            let (names, listed) = stored;
+            let exact = |(name, entry): (&String, &(u64, u64))| *name == staging && *entry == file;
+            if !names.iter().zip(listed).any(exact) {
+                return Err(format!(
+                    "soak store: with no shard record the staging name {staging:?} of the watermark resolves to an entry that the store directory lists under no such name, over which the next open cannot stage a record of the watermark; {stopped}: remove that entry, with no owner started over the store meanwhile, and run the reset again"
+                ));
+            }
+        }
+        Err(error) => {
+            return Err(format!(
+                "soak store: the staging name {staging:?} of the watermark cannot be looked up in the store directory, and nothing is removed: {error}"
+            ));
+        }
     }
     let path = store.path(&Key::Page(shard, 0));
     let refused = match store.load(&path) {

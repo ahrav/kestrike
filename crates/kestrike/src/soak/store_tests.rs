@@ -4387,6 +4387,67 @@ fn the_reset_s_look_judges_a_staging_entry_of_the_watermark_as_the_sweep_of_an_o
     }
 }
 
+/// The watermark's writer stages under one exact name, which the directory resolves. A directory that
+/// equates names by a rule the look's scan does not read, as one that folds case beyond ASCII does, can
+/// resolve that name to an entry it lists under another spelling, which the scan takes for no staging entry
+/// of the log's. The reset looks the exact staging name up, through the step by which it looks up the store's
+/// two names, and refuses the plan where the name resolves to an entry the listing does not hold under it,
+/// and where the look fails otherwise than by finding nothing. This case has no such directory. It lists an
+/// entry under a spelling with the Kelvin sign and, as the look is reached, links the exact staging name to
+/// that entry's file, so the name resolves to a listed file that the listing holds under the other spelling
+/// alone. The reset reaches no removal and every entry stands. Where the staging name links nothing the entry
+/// under the other spelling guards nothing, and the reset completes.
+#[test]
+fn a_reset_refuses_a_plan_where_the_watermark_s_staging_name_resolves_to_no_entry_listed_under_it()
+{
+    let (state, mut lock) = shardless("reset-plan-alias");
+    let store = state.join(STORE_DIR);
+    fs::write(state.join("authority"), b"a local record").unwrap();
+    let alias = "watermar\u{212a}.tmp";
+    staged(&store.join(alias), b"a cut watermark");
+    let stood = [names(&store), names(&state)];
+    // The look at the staging name is the reset's third: the two ahead of it read the store's two names.
+    let (listed, exact) = (store.join(alias), store.join("watermark.tmp"));
+    let mut looks = 0;
+    let observe = move |step| {
+        looks += usize::from(step == RecordStep::Probe);
+        if step == RecordStep::Probe && looks == 3 {
+            fs::hard_link(&listed, &exact).unwrap();
+        }
+    };
+    let (ended, reached) = scripted_run(&[], observe, || emptied(&mut lock, &[]));
+    let ended = ended.unwrap_err();
+    assert!(
+        ended.contains("the staging name \"watermark.tmp\" of the watermark resolves to an entry that the store directory lists under no such name")
+            && ended.contains("so nothing is removed"),
+        "{ended}"
+    );
+    let removal = |reached: &[(RecordStep, Option<Scripted>)]| {
+        reached.iter().any(|(step, _)| *step == RecordStep::Unlink)
+    };
+    assert!(!removal(&reached), "the refused plan reached no removal");
+    fs::remove_file(store.join("watermark.tmp")).unwrap();
+    assert_eq!([names(&store), names(&state)], stood, "every entry stands");
+    let (probe, unread) = (RecordStep::Probe, Scripted::Errno(libc::EIO));
+    let unread = [
+        (probe, Scripted::Pass),
+        (probe, Scripted::Pass),
+        (probe, unread),
+    ];
+    let (ended, reached) = scripted_run(&unread, |_| {}, || emptied(&mut lock, &[]));
+    let ended = ended.unwrap_err();
+    assert!(
+        ended.starts_with("soak store: the staging name \"watermark.tmp\" of the watermark cannot be looked up in the store directory, and nothing is removed"),
+        "{ended}"
+    );
+    assert!(!removal(&reached), "the failed look reached no removal");
+    assert_eq!([names(&store), names(&state)], stood, "every entry stands");
+    assert_eq!(emptied(&mut lock, &[]), Ok(3), "the reset completes");
+    assert_eq!(names(&store), [""; 0]);
+    drop(lock);
+    remove(&state);
+}
+
 /// The reset looks the store's two names up ahead of its first removal, and a look that does not tell the
 /// entry ends it with every entry as it stood: a look at the shard record's name or at the watermark's that
 /// fails otherwise than by finding nothing, and a name that resolves to an entry the listing did not hold,
