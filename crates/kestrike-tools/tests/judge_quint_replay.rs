@@ -167,8 +167,8 @@ const APART: &str = "KESTRIKE_TOOLS_JUDGE_QUINT_REPLAY_APART";
 const CASE: Duration = Duration::from_secs(3600);
 
 const REGISTRY: &str = "verification/quint/expected.json";
-const REGISTRY_SHA256: &str = "bf61a99097a9a63dccbe5c12b2e9fa8076a46b3b2bfa354b7175f4d58dd3f294";
-const ENTRIES_SHA256: &str = "6ab44d29490a60c4158ecc01928fbb8e58125d243e02bb49351b086a8f06d5fa";
+const REGISTRY_SHA256: &str = "69fa149a902c3e443e55b3a9179be5e51b33656d76741cbaae8f01836350c70b";
+const ENTRIES_SHA256: &str = "029565fb065d13053a84652716c03142dfb4e91775cecdea580e81f8990f019e";
 /// `LOSS_MODEL` is the loss model's path and the blob it held in the tree the rows were recorded
 /// from, where it stood beside the paths of `over`.
 const LOSS_MODEL: (&str, &str) = ("quint/loss.qnt", "5f3e877efa59bdb0665177218468ee5906710bfe");
@@ -176,12 +176,35 @@ const LOSS_MODEL: (&str, &str) = ("quint/loss.qnt", "5f3e877efa59bdb066517721846
 /// text with the declarations of `crates/kestrike-tools/src/quint_check/loss.rs` entered by hand.
 const LOSS_CHECK: (&str, &str) = (
     "quint/loss_check.py",
-    "98a5219eb045480bd68a43bd3d16eaefdd9c9cc9",
+    "69c0178b990214c39a586671efd6795fcdeaef42",
 );
 /// `LOSS_TRACES` is the directory of the loss model's traces and their count in that tree.
 const LOSS_TRACES: (&str, usize) = ("crates/kestrike/src/failover/loss_replay_fixtures", 118);
+/// `WATCHDOG_MODEL` pins the watchdog model's path and its Git blob id in the tree that produced
+/// the recorded rows.
+const WATCHDOG_MODEL: (&str, &str) = (
+    "quint/watchdog.qnt",
+    "76873b88e32a582ee74a9b265feea7cbe1fb9e0c",
+);
+/// `WATCHDOG_CHECK` pins the watchdog check program's path and its Git blob id in the tree that
+/// produced the recorded rows. The pinned program combines the base commit's text with the
+/// outcome that `crates/kestrike-tools/src/quint_check/watchdog.rs` specifies for
+/// `watchdog-run-disarm-then-rearm`.
+const WATCHDOG_CHECK: (&str, &str) = (
+    "quint/watchdog_check.py",
+    "e491ed9b9625f644b940f4b9d7ef3012a08eff6b",
+);
+/// `SESSION_MODEL` pins the session model's path and its Git blob id in the tree that produced the
+/// recorded rows.
+const SESSION_MODEL: (&str, &str) = (
+    "quint/session.qnt",
+    "1f9be188ed7f3906c001d8d31a7858a497e6644c",
+);
+/// `SESSION_RUNNER` pins the runner's path and its Git blob id in the tree that produced the
+/// recorded rows.
+const SESSION_RUNNER: (&str, &str) = ("quint/check.py", "230d4d0529bf55b8725792539aa968c8ade51fa6");
 const RECORDED: &str = "tests/judge_quint_replay_recorded.json";
-const RECORDED_SHA256: &str = "80a9e78ecedcf2830c4cefcceb8d336b09e518e6c7c02b3028cd4aa0b5126997";
+const RECORDED_SHA256: &str = "b09ba38a31e11218fbfd0d4fe47ba21db2a10e709811605ad5e5af5e058f7f5e";
 
 const START: &str = "KESTRIKE_TOOLS_JUDGE_QUINT_REPLAY_START_";
 
@@ -538,6 +561,10 @@ fn invocation(
     let (model, model_blob) = LOSS_MODEL;
     let (check, check_blob) = LOSS_CHECK;
     let (traces, count) = LOSS_TRACES;
+    let (watchdog, watchdog_blob) = WATCHDOG_MODEL;
+    let (watchdog_check, watchdog_check_blob) = WATCHDOG_CHECK;
+    let (session, session_blob) = SESSION_MODEL;
+    let (runner, runner_blob) = SESSION_RUNNER;
     format!(
         "1. A new checkout TREE at the base {base}. \
          2. In TREE, `git restore --source {over} --worktree -- {paths}`, then, for each path of \
@@ -550,13 +577,24 @@ fn invocation(
          the loss family's files, which the head's note states: {model} and each of the {count} \
          traces of {traces} written as the commit that holds these rows holds them, and at \
          {check} the base's text with the declarations of \
-         crates/kestrike-tools/src/quint_check/loss.rs entered by hand. \
+         crates/kestrike-tools/src/quint_check/loss.rs entered by hand. Then the watchdog \
+         family's files, which the head's note states: {watchdog} written as the commit that \
+         holds these rows holds it, and at {watchdog_check} the base's text with the outcome of \
+         the directed run watchdog-run-disarm-then-rearm of \
+         crates/kestrike-tools/src/quint_check/watchdog.rs entered by hand. Then the session \
+         family's files, which the head's note states: {session} written as the commit that holds \
+         these rows holds it, and at {runner} the base's text with the mutation of \
+         mutant-ready-skips-pending of crates/kestrike-tools/src/quint_check/session_cases.rs \
+         entered by hand. \
          3. The check of the tree the rows come from, in TREE: `git rev-parse HEAD` prints the \
          base; `git status --porcelain --untracked-files=all` prints the line ` M PATH` for \
-         {registry}, for each path of over.paths, for {model}, for {check} and for each of the \
-         {count} traces of {traces}, and no other line; `git hash-object PATH` gives the blob \
-         over.blobs names for each path: {pinned}, and for the loss family's two: {model} \
-         {model_blob}, {check} {check_blob}; `sha256sum {registry}` gives {sha256}. \
+         {registry}, for each path of over.paths, for {model}, for {check}, for each of the \
+         {count} traces of {traces}, for {watchdog}, for {watchdog_check}, for {session} and for \
+         {runner}, and no other line; `git hash-object PATH` gives the blob over.blobs names for \
+         each path: {pinned}, for the loss family's two: {model} {model_blob}, {check} \
+         {check_blob}, for the watchdog family's two: {watchdog} {watchdog_blob}, \
+         {watchdog_check} {watchdog_check_blob}, and for the session family's two: {session} \
+         {session_blob}, {runner} {runner_blob}; `sha256sum {registry}` gives {sha256}. \
          4. At the top of TREE, `LC_ALL=C.UTF-8 python3 -I -B -c \"$LIFTED\" \"$PROGRAM\" {base}`, \
          its standard output written to a new file outside TREE, with PROGRAM the text under \
          program and LIFTED that text with its one line `{CLEAN}` replaced by the line `pass`: \

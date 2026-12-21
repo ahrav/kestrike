@@ -77,6 +77,7 @@ fn received(status: &Status) -> Status {
 
 #[test]
 fn a_serving_status_carries_the_entry_the_owner_builds_over_the_duties_values() {
+    use crate::failover::report::alarm_tests::{fired_on_entries, window_of};
     staged_over(warm_volume_certified(0), |mut stage| {
         let link = leaked();
         let mut duties = linked_duties(&stage, link);
@@ -182,6 +183,19 @@ fn a_serving_status_carries_the_entry_the_owner_builds_over_the_duties_values() 
         );
         let periods = published.len();
         assert!(periods >= 2, "one status per period: {periods}");
+        // The host agent seals this entry with the status's phase and exit label. So sealed, it is an entry
+        // `owner-stalled` reads: an owner's in phase `serving`, with a served count at its tenure. Held at one
+        // count for a baseline report and the row's window it fires the row once, and one report earlier it
+        // raises nothing.
+        let sealed = VolumeEntry {
+            phase: Some(status.phase),
+            ended: status.ended,
+            ..entry
+        };
+        let window = window_of("owner-stalled");
+        let flat = vec![sealed; window + 1];
+        assert_eq!(fired_on_entries("owner-stalled", &flat), 1);
+        assert_eq!(fired_on_entries("owner-stalled", &flat[..window]), 0);
     });
 }
 

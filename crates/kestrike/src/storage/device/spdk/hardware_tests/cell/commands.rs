@@ -77,6 +77,37 @@ const PASSED: [&str; 10] = [
 pub(crate) type Var<'v> = &'v dyn Fn(&str) -> Option<std::ffi::OsString>;
 pub(crate) type Publish<'p> = &'p mut dyn FnMut(&Path, &str, &[u8], Put) -> std::io::Result<()>;
 
+/// The sixth argument of [`checked`]: the caller's publisher of the check report, or none, and for a caller
+/// that publishes a report behind its own judgment the place where `checked` leaves the ledger's hold. An
+/// `Option` of a [`Publish`] is a seam that keeps no hold: for a caller that hands `None` or
+/// `Some(publisher)` the ledger's lock is let go as `checked` returns.
+pub(crate) struct Seam<'p> {
+    publisher: Option<Publish<'p>>,
+    kept: Option<&'p mut Option<(Ledger, Book)>>,
+}
+
+impl<'p> From<Option<Publish<'p>>> for Seam<'p> {
+    fn from(publisher: Option<Publish<'p>>) -> Self {
+        let kept = None;
+        Self { publisher, kept }
+    }
+}
+
+impl<'p> Seam<'p> {
+    /// The seam of a caller that publishes the report under the ledger's lock: `checked` hands `publisher` the
+    /// report and, where it exits 0, leaves in `kept` the ledger as it read it under the lock, ahead of its
+    /// judgment, with the `Book` that holds that lock. The rows that the judgment itself appended, one for
+    /// each refill that its owner acknowledged, stand in the file and not in that ledger. The lock is the
+    /// caller's from there: no other command opens the ledger until the caller drops the `Book`. Where
+    /// `checked` exits above 0 it leaves `kept` as it stood and lets the lock go as it returns. The crash
+    /// exercise's `check` is the one caller, and it compiles in tests alone.
+    #[cfg(test)]
+    pub(crate) fn keeping(publisher: Publish<'p>, kept: &'p mut Option<(Ledger, Book)>) -> Self {
+        let (publisher, kept) = (Some(publisher), Some(kept));
+        Self { publisher, kept }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Put {
     /// The write renames the record into place, as `state::publish` does.
@@ -3144,7 +3175,7 @@ pub(crate) fn checked_held<C: Call>(
         Err(reason) => return usage(&reason),
     };
     exercise.base.state = pinned(&held);
-    let exit = checked(&exercise, seen, seams, clock, out);
+    let exit = checked(&exercise, seen, seams, clock, out, None);
     drop(held);
     exit
 }
@@ -3238,7 +3269,21 @@ pub(crate) fn check_report(
     format!("{value}\n")
 }
 
-pub(crate) fn checked<C: Call>(
+/// `checked` judges the last start of the exercise's state directory and prints `RESULT` and `CLOCK`.
+///
+/// Where its judgment ends it publishes the report `cell-check.<ordinal>` once, ahead of `RESULT`. With no
+/// `publisher` it writes the report under that name in the state directory. A caller whose own rules judge the
+/// cycle further hands a `publisher`: `checked` then writes no entry under that name and hands the publisher
+/// the state directory, the record's name and the same bytes at that place, as a replacing write, so the caller
+/// holds the one copy of this check's report and decides what stands under the final name. `RESULT` and `CLOCK`
+/// go to `out` behind the publication's answer, so such a caller holds `out` back until its own judgment ends.
+/// A publication that fails, the check's own or the publisher's, exits 1 with the refusal `the check report:`
+/// and no `RESULT`. A publisher serves the one call it is handed to.
+///
+/// The check holds the ledger's lock from its read of the ledger to its return, so its own publication runs
+/// under that lock. A caller that publishes a report behind the check's return hands a [`Seam::keeping`] and
+/// takes the lock over with the ledger, so that its publication runs under the same hold.
+pub(crate) fn checked<'p, C: Call>(
     exercise: &Exercise,
     seen: &Seen,
     (listening, connect): (
@@ -3247,7 +3292,9 @@ pub(crate) fn checked<C: Call>(
     ),
     clock: &mut dyn FnMut() -> Option<u64>,
     out: &mut impl Write,
+    publisher: impl Into<Seam<'p>>,
 ) -> i32 {
+    let Seam { publisher, kept } = publisher.into();
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
     let taken = outside_state(&base.state, &inputs(exercise)).and_then(|()| {
         reserved(&base.state, "check", CHECK_RESERVE)?;
@@ -3313,11 +3360,18 @@ pub(crate) fn checked<C: Call>(
         },
     };
     let call = call.as_mut().map(|call| call as &mut dyn Call);
+    let read = kept.is_some().then(|| ledger.clone());
     match super::exercise::judged_under(&scene, (ledger, &mut book), call, clock, exercise.arm) {
         Ok((result, unanswered)) => {
             let report = check_report(exercise, last, &result, unanswered);
-            if let Err(error) = state::publish(dir, &record_name("check", last), report.as_bytes())
-            {
+            let published = match publisher {
+                Some(publish) => {
+                    let name = record_name("check", last);
+                    publish(dir, &name, report.as_bytes(), Put::Replacing)
+                }
+                None => state::publish(dir, &record_name("check", last), report.as_bytes()),
+            };
+            if let Err(error) = published {
                 return failed(&format!("the check report: {:?}", error.kind()));
             }
             let clock = serde_json::json!({
@@ -3328,7 +3382,12 @@ pub(crate) fn checked<C: Call>(
             let written = tagged(out, "RESULT", &result.to_string())
                 .and_then(|()| tagged(out, "CLOCK", &clock.to_string()));
             match written {
-                Ok(()) => 0,
+                Ok(()) => {
+                    if let (Some(kept), Some(read)) = (kept, read) {
+                        *kept = Some((read, book));
+                    }
+                    0
+                }
                 Err(error) => failed(&format!("standard output: {:?}", error.kind())),
             }
         }
