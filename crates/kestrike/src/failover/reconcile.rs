@@ -861,10 +861,13 @@ pub enum ReconcileError {
     Settle(SettleError),
     /// The step ends before any write when the shard read shows `Instance` or `Attached` reach.
     SingleReach,
-    /// A step needs the volume record to name the shard it was given, and the record does not. A retirement step
-    /// and [`Reconciler::add_spare`] refuse a record that names another shard or none (RETIRE-UNDER-NAMED-SHARD,
-    /// NAME-UNDER-NAMED-SHARD); a flip refuses a spare whose record names another shard or none, and a displaced
-    /// volume whose record names another shard.
+    /// A step refuses the volume record it read for the shard that record names, or for naming none. A retirement
+    /// step and [`Reconciler::add_spare`] refuse a record that names another shard than the one they were given
+    /// or none (RETIRE-UNDER-NAMED-SHARD, NAME-UNDER-NAMED-SHARD); a flip refuses a spare whose record names another
+    /// shard or none, and a displaced volume whose record names another shard; the steps on an attach entry of the
+    /// active volume ([`Reconciler::end_attach`], [`Reconciler::end_attach_bound`], [`Reconciler::detachable`],
+    /// [`Reconciler::relisted`] and [`Reconciler::release_attach`]) refuse a record that names another shard
+    /// (HOLD-UNDER-NAMED-SHARD in [`flip`](crate::failover::flip)).
     /// The step wrote nothing; for [`Reconciler::flip_for`], nothing in the round that refused.
     ForeignVolume,
     /// `Unlisted` indicates that [`Provider::read_volume`] returned incomplete information about the volume's
