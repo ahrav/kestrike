@@ -453,6 +453,102 @@ Several procedures change the fleet directory file `{directory_file}` (a host's
   succession refusal) or `Directory` (a failed check), and the journal names the
   check; restore the previous content at a version above both and stop.
 
+## Starting the commands from a unit or a script
+
+A unit file, a configuration manager or a boot script has an exit status and a
+line to go by. This section states what each shipped command gives such a
+program. [RB-bind-volume](RB-bind-volume.md) governs a bind of a volume: its
+steps 1 and 2 are reads a person makes ahead of the bind.
+
+### What a status says
+
+| Command | 0 | 1 | 2 | Other |
+| --- | --- | --- | --- | --- |
+| `kestrike-bind`, a bind and a release | `bound ...` or `released` on standard output | every other refusal and failure, one line on standard error | the command's words, with the usage line | none |
+| `kestrike-soak` | the soak drained with no failure | a recorded failure, or inconclusive | the inputs, the mappings file, the state directory, the store, the device claim, a stop or teardown error | none |
+| the device acceptance mode | `verdict=accepted` | `verdict=refused`, on standard output | the inputs, the mappings file | 3: the report could not be printed |
+| the client's `serve` | the start reported ready and its stop met the start's rule | every other end of a start | the command's words | none |
+| `kestrike-client check` | the `RESULT` line went out, whatever its `ok` reads | the line could not go out | the command's words | none |
+| `kestrike-client stop` | a served start was up and ended by its rule | every other end, a stop of a client that was not up among them | the command's words | none |
+| `kestrike-inspect` | every candidate verified | a candidate failed | the words, an image that does not open | none |
+| the reconciler's `init`, `run` and `verdict` | done; a run ended by SIGTERM | the start could not read its credentials or open the store table | a refused configuration or command line | 3: the store client is withdrawn. 4: the state directory. 5: a `verdict` over an incomplete listing |
+
+The reconciler's unit file uses its statuses (`RestartPreventExitStatus=2 3 4`).
+For the bind, the release, the soak and the client's `serve` and `stop`, one
+status covers ends that ask for different acts. The line tells most of them
+apart, and the record tells the rest.
+
+### The lines a program meets
+
+Each line stands on standard error unless the row names standard output.
+
+| Command and state | Status | Line | What it asks |
+| --- | --- | --- | --- |
+| bind; a `mappings` entry stands in the state directory | 1 | `kestrike-bind: AlreadyBound: a mappings record exists in "<dir>"; the requested bind of volume "<id>" was not performed` | Read the record. The line is the same for a record of the running boot and for one an earlier boot left: the bind reads no record for it |
+| bind or release; another command holds the directory's lock | 1 | `kestrike-bind: Lock(Kind(WouldBlock))` | Start it again |
+| bind; a VFIO module the manifest names is not loaded | 1 | `kestrike-bind: Wc(Loaded("<module>"))` | Load the module, then start it again |
+| bind; the running kernel is not the manifest's | 1 | `kestrike-bind: Wc(Kernel)` | A person: the manifest names the approved kernel |
+| bind of an interface; the metadata service is out of reach | 1 | `kestrike-bind: instance metadata: Network is unreachable (os error 101)` | Start it again behind the network |
+| bind or release; a staging entry that is neither whole nor empty | 1 | first `kestrike-bind: owner lock: kept the staging entry "<name>": <cause>`, then the command's own line | A person |
+| release; no `mappings` entry | 1 | `kestrike-bind: Mappings(Io(Os { code: 2, kind: NotFound, message: "No such file or directory" }))` | Nothing: the directory records no bound device. The run makes the state directory and its `bind.lock` where they did not stand |
+| release; the record of an earlier boot | 1 | `kestrike-bind: Mappings(Boot)` | A person: no shipped command removes the record |
+| soak; the record of an earlier boot | 2 | `kestrike-soak: mappings: Boot` | The same |
+| soak or acceptance mode; no mappings file | 2 | `kestrike-soak: mappings: Io(Os { code: 2, kind: NotFound, message: "No such file or directory" })` | Bind first |
+| `serve`; no mappings file | 1 | `kestrike-client: the mappings: Io(Os { code: 2, kind: NotFound, message: "No such file or directory" })`, with no `END` line and no `end` record | Bind first, then start it again |
+| `serve`; the record of an earlier boot | 1 | `END ... failed=unstarted ... ok=false` on standard output; `Config(Mappings("...: Inventory(\"boot\")"))` | A person, as for a bind over that record |
+| `serve`; the host has no free hugepage | 1 | `END ... failed=Arena ... ok=false` on standard output; `Arena(ArenaFailure { error: Os { phase: Map, region: Buffers, code: OsCode(12) }, retained: None })` | Reserve the pages, then start it again |
+| `stop`; no client was up | 1 | `kestrike-client: no whole ready record stood ahead of the stop's words: ...`, or `kestrike-client: an end record stood ahead of the stop's words: no served start was up` | Nothing. The words behind `--` ran |
+| `check` | 0 | `RESULT {"ok": <bool>, ..., "reason_code": <text or null>, ...}` on standard output | Read `ok`: the status carries no verdict |
+| `init`; the directory holds a watermark | 4 | `kestrike-reconciler: state directory <dir>: a watermark is already recorded` | Nothing: `init` ran before |
+| `run`; no `init` ran | 4 | `kestrike-reconciler: state directory: No such file or directory (os error 2)` | Run `init` once |
+| `run`; the store denies the role | 1 | `kestrike-reconciler: store table "<table>": DescribeTable returned "<the error's type>"`, the type ending in `AccessDeniedException` | A person. The shipped unit starts the service again every 30 s |
+
+The words in parentheses and braces are the debug forms of the programs' own
+types, and they change when the source changes them.
+
+### A second run
+
+A command that acts ends at another status than 0 when it runs a second time
+in an unchanged state. A bind behind a bind ends at 1 with `AlreadyBound`. A
+release behind a release ends at 1, as a release with nothing to release
+does. `init` behind `init` ends at 4. `stop` behind `stop` ends at 1. `serve`
+behind a failed `serve` ends as the first did and replaces the `end` record.
+A soak that is refused behind its store's bump changes the store at each run.
+`kestrike-inspect`, `kestrike-client check` and the reconciler's `verdict`
+read only, and a second run prints the same bytes.
+
+### Behind a reboot
+
+- The `mappings` record names its boot in its third line,
+  `boot=<the kernel's boot ID>`. A program compares it with
+  `/proc/sys/kernel/random/boot_id`. The record is root's, with mode 0600.
+- A state directory under `/run` is empty behind a reboot, so a bind there
+  starts with no record. The bind's default is `/run/kestrike`, and the
+  client's `serve` takes a record there. `kestrike-soak` refuses a state
+  directory under `/run` and `/var/run`.
+- A state directory on a disk keeps the record of the boot before, and
+  [RB-bind-volume](RB-bind-volume.md) asks for one on XFS or on ext4 with its
+  journal. Behind a reboot a bind there ends `AlreadyBound`, a release
+  `Mappings(Boot)` and a soak `mappings: Boot`, and no shipped command
+  removes the record.
+- The client's `end` record holds no boot. `check` reads the record that
+  stands, of whichever start wrote it.
+
+### A unit for a command
+
+- A unit of `Type=simple` reads started once the process exists:
+  `systemctl start` returns 0 for a `serve` that ends at 1 a moment later.
+  `serve` sends `READY=1` where `NOTIFY_SOCKET` is set, which `Type=notify`
+  reads.
+- Under `Restart=on-failure` with the service manager's defaults, a `serve`
+  that ends at 1 is started 5 times within a few seconds and the unit then
+  reads `failed`. With `RestartSec=5` it is started again every 5 s with no
+  bound, also for a missing word (status 2) unless the unit sets
+  `RestartPreventExitStatus=2`.
+- A bind in a unit of `Type=oneshot` that ends `AlreadyBound` leaves the unit
+  `failed`, the service manager starts no unit that requires it, and the
+  unit's `ExecStop=` does not run.
+
 ## Production reach on this tree
 
 The zone reconciler service (`crates/kestrike-reconciler`) observes and
