@@ -682,13 +682,16 @@ struct Behind {
     /// The tracked exit's status on the tenure's last turn, and the reason of the last resume.
     status: Option<crate::failover::report::ExitStatus>,
     resumed: Option<crate::failover::report::Resume>,
+    /// The reason of the last resume as it read on the turn that began the mutations.
+    resumed_ahead: Option<crate::failover::report::Resume>,
     /// Whether the owner stood in a drain stage at the end of any turn.
     drained: bool,
     /// The shard record at the stop and at the tenure's end.
     records: [crate::failover::records::ShardRecord; 2],
     /// The shard record's, the volume record's and the coverage pages' commits from the stop to the tenure's end.
     writes: usize,
-    /// The FILL of object 9 and the INVALIDATE of object 1, each tried [`SETTLED`] view periods behind the stop.
+    /// The FILL of object 9 and the INVALIDATE of object 1, each tried once [`SETTLED`] view periods passed behind
+    /// the stop.
     fill: Option<Result<(), FillPublishError>>,
     invalidate: Option<Result<(), InvalidateError>>,
     /// The GETs of objects 1 and 2, sent after those mutations.
@@ -704,14 +707,14 @@ struct Behind {
     passes: (u32, u64),
 }
 
-/// The view periods behind the stop after which [`behind_the_stop`] tries its mutations: a request delivered at the
-/// stop meets its first view and resumes within them.
+/// The view periods behind the stop after which [`behind_the_stop`] tries its mutations.
 const SETTLED: u64 = 4;
 
 /// One tenure over [`spent_volume`] under a capture policy with the time ceiling `time_ceiling_ns`, a roll cap and a
 /// request intake. On the turn that finds the open stopped it delivers the request `asked` names, sealed for the
-/// tenure the record names. [`SETTLED`] view periods later it tries a FILL and an INVALIDATE and then GETs objects 1
-/// and 2, and it ends twelve view periods behind the stop.
+/// tenure the record names. [`SETTLED`] view periods later it reads the reason of the last resume, tries a FILL and
+/// an INVALIDATE and then GETs objects 1 and 2. It ends once those GETs ended and twelve view periods passed behind
+/// the stop.
 fn behind_the_stop(time_ceiling_ns: u64, asked: Option<Asked>) -> Behind {
     use super::capture::{Pass, nanos};
     use super::transfer_tests::{bindings, key, sealed};
@@ -727,6 +730,7 @@ fn behind_the_stop(time_ceiling_ns: u64, asked: Option<Asked>) -> Behind {
         let (mutated, got, ended) = (Cell::new(false), Cell::new(false), Cell::new(false));
         let mut filling: Filling<'_> = None;
         let (mut fill, mut invalidate, mut at_stop) = (None, None, None);
+        let mut resumed_ahead = None;
         let (mut drained, mut status, mut entry_spent) = (false, None, None);
         let (mut starts_open, mut due, mut passes) = (false, false, 0);
         let (served, _) = stage.serve_until(
@@ -763,6 +767,7 @@ fn behind_the_stop(time_ceiling_ns: u64, asked: Option<Asked>) -> Behind {
                 if now < at + SETTLED * VIEW_US {
                     return exit;
                 }
+                resumed_ahead.get_or_insert_with(super::roll_tests::resumed_reason);
                 if fill.is_none() {
                     fill = fill_step(owner, storage, &mut filling, 9);
                 } else if invalidate.is_none() {
@@ -784,6 +789,7 @@ fn behind_the_stop(time_ceiling_ns: u64, asked: Option<Asked>) -> Behind {
             bound: bindings(),
             status,
             resumed: super::roll_tests::resumed_reason(),
+            resumed_ahead: resumed_ahead.flatten(),
             drained,
             records: [at_stop.expect("the open stopped"), shard_record(&store)],
             writes: commits(&store) - commits_at_stop,
@@ -798,8 +804,9 @@ fn behind_the_stop(time_ceiling_ns: u64, asked: Option<Asked>) -> Behind {
     })
 }
 
-/// What every tenure of [`behind_the_stop`] holds: one open that refuses `Spent`, the open stopped and the entry
-/// reading `spent` at the end, no write behind the stop, the mutations refused `History` and the hits served.
+/// Asserts what every tenure of [`behind_the_stop`] holds: one open that refuses `Spent`, the open stopped and the
+/// entry reading `spent` at the end, no write behind the stop and the shard record as the stop left it, the
+/// mutations refused `History`, the hits served, and no capture pass.
 fn assert_stands_stopped(behind: &Behind, case: &str) {
     assert_eq!(behind.opens, [Err(WriteRefused::Spent)], "{case}: one open");
     assert_eq!(
@@ -826,10 +833,10 @@ fn assert_stands_stopped(behind: &Behind, case: &str) {
     assert_eq!(behind.passes, (0, 0), "{case}: no capture pass ran");
 }
 
-/// A planned request behind a `Spent` stop. The ledger accepts the request `asked` names, and its first view
-/// resumes it `cut` with no drain stage: the record keeps its owner, its standby and `E`, the open is not run again,
-/// and the tenure goes on serving hits and refusing mutations. The capture's time trigger never falls due and its
-/// starts stay open, so the request resumes on the stopped open alone.
+/// Runs the planned request `asked` names behind a `Spent` stop and asserts that the ledger accepts it and that it
+/// resumes `cut` with no drain stage, ahead of the mutations: the record keeps its owner, its standby and `E`, the
+/// open ran once, and the tenure goes on serving hits and refusing mutations behind the resume. The capture's time
+/// trigger never falls due and its starts stay open, so the request resumes on the stopped open alone.
 fn assert_resumes_cut(asked: Asked, case: &str) {
     use crate::failover::planned::Binding;
     use crate::failover::report::{ExitStatus, Resume};
@@ -846,6 +853,11 @@ fn assert_resumes_cut(asked: Asked, case: &str) {
     );
     assert!(!behind.drained, "{case}: no drain stage");
     assert!(!behind.halted, "{case}: the resume asked no capture start");
+    assert_eq!(
+        behind.resumed_ahead,
+        Some(Resume::Cut),
+        "{case}: resumed ahead of the mutations"
+    );
     assert_stands_stopped(&behind, case);
 }
 
