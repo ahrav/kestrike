@@ -147,7 +147,7 @@ const ADDED: [[&str; 5]; 18] = [
 #[test]
 fn recorded_rows_hold_and_the_model_digest_holds_while_the_model_blob_matches_and_each_changed_row_fails()
  {
-    control(DOCUMENT, FAMILY_NAME, 133);
+    control(DOCUMENT, FAMILY_NAME, 146);
 }
 
 /// The test compares the `watermark.qnt` content digest when the model blob matches the recorded

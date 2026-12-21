@@ -387,7 +387,7 @@ const FLOOR_MUTANTS: [(&str, &str, &[&str], &[forms::Mutation]); 19] = [
         &["other", "otherPublishes", "readPass", "dropPass"],
         &[(CLEARS, "pure def clears(c: Ck, e: int): bool = activated(c.at) and sameGeneration(e, c.at)")]),
     ("floor-binds-every-generation-behind-a-restart", "ClearIsAdmitted",
-        &["other", "otherPublishes", "readPass", "bumpPass", "restart", "otherFlips", "readPass"],
+        &["other", "otherPublishes", "readPass", "bumpPass", "restartUnobserved", "otherFlips", "readPass"],
         &[FLOOR_BINDS_EVERY_GENERATION]),
 ];
 
