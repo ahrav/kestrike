@@ -160,6 +160,27 @@ impl Case {
             thread::sleep(LOOK);
         }
     }
+
+    /// `awaited_beside` reads the tool's state and the file `name` in turn, with no cutoff of its
+    /// own: the tool ends inside its two probe waits, its launch and the command's limit.
+    ///
+    /// # Panics
+    ///
+    /// `awaited_beside` panics where the tool ended ahead of a reading that finds no line feed at
+    /// the file's end, with the tool's status and the text of the case's log.
+    fn awaited_beside(&self, tool: &mut Tool, name: &str) -> String {
+        loop {
+            let ended = tool.0.try_wait().expect("the tool is polled");
+            match (self.text(name), ended) {
+                (Some(text), _) if text.ends_with('\n') => return text,
+                (_, Some(status)) => panic!(
+                    "the tool ended ahead of {name} with {status}: {:?}",
+                    self.text("err")
+                ),
+                _ => thread::sleep(LOOK),
+            }
+        }
+    }
 }
 
 /// `id` reads a marker that a command wrote as its process ID: decimal digits that start with `1`
@@ -685,22 +706,28 @@ fn a_signal_recorded_while_the_leader_ends_still_reaches_the_group() {
     assert!(!running(&member), "the member runs on");
 }
 
-const MEMBER: &str = "#!/bin/bash\ntrap ': > \"$SCRATCH/termed\"' TERM\necho $$ > \"$SCRATCH/member\"\n\
+const MEMBER: &str = "trap ': > \"$SCRATCH/termed\"' TERM\necho $$ > \"$SCRATCH/member\"\n\
                       while :; do sleep 0.1; done\n";
 
 #[test]
 fn a_stop_inside_a_drain_kills_the_group_at_once_with_the_leader_held_unreaped() {
     let case = Case::new();
-    let member = case.path("member.sh");
-    fs::write(&member, MEMBER).expect("the member's script is written");
-    fs::set_permissions(&member, fs::Permissions::from_mode(0o700)).expect("the mode is set");
-    let leaving = "\"$SCRATCH/member.sh\" > /dev/null 2>&1 &\n\
+    // The script's write descriptor stays open across the run, as it does in a child that a
+    // sibling case forked and that has not reached its `execve`: a start of the script by its own
+    // path then fails with `ETXTBSY` in every run, and `bash` over the script, which reads it,
+    // starts.
+    let mut script = File::create(case.path("member.sh")).expect("the member's script is made");
+    script
+        .write_all(MEMBER.as_bytes())
+        .expect("the member's script is written");
+    let leaving = "bash \"$SCRATCH/member.sh\" > /dev/null 2>&1 &\n\
                    until [ -s \"$SCRATCH/member\" ]; do sleep 0.01; done\n\
                    echo $$ > \"$SCRATCH/leader\"\nexit 6\n";
     let mut command = case.tool(&["--drain", "600", "bash", "-c", leaving]);
-    command.stdout(Stdio::null()).stderr(Stdio::null());
+    command.stdout(Stdio::null()).stderr(case.log());
     let mut tool = Tool::started(command);
-    let (leader, member) = (case.awaited("leader"), case.awaited("member"));
+    let leader = case.awaited_beside(&mut tool, "leader");
+    let member = case.awaited_beside(&mut tool, "member");
     until("the drain's TERM reaches the member", || {
         case.path("termed").exists()
     });
@@ -718,6 +745,7 @@ fn a_stop_inside_a_drain_kills_the_group_at_once_with_the_leader_held_unreaped()
     assert_eq!(status.code(), Some(6));
     assert!(began.elapsed() < GRACE / 2, "{:?}", began.elapsed());
     ended(&member);
+    drop(script);
 }
 
 #[test]
@@ -773,6 +801,31 @@ fn a_marker_that_is_no_process_id_fails_the_look_at_its_process() {
     let reaped = format!("{}\n", child.id());
     child.ended();
     assert!(!running(&reaped), "a reaped child reads as running");
+}
+
+/// The tool refuses the limit `1line`, writes one line and exits 125 with no command started, so
+/// no process writes `leader`: the wait ends at the tool's exit, and its failure holds the tool's
+/// status and that line.
+#[test]
+fn a_tool_that_ends_ahead_of_an_awaited_file_fails_the_wait_with_its_status_and_error_text() {
+    let case = Case::new();
+    let mut command = case.tool(&["1line", "bash", "-c", MARKING]);
+    command.stdout(Stdio::null()).stderr(case.log());
+    let mut tool = Tool::started(command);
+    let wait = std::panic::AssertUnwindSafe(|| case.awaited_beside(&mut tool, "leader"));
+    let failed = std::panic::catch_unwind(wait).expect_err("the wait fails");
+    let said = failed
+        .downcast_ref::<String>()
+        .expect("the failure is a sentence");
+    assert!(
+        said.starts_with("the tool ended ahead of leader with exit status: 125: "),
+        "{said}"
+    );
+    assert!(
+        said.contains("the limit 1line of bash is no count"),
+        "{said}"
+    );
+    assert_eq!(case.text("ran"), None);
 }
 
 /// The run's bound is two seconds and the command's limit ten minutes. The case fails at the

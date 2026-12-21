@@ -156,6 +156,79 @@ fn a_signal_recorded_as_the_wait_reads_the_leader_s_end_stops_the_group() {
     assert_eq!(*lines.borrow(), [] as [String; 0]);
 }
 
+/// The leader ignores TERM ahead of its fork, so its member ignores the drain's TERM and the grace
+/// holds a running member. The first pause behind the TERM records a stop, as a signal that
+/// interrupts that pause does. Each later pause ahead of the KILL counts as a further pause of the
+/// grace, and a pass behind one answers that no member runs: a supervisor that waits the grace out
+/// behind the stop reaches its KILL and fails the count at once.
+#[test]
+fn a_stop_recorded_inside_a_drain_s_grace_kills_the_group_with_no_further_pause() {
+    let interrupt = Interrupt::new();
+    let (sends, lines) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
+    let (group, further, at_kill) = (Cell::new(0), Cell::new(0), Cell::new(None));
+    let pause = |time: Duration| {
+        if *sends.borrow() == [libc::SIGTERM] {
+            if interrupt.recorded().is_some() {
+                further.set(further.get() + 1);
+            }
+            interrupt.record(libc::SIGTERM);
+        }
+        (Kernel::REAL.pause)(time)
+    };
+    let live = |leader: u32| {
+        if further.get() > 0 {
+            return Ok(false);
+        }
+        (Kernel::REAL.live)(leader)
+    };
+    let signal = |to: libc::pid_t, signal: libc::c_int| {
+        if signal == libc::SIGKILL {
+            let leader = to.unsigned_abs();
+            let member = (Kernel::REAL.live)(leader).ok();
+            at_kill.set(Some((process::held(leader).ok(), member)));
+        }
+        group.set(to);
+        sends.borrow_mut().push(signal);
+        (Kernel::REAL.signal)(to, signal)
+    };
+    let kernel = Kernel {
+        signal: &signal,
+        live: &live,
+        pause: &pause,
+        say: &|line| lines.borrow_mut().push(line),
+        ..Kernel::REAL
+    };
+    let command = words(&["sh", "-c", "trap '' TERM; sleep 600 & exit 6"]);
+    let request = Request {
+        drain: true,
+        ..requested(Duration::from_secs(30), "30", &command)
+    };
+    let code = supervised(&request, &kernel, &interrupt);
+    let leader = group.get().unsigned_abs();
+    assert_eq!((code, lines.into_inner()), (6, Vec::<String>::new()));
+    assert_eq!(*sends.borrow(), [libc::SIGTERM, libc::SIGKILL]);
+    assert_eq!(
+        interrupt.recorded(),
+        Some(libc::SIGTERM),
+        "no pause of the grace recorded the stop"
+    );
+    assert_eq!(
+        further.get(),
+        0,
+        "pauses of the grace between the recorded stop and the KILL"
+    );
+    assert_eq!(
+        at_kill.get(),
+        Some((Some(Held::Ended(6)), Some(true))),
+        "the leader is unreaped and the member runs at the KILL"
+    );
+    assert_eq!(
+        (left(leader), (Kernel::REAL.live)(leader).ok()),
+        (Some(Held::Gone), Some(false)),
+        "the leader is reaped and the member gone behind the KILL"
+    );
+}
+
 /// The drain and deadline cases inject `EPERM` when `supervised` sends `SIGKILL`. The SIGTERM case
 /// injects `EPERM` into each state reading after `SIGKILL`. Each case returns `UNREAD`.
 #[test]
