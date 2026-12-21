@@ -166,12 +166,11 @@ impl HeldDirectory {
     /// The descriptor ties the file system check to the held directory even if its path changes. A failed read
     /// answers `false`.
     pub(crate) fn is_local(&self) -> bool {
-        use std::os::fd::AsFd;
-        super::binder::file_system_type(self.0.as_fd()).is_ok_and(super::local_fs::local)
+        self.file_system_type().is_ok_and(super::local_fs::local)
     }
 
     /// The held descriptor keeps the lookup tied to the same directory even if its path changes.
-    pub(crate) fn file_system(&self) -> io::Result<super::local_fs::Magic> {
+    pub(crate) fn file_system_type(&self) -> io::Result<super::local_fs::Magic> {
         use std::os::fd::AsFd;
         super::binder::file_system_type(self.0.as_fd())
     }

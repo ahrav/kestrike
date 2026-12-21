@@ -58,7 +58,8 @@ Required variables:
   KESTRIKE_CELL_STATE        the state directory, an absolute path with no .. component (a path with one is
                              refused by the variable's name): mode 0700 under root-only ancestors,
                              outside /run, on a file system that gives an unnamed file (O_TMPFILE) with
-                             /proc mounted, since the identity record is linked from such a file
+                             /proc mounted, since the identity record is linked from such a file, and
+                             on a file system other than tmpfs and ramfs, which a reboot discards
   KESTRIKE_CELL_LIMIT_S      seconds of CLOCK_MONOTONIC the command may take, 1 to 604800
   KESTRIKE_CELL_WC_MANIFEST  the write-combining manifest a bind checks, an absolute path: a regular file
                              owned by root and writable by root alone, its last name no symbolic link
