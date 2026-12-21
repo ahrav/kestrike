@@ -32,7 +32,10 @@
 //!   and enabled again, which ends that controller's outstanding commands and deletes its I/O queues; the
 //!   library sends the admin commands of its own initialization, which in the pinned release are the
 //!   Identifies, the Asynchronous Event Configuration with its outstanding event requests, the Number of
-//!   Queues, and Keep Alive where the controller asks for it; no case of this tree pins that list; and the
+//!   Queues, and Keep Alive where the controller asks for it; no case of this tree pins that list; on a
+//!   controller that advertises Namespace Attribute Notices the driver reads the Changed Namespace List by one
+//!   Get Log Page of its own, since a poll of that initialization may have served a notice the library leaves
+//!   uncleared, and connects no further where the list does not spare the namespace; and the
 //!   driver creates its one I/O queue pair. Both host identifiers are zero in
 //!   the connect's options, so SPDK sends no Set Features Host Identifier, and the controller holds the
 //!   identifier its reset left until the install. Ahead of the install the driver sends no reservation command,
@@ -136,7 +139,9 @@ impl<'l, N: Native> Pending<'l, N> {
     /// `Identity(IdentityPart::Record)` for an inventory that records no device entry, and
     /// `Authority(AdmissionError::Binding)` for an entry of a kind whose ownership mechanism is not NVMe
     /// reservations, both ahead of every native call; then the refusals of the standing attach's connect for an
-    /// inspection, in its order, among them `Authority(AdmissionError::Binding)` for a claim of another address. A
+    /// inspection, in its order, among them `Authority(AdmissionError::Binding)` for a claim of another address,
+    /// and `ChangedList` for a controller that advertises namespace notices and whose Changed Namespace List did
+    /// not spare the namespace ahead of the queue pair. A
     /// refusal whose rollback detach SPDK refused leaves the controller attached with its lease counted on
     /// `registration`, as [`SpdkAttachError`] describes.
     pub(crate) fn attach(

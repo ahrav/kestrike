@@ -2,6 +2,7 @@
 
 use std::path::Path;
 use std::ptr::NonNull;
+use std::time::Duration;
 
 use spdk_sys as sys;
 
@@ -10,11 +11,12 @@ use super::super::disk::{CommandToken, Disk, DmaRange};
 use super::super::geometry::DeviceRange;
 use super::super::identify::AttachFacts;
 use super::super::identify_tests::{SERIAL, padded};
-use super::attach_tests::{CONFIG, bind_driver, own, script_controller, stop};
-use super::checks::IdentityPart;
+use super::attach_tests::{CONFIG, bind_driver, on_detach, own, script_controller, stop};
+use super::checks::{IdentityPart, ListVerdict};
 use super::disk::{HostIdFailure, SpdkAttachError, SpdkConfig, SpdkDisk, attached};
 use super::disk_tests::{
-    Answer, Call, Notices, SCRIPT, Script, Scripted, calls, notice_at_next_admin_poll,
+    Answer, Call, Notices, SCRIPT, Script, Scripted, advertise_notices, calls,
+    notice_at_next_admin_poll, notice_of_at_next_admin_poll, serve_masked_change,
 };
 use super::limits::NamespaceFacts;
 use super::native::{Native, Spdk};
@@ -716,11 +718,221 @@ fn an_ebs_attach_reads_the_namespace_again_behind_the_last_poll_of_a_two_poll_wa
     }
 }
 
+/// A row of an attach's read of the Changed Namespace List: its name, what is scripted ahead of the attach, the
+/// verdict the attach refuses with where it refuses, and the admin polls the attach then made.
+type Listed = (&'static str, fn(), Option<ListVerdict>, usize);
+
+/// An attach that can carry an authority resolves a namespace notice that its admin polls may have served, by the
+/// driver's own read of the Changed Namespace List behind the confirming Get Features and ahead of the second
+/// read of the cache and of the queue pair, with no statistics request made. The first row is the masked change:
+/// the Host Identifier poll serves a notice that names another namespace, which changes nothing in SPDK's cache
+/// and stands uncleared, and the attach's own namespace then changes. The controller raises no notice for that
+/// change, the cache keeps the accepted sector size, and the second read would pass. The list names the namespace,
+/// so the attach ends refused, with no second read, no queue pair and no reservation command, and its address
+/// free. It ends the same way where the list names every namespace, where the controller fails the read and
+/// where SPDK refuses it.
+///
+/// Behind a list that names another namespace alone, and behind an empty one, the attach goes on, and its native
+/// calls are those of the same attach to a controller that advertises no notices with one submit of the list and
+/// one admin poll behind the confirmation's poll: one admin round trip more. That quiet controller answers the
+/// list's log page with Invalid Log Page and gets no read of it.
+#[test]
+fn an_attach_resolves_a_notice_of_its_admin_polls_by_the_changed_namespace_list_ahead_of_its_queue_pair()
+ {
+    const INVALID_FIELD: u16 = 0x0002 << 1;
+    const INVALID_LOG_PAGE: u16 = 0x0009 << 1;
+    let quiet = {
+        let bdf = "0000:cb:01.0";
+        let setup = recorded(DeviceKind::Ebs, bdf);
+        SCRIPT.with_borrow_mut(|script| script.list_status.push_back(INVALID_LOG_PAGE));
+        let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+        let mut registration = registration_tests::ready(&env, &arena);
+        let disk = attach(&setup, &mut registration).unwrap();
+        let log = calls();
+        stop(disk, registration);
+        assert!(free(&setup, bdf));
+        log
+    };
+    assert_eq!(
+        (count(&quiet, Call::ChangedList), count(&quiet, Call::Admin)),
+        (0, 1),
+        "a controller that advertises no notices gets no read of the list: {quiet:?}"
+    );
+    let rows: [Listed; 6] = [
+        (
+            "a notice of another namespace, then a masked change of the attach's own",
+            || {
+                SCRIPT.with_borrow_mut(|script| {
+                    script.polling = Some(Box::new(|| serve_masked_change(&[2])));
+                });
+            },
+            Some(ListVerdict::Named),
+            2,
+        ),
+        (
+            "a notice that names every namespace",
+            || notice_of_at_next_admin_poll(&[u32::MAX], |_| {}),
+            Some(ListVerdict::Every),
+            2,
+        ),
+        (
+            "a read the controller fails",
+            || SCRIPT.with_borrow_mut(|script| script.list_status.push_back(INVALID_FIELD)),
+            Some(ListVerdict::Unread),
+            2,
+        ),
+        (
+            "a read SPDK refuses",
+            || SCRIPT.with_borrow_mut(|script| script.list_rc.push_back(-libc::ENOMEM)),
+            Some(ListVerdict::Unread),
+            1,
+        ),
+        (
+            "a notice of another namespace alone",
+            || notice_of_at_next_admin_poll(&[2], |_| {}),
+            None,
+            2,
+        ),
+        ("no notice", || {}, None, 2),
+    ];
+    for (index, (name, scripted, refusal, polls)) in rows.into_iter().enumerate() {
+        let bdf = format!("0000:cb:02.{index}");
+        let setup = recorded(DeviceKind::Ebs, &bdf);
+        advertise_notices();
+        scripted();
+        let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+        let mut registration = registration_tests::ready(&env, &arena);
+        let attached = attach(&setup, &mut registration);
+        let log = calls();
+        let (sector, commands) = SCRIPT.with_borrow(|script| {
+            let sector = script.facts.as_ref().map(|facts| facts.sector_size);
+            (sector, script.reservation_calls.len())
+        });
+        assert_eq!(
+            (count(&log, Call::ChangedList), count(&log, Call::Admin)),
+            (1, polls),
+            "{name}: one read of the list: {log:?}"
+        );
+        assert!(
+            !log.contains(&Call::LogPage) && commands == 0,
+            "{name}: no statistics request and no reservation command: {log:?}"
+        );
+        assert_eq!(sector, Some(512), "{name}: the cache shows no change");
+        match (attached, refusal) {
+            (Err(error), Some(verdict)) => {
+                assert_eq!(error, SpdkAttachError::ChangedList(verdict), "{name}");
+                assert!(
+                    !log.contains(&Call::AllocQpair)
+                        && count(&log, Call::ControllerData) == 1
+                        && log.last() == Some(&Call::Detach)
+                        && count(&log, Call::Detach) == 1,
+                    "{name}: no second read and no queue pair, and the controller detached: {log:?}"
+                );
+            }
+            (Ok(disk), None) => {
+                let mut expected = quiet.clone();
+                let confirmed = quiet.iter().position(|&call| call == Call::Admin).unwrap();
+                expected.splice(
+                    confirmed + 1..confirmed + 1,
+                    [Call::ChangedList, Call::Admin],
+                );
+                assert_eq!(log, expected, "{name}: one admin round trip more");
+                stop(disk, registration);
+            }
+            (attached, refusal) => panic!("{name}: {attached:?} where {refusal:?} stands"),
+        }
+        assert!(free(&setup, &bdf), "{name}");
+    }
+}
+
+/// A list read that does not answer inside the phase's budget ends the attach refused at the deadline of the
+/// phase's admin commands, with the request kept. The scripted controller holds the driver's read of the list.
+/// The attach ends with the verdict of an open read, and its rollback runs as for the phase's other timeouts:
+/// the read is still outstanding when the detach starts, a detach that returns zero completes it and frees the
+/// address, and a detach SPDK refuses leaves the read outstanding and the address attached. No row allocates a
+/// queue pair or issues a reservation command.
+///
+/// The last row holds the budget: the confirmation's poll outlasts the admin timeout, the Get Features
+/// completes in it, and the list read, which waits inside the same timeout, is polled once and no more. A read
+/// that took a timeout of its own would be polled until that timeout passed.
+#[test]
+fn an_attach_whose_list_read_stays_open_ends_refused_at_its_admin_deadline_with_the_request_kept() {
+    const SPENT: Duration = Duration::from_millis(60);
+    let rows: [(&str, i32, u64); 3] = [
+        ("a detach that returns zero", 0, 1),
+        ("a detach SPDK refuses", -libc::EBUSY, 1),
+        ("a confirmation that spent the budget", 0, 50_000),
+    ];
+    for (index, (name, detach_rc, timeout_admin_us)) in rows.into_iter().enumerate() {
+        let bdf = format!("0000:cb:03.{index}");
+        let setup = recorded(DeviceKind::Ebs, &bdf);
+        advertise_notices();
+        let spends = timeout_admin_us > 1;
+        SCRIPT.with_borrow_mut(|script| {
+            script.driver_list_held = true;
+            script.detach.push_back(detach_rc);
+            if spends {
+                script.polling = Some(Box::new(|| std::thread::sleep(SPENT)));
+            }
+        });
+        let outstanding = std::rc::Rc::new(std::cell::Cell::new(None));
+        let seen = std::rc::Rc::clone(&outstanding);
+        on_detach(Box::new(move || {
+            seen.set(Some(SCRIPT.with_borrow(|script| script.lists.len())));
+        }));
+        let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+        let mut registration = registration_tests::ready(&env, &arena);
+        let config = SpdkConfig {
+            timeout_admin_us,
+            ..CONFIG
+        };
+        let refused = attach_with(&setup, &mut registration, config).err();
+        let log = calls();
+        assert_eq!(
+            refused,
+            Some(SpdkAttachError::ChangedList(ListVerdict::Open)),
+            "{name}: {log:?}"
+        );
+        assert_eq!(
+            outstanding.get(),
+            Some(1),
+            "{name}: the read is outstanding when the detach starts"
+        );
+        let (left, commands) =
+            SCRIPT.with_borrow(|script| (script.lists.len(), script.reservation_calls.len()));
+        assert_eq!(
+            (left, attached().contains(&bdf)),
+            (usize::from(detach_rc != 0), detach_rc != 0),
+            "{name}: a refused detach leaves the read outstanding and the address attached"
+        );
+        assert!(
+            !log.contains(&Call::AllocQpair)
+                && !log.contains(&Call::LogPage)
+                && commands == 0
+                && count(&log, Call::ChangedList) == 1
+                && log.last() == Some(&Call::Detach),
+            "{name}: {log:?}"
+        );
+        if spends {
+            assert_eq!(
+                count(&log, Call::Admin),
+                2,
+                "{name}: the list read is polled once, inside the confirmation's timeout"
+            );
+        }
+        attached().remove(&bdf);
+    }
+}
+
+/// A controller that advertises Namespace Attribute Notices: the inspection's driver is never promoted, issues no
+/// reservation command and takes no authority, so the inspection reads no Changed Namespace List, makes no admin
+/// poll and reads its namespace once.
 #[test]
 fn an_inspection_connects_with_the_option_and_zero_identifier_fields_and_reads_its_namespace_once()
 {
     let bdf = "0000:cd:06.0";
     let setup = recorded(DeviceKind::Ebs, bdf);
+    advertise_notices();
     SCRIPT.with_borrow_mut(|script| {
         script.list_held = true;
         script.default_requests = START_REQUESTS;

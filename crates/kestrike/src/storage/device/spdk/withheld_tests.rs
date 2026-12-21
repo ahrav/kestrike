@@ -11,6 +11,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use super::attach_tests::CONFIG;
+use super::checks::ListVerdict;
 use super::connect::{ConnectError, Unready};
 use super::connect_tests::{bound, reservation_calls};
 use super::disk::{BoundClaim, HostIdFailure, SpdkAttachError, SpdkDisk, attached};
@@ -1011,6 +1012,15 @@ fn a_statistics_poll_holds_every_accepted_namespace_fact_and_keeps_the_handle_it
     }
 }
 
+/// The reads of the Changed Namespace List the scripted layer has logged.
+fn listed() -> usize {
+    let logged = calls();
+    logged
+        .iter()
+        .filter(|call| **call == Call::ChangedList)
+        .count()
+}
+
 /// An installed driver with its medium open, a statistics request made and its command outstanding: the next
 /// service call polls the admin queue, where a scripted notice is served.
 fn polling<'a, 'l>(
@@ -1037,7 +1047,8 @@ fn polling<'a, 'l>(
 /// its refresh brings a new count of used blocks alone: the list spares the driver's namespace, the read clears
 /// the notice and the driver serves on. The driver's namespace then changes its sector size: the controller
 /// reports it, SPDK's refresh brings it, and the driver is gone ahead of its next read and write, with no command
-/// issued against the stale geometry.
+/// issued against the stale geometry. Reads of the list that stand ahead of the statistics request found it empty
+/// and are not counted here.
 #[test]
 fn a_notice_the_driver_cleared_lets_a_later_change_of_its_namespace_end_the_incarnation() {
     use crate::storage::device::ControllerEvent;
@@ -1045,6 +1056,7 @@ fn a_notice_the_driver_cleared_lets_a_later_change_of_its_namespace_end_the_inca
     super::disk_tests::advertise_notices();
     let mut registration = registration_tests::registered(&rig.env, &rig.arena);
     let mut disk = polling(&rig, &mut registration);
+    let installed = listed();
     let first = rig.arena.acquire(PoolKind::ReadResponse).unwrap();
     let second = rig.arena.acquire(PoolKind::ReceiveWrite).unwrap();
     let (reading, writing) = (first.range(4096).unwrap(), second.range(4096).unwrap());
@@ -1091,11 +1103,11 @@ fn a_notice_the_driver_cleared_lets_a_later_change_of_its_namespace_end_the_inca
         2,
         "the controller reported the change of the driver's namespace"
     );
-    let lists = calls()
-        .iter()
-        .filter(|call| **call == Call::ChangedList)
-        .count();
-    assert_eq!(lists, 1, "one read of the list, behind the first page");
+    assert_eq!(
+        listed() - installed,
+        1,
+        "one read of the list, behind the first page"
+    );
     released(Handed::Driver(disk), registration);
 }
 
@@ -1149,10 +1161,12 @@ fn the_driver_s_read_of_the_changed_namespace_list_ends_a_connection_whose_names
         let first = rig.arena.acquire(PoolKind::ReadResponse).unwrap();
         let second = rig.arena.acquire(PoolKind::ReceiveWrite).unwrap();
         let (reading, writing) = (first.range(4096).unwrap(), second.range(4096).unwrap());
+        let installed = listed();
         scripted();
         disk.service();
-        assert!(
-            calls().contains(&Call::ChangedList),
+        assert_eq!(
+            listed() - installed,
+            1,
             "{what}: premise: the driver read the list behind the page"
         );
         disk.service();
@@ -1227,6 +1241,85 @@ fn a_controller_that_advertises_no_namespace_notices_gets_no_list_read_and_serve
     assert_eq!(disk.controller_event(), None);
     assert_eq!(read(&mut disk, reading), Ok(()));
     released(Handed::Driver(disk), registration);
+}
+
+/// The withheld attach sends no Host Identifier, and its connect's own polls can serve a namespace notice. On a
+/// controller that advertises notices it reads the Changed Namespace List ahead of its queue pair, through the
+/// driver's one submit, and takes the second read of the cache behind the read's poll. The scripted connect of
+/// the first row serves a notice that names another namespace, and the attach's own namespace then changes with
+/// no notice raised and the cache unchanged: the attach ends refused with no queue pair, no lease and its address
+/// and device lock free. With an empty list the attach goes on, and its native calls are those of the attach to a
+/// controller that advertises no notices with the list's submit, one admin poll and the second read ahead of the
+/// queue pair.
+#[test]
+fn the_withheld_attach_resolves_a_notice_of_its_connect_by_the_changed_namespace_list_ahead_of_its_queue_pair()
+ {
+    use super::disk_tests::{advertise_notices, serve_masked_change};
+    let quiet = {
+        let rig = rig("0000:bb:0b.0");
+        let mut registration = registration_tests::registered(&rig.env, &rig.arena);
+        let pending = rig.checked(&mut registration);
+        let log = calls();
+        released(Handed::Pending(pending), registration);
+        log
+    };
+    let allocated = quiet.iter().position(|call| *call == Call::AllocQpair);
+    let allocated = allocated.expect("the quiet attach allocated its queue pair");
+    let first = &quiet[2..allocated];
+    assert_eq!(
+        quiet[..2],
+        [Call::ConnectOptions, Call::Connect],
+        "premise: the first read of the cache stands between the connect and the queue pair"
+    );
+    {
+        let rig = rig("0000:bb:0c.0");
+        advertise_notices();
+        Scripted::on_connect(Box::new(|| serve_masked_change(&[2])));
+        let mut registration = registration_tests::registered(&rig.env, &rig.arena);
+        let refused = rig.attach(&mut registration).err();
+        let log = calls();
+        assert_eq!(
+            refused,
+            Some(SpdkAttachError::ChangedList(ListVerdict::Named)),
+            "{log:?}"
+        );
+        let (served, sector) = SCRIPT.with_borrow(|script| {
+            let sector = script.facts.map(|facts| facts.sector_size);
+            (script.notices.served, sector)
+        });
+        assert_eq!(
+            (served, sector),
+            (1, Some(512)),
+            "the connect served one notice, and the cache shows no change"
+        );
+        let mut expected = quiet[..allocated].to_vec();
+        expected.extend([Call::ChangedList, Call::Admin, Call::Detach]);
+        assert_eq!(
+            log, expected,
+            "no Host Identifier, no second read and no queue pair"
+        );
+        assert_eq!(registration.devices(), 0, "a refused attach leases nothing");
+        let entry = rig.setup.lock.mappings().unwrap().nvme.unwrap();
+        assert!(
+            !attached().contains("0000:bb:0c.0")
+                && super::disk::DeviceClaim::acquire(rig.setup.host(), &entry).is_ok(),
+            "the refused attach left its address and its device lock free"
+        );
+    }
+    let rig = rig("0000:bb:0d.0");
+    advertise_notices();
+    let mut registration = registration_tests::registered(&rig.env, &rig.arena);
+    let pending = rig.checked(&mut registration);
+    let mut expected = quiet[..allocated].to_vec();
+    expected.extend([Call::ChangedList, Call::Admin]);
+    expected.extend(first.iter().filter(|call| **call != Call::Pci));
+    expected.extend(&quiet[allocated..]);
+    assert_eq!(
+        calls(),
+        expected,
+        "one admin round trip and the second read more"
+    );
+    released(Handed::Pending(pending), registration);
 }
 
 #[test]

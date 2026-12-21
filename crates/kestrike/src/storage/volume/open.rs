@@ -124,7 +124,7 @@ coded!(SpdkAttachError:
     Config, Authority(error), ExtendedReportUnsupported, ReservationLimits, Mappings, Stale, AlreadyAttached,
     DeviceLock(error), OverflowUser(refusal: fields), Connect, Identity(part: fields), Limits(error), Geometry,
     Capture, Qpair [..], HostIdMismatch,
-    HostIdUnconfirmed(failure), KernelBinding, Unsupplied [..]
+    HostIdUnconfirmed(failure), ChangedList(verdict), KernelBinding, Unsupplied [..]
 );
 coded!(AttachError:
     AuthorityBounds, AuthoritySession, TornDown, Closed, MissingKind(kind), ZeroTickField,

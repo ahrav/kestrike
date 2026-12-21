@@ -225,7 +225,7 @@ pub(crate) use spdk::{
 };
 pub use spdk::{
     DeviceClaim, EbsStatistics, HostIdFailure, IdentityPart, LatencyBin, LatencyHistogram,
-    LimitsError, Reading, SpdkAttachError, SpdkConfig, SpdkDisk, StatisticsError,
+    LimitsError, ListVerdict, Reading, SpdkAttachError, SpdkConfig, SpdkDisk, StatisticsError,
     StatisticsFailure, StatisticsHandle,
 };
 pub(crate) use spdk::{Native, Spdk};

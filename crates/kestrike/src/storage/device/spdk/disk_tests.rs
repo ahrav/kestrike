@@ -236,7 +236,10 @@ pub(super) struct Script {
     uncleared: bool,
     /// Accepted reads of the Changed Namespace List by the driver, awaiting an admin poll: callback, argument and
     /// payload. A successful detach runs their callbacks with an abort status.
-    lists: VecDeque<(sys::spdk_nvme_cmd_cb, *mut c_void, *mut c_void)>,
+    pub(super) lists: VecDeque<(sys::spdk_nvme_cmd_cb, *mut c_void, *mut c_void)>,
+    /// Whether admin polls hold those accepted reads of the driver; a successful detach still completes them with
+    /// an abort status.
+    pub(super) driver_list_held: bool,
     /// Results for the driver's next submits of a Changed Namespace List read; an empty queue answers 0.
     pub(super) list_rc: VecDeque<i32>,
     /// Raw NVMe status words for the next completions of those reads; an empty queue answers success.
@@ -316,9 +319,23 @@ pub(super) fn notice_of_at_next_admin_poll(
     });
 }
 
+/// A notice of the namespaces `named`, and behind it a change of the namespace the driver last looked up, or of
+/// namespace 1 ahead of a lookup, whose refresh would bring a sector size of 4,096 bytes. The first notice stands
+/// uncleared under the option every connect sets, so the controller raises none for the second change: it reaches
+/// the Changed Namespace List alone, and SPDK's cache keeps what it held ([`serve_notice`]). A case calls it
+/// inside a scripted connect or admin poll.
+pub(super) fn serve_masked_change(named: &[u32]) {
+    serve_notice(named, |_| {});
+    let own = SCRIPT.with_borrow(|script| script.lookups.last().copied().unwrap_or(1));
+    serve_notice(&[own], |script| {
+        script.facts.as_mut().unwrap().sector_size = 4096;
+    });
+}
+
 /// Sets the Namespace Attribute Notices bit of OAES in the scripted controller's Identify data, through the
 /// binding's own field: a driver that attaches to this controller reads the Changed Namespace List behind its
-/// statistics pages. A scripted controller advertises no notices until a case calls this, ahead of its attach.
+/// statistics pages, and ahead of its queue pair where it can carry an authority.
+/// A scripted controller advertises no notices until a case calls this, ahead of its attach.
 pub(super) fn advertise_notices() {
     SCRIPT.with_borrow_mut(|script| {
         let data = script.controller.as_mut().expect("a scripted controller");
@@ -989,7 +1006,13 @@ unsafe impl Native for Scripted {
             }
             run_admin(callback, arg, raw);
         }
-        let lists: Vec<_> = SCRIPT.with_borrow_mut(|script| script.lists.drain(..).collect());
+        let lists: Vec<_> = SCRIPT.with_borrow_mut(|script| {
+            if script.driver_list_held {
+                Vec::new()
+            } else {
+                script.lists.drain(..).collect()
+            }
+        });
         for &(callback, arg, payload) in &lists {
             let (list, raw) = SCRIPT.with_borrow_mut(|script| {
                 let raw = script.list_status.pop_front().unwrap_or(0);

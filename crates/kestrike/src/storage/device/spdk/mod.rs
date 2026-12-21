@@ -11,7 +11,14 @@
 //!   [`DeviceAcceptance`](super::DeviceAcceptance) record from that copy,
 //!   and, once `confirm_host_id` and then `namespace_unchanged` pass, allocates
 //!   one I/O qpair sized so every accepted command, split at the namespace's
-//!   boundary, fits SPDK's trackers and request pool.
+//!   boundary, fits SPDK's trackers and request pool. Between those two, an
+//!   attach whose driver can carry an authority, on a controller that
+//!   advertises Namespace Attribute Notices (OAES bit 8), reads the Changed
+//!   Namespace List by a request of its own, inside the admin timeout of the
+//!   confirmation: a poll of the connect or of the confirmation may have
+//!   served a notice, which SPDK leaves uncleared, and a list that does not
+//!   spare the namespace, a read that fails and a read still open at the
+//!   deadline end the attach ahead of the qpair. An inspection reads none.
 //! - A submit is refused before SPDK sees it at the admission depth, for a
 //!   range past the capacity or the transfer limit, once the driver is
 //!   gone or stopping, and `NotVerified` while no verified arena range is
@@ -139,7 +146,7 @@ mod withheld_tests;
 
 #[cfg(test)]
 pub(crate) use attach_tests::{Live, bind_driver, on_detach, recorded_attach};
-pub use checks::IdentityPart;
+pub use checks::{IdentityPart, ListVerdict};
 pub(crate) use checks::{Unattached, attaches_binding, recorded_identity, unattached};
 #[cfg(test)]
 pub(crate) use connect_tests::isolated;

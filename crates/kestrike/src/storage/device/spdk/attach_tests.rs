@@ -219,7 +219,7 @@ pub(super) fn configure_binding<'l>(
             &expected,
             config,
             Some(limits),
-            Some(own()),
+            (Some(own()), super::disk::Purpose::Tenure),
             registration,
         )
     }
@@ -2711,6 +2711,7 @@ fn an_ebs_attach_reads_its_namespace_and_record_at_the_recorded_namespace_id() {
 }
 #[test]
 fn every_attach_refusal_writes_its_code_and_the_values_it_carries() {
+    use super::checks::ListVerdict;
     use super::disk::HostIdFailure;
     use crate::failover::admission::AdmissionError;
     let record = unsupplied_record();
@@ -2826,6 +2827,22 @@ fn every_attach_refusal_writes_its_code_and_the_values_it_carries() {
         (
             SpdkAttachError::HostIdUnconfirmed(HostIdFailure::Poll(-5)),
             "SpdkAttachError::HostIdUnconfirmed failure=Poll(-5)".to_owned(),
+        ),
+        (
+            SpdkAttachError::ChangedList(ListVerdict::Open),
+            "SpdkAttachError::ChangedList verdict=Open".to_owned(),
+        ),
+        (
+            SpdkAttachError::ChangedList(ListVerdict::Named),
+            "SpdkAttachError::ChangedList verdict=Named".to_owned(),
+        ),
+        (
+            SpdkAttachError::ChangedList(ListVerdict::Every),
+            "SpdkAttachError::ChangedList verdict=Every".to_owned(),
+        ),
+        (
+            SpdkAttachError::ChangedList(ListVerdict::Unread),
+            "SpdkAttachError::ChangedList verdict=Unread".to_owned(),
         ),
         (
             SpdkAttachError::KernelBinding,

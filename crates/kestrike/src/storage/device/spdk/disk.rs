@@ -151,6 +151,12 @@ pub enum SpdkAttachError {
     HostIdMismatch,
     /// A Host Identifier command left the host identifier unconfirmed; `HostIdFailure` records the cause.
     HostIdUnconfirmed(HostIdFailure),
+    /// The driver's read of the Changed Namespace List, ahead of the I/O queue pair of an attach that can carry an
+    /// authority, did not spare the namespace. The verdict is never
+    /// [`ListVerdict::Spared`]: the list names the namespace or every namespace, the read gave no list, or it was
+    /// still open at the deadline of the phase's admin commands. A notice the phase's admin polls served may have
+    /// masked a change of the namespace, so the attach allocates no queue pair.
+    ChangedList(ListVerdict),
     /// Attachment requires the recorded address's driver link to resolve to `vfio-pci`.
     KernelBinding,
     /// A recorded [`SupplyRefusal::NoMechanism`](super::super::SupplyRefusal::NoMechanism) stops attachment before Get Features and qpair creation.
@@ -704,11 +710,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         limits: ReservationLimits,
         (within, claim): (Within<'_>, Option<DeviceClaim>),
     ) -> Result<Inspected<'l, N>, SpdkAttachError> {
-        let read = Checked::Read {
-            instance: provenance.instance,
-            boot: provenance.boot,
-            nvme,
-        };
+        let read = Checked::inspection(provenance, nvme);
         let claimed = (Some(limits), claim, Some(within));
         Self::connect_locked(host, lock, registration, config, read, claimed).map(Inspected::new)
     }
@@ -723,11 +725,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         nvme: &NvmeBinding,
         limits: ReservationLimits,
     ) -> Result<Inspected<'l, N>, SpdkAttachError> {
-        let read = Checked::Read {
-            instance: provenance.instance,
-            boot: provenance.boot,
-            nvme,
-        };
+        let read = Checked::inspection(provenance, nvme);
         let claimed = (Some(limits), None, None);
         Self::connect_locked(host, lock, registration, config, read, claimed).map(Inspected::new)
     }
@@ -810,6 +808,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             instance,
             boot,
             nvme,
+            ..
         } = checked
             && (mappings.instance != instance
                 || mappings.boot != boot
@@ -916,7 +915,8 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             // a list it freed; the handler still reads the active list and the namespaces again. The option holds for
             // the life of every connection this function makes. SPDK leaves the list unread, so a notice stays uncleared,
             // and the NVMe base specification (2.0c, section 5.2) has the controller report an uncleared notice at most
-            // once, until the driver's own read of the list behind a statistics page clears it (`read_changed_list`).
+            // once, until a read of the list by the driver's own request clears it: ahead of the qpair of an attach that
+            // can carry an authority (`resolve_notice`) and behind a statistics page (`read_changed_list`).
             opts.disable_read_changed_ns_list_log_page = 1;
             NonNull::new(N::connect(&trid, &opts))
         };
@@ -942,7 +942,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
                 &expected,
                 config,
                 reservation_limits,
-                own,
+                (own, checked.purpose()),
                 registration,
             )
         }?;
@@ -972,6 +972,10 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
     /// current for the host, and the connect's options carry both host identifiers zero. The returned driver holds
     /// no authority and no pair, and withholds every read and write.
     ///
+    /// An install can give the driver an authority, so the attach says so to its connect: on a controller that
+    /// advertises Namespace Attribute Notices it reads the Changed Namespace List ahead of its queue pair, for a
+    /// notice the connect's own polls may have served, where an inspection reads none.
+    ///
     /// The attach stands ahead of the tenure's admission, so it connects only under `claim`, the claim that holds
     /// the function to the instance the entry's bind bound ([`BoundClaim::acquire`]). Its caller took that claim
     /// ahead of the environment's initialization, so the device lock is held from the looks at the PCI pair and
@@ -982,7 +986,8 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
     /// `Identity(IdentityPart::Record)` for an inventory with no device entry and
     /// `Authority(AdmissionError::Binding)` for an entry of a kind whose ownership mechanism is not NVMe
     /// reservations, both ahead of every native call; then the refusals of [`connect_locked`], among them
-    /// `Authority(AdmissionError::Binding)` for a claim of another address or of another lock directory.
+    /// `Authority(AdmissionError::Binding)` for a claim of another address or of another lock directory, and
+    /// `ChangedList` for a list read that did not spare the namespace.
     ///
     /// [`connect_locked`]: Self::connect_locked
     pub(super) fn attach_withheld(
@@ -1002,6 +1007,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             instance: &inventory.instance,
             boot: &inventory.boot,
             nvme,
+            purpose: Purpose::Tenure,
         };
         let claimed = (Some(limits), Some(claim.0), None);
         let mut disk = Self::connect_locked(host, lock, registration, config, read, claimed)?;
@@ -1312,17 +1318,30 @@ enum Checked<'a> {
     /// An attach supplies its authority: the pair it connects under and the mapped device entry that its admission
     /// checked.
     Mapped(&'a AttachAuthority),
-    /// An inspection supplies the instance, the boot and the NVMe binding it read.
+    /// An inspection or the withheld attach supplies the instance, the boot and the NVMe binding it read, and
+    /// says which of the two it is.
     Read {
         instance: &'a str,
         boot: &'a str,
         nvme: &'a NvmeBinding,
+        purpose: Purpose,
     },
     #[cfg(any(test, feature = "measure"))]
     Unchecked(Pair),
 }
 
-impl Checked<'_> {
+impl<'a> Checked<'a> {
+    /// What an inspection supplies, for both of its entries: the instance and the boot of `provenance`, the binding
+    /// it read, and that its driver is never promoted.
+    fn inspection(provenance: Provenance<'a>, nvme: &'a NvmeBinding) -> Self {
+        Self::Read {
+            instance: provenance.instance,
+            boot: provenance.boot,
+            nvme,
+            purpose: Purpose::Inspection,
+        }
+    }
+
     fn own(self) -> Option<Pair> {
         match self {
             Self::Mapped(authority) => Some(authority.pair()),
@@ -1331,6 +1350,27 @@ impl Checked<'_> {
             Self::Unchecked(own) => Some(own),
         }
     }
+
+    fn purpose(self) -> Purpose {
+        match self {
+            Self::Mapped(_) => Purpose::Tenure,
+            Self::Read { purpose, .. } => purpose,
+            #[cfg(any(test, feature = "measure"))]
+            Self::Unchecked(_) => Purpose::Tenure,
+        }
+    }
+}
+
+/// Whether an attach's driver can carry an authority, which decides whether the attach reads the Changed Namespace
+/// List ahead of its I/O queue pair ([`resolve_notice`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Purpose {
+    /// The driver connects under a pair, or an install can give it an authority: the attaches under an authority
+    /// and the withheld attach.
+    Tenure,
+    /// The driver is an inspection's: its handle offers the acceptance record and the stop alone and is never
+    /// promoted, so the driver issues no reservation command and takes no authority.
+    Inspection,
 }
 
 /// What configuring a connected controller produced.
@@ -1380,19 +1420,29 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
     /// When `N`'s admin poll runs SPDK's notice handler, the caller connected
     /// `ctrlr` with `disable_read_changed_ns_list_log_page` set to 1, as
     /// [`confirm_host_id`] requires.
+    ///
+    /// `purpose` says whether the driver can carry an authority: for a tenure
+    /// the attach holds a request for its read of the Changed Namespace List,
+    /// which `configure` issues ahead of the qpair where the controller
+    /// advertises namespace notices; an inspection holds none and reads none.
+    /// Both requests of the attach stay allocated through a rollback's detach
+    /// and are freed only behind a detach that returned zero, or behind a
+    /// `configure` that returned with its commands completed.
     pub(super) unsafe fn configured(
         ctrlr: NonNull<sys::spdk_nvme_ctrlr>,
         kind: DeviceKind,
         expected: &AcceptedIdentity,
         config: SpdkConfig,
         reservation_limits: Option<ReservationLimits>,
-        own: Option<Pair>,
+        (own, purpose): (Option<Pair>, Purpose),
         registration: &mut ArenaRegistration<'_>,
     ) -> Result<Self, SpdkAttachError> {
         let lease = registration.device_attached();
         let request = NonNull::from(Box::leak(Box::new(AdminRequest::<16>::new())));
-        // SAFETY: the caller's contract, and `request` stays allocated until the detach below or until `configure`
-        // returns with its command completed.
+        let list = (purpose == Purpose::Tenure)
+            .then(|| NonNull::from(Box::leak(Box::new(AdminRequest::<PAGE_LEN>::new()))));
+        // SAFETY: the caller's contract, and `request` and `list` stay allocated until the detach below or until
+        // `configure` returns with its commands completed.
         let configured = match unsafe {
             Self::configure(
                 ctrlr,
@@ -1401,13 +1451,14 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
                 config,
                 reservation_limits,
                 sent(kind, expected.pci, own),
-                request,
+                (request, list),
             )
         } {
             Ok(configured) => configured,
             Err(error) => {
-                // SAFETY: no qpair or timeout callback exists yet; the one application callback the detach may run
-                // is the Get Features completion into `request`, which stays allocated through the detach.
+                // SAFETY: no qpair or timeout callback exists yet; the application callbacks the detach may run are
+                // the Get Features completion into `request` and the list read's into `list`, which stay allocated
+                // through the detach.
                 if unsafe { N::detach(ctrlr.as_ptr()) } == 0 {
                     attached().remove(&expected.address);
                     if let Err(error) = registration.device_stopped(lease.stopped()) {
@@ -1415,12 +1466,14 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
                             "the entry's lease names the registration it was taken from: {error:?}"
                         );
                     }
-                    // SAFETY: the detach ended every admin command, so SPDK holds no pointer to the request.
+                    // SAFETY: the detach ended every admin command, so SPDK holds no pointer to either request.
                     drop(unsafe { Box::from_raw(request.as_ptr()) });
+                    // SAFETY: as above.
+                    drop(list.map(|list| unsafe { Box::from_raw(list.as_ptr()) }));
                 } else {
                     // The controller may still be attached. Only an accepted stop proof ends the count, and the
                     // lease drops here, so `registration` keeps the entry's lease counted permanently and refuses
-                    // undo.
+                    // undo. The two requests stay allocated, since SPDK may still write either.
                     drop(lease);
                 }
                 return Err(error);
@@ -1428,6 +1481,8 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         };
         // SAFETY: On success, `configure` has completed any Get Features command it submitted with `request`.
         drop(unsafe { Box::from_raw(request.as_ptr()) });
+        // SAFETY: On success, `configure` has completed any read of the list it submitted with `list`.
+        drop(list.map(|list| unsafe { Box::from_raw(list.as_ptr()) }));
         let ready = registration.readiness();
         Ok(Self {
             authority: None,
@@ -1472,8 +1527,21 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
     /// `ctrlr` using the second read's default qpair options and the first read's limits; the two reads' facts are
     /// equal.
     ///
-    /// When `exhid` is `None`, the driver submits I/O through the first lookup's handle and allocates the qpair with
-    /// the first read's default qpair options and limits.
+    /// Where `list` is `Some` and the accepted Identify Controller page advertises Namespace Attribute Notices, the
+    /// attach reads the Changed Namespace List by that request behind the confirmation and ahead of the second read
+    /// and of the qpair ([`resolve_notice`]): a poll of the connect's initialization or of the confirmation may have
+    /// served a notice, which the library leaves uncleared. Only a list that spares the namespace lets the attach
+    /// go on. The read waits inside the admin timeout of the phase's admin commands, counted from ahead of the
+    /// confirmation, so the phase's waits sum to no more than they could without it; with no confirmation, it is
+    /// the phase's one wait. The second read then stands behind the read's polls as well.
+    ///
+    /// When `exhid` is `None` and the attach read no list, the driver submits I/O through the first lookup's handle
+    /// and allocates the qpair with the first read's default qpair options and limits.
+    ///
+    /// # Errors
+    ///
+    /// Among the attach's refusals, `ChangedList` with the verdict of a list read that did not spare the namespace:
+    /// no second read, no qpair.
     ///
     /// # Safety
     ///
@@ -1481,7 +1549,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
     /// extended host ID. `ctrlr` has no qpair allocated and no callback registered, and is
     /// polled only on this thread. `request` meets the contract of
     /// [`confirm_host_id`], whose success alone shows the controller holds
-    /// `exhid`. The caller must keep `ctrlr` exclusive through the call:
+    /// `exhid`, and `list` that of [`resolve_notice`]. The caller must keep `ctrlr` exclusive through the call:
     /// active-list walks, namespace lookups and polls of `ctrlr` run on this
     /// thread alone. When `N`'s admin poll runs SPDK's notice handler, the
     /// caller connected `ctrlr` with `disable_read_changed_ns_list_log_page`
@@ -1493,7 +1561,10 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         config: SpdkConfig,
         reservation_limits: Option<ReservationLimits>,
         exhid: Option<Exhid>,
-        request: NonNull<AdminRequest<16>>,
+        (request, list): (
+            NonNull<AdminRequest<16>>,
+            Option<NonNull<AdminRequest<PAGE_LEN>>>,
+        ),
     ) -> Result<Configured, SpdkAttachError> {
         use SpdkAttachError::Identity;
         // SAFETY: the controller's identity data and namespace live as long as it stays attached, and no admin completion runs in this block, so nothing writes either structure during the copy.
@@ -1559,31 +1630,32 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         if acceptance.unsupplied() {
             return Err(SpdkAttachError::Unsupplied(Box::new(acceptance)));
         }
-        let (ns, mut qopts) = match exhid {
-            Some(exhid) => {
-                // SAFETY: the caller's contract; with no qpair or timeout callback registered, `admin_done`, which writes only
-                // `request`, is the only application callback its admin polls run, and it leaves the controller connected.
-                // `namespace_unchanged` reads SPDK's cache after the confirmation polls process pending notices.
-                unsafe {
-                    confirm_host_id::<N>(
-                        ctrlr,
-                        exhid,
-                        request,
-                        Duration::from_micros(config.timeout_admin_us),
-                    )
-                }?;
-                // SAFETY: `configure`'s contract keeps `ctrlr` exclusive to this thread, and `confirm_host_id` returned `Ok`
-                // after admin polls that each succeeded, so the controller is still connected.
-                unsafe {
-                    namespace_unchanged::<N>(
-                        ctrlr,
-                        expected.nsid,
-                        attach_facts.identify.raw(),
-                        facts,
-                    )
-                }?
+        let timeout = Duration::from_micros(config.timeout_admin_us);
+        let polling = Instant::now();
+        if let Some(exhid) = exhid {
+            // SAFETY: the caller's contract; with no qpair or timeout callback registered, `admin_done`, which writes only
+            // `request`, is the only application callback its admin polls run, and it leaves the controller connected.
+            unsafe { confirm_host_id::<N>(ctrlr, exhid, request, timeout) }?;
+        }
+        let list = list.filter(|_| attach_facts.identify.raw().namespace_notices());
+        if let Some(list) = list {
+            let budget = timeout.saturating_sub(polling.elapsed());
+            // SAFETY: the caller's contract; a confirmation that was sent completed, so `admin_done`, which writes only
+            // `list`, is the only application callback these admin polls run, and it leaves the controller connected.
+            let verdict = unsafe { resolve_notice::<N>(ctrlr, expected.nsid, list, budget) };
+            if verdict != ListVerdict::Spared {
+                return Err(SpdkAttachError::ChangedList(verdict));
             }
-            None => (ns, defaults),
+        }
+        let (ns, mut qopts) = if exhid.is_some() || list.is_some() {
+            // SAFETY: `configure`'s contract keeps `ctrlr` exclusive to this thread, and the confirmation and the list
+            // read returned after admin polls that each succeeded, so the controller is still connected.
+            // `namespace_unchanged` reads SPDK's cache after those polls processed pending notices.
+            unsafe {
+                namespace_unchanged::<N>(ctrlr, expected.nsid, attach_facts.identify.raw(), facts)
+            }?
+        } else {
+            (ns, defaults)
         };
         qopts.io_queue_size = limits.io_queue_size;
         qopts.io_queue_requests = qopts.io_queue_requests.max(limits.io_queue_requests);
@@ -3022,8 +3094,8 @@ unsafe fn admin_wait<N: Native, const LEN: usize>(
 }
 
 /// Submits the driver's read of the Changed Namespace List (log page 04h) with `request` and returns SPDK's
-/// result. It is the one submit of that read; the command leaves the Retain Asynchronous Event bit clear, so the
-/// controller clears the notice when it serves the read.
+/// result. It is the one submit of that read, for the statistics road and the attach; the command
+/// leaves the Retain Asynchronous Event bit clear, so the controller clears the notice when it serves the read.
 ///
 /// # Safety
 ///
@@ -3042,6 +3114,44 @@ unsafe fn submit_changed_list<N: Native>(
     let (page, nsid) = CHANGED_NAMESPACES;
     // SAFETY: the caller's contract keeps the page and the callback argument allocated until the callback ran.
     unsafe { N::get_log_page(ctrlr.as_ptr(), page, nsid, payload, len, callback, arg) }
+}
+
+/// Resolves, ahead of an attach's I/O queue pair, a namespace notice that an admin poll may have served with no
+/// statistics request behind it: a poll of the connect's initialization, or of the confirming Get Features. A
+/// notice that names another namespace changes nothing in SPDK's cache, so the attach's second read of the cache
+/// passes behind it, and while it stands uncleared the controller reports no change of namespace `nsid`. The
+/// attach reads the Changed Namespace List with `request` through the driver's one submit and waits for it at most
+/// `budget`, what the phase's admin timeout leaves. The verdict is [`ListVerdict::Open`] for a read still
+/// outstanding at the end of the wait or under a failed poll, behind which SPDK may still run the request's
+/// callback.
+///
+/// # Safety
+///
+/// `ctrlr` is connected with `disable_read_changed_ns_list_log_page` at 1 and polled only on this thread, with no
+/// qpair allocated and no other admin command of the driver outstanding. `request` meets the contract of
+/// [`submit_changed_list`]: behind [`ListVerdict::Open`] it stays allocated until the controller detached. No
+/// callback SPDK runs inside these polls fails, resets or disconnects `ctrlr`.
+unsafe fn resolve_notice<N: Native>(
+    ctrlr: NonNull<sys::spdk_nvme_ctrlr>,
+    nsid: u32,
+    request: NonNull<AdminRequest<PAGE_LEN>>,
+    budget: Duration,
+) -> ListVerdict {
+    // SAFETY: the caller's contract.
+    if unsafe { submit_changed_list::<N>(ctrlr, request) } != 0 {
+        return ListVerdict::Unread;
+    }
+    // SAFETY: the caller's contract, with the read just submitted.
+    let Ok(Some(status)) = (unsafe { admin_wait::<N, PAGE_LEN>(ctrlr.as_ptr(), request, budget) })
+    else {
+        return ListVerdict::Open;
+    };
+    match DeviceStatus::Nvme(status).classify(PAGE_LEN as u32) {
+        // SAFETY: the callback ran, and it writes `request` only inside a native call on this thread; none runs
+        // here.
+        Classification::Success => ListVerdict::of(unsafe { &(*request.as_ptr()).payload }, nsid),
+        _ => ListVerdict::Unread,
+    }
 }
 
 /// Reads the controller's extended host identifier by Get Features into `request` and refuses unless the command

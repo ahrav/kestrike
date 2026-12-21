@@ -300,6 +300,7 @@ const ROWS: &[(&str, &str)] = &[
     ("SpdkAttachError::Qpair", "each_attach_refusal_detaches_the_controller_and_frees_its_address"),
     ("SpdkAttachError::HostIdMismatch", "host_id_confirmed_before_reservation_command"),
     ("SpdkAttachError::HostIdUnconfirmed", "host_id_confirmed_before_reservation_command"),
+    ("SpdkAttachError::ChangedList", "an_attach_resolves_a_notice_of_its_admin_polls_by_the_changed_namespace_list_ahead_of_its_queue_pair"),
     ("SpdkAttachError::KernelBinding", "attach_refuses_a_kernel_bound_controller_before_locking_or_connecting"),
     ("SpdkAttachError::Unsupplied", "unsupplied_ends_each_nvme_and_hdd_attach_at_the_record_before_get_features_and_the_qpair"),
     ("AttachError::AuthorityBounds", "driver_limits_that_disagree_with_the_serving_bounds_refuse_attach"),
@@ -679,7 +680,7 @@ fn printed() -> Vec<(OpenReason, &'static str)> {
     use crate::storage::store::StoreError;
     use crate::storage::{
         AreaRefusal, EngineBudgetExceeded, HostIdFailure, IdentifyMalformed, IdentityPart,
-        LimitsError, SpdkAttachError, TableError,
+        LimitsError, ListVerdict, SpdkAttachError, TableError,
     };
     use std::io::ErrorKind::WouldBlock;
     let (nvme, hdd) = (DeviceKind::Nvme, DeviceKind::Hdd);
@@ -714,6 +715,7 @@ fn printed() -> Vec<(OpenReason, &'static str)> {
         driver(SpdkAttachError::Identity(IdentityPart::Serial { read: serial }), "SpdkAttachError::Identity part=serial read=\"AWS1\""),
         driver(SpdkAttachError::Limits(LimitsError::SectorSize(520)), "SpdkAttachError::Limits error=SectorSize(520)"),
         driver(SpdkAttachError::HostIdUnconfirmed(HostIdFailure::Status(2)), "SpdkAttachError::HostIdUnconfirmed failure=Status(2)"),
+        driver(SpdkAttachError::ChangedList(ListVerdict::Named), "SpdkAttachError::ChangedList verdict=Named"),
         attach(AttachError::MissingKind(PoolKind::ReceiveWrite), "AttachError::MissingKind kind=ReceiveWrite"),
         attach(AttachError::BurstAboveDepth { burst: 9, depth: 8 }, "AttachError::BurstAboveDepth burst=9 depth=8"),
         attach(AttachError::ReadCommandsOutOfRange { read_commands: 9, depth: 8 }, "AttachError::ReadCommandsOutOfRange read_commands=9 depth=8"),

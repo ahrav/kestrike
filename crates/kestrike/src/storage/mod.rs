@@ -1184,7 +1184,7 @@ pub use device::{AttachShape, ShapeMember, ShapeRefusal};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use device::{
     EbsStatistics, EndedPreempt, EndedRefusal, HolderRefusal, HostIdFailure, IdentityPart,
-    LatencyBin, LatencyHistogram, LimitsError, LineagePreempt, Reading, ReportError,
+    LatencyBin, LatencyHistogram, LimitsError, LineagePreempt, ListVerdict, Reading, ReportError,
     ReservationCommand, ReservationLimits, ReservationLimitsError, SelfPreempt, SpdkAttachError,
     SpdkConfig, SpdkDisk, StatisticsError, StatisticsFailure, StatisticsHandle, check_own_record,
     parse_extended_report, report_exhid,

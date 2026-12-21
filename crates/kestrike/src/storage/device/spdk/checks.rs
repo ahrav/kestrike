@@ -199,11 +199,14 @@ pub(crate) fn namespace_listed(nsid: u32, first: u32, mut next: impl FnMut(u32) 
 }
 
 /// What the driver's one read of the Changed Namespace List says of its namespace. The driver reads the list by a
-/// request of its own behind a statistics page, whose admin polls may have served a Namespace Attribute Changed
-/// notice that the library left uncleared. [`Spared`](Self::Spared) alone lets the driver go on.
+/// request of its own wherever an admin poll may have served a Namespace Attribute Changed notice that the library
+/// left uncleared: behind a statistics page, and ahead of the I/O queue pair of an attach that can carry an
+/// authority. [`Spared`](Self::Spared) alone lets the driver go on: under every other
+/// verdict it issues no reservation command on the connection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ListVerdict {
+pub enum ListVerdict {
     /// SPDK accepted the read and its completion has not been observed, so the request is still SPDK's to write.
+    /// A wait that ends at its deadline or under a failed admin poll ends here, with the request kept.
     Open,
     /// The read succeeded, and no entry names the namespace and none names every namespace: the read cleared the
     /// notice, and the controller reports the next change.
