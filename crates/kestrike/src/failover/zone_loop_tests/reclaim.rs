@@ -1518,6 +1518,76 @@ fn a_recorded_bound_entry_takes_no_attach_request_behind_another_shard_s_name_on
     }
 }
 
+/// HOLD-UNDER-NAMED-SHARD at the loop's end of an attach. A slot host's entry binds another instance than the
+/// directory lists, so it takes no attach request and the loop ends it `attach_stuck_us` after its sighting; the
+/// shard names the host in no role. With no name on the volume record, as a shard's first volume has it, and with
+/// the shard's own, the entry is ended at that bound. Where the survey shows the record naming another shard, the
+/// plan holds no `End`, no `Detach` and no `ReleaseAttach` through the same ticks: the entry stays live, the volume
+/// record takes no write and the provider no detach. Where the name lands behind the survey that planned the
+/// `End`, the step raises `Step(ForeignVolume)` and writes nothing.
+#[test]
+fn the_loop_ends_no_attach_of_a_volume_whose_record_names_another_shard() {
+    use crate::failover::reconcile::ReconcileError;
+    let other = |cell: &Cell, candidate: Host| rebind(cell, candidate, Some(instance(99)));
+    for named in [None, Some(shard(1))] {
+        let scene = unrequestable_slot_host(other);
+        plant_volume(&scene.0, 1, |held| held.shard = named);
+        unrequestable_slot_host_is_ended(scene);
+    }
+
+    let (mut cell, candidate, _, _) = unrequestable_slot_host(other);
+    plant_volume(&cell, 1, |held| held.shard = Some(shard(2)));
+    let held = cell.volume(1);
+    // The controls end the entry twelve ticks after its sighting; these ticks run well past that bound.
+    let mut seen = Vec::new();
+    for _ in 0..30 {
+        let (_, outcomes) = cell.tick();
+        seen.extend(outcomes);
+    }
+    let reclaiming: Vec<&Step> = (seen.iter())
+        .map(|outcome| &outcome.step)
+        .filter(|step| {
+            matches!(
+                step,
+                Step::End { .. } | Step::Detach { .. } | Step::ReleaseAttach { .. }
+            )
+        })
+        .collect();
+    assert!(reclaiming.is_empty(), "{reclaiming:?}");
+    assert_eq!(cell.volume(1), held, "the survey shows the name");
+    assert!(cell.volume(1).live(candidate).is_some());
+    assert!(detaches(&cell).is_empty());
+
+    let (mut cell, candidate, _, _) = unrequestable_slot_host(other);
+    let end = Step::End {
+        shard: shard(1),
+        host: candidate,
+    };
+    let mut planned = None;
+    for _ in 0..100 {
+        let survey = cell.survey();
+        if survey.plan().steps.contains(&end) {
+            planned = Some(survey);
+            break;
+        }
+        cell.actuate(&survey);
+        cell.after_actuate();
+    }
+    let survey = planned.expect("a survey that plans the end of the stuck entry");
+    plant_volume(&cell, 1, |held| held.shard = Some(shard(2)));
+    let held = cell.volume(1);
+    let outcomes = cell.actuate(&survey);
+    let verdict = (outcomes.iter())
+        .find(|outcome| outcome.step == end)
+        .map(|outcome| outcome.verdict);
+    assert_eq!(
+        verdict,
+        Some(Verdict::Alarm(Reason::Step(ReconcileError::ForeignVolume)))
+    );
+    assert_eq!(cell.volume(1), held, "the name lands behind the survey");
+    assert!(detaches(&cell).is_empty());
+}
+
 /// The end of the two tests above: the entry of [`unrequestable_slot_host`] is ended `attach_stuck_us` after its
 /// sighting, with no attach request between them.
 fn unrequestable_slot_host_is_ended(scene: (Cell, Host, (VolumeId, u32), u64)) {

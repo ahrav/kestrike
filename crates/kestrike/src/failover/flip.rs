@@ -34,7 +34,9 @@
 //! status a waiting host publishes (`host::recover`), the open of the owner's duties (`host::duties`), the owner's
 //! view of its records (`net::owner_view`) and, through `serving`, the attach, readiness, enrollment and
 //! designation steps of a standby in [`reconcile`](super::reconcile). The census reservation of `reconcile` and
-//! the restart's volume read ahead of its lineage preempt ask `reconcile::foreign` of the record they read.
+//! the restart's volume read ahead of its lineage preempt ask `reconcile::foreign` of the record they read. The
+//! steps of `reconcile` that end an attach entry, give the witness of its detach and mark it gone ask
+//! `reconcile::nameable` of it, and the zone loop plans none of them over a survey that shows the name.
 //!
 //! The rule conditions no write and no device command. A sequence's compare-and-swap and its bump are conditioned
 //! on the shard record's version, and a Register and a preempt on no record, so a name that lands behind a

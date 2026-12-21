@@ -289,7 +289,7 @@ use std::sync::Arc;
 use crate::failover::arbiter::QUORUM_MIN;
 use crate::failover::attachments::InstanceId;
 use crate::failover::loss::{self, Decision, Health, Phase, Receipt, Request};
-use crate::failover::reconcile::{end_binds, end_ready, relist_ready, reservable};
+use crate::failover::reconcile::{end_binds, end_ready, foreign, relist_ready, reservable};
 use crate::failover::records::{
     EventKind, Host, LayoutRefusal, MAX_ATTACHED, MIN_ERA, Reach, RecordedPair, ShardRecord,
     VolumeId, VolumeRecord, VolumeState,
@@ -1583,7 +1583,14 @@ impl<'a> Zone<'a> {
     ///
     /// `plan` calls this once for each shard it read, ascending by shard, which is the order of
     /// `Plan::refused`.
+    ///
+    /// HOLD-UNDER-NAMED-SHARD (`failover::flip`): over an active volume whose record names another shard the plan
+    /// ends no attach, lost, retiring or stuck. An entry there may be the attach of a host that the other shard's
+    /// record names owner or standby, and `Reconciler::end_attach` refuses it `ForeignVolume`.
     fn ends(&mut self, records: &ShardRecords) -> Vec<Host> {
+        if foreign(&records.active, records.record.shard) {
+            return Vec::new();
+        }
         (records.active.live_attaches())
             .filter(|&(_, host)| reclaimable(&records.record, host))
             .filter(|&(_, host)| self.ended(records, host))
@@ -1660,7 +1667,8 @@ impl<'a> Zone<'a> {
     /// host `choose` accepts with a live, enrolled attach.
     ///
     /// `crowded` defers the capacity end while the current entry host reports a device-failure hold on the shard's
-    /// active volume.
+    /// active volume, and plans none over an active volume whose record names another shard, as `Zone::ends` plans
+    /// none.
     fn crowded(
         &self,
         records: &ShardRecords,
@@ -1677,7 +1685,9 @@ impl<'a> Zone<'a> {
         );
         let full = volume.live_hosts().count() >= MAX_ATTACHED;
         let known = records.judgement.health.is_some();
-        if !closed || !full || held || !known || !ends.is_empty() || !reservable(volume) {
+        let foreign = foreign(volume, record.shard);
+        if !closed || !full || held || !known || !ends.is_empty() || !reservable(volume) || foreign
+        {
             return None;
         }
         let (seq, host) = (volume.live_attaches())
@@ -1724,12 +1734,18 @@ impl<'a> Zone<'a> {
     }
 
     /// For each host outside the record's owner and standby roles whose latest entry has ended and whose pair is gone,
-    /// `unwinds` returns a `Detach` while the listing shows its instance and a `ReleaseAttach` once it omits it.
+    /// `unwinds` returns a `Detach` while the listing shows its instance and a `ReleaseAttach` once it omits it. Over
+    /// an active volume whose record names another shard it returns none: `Reconciler::detachable`,
+    /// `Reconciler::relisted` and `Reconciler::release_attach` refuse such a record `ForeignVolume`
+    /// (HOLD-UNDER-NAMED-SHARD in `failover::flip`).
     fn unwinds(&self, records: &ShardRecords) -> Vec<Step> {
         let record = &records.record;
         let volume = &records.active;
         let shard = record.shard;
         let mut steps = Vec::new();
+        if foreign(volume, shard) {
+            return steps;
+        }
         let hosts: BTreeSet<Host> = volume.events.iter().map(|event| event.host).collect();
         for host in hosts.into_iter().filter(|&host| reclaimable(record, host)) {
             if let Some((_, instance)) = relist_ready(volume, host) {

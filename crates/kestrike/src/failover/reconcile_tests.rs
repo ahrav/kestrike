@@ -12137,6 +12137,8 @@ fn an_ended_entry_is_detached_after_its_pair_drops_and_gone_after_two_clean_list
         "the earlier witness against the later gone entry"
     );
     assert_eq!(commits(&store, Key::Volume(active)), gone);
+    // HOLD-UNDER-NAMED-SHARD: no step on an attach entry acts on a volume whose record names another shard.
+    the_steps_on_an_attach_entry_refuse_a_volume_whose_record_names_another_shard(&gate);
 }
 
 /// A gone mark of unknown outcome, retried by a second reconciler with the same witness, leaves one gone entry.
@@ -13135,4 +13137,116 @@ fn a_replayed_standby_step_refuses_once_the_active_volume_s_record_names_another
         (Err(ReconcileError::Conflict), before),
         "the designation replayed"
     );
+}
+
+/// HOLD-UNDER-NAMED-SHARD at the steps on an attach entry of the active volume, a row of
+/// `an_ended_entry_is_detached_after_its_pair_drops_and_gone_after_two_clean_listings`. A third host's entry stands
+/// live, then ended with its pair dropped and its detach witness taken, then gone; each state is made over a
+/// record that names no shard, and the name is planted behind it. Where the volume record names another shard,
+/// `end_attach` refuses `ForeignVolume` for the live entry and for the ended one, `detachable` gives no witness,
+/// `release_attach` marks nothing gone over the earlier witness and two settled listings, and `relisted` gives no
+/// witness for the gone entry, each with no write. Where it names no shard or its own, the live entry ends, the
+/// ended one returns its end with no write, the witness is the earlier one, the entry turns gone, and the gone
+/// entry has its witness.
+fn the_steps_on_an_attach_entry_refuse_a_volume_whose_record_names_another_shard(
+    gate: &StandbyGate,
+) {
+    let active = record().active;
+    let third = host(SPARE);
+    let clean = owner_listing();
+    let settled = [
+        Listing {
+            at: 400,
+            instances: &clean,
+        },
+        Listing {
+            at: 700,
+            instances: &clean,
+        },
+    ];
+    let kind =
+        |store: &Shared| (stored_volume(store, active).latest(third)).map(|(_, event)| event.kind);
+    let written = |store: &Shared| commits(store, Key::Volume(active));
+    let foreign: Result<(), ReconcileError> = Err(ReconcileError::ForeignVolume);
+    for (named, passes) in names_on_the_active_volume() {
+        let live = standby_world(&[SPARE], &[SPARE]);
+        let seq = latest_seq(&live, SPARE);
+        let end = |store: &Shared| {
+            (reconciler(store).end_attach(gate, sid(), active, third, seq)).map(drop)
+        };
+        name_the_active_volume(&live, named);
+        let before = written(&live);
+        let (ended, state, commits_after) = match passes {
+            true => (Ok(()), EventKind::Ended, before + 1),
+            false => (foreign, EventKind::Attach, before),
+        };
+        assert_eq!(
+            (end(&live), kind(&live), written(&live)),
+            (ended, Some(state), commits_after),
+            "naming {named:?}: the live entry"
+        );
+
+        let ended = standby_world(&[SPARE], &[SPARE]);
+        end(&ended).unwrap();
+        drop_ended_pair(&ended, SPARE);
+        let witness = reconciler(&ended)
+            .detachable(&shard_held(&ended), active, third)
+            .unwrap();
+        name_the_active_volume(&ended, named);
+        let before = written(&ended);
+        let again = end(&ended);
+        let given = reconciler(&ended).detachable(&shard_held(&ended), active, third);
+        let unreleased = written(&ended);
+        let released = reconciler(&ended).release_attach(
+            gate,
+            &shard_held(&ended),
+            &witness,
+            &settled,
+            SETTLE,
+        );
+        let expected = match passes {
+            true => (Ok(()), Ok(witness), Ok(()), EventKind::Gone, before + 1),
+            false => (
+                foreign,
+                Err(ReconcileError::ForeignVolume),
+                foreign,
+                EventKind::Ended,
+                before,
+            ),
+        };
+        assert_eq!(unreleased, before, "naming {named:?}: the ended entry");
+        assert_eq!(
+            (
+                again,
+                given,
+                released,
+                kind(&ended).unwrap(),
+                written(&ended)
+            ),
+            expected,
+            "naming {named:?}: the ended entry"
+        );
+
+        let gone = standby_world(&[SPARE], &[SPARE]);
+        end(&gone).unwrap();
+        drop_ended_pair(&gone, SPARE);
+        let witness = reconciler(&gone)
+            .detachable(&shard_held(&gone), active, third)
+            .unwrap();
+        reconciler(&gone)
+            .release_attach(gate, &shard_held(&gone), &witness, &settled, SETTLE)
+            .unwrap();
+        name_the_active_volume(&gone, named);
+        let before = written(&gone);
+        let relisted = (reconciler(&gone).relisted(&shard_held(&gone), active, third)).map(drop);
+        let expected = match passes {
+            true => Ok(()),
+            false => foreign,
+        };
+        assert_eq!(
+            (relisted, written(&gone)),
+            (expected, before),
+            "naming {named:?}: the gone entry"
+        );
+    }
 }

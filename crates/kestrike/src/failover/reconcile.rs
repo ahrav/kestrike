@@ -268,8 +268,12 @@
 //!   [`Reconciler::record_standby`], [`enroll_standby`] and [`Reconciler::designate`] judge the active volume they
 //!   are given by `flip::volume_state`, which refuses a record that names another shard (HOLD-UNDER-NAMED-SHARD in
 //!   [`flip`](crate::failover::flip)): `serving` is false for such a volume, so each refuses it before its write,
-//!   and [`Reconciler::reserve`] refuses it before its census write. The steps that end, detach or release an
-//!   attach entry read no name.
+//!   and [`Reconciler::reserve`] refuses it before its census write. The steps on an attach entry of the active
+//!   volume ask the same of the volume record they read, by `nameable`: [`Reconciler::end_attach`] and
+//!   [`Reconciler::end_attach_bound`] end no entry, [`Reconciler::detachable`] and [`Reconciler::relisted`] return
+//!   no witness of a detach, and [`Reconciler::release_attach`] marks no entry gone, each refusing
+//!   [`ReconcileError::ForeignVolume`]: an entry of such a volume may be the attach of a host that the other
+//!   shard's record names owner or standby.
 //! - FLIP-ONCE-PER-TENURE: `Reconciler::flip` flips the shard from the `(g, owner, E)` its caller names, and
 //!   [`Reconciler::flip_for`] writes each flip over a read its request admits, rereading after a lost version
 //!   condition. A retry after an unknown outcome therefore repeats the same flip, refuses on a record that moved
@@ -1304,6 +1308,9 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// carries a pair whose key differs from [`attachment_key`] of the entry's number and is no spent key.
     /// If the shard's active volume differs from `volume` or `host` has no latest entry matching `seq`, `end_attach`
     /// returns [`ReconcileError::Conflict`] before writing.
+    /// [`ReconcileError::ForeignVolume`] with no write, and with no success for an entry that reads ended, when the
+    /// volume's record names another shard than `shard` (HOLD-UNDER-NAMED-SHARD in [`flip`](crate::failover::flip)):
+    /// the host may be one that the other shard's record names owner or standby.
     /// A shard record of `Instance` or `Attached` reach returns [`ReconcileError::SingleReach`] ahead of every write.
     pub fn end_attach(
         &mut self,
@@ -1368,6 +1375,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         }
         let read = self.client.read::<VolumeRecord>(Key::Volume(volume))?;
         let held = read.value();
+        nameable(held, tenure.shard)?;
         let (_, event) = held
             .latest(host)
             .filter(|&(latest, _)| latest == seq)
@@ -1431,6 +1439,8 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// binds its instance.
     /// [`ReconcileError::SingleReach`] for a shard record of `Instance` or `Attached` reach, and
     /// [`ReconcileError::Conflict`] for one that names another active volume, each ahead of the volume read.
+    /// [`ReconcileError::ForeignVolume`], with no witness, when the volume's record names another shard than the
+    /// shard record's (HOLD-UNDER-NAMED-SHARD in [`flip`](crate::failover::flip)).
     pub fn detachable(
         &mut self,
         record: &ShardRecord,
@@ -1439,6 +1449,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     ) -> Result<Detachable, ReconcileError> {
         reclaims(record, volume)?;
         let read = self.client.read::<VolumeRecord>(Key::Volume(volume))?;
+        nameable(read.value(), record.shard)?;
         let (seq, instance) = detach_ready(read.value(), host).ok_or(ReconcileError::Conflict)?;
         Ok(Detachable {
             volume,
@@ -1458,6 +1469,8 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// instance, or when an attach or ended entry of the record binds its instance.
     /// [`ReconcileError::SingleReach`] for a shard record of `Instance` or `Attached` reach, and
     /// [`ReconcileError::Conflict`] for one that names another active volume, each ahead of the volume read.
+    /// [`ReconcileError::ForeignVolume`], with no witness, when the volume's record names another shard than the
+    /// shard record's (HOLD-UNDER-NAMED-SHARD in [`flip`](crate::failover::flip)).
     pub fn relisted(
         &mut self,
         record: &ShardRecord,
@@ -1466,6 +1479,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     ) -> Result<Relisted, ReconcileError> {
         reclaims(record, volume)?;
         let read = self.client.read::<VolumeRecord>(Key::Volume(volume))?;
+        nameable(read.value(), record.shard)?;
         let (seq, instance) = relist_ready(read.value(), host).ok_or(ReconcileError::Conflict)?;
         Ok(Relisted {
             volume,
@@ -1583,6 +1597,9 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// instance or holds a row that [`InstanceId::new`] refuses, since an unreadable row may name the instance.
     /// [`ReconcileError::SingleReach`] for a shard record of `Instance` or `Attached` reach, and
     /// [`ReconcileError::Conflict`] for one that names another active volume, each ahead of the volume read.
+    /// [`ReconcileError::ForeignVolume`] with no write, and with no success for an entry that reads gone, when the
+    /// volume's record names another shard than the shard record's (HOLD-UNDER-NAMED-SHARD in
+    /// [`flip`](crate::failover::flip)).
     pub fn release_attach(
         &mut self,
         _gate: &StandbyGate,
@@ -1596,6 +1613,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             .client
             .read::<VolumeRecord>(Key::Volume(witness.volume))?;
         let held = read.value();
+        nameable(held, record.shard)?;
         match held.latest(witness.host) {
             Some((seq, event))
                 if seq == witness.seq
