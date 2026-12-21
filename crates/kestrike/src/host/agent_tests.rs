@@ -5634,6 +5634,10 @@ fn a_collided_load_s_final_status_that_replaced_an_untaken_status_leaves_the_row
 /// When the current record returns, the role starts an unreported run of a full grace, so the host reads healthy
 /// through one grace behind that sync and unhealthy one microsecond later. An unloadable hold's latch keeps its row
 /// through the same syncs, and the host reads unhealthy when the record returns.
+///
+/// Each latch reads the row of its own volume. With a collided latch on one volume and an unloadable latch on a
+/// second, the same lagging sync leaves the second volume's row and drops the first's: a sync that let any latch
+/// keep every row would keep both, and one that let a collided latch end every latch's keeping would drop both.
 #[test]
 fn a_collided_load_s_latch_keeps_no_row_past_the_grace_of_a_role_the_records_stop_listing() {
     let records = [record(1, OWN, Some(11))];
@@ -5679,34 +5683,85 @@ fn a_collided_load_s_latch_keeps_no_row_past_the_grace_of_a_role_the_records_sto
         ([1, 1], Some((run(7), Phase::Held)), [false, false, false]),
         "an unloadable hold's latch keeps its row"
     );
+    let both = [records[0], record(2, OWN, Some(11))];
+    let other = both[1].active;
+    let lagging = both.map(|record| ShardRecord {
+        attempts: record.attempts - 1,
+        owner: host(11),
+        standby: None,
+        ..record
+    });
+    let finals = [
+        collided_load_final(&both[0], run(7)),
+        held_load_final(&both[1], run(8)),
+    ];
+    let mut agent = synced(&both, &[starting]);
+    sealed_entries(&mut agent, REPORT_US, &finals, None);
+    let sealed = sealed_entries(&mut agent, late, &[], Some(&lagging));
+    assert_eq!(sealed.len(), 2, "both latches stand");
+    assert_eq!(
+        (row_of(&agent, volume), row_of(&agent, other)),
+        (None, Some((run(8), Phase::Held))),
+        "each latch reads its own volume's row"
+    );
 }
 
 /// A report holds one entry a volume, and the report's codec refuses a second. A waiting standby's status carries an
 /// entry of its volume, and the final status of a bring-up held on a collided load latches beside that row, which
 /// it does not replace. Each report the agent seals while the standby's status is fresh holds the final entry
-/// alone, where sealing the row's entry beside it would leave the turn with no report. The health bit dates the
-/// process from the standby's status: silent once that status is more than one grace old.
+/// alone for that volume, where sealing the row's entry beside it would leave the turn with no report. The health
+/// bit dates the process from the standby's status: silent once that status is more than one grace old.
+///
+/// The latch hides the rows of its own volume alone, and the agent goes on to the statuses behind the final one.
+/// A second volume's serving status arrives in the same turn behind the final status: the report holds that
+/// volume's entry with the count the later status carries. A filter that read any latch for every volume would
+/// leave the entry out, and an agent that stopped at the final status would seal the earlier count.
 #[test]
 fn a_collided_load_s_latched_entry_is_its_volume_s_one_entry_beside_a_fresh_row() {
-    let records = [record(2, OWN, Some(11))];
+    let records = [record(2, OWN, Some(11)), record(3, OWN, None)];
     let waiting = waiting_status(2);
     let volume = waiting.volume;
     assert!(waiting.entry.is_some_and(|entry| entry.volume == volume));
-    let mut agent = synced(&records, &[waiting]);
+    let serving = reporting_status(3);
+    let mut agent = synced(&records, &[waiting, serving]);
+    let of =
+        |entries: &[VolumeEntry], volume: VolumeId| -> Vec<(Option<RecordedRole>, Option<u64>)> {
+            let own = entries.iter().filter(|entry| entry.volume == volume);
+            own.map(|entry| (entry.role, entry.served)).collect()
+        };
     let before = sealed_entries(&mut agent, REPORT_US, &[], None);
+    assert_eq!(before.len(), 2, "one entry a volume");
     assert_eq!(
-        before.iter().map(|entry| entry.role).collect::<Vec<_>>(),
-        [Some(RecordedRole::Standby)],
-        "the standby's own entry"
+        (of(&before, volume), of(&before, serving.volume)),
+        (
+            vec![(Some(RecordedRole::Standby), None)],
+            vec![(Some(RecordedRole::Owner), None)]
+        ),
+        "the standby's own entry and the serving owner's"
     );
     let collided = collided_load_final(&records[0], waiting.run());
+    let later = Status {
+        entry: serving.entry.map(|entry| VolumeEntry {
+            served: Some(9),
+            ..entry
+        }),
+        ..serving
+    };
     let taken = 2 * REPORT_US;
     assert!(
         taken < STALE_US,
         "the standby's status is fresh at the take"
     );
-    let entries = sealed_entries(&mut agent, taken, &[collided], None);
-    assert_eq!(entries, [collided.entry.unwrap()], "the final entry alone");
+    let entries = sealed_entries(&mut agent, taken, &[collided, later], None);
+    let own: Vec<VolumeEntry> = (entries.iter().filter(|entry| entry.volume == volume))
+        .copied()
+        .collect();
+    assert_eq!(own, [collided.entry.unwrap()], "the final entry alone");
+    assert_eq!(
+        (entries.len(), of(&entries, serving.volume)),
+        (2, vec![(Some(RecordedRole::Owner), Some(9))]),
+        "the other volume's entry, from the status taken behind the final one"
+    );
     assert_eq!(
         row_of(&agent, volume),
         Some((waiting.run(), Phase::Standby))
