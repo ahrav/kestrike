@@ -2547,3 +2547,6 @@ fn a_single_reach_fencer_with_an_admitted_connector_refuses_a_start_under_the_ot
         );
     }
 }
+
+#[path = "outside_move_tests.rs"]
+mod outside_move_tests;
