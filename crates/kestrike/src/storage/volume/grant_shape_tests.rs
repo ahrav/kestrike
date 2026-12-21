@@ -7,8 +7,8 @@ use crate::storage::test_platform::TestPlatform;
 use crate::storage::volume::volume_tests::{
     CAPACITY, CHUNK, Record, SESSION, TICK, TestVolume, place, record, storage_for_shape,
 };
-use crate::storage::volume::{ReadEvent, ReadStatus, Volume};
-use crate::storage::volume_fixture::{attached, bootstrap, pools_on, step};
+use crate::storage::volume::{ReadStatus, Volume};
+use crate::storage::volume_fixture::{Delivered, attached, bootstrap, drive, pools_on, step};
 use crate::storage::{AttachShape, BufferArena, Storage};
 
 const FULL: u64 = 254_464;
@@ -84,9 +84,7 @@ fn attach<'s, 'a>(
 }
 
 struct Seen {
-    handed: Vec<u8>,
-    ends: Vec<u64>,
-    status: Option<ReadStatus>,
+    delivered: Delivered,
     commands: Vec<usize>,
 }
 
@@ -103,28 +101,14 @@ fn read(granted: u32, damaged: Option<u32>) -> (Record, Seen) {
     let op = volume
         .read_raw(&placed.read, u64::MAX)
         .expect("an admitted read");
-    let mut seen = Seen {
-        handed: Vec::new(),
-        ends: Vec::new(),
-        status: None,
-        commands: Vec::new(),
-    };
+    let delivered = drive(&mut volume, &control, op);
     let mut out = Vec::with_capacity(8);
     for _ in 0..256 {
-        step(&mut volume, &control, &mut out);
-        for event in out.drain(..) {
-            match event {
-                ReadEvent::Chunk { range, chunk, .. } => {
-                    seen.handed.extend_from_slice(chunk.bytes());
-                    seen.ends.push(range.end);
-                    let _ = volume.grant_read(op);
-                }
-                ReadEvent::Done { status, .. } => seen.status = Some(status),
-            }
-        }
-        if seen.status.is_some() && control.outstanding() == 0 {
+        if control.outstanding() == 0 {
             break;
         }
+        step(&mut volume, &control, &mut out);
+        assert!(out.is_empty(), "an event after the read's Done: {out:?}");
     }
     let events = control.events();
     let reads: Vec<_> = (events.iter())
@@ -133,36 +117,45 @@ fn read(granted: u32, damaged: Option<u32>) -> (Record, Seen) {
             _ => None,
         })
         .collect();
-    seen.commands = (events.iter())
+    let commands = (events.iter())
         .filter_map(|event| match event {
             Event::Executed { token, len, .. } if reads.contains(token) => Some(*len),
             _ => None,
         })
         .collect();
     drop(volume);
-    (placed, seen)
+    (
+        placed,
+        Seen {
+            delivered,
+            commands,
+        },
+    )
 }
 
 #[test]
 fn a_full_extent_reads_as_131_072_and_123_392_bytes_over_a_131_072_grant_and_verifies() {
     let (placed, seen) = read(131_072, None);
     assert_eq!(seen.commands, [131_072, 123_392]);
-    assert_eq!(seen.status, Some(ReadStatus::Complete));
-    assert_eq!(seen.handed, placed.payload);
+    assert_eq!(seen.delivered.status, ReadStatus::Complete);
+    assert_eq!(seen.delivered.bytes, placed.payload);
 }
 
 #[test]
 fn a_full_extent_reads_as_four_commands_over_a_65_536_grant_and_verifies() {
     let (placed, seen) = read(65_536, None);
     assert_eq!(seen.commands, [65_536, 65_536, 65_536, 57_856]);
-    assert_eq!(seen.status, Some(ReadStatus::Complete));
-    assert_eq!(seen.handed, placed.payload);
+    assert_eq!(seen.delivered.status, ReadStatus::Complete);
+    assert_eq!(seen.delivered.bytes, placed.payload);
 }
 
 #[test]
 fn a_damaged_chunk_of_the_second_command_ends_the_read_with_no_chunk_at_or_past_it() {
     let (placed, seen) = read(131_072, Some(17));
-    assert_eq!(seen.status, Some(ReadStatus::ChunkMismatch { index: 17 }));
+    assert_eq!(
+        seen.delivered.status,
+        ReadStatus::ChunkMismatch { index: 17 }
+    );
     assert_eq!(
         seen.commands.len(),
         2,
@@ -171,9 +164,9 @@ fn a_damaged_chunk_of_the_second_command_ends_the_read_with_no_chunk_at_or_past_
     let header = placed.layout.header_bytes() as u64;
     let before = 17 * u64::from(CHUNK) - header;
     assert_eq!(
-        seen.ends.last(),
-        Some(&before),
+        seen.delivered.ranges.last().map(|range| range.end),
+        Some(before),
         "chunk 16 is the last handed off"
     );
-    assert_eq!(seen.handed, placed.payload[..before as usize]);
+    assert_eq!(seen.delivered.bytes, placed.payload[..before as usize]);
 }
