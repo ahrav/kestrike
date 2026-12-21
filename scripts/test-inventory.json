@@ -105,7 +105,9 @@
         "native::hosted::lock::hosted_model::an_entry_is_used_again_only_once_returned_and_retired",
         "native::hosted::lock::hosted_model::negative_control_a_publish_that_signals_no_waiter_leaves_a_waiter_blocked",
         "native::hosted::lock::hosted_model::negative_control_a_stop_that_wakes_one_entry_leaves_the_other_waiter_blocked",
+        "native::hosted::lock::hosted_model::negative_control_a_wait_that_parks_uncounted_is_signalled_by_no_publish",
         "native::hosted::lock::hosted_model::negative_control_a_wait_with_no_deadline_never_returns_with_no_polling_side",
+        "native::hosted::lock::hosted_model::negative_control_an_idle_that_parks_unmarked_is_signalled_by_no_submit",
         "native::hosted::lock::hosted_model::one_reader_of_a_ticket_takes_its_terminal_and_every_other_reads_gone",
         "native::hosted::lock::hosted_model::with_no_polling_side_a_submit_returns_and_a_wait_expires_at_its_deadline"
       ]
@@ -2265,6 +2267,25 @@
             "failover::zone_loop::tests::spend::an_open_receipt_the_provider_refuses_alarms_with_no_write_and_leaves_the_write_to_the_next_create",
             "failover::zone_loop::tests::spend::create_replacement_judges_a_recorded_volume_by_its_listed_capacity_and_tag_whatever_the_create_spec",
             "failover::zone_loop::tests::spend::create_replacement_refuses_a_settled_volume_of_a_layout_the_provider_refuses"
+          ]
+        },
+        "inspect_cli": {
+          "modules": [
+            "clock_probe"
+          ],
+          "tests": [
+            "clock_probe::absent_files_end_1_with_read_1_unreadable_and_the_cause_missing",
+            "clock_probe::a_whole_segment_with_an_equal_marker_written_before_the_start_ends_1_at_the_reader_s_floor",
+            "clock_probe::a_marker_that_differs_prints_read_2_mismatch",
+            "clock_probe::one_changed_byte_of_the_segment_s_body_ends_1_with_the_reader_s_cause",
+            "clock_probe::a_missing_word_ends_2_with_the_word_s_usage_and_no_report",
+            "clock_probe::a_reader_that_refuses_its_construction_ends_2",
+            "clock_probe::a_run_whose_wait_does_not_apply_takes_one_reading_however_long_the_wait",
+            "clock_probe::a_report_that_cannot_be_written_ends_2",
+            "clock_probe::a_report_at_the_file_size_limit_ends_2_and_not_by_the_limit_s_signal",
+            "clock_probe::a_run_needs_read_access_to_its_two_files_alone",
+            "clock_probe::clock_probe_behind_another_argument_is_the_image_scan_s_unknown_argument",
+            "clock_probe::no_run_changes_the_directory_s_listing_or_a_file_s_bytes"
           ]
         },
         "kestrike": {
@@ -5624,7 +5645,18 @@
         "doc:kestrike_tools",
         "kestrike_tools",
         "tools"
-      ]
+      ],
+      "required": {
+        "tools": {
+          "modules": [
+            "runbook_commands"
+          ],
+          "tests": [
+            "runbook_commands::every_command_word_of_a_failover_runbook_stands_in_its_program_s_source",
+            "runbook_commands::a_fixture_runbook_that_names_an_absent_word_is_refused_by_its_step"
+          ]
+        }
+      }
     },
     "kept-threads": {
       "targets": [
