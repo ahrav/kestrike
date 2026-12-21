@@ -23,7 +23,7 @@
 
 use std::convert::Infallible;
 use std::mem::ManuallyDrop;
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::Instant;
 
@@ -251,22 +251,69 @@ impl Drop for Unwound<'_> {
     }
 }
 
-/// Spawns the polling thread over `polling`, which gets the shell and the channel to its starter and returns the release's outcome, and waits for what it tells. A thread that tells a refusal has run its release by then, and is joined here. ADMISSION CLOSES WITH THE THREAD: a thread that unwinds closes admission as its frames go.
+/// A polling thread's one word to its starter, and the starter's wait for it.
+///
+/// The wait is a lock and a condition, and so makes no handle of the waiting thread in the Rust runtime. A channel's wait makes one, which only that thread's exit frees: a C caller's main thread that started a runtime would hold it at the process's exit, where a leak checker reports it.
+#[derive(Default)]
+pub(crate) struct Tell {
+    /// What the thread told, until the starter takes it, and whether the thread's closure has ended.
+    word: Mutex<(Option<Told>, bool)>,
+    said: Condvar,
+}
+
+impl Tell {
+    /// Tells the starter `told`.
+    pub(crate) fn send(&self, told: Told) {
+        self.word().0 = Some(told);
+        self.said.notify_one();
+    }
+
+    /// What the thread told, once it has; none where its closure ended with no word, as one that unwound ahead of telling did.
+    fn told(&self) -> Option<Told> {
+        let mut word = self.word();
+        loop {
+            if let Some(told) = word.0.take() {
+                return Some(told);
+            }
+            if word.1 {
+                return None;
+            }
+            word = (self.said.wait(word)).unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+
+    fn word(&self) -> MutexGuard<'_, (Option<Told>, bool)> {
+        self.word.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// The polling thread's own frame over its word, which wakes the starter where the thread's closure ends, by a return or by an unwind.
+struct Finished(Arc<Tell>);
+
+impl Drop for Finished {
+    fn drop(&mut self) {
+        self.0.word().1 = true;
+        self.0.said.notify_one();
+    }
+}
+
+/// Spawns the polling thread over `polling`, which gets the shell and its word to its starter and returns the release's outcome, and waits for what it tells. A thread that tells a refusal has run its release by then, and is joined here. ADMISSION CLOSES WITH THE THREAD: a thread that unwinds closes admission as its frames go.
 ///
 /// # Panics
 ///
 /// With the polling thread's own panic, where it unwound ahead of telling.
 pub(crate) fn spawn(
     shell: Arc<Shell>,
-    polling: impl FnOnce(&Shell, &mpsc::Sender<Told>) -> Release<Infallible> + Send + 'static,
+    polling: impl FnOnce(&Shell, &Tell) -> Release<Infallible> + Send + 'static,
 ) -> Result<Runtime, StartError> {
-    let (tell, told) = mpsc::channel();
+    let tell = Arc::new(Tell::default());
     let spawned = {
-        let shell = Arc::clone(&shell);
+        let (shell, tell) = (Arc::clone(&shell), Arc::clone(&tell));
         thread::Builder::new()
             .name("kestrike-client".to_owned())
             .spawn(move || {
                 let _unwound = Unwound(&shell);
+                let _finished = Finished(Arc::clone(&tell));
                 polling(&shell, &tell)
             })
     };
@@ -274,18 +321,18 @@ pub(crate) fn spawn(
         let (cause, release) = (Failure::Spawn(error.kind()), Ok(ReleaseReport::default()));
         StartError::stage(Stage::Thread, cause, release, Vec::new())
     })?;
-    match told.recv() {
-        Ok(Ok(times)) => Ok(Runtime {
+    match tell.told() {
+        Some(Ok(times)) => Ok(Runtime {
             shell,
             thread: Some(thread),
             times,
         }),
-        Ok(Err(error)) => {
+        Some(Err(error)) => {
             // The release ran before the thread told; the join waits for the thread's last frames.
             let _ = thread.join();
             Err(error)
         }
-        Err(mpsc::RecvError) => match thread.join() {
+        None => match thread.join() {
             Err(panic) => std::panic::resume_unwind(panic),
             // The thread tells before it returns, so a silent thread unwound.
             Ok(_) => unreachable!("the polling thread ended without telling its start"),
@@ -465,15 +512,14 @@ fn polling<S, P>(
     charged: &Charged,
     reservation: Reservation<'static>,
     shell: &Shell,
-    tell: &mpsc::Sender<Told>,
+    tell: &Tell,
     rig: impl FnOnce(&Config) -> Result<Rig<S, P>, StartError>,
 ) -> Release<Infallible>
 where
     S: Stages<P>,
     P: Platform,
 {
-    // A starter that is gone has no use for what the thread tells.
-    let tell = |told: Told| drop(tell.send(told));
+    let tell = |told: Told| tell.send(told);
     let mut rig = match rig(&charged.config) {
         Ok(rig) => rig,
         Err(error) => {

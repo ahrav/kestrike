@@ -28,7 +28,8 @@ use super::runtime::{
 use super::trust::client_inventory;
 use crate::bind::fixture::Live;
 use crate::bind::{Mappings, OwnerLock};
-use crate::net::driver::{DriverError, INVALIDATED_INBOX, Outcome, Request};
+use crate::net::driver::table::Table;
+use crate::net::driver::{DriverError, INVALIDATED_INBOX, Limits, Outcome, Request};
 use crate::net::driver_tests::{Linked, heap_arena, linked, linked_client, scenario};
 use crate::net::rules::Message;
 use crate::net::{
@@ -516,7 +517,7 @@ fn link_start(
             }
             let free = || arena.pools().pool(PoolKind::ReadResponse).free_count();
             assert_eq!(free(), sources, "a refused build returned its source slots");
-            let lent = || drop(tell.send(Ok(Vec::new())));
+            let lent = || tell.send(Ok(Vec::new()));
             let mut cutting = Cutting {
                 end: &mut end,
                 gate: &gate,
@@ -546,7 +547,7 @@ fn link_start(
             if let Err((stage, cause)) = served {
                 let release = Ok(ReleaseReport::default());
                 let refused = StartError::stage(stage, cause, release, Vec::new());
-                drop(tell.send(Err(refused)));
+                tell.send(Err(refused));
             }
             // THE TRANSPORT IS ON LOAN: the end is this frame's still, behind every build and the body's whole run.
             drop(end);
@@ -2810,6 +2811,28 @@ fn a_polling_thread_that_unwinds_closes_admission() {
     let refused = handle.get(KEY, 0, handle.now_us() + FAR_US);
     assert_eq!(refused.unwrap_err().cause, Refusal::Stopped);
     resumed(runtime);
+}
+
+/// A polling thread that unwinds ahead of its word wakes its starter, which resumes the thread's panic behind the thread's join.
+///
+/// The case rejects a starter's wait that a word alone ends, which would hold the start for as long as the process lives, and one that reads the thread's end as a word.
+#[test]
+fn a_polling_thread_that_unwinds_ahead_of_its_word_resumes_its_panic_on_its_starter() {
+    let limits = Limits {
+        metadata_cap: 1,
+        body_cap: 0,
+    };
+    let shell = Shell::new(Table::new(1, limits));
+    let started = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        spawn(shell, |_, _| {
+            panic!("the case's thread unwinds ahead of its word")
+        })
+    }));
+    let panic = started.err().expect("the start resumes the thread's panic");
+    assert_eq!(
+        panic.downcast_ref::<&str>(),
+        Some(&"the case's thread unwinds ahead of its word")
+    );
 }
 
 /// A polling thread that unwinds keeps the lock of its mappings' directory with the process: the bring-up runs no release stage behind an unwind and leaves the port, the pools and the arena as a held release leaves them, so no other process is to bind that directory or start on it. The lock is a real one, and behind the thread's join a second acquisition of it is refused as held.

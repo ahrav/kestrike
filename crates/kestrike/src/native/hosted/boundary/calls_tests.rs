@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use super::super::config_tests::{self, config};
 use super::super::handle::Shell;
-use super::super::runtime::{Failure, Told, spawn};
+use super::super::runtime::{Failure, Tell, spawn};
 use super::super::{Config, ConfigError, Counters, Outcome, Runtime, Stage, StartError};
 use super::abi::{
     self, ABSENT, CountersRecord, HandleToken, OK, PANICKED, PRESENT, REFUSED, RuntimeToken,
@@ -59,8 +59,8 @@ fn bare(
     at_close: impl FnOnce() + Send + 'static,
 ) -> Result<Runtime, StartError> {
     let shell = Shell::new(Table::new(config.entries, config.limits()));
-    spawn(shell, move |shell: &Shell, tell: &mpsc::Sender<Told>| {
-        drop(tell.send(Ok(Vec::new())));
+    spawn(shell, move |shell: &Shell, tell: &Tell| {
+        tell.send(Ok(Vec::new()));
         let mut work = Vec::new();
         loop {
             let (now_us, closed) = shell.lock.drain(&mut work);
