@@ -593,7 +593,9 @@ fn the_driver_reads_back_what_it_wrote_on_a_live_controller() {
         let read_back = pick_until(&mut attached.disk, usize::from(read.is_ok()), TERMINAL_WAIT);
         assert_eq!(read_back.len(), usize::from(read.is_ok()));
         let after = target_read_and_write_commands();
-        let equal = attached.equal(0, READ_BACK_AT, len);
+        attached.fill(2 * READ_BACK_AT, len, token + 1);
+        let equal = attached.equal(0, READ_BACK_AT, len)
+            && attached.equal(2 * READ_BACK_AT, READ_BACK_AT, len);
         println!(
             "CALL start={start} len={len} write={} write_terminals={:?} read={} read_terminals={:?} device_writes={} device_reads={} equal={equal}",
             answer(wrote),
