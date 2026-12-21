@@ -671,7 +671,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         };
         match mapped.owner {
             Owner::Read(slot) => self.apply_read(slot, terminal, now),
-            Owner::Write(slot) => self.apply_write(slot, Ending::of(&terminal), mapped.units),
+            Owner::Write { slot, span } => self.apply_write(slot, Ending::of(&terminal), span),
             Owner::Run(index) => self.apply_run(index, Ending::of(&terminal)),
             Owner::Metadata(cell) => self.apply_metadata(cell, terminal),
         }

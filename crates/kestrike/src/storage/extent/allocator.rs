@@ -60,6 +60,13 @@ pub(crate) struct HeldRun {
     pub(crate) len: u64,
 }
 
+/// With every slot's extents returned, the hold set leaves `free_units` units free and `placeable_units` units placeable.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct HoldFloor {
+    pub(crate) free_units: u64,
+    pub(crate) placeable_units: u64,
+}
+
 /// The refusal an allocator constructor reports for its volume size, full-extent charge, index capacity, tables or held extents.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ExtentConfigError {
@@ -740,7 +747,8 @@ impl<'t> ExtentAllocator<'t> {
     ///
     /// `hold` applies [`release`](Self::release)'s held check and preserves the free term, the bitmap, the index
     /// and the placeable count. It returns `Ok(false)` with every table unchanged when the hold set holds
-    /// [`HOLD_LIMIT`] entries or the extent would take the held units past [`hold_unit_limit`].
+    /// [`HOLD_LIMIT`] entries, when the extent would take the held units past [`hold_unit_limit`], or when the hold
+    /// would leave fewer than `floor` units.
     ///
     /// # Errors
     ///
@@ -751,18 +759,25 @@ impl<'t> ExtentAllocator<'t> {
         locator: ExtentLocator,
         phase: HeldPhase,
         payload: usize,
+        floor: HoldFloor,
     ) -> Result<bool, ExtentStateError> {
         let (start, len) = (locator.start_unit(), u64::from(locator.len_units()));
         let end = start + len;
         self.work = 0;
         let count = self.root.hold_count as usize;
         let units = self.root.held_units.saturating_add(len);
-        if count >= HOLD_LIMIT || units > hold_unit_limit(self.root.payload_units) {
+        if count >= HOLD_LIMIT
+            || units > hold_unit_limit(self.root.payload_units)
+            || self.root.payload_units.saturating_sub(units) < floor.free_units
+        {
             return Ok(false);
         }
         self.prefetch(start);
         if len == 0 || end > self.root.payload_units || !self.taken(start, len) {
             return Err(ExtentStateError::NotHeld);
+        }
+        if floor.placeable_units > 0 && self.placeable_around(start, len) < floor.placeable_units {
+            return Ok(false);
         }
         let extent = len as usize * IO_UNIT;
         self.root.ledger = (self.root.ledger)
@@ -781,6 +796,23 @@ impl<'t> ExtentAllocator<'t> {
 
     pub(crate) fn holds(&self) -> &[HeldRun] {
         &self.root.holds[..self.root.hold_count as usize]
+    }
+
+    /// Held runs and the proposed `start..start + len` range divide the payload into gaps. Each placement must fit entirely within one gap.
+    fn placeable_around(&self, start: u64, len: u64) -> u64 {
+        let count = self.root.hold_count as usize;
+        let mut runs = [HeldRun::default(); HOLD_LIMIT + 1];
+        runs[..count].copy_from_slice(self.holds());
+        runs[count] = HeldRun { start, len };
+        let runs = &mut runs[..=count];
+        runs.sort_unstable_by_key(|run| run.start);
+        let c = self.root.charge;
+        let (mut free, mut placeable) = (0, 0);
+        for run in runs.iter() {
+            placeable += plan::placeable(run.start.saturating_sub(free), c);
+            free = run.start + run.len;
+        }
+        placeable + plan::placeable(self.root.payload_units.saturating_sub(free), c)
     }
 
     #[cfg(test)]

@@ -223,6 +223,11 @@ impl Ending {
     }
 }
 
+/// A write command lies inside one held extent, whose locator the same limits admitted.
+fn span_of(first_unit: u64, units: u32) -> ExtentLocator {
+    ExtentLocator::new(first_unit, units).expect("a command inside a held extent fits a locator")
+}
+
 impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// Every accepted command's token and its owner, in acceptance order: a write set with its fill's serial, or a read's slot and generation, which the volume mints before its first fallible submit; and whether an acceptance arrived past the record's reserved room.
     #[cfg(test)]
@@ -512,6 +517,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
         debug_assert!(self.scratch.is_empty(), "terminals apply before submits");
         let units = len / IO_UNIT as u32;
+        let span = span_of(record.start_unit + u64::from(offset_units), units);
         record.progress.outstanding_commands += 1;
         record.progress.outstanding_units += units;
         self.unwound_writes += 1;
@@ -523,7 +529,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         match result {
             Ok(token) => {
                 record.progress.submitted_units += units;
-                map_token(&mut self.tokens, token, Owner::Write(set.slot), units);
+                let slot = set.slot;
+                map_token(&mut self.tokens, token, Owner::Write { slot, span });
                 #[cfg(test)]
                 {
                     let serial = record.serial.get();
@@ -758,8 +765,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                     let run = &mut self.runs[index as usize];
                     run.state = RunState::Mapped;
                     submitted += 1;
-                    let units = run.len / IO_UNIT as u32;
-                    map_token(&mut self.tokens, token, Owner::Run(index), units);
+                    map_token(&mut self.tokens, token, Owner::Run(index));
                     self.report.writes_submitted += 1;
                     self.report.write_members += run.members.len() as u64;
                     #[cfg(test)]
@@ -827,12 +833,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             }
             self.runs[index as usize].members.swap_remove(at);
             let identity = (member.set.generation, member.incarnation);
-            let ended = self.end_member(
-                member.set.slot,
-                Some(identity),
-                Ending::Refused,
-                member.units,
-            );
+            let segment = (self.descriptor.payload_unit(member.start), member.units);
+            let ended = self.end_member(member.set.slot, Some(identity), Ending::Refused, segment);
             debug_assert!(ended.is_some(), "a cut member's set is live");
         }
         let run = &mut self.runs[index as usize];
@@ -913,7 +915,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         for at in 0..self.runs[index as usize].members.len() {
             let member = self.runs[index as usize].members[at];
             let identity = (member.set.generation, member.incarnation);
-            match self.end_member(member.set.slot, Some(identity), ending, member.units) {
+            let segment = (self.descriptor.payload_unit(member.start), member.units);
+            match self.end_member(member.set.slot, Some(identity), ending, segment) {
                 Some(written) => all &= written,
                 None => {
                     self.report.stale += 1;
@@ -937,7 +940,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         slot: u32,
         identity: Option<(u64, u32)>,
         ending: Ending,
-        units: u32,
+        (first_unit, units): (u64, u32),
     ) -> Option<bool> {
         let (generation, record) = self.writes.slot_mut(slot)?;
         if identity.is_some_and(|(at, incarnation)| {
@@ -956,7 +959,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             }
             Ending::Device => {
                 record.device_failed = true;
-                mark_write_failed(self.storage, record.id);
+                mark_write_failed(self.storage, record.id, span_of(first_unit, units));
                 false
             }
             Ending::Refused => false,
@@ -1036,8 +1039,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// Applies one write terminal. `written` counts only while the set's serving
     /// token admits fills at the owner's latest deadline sample; a write that
     /// completes after its incarnation ended fails the set.
-    pub(super) fn apply_write(&mut self, slot: u32, ending: Ending, units: u32) {
-        let Some(written) = self.end_member(slot, None, ending, units) else {
+    pub(super) fn apply_write(&mut self, slot: u32, ending: Ending, span: ExtentLocator) {
+        let segment = (span.start_unit(), span.len_units());
+        let Some(written) = self.end_member(slot, None, ending, segment) else {
             return;
         };
         self.write_held -= 1;

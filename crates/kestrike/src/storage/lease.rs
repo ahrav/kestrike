@@ -136,6 +136,7 @@ use super::budget::{WorkBudget, WorkKind};
 #[cfg(test)]
 use super::completed::Completed;
 use super::credit::{self, BitWord, SweepWord};
+use super::extent::ExtentLocator;
 use super::grace::{self, Sequential};
 use super::image::{LeaseControls, PARKED_PER_WORD, ParkedWord, RegistrationRecord, ReturnLine};
 use super::os::Platform;
@@ -1561,8 +1562,12 @@ pub(super) fn release_right<P: Platform>(storage: &Storage<P>, id: AllocationId)
 }
 
 /// The caller must hold a counted write right for `id`'s incarnation through
-/// the call to [`word::fail_write`].
-pub(super) fn mark_write_failed<P: Platform>(storage: &Storage<P>, id: AllocationId) {
+/// the call to [`word::fail_write`]. `span` names the units the failed command wrote.
+pub(super) fn mark_write_failed<P: Platform>(
+    storage: &Storage<P>,
+    id: AllocationId,
+    span: ExtentLocator,
+) {
     let pool = storage.pool();
     let slot = id.slot().0;
     assert!(
@@ -1571,6 +1576,7 @@ pub(super) fn mark_write_failed<P: Platform>(storage: &Storage<P>, id: Allocatio
     );
     // SAFETY: `slot < O`, checked above.
     let slot_word = unsafe { pool.slot_word(slot) };
+    pool.failed_writes.record(span);
     word::fail_write(slot_word);
 }
 

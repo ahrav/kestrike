@@ -8,7 +8,7 @@ use super::super::device::IO_UNIT;
 use super::super::ledger::LedgerOverflow;
 use super::super::seeded::SplitMix64;
 use super::allocator::{
-    ExtentConfigError, ExtentStateError, HOLD_LIMIT, HeldRun, bound, hold_unit_limit,
+    ExtentConfigError, ExtentStateError, HOLD_LIMIT, HeldRun, HoldFloor, bound, hold_unit_limit,
 };
 use super::bitmap::{
     Change, levels, longest, longest_partial, pack_narrow, run_in, space_base, span,
@@ -2329,7 +2329,12 @@ fn a_hold_lasts_the_view_and_a_restore_or_an_init_frees_its_extent() {
         let free = allocator.free_set();
         let ledger = allocator.ledger();
         assert_eq!(
-            allocator.hold(extent, HeldPhase::Reserved, 2 * IO_UNIT),
+            allocator.hold(
+                extent,
+                HeldPhase::Reserved,
+                2 * IO_UNIT,
+                HoldFloor::default()
+            ),
             Ok(true)
         );
         assert!(allocator.work <= limit);
@@ -2367,7 +2372,7 @@ fn a_hold_lasts_the_view_and_a_restore_or_an_init_frees_its_extent() {
     assert_eq!(restored.free_set(), [(0, 64)], "the warm restore frees it");
     let mut allocator = tables.init();
     assert_eq!(
-        allocator.hold(extent, HeldPhase::Reserved, 0),
+        allocator.hold(extent, HeldPhase::Reserved, 0, HoldFloor::default()),
         Err(ExtentStateError::NotHeld)
     );
     assert_eq!(
@@ -2384,7 +2389,7 @@ fn a_full_hold_set_refuses_with_the_tables_unchanged() {
         for at in 0..holds {
             let extent = reserve(&mut allocator, len);
             assert_eq!(
-                allocator.hold(extent, HeldPhase::Reserved, 0),
+                allocator.hold(extent, HeldPhase::Reserved, 0, HoldFloor::default()),
                 Ok(true),
                 "{units} {at}"
             );
@@ -2392,7 +2397,7 @@ fn a_full_hold_set_refuses_with_the_tables_unchanged() {
         let extent = reserve(&mut allocator, len);
         let before = snapshot(&allocator);
         assert_eq!(
-            allocator.hold(extent, HeldPhase::Reserved, 0),
+            allocator.hold(extent, HeldPhase::Reserved, 0, HoldFloor::default()),
             Ok(false),
             "{units} {len}"
         );
@@ -2405,6 +2410,48 @@ fn a_full_hold_set_refuses_with_the_tables_unchanged() {
         assert_eq!(allocator.holds().len(), holds, "{units} {len}");
         allocator.check(METADATA_UNITS);
     }
+}
+
+#[test]
+fn a_hold_below_its_floor_refuses_with_the_tables_unchanged() {
+    let mut tables = Tables::new(128, 8);
+    let mut allocator = tables.init_charged(16);
+    let first = reserve(&mut allocator, 1);
+    let between = reserve(&mut allocator, 16);
+    let second = reserve(&mut allocator, 1);
+    release(&mut allocator, between);
+    assert_eq!(
+        (first.start_unit(), second.start_unit()),
+        (0, 17),
+        "premise: one charge of free units lies between the two extents"
+    );
+    let floor = |free_units, placeable_units| HoldFloor {
+        free_units,
+        placeable_units,
+    };
+    // Behind `first` the payload keeps 127 units in the gap 1..128, 112 of them placeable. Behind `second` it
+    // keeps 126 units in the gaps 1..17 and 18..128, which place 16 and 96 units.
+    for (extent, refused, admitted) in [
+        (first, [floor(128, 0), floor(0, 113)], floor(127, 112)),
+        (second, [floor(127, 0), floor(0, 113)], floor(126, 112)),
+    ] {
+        for floor in refused {
+            let before = snapshot(&allocator);
+            assert_eq!(
+                allocator.hold(extent, HeldPhase::Reserved, 0, floor),
+                Ok(false),
+                "{extent:?} {floor:?}"
+            );
+            assert_eq!(snapshot(&allocator), before, "{floor:?}: nothing written");
+        }
+        assert_eq!(
+            allocator.hold(extent, HeldPhase::Reserved, 0, admitted),
+            Ok(true),
+            "{extent:?} {admitted:?}"
+        );
+        allocator.check(METADATA_UNITS);
+    }
+    assert_eq!(allocator.held_units(), 2);
 }
 
 #[test]

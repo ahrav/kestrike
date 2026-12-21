@@ -749,7 +749,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         metadata.unit_unwound = false;
         match result {
             Ok(token) => {
-                map_token(&mut self.tokens, token, Owner::Metadata(cell as u32), 0);
+                map_token(&mut self.tokens, token, Owner::Metadata(cell as u32));
                 if bootstrap {
                     command.stamp = Sample::of(sampled(&self.storage.platform, &self.sample_floor));
                 }
