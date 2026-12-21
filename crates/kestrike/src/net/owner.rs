@@ -2275,10 +2275,10 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     /// `observed` gives the enumeration, the store alarm and counts, the recovery status, the capture counts, the
     /// quarantine gauge, the owed publication as `publication_due`, and the roll flags, which the entry copies and
     /// derives from no other source; a quarantine gauge whose count exceeds its limit reads unavailable.
-    /// The attach's counts restart with each tenure. An `Unloadable` attach reports its refusal and the warm
-    /// report's cause. An attach that opened cold reports the refusal and cause of the recovery status's
-    /// cold-fallback record when the record's drop stands at a lower `E` of the attach's generation and owner
-    /// (`RecoveryStatus::fallen_back_behind`).
+    /// The attach's counts restart with each tenure. An `Unloadable` attach reports its refusal, and the warm
+    /// report's cause where it names one. An attach that opened cold reports the refusal and cause of the recovery
+    /// status's cold-fallback record when the record's drop stands at a lower `E` of the attach's generation and
+    /// owner (`RecoveryStatus::fallen_back_behind`).
     pub fn report_entry(
         &self,
         now_us: u64,

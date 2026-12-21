@@ -50,7 +50,7 @@ pub fn grade(action: &Action, observation: &Observation<'_>, bounds: &Bounds) ->
 /// [`grade`], and whether the same tick shows a transfer's target at the tenure of its own bump by a completed
 /// lineage recovery (`recovered`). One reading of the record and of the serving host's entry gives both, and a
 /// tick without that reading, or whose entry is the final entry of a hold on a `collided` or `metadata-failed`
-/// load, shows no such recovery. It is inlined into its two callers, so [`grade`] computes
+/// load, shows no such recovery. It is inlined into its three callers, so [`grade`] computes
 /// the grade alone.
 #[inline(always)]
 pub(crate) fn graded(
