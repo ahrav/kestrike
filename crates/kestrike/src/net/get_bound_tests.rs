@@ -299,3 +299,42 @@ fn a_table_whose_every_slot_a_read_backs_refuses_at_the_bound_as_it_does_without
         assert_eq!(scene.owner.serve_report().refused_pressure, causes);
     });
 }
+
+/// At the bound a refusal of the namespace's that is no pressure answers as it does below it. A GET under the last generation of a free wire slot ends `CounterExhausted` with no GET live and again with four live, each counted under that status and under no pressure cause. An admission that took every refusal the namespace gives at the bound for its own would end the second `RequestPressure` under `reads`.
+#[test]
+fn a_get_under_the_last_generation_ends_counter_exhausted_at_the_bound_as_below_it() {
+    scene_with(WIDER, &PRINCIPALS, |mut scene: Scene<'_, '_>| {
+        let last = super::requests::GENERATION_LIMIT;
+        let below = scene.get(1, request(1, last), 1);
+        scene.inject(1, &below);
+        scene.polls(2);
+        assert_eq!(
+            errors(&scene.sent(1), request(1, last)),
+            [Status::CounterExhausted],
+            "below the bound"
+        );
+        for (peer, slot) in [(0, 0), (0, 1), (0, 2), (1, 0)] {
+            let get = scene.get(peer, request(slot, 1), 1);
+            scene.inject(peer, &get);
+            scene.polls(2);
+        }
+        assert_eq!((scene.live(), scene.owner.live_gets()), (4, 4));
+        let at = scene.get(1, request(2, last), 1);
+        scene.inject(1, &at);
+        scene.polls(2);
+        assert_eq!(
+            errors(&scene.sent(1), request(2, last)),
+            [Status::CounterExhausted],
+            "at the bound"
+        );
+        let serve = scene.owner.serve_report();
+        assert_eq!(serve.refused_pressure, PressureRefusals::default());
+        assert_eq!(
+            (
+                serve.refused_of(Status::CounterExhausted),
+                serve.refused_of(Status::RequestPressure)
+            ),
+            (2, 0)
+        );
+    });
+}
