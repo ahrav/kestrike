@@ -2217,11 +2217,27 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
             command
         }
 
+        /// Starts the worker in a fresh process with a cleared environment,
+        /// its input at its end and its two outputs piped, and returns it
+        /// running.
+        fn start(&self, args: &[&std::ffi::OsStr]) -> Result<std::process::Child, String> {
+            use std::process::Stdio;
+            let mut child = self
+                .command()
+                .args(args)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .map_err(|error| error.to_string())?;
+            drop(child.stdin.take());
+            Ok(child)
+        }
+
         /// Runs the worker in a fresh process with a cleared environment.
         fn run(&self, args: &[&std::ffi::OsStr]) -> Result<std::process::Output, String> {
-            self.command()
-                .args(args)
-                .output()
+            self.start(args)?
+                .wait_with_output()
                 .map_err(|error| error.to_string())
         }
 
@@ -2267,6 +2283,19 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.dir);
         }
+    }
+
+    /// The most fresh worker processes a case keeps running side by side.
+    /// A running process holds two pipes of this one, so the most stand
+    /// well under the 1,024 descriptors a process is given by default.
+    const SIDE_BY_SIDE: usize = 128;
+
+    /// The fresh worker processes a case runs side by side: one for each CPU
+    /// the host gives this process, one where it names no count, and at
+    /// most [`SIDE_BY_SIDE`]. The count decides when a process starts and
+    /// nothing a case judges or prints.
+    fn side_by_side() -> usize {
+        std::thread::available_parallelism().map_or(1, |cpus| cpus.get().min(SIDE_BY_SIDE))
     }
 
     /// A fresh worker process narrates a bundle of 12,000 turns into its new
@@ -4637,24 +4666,38 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
     /// isolation, records in one fresh worker process, ends as it declares,
     /// prints a summary naming it, with its operations and witnesses
     /// unavailable and the cause of a violating or unsuccessful ending, and
-    /// replays to its digest, decision count and terminal in another.
+    /// replays to its digest, decision count and terminal in another. The
+    /// processes of up to [`side_by_side`] histories run side by side. The
+    /// case judges the histories in their listed order, prints a line for
+    /// each one ahead of the first that fails, and returns once every
+    /// process it started has ended.
     fn histories_replayed() -> Result<(), String> {
+        use crate::net::world_tests::histories::History;
+        use std::process::Child;
+        type Recording = Result<(String, std::path::PathBuf, Child), String>;
         let scratch = Scratch::new("sim-histories")?;
         let dir = &scratch.dir;
         let executable = own_digest()?;
-        let run = |args: &[&std::ffi::OsStr]| scratch.run(args);
-        for history in crate::net::world_tests::histories::every() {
+        // Starts the record of `history` and returns it with the manifest's
+        // text and the bundle's path.
+        let record = |history: &History| -> Recording {
             let text = crate::sim::manifest_tests::sample(history.name, &executable, &platform());
             let manifest = dir.join(format!("{}.manifest", history.name));
             let bundle = dir.join(format!("{}.bundle", history.name));
-            let output = dir.join(format!("{}.replay", history.name));
             std::fs::write(&manifest, &text).map_err(|e| e.to_string())?;
-            let recorded = run(&[
+            let child = scratch.start(&[
                 "--manifest".as_ref(),
                 manifest.as_os_str(),
                 "--bundle".as_ref(),
                 bundle.as_os_str(),
             ])?;
+            Ok((text, bundle, child))
+        };
+        // Ends the record of `history`, judges it, starts the replay of its
+        // bundle and returns it with the bundle's digest.
+        let replay = |history: &History, recording: Recording| -> Result<(String, Child), String> {
+            let (text, bundle, child) = recording?;
+            let recorded = child.wait_with_output().map_err(|e| e.to_string())?;
             if !matches!(recorded.status.code(), Some(COUNTS | COMPLETE)) {
                 return Err(format!("{} recorded {}", history.name, recorded.status));
             }
@@ -4687,31 +4730,66 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
             {
                 return Err(format!("{} printed {summary}", history.name));
             }
-            let replayed = run(&[
+            let output = dir.join(format!("{}.replay", history.name));
+            let child = scratch.start(&[
                 "--replay".as_ref(),
                 bundle.as_os_str(),
                 "--output".as_ref(),
                 output.as_os_str(),
             ])?;
-            let printed = String::from_utf8_lossy(&replayed.stdout).into_owned();
-            if replayed.status.code() != Some(REPRODUCED)
-                || !printed.starts_with("replay: reproduced")
-            {
-                return Err(format!(
-                    "{} replayed {}: {printed}",
-                    history.name, replayed.status
-                ));
+            Ok((hex(&loaded.digest), child))
+        };
+        // Each history is pushed as the walk yields it: collecting the walk
+        // would compile a fold for each of its chained lists, with each
+        // fold's name spelling out the whole chain in the executable every
+        // fresh process reads.
+        let mut every = Vec::new();
+        for history in crate::net::world_tests::histories::every() {
+            every.push(history);
+        }
+        for together in every.chunks(side_by_side()) {
+            let mut recording = Vec::with_capacity(together.len());
+            for history in together {
+                recording.push(record(history));
             }
-            let kind = if COHORTS.iter().any(|cohort| cohort.name == history.name) {
-                "cohort"
-            } else {
-                "history"
-            };
-            println!(
-                "{kind}: {} digest {} ended as declared and replayed in a fresh process",
-                history.name,
-                hex(&loaded.digest)
-            );
+            // A history's replay starts once its record has ended and is
+            // judged, so no more processes run at once than the group holds
+            // histories.
+            let mut replaying = Vec::with_capacity(together.len());
+            for (history, recording) in together.iter().zip(recording) {
+                replaying.push(replay(history, recording));
+            }
+            let mut replayed = Vec::with_capacity(together.len());
+            for replaying in replaying {
+                replayed.push(match replaying {
+                    Ok((digest, child)) => child
+                        .wait_with_output()
+                        .map(|replayed| (digest, replayed))
+                        .map_err(|e| e.to_string()),
+                    Err(error) => Err(error),
+                });
+            }
+            for (history, replayed) in together.iter().zip(replayed) {
+                let (digest, replayed) = replayed?;
+                let printed = String::from_utf8_lossy(&replayed.stdout).into_owned();
+                if replayed.status.code() != Some(REPRODUCED)
+                    || !printed.starts_with("replay: reproduced")
+                {
+                    return Err(format!(
+                        "{} replayed {}: {printed}",
+                        history.name, replayed.status
+                    ));
+                }
+                let kind = if COHORTS.iter().any(|cohort| cohort.name == history.name) {
+                    "cohort"
+                } else {
+                    "history"
+                };
+                println!(
+                    "{kind}: {} digest {digest} ended as declared and replayed in a fresh process",
+                    history.name,
+                );
+            }
         }
         Ok(())
     }
