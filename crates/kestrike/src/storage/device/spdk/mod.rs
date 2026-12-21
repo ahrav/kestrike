@@ -84,6 +84,8 @@ mod notice_tests;
 #[cfg(test)]
 mod outside_split_tests;
 #[cfg(test)]
+mod outside_standin_tests;
+#[cfg(test)]
 mod outstanding_tests;
 #[cfg(test)]
 mod reach_tests;
