@@ -96,11 +96,10 @@ the cache's own owner.
   `the owner lock: WouldBlock`, shows a command or an owner that holds the directory: the cell waits for that
   command, or ends that owner with the cell's `stop`, and wipes nothing while it holds.
 
-  A record does not read back in three cases. The case ran under a file creation mask that clears an owner
-  bit, which leaves the entry another mode than 0600. Or a retained refusal of the cache for the same words,
-  an entry `authority-refused-*`, outlived the wipe, which removes every entry of the state directory, the
-  cache's own among them. Or a writer outside the owner lock removed the entry behind the write, and then no
-  entry stands.
+  A record does not read back in two cases. A retained refusal of the cache for the same words, an entry
+  `authority-refused-*`, outlived the wipe, which removes every entry of the state directory, the cache's own
+  among them. Or a writer outside the owner lock removed the entry behind the write, and then no entry
+  stands.
 
   It exits 2, ahead of the owner lock and with no entry written, for a word it cannot take, where the check of
   the state path against the cell's device directory (`/var/lib/kestrike-cell`) cannot read that directory or
