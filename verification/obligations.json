@@ -15012,7 +15012,7 @@
         "failover::report::observed::tests::the_recovery_times_count_each_milestone_from_the_first_tick",
         "failover::report::observed::tests::retained_readiness_reads_unavailable_while_live_does",
         "failover::report::observed::tests::the_retention_account_reads_each_loss_count_in_its_own_field",
-        "failover::report::observed::tests::read_defects_count_header_and_chunk_mismatches_beside_the_first_extent_key_ones",
+        "failover::report::observed::tests::read_defects_count_each_header_and_chunk_mismatch_a_first_extent_key_mismatch_among_them",
         "storage::volume::authority_tests::an_unrecorded_registrant_under_an_ended_entry_key_reads_ended",
         "failover::records::tests::registrant_classes_recorded_ended_and_unknown_pairs",
         "failover::poll_tests::a_second_host_id_under_a_recorded_key_is_unknown"

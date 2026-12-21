@@ -2798,6 +2798,74 @@ fn a_missing_get_names_the_endpoint_and_no_status_under_either_wire_status() {
     });
 }
 
+/// The heal by a put: a get that ends with the integrity status is refilled by its caller as for a miss. One payload byte of a published record flips on the device, and a get of its key ends `Failed` with the owner's `IntegrityError`, number 16 on the wire, names no object and gives no byte. The owner invalidates, evicts and marks nothing for the failed check: a second get ends the same way, where an owner that dropped the object would answer it `Missing`, and the owner's volume counts two reads that failed their chunk check, so each get read the record. A put of the key then ends `Published`, and the get behind it ends `Complete` with the put's bytes.
+#[test]
+fn a_put_heals_a_key_whose_get_ends_with_the_integrity_status() {
+    let (damaged, refill) = (payload(1_000, 8), payload(1_000, 9));
+    let published = [(key(1), 0, damaged.as_slice())];
+    scene_with(0x4EA1, slot_zero, &published, |mut scene| {
+        scene.open(1);
+        let (mut bindings, mut facts) = (Vec::new(), Vec::new());
+        scene.storage.bindings_into(&mut bindings).unwrap();
+        scene.storage.slot_facts_into(&mut facts).unwrap();
+        let record = facts[bindings[0].identity.slot as usize].media().unwrap();
+        // Byte 300 of the record lies in its payload, behind the header.
+        let at = record.start + 300;
+        let byte = scene.control.device(at, 1)[0];
+        scene.control.write_device(at, &[byte ^ 0x5a]);
+        for get in 0..2 {
+            let id = scene.submit(key(1), Request::Get, &[], 40_000);
+            let (terminal, errors) = scene.end_seeing(id, 400, Kind::Error);
+            assert_eq!(errors, [16], "get {get}: the owner's reply on the wire");
+            assert_eq!(
+                (
+                    terminal.outcome,
+                    terminal.status,
+                    terminal.endpoint,
+                    terminal.object,
+                    terminal.bytes()
+                ),
+                (
+                    Outcome::Failed,
+                    Some(Status::IntegrityError),
+                    Some(0),
+                    None,
+                    &[][..]
+                ),
+                "get {get} of the damaged record"
+            );
+        }
+        let reads = (scene.owner.as_ref())
+            .expect("an owner stands")
+            .volume_report();
+        assert_eq!(
+            (reads.chunk_mismatch, reads.header_mismatch, reads.complete),
+            (2, 0, 0),
+            "each get read the record and failed its payload's checksum"
+        );
+        let put = Request::Put {
+            version: CacheVersion(1),
+            metadata_len: 0,
+            body_len: refill.len() as u32,
+            ttl_ms: 60_000,
+        };
+        let id = scene.submit(key(1), put, &refill, 40_000);
+        assert_eq!(scene.end(id, 400).outcome, Outcome::Published);
+        let id = scene.submit(key(1), Request::Get, &[], 40_000);
+        let healed = scene.end(id, 400);
+        assert_eq!(
+            (healed.outcome, healed.status),
+            (Outcome::Complete, None),
+            "the get behind the put"
+        );
+        assert!(
+            healed.bytes() == refill.as_slice(),
+            "the get returns the put's bytes"
+        );
+        scene.drain();
+    });
+}
+
 /// A put the owner's own PUT ERROR settled as unknown ends `Unknown` with no endpoint and no status: the engine's outcome names no reply there. The link loses the put's BEGIN, the caller cancels the put, and the owner, which holds no record of it, answers the engine's CANCEL with PUT ERROR `UnknownOutcome`. The put ends within a few rounds of that reply, long before the engine's own resends are spent.
 #[test]
 fn a_put_the_owner_settled_as_unknown_names_no_endpoint_and_no_status() {

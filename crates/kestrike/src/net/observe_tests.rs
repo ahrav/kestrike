@@ -74,7 +74,7 @@ fn a_registry_matches_a_keys_content_bodies_and_their_prefixes() {
 }
 
 /// The device range of the scene's first bound slot.
-fn bound_media(scene: &Scene<'_, '_>) -> Range<usize> {
+pub(super) fn bound_media(scene: &Scene<'_, '_>) -> Range<usize> {
     let (mut bindings, mut facts) = (Vec::new(), Vec::new());
     scene.storage.bindings_into(&mut bindings).unwrap();
     scene.storage.slot_facts_into(&mut facts).unwrap();

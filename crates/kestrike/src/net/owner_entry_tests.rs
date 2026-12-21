@@ -1,9 +1,9 @@
 //! The owner builds `VolumeEntry` from driver-supplied `Observed` fields and owner state.
 
-use super::observe_tests::flip;
+use super::observe_tests::{bound_media, flip};
 use super::owner_tenure_tests::{observe, serve_at, shard_at, token, volume_record};
-use super::owner_tests::key;
-use super::put_tests::{Scene, fenced_coverage, scene, versions};
+use super::owner_tests::{OWNER, key, payload};
+use super::put_tests::{Scene, fenced_coverage, scene, scene_over, versions};
 use crate::failover::attachments::Mismatch;
 use crate::failover::records::{ShardRecord, VolumeId, VolumeRecord, VolumeState};
 use crate::failover::report::tests::known;
@@ -391,7 +391,10 @@ fn an_over_limit_quarantine_gauge_reads_unavailable() {
 /// check: a fresh attach reads zero of both, one complete read raises `served` by one and records the first-hit
 /// time, and a read of the record after one payload byte flipped raises `read_defects` by one. That defective read
 /// completes nothing, so the entries on its two sides read one served count, the `owner-stalled` row's control
-/// pair, and the entries on the two sides of the complete read its clean twin's.
+/// pair, and the entries on the two sides of the complete read its clean twin's. A header that fails its check
+/// at the first extent counts as well. A first extent's key mismatch, which the owner answers missing, counts
+/// among the failed reads, and a fingerprint's collision counts as one:
+/// `a_first_extent_key_mismatch_answers_missing_and_counts_one_read_defect` reads both.
 #[test]
 fn the_attach_reads_give_served_and_read_defects() {
     scene(&[], |mut scene| {
@@ -451,8 +454,8 @@ fn the_attach_reads_give_served_and_read_defects() {
         );
         assert_eq!(completed([&fresh, &served]), stalled.clean, "owner-stalled");
     });
-    // A flipped allocation byte of the record header fails the first extent's header check, which counts; a first
-    // extent's key mismatch, which the read answers `Missing`, would not.
+    // A flipped allocation byte of the record header fails the first extent's header check for a cause other than
+    // its key. It counts, as a first extent's key mismatch, which the read answers `Missing`, does.
     scene(&[], |mut scene| {
         let now = viewed(&mut scene, active());
         flip(&scene, 48);
@@ -469,6 +472,156 @@ fn the_attach_reads_give_served_and_read_defects() {
             "a header failure other than the key counts"
         );
     });
+}
+
+/// How a GET reaches a first extent whose header names another key than the one it asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Foreign {
+    /// Another key's whole record stands at the resident object's first extent, as a write the device acknowledged
+    /// and did not keep leaves it. The GET asks for the resident key.
+    Record,
+    /// A collision of made keys: one hash pass gives the stranger key the resident key's word, so the stranger's
+    /// lookup reaches the resident object. The GET asks for the stranger key, under which nothing was published.
+    Collision,
+}
+
+/// The key of [`Foreign::Collision`]'s GET.
+const STRANGER: u8 = 2;
+
+/// A hash pass under which the stranger key takes the word of key 1, the scene's resident, and every other key a
+/// word of its own.
+fn one_word(name: &[u8; 32]) -> u64 {
+    super::missing_collision_tests::shared_word(name, key(STRANGER), key(1))
+}
+
+/// Publishes a second object of the resident's length through a local fill and writes its record over the
+/// resident's first extent on the device, so the index still names the resident and the extent holds the other
+/// key's whole record.
+fn overwrite_resident(scene: &mut Scene<'_, '_>) {
+    let resident = bound_media(scene);
+    let body = payload(1000, 2);
+    let mut fill = crate::storage::owner_fixture::reserve(scene.storage, &key(3), 0, body.len())
+        .expect("a fill");
+    let mut taken = 0;
+    while !scene.owner.fill_progress(&fill).is_ready() {
+        if taken < body.len() {
+            let mut budget = WorkBudget::with_io(0, usize::MAX, usize::MAX);
+            taken += (scene.owner)
+                .receive_fill(&mut fill, &body[taken..], &mut budget)
+                .unwrap_or(0);
+        }
+        scene.turns(1);
+        assert!(scene.turn < 10_000, "the fill finished its writes");
+    }
+    let lease = (scene.owner)
+        .publish_fill(fill, u64::MAX, 2, &mut WorkBudget::new(1024))
+        .expect("the second object publishes");
+    let mut facts = Vec::new();
+    scene.storage.slot_facts_into(&mut facts).unwrap();
+    let other = facts[lease.id().slot_index()].media().unwrap();
+    assert_eq!(
+        other.len(),
+        resident.len(),
+        "premise: the two records fill one length of units"
+    );
+    let record = scene.control.device(other.start, other.len());
+    scene.control.write_device(resident.start, &record);
+}
+
+/// What one scene of [`a_first_extent_key_mismatch_answers_missing_and_counts_one_read_defect`] showed over three
+/// GETs: the plain GET, of a key that reaches no record, and the first and the second foreign GET, which reach
+/// the first extent that names another key.
+#[derive(Debug, Clone, PartialEq)]
+struct Missed {
+    /// The outcome, the count of bytes handed out and the entry's `served` behind each GET, in that order.
+    gets: [(Option<super::fetch::Outcome>, usize, Option<u64>); 3],
+    /// `read_defects` of the fresh entry and of the entry behind each GET.
+    defects: [Option<u64>; 4],
+    /// Behind the second foreign GET: the volume's header, first-extent key and chunk mismatches.
+    mismatches: (u64, u64, u64),
+    /// Behind the second foreign GET: the owner's count of lookup false positives.
+    false_positives: u64,
+    /// Firings of the shipped `read-defect` row over sealed reports of the entries on the two sides of the plain
+    /// GET, and of those on the two sides of the first foreign GET.
+    fired: [usize; 2],
+}
+
+/// A GET whose lookup reaches a first extent that names another key answers `Missing` with no byte and counts one
+/// read defect, for another key's whole record at the resident's first extent and for a collision of made keys
+/// alike. `served` stays as it was and `read_defects` rises by one for each such GET, by two for two, and the
+/// volume's and the owner's counts of lookup false positives rise with it. The entries on the two sides of the
+/// first foreign GET are the `read-defect` row's control pair, a rise from a known reading of one tenure, and the
+/// shipped row fires once over them as sealed reports. The entries on the two sides of the plain GET, of a key
+/// that reaches no record, which the client sees as the same miss, are the clean twin, and the row stays silent
+/// over them. Both scenes run before either is judged, so a failure shows both.
+#[test]
+fn a_first_extent_key_mismatch_answers_missing_and_counts_one_read_defect() {
+    use super::fetch::Outcome;
+    use crate::failover::report::alarm_tests::{controls, fired_on_entries};
+    let seen = [Foreign::Record, Foreign::Collision].map(|foreign| {
+        let mut storage = crate::storage::owner_fixture::storage(8);
+        if foreign == Foreign::Collision {
+            storage.install_hasher(crate::index::KeyHasher::with_seam(one_word));
+        }
+        let mut seen = None;
+        scene_over(storage, OWNER, &[], |mut scene| {
+            let now = viewed(&mut scene, active());
+            let fresh = entry(&scene, now, &Observed::UNAVAILABLE);
+            let get = |scene: &mut Scene<'_, '_>, name| {
+                let (outcome, bytes) = scene.read(0, name, 0);
+                let behind = entry(scene, scene.turn * 100, &Observed::UNAVAILABLE);
+                ((outcome, bytes.len(), behind.served), behind)
+            };
+            let (plain, missed) = get(&mut scene, 9);
+            let asked = match foreign {
+                Foreign::Record => {
+                    overwrite_resident(&mut scene);
+                    1
+                }
+                Foreign::Collision => STRANGER,
+            };
+            let (first, one) = get(&mut scene, asked);
+            let (second, two) = get(&mut scene, asked);
+            let volume = scene.owner.volume_report();
+            seen = Some(Missed {
+                gets: [plain, first, second],
+                defects: [fresh, missed, one, two].map(|entry| entry.read_defects),
+                mismatches: (
+                    volume.header_mismatch,
+                    volume.lookup_false_positives,
+                    volume.chunk_mismatch,
+                ),
+                false_positives: scene.owner.report().false_positives,
+                fired: [
+                    fired_on_entries("read-defect", &[fresh, missed]),
+                    fired_on_entries("read-defect", &[missed, one]),
+                ],
+            });
+        });
+        (foreign, seen.expect("the scene ran"))
+    });
+    let expected = Missed {
+        gets: [(Some(Outcome::Missing), 0, Some(0)); 3],
+        defects: [Some(0), Some(0), Some(1), Some(2)],
+        mismatches: (2, 2, 0),
+        false_positives: 2,
+        fired: [0, 1],
+    };
+    let read_defect = controls::read_defect();
+    let sides = |get: usize| [expected.defects[get], expected.defects[get + 1]].map(Option::unwrap);
+    assert_eq!(
+        (sides(1), sides(0)),
+        (read_defect.fault, read_defect.clean),
+        "the counts on the two sides of the first foreign GET are the row's control pair, and those on the two \
+         sides of the plain GET its clean twin"
+    );
+    assert_eq!(
+        seen,
+        [
+            (Foreign::Record, expected.clone()),
+            (Foreign::Collision, expected)
+        ]
+    );
 }
 
 /// A volume record with `MAX_ATTACHED` live attaches reads a full attach gauge, and one with two live attaches reads

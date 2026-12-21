@@ -438,21 +438,23 @@ fn the_retention_account_reads_each_loss_count_in_its_own_field() {
     );
 }
 
-/// A read defect is a header or chunk mismatch: with five header mismatches, two of them a first extent's key
-/// mismatch, and three chunk mismatches, six reads count; the first extents' key mismatches alone count none.
+/// A read defect is a header or chunk mismatch, and a first extent's key mismatch, which the owner answers missing,
+/// counts among the header mismatches: with five header mismatches, two of them a first extent's key mismatch, and
+/// three chunk mismatches, eight reads count; two header mismatches that are both a first extent's key mismatch,
+/// another key's record at the extent or a fingerprint's collision alike, count two.
 #[test]
-fn read_defects_count_header_and_chunk_mismatches_beside_the_first_extent_key_ones() {
+fn read_defects_count_each_header_and_chunk_mismatch_a_first_extent_key_mismatch_among_them() {
     let reads = VolumeReport {
         header_mismatch: 5,
         lookup_false_positives: 2,
         chunk_mismatch: 3,
         ..VolumeReport::default()
     };
-    assert_eq!(read_defects(&reads), 6);
-    let collisions = VolumeReport {
+    assert_eq!(read_defects(&reads), 8);
+    let first_extents = VolumeReport {
         header_mismatch: 2,
         lookup_false_positives: 2,
         ..VolumeReport::default()
     };
-    assert_eq!(read_defects(&collisions), 0);
+    assert_eq!(read_defects(&first_extents), 2);
 }

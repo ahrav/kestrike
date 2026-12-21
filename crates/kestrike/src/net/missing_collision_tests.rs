@@ -39,11 +39,13 @@ enum Reach {
 /// A hash pass under which the stranger key takes the resident key's word and every other key a word of its
 /// own SHA-256.
 fn one_word(name: &[u8; 32]) -> u64 {
-    let hashed = if *name == key(STRANGER) {
-        key(RESIDENT)
-    } else {
-        *name
-    };
+    shared_word(name, key(STRANGER), key(RESIDENT))
+}
+
+/// The word of `name` in a hash pass under which `stranger` takes `resident`'s word and every other key a word
+/// of its own SHA-256.
+pub(super) fn shared_word(name: &[u8; 32], stranger: [u8; 32], resident: [u8; 32]) -> u64 {
+    let hashed = if *name == stranger { resident } else { *name };
     let digest = Sha256::digest(hashed);
     u64::from_le_bytes(digest[..8].try_into().expect("eight bytes"))
 }

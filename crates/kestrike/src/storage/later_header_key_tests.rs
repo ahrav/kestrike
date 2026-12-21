@@ -7,8 +7,10 @@
 //! lease's allocation word, session and cache version. A read under the lease must end
 //! `HeaderMismatch(Key)` at that extent, hand out exactly the payload of the extents before it, and carry
 //! the first extent's information in every chunk and in `Done`: the lease's key, allocation word, session
-//! and cache version with the object's whole lengths. With every extent sealed under the lease's key, a
-//! read of the same object returns the whole payload with `ReadStatus::Complete`.
+//! and cache version with the object's whole lengths. The volume counts that read as one header mismatch,
+//! outside its first extents' key mismatches, and as one read defect. With every extent sealed under the
+//! lease's key, a read of the same object returns the whole payload with `ReadStatus::Complete` and counts
+//! no mismatch and no read defect.
 //!
 //! Each case decides its facts into a `Seen`, lets the device settle and drops its fixtures, and only
 //! then asserts, so a failing case ends in a result line.
@@ -59,6 +61,9 @@ struct Seen {
     /// Every unplanted extent uses the same seal identity: the publication's key and allocation word, the
     /// fixture's session, and cache version 0.
     leased: RecordIdentity,
+    /// The volume's header, first-extent key and chunk mismatches once the read ended and its commands ahead
+    /// returned, and the read defects they count.
+    counted: ((u64, u64, u64), u64),
 }
 
 /// Publishes a three-extent object with `metadata` bytes of metadata under [`KEY`], writes its
@@ -101,6 +106,7 @@ fn read_object(read_ahead: u8, metadata: usize, plant: Option<Plant>) -> Seen {
             session: SESSION,
             version: 0,
         },
+        counted: ((0, 0, 0), 0),
     };
     // The commands the read needs through each extent before the last.
     let through: Vec<u64> = commands(seen.payload.len(), metadata, BUFFER)
@@ -155,6 +161,13 @@ fn read_object(read_ahead: u8, metadata: usize, plant: Option<Plant>) -> Seen {
     seen.one_information = chunk_infos.iter().all(|info| Some(*info) == seen.info);
     // The commands ahead of an ended read return before the fixtures drop.
     settle(&mut device.volume, &device.control);
+    let report = device.volume.report();
+    let mismatches = (
+        report.header_mismatch,
+        report.lookup_false_positives,
+        report.chunk_mismatch,
+    );
+    seen.counted = (mismatches, crate::failover::report::read_defects(&report));
     drop((resident, lease));
     seen
 }
@@ -171,7 +184,7 @@ fn leased_whole(seen: &Seen, metadata: usize) -> Option<(RecordIdentity, u32, u3
 }
 
 /// A checksum-valid later extent naming another key ends the read with none of its bytes
-/// and the first extent's information.
+/// and the first extent's information, and counts one read defect.
 #[test]
 fn a_later_extent_sealed_under_another_key_ends_the_read_before_any_of_its_bytes() {
     let mut cases = 0;
@@ -216,6 +229,11 @@ fn a_later_extent_sealed_under_another_key_ends_the_read_before_any_of_its_bytes
                     seen.one_information,
                     "{case}: one information in every event"
                 );
+                assert_eq!(
+                    seen.counted,
+                    ((1, 0, 0), 1),
+                    "{case}: one header mismatch, none of a first extent's key, and one read defect"
+                );
                 cases += 1;
             }
         }
@@ -223,7 +241,8 @@ fn a_later_extent_sealed_under_another_key_ends_the_read_before_any_of_its_bytes
     assert_eq!(cases, 12, "every shape, later extent and other key ran");
 }
 
-/// The sibling: the same object with every extent sealed under the lease's key reads whole.
+/// The sibling: the same object with every extent sealed under the lease's key reads whole and counts no
+/// read defect.
 #[test]
 fn the_same_object_sealed_under_the_lease_s_key_reads_its_whole_payload() {
     for (read_ahead, metadata) in SHAPES {
@@ -252,6 +271,11 @@ fn the_same_object_sealed_under_the_lease_s_key_reads_its_whole_payload() {
         assert!(
             seen.one_information,
             "{case}: one information in every event"
+        );
+        assert_eq!(
+            seen.counted,
+            ((0, 0, 0), 0),
+            "{case}: a complete read counts no mismatch and no read defect"
         );
     }
 }

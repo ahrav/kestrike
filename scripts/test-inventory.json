@@ -893,7 +893,7 @@
             "failover::report::headroom::tests::the_rates_read_the_summed_deltas_over_the_interval",
             "failover::report::observed::tests::a_known_empty_backlog_reads_no_positive_lag_and_encodes",
             "failover::report::observed::tests::every_alarm_hold_judgment_listing_and_damage_reads_its_own_label",
-            "failover::report::observed::tests::read_defects_count_header_and_chunk_mismatches_beside_the_first_extent_key_ones",
+            "failover::report::observed::tests::read_defects_count_each_header_and_chunk_mismatch_a_first_extent_key_mismatch_among_them",
             "failover::report::observed::tests::retained_readiness_reads_unavailable_while_live_does",
             "failover::report::observed::tests::the_backlog_reads_blocks_of_the_bound_and_its_age_in_microseconds",
             "failover::report::observed::tests::the_recovery_times_count_each_milestone_from_the_first_tick",
