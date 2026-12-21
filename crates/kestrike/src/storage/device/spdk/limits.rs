@@ -81,6 +81,8 @@ thread_local! {
 /// `grant`. Each run that reaches the device holds a tracker and a request. A command that SPDK cuts holds one
 /// more request, and so does each piece cut into runs. The pieces' lengths sum to `transfer`, so their runs number
 /// at most `ceil(transfer / grant) + pieces - 1`.
+///
+/// For a power-of-two `boundary`, `lba & (boundary - 1)` gives the offset within a boundary interval.
 pub(crate) fn children(transfer: u32, grant: u32, boundary: u64) -> (u32, u32) {
     let narrowed = |count: u64| u32::try_from(count).unwrap_or(u32::MAX);
     let runs = u64::from(transfer).div_ceil(u64::from(grant.max(1)));
