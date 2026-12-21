@@ -511,6 +511,7 @@ fn replay_beside(row: &Object, retained: &[(&str, &str)]) {
     let derived = derive(
         &view,
         &top,
+        &top,
         &evidence,
         revision.as_ref(),
         pinned,
@@ -545,6 +546,7 @@ fn replay_beside(row: &Object, retained: &[(&str, &str)]) {
     );
     let pinned = pins(
         &view,
+        &top,
         &top,
         &evidence,
         revision.as_ref(),
@@ -695,4 +697,244 @@ fn a_joins_pins_and_manifest_are_bound_by_the_digests_of_their_texts() {
         string(get(object(get(receipt, "inputs")), "pins.txt")),
         "<sha256:evidence/pins.txt>"
     );
+}
+
+struct Leaving<'a> {
+    made: Made,
+    gone: &'a [PathBuf],
+    with: Option<&'a [u8]>,
+}
+
+impl RunnerView for Leaving<'_> {
+    fn command(
+        &self,
+        case: &Case,
+        quint: &Path,
+        directory: &Path,
+        port: Option<u16>,
+    ) -> Result<Vec<Text>, Error> {
+        self.made.command(case, quint, directory, port)
+    }
+
+    fn inputs(&self, case: &Case) -> Result<Vec<(String, String)>, Error> {
+        self.made.inputs(case)
+    }
+
+    fn judge(&self, case: &Case, log: &str, returncode: &Integer) -> Result<Object, Error> {
+        for path in self.gone {
+            match std::fs::remove_file(path) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => panic!("{}: {error}", path.display()),
+            }
+            if let Some(bytes) = self.with {
+                File::options()
+                    .write(true)
+                    .create_new(true)
+                    .mode(0o644)
+                    .open(path)
+                    .and_then(|mut file| file.write_all(bytes))
+                    .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+            }
+        }
+        self.made.judge(case, log, returncode)
+    }
+
+    fn constants(&self, case: &Case) -> Result<Object, Error> {
+        self.made.constants(case)
+    }
+
+    fn replays(&self, case: &Case) -> Result<bool, Error> {
+        self.made.replays(case)
+    }
+
+    fn replay_traces(&self) -> u64 {
+        self.made.replay_traces()
+    }
+
+    fn replay_actions(&self) -> Vec<String> {
+        self.made.replay_actions()
+    }
+
+    fn samples(&self) -> String {
+        self.made.samples()
+    }
+
+    fn witnesses(&self) -> Vec<String> {
+        self.made.witnesses()
+    }
+}
+
+const REGISTRY: &str = "verification/quint/expected.json";
+
+fn declared(scratch: &Path, bytes: &[u8]) -> PathBuf {
+    let at = scratch.join("declared");
+    let path = at.join(REGISTRY);
+    directory(path.parent().expect("a file has a parent"));
+    File::options()
+        .write(true)
+        .create_new(true)
+        .mode(0o644)
+        .open(&path)
+        .and_then(|mut file| file.write_all(bytes))
+        .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    at
+}
+
+fn padded(directory: &Path) -> PathBuf {
+    let length = directory.as_os_str().len() + 4200;
+    padded_to(directory, length)
+}
+
+fn padded_to(directory: &Path, length: usize) -> PathBuf {
+    let mut spelled = directory.as_os_str().to_owned();
+    while spelled.len() + 2 <= length {
+        spelled.push("/.");
+    }
+    if spelled.len() < length {
+        spelled.push("/");
+    }
+    assert_eq!(spelled.len(), length);
+    PathBuf::from(spelled)
+}
+
+fn derived_under(
+    built: &Built,
+    registry: &Path,
+    evidence: &Path,
+    view: &impl RunnerView,
+) -> (Object, Object) {
+    let root = built.scratch.0.as_path();
+    let top = root.join("top");
+    let cases = cases();
+    let constants = get(runner(), "runner_constants").clone();
+    let revision = Text::from("f".repeat(40));
+    let (report, receipt) = derive(
+        view,
+        &top,
+        registry,
+        evidence,
+        Some(&revision),
+        Pinned::Checked,
+        None,
+        Runner::new(&cases, &constants),
+        &built.environ,
+        root,
+    )
+    .expect("the evidence is judged");
+    let inputs = object(get(object(&receipt), "inputs")).clone();
+    (object(&report).clone(), inputs)
+}
+
+fn digest_at(inputs: &Object, name: &str) -> Option<String> {
+    inputs.get(name).map(|digest| string(digest).to_owned())
+}
+
+#[test]
+fn the_receipt_binds_the_bytes_the_first_turn_read_of_files_that_leave_before_the_second() {
+    for with in [None, Some(&b"replaced\n"[..])] {
+        let built = built(row("a credited single run"));
+        let root = built.scratch.0.as_path();
+        let registry = declared(root, &built.written["top/verification/quint/expected.json"]);
+        std::fs::remove_file(root.join("top").join(REGISTRY)).expect("the checkout's copy goes");
+        let gone = [
+            registry.join(REGISTRY),
+            root.join("evidence/results.json"),
+            root.join("top/quint/made.qnt"),
+        ];
+        let view = Leaving {
+            made: Made { fails: false },
+            gone: &gone,
+            with,
+        };
+        let (report, inputs) = derived_under(&built, &registry, &root.join("evidence"), &view);
+        assert_eq!(get(&report, "verdict"), &Value::String("credited".into()));
+        for path in &gone {
+            let now = std::fs::read(path).ok();
+            assert_eq!(now.as_deref(), with, "{}", path.display());
+        }
+        let bound = [
+            (REGISTRY, "top/verification/quint/expected.json"),
+            ("results.json", "evidence/results.json"),
+            ("quint/made.qnt", "top/quint/made.qnt"),
+        ];
+        let found: Vec<(&str, Option<String>)> = bound
+            .iter()
+            .map(|(name, _)| (*name, digest_at(&inputs, name)))
+            .collect();
+        let wanted: Vec<(&str, Option<String>)> = bound
+            .iter()
+            .map(|(name, written)| (*name, Some(hexdigest(&built.written[*written]))))
+            .collect();
+        assert_eq!(found, wanted, "{with:?}");
+    }
+}
+
+#[test]
+fn a_registry_directory_spelled_past_path_max_is_judged_and_bound_as_its_plain_spelling() {
+    let built = built(row("a credited single run"));
+    let root = built.scratch.0.as_path();
+    let bytes = &built.written["top/verification/quint/expected.json"];
+    let registry = declared(root, bytes);
+    let view = Made { fails: false };
+    let evidence = root.join("evidence");
+    let plain = derived_under(&built, &registry, &evidence, &view);
+    assert_eq!(get(&plain.0, "verdict"), &Value::String("credited".into()));
+    assert_eq!(digest_at(&plain.1, REGISTRY), Some(hexdigest(bytes)));
+    let long = derived_under(&built, &padded(&registry), &evidence, &view);
+    assert_eq!(long.0, plain.0);
+    assert_eq!(digest_at(&long.1, REGISTRY), digest_at(&plain.1, REGISTRY));
+    let unread = Scratch::new("judge-quint-derive-unread");
+    let registry = declared(&unread.0, b"no json\n");
+    let (report, inputs) = derived_under(&built, &padded(&registry), &evidence, &view);
+    assert_eq!(
+        get(&report, "verdict"),
+        &Value::String("tool failure".into())
+    );
+    let reason = string(get(&report, "reason"));
+    assert!(reason.ends_with(": expected a value at byte 0"), "{reason}");
+    assert_eq!(digest_at(&inputs, REGISTRY), Some(hexdigest(b"no json\n")));
+}
+
+#[test]
+fn an_evidence_directory_spelled_past_path_max_below_its_files_is_judged_as_its_plain_spelling() {
+    let built = built(row("a credited single run"));
+    let root = built.scratch.0.as_path();
+    let (top, evidence) = (root.join("top"), root.join("evidence"));
+    let view = Made { fails: false };
+    let plain = derived_under(&built, &top, &evidence, &view);
+    assert_eq!(get(&plain.0, "verdict"), &Value::String("credited".into()));
+    let long = padded_to(&evidence, 4086);
+    assert!(long.join("shards").as_os_str().len() < 4096);
+    assert!(long.join("report.json").as_os_str().len() >= 4096);
+    assert_eq!(derived_under(&built, &top, &long, &view), plain);
+}
+
+#[test]
+fn a_listed_link_to_a_regular_file_refuses_the_receipt_and_a_dangling_one_is_left_out() {
+    for dangling in [false, true] {
+        let built = built(row("no identity.json"));
+        let root = built.scratch.0.as_path();
+        let top = root.join("top");
+        let (model, kept) = (top.join("quint/made.qnt"), root.join("kept.qnt"));
+        std::fs::rename(&model, &kept).expect("the model moves");
+        std::os::unix::fs::symlink(&kept, &model).expect("the link is made");
+        if dangling {
+            std::fs::remove_file(&kept).expect("the link's target goes");
+        }
+        let (report, inputs) =
+            derived_under(&built, &top, &root.join("evidence"), &Made { fails: false });
+        let reason = string(get(&report, "reason"));
+        assert!(digest_at(&inputs, "quint/check.py").is_some(), "{inputs:?}");
+        if dangling {
+            assert!(reason.contains("evidence/identity.json"), "{reason}");
+            assert!(digest_at(&inputs, "Cargo.toml").is_some(), "{inputs:?}");
+        } else {
+            assert!(
+                reason.ends_with("quint/made.qnt is a symbolic link"),
+                "{reason}"
+            );
+            assert_eq!(digest_at(&inputs, "Cargo.toml"), None);
+        }
+    }
 }
