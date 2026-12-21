@@ -21,9 +21,9 @@ use std::time::{Duration, Instant};
 use kestrike_tools::json::{self, Integer, Object, Value};
 use kestrike_tools::text::Text;
 
-use super::Scratch;
 use super::corpus::{self, Case, DIFFERENCES, Entry, Verdict};
 use super::hold::landlock_refusal;
+use super::scratch;
 use crate::launcher;
 use crate::rust_lane::tool::{homes, host};
 use crate::weaken_orderings::top;
@@ -273,7 +273,7 @@ fn waited(mut child: std::process::Child, shown: &str) -> std::process::ExitStat
 /// refusal and the entries of that directory, with the directory's path as `{dir}`, the script's
 /// directory as `{script}` and each measured peak of a `peaks` file as `{peak}`.
 pub(super) fn outcome(case: &Case, arm: &Arm) -> Object {
-    let scratch = Scratch::new("replay");
+    let scratch = scratch("replay");
     let (dir, io) = (scratch.0.join("case"), scratch.0.join("io"));
     for directory in [&dir, &io] {
         DirBuilder::new().mode(0o700).create(directory).unwrap();

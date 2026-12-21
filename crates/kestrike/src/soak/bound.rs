@@ -5,7 +5,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use super::output::said;
-use super::store::Opened;
+use super::store::{Hold, Locked, Opened};
 use super::{Closed, Ended, SMOKE, Soak, SoakConfig, SoakFailure};
 use crate::bind::{
     Host, Mappings, NvmeBinding, OwnerLock, authority_directory, private_canonical_outside_proc,
@@ -387,6 +387,7 @@ pub(super) fn storage_config(
         read_commands: SHAPE.read_commands,
         read_ahead: SHAPE.read_ahead,
         metadata_commands: SHAPE.metadata_commands,
+        write_join: SHAPE.write_join,
         metadata_retries: 4,
         clock: CLOCK,
         feed: FEED,
@@ -511,7 +512,7 @@ pub fn soak_bound<W: Write>(
     mappings: &Path,
     config: SoakConfig,
     bound: BoundConfig,
-    receipt: impl FnOnce(&OwnerLock) -> Result<W, String>,
+    receipt: impl FnOnce(&Locked<'_>) -> Result<W, String>,
 ) -> Result<Option<(SoakFailure, Reach)>, String> {
     if !file_size_signal_blocked() {
         return Err(
@@ -617,9 +618,10 @@ pub(super) type StoreOpened = (NvmeBinding, Reach, Opened, Option<DeviceClaim>);
 pub(super) fn receipted<W>(
     host: &Host,
     lock: &mut OwnerLock,
-    receipt: impl FnOnce(&OwnerLock) -> Result<W, String>,
+    receipt: impl FnOnce(&Locked<'_>) -> Result<W, String>,
 ) -> Result<(W, StoreOpened), String> {
-    let read = lock
+    let locked = Locked::under(lock);
+    let read = locked
         .mappings()
         .map_err(|error| format!("mappings: {error:?}"));
     if let Ok(Mappings {
@@ -629,14 +631,26 @@ pub(super) fn receipted<W>(
         super::policy::admitted(nvme, super::store::reach(nvme))
             .map_err(|refused| refused.to_string())?;
     }
-    let receipt = receipt(lock)?;
+    let receipt = receipt(&locked)?;
+    let held = locked.into_store();
     let Recorded { nvme, .. } = current(host, read?)?;
-    Ok((receipt, store_opened(host, lock, nvme)?))
+    Ok((receipt, held_store(host, lock, held, nvme)?))
 }
 
+#[cfg(test)]
 pub(super) fn store_opened(
     host: &Host,
     lock: &mut OwnerLock,
+    nvme: NvmeBinding,
+) -> Result<StoreOpened, String> {
+    let held = Hold::take(lock);
+    held_store(host, lock, held, nvme)
+}
+
+fn held_store(
+    host: &Host,
+    lock: &mut OwnerLock,
+    held: Hold,
     nvme: NvmeBinding,
 ) -> Result<StoreOpened, String> {
     let reach = super::store::reach(&nvme);
@@ -645,7 +659,7 @@ pub(super) fn store_opened(
         .then(|| DeviceClaim::acquire(host, &nvme))
         .transpose()
         .map_err(|error| format!("attach: {error}"))?;
-    let opened = super::store::open(lock, &nvme)?;
+    let opened = super::store::open_held(lock, held, &nvme)?;
     Ok((nvme, reach, opened, claim))
 }
 
@@ -739,8 +753,12 @@ pub(super) fn owner_lock_on(host: &Host, mappings: &Path) -> Result<OwnerLock, S
         }
     })?;
     authority_directory(&state).map_err(|error| refused(&error))?;
-    let lock = OwnerLock::acquire(&state)
-        .and_then(|lock| lock.reached_by(named))
+    let mut lock = OwnerLock::acquire(&state).map_err(|error| format!("owner lock: {error}"))?;
+    for kept in lock.take_kept() {
+        complain(format_args!("kestrike-soak: owner lock: {kept}"));
+    }
+    let lock = lock
+        .reached_by(named)
         .map_err(|error| format!("owner lock: {error}"))?;
     lock.check_authority_directory()
         .map_err(|error| refused(&error))?;

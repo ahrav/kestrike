@@ -1,21 +1,29 @@
 use std::ffi::OsString;
+use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::{collections::BTreeMap, fs, path::PathBuf};
 
-use super::{CASE, evidence, trace};
+use super::{MEASURE, evidence, trace};
 use crate::fixtures::tests::script;
 use crate::measurement_frame::tracked_tree::{commit, repository};
 use crate::paths::tests::Scratch;
 
 const END: &str = "+++ exited with 0 +++\n";
+const ROOT: &str = "execve(\"/measure\", [\"/measure\", \"measure\"], 0x1 /* 3 vars */) = 0\n";
 
 fn judge(tape: &str, extra: &str, inherited: bool, socket: bool) -> Result<(), String> {
+    judge_from(ROOT, tape, extra, inherited, socket)
+}
+
+fn judge_from(
+    root: &str,
+    tape: &str,
+    extra: &str,
+    inherited: bool,
+    socket: bool,
+) -> Result<(), String> {
     let scratch = Scratch::new("measure-trace");
-    fs::write(
-        scratch.0.join("trace.100"),
-        format!("execve(\"/test\", [\"/test\", \"--exact\", \"{CASE}\"], 0x1) = 0\n{extra}{END}"),
-    )
-    .unwrap();
+    fs::write(scratch.0.join("trace.100"), format!("{root}{extra}{END}")).unwrap();
     let tool = |verb: &str, action: &str| {
         format!(
             "execve(\"/proc/self/fd/3\", [\"/proc/self/fd/3\", \"/top\", \"{verb}\", \"{action}\", \"--flag\"], 0x1) = 0 (DELAYED)\n"
@@ -51,6 +59,70 @@ fn judge(tape: &str, extra: &str, inherited: bool, socket: bool) -> Result<(), S
 }
 
 #[test]
+fn a_trace_file_of_a_noncanonical_or_unreadable_name_is_refused() {
+    let tool = |verb: &str, action: &str| {
+        format!(
+            "execve(\"/proc/self/fd/3\", [\"/proc/self/fd/3\", \"/top\", \"{verb}\", \"{action}\", \"--flag\"], 0x1) = 0 (DELAYED)\n"
+        )
+    };
+    let census = trace::Census {
+        child: (0..3).map(|fd| (fd, PathBuf::from("/dev/null"))).collect(),
+        parent: BTreeMap::new(),
+    };
+    let stops = BTreeMap::from([(200, census)]);
+    for name in ["trace.0200", "trace.+200"] {
+        let scratch = Scratch::new("measure-trace-names");
+        fs::write(scratch.0.join("trace.100"), format!("{ROOT}{END}")).unwrap();
+        let tape = format!("{}{END}", tool("measure-tape", "tape"));
+        fs::write(scratch.0.join("trace.200"), tape).unwrap();
+        let judged = format!("{}{END}", tool("measure-judge", "samples"));
+        fs::write(scratch.0.join(name), judged).unwrap();
+        let refused = trace::judge(&scratch.0, &stops).map_err(|e| e.to_string());
+        assert!(
+            refused
+                .as_ref()
+                .is_err_and(|why| why.contains("invalid or excess trace file")),
+            "{name} reads as the census of 200 beside trace.200: {refused:?}"
+        );
+    }
+    let scratch = Scratch::new("measure-trace-bytes");
+    fs::write(scratch.0.join("trace.100"), format!("{ROOT}{END}")).unwrap();
+    let unread = std::ffi::OsStr::from_bytes(b"trace.\xff");
+    fs::write(scratch.0.join(unread), END).unwrap();
+    let refused = trace::judge(&scratch.0, &BTreeMap::new()).map_err(|e| e.to_string());
+    assert!(
+        refused
+            .as_ref()
+            .is_err_and(|why| why.contains("invalid or excess trace file")),
+        "a trace name that is no UTF-8: {refused:?}"
+    );
+}
+
+#[test]
+fn evidence_text_reads_a_regular_file_alone_and_follows_no_link() {
+    let scratch = Scratch::new("measure-trace-text");
+    let file = scratch.0.join("file");
+    fs::write(&file, "bytes").unwrap();
+    assert_eq!(
+        evidence::text(&file).map_err(|e| e.to_string()),
+        Ok("bytes".to_owned())
+    );
+    let link = scratch.0.join("link");
+    std::os::unix::fs::symlink(&file, &link).unwrap();
+    assert!(evidence::text(&link).is_err(), "a link to a regular file");
+    let fifo = scratch.0.join("fifo");
+    let made = std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    assert!(
+        evidence::text(&fifo).is_err(),
+        "a FIFO with no writer is refused without a wait"
+    );
+}
+
+#[test]
 fn a_complete_trace_keeps_only_standard_descriptors() {
     assert_eq!(judge(END, "", false, false), Ok(()));
     let started =
@@ -70,6 +142,19 @@ fn a_complete_trace_keeps_only_standard_descriptors() {
 
 #[test]
 fn a_socket_attempt_or_extra_exec_or_incomplete_trace_is_refused() {
+    let libtest = concat!(
+        "execve(\"/test\", [\"/test\", \"--exact\", ",
+        "\"storage::device::spdk::hardware_tests::cell::measure::measure\"], 0x1) = 0\n",
+    );
+    let longer = "execve(\"/measure\", [\"/measure\", \"measure\", \"x\"], 0x1) = 0\n";
+    let other = "execve(\"/measure\", [\"/other\", \"measure\"], 0x1) = 0\n";
+    let failed = "execve(\"/measure\", [\"/measure\", \"measure\"], 0x1) = -1 ENOENT\n";
+    for root in [libtest, longer, other, failed] {
+        let judged = judge_from(root, END, "", false, false).unwrap_err();
+        assert!(judged.contains("unexpected exec"), "{root}: {judged}");
+    }
+    let named = format!("execve(\"/m\", [\"/m\", \"{MEASURE}\"], 0x1) = 0\n");
+    assert_eq!(judge_from(&named, END, "", false, false), Ok(()));
     assert!(
         judge(
             END,
@@ -125,6 +210,35 @@ fn only_a_whole_record_of_the_expected_executables_credits_attach() {
     ] {
         assert!(evidence::record(&bad, &id).is_err(), "{bad}");
     }
+}
+
+#[test]
+fn the_tracer_starts_the_measure_executable_with_the_one_word_measure() {
+    let run = super::Run {
+        checkout: "/checkout".into(),
+        top: "/top".into(),
+        exe: "/kind/measure-copy".into(),
+        tools: "/tools".into(),
+        out: "/out".into(),
+        seconds: 90,
+    };
+    let command = trace::traced(&run);
+    let words: Vec<&std::ffi::OsStr> = command.get_args().collect();
+    let ahead: Vec<&std::ffi::OsStr> = ["--kill-after=10s", "90s"]
+        .into_iter()
+        .chain(trace::TRACER)
+        .chain(["/out/trace", "--"])
+        .map(std::ffi::OsStr::new)
+        .collect();
+    assert_eq!(command.get_program(), "/usr/bin/timeout");
+    assert_eq!(words[..ahead.len()], ahead[..]);
+    assert_eq!(
+        words[ahead.len()..],
+        ["/kind/measure-copy", MEASURE].map(std::ffi::OsStr::new),
+        "the traced command is the executable and the one word that roots a trace"
+    );
+    assert_eq!(MEASURE, "measure");
+    assert_eq!(command.get_current_dir(), Some(Path::new("/checkout")));
 }
 
 fn handed(other: &Path, sudo_uid: &str) -> Vec<(OsString, OsString)> {

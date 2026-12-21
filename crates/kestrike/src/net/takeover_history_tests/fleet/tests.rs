@@ -310,16 +310,21 @@ fn a_replay_whose_choices_differ_is_refused_before_the_differing_choice_applies(
     assert_ne!(scripted.identity, outage.identity());
     let stopped = replay(&outage, &scripted).unwrap_err();
     assert!(matches!(stopped, Stopped::Identity { .. }), "{stopped:?}");
-    // `replay` reports `Stopped::Identity` for the fleet-v108 recording even when its tape is malformed.
-    let fenceless = Recording {
-        identity: config.identity_tagged(
-            b"fleet-v108-a-supervisor-core-numbers-each-run-and-a-host-s-agent-receives-the-statuses-its-incarnations-publish",
-        ),
-        tape: vec![0xff; 3],
-    };
-    assert_ne!(fenceless.identity, config.identity());
-    let stopped = replay(&config, &fenceless).unwrap_err();
-    assert!(matches!(stopped, Stopped::Identity { .. }), "{stopped:?}");
+    // `replay` returns `Stopped::Identity` on an identity mismatch before reading the tape.
+    for tag in [
+        b"fleet-v108-a-supervisor-core-numbers-each-run-and-a-host-s-agent-receives-the-statuses-its-incarnations-publish"
+            .as_slice(),
+        b"fleet-v109-a-takeover-waits-for-the-fence-mark-and-retries-at-it",
+        b"fleet-v109-a-successor-of-a-hold-carries-the-held-label-and-a-drawn-stall-charges-a-takeover-of-each-shard-its-host-holds",
+    ] {
+        let fenceless = Recording {
+            identity: config.identity_tagged(tag),
+            tape: vec![0xff; 3],
+        };
+        assert_ne!(fenceless.identity, config.identity());
+        let stopped = replay(&config, &fenceless).unwrap_err();
+        assert!(matches!(stopped, Stopped::Identity { .. }), "{stopped:?}");
+    }
 
     let mut wider = config;
     wider.shape.hosts = 7;
@@ -2258,6 +2263,7 @@ fn a_swept_tenure_is_accounted_only_with_every_object_served_and_none_excused() 
         served: 8,
         served_bytes: 8 * 44,
         excused: Vec::new(),
+        dropped: 0,
     };
     assert!(accounted(std::slice::from_ref(&whole), &[swept]));
     let unswept = Recovered {

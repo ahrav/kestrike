@@ -1,8 +1,9 @@
-//! The two items of the engine's client that the request driver's session policy calls, each at the edges of its stated contract: `Client::first_taken`, which answers only for a GET that is decided and has not retired, and `Client::abandon_opening`, which ends a pending opening and leaves every other client as it is.
+//! The two items of the engine's client that the request driver's session policy calls, each at the edges of its stated contract: `Client::first_taken`, which answers only for a GET that is decided and has not retired, and `Client::abandon_opening`, which ends a pending opening and leaves every other client as it is, so that no reply of the ended opening reopens or completes it.
 //!
-//! Both cases run a client against the test owner over the simulated link, 100 microseconds a turn. An owner that is `silent` takes no turn, so what the client sends waits at its address.
+//! Each case runs a client against the test owner over the simulated link, 100 microseconds a turn. An owner that is `silent` takes no turn, so what the client sends waits at its address.
 
 use super::*;
+use crate::net::rules::{Chain, Effect, MANIFEST, Rule, Selector};
 
 /// The first GET frames a send call took over the client's life.
 fn first_sends<'m, D: Datagrams<'m>>(client: &Client<'m, D>) -> u64 {
@@ -164,5 +165,71 @@ fn abandon_opening_ends_a_pending_opening_and_leaves_every_other_client_as_it_is
         client.outcome(id),
         Some(Outcome::Complete),
         "the session serves behind the call"
+    );
+}
+
+/// A READY of an abandoned opening completes nothing. The opening reaches its CONFIRM phase: the owner activates on the first CONFIRM, and the link holds each READY 200 turns, so the client repeats the CONFIRM once. `abandon_opening` then ends the opening, which drops the pending handshake. The READY to the first CONFIRM and the READY to its repeat are read behind the call, and each names a handshake the client no longer holds: the state stays `Failed`, no session stands, each READY is a counted mismatch, and neither the stale count nor the activations move.
+#[test]
+fn a_ready_of_an_abandoned_opening_is_a_counted_mismatch_and_completes_nothing() {
+    const HELD: u64 = 200;
+    let (pool, releases) = (receive_pool(), releases());
+    let (client_end, mut owner_end, net) = network(64, 8384, 33, [Faults::default(); 2]);
+    let held = Rule::new(Selector::Kind(Kind::Ready), Effect::Delay(HELD));
+    let chain = Chain::new(vec![held], &[], &MANIFEST).expect("a chain within the manifest");
+    net.borrow_mut().set_rules(chain);
+    let mut owner = Owner::new(vec![]);
+    let mut client = client(&pool, &releases, client_end);
+    client.session(0);
+    let turn = drive(
+        &mut client,
+        &mut owner,
+        &mut owner_end,
+        &net,
+        0,
+        HELD,
+        |client| client.sessions_mut().view(PeerId(0)).confirm_repeats == 1,
+    );
+    let pending = client.sessions_mut().view(PeerId(0));
+    assert_eq!(
+        (
+            client.state(),
+            pending.pending.is_some(),
+            pending.confirm_repeats,
+            owner.sessions.report().activations
+        ),
+        (SessionState::Opening, true, 1, 1),
+        "premise: the opening stands in its CONFIRM phase behind one repeat, and the owner activated on the first CONFIRM"
+    );
+    client.abandon_opening();
+    let before = client.session_report();
+    assert_eq!(
+        (
+            client.state(),
+            client.sessions_mut().view(PeerId(0)).pending
+        ),
+        (SessionState::Failed, None),
+        "the call ends the opening and drops its pending handshake"
+    );
+    drive(
+        &mut client,
+        &mut owner,
+        &mut owner_end,
+        &net,
+        turn,
+        2 * HELD,
+        |_| false,
+    );
+    let counted = crate::net::session::SessionReport {
+        mismatched: before.mismatched + 2,
+        ..before
+    };
+    assert_eq!(
+        (
+            client.state(),
+            client.session_epoch(),
+            client.session_report()
+        ),
+        (SessionState::Failed, None, counted),
+        "each READY of the abandoned opening is a counted mismatch, and no session stands"
     );
 }

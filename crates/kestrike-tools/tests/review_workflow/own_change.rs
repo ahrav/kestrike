@@ -15,7 +15,7 @@ use crate::scratch_support::scratch_root;
 
 use super::children::{LIMIT, first, on_path};
 use super::workflow::{BASE_REF, REPO, Workflow, only};
-use super::{Scratch, directory, shell_text, write};
+use super::{Tree, directory, shell_text, write};
 
 /// The `gh` stand-in answers the two calls of the diff step by asking git in the repository that
 /// `$HISTORY` names: for `api repos/<repository>/git/ref/heads/<name> --jq .object.sha` the commit of
@@ -79,7 +79,7 @@ fn history(root: &Path) -> History {
 }
 
 /// The review directory that one run of the step's body wrote.
-struct Review(Scratch);
+struct Review(Tree);
 
 impl Review {
     /// `held` reads the file `name` of the review directory as it is written, with no line ending
@@ -152,7 +152,7 @@ fn git_in(repository: &Repository, directory: &Path, args: &[&str], paths: &[&Pa
 ///
 /// `reviewed` panics where the checkout cannot be made or the body exits with another status than 0.
 fn reviewed(root: &Path, history: &History, head: &str) -> Review {
-    let scratch = Scratch::under(root);
+    let scratch = Tree::under(root);
     let root = scratch.path();
     let binaries = root.join("bin");
     directory(&binaries);

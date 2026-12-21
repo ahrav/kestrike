@@ -702,6 +702,159 @@ fn the_workspace_lane_builds_overrides_at_the_ordinary_debug_level_and_lints_on_
     );
 }
 
+/// `measure_step` requires one `measure` step that checks `kestrike-measure` with the feature `measure` and
+/// then runs its clippy with `-D warnings`, both in one shell under the step's deadline.
+fn measure_step(lane: &str) -> Result<(), String> {
+    let steps = lane.matches("\n  step measure ").count();
+    if steps != 1 {
+        return Err(format!("the lane holds {steps} steps measure"));
+    }
+    let step = compiled(concat!(
+        r#"\n  step measure deadline \d+m bash --posix -c '\\unset -f cargo &&\n    "#,
+        r#""\$@" check --locked -p kestrike --features measure "#,
+        r#"--bin kestrike-measure &&\n    "\$@" clippy --locked -p kestrike --features measure "#,
+        r#"--bin kestrike-measure -- -D warnings' bash \\\n    "\$\{STABLE_CARGO\[@\]\}"\n"#,
+    ));
+    if step.is_match(lane) {
+        Ok(())
+    } else {
+        let (_, rest) = lane
+            .split_once("\n  step measure ")
+            .expect("the count found the step");
+        Err(format!(
+            "the step measure does not check and then lint the measure binary: {}",
+            rest.lines().take(3).collect::<Vec<_>>().join("\n")
+        ))
+    }
+}
+
+/// The workspace lane's `measure` step checks and lints the `kestrike-measure` binary with the feature
+/// `measure`. Clippy runs with `-D warnings`.
+#[test]
+fn the_workspace_measure_step_checks_and_then_lints_the_measure_binary_under_one_deadline() {
+    let script = read(LANE_SCRIPT);
+    let lane = function(&script, "workspace");
+    assert_eq!(measure_step(lane), Ok(()), "{lane}");
+    let check =
+        "\"$@\" check --locked -p kestrike --features measure --bin kestrike-measure &&\n    ";
+    let clippy = " &&\n    \"$@\" clippy --locked -p kestrike --features measure --bin kestrike-measure -- -D warnings'";
+    for (taken, put) in [
+        (check, ""),
+        (clippy, "'"),
+        (" -- -D warnings'", "'"),
+        (
+            "clippy --locked -p kestrike --features measure",
+            "clippy --locked -p kestrike",
+        ),
+        (
+            "check --locked -p kestrike --features measure",
+            "check --locked -p kestrike",
+        ),
+        ("\n  step measure ", "\n  step measured "),
+        ("bash --posix -c ", "bash -c "),
+        ("'\\unset -f cargo &&\n    \"$@\" check", "'\"$@\" check"),
+    ] {
+        assert_eq!(
+            lane.matches(taken).count(),
+            1,
+            "{taken:?} stands once in the lane"
+        );
+        let changed = lane.replacen(taken, put, 1);
+        assert!(
+            measure_step(&changed).is_err(),
+            "a lane with {taken:?} put as {put:?} passed"
+        );
+    }
+    let doubled = lane.replacen(
+        "\n  step measure ",
+        "\n  step measure x\n  step measure ",
+        1,
+    );
+    assert!(
+        measure_step(&doubled).is_err(),
+        "a lane with two steps measure passed"
+    );
+}
+
+/// `measure_shell` runs the `measure` step's shell text from `lane` under `shell` with a stand-in
+/// `cargo` first on `PATH` and the exported functions `functions`, and returns the shell's status and
+/// the stand-in's command lines.
+fn measure_shell(lane: &str, shell: &[&str], functions: &[(&str, &str)]) -> (Option<i32>, String) {
+    use std::os::unix::fs::DirBuilderExt;
+
+    let (_, rest) = lane
+        .split_once("\n  step measure deadline 2m bash --posix -c '")
+        .expect("the lane holds the step measure");
+    let (text, _) = rest
+        .split_once("' bash \\\n")
+        .expect("the step's shell text closes");
+    let root = crate::scratch_support::scratch_root()
+        .canonicalize()
+        .expect("the scratch root resolves");
+    let case = kestrike_tools::temp_dir::make_temp_dir("measure-shell-", &root)
+        .expect("the scratch is made");
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(case.join("bin"))
+        .expect("the stand-in's directory is made");
+    let log = case.join("log");
+    crate::stand_in::executable_private(
+        &case.join("bin/cargo"),
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$MEASURE_LOG\"\n",
+    );
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let mut joined = case.join("bin").into_os_string();
+    joined.push(":");
+    joined.push(path);
+    let mut command = std::process::Command::new(shell[0]);
+    command
+        .args(&shell[1..])
+        .arg(text)
+        .args(["bash", "cargo", "+stable"])
+        .env("PATH", joined)
+        .env("MEASURE_LOG", &log)
+        .env_remove("BASH_ENV")
+        .env_remove("ENV");
+    for (name, body) in functions {
+        command.env(format!("BASH_FUNC_{name}%%"), body);
+    }
+    let status = command.status().expect("bash starts");
+    let lines = std::fs::read_to_string(&log).unwrap_or_default();
+    std::fs::remove_dir_all(&case).expect("the scratch is removed");
+    (status.code(), lines)
+}
+
+/// The `measure` step clears an inherited `cargo` function, then runs `check` and `clippy`. In posix
+/// mode, the step fails with an inherited no-op `exec` function or with inherited no-op `unset` and
+/// `cargo` functions together. In ordinary Bash, those `unset` and `cargo` functions make the step
+/// succeed with neither command run.
+#[test]
+fn the_workspace_measure_step_runs_both_commands_beside_inherited_functions() {
+    let script = read(LANE_SCRIPT);
+    let lane = function(&script, "workspace");
+    let check = "+stable check --locked -p kestrike --features measure --bin kestrike-measure\n";
+    let clippy = "+stable clippy --locked -p kestrike --features measure --bin kestrike-measure -- -D warnings\n";
+    let posix = ["bash", "--posix", "-c"];
+    let shadowing = ("cargo", "() { return 0; }");
+    assert_eq!(
+        measure_shell(lane, &posix, &[shadowing]),
+        (Some(0), format!("{check}{clippy}")),
+        "an inherited function cargo"
+    );
+    let unsetting = ("unset", "() { return 0; }");
+    for functions in [&[("exec", "() { return 0; }")][..], &[unsetting, shadowing]] {
+        let (code, lines) = measure_shell(lane, &posix, functions);
+        assert_ne!(code, Some(0), "inherited functions {functions:?}: {lines}");
+        assert!(!lines.contains("clippy"), "{lines}");
+    }
+    let plain = ["bash", "-c"];
+    assert_eq!(
+        measure_shell(lane, &plain, &[unsetting, shadowing]),
+        (Some(0), String::new()),
+        "outside posix mode the inherited functions take the place of both commands"
+    );
+}
+
 struct Judged {
     line: String,
     starts: Vec<(String, Option<String>)>,
@@ -1315,6 +1468,7 @@ fn the_workspace_step_budget_holds_the_lints_the_builds_the_listings_the_suite_t
         [
             "fmt",
             "check",
+            "measure",
             "clippy",
             "tool",
             "build-worker",
@@ -1328,6 +1482,7 @@ fn the_workspace_step_budget_holds_the_lints_the_builds_the_listings_the_suite_t
             "contract",
             "lab-clippy",
             "lab-test",
+            "lab-doc",
             "lab-owner",
             "lab-line",
             "lab-refused-flags",
@@ -1348,10 +1503,11 @@ fn the_workspace_step_budget_holds_the_lints_the_builds_the_listings_the_suite_t
         r"  built=\(bash scripts/tool\.sh peak-rss run ",
         selection,
         r" --no-run\)\n",
-        r"  library=\(--exclude campaign-supervisor --exclude kept-threads --exclude kestrike-aws --exclude kestrike-tools\n",
-        r"    --exclude sim-host --exclude source-anchors --exclude spdk-sys --exclude unit-test-attribute\)\n",
-        r"  tools_library=\(--exclude campaign-supervisor --exclude kept-threads --exclude kestrike-aws --exclude sim-host\n",
-        r"    --exclude spdk-sys --exclude unit-test-attribute\)\n",
+        r"  library=\(--exclude campaign-supervisor --exclude kept-threads --exclude kestrike-aws --exclude kestrike-c\n",
+        r"    --exclude kestrike-tools --exclude sim-host --exclude source-anchors --exclude spdk-sys\n",
+        r"    --exclude unit-test-attribute\)\n",
+        r"  tools_library=\(--exclude campaign-supervisor --exclude kept-threads --exclude kestrike-aws --exclude kestrike-c\n",
+        r"    --exclude sim-host --exclude spdk-sys --exclude unit-test-attribute\)\n",
         r"  same_features workspace\n",
         r#"  same_features build-library "\$\{library\[@\]\}"\n"#,
         r#"  same_features build-tools-library "\$\{tools_library\[@\]\}"\n"#,
@@ -1485,8 +1641,16 @@ fn the_workspace_step_budget_holds_the_lints_the_builds_the_listings_the_suite_t
     );
 }
 
+/// The deadlines of `build-failover`, `build-storage` and `build-library` hold one and a half times
+/// the seconds the comment records for the three steps' read of 2026-12-18 or more, and at most three
+/// times them. The three hold the minutes the comment states for each, which sum to the minutes the
+/// comment says the three had, so no minute moves to or from another step; no other split of that
+/// sum in whole minutes gives the three a larger smallest multiple, and the comment names the step
+/// that holds the smallest and its multiple. The four other build steps hold two to three times the
+/// seconds the comment records for the seven steps of 2026-12-11, and the lints hold above four
+/// times theirs.
 #[test]
-fn each_build_step_s_deadline_holds_two_to_three_times_its_recorded_build_and_the_lints_hold_above_four_times_theirs()
+fn three_build_steps_deadlines_hold_one_and_a_half_to_three_times_their_recorded_builds_four_hold_two_to_three_times_and_the_lints_above_four_times()
  {
     let script = read(LANE_SCRIPT);
     let lane = function(&script, "workspace");
@@ -1499,18 +1663,91 @@ fn each_build_step_s_deadline_holds_two_to_three_times_its_recorded_build_and_th
         r"the seven build steps took (\d+) s, (\d+) s, (\d+) s, (\d+) s, (\d+) s, (\d+) s and (\d+) s,",
         &comment,
     );
+    let read = matched(
+        r"`build-failover`, `build-storage` and `build-library` took (\d+) s, (\d+) s and (\d+) s ",
+        &comment,
+    );
+    let three = ["build-failover", "build-storage", "build-library"];
+    let took: Vec<i128> = (1..=3).map(|index| int(&read[index])).collect();
+    let limits = three.map(deadline);
+    for (index, name) in three.into_iter().enumerate() {
+        let (took, limit) = (took[index], limits[index]);
+        assert!(
+            times(took, 3) <= times(limit, 2) && limit <= times(took, 3),
+            "{name} has {limit} s for a build of {took} s"
+        );
+    }
+    let stated = matched(
+        r"`build-failover`, `build-storage` and `build-library`, (\d+), (\d+) and (\d+) minutes, sum to the (\d+) minutes the three had",
+        &comment,
+    );
+    let minutes: Vec<i128> = (1..=3).map(|index| int(&stated[index])).collect();
+    assert_eq!(
+        limits.to_vec(),
+        minutes
+            .iter()
+            .map(|minutes| times(*minutes, 60))
+            .collect::<Vec<_>>(),
+        "the three steps have the minutes the comment states for them"
+    );
+    let sum = int(&stated[4]);
+    assert_eq!(
+        total(&minutes),
+        sum,
+        "the three deadlines sum to the minutes the comment says the three had"
+    );
+    // The smallest multiple of a split, as the pair of a deadline and its build's seconds, behind
+    // the place of the step that holds it. A pair stands under another where its quotient is smaller.
+    let under =
+        |left: (i128, i128), right: (i128, i128)| times(left.0, right.1) < times(right.0, left.1);
+    let smallest = |split: [i128; 3]| {
+        split
+            .iter()
+            .zip(&took)
+            .map(|(minutes, took)| (times(*minutes, 60), *took))
+            .enumerate()
+            .reduce(|least, next| if under(next.1, least.1) { next } else { least })
+            .expect("a split holds three steps")
+    };
+    let (place, held) = smallest([minutes[0], minutes[1], minutes[2]]);
+    for first in 1..sum - 1 {
+        for second in 1..sum - first {
+            let split = [first, second, sum - first - second];
+            assert!(
+                !under(held, smallest(split).1),
+                "the split {split:?} of the three's {sum} minutes holds a larger smallest multiple than {minutes:?}"
+            );
+        }
+    }
+    let multiple = matched(
+        r"the smallest of the three multiples is the (\d+)\.(\d\d) of `(build-[a-z]+)`",
+        &comment,
+    );
+    let hundredths = times(int(&multiple[1]), 100)
+        .checked_add(int(&multiple[2]))
+        .expect("the multiple fits in i128");
+    assert_eq!(
+        &multiple[3], three[place],
+        "the comment names the step that holds the smallest multiple"
+    );
+    let apart = times(held.0, 100)
+        .checked_sub(times(hundredths, held.1))
+        .expect("the difference fits in i128");
+    assert!(
+        apart.abs() < held.1,
+        "the comment states {}.{} as the smallest multiple, and {} has {} s for a build of {} s",
+        &multiple[1],
+        &multiple[2],
+        three[place],
+        held.0,
+        held.1
+    );
     for (index, name) in [
-        "build-worker",
-        "build-net",
-        "build-failover",
-        "build-storage",
-        "build-library",
-        "build-tools-library",
-        "build",
-    ]
-    .into_iter()
-    .enumerate()
-    {
+        (0, "build-worker"),
+        (1, "build-net"),
+        (5, "build-tools-library"),
+        (6, "build"),
+    ] {
         let (took, limit) = (int(&builds[index + 1]), deadline(name));
         assert!(
             times(took, 2) <= limit && limit <= times(took, 3),
@@ -1531,7 +1768,7 @@ fn each_build_step_s_deadline_holds_two_to_three_times_its_recorded_build_and_th
 }
 
 /// The suite's watchdog and the lane case's build of the owner binary each hold twice the run the lane's comment
-/// records for them and at most three times it, as a build step's deadline holds its build.
+/// records for them and at most three times it, as the `build` step's deadline holds its build.
 #[test]
 fn the_suite_s_watchdog_and_the_owner_binary_s_lab_build_hold_two_to_three_times_their_recorded_runs()
  {
@@ -1590,8 +1827,15 @@ fn leaving(lane: &str) -> Vec<&str> {
 /// check and the step, and outside its comment lines the lane's function holds no `return`, `exit` or `exec`
 /// ([`leaving`]). A `return`, a conditional `exit`, a `return` behind a pattern of `case` and an `exec` planted
 /// ahead of the step are each found.
+/// The step runs a third command behind those two and behind the check of the lab cases: the kernel crate's
+/// documentation cases, selected by the three names that hold the lab items' `compile_fail` blocks. It stands
+/// behind an `env` of its own with `CARGO_ENCODED_RUSTFLAGS` and `CARGO_ENCODED_RUSTDOCFLAGS` unset, the marker
+/// and the step's flags as `RUSTFLAGS` and as `RUSTDOCFLAGS`, names the kernel crate's package with `-p`, and the
+/// lane prints its flags on a line of their own. So the step's own test command runs no doctest, and the third
+/// command runs those blocks alone. The lane requires of each entry of `LAB_DOC_CASES` its count of passing
+/// lines, which is the count of `compile_fail` blocks in the file the entry names.
 #[test]
-fn the_lab_step_sets_the_lab_cfg_in_two_commands_of_one_package_and_requires_each_lab_case() {
+fn the_lab_step_sets_the_lab_cfg_in_three_commands_and_requires_each_lab_case_and_block() {
     let script = read(LANE_SCRIPT);
     let lane = function(&script, "workspace");
     let (ahead, lab) = lane
@@ -1625,11 +1869,20 @@ fn the_lab_step_sets_the_lab_cfg_in_two_commands_of_one_package_and_requires_eac
         "    CARGO_BUILD_BUILD_DIR=\"$CARGO_TARGET_DIR-lab\" \"${STABLE_CARGO[@]}\")\n",
         "  lab=(env -u CARGO_ENCODED_RUSTFLAGS \"$lab_marker\" RUSTFLAGS=\"$lab_flags\" \"${lab_cargo[@]}\")\n",
         "  echo \"lab: $lab_marker and RUSTFLAGS=\\\"$lab_flags\\\" with CARGO_ENCODED_RUSTFLAGS unset, package kestrike-aws, target and build directory $CARGO_TARGET_DIR-lab\"\n",
+        "  lab_rustdoc=(env -u CARGO_ENCODED_RUSTFLAGS -u CARGO_ENCODED_RUSTDOCFLAGS \"$lab_marker\" RUSTFLAGS=\"$lab_flags\"\n",
+        "    RUSTDOCFLAGS=\"$lab_flags\" \"${lab_cargo[@]}\")\n",
+        "  echo \"lab: $lab_marker, RUSTFLAGS and RUSTDOCFLAGS=\\\"$lab_flags\\\" with their encoded forms unset, package kestrike (its documentation cases), target and build directory $CARGO_TARGET_DIR-lab\"\n",
         "  step lab-clippy deadline Nm \"${lab[@]}\" clippy --locked -p kestrike-aws --all-targets\n",
         "  step lab-test deadline Nm \"${lab[@]}\" test --locked -p kestrike-aws --bins\n",
         "  for lab_case in \"${LAB_CASES[@]}\"; do\n",
         "    grep -qxF \"test $lab_case ... ok\" \"$EVIDENCE/lab-test.txt\" \\\n",
         "      || fail \"the lab case $lab_case did not run and pass; see lab-test.txt in the evidence\"\n",
+        "  done\n",
+        "  step lab-doc deadline Nm \"${lab_rustdoc[@]}\" test --locked -p kestrike --doc -- host::lab lab_client LabStop\n",
+        "  for lab_doc in \"${LAB_DOC_CASES[@]}\"; do\n",
+        "    passed=$(grep -F \"test ${lab_doc%:*} (line \" \"$EVIDENCE/lab-doc.txt\" | grep -cE '\\) - compile fail \\.\\.\\. ok$' || true)\n",
+        "    [ \"$passed\" = \"${lab_doc##*:}\" ] \\\n",
+        "      || fail \"of the lab documentation cases ${lab_doc%:*}, $passed ran and passed where ${lab_doc##*:} are required; see lab-doc.txt in the evidence\"\n",
         "  done\n",
     );
     assert_eq!(
@@ -1652,6 +1905,34 @@ fn the_lab_step_sets_the_lab_cfg_in_two_commands_of_one_package_and_requires_eac
         .collect();
     assert!(!declared.is_empty(), "{cases}");
     assert_eq!(listed, declared);
+    // Each entry of LAB_DOC_CASES names a source and the module path of an item of it, and requires as many
+    // passing lines as that source holds `compile_fail` blocks.
+    let blocks = matched(r"(?m)^LAB_DOC_CASES=\(([^()]+)\)$", &script);
+    let blocks = find_all(
+        r#""([^"]+)""#,
+        blocks.get(1).expect("group 1 matched").as_str(),
+    );
+    let held: Vec<(&str, usize)> = blocks
+        .iter()
+        .map(|entry| {
+            let (head, count) = entry.rsplit_once(':').expect("a head and a count");
+            let (source, _) = head.split_once(" - ").expect("a source and a path");
+            assert_eq!(
+                read(source).matches("```compile_fail").count(),
+                count.parse::<usize>().expect("a count"),
+                "{entry}"
+            );
+            (source, count.parse().expect("a count"))
+        })
+        .collect();
+    assert_eq!(
+        held,
+        [
+            ("crates/kestrike/src/soak/store.rs", 3),
+            ("crates/kestrike/src/net/serving.rs", 1),
+            ("crates/kestrike/src/host/lab.rs", 1)
+        ]
+    );
     let main = read("crates/kestrike-aws/src/bin/kestrike-owner/main.rs");
     assert!(
         main.contains("#[cfg(all(test, kestrike_lab))]\nmod lab_tests;\n"),
@@ -1676,6 +1957,8 @@ fn the_lab_step_sets_the_lab_cfg_in_two_commands_of_one_package_and_requires_eac
 /// binary's lab line and the message the gate's file holds for `env!` and for the assertion, inside the guard's
 /// item. The owner binary's file holds one `main` and one lab line, and its `main`, the file's last item, is the
 /// write of the lab line under the lab cfg and the default build's two statements behind it, by its text.
+/// Between that write and those two statements `main` holds, under the lab cfg, the call of the lab module's
+/// `invoked`, which answers `init` and `reset`, and the literal below holds those four lines as well.
 #[test]
 fn the_lane_case_of_the_lab_guard_starts_the_lab_built_binary_and_requires_three_refused_builds() {
     let script = read(LANE_SCRIPT);
@@ -1727,6 +2010,10 @@ fn the_lane_case_of_the_lab_guard_starts_the_lab_built_binary_and_requires_three
         "fn main() -> ExitCode {\n",
         "    #[cfg(kestrike_lab)]\n",
         "    let _ = writeln!(std::io::stderr().lock(), \"{LAB}\");\n",
+        "    #[cfg(kestrike_lab)]\n",
+        "    if let Some(status) = lab::invoked() {\n",
+        "        return status;\n",
+        "    }\n",
         "    let _ = writeln!(std::io::stderr().lock(), \"{REFUSAL}\");\n",
         "    ExitCode::from(2)\n",
         "}\n",

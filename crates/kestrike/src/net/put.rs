@@ -2175,15 +2175,20 @@ impl<'m> PutCore<'m> {
         self.observed[usize::from(peer.0)] = ended;
     }
 
-    /// Write commands the volume admits now: the write share and each metadata slot no metadata command claims, less the commands the writes hold (WRITE-ROOM).
+    /// [`Volume::write_room`] counts additional writes across all PUTs before the turn budget and peer share apply. The WRITE-ROOM limit includes the write share and unclaimed metadata slots for every kind. For `ebs` (`ReadShare::Lent`), the limit also includes lent read slots; `nvme` and `hdd` keep their read slots (`ReadShare::Kept`). `write_room` returns zero when `write_held` reaches or exceeds the limit. The device can refuse a submission even when room remains.
     fn free_commands<P: Platform, D: Disk>(&self, volume: &Volume<'_, '_, P, D>) -> u64 {
         u64::from(volume.write_room())
     }
 
     /// Commands `peer` may still take within its share.
     fn below_share(&self, peer: PeerId) -> u64 {
-        let share = self.write_cap / self.peers.len().max(1) as u64;
-        share.saturating_sub(u64::from(self.commands[usize::from(peer.0)]))
+        self.peer_share()
+            .saturating_sub(u64::from(self.commands[usize::from(peer.0)]))
+    }
+
+    /// Each peer's share of the write cap: the cap divided by the peer count, rounded down.
+    pub(super) fn peer_share(&self) -> u64 {
+        self.write_cap / self.peers.len().max(1) as u64
     }
 
     /// Notes a PUT of `peer` that has a write to submit, or an object to prime, and finds no command it may take: the volume admits none, the turn's budget is spent, or the turn lends nothing and the peer holds its share. A peer below its share makes the next turn lend nothing. The note stands for the rest of the turn, whatever the PUT does after it, because [`begin_turn`](Self::begin_turn) alone clears it: a submit the same turn accepts on a retry, or a PUT the same turn ends, leaves the next turn lending nothing.

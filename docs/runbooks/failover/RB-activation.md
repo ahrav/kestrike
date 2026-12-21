@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 37 |
+| Revision | 40 |
 | Status | DRAFT |
 | Outcome | Every condition of activation that no code enforces is confirmed and recorded before the change that opens the production gate or a production gate of a sealed kind (step 9), that ships or enables an owner process or its supervisor under a gate an earlier change opened, that wires or enables the reconciler service, a caller of `ZoneLoop::open_deploy` or a request transport under a gate an earlier change opened, that ships or enables a production build that seals a host report under a gate an earlier change opened, or that gives an ungated pairing write a caller outside the zone loop's actuation (step 8), ships; or the gate stays closed and no such owner process, supervisor, service, transport, report-sealing build or caller ships, or is wired or enabled. Behind step 13's signature, a change of an input that step 12's retake rule names ships once step 12 is taken again and step 13 is signed again, or no owner process starts, restarts or takes over a shard warm on a host it bears on. On an open gate, whether or not such a change is proposed, step 11's per-release entry passes for a release and its send, its `Resume` or its move of a host outside the gate goes on at the step of RB-wave or RB-rollback that asked for the entry; or the entry records why it failed and RB-wave or RB-rollback withholds the send, the `Resume` or the move at that step. |
 | Applies to / excludes | A change that gives one of `HostGate`, `StandbyGate` and `OperatorRelease` a production constructor, ships an owner process or its supervisor, or lets the reconciler service actuate, alone or with the others; a change that ships or enables an owner process or its supervisor under a gate an earlier change opened; a change that wires or enables the reconciler service, a caller of `ZoneLoop::open_deploy` or a request transport under a gate an earlier change opened; a change that ships or enables a production build that seals a host report under a gate an earlier change opened; a change that opens a production gate of a sealed kind (step 9); and a change that gives an ungated pairing write a caller outside the zone loop's actuation, an operator's retire command among them. Behind step 13's signature it applies also to a change of an input that step 12's retake rule names, on a host that runs an owner process or on which a supervisor can start one; such a change enters at step 12 where no clause ahead of this sentence admits it, and a change that one of them admits runs from step 1. The ungated pairing writes are the four that take no gate and take a volume and a shard from their caller as separate inputs: `Reconciler::retire`, `Reconciler::retire_spare`, `Reconciler::add_spare` and `Reconciler::create_shard` (step 8). On an open gate it applies also to a release sent through [RB-wave](RB-wave.md) step 2 or [RB-rollback](RB-rollback.md) step 2, to an installed release ahead of its `Resume` (RB-wave step 6, RB-rollback step 3) and to one ahead of a move of a host outside the gate (RB-wave step 3, RB-rollback step 3), whether or not such a change is proposed: that release takes step 11's per-release entry alone. Excludes the readiness gates of `verification/readiness/failover.json`, which `bash scripts/tool.sh readiness judge` judges through `judge` of `crates/kestrike-tools/src/readiness/receipt.rs`. Excludes also a constructor of `HostGate` or `StandbyGate` that compiles only under the lab cfg `kestrike_lab`, which is no production constructor, and a binary whose default build holds its refusal alone, which is no shipped owner process or supervisor. The exclusion of a build made with the lab cfg holds under three conditions. A setter of the cfg built it: on this tree that is the lab step of the `workspace` lane alone, and a lab run of the hardware sweep becomes a setter when a role's lab build names the owner binary's package with a target directory of its own. Every artifact of the build stays on the test host that built it and runs there alone. None is shipped, released or enabled as a production artifact. A build made with the lab cfg that does not meet all three, or is not known to meet them, is moved, released and run nowhere. Step 13 decides the change that would open a default build, and it waives none of the three for a lab build. The change that makes such a constructor, or such a binary's serving path, compile in a default build gives a gate a production constructor or ships an owner process: this procedure applies to it, and step 13 decides it. |
@@ -37,7 +37,17 @@ reconciler unit or edit its configuration or the directory file run on this tree
 and approvals. A lab build is no production path: `HostGate::lab` and `StandbyGate::lab` compile only under the
 lab cfg `kestrike_lab`, which no manifest, Cargo configuration, workflow or unit file sets, so a constructor
 compiled only under that cfg is no production constructor. The binary `kestrike-owner` holds its refusal alone
-in a default build, so it is no shipped owner process or supervisor. A build made with the lab cfg stands
+in a default build, so it is no shipped owner process or supervisor. Under the lab cfg it answers two words,
+`init` and `reset`, which construct no gate and reach no owner process, device or reconciler write: `init`
+writes a lab host's principal key file, its host key and an assignment the host signs itself, through a signer
+that compiles for tests and under the lab cfg alone, and `reset` empties a volume's
+store records, their watermark and its local records and seeds nothing. `reset` runs at the start of a lab
+cycle alone: a restart and a takeover run no `reset`. It neither wipes nor reads the volume, and the store's
+sessions start again behind it. The wipe of a volume ahead of a lab cycle is its operator's precondition, and
+no code checks it: the refusal of a bootstrap over roots that hold a session at or above the store's next one
+compares one open's session with the roots' and is no wipe interlock: the sessions start again behind a
+`reset` and rise with each run, so they can come to pass the roots' of a volume that was not wiped, which
+then passes this refusal; runs alone pass no roots of a higher generation than the new store's. A build made with the lab cfg stands
 outside this procedure under three conditions, which no code enforces. A setter of the cfg built it: on this
 tree that is the lab step of the `workspace` lane alone, and a lab run of the hardware sweep becomes a setter
 when a role's lab build names the owner binary's package with a target directory of its own. Every artifact of
@@ -47,6 +57,93 @@ is moved, released and run nowhere. Step 13 decides the change that would open a
 none of the three for a lab build. The change that makes a lab
 constructor, or that binary's serving path, compile in a
 default build opens the gate, and step 13 decides it.
+
+The files of a lab host, which a lab build's `init` reads and writes: `init` reads the
+configuration at the path it is given and never writes it. It writes the principal key file that the
+configuration's `keys` line names, then the host key, then the assignment, each only where absent, each created
+exclusively and closed to group and others ahead of its first byte, synced, and published by one rename whose
+directory is synced. Ahead of that rename `init` sets the staged file's mode to 0600 through a descriptor of
+it and reads the mode back, so a file it publishes reads 0600 whatever the process's mask or the directory's
+default access rules took from the mode at the file's creation; where the mode cannot be set or does not
+read back, it publishes nothing. That rename replaces no entry: where a file took the name between `init`'s look and the
+publication, `init` ends with status 1, says that a file took the name during the run and is kept, leaves it
+byte for byte as it stood, unlinks its own staging file where the staging name still links it, and writes nothing behind it. It refuses a configuration whose own path or whose `keys` line names, in the owner's
+state directory, a name the owner uses there (the lock's file, the host key, the assignment, the authority
+record, the mappings, the store directory or a retained record; of the other names in that directory, one
+of plain ASCII with no period or space at its end is admitted, and another spelling is refused, since a
+directory that folds names could read it as one of the owner's),
+names a staging name anywhere, stands at or below the store directory, whose files `reset`
+removes, or reaches its file through a process's own view, a view mounted at the file's own name among
+them; a `keys` path that continues past its file's name, or whose directory is a file, is refused as well,
+and so is one whose last component is a link, whatever the link names, since no start follows a final link,
+and one whose file's name the directory cannot hold with the staging suffix `.tmp` behind it, whether a key
+file stands under the name or not, since `init` stages the key file under that longer name;
+`reset` refuses the same places ahead of the owner
+lock. Both refuse a path that runs through an entry of the state directory under such a name or under a
+staging name, the entries of a link's target among them, through the store directory, or through the entry
+under the key file's staging name beside the key file. Neither removes an
+entry that is no regular file: `init` ends with status 1 over a link or a directory under the staging name of
+a file it is about to write, and `reset` over one under a local record's name, each with nothing removed.
+`init` reads the host's instance and boot as the binder stamps them and as a start reads them, each only
+where no mount covers its file, and ends with status 1 ahead of the owner lock where either cannot be read
+so. `init` signs the assignment for the zone the host's metadata reports, read ahead of the owner lock; where
+that zone cannot be read it ends with status 1 and writes nothing, and an assignment that stands for another
+zone is refused as one no start accepts, as is one whose deletion observation the admission of a start
+refuses for the volume of the mappings: `init` holds an assignment that stands to that admission. Where a write or a sync fails and the file's name links a file,
+`init` stops and says that a file stands under the name behind a write of this run that failed, that the
+write may have published nothing, and that the file is compared before any removal: the write may have
+failed ahead of its rename with another writer's file under the name, or behind it with its own file
+published and unproven, and `init` does not report which step failed. It names the file neither as absent
+nor as this run's publication. Where the name cannot be read behind the failure it says so; it
+reports no earlier state as kept, and the next `init` syncs the directory of each file it keeps. That later
+sync covers a sync an earlier run did not reach; it proves no publication whose own sync failed. A file of
+the failed run's own is proven only by a new write behind its removal, with an assignment signed under such
+a host key, and that removal is for a file its operator has compared and knows to be that run's. A file
+that `init` only kept, and whose
+directory's sync failed in that run, is reported as kept with that sync failed, which is no ground to remove
+it, since `init` writes no kept file again as it was; where an earlier run reported a failed write under
+the same file's name, that run's line stands. A file that
+stands is kept only where a start accepts it: `init` loads a key file that stands and verifies an assignment
+that stands, and where either refuses it ends with status 1, names the file and writes nothing. A later change
+of the keys is no `init`'s. Its writer writes the whole new key file under a name no configuration has named,
+created exclusively and closed to group and others ahead of its first byte, as the new configuration is,
+syncs that file and its directory, and then replaces the configuration: it writes the new configuration, whose
+`keys` line names the new file, beside the old one, syncs that file, renames it into place and syncs the
+directory. That rename is the one publication point of both files. The
+earlier key file stays until every owner process that started before the replacement has ended and the
+directory sync behind the replacement has succeeded; until then both key files stand. The configuration, each
+key file and the directories that lead to them stand on storage that outlasts a boot and honours a sync. The
+state directory has no case folding: a lookup there matches a name byte for byte, which no code checks. The
+spellings by ASCII case and by a trailing period or space that `init` and `reset` refuse or remove are a
+guard beyond that premise, and a file system that gives a name a second spelling by another rule is outside
+what they tell. `init` and `reset` judge the places once, at their admission, and
+guard their paths against other users alone: they read the configuration through one descriptor and admit
+its place by a second resolution of its path, and they resolve the key file's
+directory by its path behind the admission, so a move of it by the same user or root between the two
+is not seen; where its admission read a store directory, `reset` compares the directory under the store's
+name with it once, ahead of its first removal, and refuses another one with nothing removed; the admitted
+store directory is held open from the admission through the reset, so a directory made under the name
+behind the admitted one's removal is another one, whatever inode number the file system gives it. Over a
+store that holds no shard record, `reset` reads, before its first removal, whether its removals would take
+away the only reason for which the next open refuses the store: a second name of the watermark's file, in
+the store directory or among the local records, or a first coverage page that the create of the shard
+refuses. Where they would, it ends with status 1 and removes nothing, and its line names the entry and the
+step that lets a reset run; a reset that stopped behind such an entry's removal would otherwise leave a store
+the open takes for a first run beside the volume's local records. `reset` also
+compares each entry it is about to remove, in the store directory and among the local records, with the
+configuration and the key file by device and inode, and removes nothing where an entry is one of them under
+another name, as a hard link or a file system's second spelling gives one; a key file that does not stand at
+the reset has no numbers to compare, and for it the rule on the state directory's file system is the one
+protection. A configuration that no longer stands at its path at the reset is no such file: it stood there
+when the command read it, so it was moved since, and `reset` ends with status 1 and removes nothing. On a state
+directory that does not fold case, `reset` also removes the regular files whose
+names are an ASCII-case spelling of `authority` or a staged spelling of it (`.tmp` in any ASCII case, with a
+trailing period behind it among them), or that open with
+`authority-refused-` or `authority-unconfirmed-` in any ASCII case; no writer of the owner's makes such a
+name, the admission refuses the configuration and the key file under each, and only the directory's user or
+root can place one. A name that holds a byte outside ASCII is no spelling of `authority` or of its staged
+name, and `reset` leaves a file under one, though the admission still refuses the configuration and the key
+file under such a name, as a staging name.
 
 ### Step 1: The supervisor backs off and keeps retrying
 
@@ -468,23 +565,28 @@ default build opens the gate, and step 13 decides it.
   kind's real devices under load and the recovery share's throttle, from the accepted submit to the terminal the
   owner observes, poll delay included: a healthy warm recovery, a refused load's scan with long slots and its
   confirming read, and a cold bootstrap with its RESET writes and retries; the bound is adopted against that figure
-  with its margin: `TBD - BLOCKS EXECUTION`. No single case of this tree is both a sealed warm attempt and a native
-  SPDK poll: the warm fixtures write their medium through the simulated device, the SPDK driver's native fake keeps
-  its medium as a sector map, and the reservation report, the sealed verdict and the opened data gate over that fake
-  are set by helpers private to three test files. Three cases stand together: over the native fake the SPDK driver
+  with its margin: `TBD - BLOCKS EXECUTION`. A sealed warm attempt over the SPDK driver's native fake through the
+  real tick keeps its overdue slot read loading behind a native poll that returns its whole effective budget and
+  stages nothing, applies the read at the next pick and opens warm with the root gate's two root reads, writing nothing
+  to the medium, and its index finds each checkpoint object but the one the suffix removes; its medium is a tenure's
+  checkpoint and suffix block copied into the fake's sector map, its attach carries the sealed verdict of an `nvme`
+  record under a committed label that names the format ID of the tenure's roots, and the attach gate opens on the
+  driver's single-reach statement
+  (`storage::device::spdk::reach_tests::an_overdue_slot_read_behind_a_native_poll_that_spends_its_budget_waits_and_the_sealed_attempt_opens_warm`).
+  Three cases stand beside it: over the native fake the SPDK driver
   reads `drained` false behind a poll that returns its whole effective budget and stages nothing, and true behind
   the next poll below that budget
   (`storage::device::spdk::disk_tests::a_poll_that_spends_its_effective_budget_reads_false`); a sealed warm attempt
-  over the reserving test double, whose spent pick models that statement and runs no native poll, keeps an overdue
-  read loading behind it and opens warm with the gate's two root reads
+  over the reserving test double, whose spent pick models the driver's false `drained` and runs no native poll, keeps
+  an overdue read loading behind it and opens warm with the root gate's two root reads
   (`storage::volume::bootstrap_deadline_tests::an_overdue_read_whose_success_waits_behind_a_pick_that_proved_nothing_opens_warm`);
   and on a cold bootstrap over the fake the SPDK driver's own report reaches the tick through the command table, and
   the overdue probe read stays outstanding and applies at the next pick
   (`storage::device::spdk::reach_tests::an_overdue_bootstrap_read_behind_a_native_poll_that_spends_its_budget_stays_outstanding_and_applies_next`).
   They compose because the deadline check reads every outstanding bootstrap command alike, warm or cold
-  (`Volume::deadline` in `storage/volume/metadata.rs`). The one case, a sealed warm open over the native fake
-  through the real tick, stands in no test of this tree; until it and the real-device measurement stand, no gate
-  rests on the bound over the SPDK driver.
+  (`Volume::deadline` in `storage/volume/metadata.rs`). The three bootstrap cases read the test platform's scripted
+  clock samples, the driver's case reads no clock, and the four show no figure of the bound; until the real-device
+  measurement stands, no gate rests on the bound over the SPDK driver.
 - **Expected invariant:** every tenure of a deployed owner serves under duties built through all four builders,
   a composition that drops meets the first four conditions, and every `Unbrought` that a `bring_up` returns
   reaches `fall_back`. A change that opens a production gate of a sealed kind carries the bootstrap deadline's
@@ -567,7 +669,7 @@ default build opens the gate, and step 13 decides it.
   start). The reconciler service's running build and each reconciler executable the service's deployment can start: the digest of each and the executable with that digest, whose read the Action marks `TBD - BLOCKS EXECUTION`. For each zone, the
   reconciler service's running build and the format set it declares; that read: `TBD - BLOCKS EXECUTION`.
 - **Action:** for every entry of the release's format list, the target's among them, confirm family by family,
-  over all 21 families (`Family::COUNT` in `failover/rollout/formats.rs`) and any family either set names beyond
+  over all 20 families (`Family::COUNT` in `failover/rollout/formats.rs`) and any family either set names beyond
   them, that the listed set equals `FormatSet::current` of the artifact with that digest, in its read range and
   its write range; and confirm that the list holds an entry for the target and for each digest a zone host may
   still report. Record all the listed set-to-artifact comparison results with the release id, target digest
@@ -620,6 +722,28 @@ default build opens the gate, and step 13 decides it.
   fails. The reconciler's comparisons with the builds the zone's hosts run and report, and its read of the
   shard records, stay required of the drill.
   The read of the reconciler service's running build, of each reconciler executable the service's deployment can start and of their declared sets: `TBD - BLOCKS EXECUTION`.
+  The reconciler status is no family of these sets: the reconciler seals each status whole at its tick and the
+  evaluator built from its build's status contract reads it. So a reconciler build that seals another status
+  schema than a host build's code holds passes these comparisons, and neither side waits for the other on the
+  status ([RB-rollback](RB-rollback.md#what-the-code-does) states the break and its migration).
+  That migration is a check of this step. Ahead of the first start in a zone of a reconciler executable, the
+  start of a retained rollback executable among them, read the status schema that executable seals from that
+  executable, record it in the deployment evidence and confirm that the zone's evaluator holds a reader for
+  it, built from the status contract of that executable's build. The check is the default of every such
+  start: it covers a zone whose running schema is unread, a zone with no running service, a stopped unit
+  among them, and a zone's first reconciler start. It is waived only where both schemas are read and equal,
+  the schema read from that executable and the schema on the `status_schema=` line of the zone's running
+  invocation ([the sealed status's schema](../../agents/reconciler.md#the-sealed-statuss-schema) states that
+  read). The status contract of a checkout is no read of the schema an executable seals. The check precedes
+  the install of the executable where the unit starts it, since a restart of the unit starts the installed
+  executable. A passing comparison of format sets, a `status_schema=` line and a fresh status document of the
+  unit show no reader. The reads of the status schema an executable seals ahead of its start and of the evaluator's
+  readers: `TBD - BLOCKS EXECUTION`.
+  An artifact built while the status was a family declares a row for it beyond the 20, the family `Status` of
+  that build's table, and a set that this revision's gate takes holds no such row. Leave that one row out of
+  the comparison of a listed set with its artifact, record its read range and its write range in the format
+  comparison record beside the result, and compare the artifact's 20 other rows. Every other family that only
+  one of the two holds fails the comparison.
   Confirm too that every process of the host that reads or writes a format family, the report-sealing process and
   each owner process its supervisor starts after a restart or after a replacement of the executable on disk among
   them, runs the reference build or a listed build whose declared set equals the reference build's in every
@@ -757,11 +881,16 @@ default build opens the gate, and step 13 decides it.
   digest cannot be obtained, or the SHA-256 computed over it differs from that digest; an entry is missing for
   the target or for a digest a zone host may still report; a digest is listed more than once with unequal sets;
   an artifact's declaration cannot be read; a listed set differs from the artifact's declared set in any
-  family, a family that only one of the two holds among them; or a build with a digest a zone host may still
+  family, a family that only one of the two holds among them, the status row that the Action leaves out
+  excepted; or a build with a digest a zone host may still
   report, the build a host's deployment starts on that host to seal its first report among them,
   fails `rollout::compatible` with the release's target in either direction; or the reconciler service's
   build or its declared set cannot be read, or that build fails `rollout::compatible` in either direction with the release's target, with the build of a digest a zone host may still report, with the build of a process a launch record binds or a supervisor would start or with a build the record lists for a host in mixed builds; or a retained shard record is stored in a format outside the shard record read range a zone's reconciler build declares, or a shard record or its format cannot be read: the gate stays closed. On an open gate, a per-release entry fails where it meets one of these or needs a read that is `TBD - BLOCKS EXECUTION`, apart from the comparisons with the drill's target that the first isolated GD-13 submission records as failing by design: the entry records why it failed, and RB-wave or RB-rollback withholds the send, the `Resume` or the move of a host
-  outside the gate at the step that asked for the entry.
+  outside the gate at the step that asked for the entry. The status schema a reconciler executable seals is
+  not read from that executable, or the Action does not waive the check and the evaluator's reader for that
+  schema is not shown: hold that executable's install and its start until the schema is read and, where the
+  check is not waived, the reader is shown. A wave or a rollback of host builds alone starts no reconciler
+  executable and goes on.
 - **Retry or reconcile:** none for an activation change. On an open gate, a per-release entry that failed is
   taken again whole before the act that asked for it, and it keeps from the failed entry only an artifact
   comparison whose digest and listed set are unchanged.

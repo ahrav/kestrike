@@ -258,7 +258,7 @@ fn the_registry_key_query_refuses_what_the_run_s_reader_refuses() {
         "--test",
         "t",
     ];
-    let rows: [(&[&str], &str); 5] = [
+    let rows: [(&[&str], &str); 6] = [
         (&[], "the following arguments are required: --attempts"),
         (&["--attempts", "1", "x"], "unrecognized arguments: x"),
         (
@@ -272,6 +272,10 @@ fn the_registry_key_query_refuses_what_the_run_s_reader_refuses() {
         (
             &["--attempts", "1", "--re"],
             "ambiguous option: --re could match --release, --registry-key",
+        ),
+        (
+            &["--attempts", "1", "--w", "2"],
+            "ambiguous option: --w could match --watchdog, --workspace",
         ),
     ];
     for (extra, message) in rows {
