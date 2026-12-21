@@ -1084,6 +1084,8 @@ impl Mappings {
     /// - The exchange's own error, with a text that names the flags where it is `EINVAL` or `ENOSYS`, and the
     ///   error of the look of step 4. The record's name links what it linked, and the write's file is unlinked
     ///   at the displaced name.
+    /// - Behind each of those two, a cleanup that fails leaves the write's file where it stands and does not
+    ///   change the error.
     /// - The error of a swap back that failed, with a text: the record's name may link the written file, and
     ///   the entry it displaced may stand at the displaced name.
     /// - The error of the unlink of step 4, other than `NotFound`, with a text: the record's name links the

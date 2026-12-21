@@ -104,6 +104,8 @@ struct Row<'a> {
     refusal: Option<(ErrorKind, Option<Unconfirmed>, &'static str)>,
     /// What the record's name and its displaced name link behind the write.
     left: (Links, Links),
+    /// Whether the write's file stands at the staging name behind the write.
+    staged: bool,
     /// The steps the write reaches behind its link.
     steps: &'static [RecordStep],
 }
@@ -213,7 +215,9 @@ fn ran(row: &Row<'_>) -> Seen {
 /// A cleanup that fails turns `Displaced` into `DisplacedUncleared` and leaves the written file at the
 /// displaced name. A look at the displaced entry that fails swaps the names back. A swap back that fails, and
 /// an unlink of the file read that fails, say in their text what the two names link. A record's name that
-/// links nothing behind the publication refuses `NotFound` with `Absent`. No row leaves an entry
+/// links nothing behind the publication refuses `NotFound` with `Absent`. A cleanup that fails behind any
+/// other refusal leaves the write's file where it stood and the refusal as it is. No other row leaves an
+/// entry
 /// at the staging name.
 #[test]
 fn the_exchanging_write_replaces_the_file_read_alone_and_each_refusal_leaves_the_names_its_text_says()
@@ -240,6 +244,7 @@ fn the_exchanging_write_replaces_the_file_read_alone_and_each_refusal_leaves_the
         seam: Seam::No,
         refusal,
         left,
+        staged: false,
         steps,
     };
     let (replace, remove, vacate) = (Act::Replace, Act::Remove, Act::Vacate);
@@ -365,6 +370,29 @@ fn the_exchanging_write_replaces_the_file_read_alone_and_each_refusal_leaves_the
             )
         },
         Row {
+            outcomes: &[(Exchange, Scripted::Errno(libc::EIO))],
+            seam: Seam::Unlink(libc::EROFS),
+            ..row(
+                "an exchange that fails, and the cleanup's unlink fails",
+                None,
+                failed(libc::EIO, "os error 5"),
+                (read, written),
+                EXCHANGED,
+            )
+        },
+        Row {
+            taken: true,
+            seam: Seam::Unlink(libc::EROFS),
+            staged: true,
+            ..row(
+                "an entry at the displaced name, and the cleanup's unlink fails",
+                None,
+                Some((ErrorKind::AlreadyExists, None, taken)),
+                (read, Links::Taken),
+                MOVED,
+            )
+        },
+        Row {
             outcomes: &[(Probe, Scripted::Errno(libc::EIO))],
             ..row(
                 "a look at the displaced entry that fails",
@@ -448,7 +476,7 @@ fn the_exchanging_write_replaces_the_file_read_alone_and_each_refusal_leaves_the
                 row.what,
                 refusal,
                 row.left,
-                false,
+                row.staged,
                 row.steps.to_vec(),
                 false,
             )
