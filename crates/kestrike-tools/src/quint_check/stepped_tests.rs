@@ -233,8 +233,10 @@ fn a_case_of_a_site_that_states_nothing_holds_a_null_member() {
 
 /// A case pins its depth where it declares it as its own `BOUND` and one more, and nowhere
 /// else: a depth at the bound or two past it, no depth, a depth beside no `BOUND` of the case's
-/// own, and a `BOUND` that is no decimal number are not pinned. A reading that takes any
-/// declared depth as pinned fails the second and the third row.
+/// own, a `BOUND` that is no decimal number, and a `BOUND` that spells its number with a sign
+/// or an underscore are not pinned. A reading that takes any declared depth as pinned fails
+/// the second and the third row, and a reading of the bound by the rules of Python's `int`,
+/// as the projections' generator reads it, fails the last two.
 #[test]
 fn a_depth_is_pinned_only_as_the_case_s_own_bound_and_one_more() {
     let declared = |bound: Option<&str>, depth: Option<u64>| {
@@ -252,6 +254,8 @@ fn a_depth_is_pinned_only_as_the_case_s_own_bound_and_one_more() {
         (Some("13"), None),
         (None, Some(14)),
         (Some("thirteen"), Some(14)),
+        (Some("+13"), Some(14)),
+        (Some("1_3"), Some(14)),
     ] {
         assert!(!declared(bound, depth), "{bound:?} {depth:?}");
     }

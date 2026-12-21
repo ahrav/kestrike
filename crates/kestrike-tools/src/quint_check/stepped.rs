@@ -70,9 +70,12 @@ impl Stepped {
     }
 }
 
-/// `pinned` holds where `f` declares the depth of a passing search as its `BOUND` and one
-/// more, the state count of a search that takes every action its bound admits: the lane
-/// refuses a passing check that reached another depth than its case declares.
+/// `pinned` holds where `f` declares the depth of a passing search as its own `BOUND` and one
+/// more: the states on a path of as many actions as the bound admits, its first state among
+/// them, which is no count of the states the search visits. The lane refuses a passing check
+/// that reached another depth than its case declares. The bound is the setting the case
+/// itself holds, written in digits alone: a case that takes its family's default bound, or
+/// that spells its bound with a sign, a space or an underscore, is not pinned.
 fn pinned(f: &CaseFields) -> bool {
     let bound = f
         .settings
