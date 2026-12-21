@@ -12,6 +12,7 @@
 //! - A SEND REPORTS WHAT THE DEVICE MAY HOLD: the port's burst sets aside the first frame of a post its device may have taken and reports the prefix ahead of it. The loan, [`OnLoan`], reports that frame to the driver as taken, so the engine offers it no second time: an invalidate offered again goes out under a new request number, and the owner could apply one ticket's purge twice. The request behind such a frame waits for the owner's reply and ends at its deadline where the device never sent the frame.
 //! - THE PUBLIC START LENDS THE PORT: which transport the driver is lent is a member of the polling thread's rig, [`Wire`], visible in this crate alone. [`start`] builds the one rig whose wire is the port, and no field of [`Config`] and no public call selects another. The other wire, [`Silent`], sends and receives nothing: the client program's rig lends it, since the program proves a host's lifecycle and is to open no session on an owner, and so do the cases over the scripted stages.
 //! - A START AWAITS NO SESSION: [`start`] returns once the bring-up lent the transport and the driver stands over it. A stage that refuses returns behind the thread's join, with the release's outcome.
+//! - THE SLOT'S SHARD IS DECLARED: the body hands the driver the configuration's slot list, one slot that holds endpoint 0 alone under the shard number the configuration declares, and takes no shard from a READY. The driver compares each activating READY of the owner with that number, the first included, so an owner whose READY names another shard is offered no request, and the slot's requests end `OwnerUnavailable` until an activating READY of that endpoint names the declared shard. The shard route table holds the routes the driver's build asks for the one slot and the one endpoint, by [`routes_needed`]: a place for the declared shard, which the driver's build holds as its last refusal, ahead of its first turn, and one spare place, which the first other shard that reaches the table takes.
 //! - ADMISSION CLOSES WITH THE THREAD: [`Runtime::stop`] closes admission, which is what ends the thread's loop, and a polling thread that unwinds closes it as its frames go, so no request is admitted that no turn will run. A request the unwind found pending still ends at its own deadline, through `take` or `wait`.
 //! - THE LOCK OUTLIVES AN UNWIND: the polling thread gives the lock of the mappings' directory back only behind a release that ran to its end. Behind a held release, and where the bring-up, a stage, a hook or the body unwinds, the port, the pools and the arena stay held, so the lock stays with the process for its life and no other process binds that directory or starts on it.
 //! - ONE START IN A PROCESS: a start takes the one reservation of the process's one environment on its calling thread, behind its configuration's checks and ahead of its table and its polling thread, and holds it through the bring-up, which takes none of its own. A second start whose configuration passes finds none and returns [`StartError::Started`] there, with nothing allocated or spawned and no native step taken; this module keeps no latch of its own.
@@ -23,6 +24,7 @@
 
 use std::convert::Infallible;
 use std::mem::ManuallyDrop;
+use std::num::NonZeroU32;
 use std::sync::{Arc, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::Instant;
@@ -47,7 +49,9 @@ use super::lock::Report;
 use super::trust::{client_inventory, outside_proc, owned, private, trust};
 use crate::bind::{Host, MAPPINGS_NAME, Mappings, OwnerLock};
 use crate::net::driver::table::{Started, Work};
-use crate::net::driver::{self, Driver, DriverConfig, DriverError, DriverMemory, OperationId};
+use crate::net::driver::{
+    self, Driver, DriverConfig, DriverError, DriverMemory, OperationId, PeerMemory, routes_needed,
+};
 #[cfg(test)]
 use crate::net::{ClientRequests, FetchCore};
 use crate::net::{
@@ -70,7 +74,7 @@ pub enum Stage {
     Dataplane(bringup::Stage),
     /// The client's memory over the lent arena and receive view: the polling side's own records and vectors, its release board, its source slots and its shard routes.
     Memory,
-    /// The request driver with its engine client, whose construction checks the receive view against the live transport and the fetch boxes: a control reserve below the transport's effective receive ring plus the client's batch is refused here, and so are fetch boxes below the clamped fetch window or above the receive pool's data capacity. The client's batch, its session caps' ranges and the session policy's two values are refused ahead of every stage, by the configuration's checks.
+    /// The request driver with its engine client, whose construction checks the receive view against the live transport and the fetch boxes: a control reserve below the transport's effective receive ring plus the client's batch is refused here, and so are fetch boxes below the clamped fetch window or above the receive pool's data capacity. The slot list, the client's batch, its session caps' ranges and the session policy's two values are refused ahead of every stage, by the configuration's checks.
     Driver,
 }
 
@@ -85,7 +89,7 @@ pub enum Failure {
     Budget(EngineBudgetExceeded),
     /// The arena's `ReadResponse` pool gives no source slots: its buffers are shorter than one fragment or are not free, or, with every buffer fit and free, the start's budget does not hold the slots' own records, which is [`SourcesError::Budget`]. That charge grows with the pool's count, so a larger pool does not cure a short budget; a larger `dataplane.engine_bytes` does.
     Sources(SourcesError),
-    /// The request driver refused its build over the lent transport: its own refusal of the entries, the slots, the client's batch or the session policy's two values, a budget that does not hold the driver's table or the client's request table, or the engine client's own refusal, as of a reserve below the live transport's receive ring plus the client's batch, or of fetch boxes the receive view cannot hold.
+    /// The request driver refused its build over the lent transport: its own refusal of the entries, the slots, the client's batch, the session policy's two values or fetch boxes that pass the receive view's data capacity, a budget that does not hold the driver's table or the client's request table, or the engine client's own refusal, as of a reserve below the live transport's receive ring plus the client's batch, or of fetch boxes below one fetch window.
     Driver(DriverError),
     /// The planted start gave up its wait for an owner's READY.
     #[cfg(test)]
@@ -854,8 +858,6 @@ pub(crate) fn serve<'m, D: Datagrams<'m>, P: Platform>(
     mut between: impl FnMut(u64),
 ) -> Result<(), (Stage, Failure)> {
     let config = &charged.config;
-    // The configuration's checks leave exactly one client.
-    let client = config.clients[0];
     let memory = |cause| (Stage::Memory, cause);
     // THE POLLING SIDE'S STORAGE IS CHARGED: its records and its two vectors are debited ahead of their allocation, first of what this body charges.
     let mut polling = Polling::new(config.entries, config.idle_sleep_us, budget)
@@ -863,23 +865,37 @@ pub(crate) fn serve<'m, D: Datagrams<'m>, P: Platform>(
     let slots = source_slots(parts.arena);
     let sources = (sources(parts.arena, slots, budget))
         .map_err(|refused| memory(Failure::Sources(refused)))?;
-    let routes = ShardRoutes::new(std::num::NonZeroU32::MIN, budget)
+    // The table holds what the driver's build asks for the configuration's slots and clients: a place for the declared shard, which the driver's build holds as its last refusal, ahead of its first turn, and one spare place, which the first other shard that reaches the table takes.
+    let routes = routes_needed(config.slots.len(), config.clients.len());
+    let routes = NonZeroU32::new(u32::try_from(routes).unwrap_or(u32::MAX));
+    let routes = ShardRoutes::new(routes.unwrap_or(NonZeroU32::MIN), budget)
         .map_err(|exceeded| memory(Failure::Budget(exceeded)))?;
+    // The configuration's checks leave one slot that holds endpoint 0 alone under a shard number. A list that holds a zero, which those checks refuse, is no slot list of the driver's.
+    let slots = (config.slots()).ok_or((Stage::Driver, Failure::Driver(DriverError::Slots)))?;
+    // The start's one fill serves the driver's one client: the driver draws one boot nonce for each client it builds, and its memory here holds one. A second call has no fill left and no nonce's bytes to hand out twice: it is answered as a fill of no byte, which refuses the build at the driver's stage.
+    let mut nonce = Some(nonce);
+    let nonce = |filled: &mut [u8; 16]| match nonce.take() {
+        Some(fill) => fill(filled),
+        None => Err(EntropyError::Unavailable { code: 0 }),
+    };
     let mut driver = Driver::new(
         DriverConfig {
-            client,
+            clients: &config.clients,
             entries: config.entries,
             limits: config.limits(),
-            slots: &[&[0]],
+            // THE SLOT'S SHARD IS DECLARED: the list is the configuration's, under its declared number.
+            slots: &slots,
             key_function: one_slot,
             // The session policy is the configuration's own two values, which its checks judged ahead of every stage.
             policy: config.policy(),
         },
         DriverMemory {
             receive: parts.view,
-            releases: parts.releases,
             endpoint: charged.endpoint,
-            sources,
+            peers: vec![PeerMemory {
+                releases: parts.releases,
+                sources,
+            }],
             routes: Arc::new(routes),
         },
         transport,
@@ -1229,7 +1245,7 @@ impl Polling {
         between: &mut impl FnMut(u64),
     ) -> Result<(), (Stage, Failure)> {
         for _ in 0..2_000 {
-            if driver.session_generation() > 0 {
+            if driver.session_generation(0) > 0 {
                 return Ok(());
             }
             if let Some(until_us) = self.turn(driver, shell) {

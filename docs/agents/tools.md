@@ -573,6 +573,19 @@ the case's JSON with a null `trace`. The family
 CLI tests replay recorded outputs and refusals. The loss writer's recording test in `crates/kestrike-tools/src/fixtures/loss_tests.rs`
 checks the frozen writer blob ID and the row counts.
 
+`crates/kestrike-tools/src/quint_check/added_cases.json` lists each case that the Rust runner
+declares beyond the rows of the recorded documents: its family, its name, the case the runner
+lists directly ahead of it, the outcome the registry states for it and its shard. A change that
+declares a case adds its row there and leaves the recorded documents as they are. The name order
+of `crates/kestrike-tools/src/quint_check/names_tests.rs` holds each added case to that place.
+`compare` and the listing tests read the runner's listing with the added cases taken out, and the
+registry case `each_cited_control_entry_is_its_control_text` holds an added control to its row's
+outcome and shard. `declaration` of `crates/kestrike-tools/tests/judge_quint_replay.rs` removes
+the added cases from the registry and the roster that each start of the judge's replay reads.
+The same change adds a case to the family's test file for the new case's
+fields, argv and input texts. The mint family's case takes them from the recorded rows of the two
+cases whose search and whose mutation the added case shares.
+
 `control` of `crates/kestrike-tools/src/quint_check/recorded_tests.rs` compares the recordings of the
 families that hold one case row and one input row a case, `coverage_recorded.json` and
 `loss_recorded.json` among them, and plants a change of each kind of row in a copy that the comparison

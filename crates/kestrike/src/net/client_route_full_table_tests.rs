@@ -7,11 +7,16 @@
 //! shard has no route and no slot, the table still holds 2 routes and `refused()` rose by one. A later READY of
 //! a higher tenure for a held shard still raises that shard's route. The control sends the same frames to a
 //! table of capacity 3, which is not full: it gives the third shard a route and refuses nothing.
+//!
+//! A place held ahead of its frames (`ShardRoutes::hold`) counts against the capacity from the claim. On a table
+//! of capacity 2 with shard 7 held, shard 11 takes the spare place and every frame of shard 12 is refused and
+//! counted, whichever call brings it; a frame of shard 7 then finds the held place, which counts once. The same
+//! frames on a table of capacity 2 with nothing held give both places to shards 11 and 12 and refuse shard 7.
 
 use super::client::route::tests::{SESSION, table, tenure};
 use super::client::route::{Receiver, ShardRoutes};
 use super::ownership::{OwnershipBody, Shard, Tenure, Validity, Volume, VolumeState};
-use crate::failover::route::HighWater;
+use crate::failover::route::{FrameKind, HighWater, HolderFrame};
 
 fn shard(n: u32) -> Shard {
     Shard::new(n).expect("a shard")
@@ -163,4 +168,131 @@ fn a_table_with_room_gives_the_third_shard_a_route() {
         (Some(HighWater::Bound(at)), slot, 3, 0),
         "the route stands and nothing was refused"
     );
+}
+
+/// What a table made of the frames of [`arrive`], in arrival order.
+#[derive(Debug, PartialEq, Eq)]
+struct Arrived {
+    /// What the unbound HOLDER of shard 11 merged as.
+    spare: Option<bool>,
+    /// For each frame of shard 12, whether the table took it and the frames refused so far: its READY, its
+    /// response, its HOLDER at an unbound receiver, at a bound one and at the newest one, and a frame of no session.
+    third: [(bool, u64); 6],
+    /// What the unbound HOLDER of shard 7 merged as, and whether shard 7's READY bound.
+    declared: (Option<bool>, bool),
+    /// The places given out and the frames refused at the end.
+    table: (usize, u64),
+}
+
+/// Sends `routes` the frames of three shards: an unbound HOLDER of shard 11; six frames of shard 12, one by each
+/// call a shard's first frame can arrive through; then an unbound HOLDER of shard 7 and its READY.
+fn arrive(routes: &ShardRoutes) -> Arrived {
+    let (declared, spare, third) = (shard(7), shard(11), shard(12));
+    let (own, other, last) = (tenure(1, 1, 1), tenure(1, 1, 2), tenure(1, 1, 3));
+    let first = routes.reply(&serving_reply(spare, other), Receiver::Unbound);
+    let holder = serving_reply(third, last);
+    let ready = HolderFrame {
+        tenure: last,
+        kind: FrameKind::Ready,
+    };
+    let frames: [&dyn Fn() -> bool; 6] = [
+        &|| routes.ready(third, last, Some(SESSION)),
+        &|| routes.admit(third, last, || Some(SESSION)),
+        &|| routes.reply(&holder, Receiver::Unbound).is_some(),
+        &|| routes.reply(&holder, Receiver::Bound(last)).is_some(),
+        &|| (routes.reply(&holder, Receiver::Newest(last, SESSION))).is_some(),
+        &|| routes.observe(third, ready).is_some(),
+    ];
+    let third = frames.map(|frame| (frame(), routes.refused()));
+    let merged = routes.reply(&serving_reply(declared, own), Receiver::Unbound);
+    let bound = routes.ready(declared, own, Some(SESSION));
+    Arrived {
+        spare: first,
+        third,
+        declared: (merged, bound),
+        table: (routes.held(), routes.refused()),
+    }
+}
+
+/// A place held ahead of its frames keeps its shard a route. On a table of capacity 2, shard 7 is held: the place
+/// counts from the claim and once, and until a frame reaches it the shard reads as one with no route, bound to no
+/// tenure at its slot. Shard 11's HOLDER takes the spare place. Each of shard 12's six frames is refused and counted,
+/// so a hold that a READY alone honoured, or an unbound HOLDER alone, would let one of the others in. Shard 7's
+/// HOLDER then merges as a candidate and its READY binds, and the table still counts two places, where a first route
+/// counted again in its held place would read three. The control: with nothing held, a HOLDER that names no tenure
+/// leaves no route and takes no place, the same frames give shards 11 and 12 the two places, and shard 7's HOLDER and
+/// READY are refused.
+#[test]
+fn a_place_held_ahead_of_its_frames_is_kept_for_its_shard_and_counted_once() {
+    let (declared, own) = (shard(7), tenure(1, 1, 1));
+    let routes = table(2);
+    assert!(routes.hold([declared]), "a table with room holds the place");
+    assert!(
+        routes.hold([declared]),
+        "a second hold finds the place held"
+    );
+    assert_eq!(
+        (routes.held(), routes.refused()),
+        (1, 0),
+        "the held place counts once, from the claim"
+    );
+    assert_eq!(routes.route(declared), None, "a held place holds no route");
+    assert!(!routes.binds(declared, own), "a held place binds no tenure");
+    let at = routes.slot(declared).expect("the held place has its slot");
+    assert!(
+        !routes.bound_at(at, declared, own),
+        "a held place is bound to no tenure at its slot"
+    );
+
+    let refused = [1, 2, 3, 4, 5, 6].map(|count| (false, count));
+    assert_eq!(
+        arrive(&routes),
+        Arrived {
+            spare: Some(true),
+            third: refused,
+            declared: (Some(true), true),
+            table: (2, 6),
+        },
+        "over a held place"
+    );
+    assert_eq!(routes.route(declared), Some(HighWater::Bound(own)));
+    assert!(
+        routes.bound_at(at, declared, own),
+        "the slot the hold gave is the shard's slot once its READY bound"
+    );
+    assert_eq!(routes.route(shard(12)), None);
+    assert!(
+        !routes.hold([shard(12)]),
+        "a full table holds no place for a further shard"
+    );
+    assert_eq!(
+        (routes.held(), routes.refused()),
+        (2, 6),
+        "a refused hold changes nothing and is no refused frame"
+    );
+
+    let unheld = table(2);
+    // A frame that leaves no route claims nothing: a HOLDER that names no tenure reaches a vacant place and the
+    // table counts no place for its shard.
+    let unnamed = OwnershipBody {
+        tenure: None,
+        ..serving_reply(declared, own)
+    };
+    assert_eq!(unheld.reply(&unnamed, Receiver::Unbound), Some(false));
+    assert_eq!(
+        standing(&unheld, declared),
+        (None, None, 0, 0),
+        "a frame that left no route took a place"
+    );
+    assert_eq!(
+        arrive(&unheld),
+        Arrived {
+            spare: Some(true),
+            third: [true, true, true, true, true, true].map(|taken| (taken, 0)),
+            declared: (None, false),
+            table: (2, 2),
+        },
+        "with nothing held"
+    );
+    assert_eq!(unheld.route(declared), None);
 }
