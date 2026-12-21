@@ -129,13 +129,14 @@ fn over_mock_port(
     (burst.link(), burst.report().resets)
 }
 
-/// Each count is carried. Over the native transport on the mock port, through the loan's second word, the turn's report and the handle's snapshot, a read gives each of the six as the number the port gave, six distinct numbers each in its own member. Until the first read all seven are absent; the first call leaves the note, the next finished turn makes the one read, and the instant stands between the caller's own instant ahead of that turn and the clock behind it. A report that wrote every count as zero, or every count absent, fails here.
+/// Each count is carried. Over the native transport on the mock port, through the loan's second word, the turn's report and the handle's snapshot, a read gives each of the six as the number the port gave, six distinct numbers each in its own member. Until the first read all seven are absent; the first call leaves the note and the next finished turn makes the one read. The instant is the clock's ahead of the read's device call: it stands at or past the caller's own instant ahead of that turn, and the whole time the port's read held the thread stands between it and the clock behind the turn. A report that wrote every count as zero, or every count absent, fails here, and so does an instant taken behind the read.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
 )]
 #[test]
 fn a_read_of_the_mock_port_gives_each_of_the_six_as_the_number_the_port_gave() {
+    const HELD: Duration = Duration::from_millis(2);
     let mut bound_us = 0;
     let ended = over_mock_port(
         SIX,
@@ -145,14 +146,20 @@ fn a_read_of_the_mock_port_gives_each_of_the_six_as_the_number_the_port_gave() {
             if turn == 1 {
                 assert_eq!(seven(&counters), [None; 7], "no read was made yet");
                 assert_eq!(script.reads.get(), 0, "the first turn found no note");
+                script.pause.set(HELD);
                 bound_us = handle.now_us();
                 return true;
             }
+            let behind_us = handle.now_us();
             assert_eq!(seven(&counters)[..6], six(SIX));
             let read_us = counters.port_read_us.expect("the instant dates the read");
             assert!(
-                (bound_us..=handle.now_us()).contains(&read_us),
-                "a read at {read_us}, begun behind {bound_us}"
+                bound_us <= read_us,
+                "a read at {read_us}, behind {bound_us}"
+            );
+            assert!(
+                read_us + HELD.as_micros() as u64 <= behind_us,
+                "an instant of {read_us} is the clock's ahead of a read that ended by {behind_us}"
             );
             assert_eq!(script.reads.get(), 1, "the turn behind the note read once");
             false
@@ -213,7 +220,7 @@ fn past(handle: &Handle, instant_us: u64) -> u64 {
     }
 }
 
-/// The instant. With no call of the counters no read is made, over three turns. The first call's note has the next turn read, and that read's instant stands at or past the caller's instant ahead of the call. Looks inside one interval make no second read: the snapshot keeps the first read's six and its instant, which stands before a later instant of the caller's, and the note the last of them left is dropped, so the turn behind the interval's end, with no call between, reads nothing. A call behind the interval has the next turn read again: the six are the second read's alone, and its instant stands an interval or more behind the first and at or past the caller's later instant.
+/// The instant. With no call of the counters no read is made, over three turns. The first call's note has the next turn read, and that read's instant stands at or past the caller's instant ahead of the call. Looks inside one interval make no second read: the snapshot keeps the first read's six and its instant, which stands before a later instant of the caller's, and the note the last of them left is dropped, so the turn behind the interval's end, with no call between, reads nothing. A call behind the interval has the next turn read again: the six are the second read's alone, a count that read gave absent among them, and its instant stands an interval or more behind the first and at or past the caller's later instant.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -221,7 +228,7 @@ fn past(handle: &Handle, instant_us: u64) -> u64 {
 #[test]
 fn the_port_is_read_on_a_note_once_an_interval_and_the_instant_dates_each_read() {
     const LATER: PortCounts = PortCounts {
-        allowances: [Some(111), Some(222), Some(333), Some(444), Some(555)],
+        allowances: [Some(111), Some(222), None, Some(444), Some(555)],
         rx_missed: Some(666),
     };
     let (mut first_us, mut bound_us) = (0, 0);
@@ -252,7 +259,6 @@ fn the_port_is_read_on_a_note_once_an_interval_and_the_instant_dates_each_read()
                     assert_eq!(reads, 1, "turn {turn}: a look inside the interval");
                     assert_eq!(seven(&counters)[..6], six(SIX));
                     assert_eq!(counters.port_read_us, Some(first_us));
-                    assert!(first_us < bound_us, "the first read is before {bound_us}");
                 }
                 7 => {
                     let ends_us = first_us + PORT_READ_INTERVAL_US;
@@ -278,7 +284,7 @@ fn the_port_is_read_on_a_note_once_an_interval_and_the_instant_dates_each_read()
     );
 }
 
-/// A recovery ends the port's counts. A read gives the six their numbers; the port then announces a reset, and from the turn whose poll recovers it, with the link left up, every snapshot reads all seven absent, the instant among them, over the numbers the read gave.
+/// A recovery ends the port's counts, with or without a note. A read gives the six their numbers; the port then announces a reset in a step that makes no call of the counters, so the turn whose poll recovers it takes no note. From that turn on, with the link left up, every snapshot reads all seven absent, the instant among them, over the numbers the read gave.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -289,20 +295,23 @@ fn a_recovery_that_leaves_the_link_up_writes_all_seven_absent_over_a_read_s_numb
         SIX,
         |_| {},
         |script, handle, turn| {
+            if turn == 3 {
+                script.reset.set(true);
+                return true;
+            }
             let counters = handle.counters();
             match turn {
                 1 => {}
                 2 => {
                     assert_eq!(seven(&counters)[..6], six(SIX));
                     assert!(counters.port_read_us.is_some());
-                    script.reset.set(true);
                 }
                 _ => {
                     assert_eq!(seven(&counters), [None; 7], "turn {turn}");
                     assert_eq!(script.reads.get(), 1, "turn {turn}");
                 }
             }
-            turn < 6
+            turn < 7
         },
     );
     assert_eq!(ended, (Link::Up, 1), "one recovery, which left the link up");
@@ -311,25 +320,24 @@ fn a_recovery_that_leaves_the_link_up_writes_all_seven_absent_over_a_read_s_numb
 /// How a case scripts the recovery its mock port runs.
 type Recovery = fn(&mut MockPort);
 
-/// No read is made behind a recovery. The port's first turn recovers it, and the recovery leaves the link up, down or lost. Each look then leaves a note, and no read was made yet, so a valid port would be read at once by the next turn: here no turn reads the port, and every snapshot reads all seven absent.
+/// No read is made in the turn of a recovery or behind it. The first look leaves a note, and no read was made yet, so the next turn would read a valid port at once: that turn's poll recovers the port instead, with the link left up, down or lost, and the turn reads nothing though it holds the due note. Each later look leaves a note of its own, no turn reads the port, and every snapshot reads all seven absent.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
 )]
 #[test]
-fn no_read_is_made_behind_a_recovery_that_left_the_link_up_down_or_lost() {
+fn no_read_is_made_in_or_behind_a_recovery_that_left_the_link_up_down_or_lost() {
     let ports: [(Link, Recovery); 3] = [
         (Link::Up, |_| {}),
         (Link::Down, |port| port.restart_error = Some(libc::EIO)),
         (Link::Lost, |port| port.proven_stops = 0),
     ];
     for (left, recovery) in ports {
-        let resets = |port: &mut MockPort| {
-            port.reset = true;
-            recovery(port);
-        };
-        let ended = over_mock_port(SIX, resets, |script, handle, turn| {
+        let ended = over_mock_port(SIX, recovery, |script, handle, turn| {
             let counters = handle.counters();
+            if turn == 1 {
+                script.reset.set(true);
+            }
             assert_eq!(seven(&counters), [None; 7], "turn {turn}, link {left:?}");
             assert_eq!(script.reads.get(), 0, "turn {turn}, link {left:?}");
             turn < 5

@@ -80,7 +80,7 @@ impl Shell {
         })
     }
 
-    /// Records a polling turn's report in one write: the driver's counters as the turn left them; `refused`, a count of reports that the table refused, added to the count of the turns before it; and `port`, where the turn has the port's seven members to write, the six counts of one read with that read's instant, or all seven absent. The polling side calls it ahead of the turn's publication of its terminals, so no caller holds a completion of a turn whose counters it cannot read yet, and passes here the starts the table would not take back. ONE WRITE HOLDS ONE READ: the seven change together under this lock and nowhere else, so no snapshot holds counts of two reads.
+    /// Records a polling turn's report in one write: the driver's counters as the turn left them; `refused`, a count of reports that the table refused, added to the count of the turns before it; and `port`, where the turn has the port's seven members to write, the six counts of one read with that read's instant, or all seven absent. The polling side calls it ahead of the turn's publication of its terminals, so no caller holds a completion of a turn whose counters it cannot read yet, and passes here the starts the table would not take back. ONE WRITE HOLDS ONE READ: the seven change together under the report's lock and nowhere else, so no snapshot holds counts of two reads.
     pub(crate) fn report(
         &self,
         counters: driver::Counters,
@@ -95,7 +95,7 @@ impl Shell {
         }
     }
 
-    /// Takes the note a call of the counters left, and returns whether one stood. The polling side calls it once a turn; a turn that finds none writes nothing.
+    /// Takes the note a call of the counters left, and returns whether one stood. The polling side calls it once a turn; a turn that finds none stores nothing to the note.
     pub(crate) fn take_note(&self) -> bool {
         self.noted.load(Ordering::Relaxed) && self.noted.swap(false, Ordering::Relaxed)
     }
@@ -188,7 +188,7 @@ pub struct Counters {
     pub busy: u64,
     /// Results that a reply of the owner decided and that were dropped behind a terminal or a cancel: the table's, and the driver's own as of the last finished turn. A cancelled put's conclusive answer counts here when it arrives, which is no fault; an `Unknown` put and a get the engine failed with no deciding endpoint do not. The count says of no request whether it took effect. The sum of the two counts saturates at the largest value.
     pub late_results: u64,
-    /// The count of inbound packets the host's bandwidth allowance queued or dropped, as the last read of the client's port gave it. This member and the six behind it are the port's: all seven are absent until a first read of the port, on a transport that has no port, and, for the rest of the runtime's life, from the turn whose report first shows a recovery of the port begun or its link other than up. Between two reads the seven stay as written. An unsupported or failed count is absent by itself, and hides none of its neighbours; only a measured zero reads zero.
+    /// The count of inbound packets the host's bandwidth allowance queued or dropped, as the last read of the client's port gave it. This member and the six behind it are the port's: all seven are absent until a first read of the port, on a transport that has no port, and, for the rest of the runtime's life, from the turn whose report first shows a recovery of the port begun or its link other than up. Between two reads the seven stay as written. A count the port has no name for, and a count whose read the port's driver reports as failed, is absent by itself, and hides none of its neighbours; only a zero that a read gave reads zero. The ENA driver reports no failed fetch of the five allowances: where that fetch fails at the device, the five read as numbers the driver did not get from it, and the port cannot tell.
     pub bw_in_allowance_exceeded: Option<u64>,
     /// The count of outbound packets the host's bandwidth allowance queued or dropped.
     pub bw_out_allowance_exceeded: Option<u64>,
@@ -198,9 +198,9 @@ pub struct Counters {
     pub conntrack_allowance_exceeded: Option<u64>,
     /// The count of packets to link-local services that the host's allowance for them dropped.
     pub linklocal_allowance_exceeded: Option<u64>,
-    /// The frames the client's port missed for want of a receive buffer, as its device statistics give them.
+    /// The frames the client's port missed for want of a receive buffer, as its device statistics give them: the driver's count as of the last keep-alive of the device it handled, which starts from zero at each start of the port. Absent where the statistics call fails.
     pub rx_missed: Option<u64>,
-    /// The instant of the port read the six counts above are of: the runtime's clock, in microseconds, as that read's first device call began. It dates the read even where a count is absent. A call of the counters waits for no read: it leaves a note, and the next finished turn reads the port where no read was made yet or [`PORT_READ_INTERVAL_US`](super::PORT_READ_INTERVAL_US) have passed since the last read began. A caller that needs counts read at or past an instant of its own takes that instant from [`Handle::now_us`] and calls again until this member is present and at or past it.
+    /// The instant of the port read the six counts above are of: the runtime's clock, in microseconds, as that read's first device call began. It dates the read even where a count is absent. A call of the counters waits for no read: it leaves a note, and the next finished turn reads the port where no read was made yet or [`PORT_READ_INTERVAL_US`](super::PORT_READ_INTERVAL_US) have passed since the last read began. A caller that needs counts read at or past an instant of its own takes that instant from [`Handle::now_us`] and calls again until this member is present and at or past it, bounding its wait by its own clock: behind a recovery of the port the member stays absent.
     pub port_read_us: Option<u64>,
 }
 

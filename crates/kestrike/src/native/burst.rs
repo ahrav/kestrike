@@ -156,7 +156,7 @@ pub enum Health {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Unproven;
 
-/// What one read of a port's counts gave, each count by itself: a number only where that read gave the number, and absent where the port has no such count, the count's name was not found or its read failed. An absent count hides none of its neighbours, and no count is a zero that no read gave.
+/// What one read of a port's counts gave, each count by itself: a number only where that read gave the number, and absent where the port has no such count, the count's name was not found or the port's driver reported its read as failed. An absent count hides none of its neighbours.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PortCounts {
     /// The host's five allowance-exceeded counts, in [`ALLOWANCES`](super::ALLOWANCES)' order.

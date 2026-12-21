@@ -725,7 +725,7 @@ impl<'e> EnaPort<'e> {
         (counts.iter().all(Option::is_some)).then(|| counts.map(Option::unwrap_or_default))
     }
 
-    /// The allowance-exceeded counters, in [`ALLOWANCES`]' order, each by itself, as [`each_found`] reads them. Each name is looked up once in the port's life and read by its ID from then on; one call reads every ID found, which costs the device one admin-queue command whatever their number.
+    /// The allowance-exceeded counters, in [`ALLOWANCES`]' order, each by itself, as [`each_found`] reads them. Each name is looked up once in the port's life and read by its ID from then on; one call reads every ID found, which costs the device one admin-queue command whatever their number. The driver's read by ID reports no failed fetch of these counters: where the device fails that command, the call still counts each ID as read and gives numbers the driver did not get from the device, so the IDs found read as numbers.
     fn allowance_counts(&self) -> [Option<u64>; ALLOWANCES.len()] {
         let ids = self
             .allowance_ids
@@ -733,10 +733,10 @@ impl<'e> EnaPort<'e> {
         each_found(ids, |ids| xstats(self.id, ids))
     }
 
-    /// The frames the device missed for want of a receive buffer: the device statistics' member `imissed`, which the driver writes from the drop counts of the device's last keep-alive. Absent where the statistics call fails. The call costs the device one admin-queue command.
+    /// The frames the device missed for want of a receive buffer: the device statistics' member `imissed`, which the driver writes from the drop counts of the device's last keep-alive and starts from zero at each start of the port, so a read ahead of the first keep-alive behind a start gives the driver's zero. Absent where the statistics call fails. The call costs the device one admin-queue command.
     fn missed(&self) -> Option<u64> {
         let mut stats = sys::rte_eth_stats::default();
-        // SAFETY: `stats` is a valid output the call fills; an ID that names no port is refused by the call.
+        // SAFETY: `stats` is a valid output the call fills; an ID that names no port is refused by the call. The driver copies into it its count of the last keep-alive's drops, one aligned 64-bit word that its interrupt thread writes.
         (unsafe { sys::rte_eth_stats_get(self.id, &mut stats) } == 0).then_some(stats.imissed)
     }
 

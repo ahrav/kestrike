@@ -536,6 +536,8 @@ pub(crate) struct MockPort {
 pub(crate) struct Counted {
     /// What a read of the port's counts answers.
     pub(crate) counts: Cell<PortCounts>,
+    /// How long a read of the port's counts holds its caller ahead of its answer, as a device call does.
+    pub(crate) pause: Cell<Duration>,
     /// Reads of the port's counts made.
     pub(crate) reads: Cell<u32>,
     /// A reset the case asks for: the next service reports it pending, once.
@@ -720,6 +722,7 @@ unsafe impl Port for MockPort {
             return PortCounts::default();
         };
         counted.reads.set(counted.reads.get() + 1);
+        std::thread::sleep(counted.pause.get());
         counted.counts.get()
     }
 

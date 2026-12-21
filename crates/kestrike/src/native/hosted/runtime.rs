@@ -2,7 +2,7 @@
 //!
 //! Invariants owned by this module:
 //!
-//! - ONE OWNER THREAD: the polling thread builds, turns and drops every value that is not `Send`, inside the bring-up call that lends it the transport and the receive view: the release board, the source slots, the driver with its engine client, and the engine's leases, none of which leaves it. The starter and the handles share with it the completion table under its lock, the engine's last counters, and nothing else.
+//! - ONE OWNER THREAD: the polling thread builds, turns and drops every value that is not `Send`, inside the bring-up call that lends it the transport and the receive view: the release board, the source slots, the driver with its engine client, and the engine's leases, none of which leaves it. The starter and the handles share with it the completion table under its lock, the engine's last counters and the port's last read under the lock of the turn's report, the note a call of the counters leaves, and nothing else.
 //! - THE SHELL HOLDS NO REQUEST LOGIC: [`Polling::turn`] moves requests from the table to the driver and terminals back, and the driver decides every outcome. It is generic over the driver's transport, so the cases turn it over the simulated link.
 //! - ONE ANSWER A START, UNDER THE START'S KEY: the table hands each start out with its key, the entry and the entry's generation, and the polling side reports the admission, the terminal and the retirement of that start under that key, each once, and each terminal over the buffer its start came with, which the driver moves and never copies. Pairing each report with its own start's key is the polling side's to keep, and the table cannot check it for every report. What the table refuses is a terminal or a retirement whose key names no request its entry holds or that its entry does not owe, a second one among them, and a terminal over another buffer than its start's, which it hands back. An admission it cannot place it ignores, uncounted, and an admission or a retirement under the live key of another request that is with the polling side it takes as that request's. The turn adds the count of what the table refused to the shell's, which reads zero while this invariant holds; a count of zero does not show that each report bore its own start's key. A start the driver does not take goes back to the table under its key, to wait in its entry again; one the table then refuses is counted with the refused reports. A cancel reaches the driver only for the start whose key it carries.
 //! - A REFUSED REPORT ENDS WITH ITS TURN: the polling side reports a start under the one key it holds for it, so it has no other key to report a refused report under and reports it no second time. The turn counts the report and drops it outside the table's lock, a terminal with the buffer it carries and a start the table would not take back whole. What that costs is bounded. At the most, the request the report answered for gets no answer of the driver's, so its ticket reads the table's own `Expired` at its deadline, or the stop's outcome, and its entry stays occupied for the table's life, since the table frees an entry only behind the terminal and the retirement it took. The runtime goes on serving every other entry. No call of a service brings a refusal about: the count reads zero while ONE ANSWER A START holds.
@@ -652,19 +652,19 @@ pub(crate) struct OnLoan<'t, D> {
     transport: &'t mut D,
     /// Whether the send that just returned its prefix set aside the frame behind it.
     set_aside: fn(&D) -> bool,
-    /// The loan's second word, on the transport's port: behind each reclaim it tells the board whether the port stands valid, and reads the port's counts where the board asks. A transport with no port says nothing, so its board is never written.
-    port: fn(&D, &PortBoard<'_>),
+    /// The loan's second word, on the transport's port: behind each reclaim it tells the board whether the port stands valid, and reads the port's counts where the board asks. A transport with no port has no such word, so its board is never written.
+    port: Option<fn(&D, &PortBoard<'_>)>,
     /// Where the second word is written, once the runtime's body gave the loan its board.
     board: Option<&'t PortBoard<'t>>,
 }
 
 impl<'t, D> OnLoan<'t, D> {
-    /// `transport` on loan, with `set_aside` as its word, behind each send that returned a prefix, on whether it set aside the frame behind that prefix as one its device may have taken. Its second word reads nothing: the transport has no port.
+    /// `transport` on loan, with `set_aside` as its word, behind each send that returned a prefix, on whether it set aside the frame behind that prefix as one its device may have taken. It has no second word: the transport has no port.
     pub(crate) fn new(transport: &'t mut D, set_aside: fn(&D) -> bool) -> Self {
         Self {
             transport,
             set_aside,
-            port: |_, _| {},
+            port: None,
             board: None,
         }
     }
@@ -675,15 +675,10 @@ impl<'t, D> OnLoan<'t, D> {
     }
 
     /// This loan with `board` as the place its second word is written.
-    fn over<'s>(self, board: &'s PortBoard<'s>) -> OnLoan<'s, D>
-    where
-        't: 's,
-    {
-        OnLoan {
-            transport: self.transport,
-            set_aside: self.set_aside,
-            port: self.port,
+    fn over(self, board: &'t PortBoard<'t>) -> Self {
+        Self {
             board: Some(board),
+            ..self
         }
     }
 }
@@ -692,10 +687,10 @@ impl<'t, 'b, P: Port> OnLoan<'t, Burst<'b, P>> {
     /// The port's burst on loan. The burst sets aside the first frame of a post its device may have taken and is poisoned by it: it refuses every later send until a recovery settles that frame, so a send that returns a prefix from a poisoned burst is the one that set the frame aside. Its second word reads the burst's port: the port stands valid while the burst's link is up and the burst began no recovery, and its counts are the port's own read of them.
     pub(crate) fn port(burst: &'t mut Burst<'b, P>) -> Self {
         Self {
-            port: |burst, board| {
+            port: Some(|burst, board| {
                 let valid = burst.link() == Link::Up && burst.report().resets == 0;
                 board.look(valid, || burst.port().counts());
-            },
+            }),
             ..Self::new(burst, Burst::poisoned)
         }
     }
@@ -705,58 +700,64 @@ impl<'t, 'b, P: Port> OnLoan<'t, Burst<'b, P>> {
 pub(crate) struct PortBoard<'s> {
     /// The shell, for the note a call of the counters leaves and for the runtime's clock.
     shell: &'s Shell,
-    /// Whether this turn took a note that asks a read of the port.
+    /// Whether a turn took a note that is due a read of the port, which no look has made yet.
     asked: Cell<bool>,
     /// The runtime's clock as the last read of the port began.
     read_us: Cell<Option<u64>>,
     /// Whether a look found a recovery of the port begun or its link other than up; no read is made from then on.
     ended: Cell<bool>,
-    /// What this turn's report is to write of the port.
-    write: Cell<Option<PortRead>>,
+    /// Whether a look of this turn wrote `seen`, which the turn's report then writes.
+    fresh: Cell<bool>,
+    /// What the last look that wrote left of the port: a read's six counts with its instant, or all seven absent.
+    seen: Cell<PortRead>,
 }
 
 impl<'s> PortBoard<'s> {
     /// A board over `shell` on which no read was made yet.
-    pub(crate) fn new(shell: &'s Shell) -> Self {
+    fn new(shell: &'s Shell) -> Self {
         Self {
             shell,
             asked: Cell::new(false),
             read_us: Cell::new(None),
             ended: Cell::new(false),
-            write: Cell::new(None),
+            fresh: Cell::new(false),
+            seen: Cell::new(PortRead::default()),
         }
     }
 
     /// A turn's beginning at `now_us`. THE PORT IS READ ON A NOTE, AT MOST ONCE AN INTERVAL: the turn takes the note and asks a read where no read was made yet or the interval has passed since the last one began; a note that asks none is dropped here.
     fn begin(&self, now_us: u64) {
-        let noted = self.shell.take_note();
-        let due = (self.read_us.get())
-            .is_none_or(|read_us| now_us.saturating_sub(read_us) >= PORT_READ_INTERVAL_US);
-        self.asked.set(noted && due && !self.ended.get());
+        if self.shell.take_note() {
+            let due = (self.read_us.get())
+                .is_none_or(|read_us| now_us.saturating_sub(read_us) >= PORT_READ_INTERVAL_US);
+            self.asked.set(due);
+        }
     }
 
     /// The loan's look at its transport's port, behind the transport's reclaim: `valid` says whether the port's link is up and no recovery of it began, and `read` reads the port's counts. A RECOVERY ENDS THE PORT'S COUNTS: the first look that finds the port not valid has the turn write all seven absent, and no later look reads. A valid port is read where this turn asked, and the instant is the clock's ahead of the read's first device call.
-    pub(crate) fn look(&self, valid: bool, read: impl FnOnce() -> PortCounts) {
+    fn look(&self, valid: bool, read: impl FnOnce() -> PortCounts) {
         if self.ended.get() {
             return;
         }
         if !valid {
             self.ended.set(true);
-            self.write.set(Some(PortRead::default()));
+            self.seen.set(PortRead::default());
+            self.fresh.set(true);
         } else if self.asked.take() {
             let read_us = self.shell.lock.now_us();
             self.read_us.set(Some(read_us));
             let counts = read();
-            self.write.set(Some(PortRead {
+            self.seen.set(PortRead {
                 counts,
                 read_us: Some(read_us),
-            }));
+            });
+            self.fresh.set(true);
         }
     }
 
-    /// What this turn's report writes of the port: a read's six counts with its instant, all seven absent, or nothing.
+    /// What this turn's report writes of the port: a read's six counts with its instant, all seven absent, or, as in a turn with no read and no recovery, nothing.
     fn end(&self) -> Option<PortRead> {
-        self.write.take()
+        self.fresh.take().then(|| self.seen.get())
     }
 }
 
@@ -777,8 +778,8 @@ impl<'a, D: Datagrams<'a>> Datagrams<'a> for OnLoan<'_, D> {
     fn reclaim(&mut self) {
         self.transport.reclaim();
         // THE PORT IS READ ON A NOTE, AT MOST ONCE AN INTERVAL: the look stands behind the transport's own reclaim, where a recovery of the port runs, so it sees this turn's recovery and reads no port whose link is not up.
-        if let Some(board) = self.board {
-            (self.port)(self.transport, board);
+        if let (Some(port), Some(board)) = (self.port, self.board) {
+            port(self.transport, board);
         }
     }
 
@@ -1169,14 +1170,14 @@ impl Polling {
             + self.reports.capacity() * size_of::<Report>()
     }
 
-    /// One turn: takes the table's work under the lock, submits each started request to `driver` and passes each cancel on, takes the note a call of the counters left, turns the driver at the turn's time with the lock released, records the driver's counters as the turn left them with what the loan wrote on `port` of the transport's port, publishes under the lock what the turn decided, each admission, each terminal and each retirement under its start's key, and then adds the count of the reports the table refused. Returns the time the thread waits to at the latest, or `None` once admission is closed.
+    /// One turn: takes the table's work under the lock, submits each started request to `driver` and passes each cancel on, takes the note a call of the counters left, turns the driver at the turn's time with the lock released, records the driver's counters as the turn left them with what the loan wrote on `board` of the transport's port, publishes under the lock what the turn decided, each admission, each terminal and each retirement under its start's key, and then adds the count of the reports the table refused. Returns the time the thread waits to at the latest, or `None` once admission is closed.
     ///
     /// THE THREAD'S SLEEP HAS A PERIOD OF ITS OWN: the returned time is the earlier of the driver's own returned time and this turn's time plus the thread's period, [`OUTSTANDING_PERIOD_US`] while the driver holds an operation and the idle period while it holds none. The driver's time alone is no bound: it sees no datagram behind a receive that returned none and no buffer the device returned.
     pub(crate) fn turn<'m, D: Datagrams<'m>>(
         &mut self,
         driver: &mut Driver<'m, D>,
         shell: &Shell,
-        port: &PortBoard<'_>,
+        board: &PortBoard<'_>,
     ) -> Option<u64> {
         let (now_us, closed) = shell.lock.drain(&mut self.work);
         if closed {
@@ -1245,7 +1246,7 @@ impl Polling {
                 Work::Expired { .. } => {}
             }
         }
-        port.begin(now_us);
+        board.begin(now_us);
         let due_us = driver.turn(now_us);
         let mut outstanding = false;
         for slot in &mut self.driven {
@@ -1278,7 +1279,7 @@ impl Polling {
             }
         }
         // A TURN'S COUNTERS STAND AHEAD OF ITS TERMINALS: the engine's counters as this turn left them are recorded first, with the starts the table would not take back, so a caller that holds a completion this turn publishes reads counters that hold the turn. The same write carries what the loan wrote of the port in this turn.
-        shell.report(driver.counters(), unreturned, port.end());
+        shell.report(driver.counters(), unreturned, board.end());
         // ONE ANSWER A START, UNDER THE START'S KEY: the table refuses none of a turn that reports each start once, and takes back every start this turn returned.
         let refused = shell.lock.publish(&mut self.reports);
         // A REFUSED REPORT ENDS WITH ITS TURN: the table handed each refused report back whole. This side reported it under its start's key and holds no other key to report it under, so the count is its record and the report is dropped here, outside the lock; its request ends at its deadline by the table's own write, and its entry stays occupied.
@@ -1325,14 +1326,14 @@ impl Polling {
         &mut self,
         driver: &mut Driver<'m, D>,
         shell: &Shell,
-        port: &PortBoard<'_>,
+        board: &PortBoard<'_>,
         between: &mut impl FnMut(u64),
     ) -> Result<(), (Stage, Failure)> {
         for _ in 0..2_000 {
             if driver.session_generation() > 0 {
                 return Ok(());
             }
-            if let Some(until_us) = self.turn(driver, shell, port) {
+            if let Some(until_us) = self.turn(driver, shell, board) {
                 between(until_us);
             }
         }
