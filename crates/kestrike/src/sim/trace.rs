@@ -397,6 +397,24 @@ fn record(tag: Tag, sub: u8, chunk: u16, payload: &[u8]) -> Record {
     out
 }
 
+const _: () = assert!(CHOICE_LEN == 32 && RECORD == 48);
+
+/// The record `record(Tag::Choice, 0, 0, choice)` of a whole choice, written as three 16-byte words. A record handed on by value is read back in 16-byte loads: a load that one store covers whole takes its bytes from that store, and a load across two stores waits until both have reached the cache.
+fn whole_choice(choice: &[u8; CHOICE_LEN]) -> Record {
+    let half = |from: usize| u128::from_le_bytes(std::array::from_fn(|at| choice[from + at]));
+    let (low, high) = (half(0), half(16));
+    let words = [
+        Tag::Choice as u128 | low << 32,
+        low >> 96 | high << 32,
+        high >> 96,
+    ];
+    let mut out = [0; RECORD];
+    for (chunk, word) in out.as_chunks_mut::<16>().0.iter_mut().zip(words) {
+        *chunk = word.to_le_bytes();
+    }
+    out
+}
+
 /// `chunk`, at most 43 bytes, after its length byte, zero-padded.
 fn sized(chunk: &[u8]) -> [u8; PAYLOAD] {
     let mut out = [0; PAYLOAD];
@@ -503,10 +521,14 @@ impl<W: Write> Recorder<W> {
         }
     }
 
-    /// Records each choice record of `tape`.
+    /// Records each choice record of `tape`, and a shorter tail as a record of its own.
     pub(crate) fn choices(&mut self, tape: &[u8]) {
-        for choice in tape.chunks(CHOICE_LEN) {
-            self.push(record(Tag::Choice, 0, 0, choice));
+        let (whole, tail) = tape.as_chunks::<CHOICE_LEN>();
+        for choice in whole {
+            self.push(whole_choice(choice));
+        }
+        if !tail.is_empty() {
+            self.push(record(Tag::Choice, 0, 0, tail));
         }
     }
 
