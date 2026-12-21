@@ -193,7 +193,7 @@ use super::bringup::{
 use super::dma::DmaPolicy;
 use super::registration::{ArenaRegistration, DeviceStopped, Unregistered};
 use super::watchdog::Supervisor;
-use crate::bind::{HeldDirectory, Host, MAPPINGS_NAME, Mappings, OwnerLock, Trusted};
+use crate::bind::{HeldDirectory, Host, LOCK_NAME, MAPPINGS_NAME, Mappings, OwnerLock, Trusted};
 use crate::net::serving::Serving;
 use crate::storage::device::connect::{file_size_signal_blocked, hold};
 use crate::storage::{
@@ -1550,7 +1550,10 @@ fn taken(directory: &Path, what: &str, wait: Duration) -> Result<OwnerLock, Stri
             Err(error) => return Err(format!("{what}: {error}")),
         };
         let Some(left) = wait.checked_sub(held).filter(|left| !left.is_zero()) else {
-            return Err(format!("another holder has the lock of {what}"));
+            return Err(format!(
+                "another holder has the lock of {what}, the file {}",
+                directory.join(LOCK_NAME).display()
+            ));
         };
         std::thread::sleep(left.min(LOCK_TURN));
     }

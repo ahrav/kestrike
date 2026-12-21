@@ -139,7 +139,13 @@ fn a_run_refused_the_owner_lock_leaves_the_active_receipt_untouched() {
     let output = soak(&record, &receipt, "1");
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(2), "{stderr}");
-    assert!(stderr.contains("owner lock"), "{stderr}");
+    let lock_file = dir.canonicalize().unwrap().join("bind.lock");
+    let named = format!(
+        "kestrike-soak: owner lock: another holder has the lock file {}: ",
+        lock_file.display()
+    );
+    assert!(stderr.starts_with(&named), "{stderr}");
+    assert!(stderr.contains("leave bind.lock in place"), "{stderr}");
     assert_eq!(
         fs::read(&receipt).unwrap(),
         b"{\"line\": \"the active run's evidence\"}\n",

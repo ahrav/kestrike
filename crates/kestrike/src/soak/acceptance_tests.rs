@@ -3555,6 +3555,38 @@ fn a_state_directory_the_rule_refuses_holds_no_lock_file_afterwards() {
 }
 
 #[test]
+fn a_lock_another_holder_has_is_refused_with_the_lock_file_s_path_and_the_next_act() {
+    let base = owner_lock_scratch("held");
+    let state = state_dir(&base, 0o700);
+    let holder = super::store::tests::Held::acquire(&state).unwrap();
+    let lock_file = state.join("bind.lock");
+    assert_eq!(
+        super::bound::owner_lock(&state.join("mappings")).map(|_| ()),
+        Err(format!(
+            "owner lock: another holder has the lock file {}: a bind or a release of this state directory, a \
+             client started with its mappings file, or another soak run keeps that lock until its process \
+             exits. Run again once that command has ended, and leave bind.lock in place: a command that runs \
+             behind its removal locks a new file and runs beside the holder",
+            lock_file.display()
+        )),
+        "a second acquisition beside the holder"
+    );
+    assert_eq!(entries(&state), ["bind.lock", "mappings"]);
+    drop(holder);
+    // Removing the state directory distinguishes a path lookup failure from lock contention.
+    for name in ["bind.lock", "mappings"] {
+        std::fs::remove_file(state.join(name)).unwrap();
+    }
+    std::fs::remove_dir(&state).unwrap();
+    assert_eq!(
+        super::bound::owner_lock(&state.join("mappings")).map(|_| ()),
+        Err("owner lock: No such file or directory (os error 2)".to_owned()),
+        "an absent state directory"
+    );
+    std::fs::remove_dir(&base).unwrap();
+}
+
+#[test]
 fn the_owner_lock_refuses_a_state_directory_whose_owner_reads_as_the_overflow_user_id() {
     use std::os::unix::fs::MetadataExt;
     let owner = std::fs::metadata("/proc/self").unwrap().uid();

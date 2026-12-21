@@ -1973,7 +1973,10 @@ fn a_start_is_refused_where_a_holder_keeps_the_state_directory_s_lock_past_the_b
         } else {
             "the state directory"
         };
-        let line = format!("another holder has the lock of {held}");
+        let line = format!(
+            "another holder has the lock of {held}, the file {}",
+            client.state.join("bind.lock").display()
+        );
         assert_eq!(heard, [line], "{what}");
         assert!(waited >= BOUND, "{what}: refused behind {waited:?}");
         assert!(out.is_empty(), "{what}");
@@ -1997,7 +2000,10 @@ fn a_start_is_refused_where_a_holder_keeps_the_state_directory_s_lock_past_the_b
         assert!(began.elapsed() < DEADLINE, "{what}: no wait for this lock");
         drop(holder);
         assert_eq!(status, 1, "{what}");
-        let line = "another holder has the lock of the mappings' directory";
+        let line = format!(
+            "another holder has the lock of the mappings' directory, the file {}",
+            client.bound.join("bind.lock").display()
+        );
         assert_eq!(heard, [line], "{what}");
         assert!(out.is_empty(), "{what}");
         assert_eq!(files(&client.state), stood, "{what}: the records stand");

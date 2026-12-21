@@ -8,7 +8,8 @@ use super::output::said;
 use super::store::Opened;
 use super::{Closed, Ended, SMOKE, Soak, SoakConfig, SoakFailure};
 use crate::bind::{
-    Host, Mappings, NvmeBinding, OwnerLock, authority_directory, private_canonical_outside_proc,
+    Host, LOCK_NAME, Mappings, NvmeBinding, OwnerLock, authority_directory,
+    private_canonical_outside_proc,
 };
 use crate::failover::bounds::{Bounds, BoundsError, Parameter};
 use crate::failover::records::Reach;
@@ -693,6 +694,7 @@ pub fn names_mappings(mappings: &Path) -> bool {
 /// # Errors
 ///
 /// `mappings` lacks a parent, `OwnerLock::acquire` fails, or the parent violates the directory requirements above.
+/// On `WouldBlock`, the error names the lock file's path and tells the caller to run again after the holder exits.
 pub(super) fn owner_lock(mappings: &Path) -> Result<OwnerLock, String> {
     owner_lock_on(&Host::system(), mappings)
 }
@@ -740,7 +742,16 @@ pub(super) fn owner_lock_on(host: &Host, mappings: &Path) -> Result<OwnerLock, S
         }
     })?;
     authority_directory(&state).map_err(|error| refused(&error))?;
-    let mut lock = OwnerLock::acquire(&state).map_err(|error| format!("owner lock: {error}"))?;
+    let mut lock = OwnerLock::acquire(&state).map_err(|error| match error.kind() {
+        std::io::ErrorKind::WouldBlock => format!(
+            "owner lock: another holder has the lock file {}: a bind or a release of this state directory, a \
+             client started with its mappings file, or another soak run keeps that lock until its process \
+             exits. Run again once that command has ended, and leave {LOCK_NAME} in place: a command that runs \
+             behind its removal locks a new file and runs beside the holder",
+            state.join(LOCK_NAME).display()
+        ),
+        _ => format!("owner lock: {error}"),
+    })?;
     for kept in lock.take_kept() {
         complain(format_args!("kestrike-soak: owner lock: {kept}"));
     }
