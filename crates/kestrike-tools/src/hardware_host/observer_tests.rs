@@ -940,11 +940,16 @@ fn writers_at_once_give_each_ordinal_once() {
 fn writers_behind_a_lock_that_no_append_holds_end_as_stuck() {
     let scratch = Scratch::new("observer-stuck");
     let log = scratch.0.join("e.jsonl");
-    let _held = holder(&log);
-    for writer in written(scratch.0.as_os_str(), 2, 1) {
+    let _held = Shared::new(holder(&log));
+    let directory = scratch.0.as_os_str().to_owned();
+    let ended = within("two writers behind a held lock", move || {
+        written(&directory, 2, 1)
+    });
+    for writer in ended {
         let panic = writer.expect_err("the writer panics");
+        let sentence = panic.downcast_ref::<String>().map(String::as_str);
         assert_eq!(
-            panic.downcast_ref::<String>().map(String::as_str),
+            sentence.or(panic.downcast_ref::<&str>().copied()),
             Some(STUCK)
         );
     }
