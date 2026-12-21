@@ -322,6 +322,17 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
         }
     }
 
+    /// Hands out the connect closure where it was never called, and `None` behind a connect that ran. The closure
+    /// is the caller's value, whose drop may unwind: the host's recovery takes it ahead of [`Fencer::release`] and
+    /// drops it inside an unwind boundary of its own. A fencer whose closure was handed out releases as
+    /// unconnected, as one whose closure it drops itself.
+    pub(super) fn uncalled(&mut self) -> Option<C> {
+        match &mut self.state {
+            State::Unconnected(connect) => connect.take(),
+            _ => None,
+        }
+    }
+
     /// Ends the fencer after its sequence succeeded or refused, before a volume attaches over the driver. Only a
     /// successful sequence permits volume attachment.
     pub fn release(self) -> Release<'a, D> {
@@ -403,26 +414,27 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
             .checked_add(1)
             .and_then(|depth| u16::try_from(depth).ok())
             .ok_or(Failed(None))?;
-        // The budget covers exactly the metadata charge of this one `CommandTable::new` call.
+        // The budget covers exactly the metadata charge of this one table.
         let mut budget = EngineBudget::new(
             CommandTable::<D>::metadata_bytes(depth)
                 .saturating_add(CommandTable::<D>::reservation_metadata_bytes(disk)),
         );
+        // Everything the table's build reads of the driver and takes of the arena runs here, through a borrow,
+        // while the state still holds the driver: where a call of the driver unwinds, the state is as it was, the
+        // release returns the driver and the caller's stop still runs. The driver then leaves the state for the
+        // table's assembly alone, which calls no method of it: once the driver has left the state, no call can
+        // unwind before the table holds it, so the caller's stop runs for every controller the fencer acquired.
+        let Ok(planned) = CommandTable::<D>::planned(disk, self.arena, depth, &mut budget) else {
+            return Err(Failed(None));
+        };
         let State::Connected { disk, pair } =
             std::mem::replace(&mut self.state, State::Unconnected(None))
         else {
             unreachable!("the state was connected above")
         };
-        match CommandTable::new(disk, self.arena, depth, &mut budget) {
-            Ok(table) => {
-                self.state = State::Ready { table, pair };
-                Ok(())
-            }
-            Err((_, disk)) => {
-                self.state = State::Connected { disk, pair };
-                Err(Failed(None))
-            }
-        }
+        let table = CommandTable::assembled(disk, self.arena, depth, planned);
+        self.state = State::Ready { table, pair };
+        Ok(())
     }
 
     /// Confirms that the controller connected with `exhid`, the host ID of the local record's pair.

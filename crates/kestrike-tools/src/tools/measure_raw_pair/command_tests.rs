@@ -20,10 +20,21 @@ fn words(args: &[&str]) -> Vec<OsString> {
 fn each_word_takes_its_flags_and_another_form_is_a_usage_fault() {
     let plan = arguments(&words(&["plan", "--workload", "w.json"]));
     assert_eq!(plan, Ok((Word::Plan, PathBuf::from("w.json"))));
-    let given = ["lines", "--wire", "b", "--volume", "a", "--workload", "w"];
+    let given = [
+        "lines",
+        "--wire",
+        "b",
+        "--reference",
+        "h",
+        "--volume",
+        "a",
+        "--workload",
+        "w",
+    ];
     let word = Word::Lines {
         volume: PathBuf::from("a"),
         wire: PathBuf::from("b"),
+        reference: PathBuf::from("h"),
         record: None,
     };
     assert_eq!(arguments(&words(&given)), Ok((word, PathBuf::from("w"))));
@@ -32,10 +43,14 @@ fn each_word_takes_its_flags_and_another_form_is_a_usage_fault() {
         panic!("the record's flag is taken");
     };
     assert_eq!(record, Some(PathBuf::from("r.json")));
-    let faults: [(&[&str], &str); 7] = [
+    let faults: [(&[&str], &str); 8] = [
         (&[], "the word is missing"),
         (&["tape", "--workload", "w"], "unknown word \"tape\""),
         (&["plan"], "--workload is missing"),
+        (
+            &["lines", "--workload", "w", "--volume", "a", "--wire", "b"],
+            "--reference is missing",
+        ),
         (
             &["lines", "--workload", "w", "--wire", "b"],
             "--volume is missing",
@@ -45,7 +60,7 @@ fn each_word_takes_its_flags_and_another_form_is_a_usage_fault() {
             "--wire is missing",
         ),
         (
-            &["lines", "--volume", "a", "--wire", "b"],
+            &["lines", "--volume", "a", "--wire", "b", "--reference", "h"],
             "--workload is missing",
         ),
         (
@@ -166,16 +181,20 @@ mod on_files {
     use crate::measure::workload::Workload;
     use crate::paths::tests::Scratch;
     use crate::restart::{rerun, started_again};
-    use crate::tools::measure_raw_pair::command::{USAGE, decided, judged, ran, recorded, stored};
+    use crate::tools::measure_raw_pair::command::{
+        Reference, USAGE, decided, judged, ran, recorded, stored,
+    };
     use crate::tools::measure_raw_pair::derive::tests::{lost, printed};
     use crate::tools::measure_raw_pair::raw::tests::{
-        COMMIT, WORKLOAD, held_open, plan_text, samples, samples_at, tape_sha256, workload,
+        COMMIT, PATCHES, WORKLOAD, armed, held_open, plan_text, samples, samples_at, tape_sha256,
+        workload,
     };
     use crate::tools::measure_raw_pair::raw::{
         Opened, QUEUE, QUEUE_PER_OBJECT, SPAN_GIB_MAX, Which,
     };
 
-    /// A scratch directory with the fixture workload and both fixture files of seed 3.
+    /// A scratch directory with the fixture workload and both fixture files of seed 3, and beside them the
+    /// reference the fixture files meet, their commit and their patch set, under the name `reference`.
     fn planted(label: &str) -> (Scratch, [PathBuf; 3]) {
         let scratch = Scratch::new(label);
         let paths =
@@ -183,7 +202,18 @@ mod on_files {
         fs::write(&paths[0], WORKLOAD).unwrap();
         fs::write(&paths[1], samples(Which::Volume, 3)).unwrap();
         fs::write(&paths[2], samples(Which::Wire, 3)).unwrap();
+        fs::write(scratch.0.join("reference"), stated(COMMIT, PATCHES)).unwrap();
         (scratch, paths)
+    }
+
+    /// The text of a reference file for `commit` and its patch set's digest `patches`.
+    fn stated(commit: &str, patches: &str) -> String {
+        format!("{commit} {patches}\n")
+    }
+
+    /// The reference the fixture files meet.
+    fn reference() -> Reference {
+        Reference::read(stated(COMMIT, PATCHES).as_bytes()).expect("the fixture's reference")
     }
 
     /// Whether `path` names no entry: the lookup follows no link and ends at `NotFound`. A link that points
@@ -193,6 +223,7 @@ mod on_files {
         found.is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
     }
 
+    /// The words of `lines` over `paths`, with the reference file beside the workload's, `reference`.
     fn lines(paths: &[PathBuf; 3], record: Option<&Path>) -> Vec<OsString> {
         let mut args = words(&["lines", "--workload"]);
         args.push(paths[0].clone().into());
@@ -200,6 +231,8 @@ mod on_files {
         args.push(paths[1].clone().into());
         args.push("--wire".into());
         args.push(paths[2].clone().into());
+        args.push("--reference".into());
+        args.push(paths[0].with_file_name("reference").into());
         if let Some(record) = record {
             args.push("--record".into());
             args.push(record.into());
@@ -208,10 +241,14 @@ mod on_files {
     }
 
     /// `plan` writes the workload's plan, and `lines` the seven lines of the fixture files with one note for each
-    /// file's rows that count for no measure and, with
+    /// file's rows that count for no measure, behind them the arrival's form of the volume's open part, and, with
     /// `--record`, the record for the path it names: the record is made only where the run asks for it. A record
     /// is created at a path that holds no entry alone, and one that is not created ends at status 1, a path under
-    /// no directory among the causes.
+    /// no directory among the causes. The arrival's form is one sentence on what it is and one for each of the
+    /// fixture's four body sizes, in the classes' order: the counts of a size's four forms are its class's reads
+    /// of the tape, 472, 577, 690 and 472, none of which ended otherwise; the tape's first row is a read of the
+    /// second class, which lasts 2,000 microseconds from its intended send and 1,998 from its start, and is the
+    /// one read with no predecessor; and each fixture row starts 2 microseconds behind its intended send.
     #[test]
     fn a_run_writes_the_plan_or_the_seven_lines_with_their_notes_and_the_record() {
         let (scratch, paths) = planted("raw-pair-written");
@@ -229,11 +266,31 @@ mod on_files {
             printed(),
             "the seven lines the derivation's case computes by hand"
         );
-        assert_eq!((notes.len(), record), (2, None));
+        assert_eq!((notes.len(), record), (8, None));
         assert!(notes[0].starts_with("volume: ") && notes[1].starts_with("wire: "));
-        let output = judged(&workload(), &paths[1], &paths[2], true).unwrap();
+        assert!(notes[2].starts_with("arrival: the volume's open part by body size, "));
+        let sizes = [(8192, 472), (15743, 577), (241_011, 690), (8076, 472)];
+        for (note, (body, reads)) in notes[3..].iter().zip(sizes) {
+            let figures = note.strip_prefix(&format!("arrival: {body} bytes: "));
+            let figures = figures.unwrap_or_else(|| panic!("{note}"));
+            let counted: usize = figures
+                .split("; ")
+                .filter_map(|form| form.split_once(" hits, median "))
+                .map(|(form, _)| form.rsplit_once(' ').unwrap().1.parse::<usize>().unwrap())
+                .sum();
+            assert_eq!(counted, reads, "{note}");
+            let first = match body {
+                15743 => "first or with an unknown predecessor 1 hits, median 1998 us; ",
+                _ => "first or with an unknown predecessor 0 hits, median none; ",
+            };
+            let tail = "; ended otherwise 0; lag of a start behind its intended time, median 2 us, p99 2 us, greatest 2 us";
+            assert!(figures.contains(first) && figures.ends_with(tail), "{note}");
+        }
+        let named = format!("reference: the commit {COMMIT} with the patch set {PATCHES}");
+        assert_eq!(notes[7], named, "the run states its reference last");
+        let output = judged(&workload(), &paths[1], &paths[2], &reference(), true).unwrap();
         assert_eq!((&output.lines, &output.notes), (&text, &notes));
-        let unasked = judged(&workload(), &paths[1], &paths[2], false).unwrap();
+        let unasked = judged(&workload(), &paths[1], &paths[2], &reference(), false).unwrap();
         assert_eq!(
             (unasked.lines, unasked.notes, unasked.record),
             (text, notes, None),
@@ -258,6 +315,7 @@ mod on_files {
             &workload(),
             &scratch.0.join("volume-5.samples"),
             &scratch.0.join("wire-5.samples"),
+            &reference(),
             false,
         );
         assert_eq!(
@@ -367,7 +425,7 @@ mod on_files {
                 String::from_utf8(err).expect("the sentences are UTF-8"),
             )
         };
-        let expected = judged(&workload(), &paths[1], &paths[2], true).unwrap();
+        let expected = judged(&workload(), &paths[1], &paths[2], &reference(), true).unwrap();
         let held = expected.record.expect("the record the run asks for");
         let notes: String = expected
             .notes
@@ -379,7 +437,7 @@ mod on_files {
         assert_eq!(run(&fresh, &mut out, false), (0, notes.clone()));
         assert_eq!(out, printed());
         assert_eq!(fs::read_to_string(&fresh).unwrap(), held);
-        assert_eq!(notes.lines().count(), 2);
+        assert_eq!(notes.lines().count(), 8);
         assert!(!notes.contains("MEASURE"), "no line on standard error");
         let occupied = scratch.0.join("occupied.json");
         fs::write(&occupied, "an entry\n").unwrap();
@@ -391,7 +449,7 @@ mod on_files {
             err.starts_with(&notes) && err[notes.len()..].starts_with(&sentence),
             "{err}"
         );
-        assert_eq!(err.lines().count(), 3);
+        assert_eq!(err.lines().count(), 9);
         assert_eq!(fs::read_to_string(&occupied).unwrap(), "an entry\n");
         let unwritten = scratch.0.join("unwritten.json");
         let mut out = String::new();
@@ -714,10 +772,31 @@ mod on_files {
         );
     }
 
+    /// The arrival's first sentence names a held read. A volume's file of a run that held a read gives the
+    /// fixture's rows under its arm's header and the line of its held reads, so its sentences by body size are
+    /// the default run's word for word, and its first sentence is the default run's with the clause that the
+    /// held read is no row, that each form is of the rows alone and that none says the volume was idle. The
+    /// default run's first sentence holds no such clause.
+    #[test]
+    fn the_arrival_s_first_sentence_names_the_held_read_of_a_run_that_held_one() {
+        let (scratch, mut paths) = planted("raw-pair-held-arrival");
+        let plain = judged(&workload(), &paths[1], &paths[2], &reference(), false).unwrap();
+        paths[1] = scratch.0.join("held.samples");
+        fs::write(&paths[1], armed(Some((7, 2)), false)).unwrap();
+        let held = judged(&workload(), &paths[1], &paths[2], &reference(), false).unwrap();
+        // The held run's first note names its arm, ahead of the two notes on the files' rows.
+        assert_eq!((plain.notes.len(), held.notes.len()), (8, 9));
+        assert!(!plain.notes[2].contains("held"));
+        let clause = "; the run held one read in flight through the part, which is no row and stands in no \
+                      form, so each form is of the rows alone and none says that the volume was idle";
+        assert_eq!(held.notes[3], format!("{}{clause}", plain.notes[2]));
+        assert_eq!(held.notes[4..], plain.notes[3..]);
+    }
+
     /// A run whose wire's file holds no counting hit of the first class, where the volume's holds 472 counting
     /// reads of it, ends at status 0 with four lines on standard output: the three hit quantiles of the mix are
     /// not printed, and standard error names each with the class, the operations and both counts ahead of the
-    /// two sentences on the files' rows.
+    /// two sentences on the files' rows and the five of the arrival's form.
     #[test]
     fn a_run_leaves_out_the_lines_of_a_class_with_no_transport_and_names_it() {
         let (scratch, mut paths) = planted("raw-pair-bare");
@@ -742,7 +821,12 @@ mod on_files {
             sentences[..3],
             ["p50", "p90", "p99"].map(|row| format!("measure-raw-pair: hit-latency-{row}: {bare}"))
         );
-        assert_eq!(sentences.len(), 5);
+        assert_eq!(sentences.len(), 11);
+        assert!(
+            sentences[5..10]
+                .iter()
+                .all(|sentence| sentence.starts_with("measure-raw-pair: arrival: "))
+        );
     }
 
     /// Two files that were run by the plan the workload prints give the seven lines and the record. A file
@@ -848,6 +932,337 @@ mod on_files {
     /// The usage's text with each run of white space as one space.
     fn usage() -> String {
         USAGE.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
+    /// `lines` prints no line of record from a file whose writer linked a native install of another patch set
+    /// than its commit's. The fixture pair, whose headers each state one digest as the install's and as the
+    /// commit's, gives the seven lines and the record. With the header of the volume's file or of the wire's
+    /// changed in its two patch sets alone, the other file as it was, the run ends at status 1 with the file's
+    /// path, line 1 and the sentence on standard error, standard output unwritten and no record made. A header
+    /// that lacks `install_patches`, `commit_patches` or both, or holds the two in the other order, holds
+    /// other facts, and the sentence names the two members and what the file states of each. A header that
+    /// states two digests that differ, in either member, and one that states `null` for the install's are
+    /// refused with both values and their cause. A member of another form names no patch set: a digest in
+    /// capitals, of 63 digits or of 65, a number, which the sentence names by its digits, with a fraction
+    /// as well, a boolean, which it names by its word, an array and an object, which it names by their
+    /// kind, `null` for the commit's,
+    /// one text in capitals in both members, which are equal and no digest, and a text with a control byte
+    /// and a line feed, which the sentence names escaped, so a header's text writes no line of its own on
+    /// standard error. A pair whose two files each state one patch set, and two between them, is refused
+    /// with both paths and both digests, whichever of the two files states the other patch set. The usage
+    /// states the members and the refusals.
+    #[test]
+    fn lines_refuses_a_file_whose_writer_linked_another_patch_set_than_its_commit_s() {
+        let (scratch, paths) = planted("raw-pair-patches");
+        let record = scratch.0.join("record.json");
+        let (status, out, _) = recorded_run(&paths, &record);
+        assert_eq!((status, out), (0, printed()), "one patch set in both files");
+        fs::remove_file(&record).unwrap();
+        let text = |digest: &str| format!("\"{digest}\"");
+        let (held, other) = (text(PATCHES), text(&PATCHES.replace('9', "8")));
+        let (capitals, short) = (held.to_uppercase(), text(&PATCHES[1..]));
+        let long = text(&format!("{PATCHES}0"));
+        let installed = format!("\"install_patches\":{held},");
+        let committed = format!("\"commit_patches\":{held},");
+        let both = format!("{installed}{committed}");
+        let install = |value: &str| format!("\"install_patches\":{value},");
+        let commit = |value: &str| format!("\"commit_patches\":{value},");
+        let absent_member = "no member";
+        let causes = [
+            "its writer linked an install of another patch set than its commit's",
+            "the install its writer linked gave no patch set",
+            "a patch set is 64 lowercase hexadecimal digits, and the install's is null where the install gave \
+             none",
+        ];
+        // What stands in the header, what the row puts in its place, what the sentence says the file states
+        // of the install's patch set and of the commit's, and the cause, where the facts are the form's.
+        let rows: [(&str, String, [&str; 2], Option<&str>); 19] = [
+            (&installed, String::new(), [absent_member, &held], None),
+            (&committed, String::new(), [&held, absent_member], None),
+            (&both, String::new(), [absent_member, absent_member], None),
+            (
+                &both,
+                format!("{committed}{installed}"),
+                [&held, &held],
+                None,
+            ),
+            (
+                &installed,
+                install(&other),
+                [&other, &held],
+                Some(causes[0]),
+            ),
+            (&committed, commit(&other), [&held, &other], Some(causes[0])),
+            (
+                &installed,
+                install("null"),
+                ["null", &held],
+                Some(causes[1]),
+            ),
+            (
+                &installed,
+                install(&capitals),
+                [&capitals, &held],
+                Some(causes[2]),
+            ),
+            (
+                &installed,
+                install(&short),
+                [&short, &held],
+                Some(causes[2]),
+            ),
+            (&installed, install("7"), ["7", &held], Some(causes[2])),
+            (&installed, install(&long), [&long, &held], Some(causes[2])),
+            (&installed, install("1.5"), ["1.5", &held], Some(causes[2])),
+            (
+                &installed,
+                install("true"),
+                ["true", &held],
+                Some(causes[2]),
+            ),
+            (
+                &installed,
+                install("[]"),
+                ["an array", &held],
+                Some(causes[2]),
+            ),
+            (
+                &installed,
+                install("{}"),
+                ["an object", &held],
+                Some(causes[2]),
+            ),
+            (
+                &installed,
+                install(r#""o\u001bk\n""#),
+                [r#""o\u{1b}k\n""#, &held],
+                Some(causes[2]),
+            ),
+            (&committed, commit("null"), [&held, "null"], Some(causes[2])),
+            (
+                &both,
+                format!("{}{}", install("null"), commit("null")),
+                ["null", "null"],
+                Some(causes[2]),
+            ),
+            (
+                &both,
+                format!("{}{}", install(&capitals), commit(&capitals)),
+                [&capitals, &capitals],
+                Some(causes[2]),
+            ),
+        ];
+        let forms = [
+            (Which::Volume, "the volume's three, those of its arm"),
+            (Which::Wire, "the wire's datagram counts"),
+        ];
+        for (at, (which, form)) in [1, 2].into_iter().zip(forms) {
+            let whole = samples(which, 3);
+            for (from, to, [first, second], cause) in &rows {
+                assert!(whole.contains(*from), "{from}");
+                let mut changed = paths.clone();
+                changed[at] = scratch.0.join(format!("changed-{at}.samples"));
+                fs::write(&changed[at], whole.replacen(*from, to, 1)).unwrap();
+                let stated = format!("install_patches {first} and commit_patches {second}");
+                let sentence = match cause {
+                    Some(cause) => format!("states {stated}: {cause}"),
+                    None => format!(
+                        "holds other facts than {form}, install_patches, commit_patches and the digests of \
+                         its plan and its tape; it states {stated}"
+                    ),
+                };
+                let (status, out, err) = recorded_run(&changed, &record);
+                assert_eq!(
+                    (status, out.as_str()),
+                    (1, ""),
+                    "{to:?} in {:?}",
+                    changed[at]
+                );
+                assert_eq!(
+                    err,
+                    format!("measure-raw-pair: {:?}: line 1: {sentence}\n", changed[at])
+                );
+                assert!(absent(&record), "no record for a refused file");
+            }
+        }
+        // Each file states one patch set, and the pair two, whichever file states the other one.
+        let digest = &other[1..65];
+        for (at, which) in [(1, Which::Volume), (2, Which::Wire)] {
+            let mut pair = paths.clone();
+            pair[at] = scratch.0.join(format!("other-patches-{at}.samples"));
+            fs::write(&pair[at], samples(which, 3).replace(PATCHES, digest)).unwrap();
+            let (volume, wire) = match at {
+                1 => (digest, PATCHES),
+                _ => (PATCHES, digest),
+            };
+            let (status, out, err) = recorded_run(&pair, &record);
+            assert_eq!((status, out.as_str()), (1, ""));
+            assert_eq!(
+                err,
+                format!(
+                    "measure-raw-pair: {:?} states the patch set {volume} and {:?} the patch set {wire}\n",
+                    pair[1], pair[2]
+                )
+            );
+            assert!(absent(&record), "no record for a refused pair");
+        }
+        let usage = usage();
+        let members = "ahead of those two its facts state install_patches, the SHA-256 on the Patches line of \
+                       the build record of the native install that the file's writer linked, or null where \
+                       that install gave none, and commit_patches, the SHA-256 of the patch directory of \
+                       the checkout that writer was built in, each 64 lowercase hexadecimal digits, and the \
+                       two are one digest";
+        assert!(usage.contains(members), "the usage states the two members");
+        let refusals = "it refuses a file whose facts lack install_patches or commit_patches, state null for \
+                        install_patches, the mark of an install that gave no patch set, or state two digests \
+                        that differ, with exit 1, standard output empty and no record created, whichever of \
+                        the two files it is";
+        assert!(usage.contains(refusals), "the usage states the refusals");
+        let formed = "A member of another form than 64 lowercase hexadecimal digits is refused the same way, \
+                      also where both members hold one text.";
+        assert!(usage.contains(formed), "the usage states the members' form");
+        let paired = "It refuses a pair whose two files state two patch sets, with both paths and both \
+                      digests";
+        assert!(
+            usage.contains(paired),
+            "the usage states the pair's refusal"
+        );
+    }
+
+    /// `lines` holds a pair of samples files to the run's reference, and agreement of the two files with each
+    /// other is no fallback. The control: the fixture pair, whose files state the reference's commit and its
+    /// patch set in both members, gives the seven lines as before, the record with the reference as its last
+    /// member, and the reference in the last sentence on standard error. The same pair with another digest
+    /// in both members of both files, valid in every other respect, is refused with and without `--record`:
+    /// status 1, the sentence with both paths, the commit and the digest the files state and the
+    /// reference's commit and digest, no line and no record. So is a pair that states the reference's digest
+    /// under a reference of another commit. A run with no `--reference` is a usage fault, and a reference
+    /// that is absent, a directory, longer than its form or of another form ends at status 1 with the
+    /// reference's path, ahead of any line: a form with no line feed, a tab between its two words, capitals,
+    /// a commit of 39 or 41 digits, a digest of 63 digits or with a line feed inside, the two words in the
+    /// other order and no byte; a second line feed and a second space make the file longer than its form.
+    /// The usage states the flag, the form, who makes the reference and what it does not show.
+    #[test]
+    fn lines_refuses_agreeing_pair_for_wrong_patch_set_at_named_commit() {
+        let (scratch, paths) = planted("raw-pair-reference");
+        let (record, reference) = (scratch.0.join("record.json"), scratch.0.join("reference"));
+        let named = format!("reference: the commit {COMMIT} with the patch set {PATCHES}");
+        let (status, out, err) = recorded_run(&paths, &record);
+        assert_eq!(
+            (status, out),
+            (0, printed()),
+            "the pair meets its reference"
+        );
+        assert!(
+            err.ends_with(&format!("measure-raw-pair: {named}\n")),
+            "{err}"
+        );
+        let member =
+            format!(",\"reference\":{{\"commit\":\"{COMMIT}\",\"patches\":\"{PATCHES}\"}}}}\n");
+        assert!(fs::read_to_string(&record).unwrap().ends_with(&member));
+        fs::remove_file(&record).unwrap();
+        // Both files state one other digest in both members: they agree with each other.
+        let other = PATCHES.replace('9', "8");
+        let mut pair = paths.clone();
+        for (at, which) in [(1, Which::Volume), (2, Which::Wire)] {
+            pair[at] = scratch.0.join(format!("agreeing-{at}.samples"));
+            fs::write(&pair[at], samples(which, 3).replace(PATCHES, &other)).unwrap();
+        }
+        let refused = |stated: &str, expected: &str, patches: &str| {
+            format!(
+                "{:?} and {:?} name the commit {COMMIT} and state the patch set {stated}, and the reference \
+                 names the commit {expected} with the patch set {patches}",
+                pair[1], pair[2]
+            )
+        };
+        let sentence = refused(&other, COMMIT, PATCHES);
+        let (status, out, err) = recorded_run(&pair, &record);
+        assert_eq!((status, out.as_str()), (1, ""));
+        assert_eq!(err, format!("measure-raw-pair: {sentence}\n"));
+        assert!(
+            absent(&record),
+            "no record for a pair its reference refuses"
+        );
+        let unrecorded = decided("linux", "aarch64", &lines(&pair, None));
+        assert_eq!(unrecorded, Err((1, sentence)), "with no record asked");
+        // The files' digest under a reference of another commit.
+        let elsewhere = COMMIT.replace('0', "f");
+        fs::write(&reference, stated(&elsewhere, &other)).unwrap();
+        let (status, out, err) = recorded_run(&pair, &record);
+        assert_eq!((status, out.as_str()), (1, ""));
+        let sentence = refused(&other, &elsewhere, &other);
+        assert_eq!(err, format!("measure-raw-pair: {sentence}\n"));
+        assert!(absent(&record), "no record for a pair of another commit");
+        // No reference: the flag left out, and a path that names no file, a directory or another form.
+        let mut flagless = lines(&paths, Some(&record));
+        let at = flagless.iter().position(|word| word == "--reference");
+        flagless.drain(at.expect("the flag")..at.unwrap() + 2);
+        let fault = decided("linux", "aarch64", &flagless).unwrap_err();
+        assert!(
+            fault.0 == 2 && fault.1.contains("--reference is missing"),
+            "{fault:?}"
+        );
+        let form = "holds no reference: one line of a commit of 40 lowercase hexadecimal digits, one space and \
+                    a patch set's digest of 64 lowercase hexadecimal digits";
+        let good = stated(COMMIT, PATCHES);
+        let broken = format!("{}\n{}", &PATCHES[..31], &PATCHES[32..]);
+        let forms = [
+            good.trim_end().to_owned(),
+            good.replace(' ', "\t"),
+            good.to_uppercase(),
+            stated(&COMMIT[1..], PATCHES),
+            stated(&format!("{COMMIT}0"), &PATCHES[1..]),
+            stated(COMMIT, &PATCHES[1..]),
+            stated(COMMIT, &broken),
+            stated(PATCHES, COMMIT),
+            String::new(),
+        ];
+        let unread = |cause: &str| {
+            let (status, out, err) = recorded_run(&paths, &record);
+            assert_eq!((status, out.as_str()), (1, ""), "{cause}");
+            let opening = format!("measure-raw-pair: {reference:?}: ");
+            assert!(
+                err.starts_with(&opening) && err.lines().count() == 1,
+                "{err}"
+            );
+            assert!(err[opening.len()..].starts_with(cause), "{err}");
+            assert!(absent(&record), "no record with no reference: {cause}");
+        };
+        for text in forms {
+            fs::write(&reference, &text).unwrap();
+            unread(form);
+        }
+        for longer in [format!("{good}\n"), good.replace(' ', "  ")] {
+            fs::write(&reference, longer).unwrap();
+            unread("the file is longer than 106 bytes");
+        }
+        fs::remove_file(&reference).unwrap();
+        unread("No such file or directory");
+        fs::create_dir(&reference).unwrap();
+        unread("the path names no regular file");
+        let usage = usage();
+        for passage in [
+            "measure-raw-pair lines --workload FILE --volume FILE --wire FILE --reference FILE [--record \
+             FILE]",
+            "--reference FILE is required. FILE holds one line of 106 bytes and no other byte: a commit of 40 \
+             lowercase hexadecimal digits, one space, the SHA-256 of that commit's patch set, 64 lowercase \
+             hexadecimal digits, and a line feed.",
+            "a pair of samples files that names another commit than the reference's or states another patch \
+             set than its digest, also where the two files agree with each other",
+            "The digest of a reference is taken from the commit's objects, ahead of the samples and never \
+             from the files of a build tree",
+            "git --no-replace-objects ls-tree COMMIT crates/spdk-sys/native/patches/ lists the commit's \
+             patches, each line as 100644 blob, an object's id and the path",
+            "git --no-replace-objects cat-file blob ID writes each object's bytes into a file of its name \
+             under NEW/crates/spdk-sys/native/patches, for a new directory NEW",
+            "bash scripts/tool.sh native-install patches NEW/crates/spdk-sys/native then prints the digest",
+            "An entry that is listed otherwise, a link or a directory among them, has no reference by this \
+             recipe, which reads no attribute, no replacement object and no file of a work tree",
+            "The tool checks no signature: a reference is as good as the party that wrote it",
+            "in the record's last member, reference, an object of commit and patches",
+        ] {
+            assert!(usage.contains(passage), "the usage states: {passage}");
+        }
     }
 
     /// `lines` ends at status 1 at a volume's file whose objects in flight take more commands than the queue

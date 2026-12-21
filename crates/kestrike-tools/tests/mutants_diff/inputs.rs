@@ -197,10 +197,9 @@ fn each_rejected_input_exits_2_without_a_report_or_a_build() {
     fs::set_permissions(open_entry.join(".cargo"), fs::Permissions::from_mode(0o777))
         .expect("shared");
     let pinless = CONFIG.replace("# Tool pin: cargo-mutants 27.1.0\n", "");
-    // The tool names a refused directory by its resolved path, which differs from the fixture's own
-    // where a symbolic link stands on the way to the scratch directory.
-    let state = fs::canonicalize(&fx.state).expect("the state directory resolves");
-    let shown = |name: &str| state.join(name).display().to_string();
+    // The tool names a refused directory by its resolved path, which the fixture's own is: its
+    // state directory stands under the resolved scratch root.
+    let shown = |name: &str| fx.state.join(name).display().to_string();
     type Setup<'a> = Option<Box<dyn Fn() + 'a>>;
     type Row<'a> = (
         &'a str,

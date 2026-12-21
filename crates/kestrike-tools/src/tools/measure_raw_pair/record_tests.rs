@@ -1,17 +1,23 @@
 //! The record's cases: one JSON object with both headers and each part's figures, read back with the measure
 //! reader and compared with the fixture's layout.
 
-use super::text;
 use crate::measure::reader::{Value, parse};
+use crate::measure::workload::Workload;
 use crate::tools::measure_raw_pair::derive::derive;
 use crate::tools::measure_raw_pair::derive::tests::{
     COUNTS, above_figures, doubled, doubled_of, failed, fill_medians, hit_part_lost, lasting,
     lossy, lost, nearest, waited,
 };
 use crate::tools::measure_raw_pair::raw::tests::{
-    armed, drained, read, read_for, samples, samples_at, taped, workload, workload_at,
+    COMMIT, PATCHES, UNASKED, armed, drained, paged, read, read_for, samples, samples_at, silent,
+    taped, workload, workload_at,
 };
 use crate::tools::measure_raw_pair::raw::{Raw, Which};
+
+/// The record of the two files under the fixture's reference: the fixture headers' commit and patch set.
+fn text(workload: &Workload, volume: &Raw, wire: &Raw) -> String {
+    super::text(workload, volume, wire, (COMMIT, PATCHES))
+}
 
 fn member<'v>(value: &'v Value, key: &str) -> &'v Value {
     let Value::Object(members) = value else {
@@ -116,6 +122,16 @@ fn the_record_holds_both_headers_and_each_part_s_figures() {
         record.ends_with("}\n") && record.lines().count() == 1,
         "one line"
     );
+    // The reference is the record's last member, behind the three it held before.
+    let reference =
+        format!(",\"reference\":{{\"commit\":\"{COMMIT}\",\"patches\":\"{PATCHES}\"}}}}\n");
+    assert!(record.starts_with("{\"kind\":\"io2\",\"volume\":{") && record.ends_with(&reference));
+    let other = super::text(&workload(), &volume, &wire, (PATCHES, COMMIT));
+    let (body, swapped) = (
+        record.strip_suffix(&reference),
+        other.len() - reference.len(),
+    );
+    assert_eq!(body, Some(&other[..swapped]), "no other member moves");
     let value = parse(record.as_bytes()).expect("the record is one JSON value");
     assert_eq!(member(&value, "kind"), &Value::Text("io2".to_owned()));
     let (device, transport) = (member(&value, "volume"), member(&value, "wire"));
@@ -515,7 +531,7 @@ fn the_record_names_the_arm_of_the_volume_s_run() {
     assert_eq!(text(&workload(), &holding, &wire), named);
     let reads = read(Which::Volume, &armed(None, true)).unwrap();
     let record = text(&workload(), &reads, &wire);
-    assert!(record.contains(&format!("{large}\"reads_only\":true,\"plan_sha256\"")));
+    assert!(record.contains(&format!("{large}\"reads_only\":true,\"install_patches\"")));
     let ((volume, _), (whole, _)) = (recorded(&reads, &wire), recorded(&default, &wire));
     assert_eq!(
         parts(&volume)[1..],
@@ -526,4 +542,71 @@ fn the_record_names_the_arm_of_the_volume_s_run() {
     assert_eq!(reads_of(&volume), reads_of(&whole));
     let none = held([Some(0), Some(0), None, None, None, None]);
     assert_eq!(figures(&volume, 0, "write", "error"), none);
+}
+
+/// Each part of the volume holds its two readings of the statistics page, `page_open` and `page_close`,
+/// behind its other members and ahead of its operations, and no part of the wire holds either. For a file
+/// that holds no page line each of the ten members states that, in the failed form. For a file with both
+/// readings at every part the record is that record with each pair of members replaced by the part's own: the
+/// stamps of the fixture's page lines, 6 and 5 microseconds ahead of the part's begin and 1 and 2 behind its
+/// end, the sequence numbers 1 to 10 in the file's order, the counters with reads and writes apart, the four
+/// exceeded times and each histogram's bins, with no member for a queue length and none that is a difference
+/// of two readings. For a file whose first reading did not return each member holds its reason, and each part
+/// behind the first holds its look as `page_look` behind them.
+#[test]
+fn each_part_of_the_volume_holds_its_readings_of_the_statistics_page() {
+    let (bare, wire) = fixture();
+    let plain = text(&workload(), &bare, &wire);
+    let unheld = r#""page_open":{"failed":"the file holds no page line"},"page_close":{"failed":"the file holds no page line"},"ops":"#;
+    assert_eq!(plain.matches(unheld).count(), 5);
+    let (volume, transport) = plain.split_once(",\"wire\":").unwrap();
+    assert_eq!(volume.matches("\"page_").count(), 10);
+    assert!(!transport.contains("page"));
+    let spans = [
+        (1000, 6_021_000),
+        (6_021_010, 7_021_010),
+        (7_021_020, 8_021_020),
+        (8_021_030, 9_021_030),
+        (9_021_040, 10_021_040),
+    ];
+    let page = |asked_us: u64, sequence: usize| {
+        format!(
+            r#"{{"asked_us":{asked_us},"returned_us":{},"sequence":{sequence},"read":{{"ops":11,"bytes":13,"time_us":15}},"write":{{"ops":12,"bytes":14,"time_us":16}},"exceeded":{{"volume_iops_us":17,"volume_throughput_us":18,"instance_iops_us":19,"instance_throughput_us":20}},"read_latency":[[0,128,5],[128,256,7]],"write_latency":[[256,512,9]]}}"#,
+            asked_us + 1
+        )
+    };
+    let mut expected = plain.clone();
+    for (place, (begin_us, end_us)) in spans.into_iter().enumerate() {
+        let members = format!(
+            "\"page_open\":{},\"page_close\":{},\"ops\":",
+            page(begin_us - 6, 2 * place + 1),
+            page(end_us + 1, 2 * place + 2)
+        );
+        expected = expected.replacen(unheld, &members, 1);
+    }
+    let held = read(Which::Volume, &paged(&samples(Which::Volume, 3))).unwrap();
+    assert_eq!(text(&workload(), &held, &wire), expected);
+    let unanswered = "the reading asked at 994 did not return inside 1000000 microseconds";
+    let words = ["not ended", "ended", "ended", "ended"];
+    let quiet = silent(&samples(Which::Volume, 3), unanswered, words);
+    let quiet = read(Which::Volume, &quiet).unwrap();
+    let mut expected = plain.clone();
+    for (place, (begin_us, _)) in spans.into_iter().enumerate() {
+        let (open, look) = match place {
+            0 => (unanswered, String::new()),
+            _ => (
+                UNASKED,
+                format!(
+                    "\"page_look\":{{\"at_us\":{},\"command\":\"{}\"}},",
+                    begin_us - 3,
+                    words[place - 1]
+                ),
+            ),
+        };
+        let members = format!(
+            "\"page_open\":{{\"failed\":\"{open}\"}},\"page_close\":{{\"failed\":\"{UNASKED}\"}},{look}\"ops\":"
+        );
+        expected = expected.replacen(unheld, &members, 1);
+    }
+    assert_eq!(text(&workload(), &quiet, &wire), expected);
 }

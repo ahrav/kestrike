@@ -359,7 +359,7 @@ A refusal starts no request and issues no ticket. It changes nothing but the cou
 
 Behind a stop the same rows hold, a pending request being ended first.
 
-`wait` does not spin ahead of its sleep. A ticket whose completion is already published returns at once, with no sleep. Otherwise the caller's thread sleeps until the completion or the deadline and is woken there, so a completion it slept for costs one wake of the caller's thread. A caller held to the product's latency polls `take`.
+`wait` does not spin ahead of its sleep. A ticket whose completion is already published returns at once, with no sleep. Otherwise the caller's thread sleeps until the completion or the deadline and is woken there, so a completion it slept for costs one wake of the caller's thread. A wait can also be woken by a signal that an earlier request of its entry left behind, and by more than one; each time it reads its own request again, and it sleeps again only while that request is pending ahead of its deadline. A caller held to the product's latency polls `take`.
 
 Neither `Submitted` nor `admitted_us` orders effects across tickets. A service waits for a read's completion before it submits a purge that depends on that read, and for `Acknowledged` before it submits a read that depends on the removal.
 

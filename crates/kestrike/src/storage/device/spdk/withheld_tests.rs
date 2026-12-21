@@ -899,32 +899,32 @@ fn a_statistics_poll_holds_every_accepted_namespace_fact_and_keeps_the_handle_it
     type Change = fn(&mut Script);
     let rows: [(&str, &str, Change, bool); 6] = [
         (
-            "0000:b8:11.0",
+            "0000:ba:01.0",
             "a metadata size",
             |script| script.facts.as_mut().unwrap().metadata_size = 8,
             false,
         ),
         (
-            "0000:b8:12.0",
+            "0000:ba:02.0",
             "a protection type",
             |script| script.facts.as_mut().unwrap().protection_type = 1,
             false,
         ),
         (
-            "0000:b8:13.0",
+            "0000:ba:03.0",
             "an inactive namespace",
             |script| script.facts.as_mut().unwrap().active = false,
             false,
         ),
         (
-            "0000:b8:14.0",
+            "0000:ba:04.0",
             "another queue size",
             |script| script.facts.as_mut().unwrap().max_queue_size /= 2,
             false,
         ),
-        ("0000:b8:15.0", "no change", |_| {}, true),
+        ("0000:ba:05.0", "no change", |_| {}, true),
         (
-            "0000:b8:17.0",
+            "0000:ba:06.0",
             "the count of used blocks alone",
             |script| script.namespace_data.as_mut().unwrap().nuse += 8,
             true,
