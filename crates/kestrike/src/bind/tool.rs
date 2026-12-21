@@ -138,6 +138,8 @@ use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::process::{Child, ChildStdin, ExitStatus};
 use std::time::{Duration, Instant};
 
+use super::descriptor;
+
 /// The envelope one tool run stays inside.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Limits {
@@ -989,9 +991,7 @@ fn blocked(error: &io::Error) -> bool {
     )
 }
 
-/// Waits up to `left` for any of `fds` to be ready for its event, and
-/// returns which are ready; a closed or failed descriptor counts as ready,
-/// so its next read or write reports it, and an absent one never is.
+/// [`descriptor::poll`] over `fds` for up to `left`: which of them are ready for their events.
 ///
 /// # Errors
 ///
@@ -1004,26 +1004,7 @@ fn poll<const N: usize>(
     if let Some(errno) = refused_poll() {
         return Err(io::Error::from_raw_os_error(errno));
     }
-    let mut polled = fds.map(|(fd, events)| libc::pollfd {
-        fd: fd.unwrap_or(-1),
-        events,
-        revents: 0,
-    });
-    let millis = libc::c_int::try_from(left.as_millis().max(1)).unwrap_or(libc::c_int::MAX);
-    // SAFETY: `polled` is an initialized array of `N` `pollfd` records that
-    // outlives the call, and `poll` writes only their `revents`. Each
-    // nonnegative descriptor is owned by the `Input`, a `Pipe` or an
-    // `OwnedFd` the caller holds across the call; `poll` skips a negative
-    // one.
-    let count = unsafe { libc::poll(polled.as_mut_ptr(), polled.len() as libc::nfds_t, millis) };
-    if count < 0 {
-        let error = io::Error::last_os_error();
-        return match error.kind() {
-            io::ErrorKind::Interrupted => Ok([false; N]),
-            _ => Err(error),
-        };
-    }
-    Ok(polled.map(|fd| fd.fd >= 0 && fd.revents != 0))
+    descriptor::poll(fds, left)
 }
 
 /// `confirm` calls [`pidfd`], then performs one nonblocking wait by PID.
@@ -1134,11 +1115,11 @@ pub(super) fn pidfd(child: &Child) -> io::Result<OwnedFd> {
     opened
 }
 
-/// `signal` sends `SIGKILL` to the process that `descriptor` names. Success
-/// means the kernel accepted the signal. [`wait`] observes the process's
-/// exit and reaps it. The send by PID is [`kill_by_pid`].
-/// `pidfd_send_signal` needs Linux 5.1 or later, below the 5.3 that
-/// `pidfd_open` needs.
+/// `signal` sends `SIGKILL` to the process that `descriptor` names, through
+/// [`descriptor::signal`]. Success means the kernel accepted the signal.
+/// [`wait`] observes the process's exit and reaps it. The send by PID is
+/// [`kill_by_pid`]. `pidfd_send_signal` needs Linux 5.1 or later, below the
+/// 5.3 that `pidfd_open` needs.
 ///
 /// # Errors
 ///
@@ -1146,27 +1127,7 @@ pub(super) fn pidfd(child: &Child) -> io::Result<OwnedFd> {
 pub(super) fn signal(descriptor: &OwnedFd) -> io::Result<()> {
     #[cfg(test)]
     record(Act::Signal(By::Descriptor));
-    // SAFETY: `pidfd_send_signal` takes each argument by value: the
-    // descriptor, the signal, a null `info` pointer, which it reads as
-    // absent, and zero flags. The borrow keeps `descriptor` open across the
-    // call, and the signal goes to the process `descriptor` names.
-    let sent = unsafe {
-        raw(
-            libc::SYS_pidfd_send_signal,
-            [
-                Word::from(descriptor.as_raw_fd()),
-                Word::from(libc::SIGKILL),
-                0,
-                0,
-                0,
-                0,
-            ],
-        )
-    };
-    if sent < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
+    descriptor::signal(descriptor, libc::SIGKILL)
 }
 
 fn wait(
@@ -1195,63 +1156,18 @@ fn wait(
     waited
 }
 
+/// One wait for `child`'s exit: through `descriptor` where the runner holds
+/// one ([`descriptor::wait`]), and by the tool's PID where it holds none,
+/// the path that is this runner's alone.
 fn exited(
     child: &Child,
     descriptor: Option<&OwnedFd>,
     block: bool,
 ) -> io::Result<Option<ExitStatus>> {
-    let options = if block {
-        libc::WEXITED
-    } else {
-        libc::WEXITED | libc::WNOHANG
-    };
-    let (kind, id) = match descriptor {
-        Some(descriptor) => (
-            libc::P_PIDFD,
-            libc::id_t::try_from(descriptor.as_raw_fd()).map_err(io::Error::other)?,
-        ),
-        None => (libc::P_PID, child.id()),
-    };
-    loop {
-        let mut info = std::mem::MaybeUninit::<libc::siginfo_t>::zeroed();
-        // SAFETY: `info` is a zeroed `siginfo_t` that outlives the call, and
-        // `waitid` writes only to it. A descriptor in `id` is one the caller
-        // owns across the call.
-        let waited = unsafe { libc::waitid(kind, id, info.as_mut_ptr(), options) };
-        if waited < 0 {
-            let error = io::Error::last_os_error();
-            if block && error.raw_os_error() == Some(libc::EINTR) {
-                continue;
-            }
-            return Err(error);
-        }
-        // SAFETY: `info` was zeroed, and `waitid` filled it or left it so.
-        let info = unsafe { info.assume_init() };
-        // SAFETY: a `waitid` for `WEXITED` writes the child fields of the
-        // record, and a zero `si_pid` shows that no child had a report.
-        let (pid, status) = unsafe { (info.si_pid(), info.si_status()) };
-        if pid == 0 {
-            return Ok(None);
-        }
-        match exit_status(info.si_code, status) {
-            Some(status) => return Ok(Some(status)),
-            None if block => {}
-            None => return Ok(None),
-        }
+    match descriptor {
+        Some(descriptor) => descriptor::wait(descriptor, block),
+        None => descriptor::waited(libc::P_PID, child.id(), block),
     }
-}
-
-/// `exit_status` converts `waitid` child status fields to the Unix wait
-/// status encoding; `None` for a stop, trace or continue report.
-fn exit_status(code: libc::c_int, status: libc::c_int) -> Option<ExitStatus> {
-    use std::os::unix::process::ExitStatusExt;
-    let raw = match code {
-        libc::CLD_EXITED => status << 8,
-        libc::CLD_KILLED => status,
-        libc::CLD_DUMPED => status | 0x80,
-        _ => return None,
-    };
-    Some(ExitStatus::from_raw(raw))
 }
 
 /// Whether the kernel keeps each exited child of this process until a wait
