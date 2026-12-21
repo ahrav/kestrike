@@ -27,7 +27,6 @@ use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
 use kestrike_tools::hit_gate::draw;
-use sha2::{Digest as _, Sha256};
 
 use crate::hit_gate::{LIMIT as OUTPUT_BYTES, sized};
 use crate::paths::tests::Scratch;
@@ -277,10 +276,13 @@ fn words<'a>(words: &[&'a str], paths: &[&'a Path]) -> Vec<&'a OsStr> {
 /// dry run come from the binary's own `measure-tape tape` and `measure-drive plan`, and the
 /// record is the one `measure-pair` writes for the dry run's samples file. The case writes the
 /// workload file, the tape and the plan itself, and fails ahead of each where the test
-/// process's soft file size limit is below that file's length.
+/// process's soft file size limit is below that file's length. The mask alone decides the
+/// modes: the case clears the default access list of its scratch directory, which a new file
+/// would take its bits from in the mask's place.
 #[test]
 fn a_samples_file_and_a_record_created_under_a_mask_of_000_hold_no_bit_outside_0644() {
     let scratch = Scratch::within(scratch_root(), "measure-pair");
+    crate::pre_push_checks::row_place::clear_default_list(&scratch.0);
     let at = |name: &str| scratch.0.join(name);
     let (workload, plan, tape) = (at("workload.json"), at("plan.txt"), at("tape.jsonl"));
     let (samples, record, witness) = (at("samples.jsonl"), at("record.json"), at("witness"));
@@ -307,13 +309,11 @@ fn a_samples_file_and_a_record_created_under_a_mask_of_000_hold_no_bit_outside_0
     let printed = unmasked(&witness, &dry);
     let held = mode(&samples);
     assert_eq!(held & !0o644, 0, "the samples file's mode {held:o}");
-    // The dry run prints one line and nothing else: the SHA-256 of the file it closed, here by
-    // another implementation of the digest than the tool's own.
+    // The dry run prints one line and nothing else: the SHA-256 of the bytes it wrote, here by
+    // the tools crate's own SHA-256, another implementation than the library the dry run
+    // hashes its bytes with.
     let bytes = fs::read(&samples).expect("the samples file reads");
-    let digest: String = Sha256::digest(&bytes)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
+    let digest = kestrike_tools::measure::sha256::hex(&bytes);
     assert_eq!(printed, format!("samples_sha256 {digest}\n"));
 
     let mut lines = vec![OsStr::new("measure-pair"), OsStr::new("lines")];
