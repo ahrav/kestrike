@@ -1,5 +1,6 @@
 //! When a bring-up stops before `Live`, [`decide`] evaluates the load's [`Account`]. On [`Verdict::Drop`],
-//! [`fall_back`] calls [`Client::drop_checkpoint`] with the refused checkpoint its caller hands it.
+//! [`fall_back`] calls [`Client::drop_checkpoint`] at most once, with the refused checkpoint its caller hands it,
+//! and calls no writer for a caller that hands none.
 
 use super::exit::Exit;
 use super::gate::HostGate;
@@ -121,8 +122,8 @@ pub fn identity(record: &ShardRecord, format: Option<FormatId>) -> bool {
 }
 
 /// `fall_back` takes the shard read stored in `unbrought`, so a second call on the same `unbrought` finds none.
-/// It uses the verdict stored in [`Unbrought::verdict`] and calls no [`decide`]. A [`Verdict::Drop`] issues one
-/// [`Client::drop_checkpoint`] call conditioned on that read's version. That call requires an owner in custody,
+/// It uses the verdict stored in [`Unbrought::verdict`] and calls no [`decide`]. A [`Verdict::Drop`] issues at most
+/// one [`Client::drop_checkpoint`] call conditioned on that read's version. That call requires an owner in custody,
 /// [`Exit::Held`] at the owner's tenure, and a stored read that names a checkpoint under the owner's shard, active
 /// volume and `(g, owner, E)`; every other input, and an `unbrought` with no verdict, returns [`Fallback::Kept`]. A
 /// drop whose `Client::drop_checkpoint` call returns `Ok` or `Err(StoreError::Log)` records the refusal, the cause
@@ -131,10 +132,11 @@ pub fn identity(record: &ShardRecord, format: Option<FormatId>) -> bool {
 /// `Err(StoreError::Log)` reports that the client's log write failed after that adoption.
 ///
 /// `refused` is the caller's value: the checkpoint the bring-up's load was given, from a source other than the
-/// stored read, and `None` for a load that was given none. The drop clears that checkpoint alone: where the
-/// stored read names another checkpoint, and where `refused` is `None`, a drop that would be issued returns
-/// [`Fallback::Refused`] with [`Stale::Target`] before any store request, and the record keeps the checkpoint
-/// it names.
+/// stored read, and `None` for a load that was given none. The drop clears that checkpoint alone. Where `refused`
+/// is `None`, a drop that would be issued calls no writer and returns [`Fallback::Refused`] with
+/// [`Stale::Target`]. Where the stored read names another checkpoint than `refused`, the writer refuses the drop
+/// ahead of its write, with [`Stale::Target`] on a client it admits. Neither refusal makes a store request, and
+/// the record keeps the checkpoint it names.
 pub fn fall_back<'a, P, D, T, S, L>(
     gate: &HostGate,
     unbrought: &mut Unbrought<'_, 'a, '_, P, D, T>,
@@ -152,8 +154,8 @@ where
     let (decided, withheld) = unbrought.attempt();
     let fallen = match &mut unbrought.custody {
         Custody::Owner(owner) => {
-            let handed = (client, recovery);
-            fall_back_owner(gate, owner, &unbrought.exit, decided, refused, handed)
+            let clearing = (client, recovery);
+            fall_back_owner(gate, owner, &unbrought.exit, decided, refused, clearing)
         }
         Custody::Driver { .. } | Custody::Volume { .. } => Fallback::Kept,
     };

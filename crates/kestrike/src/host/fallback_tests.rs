@@ -1027,40 +1027,58 @@ fn negative_control_a_drop_that_conditions_on_a_fresh_read_clears_a_record_moved
 /// the checkpoint the read names in its slot, its session, its capture or its unit count, ends
 /// `Refused(Stale(Target))`: the store receives no request, the record stands as it stood and the held final
 /// status comes back for the supervisor's hand-over. The caller that hands the checkpoint its tenure's warm source
-/// named clears it with one request. Behind either end a client reopened from the restart's log still refuses, on
-/// its first read, a record that names an older checkpoint.
+/// named clears it with one request, and stands in the table as a row beside the refusals. Behind either end a
+/// client reopened from the restart's log still refuses, on its first read, a record that names an older
+/// checkpoint.
 #[test]
 fn the_fallback_clears_the_callers_checkpoint_alone_and_refuses_another_before_any_request() {
     use crate::failover::retire::Stale;
     use crate::storage::store::Regression;
-    let others = |named: NamedCheckpoint| {
-        let (slot, session) = (named.slot + 1, named.session + 2);
-        let (capture, units) = (named.capture + 1, named.units + 1);
-        [
-            ("no value", None),
-            ("another slot", Some(NamedCheckpoint { slot, ..named })),
-            (
-                "another session",
-                Some(NamedCheckpoint { session, ..named }),
-            ),
-            (
-                "another capture",
-                Some(NamedCheckpoint { capture, ..named }),
-            ),
-            (
-                "another unit count",
-                Some(NamedCheckpoint { units, ..named }),
-            ),
-        ]
-    };
+    // What the caller hands, as an edit of the checkpoint its tenure's warm source named, and whether the
+    // fallback clears it.
+    type Handed = fn(NamedCheckpoint) -> Option<NamedCheckpoint>;
+    let rows: [(&str, Handed, bool); 6] = [
+        ("no value", |_| None, false),
+        (
+            "another slot",
+            |named| {
+                let slot = named.slot + 1;
+                Some(NamedCheckpoint { slot, ..named })
+            },
+            false,
+        ),
+        (
+            "another session",
+            |named| {
+                let session = named.session + 2;
+                Some(NamedCheckpoint { session, ..named })
+            },
+            false,
+        ),
+        (
+            "another capture",
+            |named| {
+                let capture = named.capture + 1;
+                Some(NamedCheckpoint { capture, ..named })
+            },
+            false,
+        ),
+        (
+            "another unit count",
+            |named| {
+                let units = named.units + 1;
+                Some(NamedCheckpoint { units, ..named })
+            },
+            false,
+        ),
+        ("the warm source's checkpoint", Some, true),
+    ];
     let shard = crate::storage::store_tests::shard();
-    // The requests of the shard record the store received, reads among them, and its writes of every key.
-    let asked = |store: &Shared| {
-        let store = store.0.borrow();
-        (store.requests(&Key::Shard(shard)), store.received())
-    };
+    // The requests the store received on every key that holds a version, reads among them, and its writes of
+    // every key.
+    let asked = |store: &Shared| (asked_of_every_key(store), store.0.borrow().received());
     let floor = Err(StoreError::Regression(Regression::Checkpoint(shard)));
-    for row in 0..=5 {
+    for (row, handed, clears) in rows {
         let (store, media, _) = warm_volume_with(true);
         let registry = own_holds();
         let gate = HostGate::qualified();
@@ -1092,8 +1110,8 @@ fn the_fallback_clears_the_callers_checkpoint_alone_and_refuses_another_before_a
                 let record = shard_now(&store);
                 let status = &mut { crate::failover::report::RecoveryStatus::NO_ATTEMPT };
                 let at = asked(&store);
-                let Some((other, handed)) = others(named).get(row).copied() else {
-                    let fallen = fall_back(&gate, unbrought, logged, given, status);
+                let fallen = fall_back(&gate, unbrought, logged, given.and_then(handed), status);
+                if clears {
                     assert!(matches!(fallen, Fallback::Dropped(_)), "{fallen:?}");
                     assert_eq!(
                         asked(&store),
@@ -1106,29 +1124,31 @@ fn the_fallback_clears_the_callers_checkpoint_alone_and_refuses_another_before_a
                         "a clear releases no status"
                     );
                     return;
-                };
-                let fallen = fall_back(&gate, unbrought, logged, handed, status);
+                }
                 let refused = Fallback::Refused(StoreError::Stale(Stale::Target));
-                assert_eq!(fallen, refused, "{other}");
-                assert_eq!(asked(&store), at, "{other}: the store received no request");
-                assert_eq!(shard_now(&store), record, "{other}: the record as it stood");
+                assert_eq!(fallen, refused, "{row}");
+                assert_eq!(asked(&store), at, "{row}: the store received no request");
+                assert_eq!(shard_now(&store), record, "{row}: the record as it stood");
                 let released = unbrought.unpublished.is_some();
-                assert!(released, "{other}: the held status comes back");
+                assert!(released, "{row}: the held status comes back");
             },
         );
         drop(restarting);
         let floored = an_older_checkpoint_at_the_next_version_reads(&store, &log, named);
-        assert_eq!(
-            floored, floor,
-            "row {row}: the reopened log keeps the floor"
-        );
+        assert_eq!(floored, floor, "{row}: the reopened log keeps the floor");
     }
+}
+
+/// The requests `store` received on every key that holds a version, reads among them.
+fn asked_of_every_key(store: &Shared) -> u64 {
+    let store = store.0.borrow();
+    store.keys().map(|key| store.requests(key)).sum()
 }
 
 /// What [`a_renamed_read_falls_back`] saw of its one fallback.
 struct Renamed {
     fallen: Fallback,
-    /// The requests of the shard record the store received in the call.
+    /// The requests the store received in the call, on every key that holds a version.
     asked: u64,
     /// The checkpoint the tenure's written read named.
     renamed: Option<NamedCheckpoint>,
@@ -1152,7 +1172,6 @@ fn a_renamed_read_falls_back(from_read: bool) -> Renamed {
         }),
         ..record
     };
-    let key = Key::Shard(crate::storage::store_tests::shard());
     let (store, media, _) = warm_volume_with(true);
     let registry = own_holds();
     let gate = HostGate::qualified();
@@ -1189,9 +1208,9 @@ fn a_renamed_read_falls_back(from_read: bool) -> Renamed {
         let handed = if from_read { renamed } else { given };
         let status = &mut { crate::failover::report::RecoveryStatus::NO_ATTEMPT };
         let falling = &mut client(&store);
-        let at = store.0.borrow().requests(&key);
+        let at = asked_of_every_key(&store);
         let fallen = fall_back(&gate, unbrought, falling, handed, status);
-        let asked = store.0.borrow().requests(&key) - at;
+        let asked = asked_of_every_key(&store) - at;
         Renamed {
             fallen,
             asked,

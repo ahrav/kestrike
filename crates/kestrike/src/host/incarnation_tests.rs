@@ -2479,14 +2479,24 @@ fn settle_ends_unwound_where_the_last_driver_call_of_its_release_unwinds() {
 /// [`settle`] hands the fallback the checkpoint its caller gave it and none of its own. A stepped caller reads the
 /// checkpoint its tenure's warm source names ahead of the bring-up, as [`incarnate`] does. Behind a bring-up held
 /// on a refused warm load, the settlement that is handed that checkpoint commits its one clear and hands no
-/// status over; the settlement that is handed another checkpoint is refused before any store request, the record
-/// keeps its checkpoint, and the held final status, which the bring-up retained under its verdict of drop,
-/// reaches the cell.
+/// status over; the settlement that is handed another checkpoint, and the one that is handed none, is refused
+/// before any store request, the record keeps its checkpoint, and the held final status, which the bring-up
+/// retained under its verdict of drop, reaches the cell.
 #[test]
 fn settle_hands_the_fallback_the_checkpoint_its_caller_gave_it() {
     use crate::failover::records::NamedCheckpoint;
     use crate::failover::retire::Stale;
-    for differs in [false, true] {
+    // What the caller hands `settle`, as an edit of the checkpoint its tenure's warm source named.
+    type Handed = fn(NamedCheckpoint) -> Option<NamedCheckpoint>;
+    let rows: [(&str, Handed); 3] = [
+        ("the warm source's checkpoint", Some),
+        ("another slot", |named| {
+            let slot = named.slot + 1;
+            Some(NamedCheckpoint { slot, ..named })
+        }),
+        ("no value", |_| None),
+    ];
+    for (row, handed) in rows {
         let (world, link, gate) = (World::warm(true), Link::default(), HostGate::qualified());
         let (disk, control) = world.driver();
         let (arena, steps) = (arena_with(16, 9), Ticking::default());
@@ -2500,18 +2510,18 @@ fn settle_hands_the_fallback_the_checkpoint_its_caller_gave_it() {
         };
         let given = tenure.warm().map(WarmSource::named);
         let named = given.expect("the restart's record names a checkpoint");
-        let other = NamedCheckpoint {
-            slot: named.slot + 1,
-            ..named
-        };
-        let handed = if differs { Some(other) } else { given };
+        let handed = handed(named);
         let (volume, wire) = (storage(1), Wire::new());
         let receive = wire.pool();
         let mut budget = EngineBudget::new(1 << 26);
         let mut ticks = turns(&control);
         let handover = crate::host::serve::tests::unread(&link);
         let mut client = Client::open(world.store.clone(), MemLog::default()).unwrap();
-        let asked = || (world.store.0.borrow()).requests(&Key::Shard(shard()));
+        // The requests the store received on every key that holds a version, reads among them.
+        let asked = || {
+            let store = world.store.0.borrow();
+            store.keys().map(|key| store.requests(key)).sum::<u64>()
+        };
         let (settled, record, at) = inline(|| {
             let (attached, ended) = (attachment(&volume), endpoint(&wire, &receive));
             let brought = bring_up(
@@ -2547,16 +2557,10 @@ fn settle_hands_the_fallback_the_checkpoint_its_caller_gave_it() {
             "{:?}",
             settled.exit
         );
-        assert!(settled.unpublished.is_none(), "differs {differs}");
+        assert!(settled.unpublished.is_none(), "{row}");
         let (asked, after) = (asked(), shard_now(&world.store));
         let handed_over = link.status.take().is_some();
-        if differs {
-            let refused = Fallback::Refused(StoreError::Stale(Stale::Target));
-            assert_eq!(settled.fallback, Fell::Back(refused));
-            assert_eq!(asked, at, "the store received no request");
-            assert_eq!(after, record, "the record as it stood");
-            assert!(handed_over, "the held final status reaches the cell");
-        } else {
+        if handed == given {
             assert!(
                 matches!(settled.fallback, Fell::Back(Fallback::Dropped(_))),
                 "{:?}",
@@ -2564,6 +2568,12 @@ fn settle_hands_the_fallback_the_checkpoint_its_caller_gave_it() {
             );
             assert_eq!((asked, after.checkpoint), (at + 1, None), "one clear");
             assert!(!handed_over, "a committed clear hands no status over");
+        } else {
+            let refused = Fallback::Refused(StoreError::Stale(Stale::Target));
+            assert_eq!(settled.fallback, Fell::Back(refused), "{row}");
+            assert_eq!(asked, at, "{row}: the store received no request");
+            assert_eq!(after, record, "{row}: the record as it stood");
+            assert!(handed_over, "{row}: the held final status reaches the cell");
         }
     }
 }
