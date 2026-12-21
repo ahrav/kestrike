@@ -132,11 +132,10 @@ struct History {
     rust_head: String,
 }
 
-/// `history` builds the scratch history under `root` as [`super::checked`] returns it, and leaves
-/// its work tree on the base branch.
+/// `history` builds the scratch history under `root`, which [`Repository::under`] judges ahead of
+/// its first directory and resolves, and leaves its work tree on the base branch.
 fn history(root: &Path) -> History {
-    let root = super::checked(root);
-    let repository = Repository::under(&root, "review-own-change");
+    let repository = Repository::under(root, "review-own-change");
     let link = |id: &str, path: &str| format!("160000,{id},{path}");
     let staged = |entry: &str| repository.git(&["update-index", "--add", "--cacheinfo", entry]);
     staged(&link(OLD_LINK, MODULE));
@@ -266,17 +265,6 @@ fn committed_body(first: &str) -> String {
     shell_text(&step.join("\n"))
 }
 
-/// `git_in` runs `git args paths` in `directory` with the history's environment and fails the case
-/// unless it passes. A path goes to git as an `OsStr`, as the file system holds it, so a name
-/// outside UTF-8 reaches git whole.
-fn git_in(repository: &Repository, directory: &Path, args: &[&str], paths: &[&Path]) {
-    let mut command = repository.command("git");
-    command.current_dir(directory).args(args).args(paths);
-    let output = command.output().expect("git starts");
-    let failure = String::from_utf8_lossy(&output.stderr);
-    assert!(output.status.success(), "git {args:?} {paths:?}: {failure}");
-}
-
 /// `checked_out` makes a scratch directory under `root`, writes `stand_in` as the program `name`
 /// into its `bin/`, and checks `head` out one commit deep from the history into its `checkout/`,
 /// as the workflow's checkout step does. It returns the directory and the `PATH` that holds `bin/`
@@ -301,18 +289,18 @@ fn checked_out(
     first(&binaries, &path, name);
     let checkout = root.join("checkout");
     let (init, remote) = (["init", "-q", "--template="], ["remote", "add", "origin"]);
-    git_in(repository, root, &init, &[&checkout]);
+    repository.run(root, &init, &[&checkout]);
     // The diff step writes `info/attributes`, and a repository made from no template holds no `info`.
     directory(&checkout.join(".git/info"));
-    git_in(repository, &checkout, &remote, &[&repository.top]);
+    repository.run(&checkout, &remote, &[&repository.top]);
     let fetch = ["fetch", "-q", "--depth=1", "origin", head];
-    git_in(repository, &checkout, &fetch, &[]);
+    repository.run(&checkout, &fetch, &[]);
     let detach = ["checkout", "-q", "--detach", "FETCH_HEAD"];
-    git_in(repository, &checkout, &detach, &[]);
+    repository.run(&checkout, &detach, &[]);
     // The pinned checkout step runs this traversal when it removes its credentials, and git refuses
     // it for a tree that holds a gitlink with no mapping in `.gitmodules`.
     let traversal = ["submodule", "foreach", "--quiet", "true"];
-    git_in(repository, &checkout, &traversal, &[]);
+    repository.run(&checkout, &traversal, &[]);
     (scratch, path)
 }
 
@@ -382,7 +370,7 @@ fn formatted(root: &Path, history: &History) -> (Review, Output) {
     let repository = &history.repository;
     let (scratch, path) = checked_out(root, repository, &history.rust_head, "rustup", RUSTUP);
     let fetch = ["fetch", "-q", "--depth=1", "origin", &history.rust_base];
-    git_in(repository, &scratch.path().join("checkout"), &fetch, &[]);
+    repository.run(&scratch.path().join("checkout"), &fetch, &[]);
     let review = scratch.path().join("review");
     directory(&review);
     write(
@@ -409,21 +397,6 @@ fn reviewed(root: &Path, history: &History, head: &str) -> Review {
     let failure = String::from_utf8_lossy(&run.stderr);
     assert_eq!(run.status.code(), Some(0), "{failure}");
     review
-}
-
-/// `written` returns the standard output of `git args` in `directory`, with the history's
-/// environment, as git wrote it, with nothing trimmed.
-///
-/// # Panics
-///
-/// git does not start, fails, or writes bytes outside UTF-8.
-fn written(repository: &Repository, directory: &Path, args: &[&str]) -> String {
-    let mut command = repository.command("git");
-    let output = command.current_dir(directory).args(args).output();
-    let output = output.expect("git starts");
-    let failure = String::from_utf8_lossy(&output.stderr);
-    assert!(output.status.success(), "git {args:?}: {failure}");
-    String::from_utf8(output.stdout).expect("git writes UTF-8")
 }
 
 /// The base branch's tip holds the landed commit, so for the head that merged it the merge base is
@@ -497,9 +470,11 @@ pub fn own_change_under(root: &Path) -> Vec<PathBuf> {
             ("pr.diff", &["diff"][..]),
         ] {
             let diff = [options, &[base.as_str(), head.as_str()]].concat();
+            // The runner returns git's standard output as git wrote it, with nothing trimmed.
+            let written = String::from_utf8(repository.run(&repository.top, &diff, &[]));
             assert_eq!(
                 review.held(file),
-                written(repository, &repository.top, &diff),
+                written.expect("git writes UTF-8"),
                 "{file} for {arm}, against git's diff from the merge base {base}"
             );
         }
@@ -543,7 +518,8 @@ fn moved_gitlink(root: &Path, history: &History) -> PathBuf {
     );
     let unset = ["diff", "--name-only", &history.event_base, &history.linked];
     assert_eq!(
-        written(&history.repository, &review.checkout(), &unset),
+        String::from_utf8(history.repository.run(&review.checkout(), &unset, &[]))
+            .expect("git writes UTF-8"),
         ".gitmodules\n",
         "git's diff in the checkout of {arm}, with no option for submodules, leaves the gitlink out"
     );
@@ -670,7 +646,8 @@ fn the_format_steps_list_holds_the_regular_rust_files_of_the_head_alone() {
         "run.rs",
     ];
     assert_eq!(
-        written(repository, &repository.top, &summary),
+        String::from_utf8(repository.run(&repository.top, &summary, &[]))
+            .expect("git writes UTF-8"),
         " rename old.rs => new.rs (100%)\n create mode 100755 run.rs\n",
         "git's summary of the file that the head renames and of the one it adds with the execute bit"
     );

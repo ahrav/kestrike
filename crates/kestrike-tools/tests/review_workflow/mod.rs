@@ -21,7 +21,11 @@ use kestrike_tools::classes::compiled;
 use kestrike_tools::text::{Text, strip_str};
 
 use crate::pre_push_checks::push::fresh;
-use crate::scratch_support::scratch_root;
+use crate::scratch_support::{judged, scratch_root};
+// The bound of a child of these cases. The pre-push fixture's one runner of git takes it as its own
+// bound, so the case on real git starts its children and its git under one value.
+#[cfg(target_os = "linux")]
+pub(crate) use children::LIMIT;
 use kestrike_tools::ownership;
 use references::{
     LOCAL_ONLY_MARK, OUTSIDE_MARK, WORD, guidance_length, heading_anchors, unresolved,
@@ -45,29 +49,13 @@ const CONDITION: &str = "github.event.action != 'closed' && \
      github.event.pull_request.head.repo.full_name == github.repository && \
      github.event.pull_request.base.ref == github.event.repository.default_branch";
 
-/// `checked` returns `root` with every link on its path followed, once no directory of its lineage
-/// belongs to another user than this one and root or takes the writes of a group or of others. Under
-/// such a directory another account can rename a case's directory and put its own program at the
-/// path of a stand-in, which a child of the case then starts.
-///
-/// # Panics
-///
-/// `root` does not resolve, its lineage cannot be read, or a directory of it is shared.
-fn checked(root: &Path) -> PathBuf {
-    let root = fs::canonicalize(root).expect("the scratch root resolves");
-    let shared = ownership::shared_directories(&root).expect("the lineage reads");
-    assert!(
-        shared.is_empty(),
-        "another user owns or can write {shared:?}; build under a target directory of your own"
-    );
-    root
-}
-
 /// A directory of mode 0700 under a fresh name in [`scratch_root`]; drop removes it, the one removal.
-/// [`Tree::new`] makes it under the root as [`checked`] returns it, so no case installs a stand-in
-/// under a directory that another user owns or can write. The checked helper makes it there and
-/// gives its path up. The helper refuses a root that resolves to a path that is no UTF-8 text, so
-/// under such a root, which one case passes, [`fresh`] makes it.
+/// [`Tree::new`] makes it under the root as [`judged`] returns it: resolved, with no directory of its
+/// lineage that another user owns or can write. Under such a directory another account can rename a
+/// case's directory and put its own program at the path of a stand-in, which a child of the case
+/// then starts. The checked helper makes it there and gives its path up. The helper refuses a root
+/// that resolves to a path that is no UTF-8 text, so under such a root, which one case passes,
+/// [`fresh`] makes it.
 struct Tree(PathBuf);
 
 impl Tree {
@@ -77,7 +65,7 @@ impl Tree {
 
     /// `under` is [`Tree::new`] with `root` in the scratch root's place.
     fn under(root: &Path) -> Self {
-        let root = checked(root);
+        let root = judged(root);
         if root.to_str().is_some() {
             Self(crate::paths::tests::Scratch::within(&root, "review-workflow").released())
         } else {
@@ -630,6 +618,7 @@ fn commands(step: &str) -> String {
 const DIFF_BODY: &str = "e11fa6a26ba025ccaf653140563c24ada301ea2aff3e8d3410d5e1e578e2d72c";
 const COMMENTS_BODY: &str = "00a5c8062076c2e242a448e72e1d7ab3a74ed9e994981d9d030b74b9ac6ba7bf";
 const FORMAT_BODY: &str = "81020d41601259886783ec0971a7f725ddd2d9152e3e310b82347d12414e00b9";
+const CLASS_BODY: &str = "95bc32d26e675ca7d2e651cae51355cb69266a5fe8ad4328e068c8dff4e7288f";
 const SUMMARY_BODY: &str = "6d560c7e3926cc1ace138545a64f7d3857683e5290eaa18d9a35009011603df4";
 
 /// The command cases search a body for the texts they name, and a guard around a command or a further
@@ -645,6 +634,7 @@ fn held_bodies(workflow: &Workflow) {
         ("Diff of the reviewed commits", DIFF_BODY),
         ("Existing review comments", COMMENTS_BODY),
         ("Rust format check", FORMAT_BODY),
+        ("Class of a failed model call", CLASS_BODY),
         ("Post review summary", SUMMARY_BODY),
     ];
     for (name, digest) in steps {
@@ -1563,7 +1553,7 @@ fn outside_utf8(own: &Path) -> PathBuf {
 }
 
 /// Cargo's spelling of the scratch root can be text where the root it resolves to is none:
-/// `target/tmp` may be a link to a directory named outside UTF-8, and [`checked`] returns the
+/// `target/tmp` may be a link to a directory named outside UTF-8, and [`judged`] returns the
 /// resolved path. Through such a link the case on real git, the two cases of the `git` stand-in that
 /// meet a path of their tree and the case of the render's environment run to their assertions: a
 /// path of the tree reaches git and each child as the file system holds it, and no case reads one as
@@ -1575,7 +1565,7 @@ fn outside_utf8(own: &Path) -> PathBuf {
 fn no_case_reads_a_path_under_a_root_named_outside_utf8_as_text() {
     let own = Tree::new();
     let link = outside_utf8(own.path());
-    let root = checked(&link);
+    let root = judged(&link);
     assert!(
         root.to_str().is_none(),
         "the root that the link resolves to is no text"
@@ -1829,6 +1819,106 @@ fn restored_paths(workflow: &Workflow) {
         ["      - uses: anthropics/claude-code-action@2dca132ff0e0c4094ce6048b422c6915a071210b"],
         "the action's pin moved: read `SENSITIVE_PATHS` of `src/github/operations/restore-config.ts` \
          at the new commit, and bring the prompt's list and this case to it"
+    );
+}
+
+/// The execution file of a failed review holds the prompt, the model's answer, each error message
+/// and the model call's failure class.
+#[test]
+fn the_class_of_a_failed_model_call_is_printed_from_checked_scalar_values_alone() {
+    failed_class(&Workflow::read());
+}
+
+fn failed_class(workflow: &Workflow) {
+    let step = workflow.step_named("Class of a failed model call");
+    let body = after_run(&step);
+    assert!(
+        !body.contains("${{"),
+        "the body of the step holds an expression: {body}"
+    );
+    // jq's error text can quote a value of the file. Under `-s` the program's input is the list of
+    // the file's JSON documents, and the program can require exactly one.
+    let call = compiled(
+        r#"\n {12}if line=\$\(jq -rs '([^']*)' "\$file" 2>/dev/null\) && \[ -n "\$line" \]; then\n {14}class="execution_file=read \$line"\n"#,
+    );
+    let calls: Vec<&str> = call
+        .captures_iter(&body)
+        .map(|found| found.get(1).expect("the group matched").as_str())
+        .collect();
+    assert_eq!(
+        (calls.len(), body.matches("jq").count()),
+        (1, 1),
+        "the body names jq once, in a call whose error text it discards and whose output it takes \
+         as a read where jq exits 0 and printed a line: {body}"
+    );
+    let program = calls[0];
+    let reads = [
+        "api_error_status",
+        "error",
+        "error_status",
+        "is_error",
+        "num_turns",
+        "subtype",
+        "type",
+    ];
+    let named = compiled(r"\.([a-z_]+)");
+    let read: HashSet<&str> = named
+        .captures_iter(program)
+        .map(|found| found.get(1).expect("the group matched").as_str())
+        .collect();
+    assert_eq!(
+        read,
+        HashSet::from(reads),
+        "the fields the program reads by name"
+    );
+    // `\z` matches at the end of the string alone, so `word` gives `other` for a word followed by
+    // a line feed.
+    let filters = [
+        r#"def word: if type == "string" and test("^[a-z][a-z0-9_]{0,63}\\z") then . elif . == null then "none" else "other" end;"#,
+        r#"def flag: if type == "boolean" then tostring elif . == null then "none" else "other" end;"#,
+        r#"def count: if type == "number" and . >= 0 and . == floor then tostring elif . == null then "none" else "other" end;"#,
+        r#"def status: if type == "number" and . >= 100 and . <= 599 and . == floor then tostring elif . == null then "none" else "other" end;"#,
+    ];
+    let defined = filters.map(|filter| program.matches(filter).count());
+    assert_eq!(
+        (defined, program.matches("def ").count()),
+        ([1; 4], 4),
+        "the program defines the four filters the case holds, and no other: {program}"
+    );
+    let printed = program.lines().rev().find(|line| !line.trim().is_empty());
+    let printed = printed.and_then(|line| line.trim().strip_prefix("| \""));
+    let printed = printed.and_then(|line| line.strip_suffix('"'));
+    let printed = printed.expect("the program's last line prints one string");
+    let pair = compiled(r"([a-z_]+)=\\\((?:[^()]|\([^()]*\))* \| ([a-z]+)\)");
+    let pairs: Vec<(&str, &str)> = pair
+        .captures_iter(printed)
+        .map(|found| found.extract())
+        .map(|(_, [name, filter])| (name, filter))
+        .collect();
+    let expected = [
+        ("subtype", "word"),
+        ("is_error", "flag"),
+        ("num_turns", "count"),
+        ("api_error_status", "status"),
+        ("error_type", "word"),
+    ];
+    assert_eq!(
+        (pairs.as_slice(), pair.replace_all(printed, "").as_ref()),
+        (expected.as_slice(), "    "),
+        "the line the program prints holds the five pairs, each value through its filter, one \
+         space between two pairs, and nothing else: {printed}"
+    );
+    // In the C locale the ranges of the pattern are ASCII ranges.
+    let end = r#"          case "$class" in
+            *[!a-z0-9_=\ ]*) class=execution_file=unreadable ;;
+          esac
+          printf '::notice title=model-call-class::%s\n' "$class"
+          printf '### Class of the failed model call\n\n%s\n' "$class" >> "$GITHUB_STEP_SUMMARY" || true
+          exit 0"#;
+    assert!(
+        body.starts_with("          export LC_ALL=C\n") && body.trim_end().ends_with(end),
+        "the body's first line sets the C locale, and the body ends with the check of the line's \
+         characters, the two prints of `$class` and `exit 0`: {body}"
     );
 }
 

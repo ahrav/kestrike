@@ -356,6 +356,8 @@ mod rings_closing_tests;
 mod rings_tests;
 #[cfg(test)]
 mod round_trip_tests;
+#[cfg(test)]
+mod staging_sweep_tests;
 mod tool;
 #[cfg(test)]
 pub(crate) mod tool_tests;
@@ -417,8 +419,15 @@ pub(crate) use lock::LOCK_NAME;
 pub(crate) use lock::{DEVICE_LOCKS, open_directory, overflow_uid};
 pub use lock::{DeviceLock, LockOwnerRefusal, OverflowUserRefusal, OwnerLock};
 pub(crate) use mappings::FORMAT_VERSION as MAPPINGS_VERSION;
-pub use mappings::{EniBinding, Mappings, MappingsError, NvmeBinding};
-pub(crate) use mappings::{MAPPINGS_NAME, STAGING_SUFFIX, check_record_name, staged_record};
+#[cfg(test)]
+pub(crate) use mappings::{
+    CLEANUP_LOOK_ERRNO, CLEANUP_UNLINK_ERRNO, LINKED, MODE_KEPT, PROCFS_USER,
+};
+pub use mappings::{EniBinding, KeptStaging, Mappings, MappingsError, NvmeBinding};
+pub(crate) use mappings::{
+    Family, MAPPINGS_NAME, STAGING_SUFFIX, canonical_number, check_record_name, staged_record,
+    sweep, sweep_at,
+};
 pub(crate) use mappings::{Unconfirmed, Unsynced};
 pub use metadata::{ENDPOINT, Imds, LIMITS, Limits, Metadata};
 #[cfg(any(test, kestrike_lab))]

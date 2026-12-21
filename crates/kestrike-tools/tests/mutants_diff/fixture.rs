@@ -27,7 +27,6 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use kestrike_tools::json::{self, Object, Value};
-use kestrike_tools::ownership::shared_directories;
 use kestrike_tools::text::Text;
 
 use super::standins::{CARGO, GIT, RECORDED, SLEEPER};
@@ -72,8 +71,8 @@ pub type Env = Vec<(OsString, OsString)>;
 
 static HOST: OnceLock<Result<PathBuf, String>> = OnceLock::new();
 
-/// `prepare_host` sets the umask and the subreaper flag and checks the host programs and the scratch
-/// directory once; it returns the real `git` by an absolute path or fails the case with the reason.
+/// `prepare_host` sets the umask and the subreaper flag and checks the host programs once; it
+/// returns the real `git` by an absolute path or fails the case with the reason.
 fn prepare_host() -> PathBuf {
     let prepared = HOST.get_or_init(|| {
         // SAFETY: `umask` takes and returns a mode and touches no memory of the caller.
@@ -81,7 +80,10 @@ fn prepare_host() -> PathBuf {
         // SAFETY: `prctl` with `PR_SET_CHILD_SUBREAPER` reads its integer arguments alone.
         let (on, unused): (libc::c_ulong, libc::c_ulong) = (1, 0);
         if unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, on, unused, unused, unused) } != 0 {
-            return Err(format!("prctl(PR_SET_CHILD_SUBREAPER) failed: {}", std::io::Error::last_os_error()));
+            return Err(format!(
+                "prctl(PR_SET_CHILD_SUBREAPER) failed: {}",
+                std::io::Error::last_os_error()
+            ));
         }
         for program in HOST_PROGRAMS {
             if on_path(program).is_none() {
@@ -91,14 +93,6 @@ fn prepare_host() -> PathBuf {
         let fraction = Command::new("sleep").arg("0.01").status();
         if !fraction.is_ok_and(|status| status.success()) {
             return Err("the stand-ins need a `sleep` that takes a fractional second".to_owned());
-        }
-        let scratch = crate::scratch_support::scratch_root();
-        let shared = shared_directories(scratch).map_err(|error| error.to_string())?;
-        if !shared.is_empty() {
-            return Err(format!(
-                "the runner refuses an artifacts directory under {shared:?}, which another user can write; \
-                 move CARGO_TARGET_TMPDIR under a private directory"
-            ));
         }
         Ok(on_path("git").expect("git is on PATH"))
     });
@@ -851,11 +845,15 @@ impl Fixture {
     }
 
     /// `hashed` builds the fixture of [`Fixture::new`] in a repository of the object format `format`.
+    /// The state directory stands under the scratch root as the test support's `judged` returns it,
+    /// with every link resolved, so the fixture's repository and stand-ins start under the lineage
+    /// the fixture judged; the runner resolves an artifacts directory below it and judges that
+    /// lineage with the directories made below the root.
     pub fn hashed(name: &str, format: &str) -> Self {
         let real_git = prepare_host();
         let prefix = format!("mutants-diff-{name}-");
-        let root = crate::scratch_support::scratch_root();
-        let state = kestrike_tools::temp_dir::make_temp_dir(&prefix, root)
+        let root = crate::scratch_support::judged(crate::scratch_support::scratch_root());
+        let state = kestrike_tools::temp_dir::make_temp_dir(&prefix, &root)
             .expect("the state directory is made");
         let cargo = state.join("cargo");
         executable(&cargo, CARGO);
