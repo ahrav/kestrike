@@ -10967,6 +10967,63 @@ fn an_invalidated_a_full_reply_ring_refuses_is_sent_behind_it_and_a_resend_is_ac
     });
 }
 
+/// The admission's bound counts held and kept pairs together, and the report's gauge reads their sum. At a reply ring of one the owner keeps two INVALIDATED of peer 1 beside 62 held local pairs: the gauge reads 64 of 64, and a new pair is declined `Contended` and changes neither list nor the coverage. One poll sends the ring's INVALIDATED and the ring takes a kept one: the gauge reads 63 of 64 and the pair is admitted.
+#[test]
+fn held_and_kept_pairs_share_the_bound_and_fill_the_gauge() {
+    use super::owner_entry_tests::{active, entry, viewed};
+    use crate::failover::report::{Gauge, Observed};
+    use crate::storage::{CacheVersion, InvalidateError};
+    let bound = super::owner::INVALIDATIONS;
+    scene_with(RING_OF_ONE, &PRINCIPALS, |mut scene| {
+        viewed(&mut scene, active());
+        scene.reopen(1);
+        let (_, asked) = keep_answers(&mut scene, 3);
+        let mut local = (0..=u8::MAX).filter(|name| asked.iter().all(|(asked, _)| asked != name));
+        let hold = |scene: &mut Scene<'_, '_>, name: u8| {
+            let mut budget = WorkBudget::new(1 << 12);
+            (scene.owner).invalidate_interval(&key(name), versions(1, 1), 4, &mut budget)
+        };
+        for name in local.by_ref().take(bound - 2) {
+            hold(&mut scene, name).unwrap();
+        }
+        let read = |scene: &Scene<'_, '_>| {
+            let entry = entry(scene, scene.turn * 100, &Observed::UNAVAILABLE);
+            let held = scene.owner.held_invalidations();
+            (
+                held,
+                scene.owner.kept_invalidated().len(),
+                entry.invalidations,
+            )
+        };
+        let gauge = |used: usize| Gauge::known(used as u64, bound as u64);
+        assert_eq!(read(&scene), (bound - 2, 2, gauge(bound)));
+        let next = local.next().unwrap();
+        let declined = hold(&mut scene, next);
+        assert_eq!(declined.err(), Some(InvalidateError::Contended));
+        assert_eq!(
+            read(&scene),
+            (bound - 2, 2, gauge(bound)),
+            "nothing changed"
+        );
+        let coverage = scene.owner.coverage_mut().unwrap();
+        assert!(
+            coverage.admits(&key(next), CacheVersion(1)),
+            "nor the coverage"
+        );
+        scene.turns(1);
+        assert_eq!(
+            read(&scene),
+            (bound - 2, 1, gauge(bound - 1)),
+            "a ring took one"
+        );
+        assert!(
+            matches!(hold(&mut scene, next), Ok(Some(_))),
+            "a pair is admitted"
+        );
+        assert_eq!(read(&scene), (bound - 1, 1, gauge(bound)));
+    });
+}
+
 /// Nine INVALIDATEs of peer 1 on one page are held when one page write begins, and the fixture's reply ring holds 8. The write's end acknowledges the nine, the owner sends nine INVALIDATED, one for each request, and counts no reply dropped: the ring takes eight answers, and the ninth waits with the owner until a send made room for it.
 fn nine_invalidates_one_page_write_ends_are_each_answered_at_a_ring_of_eight() {
     use crate::storage::page_coverage::page_of;

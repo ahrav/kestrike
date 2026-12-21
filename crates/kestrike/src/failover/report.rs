@@ -727,7 +727,8 @@ pub struct VolumeEntry {
     pub attaches: Gauge,
     pub store: StoreOutcomes,
     pub coverage: Coverage,
-    /// Held INVALIDATEs awaiting their coverage write, of the hold bound.
+    /// Held INVALIDATEs awaiting their coverage write, and acknowledged ones whose INVALIDATED the owner keeps until
+    /// the asker's reply ring has room, of the bound the two share.
     pub invalidations: Gauge,
     /// Reads of the tenure whose terminal outcome was a header or chunk mismatch, a key mismatch of the first extent
     /// excepted, which the owner answers missing.

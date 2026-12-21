@@ -2407,7 +2407,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 saturated: gauge(census.saturated, census.pages),
                 largest: gauge(census.largest, census.capacity),
             }),
-            invalidations: gauge(self.held_invalidations(), INVALIDATIONS),
+            // A kept INVALIDATED holds its pair's place at the admission, so the gauge counts it beside the held pairs.
+            invalidations: gauge(self.held_invalidations() + self.kept.len(), INVALIDATIONS),
             read_defects: Some(crate::failover::report::read_defects(reads)),
             served: Some(reads.complete),
         })
