@@ -152,6 +152,7 @@ use crate::failover::bounds::Bounds;
 use crate::failover::evidence::{Holding, NotSole, Pair, Registrant, Report};
 use crate::failover::identity::Exhid;
 use crate::failover::poll::{Contradiction, Holder, contradiction, own_ended};
+use crate::failover::reconcile::foreign;
 use crate::failover::record::{LocalRecord, RecordError};
 use crate::failover::records::{ATTEMPTS_MAX, Layout, Reach, ShardRecord, VolumeRecord};
 use crate::failover::retire::{Role, Target, Trigger};
@@ -759,7 +760,11 @@ impl Restart<'_> {
     /// volume reread. If the attachment ended, `attached` returns `Check::Local(Local::Ended)` before the preempt
     /// (ENDED-GRANTS-NOTHING). The read judges the own entry alone ([`own_ended`]) and not the record's state, which
     /// step 1 and each Report's reread judge, so a record that reads retired or deleted refuses here as an active
-    /// one does.
+    /// one does. It does judge the shard the record names (HOLD-UNDER-NAMED-SHARD in
+    /// [`flip`](crate::failover::flip)): a record that names another shard refuses
+    /// `Check::Volume(Trigger::VolumeState)` ahead of the own entry, so a name that landed behind Report #1's reread
+    /// and that this read returns reaches no preempt. A name that lands behind this read is read at Report #2's
+    /// reread, behind the preempt.
     fn attached<S: Store, L: WatermarkLog>(
         &self,
         client: &mut Client<S, L>,
@@ -768,6 +773,9 @@ impl Restart<'_> {
         let volume = client
             .read::<VolumeRecord>(Key::Volume(self.holder.volume))
             .map_err(|error| Check::Lineage(Lineage::Reread(error)))?;
+        if foreign(volume.value(), self.shard) {
+            return Err(Check::Volume(Trigger::VolumeState));
+        }
         match own_ended(&self.holder, volume.value(), &Some(own)) {
             true => Err(Check::Local(Local::Ended)),
             false => Ok(()),
