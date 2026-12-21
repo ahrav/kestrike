@@ -163,10 +163,10 @@ fn successive_soak_runs_take_increasing_sessions() {
         (Reach::Shared, None, None)
     );
     drop(store);
-    assert!(
-        volume_session(&mut lock, "vol-0b")
-            .unwrap_err()
-            .contains("not vol-0b")
+    assert_eq!(
+        volume_session(&mut lock, "vol-0b").unwrap_err(),
+        format!("soak store: shard 1 names vol-0a, not vol-0b; {RESTORE}"),
+        "the refusal names both volume IDs as text"
     );
     fs::remove_file(state.join("soak-store/watermark")).unwrap();
     assert!(
@@ -484,7 +484,13 @@ fn a_rolled_back_shard_record_refuses() {
     volume_session(&mut lock, "vol-0a").unwrap();
     fs::write(&shard, &earlier).unwrap();
     let error = volume_session(&mut lock, "vol-0a").unwrap_err();
-    assert!(error.contains("Regression"), "{error}");
+    assert_eq!(
+        error,
+        format!(
+            "soak store: shard 1 fell below or reused the mark its watermark holds \
+             (Regression(Value(Shard(Shard(1))))); {RESTORE}"
+        )
+    );
     assert_eq!(fs::read(&shard).unwrap(), earlier);
     drop(lock);
     remove(&state);
@@ -503,8 +509,12 @@ fn records_and_directories_other_than_private_files_refuse() {
     let fifo = std::ffi::CString::new(shard.as_os_str().as_encoded_bytes()).unwrap();
     // SAFETY: `fifo` is a NUL-terminated path that outlives the call.
     assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
-    assert!(
-        volume_session(&mut lock, "vol-0a").is_err(),
+    let shared = format!(
+        "soak store: the record file shard-1 is not a regular file of this user with mode 0600; {PRIVATE_RECORD}"
+    );
+    assert_eq!(
+        volume_session(&mut lock, "vol-0a").map(|session| session.get()),
+        Err(shared.clone()),
         "a FIFO record"
     );
     fs::remove_file(&shard).unwrap();
@@ -518,14 +528,22 @@ fn records_and_directories_other_than_private_files_refuse() {
     fs::remove_file(&shard).unwrap();
     let past = SECOND as usize + SLOT_HEAD + ITEM_LIMIT + 1;
     Mappings::write_bytes(&shard, &vec![0; past]).unwrap();
-    assert!(
-        volume_session(&mut lock, "vol-0a").is_err(),
+    assert_eq!(
+        volume_session(&mut lock, "vol-0a").map(|session| session.get()),
+        Err(format!("soak store: invalid data; {UNREAD_RECORD}")),
         "an oversized record"
+    );
+    Mappings::write_bytes(&shard, &vec![0; SECOND as usize + SLOT_HEAD]).unwrap();
+    assert_eq!(
+        volume_session(&mut lock, "vol-0a").map(|session| session.get()),
+        Err(format!("soak store: invalid data; {UNREAD_RECORD}")),
+        "a zeroed record"
     );
     Mappings::write_bytes(&shard, &held).unwrap();
     fs::set_permissions(&shard, fs::Permissions::from_mode(0o644)).unwrap();
-    assert!(
-        volume_session(&mut lock, "vol-0a").is_err(),
+    assert_eq!(
+        volume_session(&mut lock, "vol-0a").map(|session| session.get()),
+        Err(shared),
         "a record of another mode"
     );
     fs::set_permissions(&shard, fs::Permissions::from_mode(0o600)).unwrap();
@@ -534,7 +552,13 @@ fn records_and_directories_other_than_private_files_refuse() {
     let store = state.join("soak-store");
     fs::set_permissions(&store, fs::Permissions::from_mode(0o750)).unwrap();
     let error = volume_session(&mut lock, "vol-0a").unwrap_err();
-    assert!(error.contains("private directory"), "{error}");
+    assert_eq!(
+        error,
+        format!(
+            "soak store: {} is not a private directory of this user; {PRIVATE_STORE}",
+            store.display()
+        )
+    );
     fs::set_permissions(&store, fs::Permissions::from_mode(0o700)).unwrap();
     let moved = state.join("moved");
     fs::rename(&store, &moved).unwrap();
@@ -900,7 +924,7 @@ fn a_record_with_a_second_hard_link_refuses_and_both_names_keep_their_bytes() {
     fs::write(&record, b"no record\n").unwrap();
     assert_eq!(
         volume_session(&mut lock, "vol-0a").map(|session| session.get()),
-        Err("soak store: invalid data".to_owned()),
+        Err(format!("soak store: invalid data; {UNREAD_RECORD}")),
         "control: a record under one name whose slots hold no item"
     );
     drop(lock);
@@ -2821,7 +2845,9 @@ fn a_store_directory_replaced_behind_its_open_is_judged_as_opened() {
             _ => {
                 let refused = judged.unwrap_err();
                 assert!(
-                    refused.ends_with("is not a private directory of this user"),
+                    refused.ends_with(&format!(
+                        "is not a private directory of this user; {PRIVATE_STORE}"
+                    )),
                     "{case}: {refused}"
                 );
             }

@@ -646,15 +646,8 @@ fn pooled<P: Platform>(
     }
     .validate()
     .map_err(|error| format!("arena config: {error:?}"))?;
-    BufferArena::initialize(&validated, platform, budget).map_err(|failure| {
-        match failure.retained {
-            Some(mapping) => format!(
-                "arena: {:?}; arena rollback retained {mapping:?}",
-                failure.error
-            ),
-            None => format!("arena: {:?}", failure.error),
-        }
-    })
+    BufferArena::initialize(&validated, platform, budget)
+        .map_err(|failure| format!("arena: {}", failure.refusal(&validated)))
 }
 
 pub(super) fn storage(
@@ -867,7 +860,7 @@ pub fn soak_bound<W: Write>(
     // with both live, and in no-IOMMU mode that proves nothing about DMA.
     let _serving = Serving::start(bound.run);
     let mut registration = ArenaRegistration::register(&env, &arena, policy)
-        .map_err(|error| format!("registration: {error:?}"))?;
+        .map_err(|error| format!("registration: {}", error.refusal()))?;
     let metadata =
         crate::bind::Imds::connect(60).map_err(|error| format!("instance metadata: {error}"))?;
     // A refusal after the connect detaches the controller; one whose
@@ -1237,7 +1230,23 @@ pub(super) fn shape_admitted<P: Platform, D: Disk>(
 ) -> Result<(), String> {
     SHAPE
         .admit(storage, arena, disk, SHAPE.table_depth)
-        .map_err(|refusal| format!("attach shape: {refusal:?} of {SHAPE:?}"))
+        .map_err(shape_refusal)
+}
+
+const SHAPE_ACT: &str = "no input of the soak changes the shape, so stop soaking this volume, since each run spends an attempt of its soak store, keep this line and escalate";
+
+pub(super) fn shape_refusal(refusal: crate::storage::device::ShapeRefusal) -> String {
+    use crate::storage::device::{ShapeRefusal, TableError};
+    let words = match refusal {
+        ShapeRefusal::Table(TableError::DepthExceedsDevice { depth, queue_depth }) => format!(
+            "the device's queue takes {queue_depth} commands, fewer than the shape's {depth}; "
+        ),
+        ShapeRefusal::Transfer { granted, buffer } => format!(
+            "the device's largest transfer of {granted} bytes is below the shape's buffer of {buffer} bytes; "
+        ),
+        ShapeRefusal::Departs { .. } | ShapeRefusal::Table(_) => String::new(),
+    };
+    format!("attach shape: {words}{refusal:?} of {SHAPE:?}; {SHAPE_ACT}")
 }
 
 /// `Volume::attach` receives the same `SHAPE.table_depth` that [`shape_admitted`] checks.

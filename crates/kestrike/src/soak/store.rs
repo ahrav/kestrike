@@ -93,8 +93,8 @@ use crate::failover::single_reach::SingleReachCheck;
 use crate::net::ownership::{Shard, ShardGeneration};
 use crate::storage::device::{Exclusion, Unattached, exclusion, unattached};
 use crate::storage::store::{
-    Client, FileLog, ITEM_LIMIT, Item, Key, Linked, Outcome, Refusal, Store, StoreError,
-    Unavailable, Version, Watermark, WatermarkLog, Write,
+    Client, FileLog, ITEM_LIMIT, Item, Key, Linked, Outcome, Refusal, Regression, Store,
+    StoreError, Unavailable, Version, Watermark, WatermarkLog, Write,
 };
 use crate::storage::{OpenReason, Session};
 
@@ -115,6 +115,12 @@ const UNLINK_RECORD: &str =
 /// The step for a shard record this binary's codec refuses. A record of another format version refuses by its length
 /// or version, and restoring the store keeps that format, so the run needs the binary that wrote it or a new state
 /// directory; a record of this format that refuses is damaged, and only a new state directory replaces it.
+const PRIVATE_STORE: &str = "where the directory is this volume's soak store, give it this user and mode 0700 (`chown` and `chmod 700`) and run again; a symbolic link or another file at that name is no store: restore the soak store that last attached this volume, or bind a replacement volume into a new state directory";
+
+const PRIVATE_RECORD: &str = "where the file is this store's own record, give it this user and mode 0600 (`chown` and `chmod 600`) and run again; otherwise restore the soak store that last attached this volume, or bind a replacement volume into a new state directory";
+
+const UNREAD_RECORD: &str = "a record file whose slots hold no whole record, as a record cut short or zeroed is, does not come back by a further run: restore the soak store that last attached this volume, or bind a replacement volume into a new state directory";
+
 const FORMAT: &str = "if another format version wrote the record, run the binary that wrote it; otherwise bind a replacement volume into a new state directory";
 
 /// The bytes of a slot before its value: the version `u64`, the value's length `u32` and the SHA-256 of the slot's
@@ -294,6 +300,9 @@ impl LocalStore {
         let file = match crate::bind::HeldDirectory::regular_at(path, write) {
             Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) if error.kind() == io::ErrorKind::InvalidData => {
+                return Err(unfit(path, UnfitRecord::Shared));
+            }
             Err(error) => return Err(error),
         };
         self.admits(path, &file)?;
@@ -308,17 +317,17 @@ impl LocalStore {
     fn admits(&self, path: &Path, file: &File) -> io::Result<()> {
         let meta = file.metadata()?;
         let private = meta.mode() & 0o777 == 0o600 && meta.uid() == self.owner;
-        if !meta.is_file() || !private || meta.len() > RECORD_LIMIT {
+        let named = |cause: fn(String) -> UnfitRecord| unfit(path, cause);
+        if !meta.is_file() || !private {
+            return Err(named(UnfitRecord::Shared));
+        }
+        if meta.len() > RECORD_LIMIT {
             return Err(io::ErrorKind::InvalidData.into());
         }
         match meta.nlink() {
             1 => Ok(()),
             0 => Err(io::ErrorKind::InvalidData.into()),
-            _ => {
-                let name = path.file_name().unwrap_or_default().to_string_lossy();
-                let cause = LinkedRecord(name.into_owned());
-                Err(io::Error::new(io::ErrorKind::InvalidData, cause))
-            }
+            _ => Err(named(UnfitRecord::Linked)),
         }
     }
 
@@ -418,24 +427,42 @@ impl LocalStore {
     }
 }
 
-/// `LinkedRecord` identifies the `InvalidData` error that [`LocalStore::open`] returns for a record file with more
-/// than one hard link. Its field holds the record file's name.
+fn unfit(path: &Path, cause: fn(String) -> UnfitRecord) -> io::Error {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    io::Error::new(io::ErrorKind::InvalidData, cause(name.into_owned()))
+}
+
 #[derive(Debug)]
-struct LinkedRecord(String);
+enum UnfitRecord {
+    Shared(String),
+    Linked(String),
+}
 
-impl LinkedRecord {
-    fn of(error: &io::Error) -> bool {
-        (error.get_ref()).is_some_and(|cause| cause.is::<Self>())
+impl UnfitRecord {
+    fn linked(error: &io::Error) -> bool {
+        let cause = error.get_ref().and_then(|cause| cause.downcast_ref());
+        matches!(cause, Some(Self::Linked(_)))
+    }
+
+    fn shared(error: &io::Error) -> bool {
+        let cause = error.get_ref().and_then(|cause| cause.downcast_ref());
+        matches!(cause, Some(Self::Shared(_)))
     }
 }
 
-impl std::fmt::Display for LinkedRecord {
+impl std::fmt::Display for UnfitRecord {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "the record file {} has more than one hard link", self.0)
+        match self {
+            Self::Shared(name) => write!(
+                f,
+                "the record file {name} is not a regular file of this user with mode 0600"
+            ),
+            Self::Linked(name) => write!(f, "the record file {name} has more than one hard link"),
+        }
     }
 }
 
-impl std::error::Error for LinkedRecord {}
+impl std::error::Error for UnfitRecord {}
 
 /// DIRECTORY-LOCK: `flock` associates the exclusive lock with the store directory's open file description.
 struct Locked(File);
@@ -699,7 +726,7 @@ impl Store for LocalStore {
         let path = self.path(key);
         let file = match self.open(&path, true) {
             Ok(file) => file,
-            Err(error) if LinkedRecord::of(&error) => {
+            Err(error) if UnfitRecord::linked(&error) => {
                 return Outcome::NotCommitted(Refusal::Denied);
             }
             Err(_) => return Outcome::NotCommitted(Refusal::Unsent),
@@ -803,7 +830,7 @@ fn store_dir(lock: &OwnerLock) -> Result<(HeldDir, u32), String> {
     }
     let shared = || {
         format!(
-            "soak store: {} is not a private directory of this user",
+            "soak store: {} is not a private directory of this user; {PRIVATE_STORE}",
             lock.state_dir().join(STORE_DIR).display()
         )
     };
@@ -1055,8 +1082,9 @@ impl Unopened {
     fn unread(what: &str, error: &io::Error) -> Self {
         let text = format!("{what}: {error}");
         match error.kind() {
-            _ if LinkedRecord::of(error) => Self::Records(format!("{text}; {UNLINK_RECORD}")),
-            io::ErrorKind::InvalidData => Self::Records(text),
+            _ if UnfitRecord::linked(error) => Self::Records(format!("{text}; {UNLINK_RECORD}")),
+            _ if UnfitRecord::shared(error) => Self::Records(format!("{text}; {PRIVATE_RECORD}")),
+            io::ErrorKind::InvalidData => Self::Records(format!("{text}; {UNREAD_RECORD}")),
             _ => Self::Other(text),
         }
     }
@@ -1163,13 +1191,21 @@ fn open_over<S: Store>(
                 StoreError::Codec(codec) => Unopened::Records(format!(
                     "soak store: shard {SHARD} does not decode ({codec:?}); {FORMAT}"
                 )),
+                StoreError::Regression(regression @ Regression::Value(key))
+                    if key == Key::Shard(shard) =>
+                {
+                    Unopened::other(format!(
+                        "soak store: shard {SHARD} fell below or reused the mark its watermark holds \
+                         (Regression({regression:?})); {RESTORE}"
+                    ))
+                }
                 error => failed(error),
             })?
     };
     if read.value().active != *volume {
         return Err(Unopened::Records(format!(
-            "soak store: shard {SHARD} names {:?}, not {}; {RESTORE}",
-            read.value().active,
+            "soak store: shard {SHARD} names {}, not {}; {RESTORE}",
+            read.value().active.as_str(),
             volume.as_str()
         )));
     }

@@ -5490,6 +5490,7 @@ fn registration_refused(retained: bool) -> crate::native::RegistrationError {
         code: Some(libc::ENOMEM),
         page: None,
         retained,
+        capacity: None,
     }
 }
 

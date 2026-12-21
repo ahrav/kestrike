@@ -293,6 +293,7 @@ fn refused(step: RegistrationStep) -> RegistrationError {
         code: None,
         page: None,
         retained: false,
+        capacity: None,
     }
 }
 
@@ -1548,6 +1549,7 @@ fn each_refused_release_stage_ends_the_release_there() {
             code,
             page: None,
             retained: true,
+            capacity: None,
         })
     };
     let pool = |refused, outstanding| Cause::Pool {
@@ -1742,6 +1744,7 @@ fn a_watched_release_stage_that_refuses_behind_its_deadline_is_contained_with_it
             code: Some(libc::EIO),
             page: None,
             retained: true,
+            capacity: None,
         }),
         ReleaseStage::PortClose => Cause::Port(PortError::State),
         ReleaseStage::CallerDetach => Cause::Caller(Refused),
@@ -1808,6 +1811,7 @@ fn a_failed_start_whose_release_is_refused_returns_its_error_and_the_held_outcom
         code: Some(libc::EIO),
         page: None,
         retained: true,
+        capacity: None,
     };
     let unregistered = StartError::Registration(retained(RegistrationStep::SpdkRegister));
     assert_eq!(ended.body, Err(unregistered));
@@ -1896,6 +1900,7 @@ fn a_failed_start_whose_release_is_refused_returns_its_error_and_the_held_outcom
         code: None,
         page: None,
         retained: false,
+        capacity: None,
     });
     assert_eq!(ended.release, Err(held(undo, foreign, &[stop, port])));
     assert_eq!(downs(&log), [stop, port]);

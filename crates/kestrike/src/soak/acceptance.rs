@@ -220,7 +220,7 @@ fn opened(
         Ok(registration) => registration,
         Err(error) => {
             let failure = unstepped(
-                format!("registration: {error:?}"),
+                format!("registration: {}", error.refusal()),
                 teardown_watchdog,
                 |watchdog| env.finish(watchdog),
                 || release(arena),

@@ -381,6 +381,36 @@ fn an_environment_failure_releases_the_arena_before_the_storage_s_first_unmap() 
 /// arena error identifies the retained mapping. `early_exit` reports that
 /// error before the storage finalization error.
 #[test]
+fn a_soak_arena_refused_its_hugepages_names_four_pages_of_2_mib_on_node_0_and_the_act() {
+    let (platform, arena_log) = logged_platform(Some(Fail {
+        op: Op::MapHuge(crate::storage::HugepageSize::TwoMiB),
+        ordinal: 1,
+        code: OsCode(libc::ENOMEM),
+        region: None,
+    }));
+    let error = arena_with(
+        platform,
+        &mut EngineBudget::new(usize::MAX),
+        Some(reservation_limits()),
+    )
+    .expect_err("the platform refuses the arena's map");
+    assert_eq!(
+        arena_log
+            .calls(Op::MapHuge(crate::storage::HugepageSize::TwoMiB))
+            .len(),
+        1
+    );
+    assert_eq!(
+        error,
+        format!(
+            "arena: the Map of 4 hugepages of 2 MiB on node 0 failed: {}; reserve 4 free 2 MiB pages on node 0 \
+             beyond the native environment's draw from the same pool, and run again",
+            std::io::Error::from_raw_os_error(libc::ENOMEM)
+        )
+    );
+}
+
+#[test]
 fn a_retained_arena_rollback_is_in_the_initiating_error_ahead_of_the_storage_report() {
     let (mut storage, storage_log) = logged_storage(Some(REFUSED_UNMAP));
     let refused = InitError::Os {
@@ -413,8 +443,12 @@ fn a_retained_arena_rollback_is_in_the_initiating_error_ahead_of_the_storage_rep
     };
     assert_eq!(
         error,
-        format!("arena: {refused:?}; arena rollback retained {retained:?}")
+        format!(
+            "arena: the Populate of Buffers failed: {}; arena rollback retained {retained:?}",
+            std::io::Error::from_raw_os_error(libc::EIO)
+        )
     );
+    assert!(matches!(refused, InitError::Os { .. }));
     let message = early_exit(error.clone(), &mut storage, None);
     let report = message
         .strip_prefix(error.as_str())
@@ -1055,7 +1089,9 @@ fn refused_before_the_attach(
         .expect("the controller stopped, so the run hands its outcome back");
     assert_eq!(
         outcome,
-        Err(format!("attach shape: {words} of {EBS:?}")),
+        Err(format!(
+            "attach shape: {words} of {EBS:?}; no input of the soak changes the shape, so stop soaking this volume, since each run spends an attempt of its soak store, keep this line and escalate"
+        )),
         "closed: {closed}"
     );
     assert!(
@@ -1075,7 +1111,8 @@ fn a_device_whose_largest_transfer_is_below_one_buffer_ends_the_run_with_the_sha
             address,
             (QUEUE_ENTRIES, 131_072),
             closed,
-            "Transfer { granted: 131072, buffer: 262144 }",
+            "the device's largest transfer of 131072 bytes is below the shape's buffer of 262144 bytes; \
+             Transfer { granted: 131072, buffer: 262144 }",
         );
     }
 }
@@ -1083,15 +1120,17 @@ fn a_device_whose_largest_transfer_is_below_one_buffer_ends_the_run_with_the_sha
 #[test]
 fn a_device_whose_queue_grants_fewer_commands_than_the_table_ends_the_run_with_the_shape_s_refusal()
 {
-    for (address, closed) in [
-        ("scripted:soak-shape-table", false),
-        ("scripted:soak-shape-table-closed", true),
+    for (address, closed, max_transfer) in [
+        ("scripted:soak-shape-table", false, 262_144),
+        ("scripted:soak-shape-table-closed", true, 262_144),
+        ("scripted:soak-shape-table-and-transfer", false, 131_072),
     ] {
         refused_before_the_attach(
             address,
-            (16, 262_144),
+            (16, max_transfer),
             closed,
-            "Table(DepthExceedsDevice { depth: 16, queue_depth: 12 })",
+            "the device's queue takes 12 commands, fewer than the shape's 16; \
+             Table(DepthExceedsDevice { depth: 16, queue_depth: 12 })",
         );
     }
 }

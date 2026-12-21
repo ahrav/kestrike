@@ -595,6 +595,79 @@ fn dropping_an_unreleased_arena_unmaps_nothing() {
     assert!(log.calls(Op::Unmap).is_empty());
 }
 
+#[test]
+fn a_refused_map_names_its_pages_their_size_the_nodes_and_the_act_and_another_phase_its_call() {
+    let words = |code: i32| std::io::Error::from_raw_os_error(code).to_string();
+    for (op, code, nodes, line) in [
+        (
+            Op::MapHuge(HugepageSize::TwoMiB),
+            libc::ENOMEM,
+            &[0][..],
+            format!(
+                "the Map of 2 hugepages of 2 MiB on node 0 failed: {}; reserve 2 free 2 MiB pages on node 0 \
+                 beyond the native environment's draw from the same pool, and run again",
+                words(libc::ENOMEM)
+            ),
+        ),
+        (
+            Op::Populate,
+            libc::ENOMEM,
+            &[0, 1][..],
+            format!(
+                "the Populate of 2 hugepages of 2 MiB on nodes 0, 1 failed: {}; reserve 2 free 2 MiB pages on \
+                 nodes 0, 1 beyond the native environment's draw from the same pool, and run again",
+                words(libc::ENOMEM)
+            ),
+        ),
+        (
+            Op::Protect,
+            libc::EPERM,
+            &[0][..],
+            format!("the Protect of Buffers failed: {}", words(libc::EPERM)),
+        ),
+        (
+            Op::MapHuge(HugepageSize::TwoMiB),
+            libc::EINVAL,
+            &[0][..],
+            format!("the Map of Buffers failed: {}", words(libc::EINVAL)),
+        ),
+    ] {
+        let (platform, _log) = heap();
+        platform.fail_at(Fail {
+            op,
+            ordinal: 1,
+            code: OsCode(code),
+            region: None,
+        });
+        let validated = config(node_mask(nodes)).validate().unwrap();
+        let failure =
+            BufferArena::initialize(&validated, platform, &mut budget(CHARGE)).unwrap_err();
+        assert_eq!(failure.refusal(&validated), line, "{op:?} {code}");
+    }
+    let envelope = ArenaFailure {
+        error: InitError::Envelope(EngineBudgetExceeded {
+            limit: 1,
+            used: 1,
+            requested: 1,
+        }),
+        retained: Some(RetainedMapping {
+            region: Region::Buffers,
+            base: 1 << 21,
+            len: 1 << 21,
+            code: OsCode(libc::EBUSY),
+        }),
+    };
+    let validated = config(node_mask(&[0])).validate().unwrap();
+    assert_eq!(
+        envelope.refusal(&validated),
+        format!(
+            "{:?}; arena rollback retained {:?}",
+            envelope.error,
+            envelope.retained.unwrap()
+        )
+    );
+}
+
 /// A 1 GiB configuration maps with its own size and refuses typed; the heap
 /// backing never allocates a gigabyte for it.
 #[test]

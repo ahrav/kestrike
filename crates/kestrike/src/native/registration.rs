@@ -55,6 +55,39 @@ pub struct RegistrationError {
     /// The backing page the step failed on, when it is per page.
     pub page: Option<usize>,
     pub retained: bool,
+    /// The conditions that held at a `Capacity` refusal, `None` for every other step.
+    pub capacity: Option<Capacity>,
+}
+
+/// `no_free_list` records whether DPDK has exhausted its external memseg lists. `memlock` holds the lock limit
+/// and the arena's extent when the lock limit falls below that extent in IOMMU mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Capacity {
+    pub no_free_list: bool,
+    pub memlock: Option<(u64, usize)>,
+}
+
+impl RegistrationError {
+    /// For `Capacity`, `refusal()` names each condition that held; for every other refusal, it returns the debug
+    /// representation.
+    pub fn refusal(&self) -> String {
+        let Some(capacity) = self.capacity else {
+            return format!("{self:?}");
+        };
+        let mut causes = Vec::new();
+        if capacity.no_free_list {
+            causes.push(
+                "DPDK holds no free external memseg list for the arena; no input of this run frees one, so escalate"
+                    .to_owned(),
+            );
+        }
+        if let Some((limit, extent)) = capacity.memlock {
+            causes.push(format!(
+                "in IOMMU mode the memlock limit of {limit} bytes is below the arena's extent of {extent} bytes; raise the limit to at least {extent} bytes and run again"
+            ));
+        }
+        format!("Capacity: {}", causes.join("; and "))
+    }
 }
 
 /// `RegistrationId` ties a lease and its stop proof to the registration that leased the device.
@@ -292,6 +325,7 @@ fn error(
         code: code.filter(|&code| code != 0),
         page,
         retained,
+        capacity: None,
     }
 }
 
@@ -336,9 +370,18 @@ impl<'a> ArenaRegistration<'a> {
         let Some(mode) = DmaMode::select(iova_mode, guest_iommu, vfio_no_iommu, policy) else {
             return refuse(hold, RegistrationStep::Mode, None, None);
         };
-        let lockable = u64::try_from(extent).is_ok_and(|extent| port.memlock_limit() >= extent);
-        if port.free_memseg_lists() == 0 || (mode == DmaMode::Iommu && !lockable) {
-            return refuse(hold, RegistrationStep::Capacity, None, None);
+        let limit = port.memlock_limit();
+        let lockable = u64::try_from(extent).is_ok_and(|extent| limit >= extent);
+        let capacity = Capacity {
+            no_free_list: port.free_memseg_lists() == 0,
+            memlock: (mode == DmaMode::Iommu && !lockable).then_some((limit, extent)),
+        };
+        if capacity.no_free_list || capacity.memlock.is_some() {
+            hold.end();
+            return Err(RegistrationError {
+                capacity: Some(capacity),
+                ..error(RegistrationStep::Capacity, None, None, false)
+            });
         }
         let pages = extent / page;
         let (iovas, physical_pages): (Vec<u64>, usize) = match mode {

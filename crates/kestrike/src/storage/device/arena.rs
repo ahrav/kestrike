@@ -30,7 +30,7 @@ use std::rc::Rc;
 use super::super::init::{InitError, InitPhase, os};
 use super::super::ledger::EngineBudget;
 use super::super::mapping::{Mapping, Region, RetainedMapping};
-use super::super::os::{HugepageSize, Platform};
+use super::super::os::{HugepageSize, OsCode, Platform};
 use super::super::owner::PlacementReport;
 use super::super::placement::{check_nodes, verify_chunk};
 use super::area::DmaArea;
@@ -122,6 +122,49 @@ pub struct BufferArena<P: Platform> {
 pub struct ArenaFailure {
     pub error: InitError,
     pub retained: Option<RetainedMapping>,
+}
+
+impl ArenaFailure {
+    /// Pass the `config` used for the failed initialization so the `ENOMEM` diagnostic reports the requested
+    /// allocation.
+    pub fn refusal(&self, config: &ValidatedBufferConfig) -> String {
+        let size = match config.hugepage() {
+            HugepageSize::TwoMiB => "2 MiB",
+            HugepageSize::OneGiB => "1 GiB",
+        };
+        let pages = config.backing_len() / config.hugepage().bytes();
+        let nodes: Vec<String> = config
+            .nodes()
+            .nodes()
+            .map(|node| node.to_string())
+            .collect();
+        let nodes = match nodes.as_slice() {
+            [node] => format!("node {node}"),
+            nodes => format!("nodes {}", nodes.join(", ")),
+        };
+        let words = |code: OsCode| std::io::Error::from_raw_os_error(code.0).to_string();
+        let line = match self.error {
+            InitError::Os {
+                phase: phase @ (InitPhase::Map | InitPhase::Populate),
+                code: code @ OsCode(libc::ENOMEM),
+                ..
+            } => format!(
+                "the {phase:?} of {pages} hugepages of {size} on {nodes} failed: {}; reserve {pages} free \
+                 {size} pages on {nodes} beyond the native environment's draw from the same pool, and run again",
+                words(code)
+            ),
+            InitError::Os {
+                phase,
+                region,
+                code,
+            } => format!("the {phase:?} of {region:?} failed: {}", words(code)),
+            error => format!("{error:?}"),
+        };
+        match self.retained {
+            Some(mapping) => format!("{line}; arena rollback retained {mapping:?}"),
+            None => line,
+        }
+    }
 }
 
 /// A release refused while buffers, device mempools or device registrations hold the arena; the arena comes back unchanged with its backing mapped.
