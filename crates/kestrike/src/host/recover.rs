@@ -333,11 +333,10 @@ impl<P: Platform, D> Tenure<'_, P, D> {
         named.is_some_and(|read| read.value().checkpoint.is_some())
     }
 
-    /// The warm source the tenure's authority carries to the attach, as the restart or takeover built it
-    /// ([`Restarted::warm`]).
-    ///
-    /// [`Restarted::warm`]: crate::failover::restart::Restarted::warm
-    #[cfg(test)]
+    /// The warm source the tenure's authority carries to the attach, which step 9 of the restart or takeover
+    /// built from the record of its own sequence. The checkpoint it names is the one the tenure's load is given,
+    /// a value that no write of the tenure's read reaches: [`incarnate`](super::incarnation::incarnate) reads it
+    /// here, ahead of the bring-up, as the refused checkpoint it hands to its cold fallback.
     pub(crate) fn warm(&self) -> Option<&crate::storage::WarmSource> {
         self.authority.warm()
     }

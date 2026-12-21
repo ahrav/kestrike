@@ -1,11 +1,12 @@
 //! When a bring-up stops before `Live`, [`decide`] evaluates the load's [`Account`]. On [`Verdict::Drop`],
-//! [`fall_back`] calls [`Client::drop_checkpoint`].
+//! [`fall_back`] calls [`Client::drop_checkpoint`] with the refused checkpoint its caller hands it.
 
 use super::exit::Exit;
 use super::gate::HostGate;
 use super::serve::{Custody, Unbrought, named_read, take_named};
-use crate::failover::records::{Label, LabelState, Reach, ShardRecord};
+use crate::failover::records::{Label, LabelState, NamedCheckpoint, Reach, ShardRecord};
 use crate::failover::report::RecoveryStatus;
+use crate::failover::retire::Stale;
 use crate::failover::serving::State;
 use crate::net::{Datagrams, Owner};
 use crate::storage::store::{Client, Read, Store, StoreError, WatermarkLog};
@@ -128,10 +129,17 @@ pub fn identity(record: &ShardRecord, format: Option<FormatId>) -> bool {
 /// and the owner's tenure in `recovery` with [`RecoveryStatus::fell_back`] when the owner reports a refused load and
 /// its cause. Both results follow a clear that the store acknowledged and the client adopted in memory, and
 /// `Err(StoreError::Log)` reports that the client's log write failed after that adoption.
+///
+/// `refused` is the caller's value: the checkpoint the bring-up's load was given, from a source other than the
+/// stored read, and `None` for a load that was given none. The drop clears that checkpoint alone: where the
+/// stored read names another checkpoint, and where `refused` is `None`, a drop that would be issued returns
+/// [`Fallback::Refused`] with [`Stale::Target`] before any store request, and the record keeps the checkpoint
+/// it names.
 pub fn fall_back<'a, P, D, T, S, L>(
     gate: &HostGate,
     unbrought: &mut Unbrought<'_, 'a, '_, P, D, T>,
     client: &mut Client<S, L>,
+    refused: Option<NamedCheckpoint>,
     recovery: &mut RecoveryStatus,
 ) -> Fallback
 where
@@ -144,7 +152,8 @@ where
     let (decided, withheld) = unbrought.attempt();
     let fallen = match &mut unbrought.custody {
         Custody::Owner(owner) => {
-            fall_back_owner(gate, owner, &unbrought.exit, decided, (client, recovery))
+            let handed = (client, recovery);
+            fall_back_owner(gate, owner, &unbrought.exit, decided, refused, handed)
         }
         Custody::Driver { .. } | Custody::Volume { .. } => Fallback::Kept,
     };
@@ -263,6 +272,7 @@ pub(crate) fn fall_back_owner<'a, P, D, T, S, L>(
     owner: &mut Owner<'_, 'a, '_, P, D, T>,
     exit: &Exit,
     decided: Option<Decided>,
+    refused: Option<NamedCheckpoint>,
     (client, recovery): (&mut Client<S, L>, &mut RecoveryStatus),
 ) -> Fallback
 where
@@ -282,10 +292,9 @@ where
         return Fallback::Kept;
     };
     let record = read.value();
-    let named = match record.checkpoint {
-        Some(named) if read.names_tenure(session) => named,
-        _ => return Fallback::Kept,
-    };
+    if record.checkpoint.is_none() || !read.names_tenure(session) {
+        return Fallback::Kept;
+    }
     let verdict = (decided.filter(|decided| decided.read == *read)).map(|decided| decided.verdict);
     #[cfg(test)]
     let reread = (planted() == Some(Plant::FreshRead))
@@ -308,12 +317,15 @@ where
         Some(Verdict::Drop) if owner.observe_loss() => Fallback::Held(Held::Root),
         Some(Verdict::Drop) if owner.poisoned() => Fallback::Held(Held::Authority),
         Some(Verdict::Drop) => {
-            let dropped = client.drop_checkpoint(read, owner.tenure(), named);
+            // The caller's checkpoint and none read from `read`: the drop's writer refuses, ahead of its write,
+            // a read that names another one, and a load that was given none refused none.
+            let dropped = refused
+                .ok_or(StoreError::Stale(Stale::Target))
+                .and_then(|refused| client.drop_checkpoint(read, owner.tenure(), refused));
             // `StoreError::Log` follows the store's acknowledged commit of the clear: the client's log write failed.
             if matches!(dropped, Ok(_) | Err(StoreError::Log)) {
-                let refused = owner.refused_load();
                 let cause = owner.recovery_report().warm.cause;
-                if let Some((load, cause)) = refused.zip(cause) {
+                if let Some((load, cause)) = owner.refused_load().zip(cause) {
                     recovery.fell_back(load.refusal, cause, target);
                 }
             }
