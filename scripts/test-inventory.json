@@ -3246,6 +3246,7 @@
             "net::geometry_tests::ib_buffer_index_boundaries_match_the_wide_model_to_the_top_of_u64",
             "net::get_bound_tests::a_cancelled_get_counts_toward_the_bound_until_its_record_is_released",
             "net::get_bound_tests::a_get_past_the_read_backed_count_ends_request_pressure_while_put_slots_stand_free",
+            "net::get_bound_tests::a_table_whose_every_slot_a_read_backs_refuses_at_the_bound_as_it_does_without_it",
             "net::get_bound_tests::negative_control_a_lifted_get_bound_admits_a_fifth_get_that_ends_read_ops_pressure",
             "net::get_bound_tests::the_bound_counts_the_response_buffers_where_they_back_fewer_gets_than_the_read_operations",
             "net::hot_cold_tests::hot_gets_and_cold_reclaim_both_progress_within_their_bounds_at_both_backlogs",

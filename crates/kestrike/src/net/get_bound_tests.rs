@@ -7,7 +7,7 @@ use super::put_tests::{Scene, request, scene_over, scene_with};
 use super::serve::PressureRefusals;
 use super::session::Caps;
 
-/// Six request slots over the fixture's four read operation records: the PUT cap of two leaves four slots, the read-backed count, and two slots that only a PUT's record holds while four GETs are live. Each peer's share of three keeps both reserves of one, and the session slot cap is that share, so a peer's wire slots are 0 to 2.
+/// Six request slots over the fixture's four read operation records: the PUT cap of two leaves four slots, the read-backed count, and two slots that only a PUT's record holds while four GETs are live. Each peer's share of three keeps both reserves of one. The session slot cap is that share, as a start that held the cap to the share would ask, so a peer's wire slots are 0 to 2.
 const WIDER: OwnerConfig = OwnerConfig {
     caps: Caps {
         slots: 3,
@@ -252,5 +252,32 @@ fn the_bound_counts_the_response_buffers_where_they_back_fewer_gets_than_the_rea
         };
         assert_eq!(scene.owner.serve_report().refused_pressure, causes);
         assert_eq!(scene.live(), 2, "two of the four slots stand free");
+    });
+}
+
+/// Under the standard owner, whose every request slot a read backs, the bound changes no answer. With the table full of GETs the count stands at the bound, and a GET past its peer's share keeps the share's refusal. An `admissible` that left the table's room unasked would count it under `reads`.
+#[test]
+fn a_table_whose_every_slot_a_read_backs_refuses_at_the_bound_as_it_does_without_it() {
+    scene_with(OWNER, &PRINCIPALS, |mut scene: Scene<'_, '_>| {
+        for (peer, slot) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+            let get = scene.get(peer, request(slot, 1), 1);
+            scene.inject(peer, &get);
+            scene.polls(2);
+        }
+        assert_eq!((scene.live(), scene.owner.live_gets()), (4, 4));
+        let past = scene.get(0, request(2, 1), 1);
+        scene.inject(0, &past);
+        scene.polls(2);
+        assert_eq!(
+            errors(&scene.sent(0), request(2, 1)),
+            [Status::RequestPressure]
+        );
+        let causes = PressureRefusals {
+            busy: 0,
+            peer: 1,
+            table: 0,
+            reads: 0,
+        };
+        assert_eq!(scene.owner.serve_report().refused_pressure, causes);
     });
 }
