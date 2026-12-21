@@ -5,8 +5,9 @@
 //! A row's `limit` file holds the read bound `row_problems` passes to `run_within` in place of
 //! `LIMIT`, and a row's `env` file holds the environment of a compiled program's run.
 //!
-//! The module also holds `scratch`, which makes the first directory of every test tree of the
-//! crate, the `judgment` of that directory's lineage, and the cases on both.
+//! The module also holds `scratch`, the helper from which the `Tree` fixture of `select_tests`
+//! and the cases that call it take their directory, the `judgment` of the resolved `OUT_DIR`
+//! lineage ahead of that directory, and the cases on both.
 
 use std::boxed::Box;
 use std::ffi::{OsStr, OsString, c_int};
@@ -65,8 +66,9 @@ fn scratch_under(judged: &OnceLock<Result<PathBuf, String>>, root: &Path, case: 
 /// # Panics
 ///
 /// `made` panics, ahead of any directory, with the refusal that `judged` holds and then where
-/// `case` holds `/`: the directory would then lie below another one than the root, which no
-/// judgment read. It also panics where the directory cannot be made.
+/// `case` holds `/`: the lookup of the directory would then pass through a directory below the
+/// root that no judgment read, so the directory can lie elsewhere than in the root. It also
+/// panics where the directory cannot be made.
 fn made(judged: &Result<PathBuf, String>, case: &str) -> PathBuf {
     static MADE: AtomicU32 = AtomicU32::new(0);
     let root = match judged {
@@ -91,11 +93,12 @@ fn made(judged: &Result<PathBuf, String>, case: &str) -> PathBuf {
     }
 }
 
-/// A label that holds `/` names a directory below another one than the root, which no judgment
-/// read. With the directory `generators-over` standing in a private root, the helper refuses the
-/// labels `over/under` and `over/`, each by the label's own text, and makes nothing in that
-/// directory, so no missing parent explains the refusal: its modification time, set in the past
-/// ahead of the calls, stands, which a directory made there and removed again would move.
+/// A label that holds `/` makes the lookup of its directory pass through a directory below the
+/// root that no judgment read. With the directory `generators-over` standing in a private root,
+/// the helper refuses the labels `over/under` and `over/`, each by the label's own text, and
+/// makes nothing in that directory, so no missing parent explains the refusal: its modification
+/// time, set in the past ahead of the calls, stands, which a directory made there and removed
+/// again would move.
 #[test]
 fn a_scratch_label_that_holds_a_separator_is_refused_with_nothing_made() {
     let past = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
@@ -171,9 +174,12 @@ fn shared(owner: u32, mode: u32, user: u32) -> bool {
 /// The text of a refusal opens with `another user owns or can write`, holds the `Debug` form of a
 /// list of the one refused directory and ends with what cures it for this crate, a target
 /// directory of the reader's own and a build umask that clears 022: [`scratch`] changes no mode,
-/// so a directory that Cargo makes under a umask of 002 is refused in any target directory. The
-/// other texts name a root that does not resolve, a directory whose status cannot be read, and a
-/// resolved root that resolves to another path behind the walk.
+/// so a directory that Cargo makes under a umask of 002 is refused in any target directory. That
+/// holds where the umask governs the directory's mode: a default access list of its parent sets
+/// the group's bits in the umask's place, and a refusal behind a fresh build names the directory
+/// whose mode and whose parent's list to read. The other texts name a root that does not
+/// resolve, a directory whose status cannot be read, and a resolved root that resolves to
+/// another path behind the walk.
 fn judgment(root: &Path) -> Result<PathBuf, String> {
     judgment_between(root, real_user(), &mut |_| {})
 }
@@ -189,8 +195,8 @@ fn real_user() -> u32 {
 }
 
 /// `judgment_between` is [`judgment`] with `user` in the place of the process's real user id and
-/// with `between` called behind the judgment of each directory, ahead of the read of the one
-/// below it.
+/// with `between` called behind each directory that passes, ahead of the read of the one below
+/// it. A directory that is refused, or whose status cannot be read, ends the walk with no call.
 fn judgment_between(
     root: &Path,
     user: u32,
@@ -323,8 +329,9 @@ fn a_scratch_root_below_a_directory_that_its_group_can_write_is_refused_ahead_of
     fs::remove_dir_all(&tree).unwrap();
 }
 
-/// `lineage` makes `top/mid/leaf` and `other/leaf` below a new tree of the case, each directory
-/// of mode 0700. It returns the tree with `top`, `mid` and the first leaf.
+/// `lineage` makes `top/mid/leaf` and `other/leaf` below a new tree of the case and requests
+/// mode 0700 for each directory it makes. It returns the tree with `top`, `mid` and the first
+/// leaf.
 fn lineage(case: &str) -> [PathBuf; 4] {
     let tree = scratch(case);
     let mid = tree.join("top/mid");
@@ -428,7 +435,8 @@ fn the_judgment_refuses_a_private_lineage_under_another_user_id_by_its_first_dir
 /// hold the owner's clause on [`shared`] itself: this user's directories and root's pass, another
 /// account's is shared whatever its mode, and a write bit for the group or for others makes a
 /// directory shared for either owner, sticky or not. The sticky bit decides nothing: under it
-/// each of the two write bits alone shares a directory, and neither bit leaves it private.
+/// each of the two write bits alone shares a directory, and a directory with neither write bit
+/// is private.
 #[test]
 fn a_directory_is_shared_by_another_owner_or_by_a_group_or_other_write_bit_sticky_or_not() {
     for (owner, mode, user, refused) in [
