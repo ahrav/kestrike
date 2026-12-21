@@ -93,8 +93,8 @@ use crate::failover::single_reach::SingleReachCheck;
 use crate::net::ownership::{Shard, ShardGeneration};
 use crate::storage::device::{Exclusion, Unattached, exclusion, unattached};
 use crate::storage::store::{
-    Client, FileLog, ITEM_LIMIT, Item, Key, Linked, Outcome, Refusal, Store, StoreError,
-    Unavailable, Version, Watermark, WatermarkLog, Write,
+    Client, FileLog, ITEM_LIMIT, Item, Key, Linked, Outcome, Refusal, Regression, Store,
+    StoreError, Unavailable, Version, Watermark, WatermarkLog, Write,
 };
 use crate::storage::{OpenReason, Session};
 
@@ -304,16 +304,35 @@ impl LocalStore {
     ///
     /// `admits` propagates metadata errors and returns `InvalidData` when a file violates the record requirements:
     /// regular file, UID `owner`, permission bits 0600, one hard link, and length at most
-    /// `SECOND + (SLOT_HEAD + ITEM_LIMIT)` bytes. For more than one hard link the error carries [`LinkedRecord`].
+    /// `SECOND + (SLOT_HEAD + ITEM_LIMIT)` bytes. Admission refusals name the record file. For more than one hard
+    /// link the error carries [`LinkedRecord`].
     fn admits(&self, path: &Path, file: &File) -> io::Result<()> {
         let meta = file.metadata()?;
-        let private = meta.mode() & 0o777 == 0o600 && meta.uid() == self.owner;
-        if !meta.is_file() || !private || meta.len() > RECORD_LIMIT {
-            return Err(io::ErrorKind::InvalidData.into());
+        let refused = |read: String| {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            let text = format!("the record file {name} {read}");
+            io::Error::new(io::ErrorKind::InvalidData, text)
+        };
+        if !meta.is_file() {
+            return Err(refused("is no regular file".to_owned()));
+        }
+        if meta.mode() & 0o777 != 0o600 || meta.uid() != self.owner {
+            return Err(refused(format!(
+                "has mode {:04o} and owner {}, where a record is a 0600 file of user {}",
+                meta.mode() & 0o777,
+                meta.uid(),
+                self.owner
+            )));
+        }
+        if meta.len() > RECORD_LIMIT {
+            return Err(refused(format!(
+                "holds {} bytes, above a record's {RECORD_LIMIT}",
+                meta.len()
+            )));
         }
         match meta.nlink() {
             1 => Ok(()),
-            0 => Err(io::ErrorKind::InvalidData.into()),
+            0 => Err(refused("has no name left in its directory".to_owned())),
             _ => {
                 let name = path.file_name().unwrap_or_default().to_string_lossy();
                 let cause = LinkedRecord(name.into_owned());
@@ -323,10 +342,30 @@ impl LocalStore {
     }
 
     /// The record at `path`, or `None` when no file is there.
+    ///
+    /// # Errors
+    ///
+    /// `load` propagates errors from [`LocalStore::open`]. When [`current`] returns `InvalidData` without an inner
+    /// error, `load` reads the file length and returns `InvalidData` naming the record file and its length. `load`
+    /// propagates metadata errors and all other errors from [`current`].
     fn load(&self, path: &Path) -> io::Result<Option<Item>> {
-        self.open(path, false)?
-            .map(|file| current(&file).map(|(_, item)| item))
-            .transpose()
+        let Some(file) = self.open(path, false)? else {
+            return Ok(None);
+        };
+        match current(&file) {
+            Ok((_, item)) => Ok(Some(item)),
+            Err(error)
+                if error.kind() == io::ErrorKind::InvalidData && error.get_ref().is_none() =>
+            {
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                let text = format!(
+                    "the record file {name} of {} bytes holds no slot that passes its digest",
+                    file.metadata()?.len()
+                );
+                Err(io::Error::new(io::ErrorKind::InvalidData, text))
+            }
+            Err(error) => Err(error),
+        }
     }
 
     /// SETTLED-READ: `read_settled` returns the record for `key` once the device holds its slot. For a key outside
@@ -1163,13 +1202,18 @@ fn open_over<S: Store>(
                 StoreError::Codec(codec) => Unopened::Records(format!(
                     "soak store: shard {SHARD} does not decode ({codec:?}); {FORMAT}"
                 )),
+                StoreError::Regression(Regression::Value(Key::Shard(_))) => {
+                    Unopened::other(format!(
+                        "soak store: shard {SHARD}'s record fell below or reused the mark the watermark holds for it, as a record of an earlier run beside a later watermark does; {RESTORE}"
+                    ))
+                }
                 error => failed(error),
             })?
     };
     if read.value().active != *volume {
         return Err(Unopened::Records(format!(
-            "soak store: shard {SHARD} names {:?}, not {}; {RESTORE}",
-            read.value().active,
+            "soak store: shard {SHARD} names {}, not {}; {RESTORE}",
+            read.value().active.as_str(),
             volume.as_str()
         )));
     }

@@ -166,7 +166,7 @@ fn successive_soak_runs_take_increasing_sessions() {
     assert!(
         volume_session(&mut lock, "vol-0b")
             .unwrap_err()
-            .contains("not vol-0b")
+            .contains("shard 1 names vol-0a, not vol-0b; ")
     );
     fs::remove_file(state.join("soak-store/watermark")).unwrap();
     assert!(
@@ -484,7 +484,10 @@ fn a_rolled_back_shard_record_refuses() {
     volume_session(&mut lock, "vol-0a").unwrap();
     fs::write(&shard, &earlier).unwrap();
     let error = volume_session(&mut lock, "vol-0a").unwrap_err();
-    assert!(error.contains("Regression"), "{error}");
+    let fell =
+        "soak store: shard 1's record fell below or reused the mark the watermark holds for it, ";
+    assert!(error.starts_with(fell), "{error}");
+    assert!(error.ends_with(RESTORE), "{error}");
     assert_eq!(fs::read(&shard).unwrap(), earlier);
     drop(lock);
     remove(&state);
@@ -518,14 +521,21 @@ fn records_and_directories_other_than_private_files_refuse() {
     fs::remove_file(&shard).unwrap();
     let past = SECOND as usize + SLOT_HEAD + ITEM_LIMIT + 1;
     Mappings::write_bytes(&shard, &vec![0; past]).unwrap();
-    assert!(
-        volume_session(&mut lock, "vol-0a").is_err(),
+    assert_eq!(
+        volume_session(&mut lock, "vol-0a").map(|session| session.get()),
+        Err(format!(
+            "soak store: the record file shard-1 holds {past} bytes, above a record's {RECORD_LIMIT}"
+        )),
         "an oversized record"
     );
     Mappings::write_bytes(&shard, &held).unwrap();
     fs::set_permissions(&shard, fs::Permissions::from_mode(0o644)).unwrap();
-    assert!(
-        volume_session(&mut lock, "vol-0a").is_err(),
+    let user = owner();
+    assert_eq!(
+        volume_session(&mut lock, "vol-0a").map(|session| session.get()),
+        Err(format!(
+            "soak store: the record file shard-1 has mode 0644 and owner {user}, where a record is a 0600 file of user {user}"
+        )),
         "a record of another mode"
     );
     fs::set_permissions(&shard, fs::Permissions::from_mode(0o600)).unwrap();
@@ -900,7 +910,10 @@ fn a_record_with_a_second_hard_link_refuses_and_both_names_keep_their_bytes() {
     fs::write(&record, b"no record\n").unwrap();
     assert_eq!(
         volume_session(&mut lock, "vol-0a").map(|session| session.get()),
-        Err("soak store: invalid data".to_owned()),
+        Err(
+            "soak store: the record file shard-1 of 10 bytes holds no slot that passes its digest"
+                .to_owned()
+        ),
         "control: a record under one name whose slots hold no item"
     );
     drop(lock);
