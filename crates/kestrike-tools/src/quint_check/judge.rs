@@ -126,22 +126,22 @@ patterns! {
     NONDET = r"(?m)^\s*nondet .*$";
     CALL = r"\([^()]*\)";
     NAME = r"\w+";
-    HEADER = r"(?m)^State (\d+): ";
+    HEADER = r"\AState (\d+): ";
     LAST = r"(?s)session_last = (.*?)(?:\n/\\ |\n\n|\z)";
-    BACK = r"(?m)^Back to state (\d+)";
+    BACK = r"\ABack to state (\d+)";
     PEER = r#"peer \|-> "(\w+)""#;
     ERROR = "(?i)error";
     CORE = r"(?m)^core replay: traces=(\d+) actions=(\d+) agreement=all$";
     CONNECT = r"(?m)^q1 connect replay: traces=(\d+) actions=(\d+) longest=(\d+) per_action=([\w:,]+) agreement=all$";
     LENGTHS = r"(?m)^Trace length statistics: max=(\d+), min=(\d+), average=([\d.]+)";
     WITNESSED = r"(?m)^(\w+) was witnessed in (\d+) trace\(s\) out of (\d+) explored";
-    STATES = r"(?m)^(\d+) states generated, (\d+) distinct states found, (\d+) states left on queue\.?$";
-    SUMMARY = r"(?m)^[ \t]*[^\s]*[ \t]+states[ \t]+generated";
-    DEPTH = r"\A\nThe depth of the complete state graph search is (\d+)\.?(?:\n|\z)";
-    SEARCHED = r"\A\n[ \t]*The[ \t]+depth[ \t]+of[ \t]+the[ \t]+complete[ \t]+state[ \t]+graph[ \t]+search[ \t]+is\b";
-    TRAILER = r"\A(?:Back to state \d|Error:|Finished (?:in|checking) |\[(?:ok|violation)\]|Progress\(|Trace exploration spec path:|The coverage statistics at |<[^>\n]+>: \d+:\d+|End of statistics\.|The[ \t]+depth[ \t]+of[ \t]+the[ \t]+complete[ \t]+state[ \t]+graph[ \t]+search[ \t]+is\b|[^\s]+[ \t]+states[ \t]+generated|State [^\s:]+: )";
-    LABEL = r"(?m)^State ([^\s:]+): ";
-    HEADING = r"(?m)^[ \t]*State[ \t]+(?:[^\s:]+[ \t]*:.?|:(?:[ \t]|$)|\d+(?:[^\n:]|$))";
+    STATES = r"\A(\d+) states generated, (\d+) distinct states found, (\d+) states left on queue\.?\z";
+    SUMMARY = r"\A[ \t]*(?:[^\s]+[ \t]+)?states[ \t]+generated";
+    DEPTH = r"\AThe depth of the complete state graph search is (\d+)\.?\z";
+    SEARCHED = r"\A[ \t]*The[ \t]+depth[ \t]+of[ \t]+the[ \t]+complete[ \t]+state[ \t]+graph[ \t]+search[ \t]+is\b";
+    TRAILER = r"\A(?:Back to state \d|Error:|Finished (?:in|checking) |\[(?:ok|violation)\]|Progress\(|Trace exploration spec path:|The coverage statistics at |<[^>\n]+>: \d+:\d+|End of statistics\.|The[ \t]+depth[ \t]+of[ \t]+the[ \t]+complete[ \t]+state[ \t]+graph[ \t]+search[ \t]+is\b|(?:[^\s]+[ \t]+)?states[ \t]+generated|State [^\s:]+: )";
+    LABEL = r"\AState ([^\s:]+): ";
+    HEADING = r"\A[ \t]*State[ \t]+(?:[^\s:]+[ \t]*:.?|:(?:[ \t]|\z)|\d+(?:[^:]|\z))";
 }
 
 macro_rules! refuse {
@@ -197,9 +197,13 @@ fn first<'h>(found: regex::Captures<'h>) -> &'h str {
     found.get(1).map_or("", |group| group.as_str())
 }
 
+fn bare(text: &str) -> &str {
+    text.trim_matches(|c: char| c.is_whitespace() || c.is_control())
+}
+
 /// TLC prints the header `State N: Stuttering` after the last state of a behavior that stutters.
-fn stutters(line: &str) -> bool {
-    line.trim() == "Stuttering"
+fn stutters(rest: &str) -> bool {
+    bare(rest) == "Stuttering"
 }
 
 enum Ending<'l> {
@@ -220,26 +224,37 @@ struct Trace<'l> {
 /// When `invariant` is false, a stuttering marker in the final header sets `Ending::Stuttering` if its number is one greater than the preceding header's number.
 /// A header whose line is one action label, as `<Initial predicate>`, needs nonblank text below that line.
 /// Other headers, including `<<` tuple headers, require nonblank text after `State N: `.
-fn blocks<'l>(log: &'l str, name: &str, invariant: bool) -> Result<Trace<'l>, Refused> {
-    let headers: Vec<_> = HEADER.captures_iter(log).collect();
+/// `lines` must be the lines of this `log`.
+fn blocks<'l>(
+    log: &'l str,
+    lines: &[Line<'l>],
+    name: &str,
+    invariant: bool,
+) -> Result<Trace<'l>, Refused> {
+    let header = |(at, line): (usize, &Line<'l>)| Some((at, HEADER.captures(line.text)?));
+    let headers: Vec<_> = lines.iter().enumerate().filter_map(header).collect();
+    let offset = |at: usize| lines.get(at).map_or(log.len(), |line| line.at);
     let mut states = BTreeMap::new();
     let mut printed = BTreeMap::new();
     let mut ending = Ending::Last;
-    for (at, header) in headers.iter().enumerate() {
+    for (at, (line, header)) in headers.iter().enumerate() {
         let next = headers.get(at + 1);
-        let start = header.get_match().end();
-        let limit = next.map_or(log.len(), |next| next.get_match().start());
-        let end = state_end(log, start, limit);
-        let text = &log[start..end];
-        let (line, below) = text.split_once('\n').unwrap_or((text, ""));
-        if stutters(line) {
+        let limit = next.map_or(lines.len(), |(line, _)| *line);
+        let end = state_end(lines, *line, limit);
+        let opened = header.get_match().end();
+        let rest = &lines[*line].text[opened..];
+        let text = &log[lines[*line].at + opened..offset(end)];
+        let below = &log[offset(line + 1)..offset(end)];
+        if stutters(rest) {
             if invariant {
                 refuse! { Mismatch, name, "the trace of an invariant's violation holds the stuttering marker of state {}", &header[1] }
             }
-            if let Some(next) = next {
+            if let Some((_, next)) = next {
                 refuse! { Mismatch, name, "the trace's state {} follows the stuttering marker of state {}", &next[1], &header[1] }
             }
-            let before = at.checked_sub(1).map(|before| number(&headers[before][1]));
+            let before = at
+                .checked_sub(1)
+                .map(|before| number(&headers[before].1[1]));
             let wanted = before
                 .transpose()?
                 .and_then(|before| Integer::sum([&before, &Integer::from(1u64)]));
@@ -249,37 +264,32 @@ fn blocks<'l>(log: &'l str, name: &str, invariant: bool) -> Result<Trace<'l>, Re
             ending = Ending::Stuttering;
             break;
         }
-        let label = line.trim();
+        let label = bare(rest);
         let held = if label.starts_with('<') && !label.starts_with("<<") && label.ends_with('>') {
             below
         } else {
             text
         };
-        if held.trim().is_empty() {
+        if bare(held).is_empty() {
             refuse! { Mismatch, name, "the trace's state {} holds no state under its header", &header[1] }
         }
         let state = number(&header[1])?;
         states.insert(state.clone(), text);
         printed.insert(state.clone(), at);
-        let back = if next.is_none() {
-            BACK.captures_at(log, end)
-        } else {
-            None
-        };
-        if let Some(back) = back.filter(|back| back.get_match().start() == end) {
+        let closed = lines.get(end).filter(|_| next.is_none());
+        if let Some(back) = closed.and_then(|line| BACK.captures(line.text)) {
             let to = first(back);
             ending = Ending::Back { from: state, to };
         }
     }
     let kept = printed.values();
     let rising = kept.clone().zip(kept.skip(1)).all(|(low, high)| low < high);
-    let numbered = |at: usize| {
-        HEADER
-            .find_at(log, at)
-            .is_some_and(|header| header.start() == at)
+    let label = |line: &Line<'l>| {
+        LABEL
+            .find(line.text)
+            .filter(|_| !HEADER.is_match(line.text))
     };
-    let mut labels = LABEL.find_iter(log);
-    let unnumbered = labels.find(|label| !numbered(label.start()));
+    let unnumbered = lines.iter().find_map(label);
     Ok(Trace {
         states,
         ending,
@@ -288,23 +298,33 @@ fn blocks<'l>(log: &'l str, name: &str, invariant: bool) -> Result<Trace<'l>, Re
     })
 }
 
-fn lines(text: &str) -> impl Iterator<Item = &str> {
-    text.split_inclusive(|c: char| is_line_break(u32::from(c)))
+/// `text` spans the line up to its terminating break, and `at` is its starting byte offset in the log.
+#[derive(Clone, Copy)]
+struct Line<'l> {
+    at: usize,
+    text: &'l str,
 }
 
-fn state_end(log: &str, start: usize, limit: usize) -> usize {
-    let mut at = start;
-    for (below, line) in lines(&log[start..limit]).enumerate() {
-        if below > 0 && TRAILER.is_match(line) {
-            return at;
-        }
-        at += line.len();
-    }
-    limit
+/// A line ends at each break recognized by [`is_line_break`] and at the end of `log`.
+fn lines(log: &str) -> impl Iterator<Item = Line<'_>> {
+    let ends = |c: char| is_line_break(u32::from(c));
+    let mut at = 0;
+    log.split_inclusive(ends).map(move |whole| {
+        let text = whole.strip_suffix(ends).unwrap_or(whole);
+        let line = Line { at, text };
+        at += whole.len();
+        line
+    })
+}
+
+fn state_end(lines: &[Line<'_>], header: usize, limit: usize) -> usize {
+    let mut below = header + 1..limit;
+    let report = below.find(|&at| TRAILER.is_match(lines[at].text));
+    report.unwrap_or(limit)
 }
 
 fn marked(log: &str, marker: &str) -> bool {
-    lines(log).any(|line| line.starts_with(marker))
+    lines(log).any(|line| line.text.starts_with(marker))
 }
 
 /// `summary` returns the counts of the search's state-count summary. The summary is the last line of `log`
@@ -321,16 +341,13 @@ fn marked(log: &str, marker: &str) -> bool {
 /// count that is no number, an indented line, a line cut short or one with more behind its last word. No
 /// earlier summary stands in for it: the counts and the depth behind an earlier summary are not those
 /// the log ends on, so reading them would credit a search whose own end does not read.
-fn summary(log: &str) -> Result<Option<regex::Captures<'_>>, &str> {
-    let Some(opening) = SUMMARY.find_iter(log).last() else {
+fn summary<'l>(lines: &[Line<'l>]) -> Result<Option<(usize, regex::Captures<'l>)>, &'l str> {
+    let Some(at) = lines.iter().rposition(|line| SUMMARY.is_match(line.text)) else {
         return Ok(None);
     };
-    let at = opening.start();
-    let whole = STATES.captures_at(log, at);
-    let whole = whole.filter(|whole| whole.get_match().start() == at);
-    whole
-        .map(Some)
-        .ok_or_else(|| log[at..].split('\n').next().unwrap_or_default())
+    let line = lines[at].text;
+    let whole = STATES.captures(line);
+    whole.map(|whole| Some((at, whole))).ok_or(line)
 }
 
 /// `stray_header` returns the first line of `log` that opens as a state header does in another form than
@@ -343,12 +360,13 @@ fn summary(log: &str) -> Result<Option<regex::Captures<'_>>, &str> {
 /// opens as no header. `stray_header` returns the line through the character behind the colon, or behind
 /// the number where no colon follows the number. Neither [`blocks`] nor the labels of [`violated`] count
 /// such a line, so a trace that holds one would be read as shorter than it is.
-fn stray_header(log: &str) -> Option<&str> {
-    let label = |at: usize| LABEL.find_at(log, at);
-    let canonical = |at: usize| label(at).is_some_and(|label| label.start() == at);
-    let mut headings = HEADING.find_iter(log);
-    let stray = headings.find(|heading| !canonical(heading.start()));
-    stray.map(|heading| heading.as_str())
+fn stray_header<'l>(lines: &[Line<'l>]) -> Option<&'l str> {
+    let stray = |line: &Line<'l>| {
+        HEADING
+            .find(line.text)
+            .filter(|_| !LABEL.is_match(line.text))
+    };
+    lines.iter().find_map(stray).map(|heading| heading.as_str())
 }
 
 /// `events` collects the event of each consecutive state number from `from` while `within` holds. The
@@ -390,8 +408,9 @@ fn listed(names: &BTreeSet<&str>) -> String {
 /// block number. It requires one peer whose events show the displaced pending handshake in the prefix or
 /// the loop, and a repeated CONFIRM and its mismatch under the foreign pending handshake in the loop.
 /// `lasso` requires one `Back to state` line, directly below the last state's text.
-fn lasso(log: &str, trace: &Trace<'_>) -> Result<Value, Refused> {
-    let one = BACK.find_iter(log).count() == 1;
+fn lasso(lines: &[Line<'_>], trace: &Trace<'_>) -> Result<Value, Refused> {
+    let edges = lines.iter().filter(|line| BACK.is_match(line.text));
+    let one = edges.count() == 1;
     let states = &trace.states;
     let end = states.keys().next_back();
     let (Ending::Back { from, to }, true, Some(end)) = (&trace.ending, one && trace.rising, end)
@@ -648,8 +667,9 @@ fn checked(case: &Case, log: &str, code: &Integer, bound: Option<&str>) -> Facts
             refuse! { Mismatch, name, "expected '{want}' (exit {code})" }
         }
     }
-    let states = match summary(log) {
-        Ok(Some(states)) => states,
+    let lines: Vec<_> = lines(log).collect();
+    let (at, states) = match summary(&lines) {
+        Ok(Some(found)) => found,
         Ok(None) => refuse! { Mismatch, name, "TLC reports no explored state" },
         Err(line) => {
             let line = python::repr(&Value::String(line.into()));
@@ -664,11 +684,10 @@ fn checked(case: &Case, log: &str, code: &Integer, bound: Option<&str>) -> Facts
     if counts[0] < counts[1] {
         refuse! { Mismatch, name, "TLC reports {} states generated, below its {} distinct states", counts[0], counts[1] }
     }
-    let behind = &log[states.get_match().end()..];
-    let depth = DEPTH.captures(behind);
-    if depth.is_none() && SEARCHED.is_match(behind) {
-        let line = behind[1..].split('\n').next().unwrap_or_default();
-        let line = python::repr(&Value::String(line.into()));
+    let below = lines.get(at + 1).map_or("", |line| line.text);
+    let depth = DEPTH.captures(below);
+    if depth.is_none() && SEARCHED.is_match(below) {
+        let line = python::repr(&Value::String(below.into()));
         refuse! { Mismatch, name, "the log's depth line is {line}, not one of the form 'The depth of the complete state graph search is <depth>'" }
     }
     let depth = depth.map(|found| number(&found[1])).transpose()?;
@@ -688,14 +707,14 @@ fn checked(case: &Case, log: &str, code: &Integer, bound: Option<&str>) -> Facts
     let mut facts = members([("states", counts), ("depth", depth)]);
     let mut trace = None;
     if !ok {
-        if let Some(header) = stray_header(log) {
+        if let Some(header) = stray_header(&lines) {
             let header = python::repr(&Value::String(header.into()));
             refuse! { Mismatch, name, "the violation's trace holds the state header {header}, not one of the form 'State <label>: '" }
         }
-        let read = blocks(log, name, invariant)?;
+        let read = blocks(log, &lines, name, invariant)?;
         let states = read.states.len();
         facts.insert("trace", Value::Integer(Integer::from(states)));
-        violated(case, log, states, bound)?;
+        violated(case, &lines, states, bound)?;
         if let Some(header) = read.unnumbered {
             let header = python::repr(&Value::String(header.into()));
             refuse! { Mismatch, name, "the violation's trace holds the state header {header}, whose label is no state number" }
@@ -706,24 +725,30 @@ fn checked(case: &Case, log: &str, code: &Integer, bound: Option<&str>) -> Facts
         let Some(trace) = trace.filter(|_| !invariant) else {
             return Err(Refused::Mismatch(NO_LASSO.into()));
         };
-        facts.insert("lasso", lasso(log, &trace)?);
+        facts.insert("lasso", lasso(&lines, &trace)?);
     }
     Ok(facts)
 }
 
-fn violated(case: &Case, log: &str, trace: usize, bound: Option<&str>) -> Result<(), Refused> {
+fn violated(
+    case: &Case,
+    lines: &[Line<'_>],
+    trace: usize,
+    bound: Option<&str>,
+) -> Result<(), Refused> {
     let f = case.fields();
     let name = &f.name;
     if trace < 2 {
         refuse! { Mismatch, name, "the violation holds in the initial state" }
     }
-    let labels: Vec<_> = LABEL
-        .captures_iter(log)
-        .filter(|found| {
-            let rest = &log[found.get_match().end()..];
-            let line = rest.split_once('\n').map_or(rest, |(line, _)| line);
-            !(HEADER.is_match(found.get_match().as_str()) && stutters(line))
-        })
+    let marker = |line: &&Line<'_>| {
+        let header = HEADER.find(line.text);
+        header.is_some_and(|header| stutters(&line.text[header.end()..]))
+    };
+    let labels: Vec<_> = lines
+        .iter()
+        .filter(|line| !marker(line))
+        .filter_map(|line| LABEL.captures(line.text))
         .map(first)
         .collect();
     let numbered = |(label, at): (&&str, usize)| *label == at.to_string();
