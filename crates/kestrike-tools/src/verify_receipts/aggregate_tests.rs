@@ -369,6 +369,63 @@ fn a_refusal_of_credit_or_of_the_artifacts_own_identity_leaves_the_lane_incomple
     assert!(children.judged.is_empty());
 }
 
+/// Judges the lane of `job`, selected over `NAMES`, from one artifact named for the run and
+/// attempt of its receipt. The children answer the artifact's read with a document that holds
+/// a receipt covering `NAMES` and `refusals` as its list, and refuse nothing where the
+/// aggregate starts a second judgment. Returns the verdict and the children, which hold the
+/// judgments the aggregate started.
+fn judged_from_a_document(job: &'static str, refusals: &str) -> (Verdict, Planted) {
+    let scratch = Scratch::new("aggregate");
+    let lanes = &scratch.0;
+    let document = format!(
+        r#"{{"receipt": {}, "refusals": {refusals}}}"#,
+        receipt(job, None, NAMES, 2)
+    );
+    let artifact = format!("evidence-{job}-77-2");
+    plant(lanes, &artifact, &[("document", &document)]);
+    let domains = domains(&[(job, None, Some(NAMES), None)]);
+    let mut children = Planted::new();
+    let verdict = judged(lanes, &domains, &mut children).unwrap();
+    (verdict, children)
+}
+
+/// A lane other than the barrier lane is complete only behind a judgment. The read child
+/// judges the barrier lane's scan alone, so its empty list for a Quint receipt is no judgment
+/// of the receipt's shard runs: the lane is refused under the code of a judgment that returned
+/// no list, and no second judgment starts. A crashed second judgment gives the same reason, so
+/// the case also holds that the aggregate asked for none.
+#[test]
+fn an_empty_list_of_the_read_child_leaves_a_lane_other_than_the_barrier_lane_incomplete() {
+    let (verdict, children) = judged_from_a_document("quint", "[]");
+    assert_eq!(
+        reason(&verdict, "quint"),
+        "credit refused: ['unbound-input']"
+    );
+    assert!(!verdict.complete);
+    assert!(children.judged.is_empty());
+}
+
+/// A null list marks a receipt that credit has yet to judge. The same Quint receipt in the
+/// same artifact then reaches the lane's second judgment and is complete where that judgment
+/// refuses nothing, so the refusal of the empty list rests on the list and on no other rule.
+#[test]
+fn a_null_list_of_the_read_child_starts_the_lanes_second_judgment() {
+    let (verdict, children) = judged_from_a_document("quint", "null");
+    assert_eq!(reason(&verdict, "quint"), "complete");
+    assert!(verdict.complete);
+    assert_eq!(children.judged, [("evidence-quint-77-2".to_owned(), 300)]);
+}
+
+/// The read child judges a selected barrier lane's scan while it reads the artifact, so its
+/// empty list is that lane's finished judgment: the lane is complete with no second judgment.
+#[test]
+fn an_empty_list_of_the_read_child_is_the_barrier_lanes_finished_judgment() {
+    let (verdict, children) = judged_from_a_document("barriers", "[]");
+    assert_eq!(reason(&verdict, "barriers"), "complete");
+    assert!(verdict.complete);
+    assert!(children.judged.is_empty());
+}
+
 #[test]
 fn a_receipt_of_another_attempt_is_listed_and_left_out() {
     let scratch = Scratch::new("aggregate");
