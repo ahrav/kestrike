@@ -2304,9 +2304,11 @@
             "failover::zone_loop::tests::takeover_fence::a_lost_owners_fence_waits_for_the_standby_s_nomination",
             "failover::zone_loop::tests::takeover_fence::a_lost_standby_starts_no_fence_of_its_owner",
             "failover::zone_loop::tests::takeover_fence::a_nominated_standby_fences_its_owner_at_every_verdict",
+            "failover::zone_loop::tests::takeover_fence::a_nomination_at_the_owners_earlier_attempt_count_starts_no_fence_of_its_bumped_record",
             "failover::zone_loop::tests::takeover_fence::a_nomination_whose_takeover_fails_leaves_the_shard_at_a_named_blocker_then_a_new_standby",
             "failover::zone_loop::tests::takeover_fence::a_routine_designation_with_no_nomination_asks_no_detach_of_a_live_or_lost_owner",
             "failover::zone_loop::tests::takeover_fence::an_attempt_past_the_silent_window_or_of_unknown_age_starts_no_fence",
+            "failover::zone_loop::tests::takeover_fence::an_end_actuated_past_the_nomination_s_remaining_budget_keeps_the_owner_live",
             "failover::zone_loop::tests::takeover_fence::an_owners_ended_entry_takes_the_detach_and_the_mark_with_no_end",
             "failover::zone_loop::tests::takeover_fence::reclaim_marks_the_fenced_entry_gone_after_the_pairs_drop",
             "failover::zone_loop::tests::takeover_fence::the_deposed_host_takes_no_standby_designation_while_its_entry_stays_ended"
