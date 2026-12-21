@@ -199,6 +199,7 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
     let bytes = [0x5a; 192];
     let datagram = Outgoing {
         peer: PeerId(0),
+        hop: 0,
         header: &bytes,
         payload: [Payload::Inline(b"b"), Payload::EMPTY],
     };

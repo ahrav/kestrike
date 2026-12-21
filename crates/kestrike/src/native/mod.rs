@@ -162,6 +162,8 @@ pub use bringup::{
     CallerStage, Cause, Dataplane, DataplaneConfig, Ended, Held, Release, ReleaseReport,
     ReleaseStage, Returned, Stage, StartError, bring_up,
 };
+#[cfg(test)]
+pub(crate) use burst::flow;
 pub use burst::{
     Burst, BurstError, BurstRefusal, BurstReport, Health, Link, Port, Prepared, TxBurst, Unproven,
 };

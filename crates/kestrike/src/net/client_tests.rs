@@ -353,6 +353,7 @@ fn sealed_send<'a, D: Datagrams<'a>>(
     let encoded = sealed_header(crc, ring, header, payload, Direction::OwnerToClient);
     end.send(&[Outgoing {
         peer: PeerId(0),
+        hop: 0,
         header: &encoded,
         payload: [Payload::Inline(payload[0]), Payload::Inline(payload[1])],
     }])

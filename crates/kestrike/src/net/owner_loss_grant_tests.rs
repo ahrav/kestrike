@@ -453,6 +453,7 @@ fn frames_of<'b, 'a>(scene: &Scene<'_, '_>, specs: &[Spec]) -> Result<Vec<Out<'b
         };
         frames.push(Out {
             peer: PeerId(spec.peer),
+            hop: 0,
             epoch: if spec.stale {
                 epoch.wrapping_add(1)
             } else {

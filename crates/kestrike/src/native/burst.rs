@@ -72,8 +72,12 @@
 //! - A datagram to a peer leaves from the source port its first frame's wire
 //!   slot selects, to the peer's base port, and a DATA fragment leaves one
 //!   port further, modulo the host's source-port count, for each
-//!   [`STRIPE_FRAGMENTS`] fragments of its request before it. One request's
-//!   lone datagrams of every other kind share one flow, and so do the DATA
+//!   [`STRIPE_FRAGMENTS`] fragments of its request before it, and any datagram
+//!   one port further for each hop it carries: a GET's frames carry the resend
+//!   rounds their request has made, so a repeat leaves on another flow than the
+//!   send it repeats, and every other datagram carries none. Between two
+//!   of its resend rounds, one request's lone datagrams of every other
+//!   kind share one flow, and so do the DATA
 //!   fragments of one stripe; the datagrams of one flow keep their order
 //!   through per-flow paths and queues. A peer's requests whose wire slots
 //!   differ modulo the source-port count leave from different source ports,
@@ -335,6 +339,13 @@ fn source_offset(header: &[u8], ports: u16) -> u16 {
     };
     // A slot is below 2^16 and a stripe below 2^26, so the sum stays inside a `u32`.
     ((u32::from(slot) + stripe) % u32::from(ports.max(1))) as u16
+}
+
+/// The offset from the base port of the source port a datagram of `hop` leaves from: [`source_offset`]'s port moved `hop` ports further, modulo the host's `ports`. A repeat of a GET's frame carries its request's count of resend rounds as its hop, so it leaves on another flow than the send it repeats, and a path that lost one flow does not take the repeat with it.
+#[inline(always)]
+pub(crate) fn flow(header: &[u8], ports: u16, hop: u8) -> u16 {
+    // An offset is below `ports` and a hop below 2^8, so the sum stays inside a `u32`.
+    ((u32::from(source_offset(header, ports)) + u32::from(hop)) % u32::from(ports.max(1))) as u16
 }
 
 /// Writes the source port and the IPv4 and UDP lengths of a datagram of `payload_len` UDP payload bytes into a [`Route`]'s headers; `build` bounds the payload below the IPv4 limit.
@@ -1003,7 +1014,7 @@ impl<'a, P: Port> Burst<'a, P> {
             .ok_or(Unbuilt::Unsendable)?;
         let local = self.wire.local();
         *wire = route.headers;
-        let offset = source_offset(datagram.header, local.ports);
+        let offset = flow(datagram.header, local.ports, datagram.hop);
         stamp(wire, local.port + offset, (total - FRAME_OVERHEAD) as u16);
         let mut at = FRAME_OVERHEAD + datagram.header.len();
         // A lone frame header, `HEADER_LEN` bytes long, copies as one fixed-size block; a packed or short header copies by its length.
@@ -1369,7 +1380,7 @@ mod expiry_tests;
 
 #[cfg(test)]
 mod tests {
-    use super::{STRIPE_FRAGMENTS, source_offset};
+    use super::{STRIPE_FRAGMENTS, flow, source_offset};
     use crate::net::{HEADER_LEN, INDEX_AT, KIND_AT, Kind, REQUEST_AT};
 
     /// The source port's offset reads a wire slot only from a header long enough to hold one and wraps it to the
@@ -1455,6 +1466,32 @@ mod tests {
             source_offset(&header(INDEX_AT + 3, Kind::Data, SLOT, 3 * stripe), 8),
             own,
             "a DATA header one byte short of its index leaves from its request's port"
+        );
+    }
+
+    /// A datagram's hop moves it that many source ports past the one its header selects, wrapping at the host's
+    /// port count: no hop leaves the header's port, each hop the next one, a hop of the port count the header's
+    /// again, and a host with one source port has one flow whatever the hop. Slot 6 of eight ports is port 6 and
+    /// its second stripe port 7.
+    #[test]
+    fn a_hop_moves_a_datagram_that_many_ports_past_its_header_s() {
+        const SLOT: u16 = 6;
+        let get = header(HEADER_LEN, Kind::Get, SLOT, 0);
+        assert_eq!(
+            [0u8, 1, 2, 3, 8, 9, 255].map(|hop| flow(&get, 8, hop)),
+            [6, 7, 0, 1, 6, 7, 5],
+            "a GET of slot 6 over eight ports"
+        );
+        let second_stripe = header(HEADER_LEN, Kind::Data, SLOT, STRIPE_FRAGMENTS);
+        assert_eq!(
+            [0u8, 1, 2].map(|hop| flow(&second_stripe, 8, hop)),
+            [7, 0, 1],
+            "a DATA fragment of the second stripe hops from its stripe's port"
+        );
+        assert_eq!(
+            [0u8, 1, 200].map(|hop| flow(&get, 1, hop)),
+            [0; 3],
+            "a host with one source port has one flow"
         );
     }
 }

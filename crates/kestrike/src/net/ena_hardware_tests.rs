@@ -1248,6 +1248,7 @@ fn send_data<'a: 'b, 'b, P: Port>(
         .zip(&frames)
         .map(|(&slot, frame)| Outgoing {
             peer: PeerId(0),
+            hop: 0,
             header: frame,
             payload: [
                 Payload::Retained(slots[usize::from(slot)].piece().expect("a held slot")),

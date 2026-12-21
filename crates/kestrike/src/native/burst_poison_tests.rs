@@ -143,6 +143,7 @@ fn post_uncertain(f: &mut Fixture) -> (Result<usize, DatagramError>, Seen) {
     let header = [0x56; 192];
     let datagram = Outgoing {
         peer: PeerId(0),
+        hop: 0,
         header: &header,
         payload: [
             Payload::Retained(retained.source(0..64).unwrap()),
@@ -161,6 +162,7 @@ fn send_inline(f: &mut Fixture) -> Result<usize, DatagramError> {
     let header = [0x57; 192];
     let datagram = Outgoing {
         peer: PeerId(0),
+        hop: 0,
         header: &header,
         payload: [Payload::Inline(b"u"), Payload::EMPTY],
     };
@@ -193,6 +195,7 @@ fn a_refused_post_that_is_not_uncertain_releases_its_chain_and_the_next_send_is_
     let header = [0x56; 192];
     let datagram = Outgoing {
         peer: PeerId(0),
+        hop: 0,
         header: &header,
         payload: [
             Payload::Retained(retained.source(0..64).unwrap()),

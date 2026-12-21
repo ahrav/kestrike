@@ -1113,6 +1113,7 @@ fn sized<'a>(
     header[PLACE] = place;
     let mut datagram = Outgoing {
         peer: PeerId(0),
+        hop: 0,
         header: &header,
         payload: [Payload::EMPTY; 2],
     };
@@ -1891,6 +1892,7 @@ fn the_responder_takes_a_request_of_a_pinger_s_form_alone_and_answers_under_its_
     header[PINGER_AT..PINGER_AT + 8].copy_from_slice(&0x1122_3344_5566_7788_u64.to_le_bytes());
     let crossed = Outgoing {
         peer: PeerId(0),
+        hop: 0,
         header: &header,
         payload: [Payload::EMPTY; 2],
     };
@@ -1972,6 +1974,7 @@ fn an_end_counts_each_of_the_sixty_four_places_of_the_longest_object() {
             let range = near.source.source(0..(total - before).min(8192) as usize);
             let datagram = Outgoing {
                 peer: PeerId(0),
+                hop: 0,
                 header: &header,
                 payload: [Payload::Retained(range.unwrap()), Payload::EMPTY],
             };
@@ -2044,6 +2047,7 @@ fn the_responder_serves_a_doubled_request_once_and_drops_an_object_outside_one_s
     bare(&mut near, (HIT, SLOTS, 9), (8240, 0));
     let short = Outgoing {
         peer: PeerId(0),
+        hop: 0,
         header: &[0; HEADER_LEN - 1],
         payload: [Payload::EMPTY; 2],
     };
@@ -3461,6 +3465,7 @@ fn a_second_copy_of_a_request_starts_no_run_again_behind_another_pinger_s_reques
     // The first pinger's request once more, byte for byte.
     let copy = Outgoing {
         peer: PeerId(0),
+        hop: 0,
         header: &request,
         payload: [Payload::EMPTY; 2],
     };
@@ -3505,6 +3510,7 @@ fn worded<'a>(end: &mut End<'_, 'a, impl Datagrams<'a>>, word: u64, sequence: u3
     header[PINGER_AT..PINGER_AT + 8].copy_from_slice(&word.to_le_bytes());
     let request = Outgoing {
         peer: PeerId(0),
+        hop: 0,
         header: &header,
         payload: [Payload::EMPTY; 2],
     };
@@ -3563,6 +3569,7 @@ fn a_second_copy_of_a_live_request_starts_no_run_again_behind_ended_pingers_late
         // The live pinger's request once more, byte for byte.
         let copy = Outgoing {
             peer: PeerId(0),
+            hop: 0,
             header: &request,
             payload: [Payload::EMPTY; 2],
         };
@@ -4202,6 +4209,7 @@ fn a_receipt_of_another_exchange_or_count_moves_nothing() {
             header[PINGER_AT..PINGER_AT + 8].copy_from_slice(&word.to_le_bytes());
             let mut datagram = Outgoing {
                 peer: PeerId(0),
+                hop: 0,
                 header: &header,
                 payload: [Payload::EMPTY; 2],
             };

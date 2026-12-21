@@ -144,6 +144,7 @@ fn exchange_hooked<'a, O: Datagrams<'a>, C: Datagrams<'a>>(
                     .borrow_mut()
                     .send(&[Outgoing {
                         peer: PeerId(0),
+                        hop: 0,
                         header: &out,
                         payload: [Payload::EMPTY; 2],
                     }])
@@ -193,6 +194,7 @@ fn exchange_hooked<'a, O: Datagrams<'a>, C: Datagrams<'a>>(
                     encode(crc, &header, pieces, &mut out).expect("canonical");
                     let sent = owner_end.send(&[Outgoing {
                         peer: PeerId(0),
+                        hop: 0,
                         header: &out,
                         payload: frame.payload,
                     }]);
@@ -497,6 +499,7 @@ fn the_simulator_snapshots_accepted_bytes_and_bounds_its_queue() {
     let snapshot = [header.as_slice(), &payload].concat();
     let datagram = Outgoing {
         peer: PeerId(0),
+        hop: 0,
         header: &header,
         payload: [Payload::Inline(&payload), Payload::EMPTY],
     };
@@ -530,6 +533,7 @@ fn the_simulator_decides_empty_and_refused_calls_before_drawing_a_fault() {
     assert_eq!(a.send(&[]), Ok(0), "no datagrams, no call");
     let foreign = Outgoing {
         peer: PeerId(1),
+        hop: 0,
         header: b"z",
         payload: [Payload::EMPTY; 2],
     };
@@ -540,6 +544,7 @@ fn the_simulator_decides_empty_and_refused_calls_before_drawing_a_fault() {
     );
     let oversized = Outgoing {
         peer: PeerId(0),
+        hop: 0,
         header: &[0; 17],
         payload: [Payload::EMPTY; 2],
     };
@@ -557,6 +562,7 @@ fn the_simulator_decides_empty_and_refused_calls_before_drawing_a_fault() {
     );
     let sent = Outgoing {
         peer: PeerId(0),
+        hop: 0,
         header: b"ok",
         payload: [Payload::EMPTY; 2],
     };

@@ -958,6 +958,7 @@ impl<'p, 'a, D: Datagrams<'a>> End<'p, 'a, D> {
         let header: &[u8] = &[];
         let mut batch = [Outgoing {
             peer: PeerId(0),
+            hop: 0,
             header,
             payload: [Payload::EMPTY; 2],
         }; BATCH];
@@ -1198,6 +1199,7 @@ impl<'e, 'p, 'a, D: Datagrams<'a>> Pinger<'e, 'p, 'a, D> {
         stamp(&mut run.header, kind, slot, sequence, total);
         let request = Outgoing {
             peer: PeerId(0),
+            hop: 0,
             header: &run.header,
             payload: [Payload::EMPTY; 2],
         };

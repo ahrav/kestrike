@@ -912,6 +912,7 @@ fn a_dropped_capture_leaves_a_fired_witness_unsuccessful() {
     for _ in 0..3 {
         let datagram = super::datagram::Outgoing {
             peer: super::datagram::PeerId(0),
+            hop: 0,
             header: &header,
             payload: [super::datagram::Payload::EMPTY; 2],
         };

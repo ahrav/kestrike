@@ -100,6 +100,8 @@ impl Payload<'_, '_> {
 #[derive(Debug, Clone, Copy)]
 pub struct Outgoing<'b, 'a> {
     pub peer: PeerId,
+    /// Flows past the one the header selects: zero for a first send, and for a GET's frame the resend rounds its request has made, so a repeat leaves on another path than the send it repeats. A transport with one path to a peer reads past it.
+    pub hop: u8,
     pub header: &'b [u8],
     pub payload: [Payload<'b, 'a>; MAX_PAYLOAD_SLICES],
 }

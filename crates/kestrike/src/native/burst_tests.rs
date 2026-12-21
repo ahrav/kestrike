@@ -462,6 +462,7 @@ fn burst_logic_over_its_own_leases_pools_sends_and_receives() {
     let header = [0x22; 32];
     let datagram = Outgoing {
         peer: PeerId(0),
+        hop: 0,
         header: &header,
         payload: [Payload::Retained(range), Payload::EMPTY],
     };
@@ -522,6 +523,7 @@ fn a_registration_unverified_under_a_live_burst_ends_retained_sends() {
     fn datagram<'d>(retained: &'d Buffer<'static>, header: &'d [u8]) -> Outgoing<'d, 'static> {
         Outgoing {
             peer: PeerId(0),
+            hop: 0,
             header,
             payload: [
                 Payload::Retained(retained.source(64..1064).unwrap()),
@@ -635,6 +637,7 @@ fn accepted_chains_carry_header_inline_and_retained_segments() {
     {
         let datagram = Outgoing {
             peer: PeerId(0),
+            hop: 0,
             header: &header,
             payload: [
                 Payload::Retained(first.source(100..8000).unwrap()),
@@ -643,6 +646,7 @@ fn accepted_chains_carry_header_inline_and_retained_segments() {
         };
         let control = Outgoing {
             peer: PeerId(0),
+            hop: 0,
             header: &header,
             payload: [Payload::Inline(b"body"), Payload::EMPTY],
         };
@@ -738,6 +742,7 @@ fn unaccepted_datagrams_hold_nothing_after_send() {
         {
             let datagram = Outgoing {
                 peer: PeerId(0),
+                hop: 0,
                 header: &header,
                 payload: [
                     Payload::Retained(retained.source(0..4000).unwrap()),
@@ -782,6 +787,7 @@ fn an_uncertain_post_quarantines_its_chain_and_poisons_the_transport() {
     let header = [0x33; 192];
     let datagram = Outgoing {
         peer: PeerId(0),
+        hop: 0,
         header: &header,
         payload: [
             Payload::Retained(retained.source(0..100).unwrap()),
@@ -825,6 +831,7 @@ fn unsendable_and_exhausted_datagrams_hold_nothing() {
     let header = [0x44; 192];
     let single = Outgoing {
         peer: PeerId(0),
+        hop: 0,
         header: &header,
         payload: [
             Payload::Retained(retained.source(0..10).unwrap()),
@@ -833,6 +840,7 @@ fn unsendable_and_exhausted_datagrams_hold_nothing() {
     };
     let two = Outgoing {
         peer: PeerId(0),
+        hop: 0,
         header: &header,
         payload: [
             Payload::Retained(retained.source(0..10).unwrap()),
@@ -854,12 +862,14 @@ fn unsendable_and_exhausted_datagrams_hold_nothing() {
     let wide = [0u8; 4096];
     let oversized = Outgoing {
         peer: PeerId(0),
+        hop: 0,
         header: &wide,
         payload: [Payload::EMPTY; 2],
     };
     assert_eq!(f.burst.send(&[oversized]), invalid);
     let unknown = Outgoing {
         peer: PeerId(5),
+        hop: 0,
         header: &header,
         payload: [Payload::EMPTY; 2],
     };
@@ -899,6 +909,7 @@ fn a_segment_without_a_registered_iova_is_not_built() {
     {
         let datagram = Outgoing {
             peer: PeerId(0),
+            hop: 0,
             header: &header,
             payload: [
                 Payload::Retained(first.source(0..100).unwrap()),
@@ -930,6 +941,7 @@ fn pieces_reach_the_wire_in_order_or_the_datagram_is_unsendable() {
     let header = [0x47; 192];
     let leading = Outgoing {
         peer: PeerId(0),
+        hop: 0,
         header: &header,
         payload: [
             Payload::Inline(b"head"),
@@ -938,6 +950,7 @@ fn pieces_reach_the_wire_in_order_or_the_datagram_is_unsendable() {
     };
     let trailing = Outgoing {
         peer: PeerId(0),
+        hop: 0,
         header: &header,
         payload: [
             Payload::Retained(retained.source(0..100).unwrap()),
@@ -983,6 +996,7 @@ fn an_empty_retained_piece_is_unsendable() {
     ] {
         let datagram = Outgoing {
             peer: PeerId(0),
+            hop: 0,
             header: &header,
             payload,
         };
@@ -999,6 +1013,7 @@ fn an_empty_retained_piece_is_unsendable() {
     assert_eq!(f.burst.report().unsendable, 2);
     let whole = Outgoing {
         peer: PeerId(0),
+        hop: 0,
         header: &header,
         payload: [
             Payload::Retained(retained.source(0..100).unwrap()),
@@ -1035,6 +1050,7 @@ fn a_source_of_another_arena_is_not_built() {
     {
         let datagram = Outgoing {
             peer: PeerId(0),
+            hop: 0,
             header: &header,
             payload: [
                 Payload::Retained(foreign.source(0..100).unwrap()),
@@ -1076,6 +1092,7 @@ fn a_debug_build_rechecks_each_segment_iova() {
     let header = [0x46; 192];
     let datagram = Outgoing {
         peer: PeerId(0),
+        hop: 0,
         header: &header,
         payload: [
             Payload::Retained(retained.source(0..100).unwrap()),
@@ -1092,6 +1109,7 @@ fn cleanup_counts_are_inert_and_its_returns_release_their_chains() {
     let header = [0x55; 192];
     let datagram = Outgoing {
         peer: PeerId(0),
+        hop: 0,
         header: &header,
         payload: [Payload::Inline(b"x"), Payload::EMPTY],
     };
@@ -1128,6 +1146,7 @@ fn reclaim_asks_for_cleanup_only_while_the_device_holds_a_transmit() {
     let header = [0x56; 192];
     let datagram = Outgoing {
         peer: PeerId(0),
+        hop: 0,
         header: &header,
         payload: [Payload::Inline(b"x"), Payload::EMPTY],
     };
@@ -1360,6 +1379,7 @@ fn burst_paths_allocate_nothing() {
     let header = [0x66; 192];
     let batch = [Outgoing {
         peer: PeerId(0),
+        hop: 0,
         header: &header,
         payload: [Payload::Retained(range), Payload::EMPTY],
     }; 2];
@@ -1407,6 +1427,7 @@ fn an_empty_descriptor_stack_is_pressure() {
     let header = [0x47; 192];
     let datagram = Outgoing {
         peer: PeerId(0),
+        hop: 0,
         header: &header,
         payload: [
             Payload::Retained(retained.source(0..100).unwrap()),
@@ -1440,6 +1461,7 @@ fn pressure_after_a_built_prefix_ends_it() {
     let header = [0x48; 192];
     let datagram = Outgoing {
         peer: PeerId(0),
+        hop: 0,
         header: &header,
         payload: [Payload::Inline(b"y"), Payload::EMPTY],
     };
@@ -1463,6 +1485,7 @@ fn an_uncertain_post_with_nothing_accepted_holds_only_its_chain() {
         {
             let datagram = Outgoing {
                 peer: PeerId(0),
+                hop: 0,
                 header: &header,
                 payload: [
                     Payload::Retained(retained.source(0..64).unwrap()),
@@ -1631,6 +1654,7 @@ fn source_ports_follow_the_request_slot() {
         header[56..64].copy_from_slice(&(u64::from(slot) << 48 | 5).to_be_bytes());
         let datagram = Outgoing {
             peer: PeerId(peer),
+            hop: 0,
             header: &header,
             payload: [Payload::Inline(b"s"), Payload::EMPTY],
         };
@@ -1666,6 +1690,7 @@ fn a_sent_frame_reads_its_wire_slot_only_from_a_header_of_58_bytes() {
     for header in [vec![0xff; 57], shortest_with_a_slot] {
         let datagram = Outgoing {
             peer: PeerId(0),
+            hop: 0,
             header: &header,
             payload: [Payload::Inline(b"s"), Payload::EMPTY],
         };
@@ -1707,6 +1732,7 @@ fn a_packed_datagram_leaves_from_its_first_frames_source_port() {
     assert_eq!(packed.len(), 384);
     let datagram = Outgoing {
         peer: PeerId(0),
+        hop: 0,
         header: &packed,
         payload: [Payload::EMPTY; 2],
     };
@@ -1788,6 +1814,7 @@ fn encoded_data_fragments_leave_one_port_further_at_each_stripe() {
         };
         let datagram = Outgoing {
             peer: PeerId(0),
+            hop: 0,
             header: &header,
             payload: [payload, Payload::EMPTY],
         };
@@ -1823,6 +1850,7 @@ fn source_ports_do_not_depend_on_what_leaves() {
     header[56..64].copy_from_slice(&(6u64 << 48 | 1).to_be_bytes());
     let datagram = Outgoing {
         peer: PeerId(0),
+        hop: 0,
         header: &header,
         payload: [Payload::Inline(b"r"), Payload::EMPTY],
     };
@@ -1868,6 +1896,7 @@ fn a_pending_reset_recovers_in_place() {
     {
         let datagram = Outgoing {
             peer: PeerId(0),
+            hop: 0,
             header: &header,
             payload: [
                 Payload::Retained(retained.source(0..64).unwrap()),
@@ -1901,6 +1930,7 @@ fn a_pending_reset_recovers_in_place() {
     assert_eq!(descriptors(&f), 8);
     let inline = Outgoing {
         peer: PeerId(0),
+        hop: 0,
         header: &header,
         payload: [Payload::Inline(b"r"), Payload::EMPTY],
     };
@@ -1938,6 +1968,7 @@ fn an_uncertain_post_recovers_on_the_next_turn() {
     let header = [0x52; 192];
     let datagram = Outgoing {
         peer: PeerId(0),
+        hop: 0,
         header: &header,
         payload: [Payload::Inline(b"u"), Payload::EMPTY],
     };
@@ -1969,6 +2000,7 @@ fn send_uncertain(f: &mut Fixture, retain: bool, slices: usize) {
         };
         let datagram = Outgoing {
             peer: PeerId(0),
+            hop: 0,
             header: &header,
             payload,
         };
@@ -2085,6 +2117,7 @@ fn a_later_send_is_closed(f: &mut Fixture) {
     let header = [0x57; 192];
     let datagram = Outgoing {
         peer: PeerId(0),
+        hop: 0,
         header: &header,
         payload: [Payload::Inline(b"u"), Payload::EMPTY],
     };
@@ -2210,6 +2243,7 @@ fn reconciliation_settles_the_uncertain_chain_after_an_accepted_prefix() {
     {
         let datagram = Outgoing {
             peer: PeerId(0),
+            hop: 0,
             header: &header,
             payload: [
                 Payload::Retained(retained.source(0..64).unwrap()),
@@ -2242,6 +2276,7 @@ fn an_unproven_stop_loses_the_link_and_keeps_memory_held() {
     let header = [0x53; 192];
     let datagram = Outgoing {
         peer: PeerId(0),
+        hop: 0,
         header: &header,
         payload: [Payload::Inline(b"l"), Payload::EMPTY],
     };
@@ -2309,6 +2344,7 @@ fn a_failed_recheck_or_restart_leaves_the_link_down() {
     let header = [0x55; 192];
     let datagram = Outgoing {
         peer: PeerId(0),
+        hop: 0,
         header: &header,
         payload: [Payload::Inline(b"h"), Payload::EMPTY],
     };
@@ -2363,6 +2399,7 @@ fn resets_in_each_link_state() {
     let header = [0x54; 192];
     let datagram = Outgoing {
         peer: PeerId(0),
+        hop: 0,
         header: &header,
         payload: [Payload::Inline(b"p"), Payload::EMPTY],
     };
@@ -2665,6 +2702,7 @@ fn quarantine(f: &mut Fixture) {
     let header = [0x53; 192];
     let datagram = Outgoing {
         peer: PeerId(0),
+        hop: 0,
         header: &header,
         payload: [Payload::Inline(b"q"), Payload::EMPTY],
     };
@@ -2913,6 +2951,7 @@ fn a_refused_arm_stays_closed(
     let header = [0x54; 192];
     let later = Outgoing {
         peer: PeerId(0),
+        hop: 0,
         header: &header,
         payload: [Payload::Inline(b"q"), Payload::EMPTY],
     };
@@ -2983,6 +3022,7 @@ fn a_pending_reset_whose_watchdog_cannot_arm_leaves_the_link_lost_with_everythin
     {
         let datagram = Outgoing {
             peer: PeerId(0),
+            hop: 0,
             header: &header,
             payload: [
                 Payload::Retained(retained.source(0..64).unwrap()),
@@ -3589,6 +3629,7 @@ fn outgoing<'b>(
         .iter()
         .map(|plan| Outgoing {
             peer: PeerId(plan.peer),
+            hop: 0,
             header: &plan.header,
             payload: plan.pieces.each_ref().map(|piece| match piece {
                 Piece::Empty => Payload::EMPTY,
@@ -5067,6 +5108,7 @@ fn every_transmit_branch_allocates_nothing() {
     let header = [0x61; 192];
     let datagram = |front: usize, back: Option<usize>| Outgoing {
         peer: PeerId(0),
+        hop: 0,
         header: &header,
         payload: [
             Payload::Retained(sources[front].source(0..64).unwrap()),
@@ -5332,6 +5374,7 @@ fn reclaim_keeps_asking_while_the_device_holds_a_descriptor_whose_header_returne
     let header = [0x61; 192];
     let datagram = Outgoing {
         peer: PeerId(0),
+        hop: 0,
         header: &header,
         payload: [
             Payload::Retained(retained.source(0..100).unwrap()),
@@ -5477,6 +5520,7 @@ fn a_post_that_unwinds_after_an_uncertain_take_loses_the_link() {
     let header = [0x33; 192];
     let datagram = Outgoing {
         peer: PeerId(0),
+        hop: 0,
         header: &header,
         payload: [
             Payload::Retained(retained.source(0..100).unwrap()),
@@ -5831,6 +5875,7 @@ fn a_header_of_eight_frames_builds_over_the_smallest_header_pool() {
     assert!(FRAME_OVERHEAD + frames.len() <= room, "{room}");
     let packed = Outgoing {
         peer: PeerId(0),
+        hop: 0,
         header: &frames,
         payload: [Payload::EMPTY; 2],
     };
@@ -5843,6 +5888,7 @@ fn a_header_of_eight_frames_builds_over_the_smallest_header_pool() {
     let past = vec![0u8; room - FRAME_OVERHEAD + 1];
     let overlong = Outgoing {
         peer: PeerId(0),
+        hop: 0,
         header: &past,
         payload: [Payload::EMPTY; 2],
     };

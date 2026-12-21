@@ -1216,6 +1216,7 @@ fn the_link_holds_references_only_for_datagrams_it_took() {
     let b = second.source(0..2).unwrap();
     let datagram = Outgoing {
         peer: PeerId(0),
+        hop: 0,
         header: b"h",
         payload: [Payload::Retained(a), Payload::Retained(b)],
     };
@@ -1228,6 +1229,7 @@ fn the_link_holds_references_only_for_datagrams_it_took() {
     let oversized = vec![0; 8385];
     let refused = Outgoing {
         peer: PeerId(0),
+        hop: 0,
         header: &oversized,
         payload: [Payload::Retained(a), Payload::EMPTY],
     };
@@ -1290,6 +1292,7 @@ fn a_two_buffer_datagram_holds_and_releases_each_buffer_on_its_own() {
             .set_tx_release(super::link::TxRelease::Delayed(50));
         let datagram = Outgoing {
             peer: PeerId(0),
+            hop: 0,
             header: b"h",
             payload: [
                 Payload::Retained(first.source(0..4).unwrap()),
@@ -1330,21 +1333,25 @@ fn the_in_memory_link_keeps_the_seam_contract() {
     let batch = [
         Outgoing {
             peer: PeerId(0),
+            hop: 0,
             header: &header,
             payload: [Payload::Inline(b"ab"), Payload::Inline(b"c")],
         },
         Outgoing {
             peer: PeerId(0),
+            hop: 0,
             header: &header,
             payload: [Payload::Inline(&long), Payload::Inline(b"ab")],
         },
         Outgoing {
             peer: PeerId(0),
+            hop: 0,
             header: b"x",
             payload: [Payload::EMPTY; 2],
         },
         Outgoing {
             peer: PeerId(0),
+            hop: 0,
             header: b"y",
             payload: [Payload::EMPTY; 2],
         },
@@ -1397,6 +1404,7 @@ fn the_in_memory_link_keeps_the_seam_contract() {
     );
     let foreign = [Outgoing {
         peer: PeerId(1),
+        hop: 0,
         header: b"z",
         payload: [Payload::EMPTY; 2],
     }];
@@ -1409,11 +1417,13 @@ fn the_in_memory_link_keeps_the_seam_contract() {
     let oversized = [
         Outgoing {
             peer: PeerId(0),
+            hop: 0,
             header: &wide,
             payload: [Payload::EMPTY; 2],
         },
         Outgoing {
             peer: PeerId(0),
+            hop: 0,
             header: b"w",
             payload: [Payload::EMPTY; 2],
         },

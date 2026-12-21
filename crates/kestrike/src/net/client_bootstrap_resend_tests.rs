@@ -243,6 +243,7 @@ impl Owner {
         let sent = end
             .send(&[Outgoing {
                 peer: PeerId(0),
+                hop: 0,
                 header: &encoded,
                 payload: [Payload::Inline(payload[0]), Payload::Inline(payload[1])],
             }])

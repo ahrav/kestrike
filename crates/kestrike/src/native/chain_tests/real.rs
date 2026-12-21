@@ -508,6 +508,7 @@ fn execute(case: Case, invalid: bool) {
         let piece = |at: usize| sources[at % sources.len()].source(0..64).unwrap();
         let datagram = Outgoing {
             peer: PeerId(0),
+            hop: 0,
             header: &[0x58; 192],
             payload: match case.pieces {
                 0 => [Payload::Inline(b"inline"), Payload::EMPTY],

@@ -361,6 +361,7 @@ fn send_error(scene: &mut Scene<'_, '_>, token: Token, epoch: u64, request: u64)
     let frame = Out {
         peer: PeerId(0),
         epoch,
+        hop: 0,
         header: Header {
             status: Status::Missing as u16,
             ..super::super::serve::header(Kind::Error, request, [0; 32])

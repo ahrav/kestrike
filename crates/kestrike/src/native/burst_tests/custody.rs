@@ -301,6 +301,7 @@ fn closed(f: &mut Fixture) {
     let header = [0x58; 192];
     let datagram = Outgoing {
         peer: PeerId(0),
+        hop: 0,
         header: &header,
         payload: [Payload::Inline(b"closed"), Payload::EMPTY],
     };
@@ -421,6 +422,7 @@ fn uncertain(accepted: usize, retain: bool, proven: bool) {
     let header = [0x59; 192];
     let datagram = Outgoing {
         peer: PeerId(0),
+        hop: 0,
         header: &header,
         payload: [
             Payload::Retained(retained.source(0..64).unwrap()),
@@ -444,6 +446,7 @@ fn uncertain(accepted: usize, retain: bool, proven: bool) {
     let calls = f.burst.port().calls;
     let inline = Outgoing {
         peer: PeerId(0),
+        hop: 0,
         header: &header,
         payload: [Payload::Inline(b"poisoned"), Payload::EMPTY],
     };
@@ -507,6 +510,7 @@ fn uncertain(accepted: usize, retain: bool, proven: bool) {
         assert_ne!(reused.identity().1, source_id.1);
         let next = Outgoing {
             peer: PeerId(0),
+            hop: 0,
             header: &header,
             payload: [
                 Payload::Retained(reused.source(0..64).unwrap()),
@@ -582,6 +586,7 @@ fn restart(acquisitions: usize, second_proven: bool, fails: bool) {
     let header = [0x5a; 192];
     let datagram = Outgoing {
         peer: PeerId(0),
+        hop: 0,
         header: &header,
         payload: [
             Payload::Retained(retained.source(0..64).unwrap()),
@@ -743,6 +748,7 @@ fn certain(accepted: usize) {
     let header = [0x59; 192];
     let datagram = Outgoing {
         peer: PeerId(0),
+        hop: 0,
         header: &header,
         payload: [
             Payload::Retained(retained.source(0..64).unwrap()),
@@ -805,6 +811,7 @@ fn certain(accepted: usize) {
     // The transport is not poisoned, so the next send goes to the port, which accepts as many as before.
     let inline = Outgoing {
         peer: PeerId(0),
+        hop: 0,
         header: &header,
         payload: [Payload::Inline(b"after"), Payload::EMPTY],
     };

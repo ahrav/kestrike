@@ -1132,7 +1132,12 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
             // `MAX_PACKED_GETS` frames. `send_batch` sends it inline in one transport call; `send_staged` is an
             // out-of-line call that serves every other poll. `send_batch` and `send_staged` handle the result of a
             // one-datagram transport call the same way.
-            match send_one(transport, &frames[..total], None) {
+            match send_one(
+                transport,
+                &frames[..total],
+                None,
+                asked.first().map_or(0, |frame| frame.hop),
+            ) {
                 Ok(0) => {
                     Sent::Blocked.record(report);
                     (0, total)
@@ -1153,6 +1158,7 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
             send_staged(
                 transport,
                 &frames[..total],
+                asked,
                 block,
                 (&staged[..polled + sealed], upload.slots()),
                 report,
@@ -1622,7 +1628,8 @@ fn seal_tagged<'b>(
 /// Sends `frames` through `transport`, at most [`SEND_CHUNK`] datagrams per call, until every frame went out or a call
 /// returns `Ok(0)`. A call that takes a prefix of its datagrams is followed by a call that starts at the first
 /// datagram it left. The GET frames at `block` leave in datagrams of up to [`MAX_PACKED_GETS`] frames cut from the
-/// block's start; every other frame leaves in a datagram of its own with its payload. `taken` receives the frame range
+/// block's start; every other frame leaves in a datagram of its own with its payload. A datagram carries the hop of
+/// its first frame, which `asked` holds for a fetch frame, and none where it starts at a PUT frame. `taken` receives the frame range
 /// of each datagram of the block that a call reports taken.
 ///
 /// `block` lies within the fetch frames, `frames[..frames.len() - staged.len()]`, and holds GET frames only.
@@ -1640,6 +1647,7 @@ fn seal_tagged<'b>(
 fn send_staged<'a, D: Datagrams<'a>>(
     transport: &mut D,
     frames: &[[u8; HEADER_LEN]],
+    asked: &[Asked],
     block: Range<usize>,
     (staged, slots): (&[Staged], &[SourceSlot<'a>]),
     report: &mut PollReport,
@@ -1661,15 +1669,21 @@ fn send_staged<'a, D: Datagrams<'a>>(
             .and_then(|slot| slots.get(usize::from(slot)))
             .and_then(SourceSlot::piece)
     };
+    // The hop of the datagram that starts at frame `at`: its first frame's, and zero for a PUT frame.
+    let hop = |at: usize| asked.get(at).map_or(0, |frame| frame.hop);
     let (mut done, mut reached) = (0, 0);
     while done < frames.len() {
         let first = cut(done);
         let (sent, count) = if first == frames.len() {
             reached = first;
-            (send_one(transport, &frames[done..first], piece(done)), 1)
+            (
+                send_one(transport, &frames[done..first], piece(done), hop(done)),
+                1,
+            )
         } else {
             const EMPTY: Outgoing<'static, 'static> = Outgoing {
                 peer: OWNER,
+                hop: 0,
                 header: &[],
                 payload: [Payload::EMPTY, Payload::EMPTY],
             };
@@ -1679,6 +1693,7 @@ fn send_staged<'a, D: Datagrams<'a>>(
                 let end = cut(at);
                 let datagram = &mut datagrams[count];
                 datagram.header = frames[at..end].as_flattened();
+                datagram.hop = hop(at);
                 if let Some(piece) = piece(at) {
                     datagram.payload[0] = Payload::Retained(piece);
                 }
@@ -1712,17 +1727,19 @@ fn send_staged<'a, D: Datagrams<'a>>(
     (done, reached)
 }
 
-/// One transport call for one datagram: `frames` back to back as its header, and `piece` as its payload when the
-/// frame carries one. Returns the call's result: `Ok(1)` when the transport took the datagram, `Ok(0)` when it
+/// One transport call for one datagram: `frames` back to back as its header, `piece` as its payload when the
+/// frame carries one, and `hop` as its hop. Returns the call's result: `Ok(1)` when the transport took the datagram, `Ok(0)` when it
 /// refused it.
 #[inline(always)]
 fn send_one<'a, D: Datagrams<'a>>(
     transport: &mut D,
     frames: &[[u8; HEADER_LEN]],
     piece: Option<SourceRange<'_, 'a>>,
+    hop: u8,
 ) -> Result<usize, DatagramError> {
     let datagram = Outgoing {
         peer: OWNER,
+        hop,
         header: frames.as_flattened(),
         payload: [
             piece.map_or(Payload::EMPTY, Payload::Retained),
@@ -1760,6 +1777,7 @@ fn transmit<'a, D: Datagrams<'a>>(
     }
     let datagram = Outgoing {
         peer: OWNER,
+        hop: 0,
         header: &encoded,
         payload: [Payload::Inline(body), Payload::EMPTY],
     };

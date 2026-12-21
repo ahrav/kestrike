@@ -1217,6 +1217,7 @@ mod authority_tests {
             let frame = Out {
                 peer: PeerId(0),
                 epoch,
+                hop: 0,
                 header: Header {
                     status: Status::Missing as u16,
                     ..header(Kind::Error, 1, [0; 32])
@@ -5620,6 +5621,7 @@ impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Sender<'_, '_, 'a, P, D, T> {
             if header.sequence == u64::MAX {
                 let entry = Staged {
                     peer: frame.peer,
+                    hop: frame.hop,
                     payload: frame.payload,
                     digest: frame.digest,
                 };
@@ -5635,6 +5637,7 @@ impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Sender<'_, '_, 'a, P, D, T> {
             }
             *slot = Some(Staged {
                 peer: frame.peer,
+                hop: frame.hop,
                 payload: frame.payload,
                 digest: frame.digest,
             });
@@ -5699,6 +5702,7 @@ impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Sender<'_, '_, 'a, P, D, T> {
                 };
                 outgoing[sendable] = Outgoing {
                     peer: frame.peer,
+                    hop: frame.hop,
                     header: encoded,
                     payload: frame.payload,
                 };
@@ -5945,6 +5949,8 @@ fn keep_refusals(
 #[derive(Clone, Copy)]
 struct Staged<'c, 'a> {
     peer: PeerId,
+    /// The frame's hop, which its datagram carries to the transport.
+    hop: u8,
     payload: [Payload<'c, 'a>; 2],
     /// The DATA body digest the transfer core cached at the chunk's delivery, when it has one.
     digest: Option<[u8; DATA_DIGEST_LEN]>,
@@ -6015,6 +6021,7 @@ const SMALL_ROUND: usize = 8;
 /// `EMPTY` fills a round's unused `Outgoing` slots.
 const EMPTY: Outgoing<'static, 'static> = Outgoing {
     peer: PeerId(0),
+    hop: 0,
     header: &[],
     payload: [Payload::EMPTY, Payload::EMPTY],
 };
@@ -6090,6 +6097,7 @@ fn transmit<'a, T: Datagrams<'a>>(
     }
     let datagram = Outgoing {
         peer,
+        hop: 0,
         header: &encoded,
         payload: [Payload::Inline(payload[0]), Payload::Inline(payload[1])],
     };

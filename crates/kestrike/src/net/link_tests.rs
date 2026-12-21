@@ -42,6 +42,7 @@ fn get_frame(request: u64) -> Vec<u8> {
 fn plain<'a>(header: &[u8]) -> Outgoing<'_, 'a> {
     Outgoing {
         peer: PeerId(0),
+        hop: 0,
         header,
         payload: [Payload::EMPTY, Payload::EMPTY],
     }
@@ -616,6 +617,7 @@ fn copies_reserve_together_before_any_hold() {
     let source = buffer.source(0..4).unwrap();
     let datagram = Outgoing {
         peer: PeerId(0),
+        hop: 0,
         header: b"hdr",
         payload: [Payload::Retained(source), Payload::EMPTY],
     };
@@ -767,6 +769,7 @@ fn withheld_returns_bound_acceptance_until_a_selected_return() {
     let source = buffer.source(0..4).unwrap();
     let datagram = Outgoing {
         peer: PeerId(0),
+        hop: 0,
         header: b"hdr",
         payload: [Payload::Retained(source), Payload::EMPTY],
     };
@@ -957,6 +960,7 @@ fn the_audit_partitions_outcomes_and_fails_on_harness_and_production() {
     net.borrow_mut().set_tx_release(TxRelease::Premature);
     let retained = Outgoing {
         peer: PeerId(0),
+        hop: 0,
         header: b"r",
         payload: [
             Payload::Retained(buffer.source(0..2).unwrap()),
@@ -1001,6 +1005,7 @@ fn the_audit_partitions_outcomes_and_fails_on_harness_and_production() {
     let _holds: Vec<_> = (0..u16::MAX).map(|_| capped.hold().unwrap()).collect();
     let unholdable = Outgoing {
         peer: PeerId(0),
+        hop: 0,
         header: b"c",
         payload: [Payload::Retained(capped), Payload::EMPTY],
     };
@@ -1399,6 +1404,7 @@ fn a_premature_return_alteration_is_a_containment_control() {
     {
         let datagram = Outgoing {
             peer: PeerId(0),
+            hop: 0,
             header: b"h",
             payload: [
                 Payload::Retained(buffer.source(0..4).unwrap()),
@@ -1431,6 +1437,7 @@ fn a_duplicate_that_exhausts_the_source_count_is_an_injected_refusal() {
     let _holds: Vec<_> = (1..u16::MAX).map(|_| source.hold().unwrap()).collect();
     let datagram = Outgoing {
         peer: PeerId(0),
+        hop: 0,
         header: b"hdr",
         payload: [Payload::Retained(source), Payload::EMPTY],
     };
@@ -1467,6 +1474,7 @@ fn an_alteration_is_classified_by_its_send_time_release_mode() {
     {
         let datagram = Outgoing {
             peer: PeerId(0),
+            hop: 0,
             header: b"h",
             payload: [
                 Payload::Retained(buffer.source(0..4).unwrap()),

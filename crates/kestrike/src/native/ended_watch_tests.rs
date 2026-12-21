@@ -263,6 +263,7 @@ fn hand_back(expire: bool, proven: bool) -> HandBack {
     let bytes = [0x53; 192];
     let datagram = Outgoing {
         peer: PeerId(0),
+        hop: 0,
         header: &bytes,
         payload: [Payload::Inline(b"q"), Payload::EMPTY],
     };

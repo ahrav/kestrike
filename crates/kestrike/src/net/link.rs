@@ -325,6 +325,8 @@ struct Direction<'a> {
     /// The resend keys of the last datagrams that reached the draws toward this end, newest last, `None` for one
     /// that decoded to no header.
     resend_keys: std::collections::VecDeque<Option<ResendKey>>,
+    /// A flow the path toward this end lost, as the sender's source-port count and the flow's offset among those ports: see [`Net::lose_flow`].
+    lost_flow: Option<(u16, u16)>,
 }
 
 /// The shared network state both ends and the test drive.
@@ -599,6 +601,11 @@ impl<'a> Net<'a> {
         direction.run = 0;
     }
 
+    /// The path toward end `side` loses one flow: of the sender's `ports` source ports, every datagram that the native transport would send from the port at offset `flow` vanishes, as a path that drops one five-tuple and carries the others; `None` restores it. A datagram's port is [`crate::native::flow`] of its header and its hop, so the link, which has one queue to an end, drops what that one flow would have carried.
+    pub(crate) fn lose_flow(&mut self, side: usize, lost: Option<(u16, u16)>) {
+        self.directions[side].lost_flow = lost;
+    }
+
     /// A copy of the datagram at the back of the queue toward end `side`, the newest one while reordering is off, if any is in flight.
     pub(crate) fn peek(&self, side: usize) -> Option<Vec<u8>> {
         self.directions[side].queue.last().map(Entry::bytes)
@@ -682,6 +689,12 @@ impl<'a> Net<'a> {
     fn push(&mut self, to: usize, datagram: &Outgoing<'_, 'a>) -> Result<bool, ()> {
         if self.dead[to] || self.dead[1 - to] {
             self.outcome(to, Class::Injected, Reason::DeadEnd);
+            return Ok(true);
+        }
+        if let Some((ports, flow)) = self.directions[to].lost_flow
+            && crate::native::flow(datagram.header, ports, datagram.hop) == flow
+        {
+            self.outcome(to, Class::Injected, Reason::Lost);
             return Ok(true);
         }
         let faults = self.directions[to].faults;
@@ -1058,6 +1071,7 @@ pub(crate) fn network_later<'a>(
         report: NetReport::default(),
         run: 0,
         resend_keys: std::collections::VecDeque::new(),
+        lost_flow: None,
     };
     let net = Rc::new(RefCell::new(Net {
         directions: [direction(faults[0]), direction(faults[1])],
