@@ -10,13 +10,15 @@
 //! that question. A stand-in for Git, first on the tool's search path, therefore changes the
 //! file between those two uses at its first call, and hands every question on to Git.
 //!
-//! The cases of the link policy put a link, a file or nothing where the declaration or its
-//! directory stands and run `admit` with no base, which asks Git nothing.
+//! The cases of the link policy put a link, a file, a FIFO or nothing where the declaration or
+//! its directory stands and run `admit` with no base, which asks Git nothing.
 
 use std::ffi::OsString;
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
+
+use rustix::fs::{CWD, Mode, mkfifoat};
 
 use super::json::{self, Value};
 use super::pointer::{self, EXPECTED, WORKFLOW};
@@ -204,6 +206,8 @@ enum Place {
     Looping,
     /// A regular file at `verification/quint`, where the declaration's directory stands.
     File,
+    /// A FIFO at the file, which no process holds open.
+    Fifo,
     /// No entry at the file.
     NoFile,
     /// No entry at `verification/quint`.
@@ -267,6 +271,8 @@ fn placed(place: Place, listed: bool, record: bool) -> (u8, Vec<String>) {
             fs::remove_file(&declared).and_then(|()| symlink("expected.json", &declared))
         }
         Place::File => fs::remove_dir_all(folder).and_then(|()| fs::write(folder, "a file\n")),
+        Place::Fifo => fs::remove_file(&declared)
+            .and_then(|()| Ok(mkfifoat(CWD, &declared, Mode::RUSR | Mode::WUSR)?)),
         Place::NoFile => fs::remove_file(&declared),
         Place::NoDirectory => fs::remove_dir_all(folder),
     };
@@ -349,6 +355,19 @@ fn a_file_where_the_declaration_s_directory_stands_is_an_unreadable_declaration(
         other.is_empty(),
         "{rows} of 4 rows end otherwise: {other:#?}"
     );
+}
+
+/// A FIFO where the declaration stands, with no writer, is the crash of a declaration that is
+/// no regular file, and the run ends at once: the admission opens the entry for no data and
+/// refuses it by its kind, as the Quint judge refuses it. The row is the listing upload's with
+/// no Quint record in the catalog. An admission that asked the path whether it is a file would
+/// take the FIFO for no declaration and admit the checkout, and one that opened the path for
+/// data would wait for a writer until the runner's bound ends the run, which fails the case.
+#[test]
+fn a_fifo_where_the_declaration_stands_is_an_unreadable_declaration_and_holds_no_run() {
+    let ended = placed(Place::Fifo, true, false);
+    let crash = (2, vec![format!("{UNREADABLE}it is no regular file")]);
+    assert_eq!(ended, crash);
 }
 
 /// An entry that is absent stays an absent declaration: with no entry at the file, or none at
