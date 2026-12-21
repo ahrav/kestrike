@@ -3310,6 +3310,36 @@
       "reference": "failover/single_reach.rs Restart::run, Fresh::run, connect and bump; storage/store/client.rs Client::bump_bound; failover/flip.rs bound; host/fencer.rs Fencer::single_reach (single-reach catalog entry B1 of property-catalog-ownership-identity, invariants NoEpochReuse, RecordsBeforeDevice)"
     },
     {
+      "id": "b-program-words",
+      "property": "b-program-words",
+      "transition": "the request words of the program kestrike-client as the build gives it (crates/kestrike/src/native/hosted.rs run_client, native/hosted/words.rs asked), each run as a process against a scripted service that listens at the socket requests of a scratch state directory and answers each connection with one scripted reply: fill, put, get, miss, concurrent-gets, loaded-stop and status, each with its own words, under a reply that reads ok, under a loaded stop's reply whose put never started, and under a failed reply of another step; a word whose state directory holds no service, and one whose state directory another user can write; and check requests over a scripted status, formed in the case from the content generator and SHA-256 for seed 7, one put of cycle 2 and 100 gets from 4 threads, as the seed gives it and changed by one fact at a time: one digit of a get's digest, the put left out, three threads for four, and no service to answer",
+      "invariant": "each request word is a short process that sends one request and exits by the reply: the line it sends is its step and its own words as given, it prints the reply's line, and it ends at status 0 only where every request ended as the step expects, so a reply that reads failed ends it at 1, the loaded stop's among them, and so does a state directory with no service or one another user can write, with nothing printed; check requests reads the service's status over the socket, derives each object's bytes from the seed itself, and prints one line, RESULT, with ok, open and reason_code and every other key of the cell's result line null: ok rests on the client's facts alone, each put Published, each get complete with the expected digest, the miss missing, every concurrent get complete from the stated thread count, and where a fact was not read or did not hold, ok is false and the code is check: with the fact's name",
+      "job": "workspace",
+      "tests": [
+        "words::each_request_word_sends_its_line_and_exits_by_its_reply",
+        "words::check_requests_prints_ok_only_for_a_status_its_own_seed_gives"
+      ],
+      "controls": [
+        {
+          "test": "words::each_request_word_sends_its_line_and_exits_by_its_reply",
+          "violation": "put=NotStarted:unadmitted"
+        },
+        {
+          "test": "words::check_requests_prints_ok_only_for_a_status_its_own_seed_gives",
+          "violation": "check:get"
+        },
+        {
+          "test": "words::check_requests_prints_ok_only_for_a_status_its_own_seed_gives",
+          "violation": "check:put"
+        },
+        {
+          "test": "words::check_requests_prints_ok_only_for_a_status_its_own_seed_gives",
+          "violation": "check:concurrent"
+        }
+      ],
+      "reference": "the lines each word must send, written out in the case's own table beside the words given, against the lines the scripted service received; the scripted replies, written out in the case, against each word's output and status; the expected status of check requests, formed in the case from the content generator (kestrike::soak::content) and SHA-256 and not from the program's checker, against the RESULT line the program prints; the program's own service and its steps over a link are not run here, and the library's cases of native::hosted::words hold them"
+    },
+    {
       "id": "b-restart-crash-table",
       "property": "b-restart-crash-table; NoEpochReuse",
       "transition": "a stop of the single-reach restart after its record step, after its host-local record step, at its connect, at its ready wait, at its bump under the unavailable, timeout, failure and delayed arms, after its mint, inside its own coverage fence and at its release of the hold, then a rerun, each row but the release's with the hold of the attachment absent and standing and the release's row with it standing, since a restart that read the hold as absent runs no release, over the store double with a scripted device and a host-local record double that keeps the whole record its hold was written with and refuses a read or release of another, and the release's row again over the owner lock's state directory with the removal failed at the directory's open, ahead of the unlink, at the unlink, and at the directory's sync, behind it, each with EIO and with ENOENT; restarts and stops through host::recover over the simulated disk with shared media stating single reach; and the connect row and a second open over the scripted native driver; under a standing hold, a restart whose bump committed a record that names a checkpoint, reached through a plant that skips the refusal ahead of the connect, keeps the hold and refuses Unconfirmed with no mint, and a plant that skips that refusal and the check of the committed record together reaches the mint; a hold probe that fails refuses the restart's read Local(Unreadable) and the release, with the entry in place; a release whose entry another actor unlinks ahead of its own unlink meets the kernel's ENOENT and writes the hold back; a write-back whose exclusive create fails behind its create leaves an entry that counts as the hold; a bump that the store committed and the watermark log refused holds behind the committed E with the hold absent and standing, and the rerun releases a standing hold behind its own bump; a restart behind a refused raise over a record that names nothing opens cold and releases the hold; a restart over a host-local record of another binding refuses Local(Binding) before its connect, with no device call and no bump, and the hold stands; on shard records of reach Instance (nvme 1d0f:cd01 and hdd 1d0f:cd02, as bind::identity_reach maps them) and Attached (hdd 1d0f:8061); an ebs record reads Shared and runs the reservation restart and fresh sequences, whose own first shard read refuses Reach on a record of Instance or Attached reach ahead of every bump and flip request",

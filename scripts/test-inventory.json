@@ -370,6 +370,15 @@
             "storage::device::spdk::hardware_tests::gated::relay_tests::the_sampling_wrapper_forwards_its_simulated_device_s_loss_and_word"
           ]
         },
+        "client_cli": {
+          "modules": [
+            "words"
+          ],
+          "tests": [
+            "words::each_request_word_sends_its_line_and_exits_by_its_reply",
+            "words::check_requests_prints_ok_only_for_a_status_its_own_seed_gives"
+          ]
+        },
         "failover_unit": {
           "modules": [
             "failover",

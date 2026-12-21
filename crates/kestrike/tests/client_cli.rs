@@ -1423,219 +1423,224 @@ fn a_check_whose_standard_output_takes_no_write_exits_one() {
     assert!(stderr.contains("standard output: "), "{stderr}");
 }
 
-/// A scripted service in the state directory `state`: it binds the socket a served start listens at and, for each of `replies` in order, takes one connection, reads its one line and answers with the reply and a line feed. Joined, it gives the lines it read.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the scripted service stands in for a served start of the built program, whose socket and whose thread are the host's and outside the simulation"
-)]
-fn service(state: &Path, replies: &[&str]) -> std::thread::JoinHandle<Vec<String>> {
-    use std::io::{BufRead, Write};
-    let listener = std::os::unix::net::UnixListener::bind(state.join("requests")).unwrap();
-    let replies: Vec<String> = replies.iter().map(|reply| (*reply).to_owned()).collect();
-    std::thread::spawn(move || {
-        let mut lines = Vec::new();
-        for reply in replies {
-            let (stream, _) = listener.accept().unwrap();
-            let mut line = String::new();
-            std::io::BufReader::new(&stream)
-                .read_line(&mut line)
-                .unwrap();
-            lines.push(line);
-            (&stream)
-                .write_all(format!("{reply}\n").as_bytes())
-                .unwrap();
+/// The request words of a served start and the checker beside them, each against a scripted service.
+mod words {
+    use super::*;
+
+    /// A scripted service in the state directory `state`: it binds the socket a served start listens at and, for each of `replies` in order, takes one connection, reads its one line and answers with the reply and a line feed. Joined, it gives the lines it read.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the scripted service stands in for a served start of the built program, whose socket and whose thread are the host's and outside the simulation"
+    )]
+    fn service(state: &Path, replies: &[&str]) -> std::thread::JoinHandle<Vec<String>> {
+        use std::io::{BufRead, Write};
+        let listener = std::os::unix::net::UnixListener::bind(state.join("requests")).unwrap();
+        let replies: Vec<String> = replies.iter().map(|reply| (*reply).to_owned()).collect();
+        std::thread::spawn(move || {
+            let mut lines = Vec::new();
+            for reply in replies {
+                let (stream, _) = listener.accept().unwrap();
+                let mut line = String::new();
+                std::io::BufReader::new(&stream)
+                    .read_line(&mut line)
+                    .unwrap();
+                lines.push(line);
+                (&stream)
+                    .write_all(format!("{reply}\n").as_bytes())
+                    .unwrap();
+            }
+            lines
+        })
+    }
+
+    /// The program's word with `words` for the service in `state`.
+    fn word(state: &Path, words: &[&str]) -> Output {
+        let step = words.iter().take_while(|word| !word.starts_with("--"));
+        let mut line: Vec<&OsStr> = step.map(OsStr::new).collect();
+        let rest = words[line.len()..].iter().map(OsStr::new);
+        line.extend(
+            ["--state".as_ref(), state.as_os_str()]
+                .into_iter()
+                .chain(rest),
+        );
+        client(&line)
+    }
+
+    /// Record `b-program-words`, the word table: each request word sends one line, its step and its own words as given, to the service that listens in its state directory, prints the reply's line and exits by it, at 0 for a reply that reads `ok` and at 1 for one that reads `failed`, the loaded stop's word among them. A word whose state directory holds no service, or one another user can write, ends at 1 with its reason on the error stream and nothing printed.
+    #[test]
+    fn each_request_word_sends_its_line_and_exits_by_its_reply() {
+        let dir = scratch("words");
+        let table: [(&[&str], &str); 7] = [
+            (
+                &["fill", "--seed", "7", "--limit-ms", "5000"],
+                "fill --seed 7 --limit-ms 5000",
+            ),
+            (
+                &[
+                    "put",
+                    "--seed",
+                    "7",
+                    "--cycle",
+                    "2",
+                    "--place",
+                    "1",
+                    "--limit-ms",
+                    "5000",
+                ],
+                "put --seed 7 --cycle 2 --place 1 --limit-ms 5000",
+            ),
+            (
+                &["get", "--limit-ms", "5000", "--seed", "7"],
+                "get --limit-ms 5000 --seed 7",
+            ),
+            (
+                &["miss", "--seed", "7", "--limit-ms", "5000"],
+                "miss --seed 7 --limit-ms 5000",
+            ),
+            (
+                &[
+                    "concurrent-gets",
+                    "--seed",
+                    "7",
+                    "--threads",
+                    "4",
+                    "--gets",
+                    "100",
+                    "--limit-ms",
+                    "5000",
+                ],
+                "concurrent-gets --seed 7 --threads 4 --gets 100 --limit-ms 5000",
+            ),
+            (
+                &[
+                    "loaded-stop",
+                    "--seed",
+                    "7",
+                    "--gets",
+                    "3",
+                    "--limit-ms",
+                    "5000",
+                ],
+                "loaded-stop --seed 7 --gets 3 --limit-ms 5000",
+            ),
+            (&["status"], "status"),
+        ];
+        let stopped = "prepared=Published put=Stopped:admitted gets=Stopped:admitted first=2048kB:8 second=2048kB:3 third=2048kB:8";
+        let passed = format!("ok {stopped}");
+        // The control of the loaded stop's word: a reply whose put never started ends the word at 1.
+        let unstarted = "failed code=check:put prepared=Published put=NotStarted:unadmitted gets=Stopped:unadmitted first=2048kB:8 second=2048kB:3 third=2048kB:8";
+        for (reply, status) in [
+            (passed.as_str(), 0),
+            (unstarted, 1),
+            ("failed code=check:miss miss=Expired us=0", 1),
+        ] {
+            let scripted = service(&dir, &[reply; 7]);
+            for (words, line) in table {
+                let output = word(&dir, words);
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                assert_eq!(output.status.code(), Some(status), "{line}: {stderr}");
+                assert_eq!(output.stdout, format!("{reply}\n").as_bytes(), "{line}");
+            }
+            let sent: Vec<String> = table.iter().map(|(_, line)| format!("{line}\n")).collect();
+            assert_eq!(scripted.join().unwrap(), sent);
+            fs::remove_file(dir.join("requests")).unwrap();
         }
-        lines
-    })
-}
+        let unserved = word(&dir, &["status"]);
+        assert_eq!(unserved.status.code(), Some(1));
+        assert!(unserved.stdout.is_empty());
+        let stderr = String::from_utf8_lossy(&unserved.stderr);
+        assert!(stderr.contains("requests"), "{stderr}");
+        mode(&dir, 0o777);
+        let open = word(&dir, &["status"]);
+        let stderr = String::from_utf8_lossy(&open.stderr);
+        assert_eq!(open.status.code(), Some(1), "{stderr}");
+        assert!(
+            stderr.contains("--state: ") && open.stdout.is_empty(),
+            "{stderr}"
+        );
+        mode(&dir, 0o700);
+        let _ = fs::remove_dir_all(&dir);
+    }
 
-/// The program's word with `words` for the service in `state`.
-fn word(state: &Path, words: &[&str]) -> Output {
-    let step = words.iter().take_while(|word| !word.starts_with("--"));
-    let mut line: Vec<&OsStr> = step.map(OsStr::new).collect();
-    let rest = words[line.len()..].iter().map(OsStr::new);
-    line.extend(
-        ["--state".as_ref(), state.as_os_str()]
-            .into_iter()
-            .chain(rest),
-    );
-    client(&line)
-}
+    /// The fact of a complete get of the object the content generator gives for `number` and `generation` with `body` bytes of body: its name, `Complete`, and the SHA-256 of its metadata's length, 48, and its bytes behind the key's 32.
+    fn reading(number: u8, generation: u32, body: usize) -> String {
+        use sha2::Digest;
+        let bytes = kestrike::soak::content(number, generation, 32 + 48 + body);
+        let mut hash = sha2::Sha256::new();
+        hash.update(48_u32.to_be_bytes());
+        hash.update(&bytes[32..]);
+        let digits: String = (hash.finalize().iter())
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        format!("{number}.{generation}:Complete:{digits}")
+    }
 
-/// Record `b-program-words`, the word table: each request word sends one line, its step and its own words as given, to the service that listens in its state directory, prints the reply's line and exits by it, at 0 for a reply that reads `ok` and at 1 for one that reads `failed`, the loaded stop's word among them. A word whose state directory holds no service, or one another user can write, ends at 1 with its reason on the error stream and nothing printed.
-#[test]
-fn each_request_word_sends_its_line_and_exits_by_its_reply() {
-    let dir = scratch("words");
-    let table: [(&[&str], &str); 7] = [
-        (
-            &["fill", "--seed", "7", "--limit-ms", "5000"],
-            "fill --seed 7 --limit-ms 5000",
-        ),
-        (
-            &[
-                "put",
-                "--seed",
-                "7",
-                "--cycle",
-                "2",
-                "--place",
-                "1",
-                "--limit-ms",
-                "5000",
-            ],
-            "put --seed 7 --cycle 2 --place 1 --limit-ms 5000",
-        ),
-        (
-            &["get", "--limit-ms", "5000", "--seed", "7"],
-            "get --limit-ms 5000 --seed 7",
-        ),
-        (
-            &["miss", "--seed", "7", "--limit-ms", "5000"],
-            "miss --seed 7 --limit-ms 5000",
-        ),
-        (
-            &[
-                "concurrent-gets",
-                "--seed",
-                "7",
-                "--threads",
-                "4",
-                "--gets",
-                "100",
-                "--limit-ms",
-                "5000",
-            ],
-            "concurrent-gets --seed 7 --threads 4 --gets 100 --limit-ms 5000",
-        ),
-        (
-            &[
-                "loaded-stop",
-                "--seed",
-                "7",
-                "--gets",
-                "3",
-                "--limit-ms",
-                "5000",
-            ],
-            "loaded-stop --seed 7 --gets 3 --limit-ms 5000",
-        ),
-        (&["status"], "status"),
-    ];
-    let stopped = "prepared=Published put=Stopped:admitted gets=Stopped:admitted first=2048kB:8 second=2048kB:3 third=2048kB:8";
-    let passed = format!("ok {stopped}");
-    // The control of the loaded stop's word: a reply whose put never started ends the word at 1.
-    let unstarted = "failed code=check:put prepared=Published put=NotStarted:unadmitted gets=Stopped:unadmitted first=2048kB:8 second=2048kB:3 third=2048kB:8";
-    for (reply, status) in [
-        (passed.as_str(), 0),
-        (unstarted, 1),
-        ("failed code=check:miss miss=Expired us=0", 1),
-    ] {
-        let scripted = service(&dir, &[reply; 7]);
-        for (words, line) in table {
-            let output = word(&dir, words);
+    /// Record `b-program-words`, the checker over a scripted status: `check requests` asks the service for its status and prints one `RESULT` line, `ok` true where every fact is the one its own seed gives, with every other key null. A wrong digest, a missing put and a short thread count each print `ok` false with the code of their fact, and so does a state directory in which no service answers. The status is formed here, from the content generator and SHA-256, for seed 7, one put of cycle 2 and 100 gets from 4 threads.
+    #[test]
+    fn check_requests_prints_ok_only_for_a_status_its_own_seed_gives() {
+        let dir = scratch("checked");
+        let fill: Vec<String> = [8_192, 15_743, 200_000, 241_011]
+            .iter()
+            .zip(1_u8..)
+            .map(|(body, number)| reading(number, 7, *body))
+            .collect();
+        let put = reading(100, 9, 30_000);
+        let counted: Vec<String> = fill.iter().map(|read| format!("{read}:25")).collect();
+        let status = |get: &str, put: &str, concurrent: &str| {
+            format!(
+                "ok concurrent={concurrent} fill=1.7:Published,2.7:Published,3.7:Published,4.7:Published get={get} miss=Missing{put}"
+            )
+        };
+        let get = format!("{},{put}", fill.join(","));
+        let published = " put=100.9:Published";
+        let concurrent = format!("4/100;{}", counted.join(","));
+        // The last digit of the first object's digest, changed: another byte was read.
+        let last = if fill[0].ends_with('0') { '1' } else { '0' };
+        let flipped = format!("{}{last}", &fill[0][..fill[0].len() - 1]);
+        let wrong = get.replacen(&fill[0], &flipped, 1);
+        let short = concurrent.replacen("4/100;", "3/100;", 1);
+        let cases = [
+            (status(&get, published, &concurrent), result(true, "null")),
+            (
+                status(&wrong, published, &concurrent),
+                result(false, "\"check:get\""),
+            ),
+            (
+                status(&get, "", &concurrent),
+                result(false, "\"check:put\""),
+            ),
+            (
+                status(&get, published, &short),
+                result(false, "\"check:concurrent\""),
+            ),
+        ];
+        let words = [
+            "check",
+            "requests",
+            "--seed",
+            "7",
+            "--cycle",
+            "2",
+            "--threads",
+            "4",
+            "--gets",
+            "100",
+        ];
+        for (status, line) in &cases {
+            let scripted = service(&dir, &[status.as_str()]);
+            let output = word(&dir, &words);
             let stderr = String::from_utf8_lossy(&output.stderr);
-            assert_eq!(output.status.code(), Some(status), "{line}: {stderr}");
-            assert_eq!(output.stdout, format!("{reply}\n").as_bytes(), "{line}");
+            assert_eq!(output.status.code(), Some(0), "{stderr}");
+            assert_eq!(String::from_utf8_lossy(&output.stdout), *line, "{status}");
+            assert_eq!(scripted.join().unwrap(), ["status\n"]);
+            fs::remove_file(dir.join("requests")).unwrap();
         }
-        let sent: Vec<String> = table.iter().map(|(_, line)| format!("{line}\n")).collect();
-        assert_eq!(scripted.join().unwrap(), sent);
-        fs::remove_file(dir.join("requests")).unwrap();
+        let unserved = word(&dir, &words);
+        assert_eq!(unserved.status.code(), Some(0));
+        assert_eq!(
+            String::from_utf8_lossy(&unserved.stdout),
+            result(false, "\"check:status\"")
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
-    let unserved = word(&dir, &["status"]);
-    assert_eq!(unserved.status.code(), Some(1));
-    assert!(unserved.stdout.is_empty());
-    let stderr = String::from_utf8_lossy(&unserved.stderr);
-    assert!(stderr.contains("requests"), "{stderr}");
-    mode(&dir, 0o777);
-    let open = word(&dir, &["status"]);
-    let stderr = String::from_utf8_lossy(&open.stderr);
-    assert_eq!(open.status.code(), Some(1), "{stderr}");
-    assert!(
-        stderr.contains("--state: ") && open.stdout.is_empty(),
-        "{stderr}"
-    );
-    mode(&dir, 0o700);
-    let _ = fs::remove_dir_all(&dir);
-}
-
-/// The fact of a complete get of the object the content generator gives for `number` and `generation` with `body` bytes of body: its name, `Complete`, and the SHA-256 of its metadata's length, 48, and its bytes behind the key's 32.
-fn reading(number: u8, generation: u32, body: usize) -> String {
-    use sha2::Digest;
-    let bytes = kestrike::soak::content(number, generation, 32 + 48 + body);
-    let mut hash = sha2::Sha256::new();
-    hash.update(48_u32.to_be_bytes());
-    hash.update(&bytes[32..]);
-    let digits: String = (hash.finalize().iter())
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    format!("{number}.{generation}:Complete:{digits}")
-}
-
-/// Record `b-program-words`, the checker over a scripted status: `check requests` asks the service for its status and prints one `RESULT` line, `ok` true where every fact is the one its own seed gives, with every other key null. A wrong digest, a missing put and a short thread count each print `ok` false with the code of their fact, and so does a state directory in which no service answers. The status is formed here, from the content generator and SHA-256, for seed 7, one put of cycle 2 and 100 gets from 4 threads.
-#[test]
-fn check_requests_prints_ok_only_for_a_status_its_own_seed_gives() {
-    let dir = scratch("checked");
-    let fill: Vec<String> = [8_192, 15_743, 200_000, 241_011]
-        .iter()
-        .zip(1_u8..)
-        .map(|(body, number)| reading(number, 7, *body))
-        .collect();
-    let put = reading(100, 9, 30_000);
-    let counted: Vec<String> = fill.iter().map(|read| format!("{read}:25")).collect();
-    let status = |get: &str, put: &str, concurrent: &str| {
-        format!(
-            "ok concurrent={concurrent} fill=1.7:Published,2.7:Published,3.7:Published,4.7:Published get={get} miss=Missing{put}"
-        )
-    };
-    let get = format!("{},{put}", fill.join(","));
-    let published = " put=100.9:Published";
-    let concurrent = format!("4/100;{}", counted.join(","));
-    // The last digit of the first object's digest, changed: another byte was read.
-    let last = if fill[0].ends_with('0') { '1' } else { '0' };
-    let flipped = format!("{}{last}", &fill[0][..fill[0].len() - 1]);
-    let wrong = get.replacen(&fill[0], &flipped, 1);
-    let short = concurrent.replacen("4/100;", "3/100;", 1);
-    let cases = [
-        (status(&get, published, &concurrent), result(true, "null")),
-        (
-            status(&wrong, published, &concurrent),
-            result(false, "\"check:get\""),
-        ),
-        (
-            status(&get, "", &concurrent),
-            result(false, "\"check:put\""),
-        ),
-        (
-            status(&get, published, &short),
-            result(false, "\"check:concurrent\""),
-        ),
-    ];
-    let words = [
-        "check",
-        "requests",
-        "--seed",
-        "7",
-        "--cycle",
-        "2",
-        "--threads",
-        "4",
-        "--gets",
-        "100",
-    ];
-    for (status, line) in &cases {
-        let scripted = service(&dir, &[status.as_str()]);
-        let output = word(&dir, &words);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert_eq!(output.status.code(), Some(0), "{stderr}");
-        assert_eq!(String::from_utf8_lossy(&output.stdout), *line, "{status}");
-        assert_eq!(scripted.join().unwrap(), ["status\n"]);
-        fs::remove_file(dir.join("requests")).unwrap();
-    }
-    let unserved = word(&dir, &words);
-    assert_eq!(unserved.status.code(), Some(0));
-    assert_eq!(
-        String::from_utf8_lossy(&unserved.stdout),
-        result(false, "\"check:status\"")
-    );
-    let _ = fs::remove_dir_all(&dir);
 }
