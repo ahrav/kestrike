@@ -249,7 +249,7 @@ impl List {
 pub struct Table {
     limits: Limits,
     entries: Box<[Entry]>,
-    /// The free entries in the order they were freed; a lend takes the first.
+    /// `lend` takes the most recently freed entry from the head of `free`.
     free: List,
     /// The queued entries, in submit order.
     inbox: List,
@@ -360,7 +360,7 @@ impl Table {
         })
     }
 
-    /// Returns a lent buffer unused; its entry is free again, last among the free ones.
+    /// `unlend` returns the unused buffer to its entry and places the entry at the head of `free`.
     ///
     /// # Panics
     ///
@@ -375,7 +375,7 @@ impl Table {
     ///
     /// # Errors
     ///
-    /// `Stopped` once admission is closed, then `Invalid` as [`Limits::admits`] judges the request at `now_us`. A refusal returns the buffer to its entry, which is free again, last among the free ones, at the generation it had: no ticket names it.
+    /// `Stopped` once admission is closed, then `Invalid` as [`Limits::admits`] judges the request at `now_us`. A refusal returns the buffer to its entry and places the entry at the head of `free`, at the generation it had: no ticket names it.
     ///
     /// # Panics
     ///
@@ -438,19 +438,12 @@ impl Table {
         now_us: u64,
     ) -> Result<Ticket, Refusal> {
         let lent = self.lend(now_us)?;
-        let at = lent.entry;
-        let queued = if matches!(request, Request::Put { .. }) {
+        if matches!(request, Request::Put { .. }) {
             self.unlend(lent);
             Err(Refusal::Invalid)
         } else {
             self.put(lent, key, request, intended_us, deadline_us, now_us)
-        };
-        if queued.is_err() {
-            // The refused loan was freed last among the free entries; it goes back first, where this call's lend found it.
-            self.free.unlink(&mut self.entries, at);
-            self.free.push_first(&mut self.entries, at);
         }
-        queued
     }
 
     /// Reads and removes the terminal of `ticket`'s request at `now_us`. A request with no terminal at or after its deadline gets one here, stamped `now_us`, and that terminal is returned: `Expired`, or `NotStarted` for a put that still waits in its entry. A queued request never starts, and a driven one's later result is dropped.
@@ -765,7 +758,7 @@ impl Table {
         }
     }
 
-    /// Frees entry `at`, last among the free ones, once nothing of its last request stands: no request or unread terminal, no [`Lent`] or [`Done`] out, nothing owed by the polling side, and the buffer home. Each caller passes an entry that is in use.
+    /// `settle` places entry `at` at the head of `free` when its phase is `Idle`, `held` is false, `owed` is `Owed::Nothing` and its buffer is home. Each caller passes an entry that is in use.
     fn settle(&mut self, at: u32) {
         let entry = &mut self.entries[at as usize];
         let settled = entry.phase == Phase::Idle
@@ -783,7 +776,7 @@ impl Table {
             };
             entry.generation = next;
         }
-        self.free.push(&mut self.entries, at);
+        self.free.push_first(&mut self.entries, at);
     }
 }
 

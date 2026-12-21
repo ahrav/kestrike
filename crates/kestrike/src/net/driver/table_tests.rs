@@ -654,17 +654,17 @@ fn a_call_with_several_causes_is_refused_for_the_first_in_order() {
     );
 }
 
-/// Entries are reused in the order they were freed: a freed entry goes last among the free ones, whether a cancel, an unlend or a refused put freed it, so the entries serve in turn. The loan a refused `submit` took goes back first, for a put, for a deadline at the call and for a reversed interval, so the next tickets name the entries they would have named with no refused call. The table holds four entries, so the three refused calls are no whole turn of the free ones.
+/// A cancel, an unlend, or a refused put makes the freed entry the next one lent. `submit` preserves allocation order when it refuses a put, a deadline at the call, or a reversed interval.
 #[test]
-fn a_freed_entry_serves_last_and_a_refused_submit_keeps_the_order() {
+fn a_freed_entry_serves_next_and_a_refused_submit_keeps_the_order() {
     let mut table = Table::new(4, LIMITS);
     let first = get(&mut table, 1, 10, 100).unwrap();
     assert!(table.cancel(first));
     let second = get(&mut table, 2, 11, 100).unwrap();
     assert_eq!(
         (first.entry, second.entry),
-        (0, 1),
-        "the entry a cancel freed waits behind the free ones"
+        (0, 0),
+        "the entry a cancel freed serves the next request"
     );
     assert!(table.cancel(second));
 
@@ -694,8 +694,8 @@ fn a_freed_entry_serves_last_and_a_refused_submit_keeps_the_order() {
     let served = [4, 5, 6, 7].map(|marker| get(&mut table, marker, 18, 100).unwrap());
     assert_eq!(
         served.map(|ticket| (ticket.entry, ticket.generation)),
-        [(0, 2), (1, 2), (2, 1), (3, 1)],
-        "the cancels, the unlend and the refused put each freed an entry last, and no refused submit moved one"
+        [(0, 3), (1, 1), (2, 1), (3, 1)],
+        "the cancels, the unlend and the refused put each freed entry 0 first, and no refused submit moved one"
     );
 }
 
@@ -1255,9 +1255,9 @@ fn a_done_of_another_table_is_refused_at_an_entry_taken_with_its_buffer() {
         "the refused release moved no count"
     );
 
+    table.unlend(first);
     table.release(own);
     assert!(table.retired(started));
-    table.unlend(first);
     let _next = get(&mut table, 2, 14, 100).unwrap();
     let (again, submit) = begin(&mut table, 15);
     assert_eq!(
