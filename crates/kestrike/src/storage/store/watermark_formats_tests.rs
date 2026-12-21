@@ -1703,9 +1703,11 @@ fn a_converting_reload_s_record_is_refused_in_a_directory_whose_entry_is_not_the
 /// ahead of the record's rename: a file renamed aside stays under its new name with nothing put at the path, and
 /// a file another writer renamed over the path stays in place. That holds where the path changes ahead of the
 /// staged file's create and where it changes behind the staged file's write, at its sync: the writer looks at
-/// the name behind that sync. In those two rows of a file renamed over the path, the file the reload read has
-/// no name left: it is read through a descriptor opened ahead of the reload and keeps its bytes, and the path
-/// names the other writer's file, by its inode and by its contents. A file renamed over the path behind the
+/// the name behind that sync. The file each case wrote is read through a descriptor opened ahead of the reload
+/// and keeps its bytes in every row, also where no name holds it behind the reload: behind a reload that
+/// converted, and behind another writer's file renamed over the path. In the two rows of a file renamed over
+/// the path ahead of the record's rename, the path names the other writer's file, by its inode and by its
+/// contents. A file renamed over the path behind the
 /// writer's look at the name it renamed onto
 /// refuses the reload `NotFound` as well, since a later load of the path reads that file. The control reloads
 /// and leaves the format 2 file.
@@ -1844,38 +1846,28 @@ fn each_refusal_of_the_reload_stands_ahead_of_the_record_of_a_format_3_file() {
             }
             _ => bytes == wrote,
         };
-        // The name that holds the file the case wrote. Where the other writer's file took the path ahead of the
-        // record's rename, no name holds it: its bytes are read through the descriptor opened ahead of the
-        // reload, and the path is held to the other writer's file by its inode, apart from its contents.
-        let unnamed = matches!(case, "replaced ahead" | "replaced at the sync");
-        let held = if aside.exists() { &aside } else { &path };
-        let bytes = match unnamed {
-            true => {
-                let mut bytes = Vec::new();
-                std::io::Read::read_to_end(&mut &file, &mut bytes).unwrap();
-                let named = Some(inode(&path));
-                assert_eq!(named, theirs_file, "{case}: the file the path names");
-                bytes
-            }
-            false => std::fs::read(held).unwrap(),
-        };
+        // The file the case wrote, read through the descriptor opened ahead of the reload, whatever name holds
+        // it behind the reload and where none does: a reload that converts unlinks it, and so does another
+        // writer's file renamed over the path. Where the other writer's file took the path ahead of the
+        // record's rename, the path is held to that file by its inode, apart from its contents.
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(&mut &file, &mut bytes).unwrap();
         let kept = as_written(&bytes);
+        drop(bytes);
+        if matches!(case, "replaced ahead" | "replaced at the sync") {
+            let named = Some(inode(&path));
+            assert_eq!(named, theirs_file, "{case}: the file the path names");
+        }
         let named = match std::fs::symlink_metadata(&path) {
             Err(_) => "nothing",
             Ok(meta) if meta.file_type().is_fifo() => "a fifo",
             Ok(meta) if meta.file_type().is_symlink() => "a link",
-            Ok(_) => {
-                let named = match held == &path && !unnamed {
-                    true => bytes,
-                    false => std::fs::read(&path).unwrap(),
-                };
-                match named {
-                    bytes if bytes == V2 => "format 2",
-                    bytes if Ok(&bytes) == theirs.encode().as_ref() => "theirs",
-                    bytes if as_written(&bytes) => "as written",
-                    _ => "other bytes",
-                }
-            }
+            Ok(_) => match std::fs::read(&path).unwrap() {
+                bytes if bytes == V2 => "format 2",
+                bytes if Ok(&bytes) == theirs.encode().as_ref() => "theirs",
+                bytes if as_written(&bytes) => "as written",
+                _ => "other bytes",
+            },
         };
         seen.push((case, reloaded, kept, staged.exists(), named));
         for name in [&path, &aside, &other] {
@@ -1911,9 +1903,9 @@ fn each_refusal_of_the_reload_stands_ahead_of_the_record_of_a_format_3_file() {
                 false,
                 "theirs"
             ),
-            ("replaced at the rename", Ok(true), false, false, "format 2"),
-            ("renamed over", refused(NotFound), false, false, "theirs"),
-            ("control", Ok(true), false, false, "format 2"),
+            ("replaced at the rename", Ok(true), true, false, "format 2"),
+            ("renamed over", refused(NotFound), true, false, "theirs"),
+            ("control", Ok(true), true, false, "format 2"),
         ],
         "each case: the reload, with its error's kind, none for a link at the path, and whether it names a \
          second hard link; whether the file the case wrote keeps its bytes; whether a staged sibling stands; \
