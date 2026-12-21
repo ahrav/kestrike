@@ -1101,6 +1101,18 @@ fn witnessed(seen: &RefCell<Vec<(usize, usize)>>) -> impl Fn() -> u64 + '_ {
     }
 }
 
+/// A [`stepped`] clock that notes in `seen`, at each read, the length of the scripted driver's call log: read
+/// `n` returns `n` milliseconds, so entry `n` is the log's length at that stamp, and the calls the driver had
+/// taken by then are the log's first entries of that count. A tick copies and scans no log.
+fn logging(seen: &RefCell<Vec<usize>>) -> impl Fn() -> u64 + '_ {
+    let clock = stepped();
+    move || {
+        let logged = SCRIPT.with_borrow(|script| script.handles.len());
+        seen.borrow_mut().push(logged);
+        clock()
+    }
+}
+
 /// The scripted driver of the cases.
 type ScriptedDisk = SpdkDisk<'static, Scripted>;
 
@@ -4156,7 +4168,8 @@ fn asked() -> usize {
 /// reading stand ahead of its opening line and those of the close reading behind its closing line, each with
 /// [`fixture_page`]'s counters, reads and writes apart, its two histograms and no queue length, under the
 /// driver's sequence numbers 1 to 10 in the file's order. Read `n` of the clock returns `n` milliseconds, and
-/// the clock notes at each read how many page calls the driver had taken: a reading is one submit and one
+/// the clock notes at each read the length of the driver's call log, by which the case counts the page calls
+/// the driver had taken at a stamp: a reading is one submit and one
 /// poll, both between its request's stamp and its return's, and the count stands still from an open reading's
 /// return over the part's begin and end to the close reading's request, so nothing is asked or polled inside
 /// a part. At each page call the driver holds no data command: every submit taken before it had completed.
@@ -4164,11 +4177,7 @@ fn asked() -> usize {
 fn a_run_reads_the_statistics_page_around_each_part_with_no_command_outstanding() {
     let (arena, mut disk) = scripted("paged", 256 << 10);
     let seen = RefCell::new(Vec::new());
-    let stepped = stepped();
-    let clock = || {
-        seen.borrow_mut().push(page_calls(&calls()));
-        stepped()
-    };
+    let clock = logging(&seen);
     let mut out = Vec::new();
     ran((&mut disk, &arena), &plan(), 300_000, &clock, &mut out).unwrap();
     let text = String::from_utf8(out).unwrap();
@@ -4176,8 +4185,8 @@ fn a_run_reads_the_statistics_page_around_each_part_with_no_command_outstanding(
     let written = parts(&text);
     let named: Vec<_> = written.iter().map(|part| part.name.as_str()).collect();
     assert_eq!(named, ["open", "read-1", "read", "write-1", "write"]);
-    let seen = seen.borrow();
-    let stood = |stamp_us: u64| seen[(stamp_us / 1000) as usize];
+    let (log, seen) = (calls(), seen.borrow());
+    let stood = |stamp_us: u64| page_calls(&log[..seen[(stamp_us / 1000) as usize]]);
     for (place, part) in written.iter().enumerate() {
         let opening = format!("{{\"part\":\"{}\",\"depth\"", part.name);
         let opening = lines.iter().position(|line| line.starts_with(&opening));
@@ -4221,7 +4230,6 @@ fn a_run_reads_the_statistics_page_around_each_part_with_no_command_outstanding(
             part.name
         );
     }
-    let log = calls();
     let submits = |until: usize| log[..until].iter().filter(|call| **call == Call::Submit);
     let completed: Vec<usize> = SCRIPT.with_borrow(|script| {
         let data = script.origins.iter().filter(|ran| ran.submission.is_some());
@@ -4617,8 +4625,9 @@ impl std::io::Write for Released {
 /// takes the one page command. Ahead of the open reading of each of the four later parts stands the line of a
 /// look, between the end of the part before and the part's begin: `not ended` ahead of `read-1`, and `ended`
 /// from `read` on, whose look's service call found the command answered. The five parts run on with their
-/// rows, and the run ends with no data command outstanding. The clock notes at each read how many page calls
-/// the driver had taken, a submit of the page command or a poll of the admin queue: the count stands still
+/// rows, and the run ends with no data command outstanding. The clock notes at each read the length of the
+/// driver's call log, by which the case counts the page calls the driver had taken at a stamp, a submit of
+/// the page command or a poll of the admin queue: the count stands still
 /// from each part's begin to its end, while the page command is unanswered through the open part and through
 /// `read-1`, so nothing is looked at inside a part; the looks ahead of `read-1` and of `read` each make one
 /// poll, and those ahead of the two write parts, behind the command's end, none.
@@ -4633,14 +4642,10 @@ fn a_reading_that_does_not_return_is_followed_by_a_look_at_each_later_part() {
         step: |script| script.log_page_held = false,
     };
     let seen = RefCell::new(Vec::new());
-    let stepped = stepped();
-    let clock = || {
-        seen.borrow_mut().push(page_calls(&calls()));
-        stepped()
-    };
+    let clock = logging(&seen);
     ran((&mut disk, &arena), &plan(), 300_000, &clock, &mut out).unwrap();
-    let seen = seen.borrow();
-    let stood = |stamp_us: u64| seen[(stamp_us / 1000) as usize];
+    let (log, seen) = (calls(), seen.borrow());
+    let stood = |stamp_us: u64| page_calls(&log[..seen[(stamp_us / 1000) as usize]]);
     let text = String::from_utf8(out.text).unwrap();
     let written = parts(&text);
     let named: Vec<_> = written.iter().map(|part| part.name.as_str()).collect();
@@ -4709,11 +4714,12 @@ fn a_reading_that_does_not_return_is_followed_by_a_look_at_each_later_part() {
 #[test]
 fn a_device_lost_behind_a_quiet_boundary_ends_the_run_at_the_next_part_s_first_submit() {
     let (arena, mut disk) = scripted("gone-quiet", 256 << 10);
-    let (now, late) = (Cell::new(0), Cell::new(false));
-    // Read `n` of the clock returns `n` milliseconds, but for the read behind the driver's second page call,
-    // the poll that publishes the first page: it stands a whole bound later, and so does each read behind it.
+    let (now, late, published) = (Cell::new(0), Cell::new(false), disk.statistics());
+    // Read `n` of the clock returns `n` milliseconds, but for the first read that finds a reading published,
+    // the read behind the poll that publishes the first page: it stands a whole bound later, and so does
+    // each read behind it.
     let clock = || {
-        if !late.get() && page_calls(&calls()) == 2 {
+        if !late.get() && published.latest().is_some() {
             late.set(true);
             now.set(now.get() + PAGE_BOUND_US);
         }
