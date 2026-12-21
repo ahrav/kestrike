@@ -1657,15 +1657,22 @@ const fn charged_rows(units: u32, slot_units: u32) -> u64 {
     if rows < room { rows } else { room }
 }
 
-/// `split_reads` bounds how many of `reads` can span two windows. A read splits where its rows pass its room, which
-/// takes a compact data unit before the last, so each such unit splits at most one read. A slot with fewer than two
-/// data units splits none, and so does a slot whose data units before the last, at the fewer of the two block-write
-/// encodings' [`least`] rows each, account for at least [`charged_rows`] rows.
+const fn past_charge(units: u32, slot_units: u32) -> bool {
+    let data = units.saturating_sub(1) as u64;
+    let (atomic, sealed) = (least(BlockWrite::Atomic), least(BlockWrite::Sealed));
+    let fewest = if atomic < sealed { atomic } else { sealed } as u64;
+    data >= 2 && (data - 1) * fewest >= charged_rows(units, slot_units)
+}
+
+/// `split_reads` bounds how many of `reads` span two windows in a slot that loads warm. A read spans two windows when
+/// its rows exceed the first window's capacity. Each split requires a distinct compact data unit before the last, so
+/// a slot with fewer than two data units splits none. When the data units before the last, at the smaller [`least`]
+/// capacity across both encodings, account for at least [`charged_rows`] rows, a compact slot loads cold and
+/// [`SlotDecode::join`] clears the facts of its windows, so `split_reads` returns 0.
 pub(crate) fn split_reads(units: u32, slot_units: u32, reads: usize) -> usize {
-    let data = u64::from(units.saturating_sub(1));
-    let fewest = least(BlockWrite::Atomic).min(least(BlockWrite::Sealed)) as u64;
-    match data >= 2 && (data - 1) * fewest < charged_rows(units, slot_units) {
-        true => reads.min(data as usize - 1),
+    let data = units.saturating_sub(1) as usize;
+    match data >= 2 && !past_charge(units, slot_units) {
+        true => reads.min(data - 1),
         false => 0,
     }
 }
@@ -1679,7 +1686,7 @@ pub(crate) fn chunk_bytes(
     window_len: u128,
 ) -> u128 {
     let per = (window_len / UNIT_LEN as u128).max(1);
-    let touched = u64::from(units.saturating_sub(1)).div_ceil(per as u64) + 1;
+    let touched = u128::from(units.saturating_sub(1)).div_ceil(per) + 1;
     let reads = usize::try_from(touched).unwrap_or(usize::MAX);
     let windows = u128::from(units).div_ceil(per) + split_reads(units, slot_units, reads) as u128;
     let chunk = 4 * size_of::<Chunk>() + 4 * size_of::<usize>() + 2 * size_of::<[u64; 4]>() + 32;
@@ -1754,6 +1761,8 @@ struct Context {
     units: u64,
     /// The rows [`SlotDecode::bytes`] charges: [`ROWS`] rows for each named data unit, capped at the slot's rows.
     charged_rows: u64,
+    /// When `past_charge` is true, the named unit count guarantees that a compact slot loads cold.
+    past_charge: bool,
 }
 
 /// What decoded units add to a decode: unit 0's counts and whether it contradicts them or the named count, the data
@@ -2336,6 +2345,7 @@ impl SlotDecode {
             slots,
             units: payload,
             charged_rows: charged,
+            past_charge: past_charge(units, prefix.slot_units),
         };
         let context = Arc::new(context);
         let regroup = Regroup {
@@ -2466,6 +2476,12 @@ impl SlotDecode {
         let mut guard = DestGuard::default();
         assert!(guard.allocate(&self.context));
         (guard.slots.capacity() + guard.marked.capacity()) * 8
+    }
+
+    #[cfg(test)]
+    pub(super) fn open_capacity(&self) -> usize {
+        let open = self.regroup.open.as_ref();
+        open.map_or(0, |(entry, ..)| entry.extents.capacity())
     }
 
     #[cfg(test)]
@@ -2615,7 +2631,8 @@ impl SlotDecode {
     fn join(&mut self, mut out: Box<WindowOut>) {
         self.regroup.append(out.regroup);
         self.tally.add(out.tally);
-        let past_room = self.tally.past(self.context.charged_rows);
+        let past_room = self.tally.past(self.context.charged_rows)
+            || (self.context.past_charge && self.tally.has_compact());
         for (unit, damage) in out.damage {
             if let Some(damage) = damage {
                 self.failed.push(unit);
@@ -2629,8 +2646,8 @@ impl SlotDecode {
         }
         for (dest, mut facts) in out.facts.into_iter().enumerate() {
             facts.stitched = std::mem::take(&mut self.regroup.chunks[dest]);
-            // When a compact slot exceeds `charged_rows`, the whole window contributes zero entries to `self.found`,
-            // even if some rows would fit.
+            // When `past_room` is true, the whole window contributes zero entries to `self.found`, even if some rows
+            // would fit.
             if past_room {
                 facts.clear();
             }

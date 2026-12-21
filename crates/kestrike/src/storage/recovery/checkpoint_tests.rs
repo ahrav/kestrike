@@ -334,6 +334,15 @@ impl Fed {
         settle(&mut self.decode, Some(job));
     }
 
+    /// `land_unapplied` stops after landing the window of `units` that begins at unit `first`; the destination jobs
+    /// wait for the caller's [`settle`].
+    pub(crate) fn land_unapplied(&mut self, first: usize, units: &[Box<[u8; UNIT_LEN]>]) {
+        self.fed[first..first + units.len()].fill(true);
+        let bytes = units.iter().flat_map(|unit| unit.iter().copied()).collect();
+        let job = self.decode.window(first as u32, units.len() as u32, bytes);
+        self.decode.landed(run(job));
+    }
+
     /// The load once every unit not fed landed unread, as the reader reports a unit it could not read.
     pub(crate) fn finish(mut self) -> SlotLoad {
         for unit in 0..self.fed.len() {

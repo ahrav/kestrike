@@ -7,7 +7,7 @@ use super::checkpoint::{
     rows_bound, sectored_key, units,
 };
 use super::checkpoint_tests::{
-    Fed, SESSION, canonical, checkpoint, damaged, entries as varied, limits, whole,
+    Fed, SESSION, canonical, checkpoint, damaged, entries as varied, limits, settle, whole,
 };
 use super::sector::{WriteId, spread, stamp};
 use crate::storage::device::BlockWrite;
@@ -188,20 +188,34 @@ fn sealed_under(
 
 /// Unit 0 records the row, entry, and unit counts. Each `(mask, held)` in `plan` assigns the next `held` rows from
 /// `entries` to one data unit with that mask.
+fn payloads(
+    write: BlockWrite,
+    entries: &[CaptureEntry],
+    plan: &[(u8, usize)],
+) -> (Vec<Vec<u8>>, Vec<std::ops::Range<usize>>) {
+    let rows = rows_of(entries);
+    assert_eq!(plan.iter().map(|(_, held)| held).sum::<usize>(), rows.len());
+    let mut payloads = vec![unit_0(rows.len(), entries.len(), plan.len() + 1)];
+    let (mut spans, mut at) = (Vec::new(), 0);
+    for &(mask, held) in plan {
+        assert!(
+            held <= capacity(write, mask),
+            "{held} rows under {mask:#04x}"
+        );
+        payloads.push(data_payload(&rows[at..at + held], mask));
+        spans.push(at..at + held);
+        at += held;
+    }
+    (payloads, spans)
+}
+
 pub(crate) fn compact_slot(
     write: BlockWrite,
     checkpoint: Checkpoint,
     entries: &[CaptureEntry],
     plan: &[(u8, usize)],
 ) -> Units {
-    let rows = rows_of(entries);
-    assert_eq!(plan.iter().map(|(_, held)| held).sum::<usize>(), rows.len());
-    let mut payloads = vec![unit_0(rows.len(), entries.len(), plan.len() + 1)];
-    let mut at = 0;
-    for &(mask, held) in plan {
-        payloads.push(data_payload(&rows[at..at + held], mask));
-        at += held;
-    }
+    let (payloads, _) = payloads(write, entries, plan);
     let units = payloads.iter().enumerate();
     units
         .map(|(at, payload)| sealed_under(write, checkpoint, at, payload))
@@ -227,19 +241,7 @@ impl Slot {
         plan: &[(u8, usize)],
         change: impl Fn(usize, &mut Vec<u8>),
     ) -> Self {
-        let rows = rows_of(entries);
-        assert_eq!(plan.iter().map(|(_, held)| held).sum::<usize>(), rows.len());
-        let mut payloads = vec![unit_0(rows.len(), entries.len(), plan.len() + 1)];
-        let (mut spans, mut at) = (Vec::new(), 0);
-        for &(mask, held) in plan {
-            assert!(
-                held <= capacity(write, mask),
-                "{held} rows under {mask:#04x}"
-            );
-            payloads.push(data_payload(&rows[at..at + held], mask));
-            spans.push(at..at + held);
-            at += held;
-        }
+        let (payloads, spans) = payloads(write, entries, plan);
         let units = (payloads.into_iter().enumerate()).map(|(at, mut payload)| {
             change(at, &mut payload);
             sealed(write, capture, at, &payload)
@@ -1580,6 +1582,125 @@ fn a_window_reserves_an_entry_it_leaves_open_the_rows_it_holds_and_the_entry_gro
     }
 }
 
+#[test]
+fn a_window_of_two_units_reserves_an_entry_it_leaves_open_the_rows_through_the_window_s_end() {
+    let mask = ALL & !(1 << 5) & !(1 << 6);
+    for write in BOTH {
+        let least = capacity(write, 0);
+        let (first, rows) = (45, 3 * CHARGED);
+        let entries = long_entries(&[first, rows - first]);
+        let plan = [(mask, least), (mask, least), (mask, rows - 2 * least)];
+        let slot = Slot::whole(write, &entries, &plan);
+        let place = (slot.units.len(), units_of_rows(&entries));
+        super::checkpoint::OPENED.set(Some(Vec::new()));
+        super::checkpoint::HELD.set(Some(Vec::new()));
+        let mut fed = Fed::in_slot(write, place, (READER, CAPTURE));
+        fed.land(0, &slot.units[0][..]);
+        fed.land_window(1, &slot.units[1..3]);
+        fed.land(3, &slot.units[3][..]);
+        let load = fed.finish();
+        let held = super::checkpoint::HELD.take().unwrap();
+        let opened = super::checkpoint::OPENED.take().unwrap();
+        let room = 2 * CHARGED;
+        assert_eq!(
+            held,
+            [
+                (0, 0, 0),
+                (1, 0, room),
+                (2, room - least, 2 * least - room),
+                (3, 0, rows - 2 * least)
+            ],
+            "{write:?}"
+        );
+        assert_eq!(
+            opened,
+            [
+                (0, 0, 0),
+                (1, 0, room - first),
+                (2, room - least, 0),
+                (3, 0, 0)
+            ],
+            "{write:?}: the entry open at the end of the two-unit window reserves its rows in both units"
+        );
+        let present = twin(write, &entries);
+        assert_eq!(
+            in_order(&load),
+            in_order(&twin_load(write, &entries, &present)),
+            "{write:?}"
+        );
+        assert_eq!(
+            whole(load),
+            GuardedLoad::Warm(canonical(entries)),
+            "{write:?}"
+        );
+    }
+}
+
+#[test]
+fn an_entry_that_resumes_in_a_window_s_lead_reserves_the_rows_of_that_lead() {
+    let mask = ALL & !(1 << 5) & !(1 << 6);
+    for write in BOTH {
+        let least = capacity(write, 0);
+        let (singles, rows) = (10, 5 * CHARGED);
+        let mut counts = vec![1; singles];
+        counts.push(rows - singles - 5);
+        counts.extend([1; 5]);
+        let entries = long_entries(&counts);
+        let mut plan = vec![(mask, least); 4];
+        plan.push((mask, rows - 4 * least));
+        let mut slot = Slot::whole(write, &entries, &plan);
+        slot.units[2][UNIT_LEN - 1] ^= 1;
+        let place = (slot.units.len(), units_of_rows(&entries));
+        let mut fed = Fed::in_slot(write, place, (READER, CAPTURE));
+        for at in 0..3 {
+            fed.land(at, &slot.units[at][..]);
+        }
+        assert_eq!(
+            fed.decode.open_capacity(),
+            0,
+            "{write:?}: unit 2 cut the entry"
+        );
+        fed.land_unapplied(3, &slot.units[3..5]);
+        assert_eq!(
+            fed.decode.open_capacity(),
+            2 * CHARGED,
+            "{write:?}: the resumed entry reserves the lead rows of units 3 and 4"
+        );
+        settle(&mut fed.decode, None);
+        fed.land(5, &slot.units[5][..]);
+        let (damage, load) = damaged(fed.finish());
+        assert_eq!(damage.first, UnitDamage::Chunk { unit: 2 }, "{write:?}");
+        assert_eq!(load, GuardedLoad::Warm(slot.outside(2)), "{write:?}");
+    }
+}
+
+#[test]
+fn the_decode_s_estimate_counts_a_second_window_for_each_read_split_reads_counts() {
+    use super::checkpoint::chunk_bytes;
+    let limits = limits();
+    let slot_units = 1000;
+    for destinations in [1, 4] {
+        let at = |units: u32| {
+            let held = (1, UNIT_LEN);
+            SlotDecode::bytes((units, slot_units), &limits, destinations, held).unwrap() as i128
+        };
+        let step = |units: u32| at(units + 1) - at(units);
+        let window = chunk_bytes((1, slot_units), destinations, UNIT_LEN as u128) as i128;
+        assert_eq!(
+            step(7) - step(12),
+            window,
+            "{destinations} destinations: an eighth named unit adds a split read, a thirteenth adds none"
+        );
+        assert_eq!(
+            step(10) - step(12),
+            -8 * window,
+            "{destinations} destinations: ten named units count eight split reads, eleven count none"
+        );
+        let wide = (UNIT_LEN as u128) << 64;
+        assert_eq!(chunk_bytes((2, 2), destinations, wide) as i128, window);
+    }
+}
+
 /// The result gives each entry's extent count in row order over `total` rows. `pairs` must name nonoverlapping two-row
 /// spans within `0..total`; each listed row starts a two-extent entry, and every other entry holds one or two extents.
 fn crossing(total: usize, pairs: &[usize]) -> Vec<usize> {
@@ -1644,6 +1765,60 @@ fn a_compact_slot_whose_every_read_splits_beside_entries_crossing_both_cuts_peak
     }
 }
 
+#[test]
+fn a_compact_slot_that_ends_cold_whose_every_read_splits_peaks_within_its_charge() {
+    let mask = ALL & !(1 << 5) & !(1 << 6);
+    let write = BlockWrite::Sealed;
+    let least = capacity(write, 0);
+    let (decoded, unread) = (410, 50);
+    let units = 1 + decoded + unread;
+    let named = units as u32;
+    let rows = decoded * least;
+    assert_eq!(rows_bound(named, named), rows as u128);
+    let pairs = |at: usize| at % least == CHARGED - 1 || (at % least == least - 1 && at + 1 < rows);
+    let (mut counts, mut at) = (Vec::new(), 0);
+    while at < rows {
+        let count = if pairs(at) { 2 } else { 1 };
+        counts.push(count);
+        at += count;
+    }
+    let entries = long_entries(&counts);
+    let mut slot = Slot::whole(write, &entries, &vec![(mask, least); decoded]);
+    slot.units[0][UNIT_LEN - 1] ^= 1;
+    for destinations in [1, 4] {
+        let case = format!("{destinations} destinations");
+        let charged =
+            SlotDecode::bytes((named, named), &limits(), destinations, (1, UNIT_LEN)).unwrap();
+        let windows =
+            super::checkpoint::chunk_bytes((named, named), destinations, UNIT_LEN as u128);
+        let live = crate::instrument::live_bytes();
+        crate::instrument::reset_peak();
+        let reader = (READER, CAPTURE);
+        let mut fed = Fed::reading_under(write, units, (limits(), named), destinations, reader);
+        for at in 0..units {
+            match slot.units.get(at) {
+                Some(unit) => fed.land(at, &unit[..]),
+                None => fed.land(at, &[]),
+            }
+        }
+        let state = fed.decode.chunk_state();
+        let load = fed.finish();
+        let peak = crate::instrument::peak_bytes().wrapping_sub(live);
+        let (damage, load) = damaged(load);
+        assert_eq!(damage.failed, [0], "{case}");
+        assert_eq!(damage.unread.len(), unread, "{case}");
+        assert!(cold(&load), "{case}: {load:?}");
+        assert!(
+            state as u128 <= windows,
+            "{case}: {state} bytes of chunk state beside {windows} charged"
+        );
+        assert!(
+            peak <= charged,
+            "{case}: {peak} heap bytes at the peak beside {charged} charged"
+        );
+    }
+}
+
 fn wide_images() -> [Slot; 2] {
     let write = BlockWrite::Sealed;
     let full = capacity(write, ALL);
@@ -1691,8 +1866,6 @@ fn read_tail(slot: &Slot, named: usize, failed: bool, one: bool) -> SlotLoad {
     fed.finish()
 }
 
-/// With unit 0 torn, a warm load requires the decoded rows and the cut entry's remaining rows to fit within the row
-/// charge. The slot loads cold where the remaining rows exceed what one entry can span in the trailing units.
 #[test]
 fn an_entry_cut_before_failed_or_unread_trailing_compact_units_counts_its_rest_toward_the_charge() {
     for write in BOTH {
@@ -1703,35 +1876,49 @@ fn an_entry_cut_before_failed_or_unread_trailing_compact_units_counts_its_rest_t
                 .flat_map(move |failed| [false, true].map(|one| (hidden, failed, one)));
             let room = (1 + hidden) * CHARGED - least;
             let rests = [(room, true), (room + 1, false), (hidden * run + 1, false)];
-            gaps.flat_map(move |arm| rests.map(|rest| (arm, rest)))
+            let arms = gaps.flat_map(move |arm| rests.map(|rest| (arm, rest)));
+            arms.flat_map(|arm| [false, true].map(|counted| (arm, counted)))
         });
-        for ((hidden, failed, one), (rest, warm)) in arms {
+        for (((hidden, failed, one), (rest, warm)), counted) in arms {
             let case = format!(
-                "{write:?}, a rest of {rest} rows over {hidden} {} units in {}",
+                "{write:?}, a rest of {rest} rows over {hidden} {} units in {}, unit 0 {}",
                 if failed { "failed" } else { "unread" },
                 if one {
                     "one window"
                 } else {
                     "one-unit windows"
-                }
+                },
+                if counted { "whole" } else { "torn" }
             );
             let named = 2 + hidden;
+            let stated = (least + rest).min((1 + hidden) * CHARGED);
             let entries = one_tenure(least, sized);
             let mut slot = Slot::of((write, CAPTURE), &entries, &[(0, least)], |at, payload| {
-                if at == 1 {
+                if at == 0 {
+                    *payload = unit_0(stated, least, named);
+                } else {
                     let count = 8 + (least - 1) * row_len(0) + 80;
                     payload[count..count + 2].copy_from_slice(&(rest as u16 + 1).to_le_bytes());
                 }
             });
-            slot.units[0][UNIT_LEN - 1] ^= 1;
+            if !counted {
+                slot.units[0][UNIT_LEN - 1] ^= 1;
+            }
             let (damage, load) = damaged(read_tail(&slot, named, failed, one));
             let tail = 2..named as u32;
+            let head = if counted { vec![] } else { vec![0] };
             let lost: (Vec<u32>, Vec<u32>) = match failed {
-                true => (std::iter::once(0).chain(tail).collect(), vec![]),
-                false => (vec![0], tail.collect()),
+                true => (head.into_iter().chain(tail).collect(), vec![]),
+                false => (head, tail.collect()),
             };
             assert_eq!((damage.failed, damage.unread), lost, "{case}");
-            assert_eq!(damage.first, UnitDamage::Chunk { unit: 0 }, "{case}");
+            let first = match (counted, failed, warm) {
+                (false, ..) => UnitDamage::Chunk { unit: 0 },
+                (true, true, _) => UnitDamage::Chunk { unit: 2 },
+                (true, false, true) => UnitDamage::Unread { unit: 2 },
+                (true, false, false) => UnitDamage::Content { unit: 1 },
+            };
+            assert_eq!(damage.first, first, "{case}");
             match warm {
                 true => assert_eq!(
                     load,
