@@ -3216,6 +3216,7 @@
             "net::coverage_tests::the_rows_cover_every_satisfiable_pair_over_the_whole_product",
             "net::driver::table_sequences_tests::every_sequence_of_six_calls_keeps_the_table_bounded_and_each_ticket_to_its_own_request",
             "net::driver::table_sequences_tests::negative_control_a_table_that_forgets_generations_lets_a_ticket_reach_another_request",
+            "net::driver_tests::a_put_still_waiting_at_its_deadline_never_starts_and_ends_not_started",
             "net::driver_tests::a_settled_put_keeps_its_outcome",
             "net::driver_tests::an_invalidate_is_acknowledged_only_by_the_invalidated_that_names_its_request",
             "net::driver_tests::an_unsettled_sent_put_ends_as_possibly_published_and_begins_once",
