@@ -1810,3 +1810,50 @@ fn a_state_header_whose_label_is_no_number_is_refused_where_the_labels_go_unread
         Err(Refused::Mismatch(labelled.into()))
     );
 }
+
+#[test]
+fn a_simulation_s_and_a_replay_s_report_lines_each_start_a_line() {
+    let simulation = ("a_simulation_is_whole", "average=41.00\nWitnesses:");
+    let passed = "test result: ok. 1 passed;";
+    for ((rule, held), line, refusal) in [
+        (
+            simulation,
+            "[ok] No violation found",
+            "simulation: the simulation found a violation or failed",
+        ),
+        (
+            simulation,
+            "Trace length statistics: ",
+            "simulation: the simulation reported no trace lengths or other witnesses",
+        ),
+        (
+            ("a_bound_replay_reports_its_counts", "traces=22 actions=226"),
+            passed,
+            "tenure-replay: core replay failed or reported no agreement",
+        ),
+        (
+            (
+                "the_connect_replay_reaches_every_action",
+                "0 failed; 0 ignored",
+            ),
+            passed,
+            "connect-replay: the Connect replay diverged, failed or reported no agreement",
+        ),
+    ] {
+        let row = recorded_row(rule, held);
+        let log = text(get(row, "log"));
+        assert_eq!(log.matches(line).count(), 1, "{rule}: {line}");
+        let judged = |ahead: &str| {
+            let moved = log.replace(line, &format!("{ahead}{line}"));
+            rejudged(row, &moved).map(|_| ())
+        };
+        assert_eq!(judged(""), Ok(()), "{rule}: {line}");
+        for ahead in ["note: ", "  "] {
+            assert_eq!(
+                judged(ahead),
+                Err(Refused::Mismatch(refusal.into())),
+                "{rule}: {ahead:?} ahead of {line}"
+            );
+        }
+    }
+}
