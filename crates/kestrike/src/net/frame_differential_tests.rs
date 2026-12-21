@@ -163,6 +163,12 @@ fn the_reference_names_each_fixed_field_fault() {
             "kind 29",
             get.edited(|b| b[10] = 29),
             false,
+            Ok(Fields { kind: 29, ..fields }),
+        ),
+        (
+            "kind 30",
+            get.edited(|b| b[10] = 30),
+            false,
             Err(Refusal::Kind),
         ),
         (
@@ -357,7 +363,7 @@ fn the_reference_decoder_imports_nothing_from_the_crate() {
 fn inputs() -> Vec<(String, Vec<u8>)> {
     let vectors = vectors();
     let goldens = goldens();
-    assert_eq!((vectors.len(), goldens.len()), (59, 33));
+    assert_eq!((vectors.len(), goldens.len()), (60, 33));
     vectors
         .into_iter()
         .map(|(name, bytes)| (name.to_string(), bytes))

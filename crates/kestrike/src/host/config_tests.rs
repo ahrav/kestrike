@@ -22,7 +22,9 @@ use crate::host::duties::{PeriodRefusal, Periods};
 use crate::storage::{ReservationLimits, ReservationLimitsError};
 
 /// A directory of one test, removed when the test ends. It stands under the root the owner lock's cases use,
-/// which passes the rule for the directories above a file.
+/// which passes the rule for the directories above a file. This `Scratch` stays apart from the tools
+/// crate's checked helper: that helper is test-build code of the tools crate, and this crate has no
+/// dependency edge to it.
 pub(crate) struct Scratch(PathBuf);
 
 impl Scratch {
@@ -77,7 +79,7 @@ fn parse(text: &str) -> Result<Config, ConfigError> {
     Config::parse(text.as_bytes())
 }
 
-const VALID: &str = "\
+pub(crate) const VALID: &str = "\
 format=1
 state=/var/lib/kestrike/owner-1
 keys=/etc/kestrike/owner-1.keys
@@ -106,7 +108,7 @@ attachment=i-0123456789abcdef0
 ";
 
 /// `text` with the line of `key` holding `value`, or without that line for no value.
-fn edited(text: &str, key: &str, value: Option<&str>) -> String {
+pub(crate) fn edited(text: &str, key: &str, value: Option<&str>) -> String {
     let line = |line: &str| match (line.split_once('='), value) {
         (Some((named, _)), Some(value)) if named == key => format!("{key}={value}\n"),
         (Some((named, _)), None) if named == key => String::new(),

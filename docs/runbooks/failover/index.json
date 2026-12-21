@@ -57,6 +57,15 @@
      "symbol": "fn decoded"
     }
    ]
+  },
+  {
+   "anchor": "reading-the-clock-probe",
+   "sources": [
+    {
+     "path": "crates/kestrike/src/bin/kestrike-inspect.rs",
+     "symbol": "pub(crate) fn run"
+    }
+   ]
   }
  ],
  "entries": [
@@ -172,7 +181,7 @@
     },
     {
      "path": "crates/kestrike/src/storage/checkpoint.rs",
-     "symbol": "pub fn reserve_suffix",
+     "symbol": "fn reserve_suffix",
      "sha256": null
     },
     {
@@ -223,6 +232,21 @@
     {
      "path": "crates/kestrike/src/storage/volume/metadata.rs",
      "symbol": "fn rooted",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/bin/kestrike-inspect.rs",
+     "symbol": "pub(crate) fn run",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/incarnation.rs",
+     "symbol": "pub fn begin",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/portable/expiry.rs",
+     "symbol": "pub fn portable",
      "sha256": null
     }
    ],
@@ -621,7 +645,7 @@
     },
     {
      "path": "crates/kestrike/src/storage/checkpoint.rs",
-     "symbol": "pub fn reserve_suffix",
+     "symbol": "fn reserve_suffix",
      "sha256": null
     },
     {
@@ -636,6 +660,10 @@
     }
    ],
    "alarms": [
+    "fresh-refused",
+    "metadata-unsupported",
+    "owner-ended-fault",
+    "owner-stalled",
     "recovery-stuck",
     "shard-blocked"
    ],
@@ -779,6 +807,16 @@
     {
      "path": "crates/kestrike/src/failover/zone_loop/mod.rs",
      "symbol": "pub fn tick",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike-reconciler/src/verdict.rs",
+     "symbol": "pub fn report",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike-reconciler/src/process.rs",
+     "symbol": "pub fn verdict",
      "sha256": null
     }
    ],
@@ -1291,7 +1329,7 @@
     },
     {
      "path": "crates/kestrike/src/storage/checkpoint.rs",
-     "symbol": "pub fn reserve_suffix",
+     "symbol": "fn reserve_suffix",
      "sha256": null
     },
     {
@@ -1503,7 +1541,7 @@
     },
     {
      "path": "crates/kestrike/src/storage/checkpoint.rs",
-     "symbol": "pub fn reserve_suffix",
+     "symbol": "fn reserve_suffix",
      "sha256": null
     },
     {
@@ -1775,6 +1813,7 @@
     }
    ],
    "alarms": [
+    "retirement-parked-fresh",
     "retirement-requested"
    ],
    "status": "DRAFT",
@@ -1961,7 +2000,7 @@
     },
     {
      "path": "crates/kestrike/src/storage/checkpoint.rs",
-     "symbol": "pub fn reserve_suffix",
+     "symbol": "fn reserve_suffix",
      "sha256": null
     },
     {
@@ -2155,6 +2194,7 @@
    "alarms": [
     "budget-attempts",
     "budget-generation",
+    "budget-lsn",
     "enumeration-foreign",
     "registrant-foreign",
     "stale-serving",
@@ -2246,6 +2286,11 @@
     {
      "path": "crates/kestrike/src/storage/volume/warm.rs",
      "symbol": "pub(super) fn stage_warm",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/bin/kestrike-inspect.rs",
+     "symbol": "pub(crate) fn run",
      "sha256": null
     }
    ],
@@ -2727,7 +2772,7 @@
     },
     {
      "path": "crates/kestrike/src/storage/checkpoint.rs",
-     "symbol": "pub fn reserve_suffix",
+     "symbol": "fn reserve_suffix",
      "sha256": null
     },
     {
@@ -2939,7 +2984,7 @@
     },
     {
      "path": "crates/kestrike/src/storage/checkpoint.rs",
-     "symbol": "pub fn reserve_suffix",
+     "symbol": "fn reserve_suffix",
      "sha256": null
     },
     {
@@ -3151,7 +3196,7 @@
     },
     {
      "path": "crates/kestrike/src/storage/checkpoint.rs",
-     "symbol": "pub fn reserve_suffix",
+     "symbol": "fn reserve_suffix",
      "sha256": null
     },
     {

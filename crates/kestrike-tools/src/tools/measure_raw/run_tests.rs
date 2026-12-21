@@ -3,6 +3,7 @@ use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
+use super::super::children::tests::{HANG, released};
 use super::super::inputs::tests::{complete, read as environment};
 use super::*;
 use crate::paths::tests::Scratch;
@@ -84,14 +85,27 @@ fn first_fails(held: &File) -> io::Result<()> {
 
 #[test]
 fn a_record_of_exit_0_withdrawn_with_no_signal_gives_way_to_the_record_of_exit_1() {
+    static HEARD: std::sync::OnceLock<Diagnostics> = std::sync::OnceLock::new();
+    fn heard() -> io::Result<OwnedFd> {
+        HEARD.get_or_init(Diagnostics::open).writer.try_clone()
+    }
     let scratch = Scratch::new("measure-raw-run-withdrawn");
     let far = Duration::from_secs(600);
     let mut run = admitted_in(&scratch, far, far);
     run.synced = first_fails;
+    run.err = heard;
     let state = scratch.0.join("state");
     let exit_0 = "{\"exit\": 0}\n".to_owned();
     let code = run.recorded(exit_0, Collected::default(), ungiven(), quiet());
     assert_eq!(code, Some(1), "the run is refused");
+    let failed = io::Error::from_raw_os_error(libc::EIO);
+    assert_eq!(
+        HEARD.get_or_init(Diagnostics::open).said(),
+        format!(
+            "measure-raw: {RECORD} of exit 0 is not published: {RECORD}: {failed}; the installed \
+             entry is removed again\n"
+        )
+    );
     assert_eq!(listed(&state), [RECORD], "one record and no staging name");
     let record = fs::read_to_string(state.join(RECORD)).expect("the record reads");
     assert!(
@@ -181,10 +195,15 @@ fn unsynced(_: &File) -> io::Result<()> {
 
 #[test]
 fn a_record_of_exit_0_left_at_its_withdrawn_name_by_a_failed_unlink_gets_no_second_record() {
+    static HEARD: std::sync::OnceLock<Diagnostics> = std::sync::OnceLock::new();
+    fn heard() -> io::Result<OwnedFd> {
+        HEARD.get_or_init(Diagnostics::open).writer.try_clone()
+    }
     let scratch = Scratch::new("measure-raw-run-withdrawn-kept");
     let far = Duration::from_secs(600);
     let mut run = admitted_in(&scratch, far, far);
     run.synced = unsynced;
+    run.err = heard;
     let admitted = Arc::get_mut(&mut run.admitted).expect("the case alone holds the admission");
     admitted.state.keep_the_withdrawn_record();
     let state = scratch.0.join("state");
@@ -192,6 +211,16 @@ fn a_record_of_exit_0_left_at_its_withdrawn_name_by_a_failed_unlink_gets_no_seco
     let text = exit_0.to_owned();
     let code = run.recorded(text, Collected::default(), ungiven(), quiet());
     assert_eq!(code, Some(1), "the run is refused");
+    let failed = io::Error::from_raw_os_error(libc::EIO);
+    assert_eq!(
+        HEARD.get_or_init(Diagnostics::open).said(),
+        format!(
+            "measure-raw: {RECORD} is not published: {RECORD}: {failed}; the installed entry is \
+             not removed for certain: {RECORD}.withdrawn is not unlinked: {failed}; its move is \
+             not synced: {failed}, so {RECORD}.withdrawn may stand, and {RECORD} where the move \
+             did not reach the disk\n"
+        )
+    );
     let entry = |name: String| {
         let text = fs::read_to_string(state.join(&name)).expect("an entry reads");
         (name, text)
@@ -248,23 +277,58 @@ fn a_refusal_that_replaces_a_record_of_exit_0_is_published_ahead_of_its_diagnost
 
 #[test]
 fn a_refused_run_s_read_held_past_its_bound_leaves_the_record_its_publication() {
+    static HEARD: std::sync::OnceLock<Diagnostics> = std::sync::OnceLock::new();
+    fn heard() -> io::Result<OwnedFd> {
+        HEARD.get_or_init(Diagnostics::open).writer.try_clone()
+    }
     let scratch = Scratch::new("measure-raw-run-reads");
-    let (reads, last) = (Duration::from_millis(200), Duration::from_secs(5));
-    let run = admitted_in(&scratch, reads, last);
-    let held = |_: &Admitted, _: &Inputs, _: &Watch| {
-        std::thread::sleep(Duration::from_secs(60));
+    let (reads, last) = (Duration::from_millis(200), Duration::from_secs(600));
+    let mut run = admitted_in(&scratch, reads, last);
+    run.err = heard;
+    let cutoff = run.admitted.bounds.reads;
+    let (release, gate) = std::sync::mpsc::channel::<()>();
+    let (leaves, left) = std::sync::mpsc::channel();
+    let held = move |_: &Admitted, _: &Inputs, watch: &Watch| {
+        let opened = released(&gate).map_err(|error| error.kind());
+        let _ = leaves.send((watch.cutoff(), watch.open().is_err(), opened));
         Collected::default()
     };
-    let begun = Instant::now();
-    assert_eq!(run.refused_by(Left::Unread, held), 1);
-    let took = begun.elapsed();
-    assert!(took < last, "the read held the command for {took:?}");
+    let code = run.refused_by(Left::Unread, held);
+    let ahead = cutoff.saturating_duration_since(Instant::now());
+    assert!(
+        ahead.is_zero(),
+        "the command leaves a read held at its gate at the bound of the reads: it returned \
+         {ahead:?} ahead of that bound"
+    );
+    assert_eq!(code, 1);
+    assert_eq!(
+        HEARD.get_or_init(Diagnostics::open).said(),
+        "measure-raw: the read of the refused run's files did not return by the bound the \
+         command holds it to, and the command left the call running\n"
+    );
     let record = fs::read_to_string(scratch.0.join("state").join(RECORD))
         .expect("the record of exit 1 is published");
     assert!(
         record.contains("\"samples_sha256\": null, ") && record.ends_with("\"exit\": 1}\n"),
         "{record}"
     );
+    assert_eq!(
+        left.try_recv(),
+        Err(std::sync::mpsc::TryRecvError::Empty),
+        "the read stays at its gate while the published record is read"
+    );
+    release.send(()).expect("the read holds its gate");
+    let (seen, shut, opened) = left.recv_timeout(HANG).expect("the read leaves its gate");
+    assert_eq!(
+        opened,
+        Ok(()),
+        "the read leaves its gate at the case's message"
+    );
+    assert_eq!(
+        seen, cutoff,
+        "the read's watch holds the bound of the reads"
+    );
+    assert!(shut, "the watch of a read the command left is shut");
 }
 
 #[test]
@@ -727,4 +791,24 @@ fn a_diagnostic_to_a_standard_error_that_takes_no_byte_is_left_behind_at_its_bou
     let mut read = Vec::new();
     reader.read_to_end(&mut read).expect("the pipe reads");
     assert_eq!(read, b"a line\n");
+}
+
+/// The cases of `measure-raw` run in a child of the test executable, and the child's standard
+/// error stays empty.
+#[test]
+fn the_cases_of_measure_raw_leave_the_standard_error_of_their_process_empty() {
+    use crate::restart::case_id;
+    const NAME: &str = "the_cases_of_measure_raw_leave_the_standard_error_of_their_process_empty";
+    let refusals = [
+        "a_record_of_exit_0_withdrawn_with_no_signal_gives_way_to_the_record_of_exit_1",
+        "a_record_of_exit_0_left_at_its_withdrawn_name_by_a_failed_unlink_gets_no_second_record",
+        "a_refused_run_s_read_held_past_its_bound_leaves_the_record_its_publication",
+    ]
+    .map(|name| case_id(module_path!(), name));
+    let cases: Vec<&str> = refusals.iter().map(String::as_str).collect();
+    crate::restart::quiet(
+        "tools::measure_raw::",
+        &case_id(module_path!(), NAME),
+        &cases,
+    );
 }

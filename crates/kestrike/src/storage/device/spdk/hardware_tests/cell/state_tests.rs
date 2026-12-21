@@ -1020,6 +1020,41 @@ fn a_removal_whose_directory_sync_reports_not_found_returns_that_error_with_no_s
         super::owner_tests::scripted(vec![], Box::new(|_| {}), || remove(dir, "record"));
     assert_eq!(absent.map_err(|error| error.kind()), Ok(()));
     assert_eq!(reached.len(), 3, "{reached:?}");
+
+    let other = Scratch::new();
+    for (synced, kind) in [(dir, Err(Some(libc::EIO))), (other.path(), Ok(()))] {
+        publish(dir, "record", b"one\n").unwrap();
+        let failed = (RecordStep::DirectorySync, super::binding::eio_on(synced));
+        let (removed, reached) =
+            super::owner_tests::scripted(vec![failed], Box::new(|_| {}), || remove(dir, "record"));
+        let sync = "the removal syncs the directory that held the record";
+        assert_eq!(
+            removed.map_err(|error| error.raw_os_error()),
+            kind,
+            "{sync}"
+        );
+        assert_eq!(reached.len(), 3, "{reached:?}");
+        assert!(!dir.join("record").exists());
+        assert!(other.path().read_dir().unwrap().next().is_none());
+    }
+
+    publish(dir, "record", b"one\n").unwrap();
+    let unopened = (RecordStep::DirectoryOpen, Scripted::Errno(libc::ENOENT));
+    let (removed, reached) =
+        super::owner_tests::scripted(vec![unopened], Box::new(|_| {}), || remove(dir, "record"));
+    assert_eq!(
+        removed.map_err(|error| error.kind()),
+        Err(std::io::ErrorKind::NotFound),
+        "a directory open that reports NotFound"
+    );
+    assert_eq!(
+        reached,
+        [
+            (RecordStep::Unlink, None),
+            (RecordStep::DirectoryOpen, Some(unopened.1)),
+        ]
+    );
+    assert!(!dir.join("record").exists());
 }
 
 #[test]

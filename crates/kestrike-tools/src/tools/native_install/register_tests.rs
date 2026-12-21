@@ -1,4 +1,5 @@
 use std::fs;
+use std::io::Read;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::Path;
 
@@ -148,4 +149,24 @@ fn arm_part_refuses_a_register_file_the_user_cannot_open() {
     let reason = refusal(&register);
     let head = format!("reading {} failed: ", register.display());
     assert!(reason.starts_with(&head), "{reason}");
+}
+
+/// `/proc/self/mem` opens as a regular file and its initial read fails with `EIO`, which isolates
+/// the read-error path of `arm_part`.
+#[test]
+fn arm_part_refuses_a_register_file_whose_read_fails_behind_its_open() {
+    let memory = Path::new("/proc/self/mem");
+    let fails = fs::File::open(memory).is_ok_and(|mut opened| {
+        opened.metadata().is_ok_and(|found| found.is_file()) && opened.read(&mut [0]).is_err()
+    });
+    assert!(
+        fails,
+        "this case needs a procfs at /proc whose `self/mem` opens as a regular file and fails a \
+         read at its start"
+    );
+    let reason = refusal(memory);
+    assert!(
+        reason.starts_with("reading /proc/self/mem failed: ") && reason.ends_with("(os error 5)"),
+        "{reason}"
+    );
 }

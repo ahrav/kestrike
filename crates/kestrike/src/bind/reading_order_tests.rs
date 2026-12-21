@@ -1,14 +1,17 @@
 //! The order of the in-use check's readings around the descriptor walk,
 //! judged on fixture trees whose changes are timed by the check's own
 //! reads: a use handed between a descriptor and a ring on either side of
-//! the walk, and the one read of the kernel's symbol table whose answer
-//! both layout readings take.
+//! the walk, a table that the ring reading behind the walk cannot read,
+//! and the one read of the kernel's symbol table whose answer both layout
+//! readings take.
 
 use std::fs;
 use std::io::Write;
 use std::os::unix::fs::symlink;
 use std::thread;
 
+use super::binder::BindError;
+use super::entering_task_tests::{HOLDER, Step, UPTIME, played};
 use super::fixture::{Fixture, hold_ring, make_fifo, release, ring_info};
 use super::identity::IdentityError;
 
@@ -123,6 +126,50 @@ fn a_namespace_handed_from_a_ring_to_a_descriptor_after_the_walk_read_its_table_
     );
 }
 
+/// The check refuses with the first of its three readings that has no
+/// answer, and the ring reading behind the walk is the third. Here the
+/// `fd` entry of the one listed process turns into a file once the walk
+/// has ended: the walk reads `uptime` once as it begins and the leader's
+/// start time at each of its three listings of the process table, two
+/// rounds and one closing pass, so the fourth read of that start time is
+/// the first listing of the ring reading behind the walk. That reading
+/// cannot read the table and has no answer, and the check refuses under
+/// the rings' label for a failed read, in the line the tool prints. A
+/// check that passed a failed third reading over would admit the
+/// namespace, as the check does over the unchanged table.
+#[test]
+fn a_table_that_turns_unreadable_behind_the_walk_refuses_the_check_under_the_rings_label() {
+    let fixture = Fixture::new(4096);
+    hold_ring(&fixture, &HOLDER.to_string(), 5, &ring_info(&[]));
+    assert_eq!(
+        fixture.host.check_unused("nvme1n1").map(drop),
+        Ok(()),
+        "premise: the check admits the namespace over the unchanged table"
+    );
+    let stat = (fixture.host.proc).join(format!("{HOLDER}/task/{HOLDER}/stat"));
+    let started = fs::read_to_string(&stat).unwrap();
+    let table = fixture.host.proc.join(format!("{HOLDER}/fd"));
+    let mut steps = vec![Step::at(&fixture.host.proc.join("uptime"), UPTIME, || ())];
+    steps.extend((0..3).map(|_| Step::at(&stat, &started, || ())));
+    steps.push(Step::at(&stat, &started, || {
+        fs::remove_dir_all(&table).unwrap();
+        fs::write(&table, "").unwrap();
+    }));
+    let count = steps.len();
+    let (checked, made) = played(steps, || fixture.host.check_unused("nvme1n1").map(drop));
+    assert_eq!(
+        made, count,
+        "premise: the walk listed the process table three times, and the table turned \
+         unreadable at the listing behind them"
+    );
+    assert_eq!(
+        checked.map_err(|refusal| format!("kestrike-bind: {}", BindError::Identity(refusal))),
+        Err("kestrike-bind: identity: unverifiable what=rings-unread".to_owned()),
+        "the check answered over a table its last ring reading could not read, or refused \
+         under another label"
+    );
+}
+
 /// One check reads the kernel's symbol table once: the image's symbols are
 /// the same at both layout readings, so the second takes the first's
 /// answer. The table is a FIFO here, removed once its one read has opened
@@ -164,7 +211,7 @@ fn a_built_in_layout_driver_refuses_before_a_later_reading_does() {
     fixture.mounts(COVERED);
     assert_eq!(
         fixture.host.check_unused("nvme1n1").map(drop),
-        Err(IdentityError::Unverifiable("processes")),
+        Err(IdentityError::Unverifiable("processes-covered")),
         "premise: the covered process directory alone refuses"
     );
     fixture.file(
