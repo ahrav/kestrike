@@ -5560,7 +5560,8 @@ fn healthy_until(onset: u64) -> [bool; 5] {
 /// The final status counts in INCARNATION-ORDER: a predecessor's status that arrives behind it is dropped, so the
 /// latch and the row stand. Both hold for a load that ended `collided` and for one that ended `metadata-failed`.
 #[test]
-fn a_collided_load_s_final_status_that_replaced_an_untaken_status_leaves_the_row_the_agent_kept() {
+fn a_collided_load_s_final_status_taken_with_no_status_of_its_incarnation_ahead_leaves_the_row_the_agent_kept()
+ {
     use crate::failover::report::Metadata;
     let records = [record(1, OWN, Some(11))];
     let (shard, volume) = (records[0].shard, records[0].active);
