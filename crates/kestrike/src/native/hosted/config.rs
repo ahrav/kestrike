@@ -28,7 +28,8 @@ use crate::net::driver::table::{RECORD_BYTES, Table};
 use crate::net::driver::{DriverError, INVALIDATED_INBOX, Limits, SessionPolicy};
 use crate::net::{
     CONFIRM_REPEATS, ClientConfig, ClientRequest, EndpointConfig, EndpointConfigError,
-    FRAGMENT_LEN, FetchLadderError, PacketPoolError, ValidEndpointConfig,
+    FRAGMENT_LEN, FetchConfig, FetchLadderError, MAX_REQUEST_SLOTS, MAX_SLOT_CAP, MAX_WINDOW,
+    PacketPoolError, ValidEndpointConfig,
 };
 use crate::storage::{
     BufferConfig, BufferConfigError, EngineBudget, EngineBudgetExceeded, HugepageSize, NodeMask,
@@ -299,6 +300,124 @@ impl ConfigError {
         }
     }
 }
+
+/// Each sentence starts with the path from [`field`](Self::field), followed by `: ` and the reason for the refusal. The catch-all `Arena` and `Endpoint` arms include the validator's error in `Debug` format.
+impl std::fmt::Display for ConfigError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: ", self.field())?;
+        match self {
+            Self::Arena(BufferConfigError::EmptyNodeMask) => f.write_str("the mask names no node"),
+            Self::Arena(refusal) => {
+                write!(f, "the arena's validator refused the pools: {refusal:?}")
+            }
+            Self::Recovery => f.write_str(
+                "the deadline is zero, which the recovery's watchdog reads as one already passed",
+            ),
+            Self::Teardown => f.write_str(
+                "the deadline is zero, which the teardown watchdog reads as passed at its first check",
+            ),
+            Self::Port => write!(
+                f,
+                "the last of the {SOURCE_PORTS} consecutive source ports that start at this base port is no port number"
+            ),
+            Self::PeerPort => write!(
+                f,
+                "the last of the {SOURCE_PORTS} consecutive source ports that start at a peer's base port is no port number"
+            ),
+            Self::HugepageDir => {
+                f.write_str("the path is relative, or its bytes are no UTF-8 or hold a NUL byte")
+            }
+            Self::DataplaneBatch => f.write_str(
+                "the burst forms no retained state for this batch, the peers of `dataplane.peers` and the `ReadResponse` buffers of `dataplane.pools`",
+            ),
+            Self::Mappings(refusal) => f.write_str(refusal),
+            Self::Clients => f.write_str(
+                "the list is to hold one client, for the one owner endpoint this runtime serves",
+            ),
+            Self::Peers => f.write_str(
+                "the list is to hold one peer, the one owner endpoint this runtime serves",
+            ),
+            Self::Principal => f.write_str("`clients.principal` differs from it"),
+            Self::Batch => write!(f, "the batch is outside 1 through {INVALIDATED_INBOX}"),
+            Self::Endpoint(EndpointConfigError::Batch) => {
+                f.write_str("the batch is zero or above `dataplane.reserve`")
+            }
+            Self::Endpoint(EndpointConfigError::Receive(PacketPoolError::Reserve)) => f.write_str(
+                "the reserve is at or above the count of the `PacketReceive` pool of `dataplane.pools`",
+            ),
+            Self::Endpoint(EndpointConfigError::RequestSlots) => {
+                write!(f, "`slots` is zero or above {MAX_REQUEST_SLOTS}")
+            }
+            Self::Endpoint(EndpointConfigError::MissingKind(kind)) => {
+                write!(f, "the arena holds no `{kind:?}` pool")
+            }
+            Self::Endpoint(EndpointConfigError::ReceiveRoom { data_room }) => write!(
+                f,
+                "a receive buffer's data room of {data_room} bytes is shorter than one whole frame"
+            ),
+            Self::Endpoint(refusal) => {
+                write!(f, "the endpoint's validator refused the shape: {refusal:?}")
+            }
+            Self::Caps => write!(
+                f,
+                "`slots` is outside 1 through {MAX_SLOT_CAP} or `window` is outside 1 through {MAX_WINDOW}"
+            ),
+            Self::FetchLadder(FetchLadderError::RetryUs { found }) => write!(
+                f,
+                "{found} microseconds is below the engine's low end of {}",
+                FetchConfig::MIN_RETRY_US
+            ),
+            Self::FetchLadder(FetchLadderError::Attempts { found }) => write!(
+                f,
+                "{found} is below the engine's low end of {}",
+                FetchConfig::MIN_ATTEMPTS
+            ),
+            Self::BootstrapAttempts => write!(
+                f,
+                "the count is at or below the engine's {CONFIRM_REPEATS} CONFIRM repeats"
+            ),
+            Self::BootstrapRetry => f.write_str(
+                "the opening time, `clients.bootstrap_attempts` resends and one more each this interval apart, is zero or past a count of microseconds",
+            ),
+            Self::BackoffCeiling => f.write_str(
+                "the ceiling is below the client's opening time, `clients.bootstrap_attempts` resends and one more each `clients.bootstrap_retry_us` apart",
+            ),
+            Self::SilenceFloor => f.write_str(
+                "the floor is below the larger of `clients.fetch.retry_us` and `clients.upload.retry_us`",
+            ),
+            Self::Sources => write!(
+                f,
+                "the arena holds no `ReadResponse` buffer of one fragment, {FRAGMENT_LEN} bytes, or more"
+            ),
+            Self::PacketRoom(kind) => write!(
+                f,
+                "the buffers of the `{kind:?}` pool have a room the native code refuses"
+            ),
+            Self::EntryRoom => f.write_str(
+                "`metadata_cap` and `body_cap` are both zero, so an entry's buffer would hold no byte",
+            ),
+            Self::Entries => f.write_str("the entries are fewer than `clients.caps.slots`"),
+            Self::EntryBytes(_) => f.write_str(ENTRIES_DEBIT_OVERFLOWS),
+            Self::EngineBytes { exceeded, part } => {
+                write!(
+                    f,
+                    "the budget of {} bytes is short for `{part}`: {} bytes asked with {} charged",
+                    exceeded.limit, exceeded.requested, exceeded.used
+                )?;
+                if *part == "entries" {
+                    write!(f, "; {ENTRIES_DEBIT}")?;
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+impl std::error::Error for ConfigError {}
+
+const ENTRIES_DEBIT: &str = "the entries' debit is `entries` buffers of `metadata_cap` and `body_cap` bytes with each entry's fixed bytes";
+
+const ENTRIES_DEBIT_OVERFLOWS: &str = "the bytes of `entries` buffers of `metadata_cap` and `body_cap` bytes, with each entry's fixed bytes, pass a count of bytes";
 
 /// A configuration that passed every check, with the endpoint's validated shape and the start's budget, which holds the one debit of the completion table's entries and nothing else. ONE DEBIT, ONE TABLE: the three fields are this module's alone and the value is not `Clone`, so nothing changes or copies it between the debit and the build, and [`table`](Self::table), the one way to a table from it, consumes it. The table's own constructor stays callable in the crate; what is held is that a validated value pays for one table of its own entries and caps.
 #[derive(Debug)]

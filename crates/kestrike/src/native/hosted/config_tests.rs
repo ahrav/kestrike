@@ -19,7 +19,7 @@ use crate::net::driver::INVALIDATED_INBOX;
 use crate::net::driver::table::RECORD_BYTES;
 use crate::net::{
     CONFIRM_REPEATS, Caps, ClientConfig, EndpointConfigError, FRAGMENT_LEN, FetchConfig,
-    FetchLadderError, MAX_WINDOW, PacketPool, PacketPoolError, UploadConfig,
+    FetchLadderError, MAX_SLOT_CAP, MAX_WINDOW, PacketPool, PacketPoolError, UploadConfig,
 };
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::{
@@ -1205,4 +1205,138 @@ fn a_batch_is_refused_at_load_only_where_the_burst_cannot_size_its_retained_stat
     for batch in [0, 65_535, 65_536] {
         assert_eq!(loaded(batch), Ok(()), "a batch of {batch}");
     }
+}
+
+#[test]
+fn every_refusal_s_sentence_opens_with_the_path_of_its_field() {
+    let exceeded = EngineBudgetExceeded {
+        limit: 1_009,
+        used: 503,
+        requested: 2_003,
+    };
+    let endpoint = ConfigError::Endpoint;
+    let ladder = ConfigError::FetchLadder;
+    let rows = vec![
+        (
+            ConfigError::Arena(BufferConfigError::EmptyNodeMask),
+            "dataplane.nodes",
+        ),
+        (
+            ConfigError::Arena(BufferConfigError::NoPools),
+            "dataplane.pools",
+        ),
+        (ConfigError::Recovery, "dataplane.recovery"),
+        (ConfigError::Teardown, "dataplane.teardown"),
+        (ConfigError::Port, "dataplane.port"),
+        (ConfigError::PeerPort, "dataplane.peers"),
+        (ConfigError::HugepageDir, "dataplane.hugepage_dir"),
+        (ConfigError::DataplaneBatch, "dataplane.batch"),
+        (ConfigError::Mappings("refused".to_owned()), "mappings"),
+        (ConfigError::Clients, "clients"),
+        (ConfigError::Peers, "dataplane.peers"),
+        (ConfigError::Principal, "principal"),
+        (ConfigError::Batch, "clients.batch"),
+        (endpoint(EndpointConfigError::Batch), "clients.batch"),
+        (
+            endpoint(EndpointConfigError::Receive(PacketPoolError::Reserve)),
+            "dataplane.reserve",
+        ),
+        (
+            endpoint(EndpointConfigError::MissingKind(PoolKind::PacketHeader)),
+            "dataplane.pools",
+        ),
+        (
+            endpoint(EndpointConfigError::ReceiveRoom { data_room: 7 }),
+            "dataplane.pools",
+        ),
+        (endpoint(EndpointConfigError::RequestSlots), "clients.caps"),
+        (endpoint(EndpointConfigError::PeerRequests), "clients.caps"),
+        (ConfigError::Caps, "clients.caps"),
+        (
+            ladder(FetchLadderError::RetryUs { found: 1 }),
+            "clients.fetch.retry_us",
+        ),
+        (
+            ladder(FetchLadderError::Attempts { found: 1 }),
+            "clients.fetch.attempts",
+        ),
+        (ConfigError::BootstrapAttempts, "clients.bootstrap_attempts"),
+        (ConfigError::BootstrapRetry, "clients.bootstrap_retry_us"),
+        (ConfigError::BackoffCeiling, "backoff_ceiling_us"),
+        (ConfigError::SilenceFloor, "silence_floor_us"),
+        (ConfigError::Sources, "dataplane.pools"),
+        (
+            ConfigError::PacketRoom(PoolKind::PacketReceive),
+            "dataplane.pools",
+        ),
+        (ConfigError::EntryRoom, "body_cap"),
+        (ConfigError::Entries, "entries"),
+        (ConfigError::EntryBytes(exceeded), "entries"),
+        (
+            ConfigError::EngineBytes {
+                exceeded,
+                part: "entries",
+            },
+            "dataplane.engine_bytes",
+        ),
+    ];
+    for (error, field) in rows {
+        let sentence = error.to_string();
+        let reason = (sentence.strip_prefix(field)).and_then(|rest| rest.strip_prefix(": "));
+        assert!(
+            reason.is_some_and(|reason| !reason.is_empty()),
+            "{error:?}: {sentence}"
+        );
+    }
+}
+
+#[test]
+fn a_refusal_s_sentence_names_the_second_field_of_its_check_and_the_bound_it_read() {
+    let holds = |error: ConfigError, parts: &[&str]| {
+        let sentence = error.to_string();
+        for part in parts {
+            assert!(sentence.contains(part), "{sentence:?} holds no {part:?}");
+        }
+    };
+    let both_retries = ["`clients.fetch.retry_us`", "`clients.upload.retry_us`"];
+    holds(ConfigError::SilenceFloor, &both_retries);
+    let opening = [
+        "`clients.bootstrap_attempts`",
+        "`clients.bootstrap_retry_us`",
+    ];
+    holds(ConfigError::BackoffCeiling, &opening);
+    holds(ConfigError::Entries, &["`clients.caps.slots`"]);
+    holds(ConfigError::Principal, &["`clients.principal`"]);
+    let batch = ConfigError::Endpoint(EndpointConfigError::Batch);
+    holds(batch, &["clients.batch: ", "`dataplane.reserve`"]);
+    let reserve = ConfigError::Endpoint(EndpointConfigError::Receive(PacketPoolError::Reserve));
+    holds(reserve, &["dataplane.reserve: ", "`dataplane.pools`"]);
+    let caps = [MAX_SLOT_CAP.to_string(), MAX_WINDOW.to_string()];
+    holds(ConfigError::Caps, &[&caps[0], &caps[1]]);
+    holds(ConfigError::Batch, &[&INVALIDATED_INBOX.to_string()]);
+    holds(
+        ConfigError::BootstrapAttempts,
+        &[&CONFIRM_REPEATS.to_string()],
+    );
+    holds(ConfigError::Port, &[&SOURCE_PORTS.to_string()]);
+    holds(ConfigError::PeerPort, &[&SOURCE_PORTS.to_string()]);
+    holds(ConfigError::Sources, &[&FRAGMENT_LEN.to_string()]);
+    let ladder = ConfigError::FetchLadder(FetchLadderError::RetryUs { found: 977 });
+    let low_end = FetchConfig::MIN_RETRY_US.to_string();
+    holds(ladder, &["clients.fetch.retry_us: 977 ", &low_end]);
+    let short = ConfigError::EngineBytes {
+        exceeded: EngineBudgetExceeded {
+            limit: 1_009,
+            used: 503,
+            requested: 2_003,
+        },
+        part: "entries",
+    };
+    let debit = ["1009", "503", "2003", "`metadata_cap`", "`body_cap`"];
+    holds(short, &debit);
+    let mappings = ConfigError::Mappings("the directory is another user's".to_owned());
+    assert_eq!(
+        mappings.to_string(),
+        "mappings: the directory is another user's"
+    );
 }

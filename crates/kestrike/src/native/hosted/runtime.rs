@@ -131,6 +131,40 @@ impl StartError {
     }
 }
 
+/// After the pre-start refusal prefix, [`ConfigError`] gives the field path, `: `, and the reason for refusal.
+impl std::fmt::Display for StartError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Config(refusal) => write!(
+                f,
+                "the configuration was refused ahead of any native step: {refusal}"
+            ),
+            Self::Started => f.write_str(
+                "the process already started a runtime, or a start is under way; this call took no native step",
+            ),
+            Self::Stage(refusal) => refusal.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for StartError {}
+
+impl std::fmt::Display for StageRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the stage {:?} refused: {:?}; ", self.stage, self.cause)?;
+        match &self.release {
+            Ok(_) => f.write_str("the release ran to its end"),
+            Err(held) => write!(
+                f,
+                "the release is held at {:?}: {:?}",
+                held.stage, held.cause
+            ),
+        }
+    }
+}
+
+impl std::error::Error for StageRefusal {}
+
 /// What a stop left.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StopReport {

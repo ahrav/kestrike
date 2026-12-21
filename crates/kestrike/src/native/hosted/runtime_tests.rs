@@ -3061,3 +3061,51 @@ fn the_environment_s_initialization_binds_its_thread_to_the_one_core_a_start_nam
         );
     });
 }
+
+#[test]
+fn a_start_s_error_is_a_standard_error_whose_text_holds_the_refusal_s_own_sentence() {
+    let refusal = ConfigError::SilenceFloor;
+    let boxed: Box<dyn std::error::Error + Send + Sync> =
+        StartError::Config(refusal.clone()).into();
+    assert_eq!(
+        boxed.to_string(),
+        format!("the configuration was refused ahead of any native step: {refusal}")
+    );
+    assert!(
+        boxed.source().is_none(),
+        "the sentence holds the refusal whole, so the error names no source"
+    );
+    let second = StartError::Started.to_string();
+    assert!(second.contains("already started a runtime"), "{second}");
+    let cause = || {
+        Failure::Budget(EngineBudgetExceeded {
+            limit: 1_009,
+            used: 503,
+            requested: 2_003,
+        })
+    };
+    let released = StartError::stage(
+        Stage::Memory,
+        cause(),
+        Ok(ReleaseReport::default()),
+        Vec::new(),
+    );
+    let sentence = released.to_string();
+    assert!(
+        sentence.starts_with("the stage Memory refused: Budget(")
+            && sentence.ends_with("; the release ran to its end"),
+        "{sentence}"
+    );
+    let held = bringup::Held {
+        stage: ReleaseStage::Undo,
+        cause: bringup::Cause::Unproven,
+        ran: vec![ReleaseStage::PortBack],
+    };
+    let kept = StartError::stage(Stage::Driver, cause(), Err(held), Vec::new());
+    let sentence = kept.to_string();
+    assert!(
+        sentence.starts_with("the stage Driver refused: Budget(")
+            && sentence.ends_with("; the release is held at Undo: Unproven"),
+        "{sentence}"
+    );
+}
