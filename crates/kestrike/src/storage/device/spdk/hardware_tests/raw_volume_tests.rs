@@ -4628,29 +4628,56 @@ fn a_run_ends_at_whichever_reading_finds_the_device_lost() {
     }
 }
 
-/// PAGE: no page is asked with a row's command outstanding. A read is started and a page asked beside it.
+/// The sentence by which the rig refuses a page asked at a part's open while a command is outstanding. The
+/// refusal stands ahead of the clock's read and of every call of the driver: the driver's call log is as
+/// long behind it as ahead of it.
+fn refused_page(rig: &mut Rig<'_, '_, ScriptedDisk>, pages: &mut Pages) -> &'static str {
+    let logged = || SCRIPT.with_borrow(|script| script.handles.len());
+    let ahead = logged();
+    let clock = || -> u64 { panic!("the clock is read for a page asked beside a command") };
+    let asked = std::panic::AssertUnwindSafe(|| rig.page(pages, "open", &clock));
+    let ended = std::panic::catch_unwind(asked).unwrap_err();
+    assert_eq!(
+        logged(),
+        ahead,
+        "no call of the driver ahead of the refusal"
+    );
+    *ended.downcast::<&str>().unwrap()
+}
+
+/// PAGE: no page is asked with a row's command outstanding. A read is started and a page asked beside it:
+/// the rig refuses it with no call of the driver made.
 #[test]
-#[should_panic(expected = "a page is asked while a command is outstanding")]
 fn a_page_asked_beside_a_row_s_command_ends_the_case() {
     let (arena, mut disk) = scripted("page-row", 256 << 10);
     let (mut rig, mut pages) = paged_rig(&mut disk, &arena);
     let clock = stepped();
     assert!(rig.start(row(0, 0, 0), false, &clock).unwrap());
-    rig.page(&mut pages, "open", &clock);
+    assert_eq!(
+        refused_page(&mut rig, &mut pages),
+        "a page is asked while a command is outstanding"
+    );
 }
 
-/// PAGE: nothing is looked at with the held read outstanding, which counts for no row. Behind a reading that
-/// did not return, the held read is submitted and the look of a part's open is taken beside it.
+/// PAGE: nothing is looked at with the held read outstanding, which counts for no row. The script holds the
+/// first page command, so the rig's own reading does not return and leaves the rig asking no page. Behind
+/// it the held read is submitted and the look of a part's open is taken beside it: the rig refuses the look
+/// with no call of the driver made, the look's service call among them.
 #[test]
-#[should_panic(expected = "a page is asked while a command is outstanding")]
 fn a_look_beside_the_held_read_ends_the_case() {
     let (arena, mut disk) = scripted("page-held", 256 << 10);
+    SCRIPT.with_borrow_mut(|script| script.log_page_held = true);
     let (mut rig, mut pages) = paged_rig(&mut disk, &arena);
-    pages.silent = Some(0);
+    let unanswered = rig.page(&mut pages, "close", &stepped());
+    assert!(unanswered.starts_with("{\"page\":\"close\",\"state\":\"unanswered\","));
+    assert_eq!(pages.silent, Some(0));
     rig.held = Some(Held::default());
     rig.hold().unwrap();
     assert_eq!(rig.live, 0, "the held read is no row's command");
-    rig.page(&mut pages, "open", &stepped());
+    assert_eq!(
+        refused_page(&mut rig, &mut pages),
+        "a page is asked while a command is outstanding"
+    );
 }
 
 /// A sink that keeps what the run wrote and, at the flush of a count, changes the scripted driver's script by
