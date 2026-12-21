@@ -36,6 +36,12 @@ kestrike-reconciler verdict --config /etc/kestrike-reconciler/config.json
   moves that entry aside by hand and puts no staging entry in the place of
   `watermark`; a missing or damaged `watermark` is restored as
   [RB-store-degraded](../runbooks/failover/RB-store-degraded.md) states.
+  A crash inside the conversion of a `watermark` of the third format, or a
+  file another party put at `watermark` while the conversion ran, can leave
+  an entry at `watermark.displaced`. No open reads or removes it, and an open
+  whose conversion finds it refuses with a line that names it. With the
+  service stopped, the operator compares it with `watermark` and moves it
+  aside by hand.
 - `run` validates the same files, takes the state directory's lock, loads
   the recorded watermark before it sends any request, opens the store
   client over it and starts a

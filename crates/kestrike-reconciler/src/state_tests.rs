@@ -134,6 +134,48 @@ fn the_open_removes_a_whole_or_empty_staged_watermark_and_init_then_records() {
     }
 }
 
+/// An entry at `watermark.displaced` is read and removed by no open, and a conversion refuses over it by
+/// name. Beside a watermark that loads, an open takes the directory and its log reloads, and a file of the
+/// service's user at the displaced name stands byte for byte. Beside a watermark of the third format, which
+/// the open's reload converts, the reload refuses with an exit text that names the entry, and both files
+/// stand as they stood.
+#[test]
+fn an_open_reads_no_entry_at_watermark_displaced_and_a_conversion_refuses_over_it_by_name() {
+    use std::os::unix::fs::OpenOptionsExt;
+    const THIRD: &[u8] =
+        include_bytes!("../../kestrike/src/storage/store/fixtures/watermark-v3.marks");
+    let scratch = Scratch::new("displaced");
+    let path = scratch.path().join("state");
+    State::create(&path).unwrap().init().unwrap();
+    let put = |name: &str| {
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path.join(name))
+            .and_then(|mut file| std::io::Write::write_all(&mut file, THIRD))
+            .unwrap();
+    };
+    put("watermark.displaced");
+    let mut log = State::open(&path).unwrap().log().unwrap();
+    assert_eq!(log.reload().unwrap(), Watermark::default());
+    assert!(fs::read(path.join("watermark.displaced")).unwrap() == THIRD);
+    drop(log);
+
+    fs::remove_file(path.join(WATERMARK)).unwrap();
+    put(WATERMARK);
+    let mut log = State::open(&path).unwrap().log().unwrap();
+    let refused = log.reload().unwrap_err();
+    let text = crate::run::Exit::State(StateError::Io(refused)).to_string();
+    let named = "state directory: the displaced name \"watermark.displaced\" holds an entry, and this write \
+                 changed nothing";
+    assert!(text.starts_with(named), "{text}");
+    for name in [WATERMARK, "watermark.displaced"] {
+        assert!(fs::read(path.join(name)).unwrap() == THIRD, "{name}");
+    }
+    assert!(!path.join("watermark.tmp").exists());
+}
+
 #[test]
 fn the_exit_text_of_a_watermark_with_a_second_hard_link_names_the_link() {
     let scratch = Scratch::new("linked");

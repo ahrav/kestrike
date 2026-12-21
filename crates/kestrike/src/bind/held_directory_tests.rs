@@ -99,6 +99,97 @@ fn a_no_replace_rename_moves_an_entry_to_a_free_name_and_refuses_a_taken_name_or
     assert_eq!(from_absent, Err(ErrorKind::NotFound));
 }
 
+/// An exchange swaps two entries in one call: each name then links the other's file, by inode and by bytes,
+/// and the directory holds the same two entries. An exchange with a name that links nothing is refused
+/// `NotFound`, whichever side is absent, and a name that is no single component `InvalidInput`; behind each
+/// refusal both entries stand under their own names and the absent name stays absent. The exchange acts in
+/// the held directory behind a re-pointed path, and leaves the stand-in at that path as it stood.
+#[test]
+fn an_exchange_swaps_two_entries_by_inode_and_refuses_an_absent_name_with_both_as_they_stood() {
+    use std::os::unix::fs::MetadataExt;
+    let dir = scratch("exchange");
+    let (held_at, aside) = (dir.join("state"), dir.join("aside"));
+    fs::create_dir(&held_at).unwrap();
+    fs::write(held_at.join("one"), b"the first entry").unwrap();
+    fs::write(held_at.join("other"), b"the second entry").unwrap();
+    let held = HeldDirectory::open(&held_at).unwrap();
+    fs::rename(&held_at, &aside).unwrap();
+    fs::create_dir(&held_at).unwrap();
+    fs::write(held_at.join("one"), b"the stand-in's entry").unwrap();
+    // The inode and the bytes a name of the held directory links, or `None` twice for an absent name.
+    let seen = |name: &str| {
+        let path = aside.join(name);
+        let inode = fs::metadata(&path).ok().map(|meta| meta.ino());
+        (inode, fs::read(&path).ok())
+    };
+    let exchange = |one: &str, other: &str| {
+        let exchanged = held.exchange(OsStr::new(one), OsStr::new(other));
+        exchanged.map_err(|error| error.kind())
+    };
+
+    let (first, second) = (seen("one"), seen("other"));
+    let refused = [
+        exchange("one", "absent"),
+        exchange("absent", "one"),
+        exchange("one", "../one"),
+        exchange("", "other"),
+    ];
+    let stood = (seen("one"), seen("other"), seen("absent"));
+    let exchanged = exchange("one", "other");
+    let swapped = (seen("one"), seen("other"));
+    let entries = fs::read_dir(&aside).unwrap().count();
+    let stand_in = fs::read(held_at.join("one")).unwrap();
+    fs::remove_dir_all(dir).unwrap();
+    assert_ne!(first.0, second.0, "premise: two files");
+    assert_eq!(
+        (first.1.as_deref(), second.1.as_deref()),
+        (
+            Some(&b"the first entry"[..]),
+            Some(&b"the second entry"[..])
+        )
+    );
+    let (absent, component) = (Err(ErrorKind::NotFound), Err(ErrorKind::InvalidInput));
+    assert_eq!(refused, [absent, absent, component, component]);
+    assert_eq!(stood, (first.clone(), second.clone(), (None, None)));
+    assert_eq!(exchanged, Ok(()));
+    assert_eq!(swapped, (second, first), "each name links the other's file");
+    assert_eq!(entries, 2, "the exchange removes no entry and makes none");
+    assert_eq!(stand_in, b"the stand-in's entry");
+}
+
+/// The exchange's seam fails the calling thread's next exchange with the scripted errno ahead of the call, as
+/// a file system without `RENAME_EXCHANGE` answers `EINVAL`: both names keep their entries, that one call
+/// takes the seam, and the exchange behind it swaps them.
+#[test]
+fn a_scripted_refusal_of_the_exchange_leaves_both_names_and_the_next_exchange_swaps_them() {
+    use super::held_directory::EXCHANGE_ERRNO;
+    let dir = scratch("exchange-refused");
+    fs::write(dir.join("one"), b"the first entry").unwrap();
+    fs::write(dir.join("other"), b"the second entry").unwrap();
+    let held = HeldDirectory::open(&dir).unwrap();
+    let read = || (fs::read(dir.join("one")), fs::read(dir.join("other")));
+    let bytes = |(one, other): (std::io::Result<Vec<u8>>, std::io::Result<Vec<u8>>)| {
+        (one.unwrap(), other.unwrap())
+    };
+
+    EXCHANGE_ERRNO.set(Some(libc::EINVAL));
+    let refused = held.exchange(OsStr::new("one"), OsStr::new("other"));
+    let taken = EXCHANGE_ERRNO.take().is_none();
+    let stood = bytes(read());
+    let exchanged = held.exchange(OsStr::new("one"), OsStr::new("other"));
+    let swapped = bytes(read());
+    fs::remove_dir_all(dir).unwrap();
+    assert_eq!(
+        refused.map_err(|error| error.raw_os_error()),
+        Err(Some(libc::EINVAL))
+    );
+    assert!(taken, "the refused exchange took the seam");
+    let (first, second) = (b"the first entry".to_vec(), b"the second entry".to_vec());
+    assert_eq!(stood, (first.clone(), second.clone()));
+    assert_eq!(exchanged.map_err(|error| error.kind()), Ok(()));
+    assert_eq!(swapped, (second, first));
+}
+
 #[test]
 fn every_operation_stays_in_the_held_directory_behind_a_re_pointed_path() {
     let dir = scratch("re-pointed");

@@ -29,6 +29,17 @@ use std::io::{self, Write};
 /// [`Mappings::discard_in`](super::Mappings::discard_in)) unlinks the record,
 /// then opens and syncs its directory.
 ///
+/// The write for a caller that replaces the file it read
+/// (`Mappings::write_kept_over`) takes the record write's steps through
+/// [`RecordStep::Link`]. Its [`RecordStep::Rename`] moves the staging file
+/// to the record's displaced name and replaces no entry. It then exchanges
+/// that name with the record's ([`RecordStep::Exchange`]), looks at the
+/// entry the exchange displaced ([`RecordStep::Probe`]) and, where that is
+/// the file its caller read, unlinks it ([`RecordStep::Unlink`]) and opens
+/// and syncs the directory. Where the displaced entry is another file, or
+/// the look fails, a second [`RecordStep::Exchange`] swaps the two names
+/// back, and the write ends with no directory step.
+///
 /// Any entry at the hold's name counts as a standing hold. A probe that finds
 /// no entry opens and syncs the directory before the hold reads as absent.
 /// The hold's removal probes the name, then opens the directory, unlinks the
@@ -60,6 +71,9 @@ pub(crate) enum RecordStep {
     FileSync,
     Link,
     Rename,
+    /// `Exchange` swaps the entries at two names in one call. The write for a
+    /// caller that replaces the file it read reaches it, and no other write.
+    Exchange,
     DirectoryOpen,
     DirectorySync,
     Unlink,

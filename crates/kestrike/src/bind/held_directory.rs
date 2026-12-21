@@ -37,6 +37,9 @@ thread_local! {
     pub(crate) static INTERRUPTED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     /// `CALLS` counts the `openat` system calls that [`HeldDirectory::openat`] makes on the calling thread.
     pub(super) static CALLS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// A case scripts the errno of the calling thread's next [`HeldDirectory::exchange`]: the exchange fails with
+    /// it ahead of its `renameat2` call, as on a file system that refuses `RENAME_EXCHANGE`.
+    pub(crate) static EXCHANGE_ERRNO: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
 }
 
 impl Place {
@@ -409,13 +412,6 @@ impl HeldDirectory {
     /// `rename_noreplace` propagates the name-validation errors of [`component`] for either name and the errors of
     /// `renameat2`, including `AlreadyExists` when `to` names an entry and `NotFound` when `from` is absent.
     /// `EINVAL` can indicate that the file system lacks support for `RENAME_NOREPLACE`.
-    #[cfg_attr(
-        not(test),
-        allow(
-            dead_code,
-            reason = "the create-only record write calls it, and that module compiles in tests and in a lab build"
-        )
-    )]
     pub(crate) fn rename_noreplace(&self, from: &OsStr, to: &OsStr) -> io::Result<()> {
         let (from, to) = (component(from)?, component(to)?);
         let directory = self.0.as_raw_fd();
@@ -425,6 +421,34 @@ impl HeldDirectory {
         let renamed =
             unsafe { libc::renameat2(directory, from.as_ptr(), directory, to.as_ptr(), flags) };
         if renamed != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    /// `exchange` swaps the entries at `one` and `other` in the held directory in one call, `renameat2` with
+    /// `RENAME_EXCHANGE`: each name then links the entry the other linked, and at no instant does either name
+    /// link nothing or a third entry. It removes no entry and changes no file.
+    ///
+    /// # Errors
+    ///
+    /// `exchange` propagates the name-validation errors of [`component`] for either name and the errors of
+    /// `renameat2`, including `NotFound` when either name links nothing. `EINVAL` can indicate that the file
+    /// system lacks support for `RENAME_EXCHANGE`, and `ENOSYS` that the kernel has no `renameat2`. A refused
+    /// exchange leaves both names linking what they linked.
+    pub(crate) fn exchange(&self, one: &OsStr, other: &OsStr) -> io::Result<()> {
+        let (one, other) = (component(one)?, component(other)?);
+        #[cfg(test)]
+        if let Some(errno) = EXCHANGE_ERRNO.take() {
+            return Err(io::Error::from_raw_os_error(errno));
+        }
+        let directory = self.0.as_raw_fd();
+        let flags = libc::RENAME_EXCHANGE;
+        // SAFETY: both names are NUL-terminated and outlive the call, and the borrow of `self` keeps the
+        // directory's descriptor open through it.
+        let exchanged =
+            unsafe { libc::renameat2(directory, one.as_ptr(), directory, other.as_ptr(), flags) };
+        if exchanged != 0 {
             return Err(io::Error::last_os_error());
         }
         Ok(())

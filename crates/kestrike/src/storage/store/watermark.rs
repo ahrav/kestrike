@@ -705,9 +705,11 @@ fn observation(entry: Entry, bytes: &[u8]) -> Result<Option<Seen>, CodecError> {
 /// format this build writes it writes the bytes it read back where they lie, syncs them and the directory, refuses
 /// when the path then names another file, and keeps that handle for in-place raises. Over a file of the other
 /// format it reads, behind the same refusals, it replaces the file whole with the marks in the format this build
-/// writes, in a table of the source's slot count, through the atomic writer, which renames only where its look at
-/// the path, behind the new file's sync, finds the file the reload read, and replaces a file put at the path
-/// between that look and the rename; it refuses when the path then names another file than the one it wrote,
+/// writes, in a table of the source's slot count, through the atomic writer's form for a caller that replaces the
+/// file it read: the writer exchanges its new file with the entry at the path in one call, looks at the entry the
+/// exchange displaced, unlinks it only where it is the file the reload read, and otherwise swaps the two names
+/// back and refuses, so a file another writer put at the path is not replaced; it refuses when the path then
+/// names another file than the one it wrote,
 /// and keeps the writer's handle. [`WatermarkLog::raise`] rewrites the raised marks' slots in that file and syncs
 /// its data once, and at most one new mark takes the next free slot, so a crash during the raise leaves each
 /// slot's previous or new bytes and the marks still fill a prefix of the slots. A raise replaces the file whole
@@ -923,18 +925,47 @@ impl WatermarkLog for FileLog {
     /// write's own crash outcomes until the record's directory sync returns, and a reload that returns the marks
     /// has made them durable. A record whose directory sync fails returns that error with the new file in place;
     /// behind it the log stands outside this guarantee, as behind any failed writeback, and the next reload writes
-    /// the format 2 file's bytes back and syncs the directory without making the rename again.
+    /// the format 2 file's bytes back and syncs the directory without making the exchange again.
     ///
     /// The reload returns the record's error, with the format 3 file or the new one in place, and `NotFound` when
-    /// the path names another file than the one it wrote once the directory is synced. Its record makes its rename
-    /// only where the path still names the file the reload read, looked at behind the new file's sync: a path that
-    /// names another file by then, or none, returns `NotFound` with that file as it stands.
-    /// That look and the rename are two calls, so a file another writer renames over the path between them is
-    /// replaced, as by any record. Nothing is staged behind that `NotFound` where the writer's cleanup is
-    /// confirmed. Where the cleanup's look at the staging name or its unlink failed, the error carries the
-    /// writer's `DisplacedUncleared` with the kind of that failure: the staged file may stand, the sweep of the
+    /// the path names another file than the one it wrote once the directory is synced. Its record is the
+    /// writer's form for a caller that replaces the file it read (`Mappings::write_kept_over`), which replaces
+    /// the file the reload read and no other. Behind the new file's sync the writer looks at the path, moves its
+    /// file to the log's displaced name, the log's name with `.displaced` behind it, exchanges that name with
+    /// the path in one call, and looks at the entry the exchange displaced. Where that entry is the file the
+    /// reload read, the writer unlinks it. Where it is another file, the writer swaps the two names back. A
+    /// path that names another file than the one read, or none, at the writer's first look, at its exchange or
+    /// behind it, returns `NotFound` with that file at the path, under its inode and with its bytes: a file
+    /// another writer renames over the path is not replaced, and the reload returns none of the marks it
+    /// read. Nothing of the record is left behind that `NotFound` where the writer's cleanup is confirmed.
+    /// Where the cleanup's look or its unlink failed, the error carries the writer's `DisplacedUncleared` with
+    /// the kind of that failure, and the record's file may stand: at the staging name, where the sweep of the
     /// log's next open keeps it while it holds marks and the log beside it does not load, and that open is
-    /// refused.
+    /// refused; or at the displaced name, which no sweep reads. On a file system that refuses the exchange the
+    /// reload returns the writer's error with the format 3 file in place, nothing of the record left, and no
+    /// rename of or over the path made.
+    ///
+    /// A crash inside the record leaves one of the images the writer's text lists, and the next open of the
+    /// log, its sweep and then its reload, takes each so:
+    ///
+    /// - The format 3 file at the path, alone or beside a whole staged file: the sweep removes the staged
+    ///   file, and the reload converts the format 3 file.
+    /// - The format 3 file at the path and the converted file at the displaced name, behind a crash between
+    ///   the writer's move and its exchange: the sweep leaves the displaced name, and the reload's record finds
+    ///   it taken and refuses `AlreadyExists` with a text that names it, with nothing changed. Every later
+    ///   conversion refuses so until an operator removes that entry.
+    /// - The converted file at the path and the format 3 file at the displaced name, behind a crash between
+    ///   the exchange and the unlink: the reload loads the marks the conversion read, and the file at the
+    ///   displaced name stands, read by no open.
+    /// - The converted file at the path and another writer's file at the displaced name, behind a crash
+    ///   between the exchange and the swap back: the reload loads the path's file, with the marks the
+    ///   conversion read, and reads nothing at the displaced name, where the other writer's file is kept.
+    /// - Another writer's file at the path and the converted file at the displaced name, behind a crash
+    ///   between the swap back and the record's unlink of its own file: the reload reads the path's file as it
+    ///   stands, and where that file is of format 3 its record refuses as in the second image.
+    ///
+    /// No sweep and no open reads, removes or refuses over an entry at the displaced name, and a record of the
+    /// log, which hands the writer no file read, runs beside one.
     ///
     /// The record reads its file's mode twice. Ahead of the new file's link the writer reads it on the unnamed
     /// descriptor: a mode that does not read 0600 returns `PermissionDenied` with the format 3 file in place and
@@ -945,8 +976,9 @@ impl WatermarkLog for FileLog {
     /// `InvalidData` and `NotFound` from a reload state the log's own contents: a file that does not load, a
     /// lost log, a path that names another file. The record's errors keep to that. An `InvalidData` or a
     /// `NotFound` that the writer gives for its own staging entry or its directory, with the format 3 file in
-    /// place, returns as kind `Other`; a path that names another file than the one written, which the writer's own
-    /// look behind its rename finds, returns as `NotFound`. Each keeps the cause the writer attached, and every
+    /// place, or for a swap back that failed, returns as kind `Other`; a path that names another file than the
+    /// one written, which the writer's own
+    /// look behind its publication finds, returns as `NotFound`. Each keeps the cause the writer attached, and every
     /// other error of the record returns as the writer gave it. A failed lookup of the user the log runs as, ahead
     /// of the open, states nothing of the log: with either kind it returns as kind `Other`, the lookup's error its
     /// cause.
@@ -995,8 +1027,9 @@ impl WatermarkLog for FileLog {
 
 /// Replaces the file at `path` whole with `mark` in a table of `slots` slots, as [`Watermark::encoded`] lays it
 /// out, through the crate's atomic writer, and returns the written file with the slot of each mark. With `read`,
-/// the file a converting reload read at `path`, the writer makes its rename only where the path's name still
-/// links that file behind the new file's sync; a record passes none and replaces whatever file the path names,
+/// the file a converting reload read at `path`, the writer replaces that file and no other: it exchanges the new
+/// file with the entry at the path and unlinks the entry it displaced only where that is `read`
+/// (`Mappings::write_kept_over`); a record passes none and replaces whatever file the path names,
 /// since the marks it writes are the client's own.
 ///
 /// The writer set the new file's mode to 0600 and read it back ahead of the file's link. Behind the writer's
@@ -1009,11 +1042,14 @@ impl WatermarkLog for FileLog {
 /// # Errors
 ///
 /// `InvalidInput`, before any write, for a table of more than `MAX_SLOTS` slots, which a load would refuse;
-/// with `read`, `NotFound`, with no rename made, where the path names another file than `read` or none: nothing
-/// is staged where the error carries the writer's `Displaced`, and where it carries `DisplacedUncleared` the
-/// writer's cleanup failed and its staged file may stand, which the sweep of the log's next open
-/// ([`FileLog::swept`]) keeps while it holds marks and the log beside it does not load, and that open is
-/// refused; `PermissionDenied`, with no rename made and nothing staged, where the new file's mode did not
+/// with `read`, `NotFound`, with the path naming what it named, where the path names another file than `read`
+/// or none: nothing of the record is left where the error carries the writer's `Displaced`, and where it
+/// carries `DisplacedUncleared` the writer's cleanup failed and its file may stand, at the displaced name or
+/// at the staging name, where the sweep of the log's next open
+/// ([`FileLog::swept`]) keeps it while it holds marks and the log beside it does not load, and that open is
+/// refused; with `read`, `AlreadyExists` where an entry stands at the log's displaced name, and the exchange's
+/// own error on a file system that refuses it, each with `read` at the path and nothing of the record left;
+/// `PermissionDenied`, with no rename made and nothing staged, where the new file's mode did not
 /// read back as 0600 ahead of its link; `PermissionDenied`, with the new file in place at the path, where its
 /// mode is not 0600 or it has a second name at `written`'s look; that look's own error; the writer's error
 /// otherwise.
@@ -1047,7 +1083,8 @@ fn written(path: &Path, mark: &Watermark, slots: usize, read: Option<&File>) -> 
 
 /// The error a converting reload returns for `error`, its record's. A reload's `InvalidData` and `NotFound` state
 /// the log's own contents to its callers, which answer them with a restore of the log. A path that names another
-/// file than the one read, ahead of the record's rename, or than the one written, behind it, is such a state and
+/// file than the one read, at the record's exchange or ahead of it, or than the one written, behind it, is such
+/// a state and
 /// returns as `NotFound`. Any other `InvalidData` or `NotFound` of the record is the writer's refusal over its
 /// own staging entry or its directory, with the read file in place, and returns as kind `Other`.
 fn unconverted(error: io::Error) -> io::Error {

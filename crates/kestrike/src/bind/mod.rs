@@ -327,6 +327,8 @@ mod reading_order_tests;
 #[cfg(any(test, kestrike_lab))]
 mod record_create;
 #[cfg(test)]
+mod record_exchange_tests;
+#[cfg(test)]
 mod record_removal_tests;
 pub(crate) mod record_step;
 #[cfg(test)]
@@ -401,9 +403,9 @@ pub use binder::{
 };
 pub(crate) use binder::{Trusted, VFIO, private_canonical_outside_proc};
 pub use eni::{Eni, EniError, NetState, is_eni_id};
-pub(crate) use held_directory::{HeldDirectory, OPEN_RETRIES, Place};
 #[cfg(test)]
-pub(crate) use held_directory::{INTERRUPTED, UNREPORTED};
+pub(crate) use held_directory::{EXCHANGE_ERRNO, INTERRUPTED, UNREPORTED};
+pub(crate) use held_directory::{HeldDirectory, OPEN_RETRIES, Place};
 #[cfg(test)]
 pub(crate) use host::INSTANCE_MARK;
 pub use host::{
