@@ -63,6 +63,7 @@ fn shaped(config: &mut crate::storage::StorageConfig, shape: AttachShape) {
     let volume = &mut config.volume;
     (volume.read_ops, volume.read_commands) = (shape.read_ops, shape.read_commands);
     (volume.read_ahead, volume.metadata_commands) = (shape.read_ahead, shape.metadata_commands);
+    volume.write_join = shape.write_join;
 }
 
 /// [`storage_of`] sized for an owner of `puts` PUTs, an even count: a fill record for each over its two index shards, the two lease credits each fill holds, and a low mark at the structural floor of `puts` promises.
@@ -399,11 +400,16 @@ fn the_serving_gate_refuses_each_input_that_departs_from_the_shape() {
         metadata_commands: 2,
         ..EBS
     });
+    let joined = storage_of(AttachShape {
+        write_join: 262_144,
+        ..EBS
+    });
     for (storage, member, held, shape) in [
         (&more_ops, ShapeMember::ReadOps, 9, 8),
         (&fewer_commands, ShapeMember::ReadCommands, 7, 8),
         (&ahead, ShapeMember::ReadAhead, 1, 0),
         (&two_metadata, ShapeMember::MetadataCommands, 2, 1),
+        (&joined, ShapeMember::WriteJoin, 262_144, 0),
     ] {
         assert_eq!(
             gate.admit(storage, &arena, &disk, depth),
