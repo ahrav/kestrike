@@ -1058,7 +1058,7 @@ fn volume_open(lock: &mut OwnerLock, volume: &str, reach: Reach) -> Result<Opene
 fn unopened(error: io::Error) -> Unopened {
     let step = match error.kind() {
         _ if Linked::of(&error) => UNLINK,
-        _ if crate::storage::store::Shared::of(&error) => PRIVATE_WATERMARK,
+        _ if Linked::shared(&error) => PRIVATE_WATERMARK,
         io::ErrorKind::InvalidData | io::ErrorKind::NotFound => RESTORE,
         _ => return Unopened::other(format!("soak watermark: {error}")),
     };

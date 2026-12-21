@@ -838,6 +838,10 @@ impl Linked {
     pub(crate) fn of(error: &io::Error) -> bool {
         (error.get_ref()).is_some_and(|cause| cause.is::<Self>())
     }
+
+    pub(crate) fn shared(error: &io::Error) -> bool {
+        Shared::of(error)
+    }
 }
 
 impl std::fmt::Display for Linked {
@@ -849,10 +853,10 @@ impl std::fmt::Display for Linked {
 impl std::error::Error for Linked {}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Shared;
+struct Shared;
 
 impl Shared {
-    pub(crate) fn of(error: &io::Error) -> bool {
+    fn of(error: &io::Error) -> bool {
         (error.get_ref()).is_some_and(|cause| cause.is::<Self>())
     }
 }
