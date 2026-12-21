@@ -622,8 +622,6 @@ fn a_listed_path_with_a_dot_component_has_no_verdict() {
     }
 }
 
-/// The count of zero bytes the tight case stages behind a blob's opening bytes. It is also that
-/// case's limit on the tool's address space, 122,880 KiB, in bytes.
 const TIGHT: usize = 120 << 20;
 
 /// A blob within the reader's bound that the tool's memory cannot hold gets exit status 2 and
@@ -634,19 +632,20 @@ const TIGHT: usize = 120 << 20;
 /// address space the tool holds when it asks for the blob and `A` what the C library reserves
 /// beside it, the case rests on three inequalities:
 ///
-/// - `B <= WHOLE`: 125,829,122 bytes at most against 134,217,728, so the reader's bound does
-///   not refuse the blob.
-/// - `S + B > L`: the blob does not fit, since `B` alone exceeds the 125,829,120 bytes of `L`.
+/// - `B <= WHOLE`: 125,829,122 bytes at most against 134,217,728, with 8,388,606 to spare, so
+///   the blob passes the reader's bound.
+/// - `S + B > L`: the blob does not fit, since `B` alone exceeds the 125,829,120 bytes of `L`
+///   by one byte or two.
 /// - `S + A + margin <= L`: the tool reaches its judgment. `MALLOC_ARENA_MAX=1` makes `A`
 ///   zero. A dev-profile build for aarch64 then holds at most 59,428 KiB at that ask, a margin
-///   of 63,452 KiB, and a build with the workspace lane's profile values holds 37,352 KiB.
+///   of 63,452 KiB, and a build with the workspace lane's profile values holds at most
+///   37,352 KiB.
 ///
 /// Without that variable glibc gives each thread that allocates an arena of its own. It asks
 /// for 128 MiB with no access, which `L` refuses, and then for 64 MiB, which `L` grants while
 /// the tool holds 57,344 KiB or less. glibc unmaps those 64 MiB again unless they start at a
-/// multiple of 64 MiB. While they stand, the kernel refuses the stack of the tool's next thread
-/// or that thread's alternative signal stack, and the tool ends with another sentence or by a
-/// signal before it reads the blob.
+/// multiple of 64 MiB. While they stand, the kernel refuses the stack of the tool's next
+/// thread, and the tool ends with another sentence before it reads the blob.
 #[test]
 fn a_file_within_the_bound_that_fits_no_memory_has_no_verdict_in_one_line() {
     assert!(u64::try_from(TIGHT).is_ok_and(|tight| tight < WHOLE));
