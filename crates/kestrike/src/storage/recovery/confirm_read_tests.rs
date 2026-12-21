@@ -447,7 +447,7 @@ fn a_misread_of_the_read_that_holds_the_suffix_end_loads_at_its_third_issue() {
         assert_eq!(
             whole(unstable),
             GuardedLoad::Warm(canonical(kept.clone())),
-            "certified {certified}: a second and a third read with other bytes that fail one header check agree"
+            "certified {certified}: a second and a third read of a block that was never written fail the magic check on other bytes and agree"
         );
 
         let disputed = issued(
@@ -513,10 +513,17 @@ fn two_reads_of_a_block_that_fail_one_check_on_other_bytes_are_settled_by_a_thir
             "certified {certified}: the removal in the block applies"
         );
 
-        for third in [1, 2] {
-            let issues = [&torn[0][..], &torn[1][..], &torn[third][..]];
-            class(&issued(&units, (certified, 1), &issues));
-        }
+        let same = [&torn[0][..], &torn[1][..], &torn[1][..]];
+        class(&issued(&units, (certified, 1), &same));
+
+        let other = [&torn[0][..], &torn[1][..], &torn[2][..]];
+        let unread = issued(&units, (certified, 1), &other);
+        assert_eq!(
+            (&unread.suffix.unread[..], unread.suffix.missed),
+            (&[0][..], 1),
+            "certified {certified}: a second and a third read that fail the chunk check on other bytes leave the block unread"
+        );
+        assert!(!unread.installable(), "certified {certified}");
     }
 }
 
@@ -581,19 +588,12 @@ fn a_block_that_its_first_read_verified_and_its_second_read_fails_is_settled_by_
         );
 
         let failed = issued(&units, (certified, 2), &[&medium, &torn, &torn]);
-        let hole = Hole {
-            lsn: 0,
-            cause: BlockHole::Chunk,
-        };
-        let holes = match certified {
-            0 => &failed.suffix.tails,
-            _ => &failed.suffix.damage,
-        };
         assert_eq!(
-            (&holes[..], failed.suffix.missed),
-            (&[hole][..], 0),
-            "certified {certified}: the second and third reads fail the chunk check"
+            (&failed.suffix.unread[..], failed.suffix.missed),
+            (&[0][..], 1),
+            "certified {certified}: a block that one read verified takes no class from two reads that fail it"
         );
+        assert!(!failed.installable(), "certified {certified}");
     }
 }
 

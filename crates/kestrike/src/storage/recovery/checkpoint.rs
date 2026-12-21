@@ -28,10 +28,12 @@
 //!   A block loads when its latest read verifies.
 //!   A block is disputed when its second read returns other bytes than its first and fails a check of its header,
 //!   its chunk or its records. The replay requests a disputed block's read a third time.
-//!   A disputed block takes its class from the third read when the second and third reads fail checks of the same
-//!   [`CheckKind`] and agree on verification under the other encoding.
-//!   A disputed block counts as unread when its third read fails a check of another kind or verifies differently
-//!   under the other encoding, and when the replay's rounds are spent before its third read.
+//!   A disputed block takes its class from the third read when its first read failed a check and the third read
+//!   either matches the second read byte for byte or fails the header's magic check along with the second read.
+//!   The bytes of a block that was never written fail the magic check.
+//!   A disputed block counts as unread when its second and third reads return different bytes, the third read fails
+//!   a check, and at least one of those reads passes the magic check.
+//!   A disputed block also counts as unread when its first read verified and its third read fails a check.
 //!   The replay requests reads in at most [`CONFIRM_ROUNDS`] rounds. After the last round, a first hole or a block
 //!   of the other encoding in a read issued once counts as unread.
 //!   One read of each later block decides whether a first hole at or above its suffix's certified end is damage or
@@ -60,7 +62,6 @@ use crate::index::{Key, KeyHasher, LANES, reduce};
 use crate::net::ownership::Shard;
 
 use std::collections::{BTreeMap, VecDeque};
-use std::mem::{Discriminant, discriminant};
 use std::sync::Arc;
 
 use super::super::IO_UNIT;
@@ -1605,6 +1606,8 @@ pub struct ReplayJob {
     confirmed: Vec<u64>,
     /// The first LSN of each read requested a third time, in ascending order.
     thirds: Vec<u64>,
+    /// The disputed LSNs whose first read opened, until their third read lands.
+    opened: Vec<u64>,
     tails: Option<Vec<Hole>>,
     kept: Option<Kept>,
     /// `changed` pairs a read's first LSN with the bytes its previous issue returned, for each read whose latest
@@ -1617,23 +1620,8 @@ pub struct ReplayJob {
 /// The maximum number of rounds of second and third reads one replay requests.
 pub const CONFIRM_ROUNDS: u32 = super::super::checkpoint::READ_DEPTH as u32;
 
-/// The check a block fails: the variant of its [`BlockHole`] and, for a header failure, the variant of its
-/// [`HeaderMismatch`]. Two failures of matching variants have the same kind for any bytes their checks found.
-type CheckKind = (
-    Discriminant<BlockHole>,
-    Option<Discriminant<HeaderMismatch>>,
-);
-
-fn check_kind(hole: &BlockHole) -> CheckKind {
-    let mismatch = match hole {
-        BlockHole::Header(mismatch) => Some(discriminant(mismatch)),
-        _ => None,
-    };
-    (discriminant(hole), mismatch)
-}
-
-/// A disputed LSN with the `(first LSN, block count)` of the read that holds it.
-type Disputed = (u64, (u64, u64));
+/// A disputed LSN, the `(first LSN, block count)` of the read that holds it, and whether its first read opened.
+type Disputed = (u64, (u64, u64), bool);
 
 /// The replay result retained while its requested second reads are pending.
 type Kept = (Vec<CaptureEntry>, SuffixReport, Arc<Patch>);
@@ -1770,17 +1758,30 @@ impl ReplayJob {
         assert!(!REPLAY_PANIC.with(std::cell::Cell::get));
         let context = Arc::clone(&self.context);
         let changed = std::mem::take(&mut self.changed);
-        let kept = self.kept.take().filter(|_| changed.is_empty());
-        let (mut live, mut report, mut patch) = kept.unwrap_or_else(|| self.patched());
-        let (mut reads, held) = (Vec::new(), self.withheld.len());
-        for (lsn, read) in self.disputed(&changed, &report) {
-            if self.rounds < CONFIRM_ROUNDS && self.thirds.binary_search(&read.0).is_err() {
-                reads.push(read);
-            } else {
+        let held = self.withheld.len();
+        for lsn in std::mem::take(&mut self.opened) {
+            if self.judged(lsn, self.unit(lsn)).is_some() {
                 self.withheld.push(lsn);
             }
         }
-        if self.withheld.len() > held {
+        self.withheld.sort_unstable();
+        let settled = changed.is_empty() && self.withheld.len() == held;
+        let kept = self.kept.take().filter(|_| settled);
+        let (mut live, mut report, mut patch) = kept.unwrap_or_else(|| self.patched());
+        let (mut reads, mut unread) = (Vec::new(), Vec::new());
+        for (lsn, read, opened) in self.disputed(&changed, &report) {
+            if self.withheld.binary_search(&lsn).is_ok() {
+                continue;
+            }
+            if self.rounds < CONFIRM_ROUNDS && self.thirds.binary_search(&read.0).is_err() {
+                reads.push(read);
+                self.opened.extend(opened.then_some(lsn));
+            } else {
+                unread.push(lsn);
+            }
+        }
+        if !unread.is_empty() {
+            self.withheld.extend(unread);
             self.withheld.sort_unstable();
             (live, report, patch) = self.patched();
         }
@@ -1867,10 +1868,10 @@ impl ReplayJob {
     /// Returns each disputed block of the reads in `changed`, paired with its read. `changed` holds the bytes each
     /// read's previous issue returned, and `report` is the replay over the latest issues.
     fn disputed(&self, changed: &[(u64, Vec<u8>)], report: &SuffixReport) -> Vec<Disputed> {
-        let kind = |lsn: u64, bytes: Option<&[u8]>| {
-            let (hole, crossed) = self.judged(lsn, bytes)?;
-            Some((check_kind(&hole), crossed))
-        };
+        let failed =
+            |lsn: u64, bytes: Option<&[u8]>| self.judged(lsn, bytes).map(|judged| judged.0);
+        let magic =
+            |hole: &BlockHole| matches!(hole, BlockHole::Header(HeaderMismatch::Magic { .. }));
         let mut disputed = Vec::new();
         for (read, earlier) in changed {
             let Some((count, later)) = self.blocks.get(read) else {
@@ -1886,10 +1887,13 @@ impl ReplayJob {
                 let lsn = read + at;
                 let cause = BlockHole::Content;
                 let records = || report.damage.contains(&Hole { lsn, cause });
-                let later =
-                    kind(lsn, later).or_else(|| records().then_some((check_kind(&cause), false)));
-                if later.is_some() && (!third || later != kind(lsn, earlier)) {
-                    disputed.push((lsn, (*read, *count)));
+                let Some(later) = failed(lsn, later).or_else(|| records().then_some(cause)) else {
+                    continue;
+                };
+                let earlier = failed(lsn, earlier);
+                let unwritten = magic(&later) && earlier.as_ref().is_some_and(magic);
+                if !(third && unwritten) {
+                    disputed.push((lsn, (*read, *count), !third && earlier.is_none()));
                 }
             }
         }
@@ -2176,6 +2180,7 @@ impl SlotDecode {
                 rounds: 0,
                 confirmed: Vec::new(),
                 thirds: Vec::new(),
+                opened: Vec::new(),
                 tails: None,
                 kept: None,
                 changed: Vec::new(),
