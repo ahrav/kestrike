@@ -3,8 +3,9 @@
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
 
-use super::coverage::{read, setting, steps, verify};
+use super::coverage::{read, steps, verify};
 use super::dispatch::{Family, Module};
+use super::forms::setting;
 use super::{
     Case, Command, InputTexts, Mutant, Projection, Refusal, Settings, Traces, forms,
     projection_cases,
