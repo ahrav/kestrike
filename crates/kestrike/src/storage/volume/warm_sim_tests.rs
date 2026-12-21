@@ -182,6 +182,14 @@ pub(crate) fn storage_changed(
     storage_shaped(1, None, None, (65, [32, 32]), change)
 }
 
+/// [`storage_changed`] whose two index shards keep `fills` fill records each, where [`storage`]'s keep four.
+pub(crate) fn storage_filling(
+    fills: usize,
+    change: impl FnOnce(&mut super::super::super::config::StorageConfig),
+) -> Storage<TestPlatform> {
+    storage_built(1, None, None, (65, [32, 32], [fills; 2]), change)
+}
+
 /// The payload units of [`sequence_storage`].
 const SEQUENCE_UNITS: u64 = 256;
 
@@ -226,9 +234,20 @@ fn storage_shaped(
     (payload_units, shards): (usize, [usize; 2]),
     shape: impl FnOnce(&mut super::super::super::config::StorageConfig),
 ) -> Storage<TestPlatform> {
+    let sizes = (payload_units, shards, [4, 4]);
+    storage_built(commands, maintenance, io, sizes, shape)
+}
+
+/// [`storage_shaped`] whose index shards keep `fills` fill records.
+fn storage_built(
+    commands: u32,
+    maintenance: Option<super::super::config::VolumeWatermarks>,
+    io: Option<super::super::super::recovery::HostShare>,
+    (payload_units, shards, fills): (usize, [usize; 2], [usize; 2]),
+    shape: impl FnOnce(&mut super::super::super::config::StorageConfig),
+) -> Storage<TestPlatform> {
     use super::super::super::config::StorageConfig;
     use super::super::super::publish_tests::{PAGE, index_config, storage_config, storage_from};
-    let fills = [4, 4];
     let index = crate::index::IndexConfig {
         fills: &fills,
         ..index_config(&shards, (1, 1), 1)
