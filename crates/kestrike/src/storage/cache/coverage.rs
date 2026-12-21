@@ -2080,10 +2080,10 @@ impl Fencing {
     /// [`Withdraw::Unpaired`], with nothing applied, when `reply` answers no request the fencing awaits. Otherwise
     /// the latched withdrawal; on a re-read, [`Withdraw::Store`] with [`StoreError::Regression`] for a read page
     /// whose fence is below the tenure's session, whatever the page's form, and then [`Fencing::checked`]'s errors;
-    /// [`Withdraw::Store`] for a rejected follow-up saturated write and any other write error but the merged write's
-    /// [`Refusal::Rejected`], [`StoreError::Unknown`], [`Refusal::Condition`] and [`Refusal::Unsent`], the refusal of
-    /// a write whose call ended before its first request byte, which withdraws nothing and ends
-    /// [`Cover::Unresolved`] as an unknown outcome does. Each error but `Unpaired` latches.
+    /// [`Withdraw::Store`] for a rejected follow-up saturated write and any other write error but
+    /// [`Refusal::Rejected`] of the merged write, [`StoreError::Unknown`], [`Refusal::Condition`] and
+    /// [`Refusal::Unsent`], the refusal of a write whose call ended before its first request byte, which withdraws
+    /// nothing and ends [`Cover::Unresolved`] as an unknown outcome does. Each error but `Unpaired` latches.
     ///
     /// A regression reaches this list from two places. The store client refuses a read or a committed write that
     /// fails its watermark check, or a commit at the wrong version, and that regression, the client's own, withdraws
