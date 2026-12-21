@@ -3319,6 +3319,83 @@ fn a_takeover_fences_the_coverage_pages_before_its_capability_and_a_fencing_refu
     assert_eq!(shard_now(&store), suffix_only, "the record is unchanged");
 }
 
+/// A one-version gap keeps all `held` intervals for the same key distinct on page 0. The page keeps its fence.
+pub(crate) fn page_of_intervals(store: &Shared, held: u64) {
+    use crate::failover::records::CoveragePage;
+    use crate::storage::CacheVersion;
+    use crate::storage::page_coverage::{Interval, encode_entries, page_of};
+    let pages = shard_now(store).pages;
+    let mut key = [0x33; 32];
+    let mut n = 0u64;
+    while page_of(&key, pages) != 0 {
+        n += 1;
+        key[..8].copy_from_slice(&n.to_le_bytes());
+    }
+    let entries: Vec<_> = (0..held)
+        .map(|i| {
+            let at = CacheVersion(2 * i);
+            (key, Interval::new(at, at).unwrap())
+        })
+        .collect();
+    let at = Key::Page(shard(), 0);
+    let item = store.0.borrow().current(&at).cloned().unwrap();
+    let page = CoveragePage {
+        fence: CoveragePage::decode(&item.value).unwrap().fence,
+        saturated: false,
+        entries: encode_entries(&entries),
+    };
+    let write = Write::Exact {
+        expect: item.version,
+        value: page.encode(),
+    };
+    let mut raw = store.clone();
+    assert!(matches!(
+        crate::storage::store::Store::write(&mut raw, &at, &write),
+        Outcome::Committed(_)
+    ));
+}
+
+/// With three intervals of one key on a page and a bound of 2, the takeover commits its CAS and completes every
+/// device step before the coverage check reports `Withdraw::Malformed { page: 0 }` with `own_target()` as the
+/// recovery hint. With a bound of 3 the takeover returns its capability.
+#[test]
+fn a_takeover_under_an_interval_bound_below_a_page_refuses_malformed_after_its_cas_and_every_device_step()
+ {
+    use crate::storage::page_coverage::{FenceRefused, Withdraw};
+    for (bound, refuses) in [(2, true), (3, false)] {
+        let store = restart_tests::store(shard_record(), with_c());
+        page_of_intervals(&store, 3);
+        let before = shard_now(&store);
+        let mut card = Card::new(c_pair(), &a_holds_c_registered());
+        let mut path = takeover_of(&store, c_host());
+        path.restart.intervals = bound;
+        let taken = path.run(&mut client(&store), &stored_c(), &mut card);
+        assert_eq!(card.log, FULL, "bound {bound}: every device step ran");
+        let after = shard_now(&store);
+        assert_eq!(
+            (after.owner, after.attempts),
+            (c_host(), before.attempts + 1),
+            "bound {bound}: the CAS committed"
+        );
+        match taken {
+            Ok(taken) => {
+                assert!(!refuses, "bound {bound}");
+                assert!(taken.fencing().coverage().is_some(), "bound {bound}");
+            }
+            Err(refused) => {
+                assert!(refuses, "bound {bound}: {:?}", refused.check);
+                assert_eq!(
+                    (refused.check, refused.recovery),
+                    (
+                        Check::Coverage(FenceRefused::Fence(Withdraw::Malformed { page: 0 })),
+                        Some(own_target())
+                    )
+                );
+            }
+        }
+    }
+}
+
 /// C's live entry in `volume` set to `kind`.
 fn c_entry_as(volume: &mut VolumeRecord, kind: EventKind) {
     let at = volume.live(c_host()).unwrap();

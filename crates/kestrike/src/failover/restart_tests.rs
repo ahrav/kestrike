@@ -1589,6 +1589,51 @@ fn a_plain_restart_returns_the_session_of_its_acknowledged_bump() {
     );
 }
 
+/// With three intervals of one key on a page and a bound of 2, the restart commits its bump and completes every
+/// device step before the coverage check reports `Withdraw::Malformed { page: 0 }`, with no flip request and the
+/// bumped tenure as the recovery hint. With a bound of 3 the restart returns its capability.
+#[test]
+fn a_restart_under_an_interval_bound_below_a_page_refuses_malformed_after_its_bump_and_every_device_step()
+ {
+    use crate::storage::page_coverage::{FenceRefused, Withdraw};
+    for (bound, refuses) in [(2, true), (3, false)] {
+        let store = store(shard_record(1), volume_record());
+        crate::failover::takeover::tests::page_of_intervals(&store, 3);
+        let read = Target::of(&shard_now(&store));
+        let bumped = Target {
+            attempts: read.attempts + 1,
+            ..read
+        };
+        let mut card = Card::new();
+        let mut path = restart();
+        path.intervals = bound;
+        let restarted = path.run(&mut client(&store), &sample(), &mut card);
+        assert_eq!(card.log, FULL, "bound {bound}: every device step ran");
+        assert_eq!(
+            Target::of(&shard_now(&store)),
+            bumped,
+            "bound {bound}: the bump committed"
+        );
+        match restarted {
+            Ok(restarted) => {
+                assert!(!refuses, "bound {bound}");
+                assert_eq!(restarted.session().target(), bumped, "bound {bound}");
+            }
+            Err(refused) => {
+                assert!(refuses, "bound {bound}: {:?}", refused.check);
+                assert_eq!(
+                    (refused.check, refused.flip, refused.recovery),
+                    (
+                        Check::Coverage(FenceRefused::Fence(Withdraw::Malformed { page: 0 })),
+                        None,
+                        Some(bumped)
+                    )
+                );
+            }
+        }
+    }
+}
+
 /// A self Preempt-and-Abort that succeeds while unregistering its caller leaves nobody holding. Report #2 and the
 /// rerun's Report #1 each refuse `Unheld` with no flip and the bumped target as the recovery hint (NO-HOLDER-HOLD): a
 /// registration that ended without a preempt of another pair shows no volume loss, so the retained volume stays
