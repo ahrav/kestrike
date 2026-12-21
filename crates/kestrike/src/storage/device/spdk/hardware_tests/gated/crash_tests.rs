@@ -9944,7 +9944,9 @@ fn a_fill_behind_its_relayed_instant_exits_0_on_a_call_with_no_reply_and_1_on_an
 /// Ahead of the watcher's take of the relay's word the fill exits 1 and prints no line of the relay: a refill
 /// that ends in an error closes the word, under the error of a channel that ended and under the connection's
 /// error of an unreadable clock alike, and behind a refill whose answer is no acknowledgment, which is no
-/// error of a call, the fill closes it behind its failed work. Behind the take, inside the flush of the
+/// error of a call, the fill closes it behind its failed work. The watcher of that row stays ahead of its take
+/// until the fill raises the flag that ends it, which stands behind that close: a take between the failed
+/// refill and the close relays both lines beside exit 1. Behind the take, inside the flush of the
 /// `INSTANT` line and behind the watcher's end alike, a call with no reply is the cut: the fill exits 0
 /// behind both lines and states on its error stream that no reply was lost. Each row holds that its driver
 /// cut the refill at the row's own place and not at the bound of its wait.
@@ -10025,7 +10027,17 @@ fn a_streaming_fill_exits_1_with_no_line_on_an_unsent_refill_ahead_of_the_watche
                     ..Relayed::of(Instant::Streaming, &seen)
                 };
                 if order == Order::AheadOfTake {
-                    let taking = Box::new(move |_: &AtomicBool| held());
+                    // A refill whose answer is no acknowledgment closes no word: the fill closes it behind the
+                    // return of its stream and ahead of the flag `done`, so the watcher of that row waits for
+                    // the flag.
+                    let unclosed = matches!(answer, Answer::Unacknowledged);
+                    let taking = Box::new(move |done: &AtomicBool| {
+                        held();
+                        let begun = Reading::now();
+                        while unclosed && !done.load(Ordering::Acquire) && begun.elapsed() < SPAN {
+                            std::thread::sleep(Duration::from_millis(1));
+                        }
+                    });
                     WATCHER_HOOK.with(|hook| *hook.borrow_mut() = Some(taking));
                 }
                 let timing: Timing<'_> = (&mut clock_us, &mut |pace| std::thread::sleep(pace));
@@ -10530,10 +10542,10 @@ fn a_record_that_first_stands_behind_the_limit_of_the_fill_s_wait_for_the_relay_
                             // once, and the entry changes behind it.
                             until(&at_take, SPAN);
                             std::thread::sleep(Duration::from_millis(20));
-                            let mut other = record.clone();
-                            other.owed -= 1;
                             match stands {
                                 Stands::Replaced => {
+                                    let mut other = record.clone();
+                                    other.owed -= 1;
                                     state::publish(dir, &name, line(&other).as_bytes()).unwrap();
                                 }
                                 _ => std::fs::remove_file(dir.join(&name)).unwrap(),
@@ -10567,10 +10579,13 @@ fn a_record_that_first_stands_behind_the_limit_of_the_fill_s_wait_for_the_relay_
                 )
             });
         assert_eq!((first.open, parks), (Opened::Cold, 0), "{first:?}");
-        let record = match stands {
-            Stands::Removed => None,
-            _ => Some(cycle.record(1).expect("the record of the fill's instant")),
-        };
+        let record = cycle.record(1);
+        assert_eq!(
+            record.is_none(),
+            stands == Stands::Removed,
+            "{stands:?}: no entry stands under the record's name in the row that removes it, and a record \
+             stands there in every other row"
+        );
         assert!(
             at_take,
             "{stands:?}: the watcher read the record and stood at its take"
