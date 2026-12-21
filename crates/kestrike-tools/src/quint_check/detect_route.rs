@@ -23,7 +23,8 @@ pub const BOUND: &str = "7";
 
 /// `WITNESS_REPLAY` binds the witness traces of `WITNESS_FIXTURES`. `detect-replay` and
 /// `route-replay` both bind the whole declaration of `FIXTURES`, the traces of both models; each
-/// counts the steps of its own model's traces and runs its own family's replay test.
+/// counts the steps of its own model's traces, runs its own family's replay test and lists the
+/// other family's model behind its own inputs.
 const WITNESS_REPLAY_TEST: &str =
     "failover::detect_route_replay_tests::witness::generated_detect_witness_traces_replay";
 const WITNESS_FIXTURES: &str = "crates/kestrike/src/failover/detect_witness_fixtures";
@@ -524,14 +525,26 @@ pub(crate) fn trace_case(family: &str, recipe: &[&str]) -> String {
 fn inputs(case: &Case, source: &Path) -> Result<InputTexts, Refusal> {
     let family = &case.fields().family;
     let bindings = format!("BOUND = {}", forms::setting(case, "BOUND", BOUND));
-    forms::instance_as(
+    let mut texts = forms::instance_as(
         case,
         source,
         family,
         "coreCase",
         &bindings,
         fixtures::case::grouped,
-    )
+    )?;
+    // A replay's result rests on each model that a trace it binds names, since the committed
+    // traces are held to those models' digests. `detect-replay` and `route-replay` bind the
+    // traces of both models, so each lists the other family's model behind its own inputs.
+    if case.fields().command == Command::Replay {
+        let declared = declaration(case)?;
+        for model in declared.traces().iter().map(Trace::model) {
+            if texts.iter().all(|(file, _)| file != model) {
+                texts.push((model.to_owned(), forms::model(source, model)?));
+            }
+        }
+    }
+    Ok(texts)
 }
 
 fn command(

@@ -287,37 +287,63 @@ pub(super) fn linked(property: &Object) -> Option<&str> {
     word(id).then_some(id)
 }
 
-/// `names_catalog` holds where `named`, an `intent.ref` that [`linked`] does not read, holds the
-/// catalog's path as a path of its own: no part of a longer path stands ahead of it but a run
-/// of `./` that opens the path, a `~`, a `+` or a `@` there joining it to a longer one, and none
-/// of a longer name behind it, an extension, a `~` and a `+`
-/// among them. A text that names another file whose path only holds the catalog's, a file of
-/// another directory or of an address among them, is none of the rule's. The path is found in
-/// the text's bytes, and only the characters beside a place it stands at are read, so a long
-/// text costs no copy of it; a surrogate beside the path joins it to nothing.
+/// `names_catalog` holds where `named`, an `intent.ref` that [`linked`] does not read, spells
+/// the catalog's path as a path of its own. A path of the text is a run of letters, digits and
+/// `._-/~+@`, and it is matched part by part: a `.` part and an empty part, which a doubled `/`
+/// leaves, are dropped, and a `..` part folds onto the part before it, so
+/// `verification/./obligations.json`, `verification//obligations.json` and
+/// `verification/../verification/obligations.json` name the catalog, as its plain path and that
+/// path behind a run of `./` do. The parts ahead of the catalog's name fold to the catalog's
+/// directory and to nothing more: a path that opens with `/`, one whose `..` part has no part
+/// to fold onto and one of another directory or of an address name another file, and so does
+/// one in which a `~`, a `+` or a `@` joins the directory's name to a longer part. Behind the
+/// catalog's name stands none of a longer name, an extension, a `~` and a `+` among them. A
+/// text that names another file whose path only holds the catalog's is none of the rule's.
+/// The text's bytes are read once and in place, so a long text costs no copy of it; a
+/// surrogate ends a path as a character outside one does, and joins it to nothing.
 pub(super) fn names_catalog(named: &Text) -> bool {
-    let (held, path) = (named.as_bytes(), CATALOG.as_bytes());
+    let mut folders = CATALOG.split('/');
+    let name = folders.next_back().unwrap_or_default();
+    let folders: Vec<&str> = folders.collect();
     let joined =
         |c: Option<char>, marks: &str| c.is_some_and(|c| c.is_alphanumeric() || marks.contains(c));
-    let stands = |at: usize| {
-        let rest = &held[at + path.len()..];
-        let rest = &rest[..rest.len().min(8)];
-        let read = rest.utf8_chunks().next().map_or("", |chunk| chunk.valid());
-        let mut behind = read.chars();
-        let (next, second) = (behind.next(), behind.next());
-        let longer = joined(next, "_-/~+") || (next == Some('.') && joined(second, "_-~+"));
-        let mut start = at;
-        while held[..start].ends_with(b"./") {
-            start -= 2;
+    let spelled = |path: &str| {
+        // The parts read so far that stand: their count, how many of them open the catalog's
+        // directory, and whether the path left the checkout's top ahead of them.
+        let (mut depth, mut matched, mut outside) = (0, 0, path.starts_with('/'));
+        let mut at = 0;
+        for part in path.split('/') {
+            let within = !outside && depth == matched && matched == folders.len();
+            if within && part.starts_with(name) {
+                let mut behind = path[at + name.len()..].chars();
+                let (next, second) = (behind.next(), behind.next());
+                let longer = joined(next, "_-/~+") || (next == Some('.') && joined(second, "_-~+"));
+                if !longer {
+                    return true;
+                }
+            }
+            match part {
+                "" | "." => {}
+                ".." if depth == 0 => outside = true,
+                ".." => {
+                    matched -= usize::from(matched == depth);
+                    depth -= 1;
+                }
+                _ => {
+                    let next = matched == depth && folders.get(matched) == Some(&part);
+                    matched += usize::from(next);
+                    depth += 1;
+                }
+            }
+            at += part.len() + 1;
         }
-        let front = &held[start.saturating_sub(4)..start];
-        let read = front.utf8_chunks().last();
-        let read = read.filter(|chunk| chunk.invalid().is_empty());
-        let one = read.map_or("", |chunk| chunk.valid()).chars().next_back();
-        !longer && !joined(one, "._-/~+@")
+        false
     };
-    let mut places = held.windows(path.len()).enumerate();
-    places.any(|(at, part)| part == path && stands(at))
+    let mut paths = named.as_bytes().utf8_chunks().flat_map(|chunk| {
+        let parted = move |c: char| !joined(Some(c), "._-/~+@");
+        chunk.valid().split(parted)
+    });
+    paths.any(spelled)
 }
 
 /// What a held property's `check` names: `<job>:<record id>@<commit>`.

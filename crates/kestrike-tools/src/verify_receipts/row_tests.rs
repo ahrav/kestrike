@@ -3,8 +3,8 @@
 //! comparison does not read, the refusal of a checkout that holds, among a package's
 //! sources, an entry Git does not track or an entry of a kind that Git lists in no form, the
 //! arms' list and the files each arm declares, the module that the command's words name for a
-//! keyed job and for no other, and the hand-over of the judge's module to the read-only path
-//! of `credit`.
+//! keyed job and for no other, the hand-over of the judge's module to the read-only path
+//! of `credit`, and the read of a project file's list through the pointer rule's reader.
 
 use std::ffi::OsString;
 use std::fs;
@@ -21,7 +21,7 @@ use super::super::pointer_sides::Tree;
 use super::super::row_receipt::Outcome;
 use super::super::row_workspace::Workspace;
 use super::super::values::said;
-use super::{ARMS, Mutant, Run, asked, commit, live, reported, stated, unnamed};
+use super::{ARMS, Mutant, Run, asked, commit, frozen, live, reported, stated, unnamed};
 use crate::args::{Parsed, Values};
 use crate::environ::Environ;
 use crate::json::{self, Text, Value};
@@ -549,4 +549,52 @@ fn the_judge_s_module_reaches_the_read_only_path_of_credit() {
     let first = lane.refusals.first();
     let first = first.map(|refused| (refused.code, said(&refused.reason).to_string()));
     assert_eq!(first, Some(("unbound-input", differs.to_owned())));
+}
+
+/// The command reads a project file's list through the pointer rule's reader. A project file
+/// of four lines whose comment holds U+2028, at which that reader's lines part and a YAML
+/// reader's do not, gives the command no list: its read ends in the command's refusal, which
+/// names the file and the code point. Read as five lines, the list holds `a` alone, and the
+/// command would find the mutant's target `b`, the second item to a YAML reader, under no
+/// frozen path.
+#[test]
+fn a_project_file_with_a_line_break_that_yaml_does_not_take_gives_the_command_no_list() {
+    let project = "frozen_paths:\n  - a\n  # x\u{2028}k:\n  - b\n";
+    let files = [("verification/e/project.yaml", project.as_bytes())];
+    let scratch = repository("row-project-line-break", &files);
+    let (top, environ) = (scratch.0.as_path(), environ());
+    let judged = tracked_tree::commit(top, "a project file");
+    let real = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let checkout = Checkout::read(&real).expect("the checkout's committed files are read");
+    let judge = Judge {
+        ledger: "verification/e/ledger.json",
+        project: None,
+        row: "r",
+        job: "workspace",
+        module: None,
+        selection: Selection::Record("a-record"),
+    };
+    let run = Run {
+        top,
+        environ: &environ,
+        checkout: &checkout,
+        commit: &judged,
+        side: Tree::new(top, &environ).at(&judged),
+        judge: &judge,
+        mutant: Mutant {
+            path: "b",
+            old: "",
+            new: "",
+            expect: "",
+        },
+        reported: None,
+    };
+    let fault = frozen(&run).expect_err("the project file gives the command no list");
+    assert_eq!(
+        (fault.class(), fault.reason().to_string().as_str()),
+        (
+            "Refusal",
+            "the project file verification/e/project.yaml gives no frozen_paths: it holds U+2028, which ends a line for one of the list's two readers alone"
+        )
+    );
 }

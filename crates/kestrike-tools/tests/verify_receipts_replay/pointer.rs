@@ -1,7 +1,8 @@
 //! The pointer rule's cases at the command line: one table over one fixture family. Each case
 //! builds a checkout from the recorded admission checkout, the checkout's own Quint models, the
 //! binder's runner and the binder's record of the catalog, with two verification ledgers and a
-//! formal ledger, commits it as the root and runs the built tool on it. A case states the
+//! formal ledger, commits it as the root and runs the built tool on it. A row copies a further
+//! file of the checkout where a case of its record reads one. A case states the
 //! falsifier it refutes, what the admission would pass without the rule, and the refusals the
 //! report holds by code, record and a part of the reason.
 //!
@@ -19,7 +20,7 @@ use std::path::Path;
 use super::json::{self, Object, Value};
 use super::runner::{Seam, beneath, document, git, manifests, plant, planted, snapshot};
 use super::{ADMIT, CommandLine};
-use Edit::{Append, Aside, Bytes, Link, Remove, Set, Sparse, Without, Write};
+use Edit::{Append, Aside, Bytes, Copied, Link, Remove, Set, Sparse, Without, Write};
 
 /// The checkout the fixture copies the Quint models, the binder's runner and the binder's record
 /// from.
@@ -214,6 +215,8 @@ enum Edit {
     Aside(&'static str),
     /// Writes a file of this many bytes, all zero, that holds no block on the disk.
     Sparse(&'static str, u64),
+    /// Writes the file as the checkout under [`REAL`] holds it at the same path.
+    Copied(&'static str),
 }
 
 fn apply(top: &Path, edits: &[&[Edit]], commits: &[(&str, String)]) {
@@ -271,6 +274,7 @@ fn apply(top: &Path, edits: &[&[Edit]], commits: &[(&str, String)]) {
                 let sized = file.and_then(|file| file.set_len(length));
                 sized.expect("the sparse file takes its length");
             }
+            Copied(path) => copied(top, path),
             Aside(path) => {
                 let kept = read(path);
                 let aside = path
@@ -550,6 +554,18 @@ const MONITOR: &[&[&str]] = &[
 /// A project file whose list holds a second frozen path behind a comment line that opens with
 /// U+001F, which one of the list's two readers takes as white space and the other does not.
 const PROJECT_UNIT: &str = "frozen_paths:\n  - verification/e/statements/\n\u{1f}# a comment\n  - verification/e/others/\n";
+/// A project file of four lines whose comment holds U+2028 ahead of a second frozen path. The
+/// rule's reader of the list ends a line there and reads a top-level key `k:`, which ends the
+/// list behind `a`; a YAML reader reads one comment line and both items.
+const PROJECT_PARTED: &str = "frozen_paths:\n  - a\n  # x\u{2028}k:\n  - b\n";
+/// The committed traces that `detect-replay` and `route-replay` both bind. The Quint runner
+/// lists the inputs of either case only over a checkout that holds them.
+const TRACES: &[Edit] = &[
+    Copied("crates/kestrike/src/failover/detect_route_fixtures/conflict_ab.itf.json"),
+    Copied("crates/kestrike/src/failover/detect_route_fixtures/conflict_ba.itf.json"),
+    Copied("crates/kestrike/src/failover/detect_route_fixtures/gray.itf.json"),
+    Copied("crates/kestrike/src/failover/detect_route_fixtures/incident.itf.json"),
+];
 const RECORD_TIP_THREE: &str = r#"{"status": "held-bounded", "bounds": "three binders", "check": "quint:binder-unlink-only-after-restores-model@{tip}"}"#;
 const CHECK_SHORT: &str = r#""quint:binder-unlink-only-after-restores-model@{short}""#;
 const RECORD_SHORT: &str = r#"{"status": "held-bounded", "bounds": "two binders", "check": "quint:binder-unlink-only-after-restores-model@{short}"}"#;
@@ -2320,6 +2336,39 @@ const CASES: &[Case] = &[
     Case { name: "an open row's judge names a project file the base lacks, beside a credited row",
         falsifier: "PT4: the comparison with the base holds a project file that no credited row's judge names to the base's list, and refuses a head whose open row comes to name a new one",
         base: &[ROW_CREDITED], head: &[&[Write(NAMED, "frozen_paths:\n  - verification/e/kept/\n"), Set(E, "rows/2", ROW_NAMED_OPEN)]], ..BASE_E },
+    Case { name: "a project file whose comment line holds U+2028 ahead of a second frozen path",
+        falsifier: "PT4: a line break that the list's reader takes and a YAML reader does not ends the list ahead of an item, and the head's rule passes a list shorter than the one the file freezes",
+        head: &[&[Write(E_PROJECT, PROJECT_PARTED)]],
+        refused: &[("ledger-project", E, "verification/e/project.yaml: it holds U+2028, which ends a line for one of the list's two readers alone$")], ..ON_E },
+    Case { name: "a file under a second frozen path changes, behind a comment line that holds U+2028",
+        falsifier: "PT4: a line break that the list's reader takes and a YAML reader does not hides a frozen path of the base's list, and the file under it changes beside a credited row",
+        base: &[ROW_CREDITED, &[Write(E_PROJECT, PROJECT_PARTED), Write("b", "one\n")]],
+        head: &[&[Append("b", "changed\n")]],
+        refused: &[("ledger-project", E, "verification/e/project.yaml: it holds U+2028, which ends a line for one of the list's two readers alone$"),
+            ("ledger-change", E, "the base's verification/e/project.yaml gives no frozen_paths to compare: it holds U+2028, which ends a line for one of the list's two readers alone")], ..BASE_E },
+    Case { name: "three properties whose intent.ref spells the catalog's path with a . part, a doubled / and a .. part",
+        falsifier: "PT2: a spelling of the catalog's path with a part that folds away is read as another file's, and the property is left to the formal validator under a notice",
+        head: &[&[Set(F, REF, r#""verification/./obligations.json, record r""#),
+            Set(F, "properties/1", SECOND), Set(F, "properties/1/intent/ref", r#""verification//obligations.json, record r""#),
+            Set(F, "properties/2", THIRD), Set(F, "properties/2/intent/ref", r#""verification/../verification/obligations.json, record r""#)]],
+        refused: &[("ledger-no-link", P, "its intent.ref names the catalog and is not"),
+            ("ledger-no-link", "e-second", "its intent.ref names the catalog and is not"),
+            ("ledger-no-link", "e-third", "its intent.ref names the catalog and is not")], ..ON_F },
+    Case { name: "a held status on a record with the replay of the detect traces, on a target without the route model",
+        falsifier: "PT2: a target omits the companion model whose committed traces a replay case binds beside its own family's, and a change of that model touches no path under the held status",
+        tip: &[TRACES, &[Set(CATALOG, "records/4/tests/3", r#""detect-replay""#), Set(F, "targets/0/paths/2", r#""quint/detect.qnt""#)]],
+        head: &[CREDIT_TIP],
+        refused: &[("ledger-link", P, "its target's paths hold no quint/route.qnt, a model that a case of its record reads$")], ..ON_F },
+    Case { name: "a held status on a record with the replay of the route traces, on a target without the detect model",
+        falsifier: "PT2: a target omits the companion model whose committed traces a replay case binds beside its own family's, and a change of that model touches no path under the held status",
+        tip: &[TRACES, &[Set(CATALOG, "records/4/tests/3", r#""route-replay""#), Set(F, "targets/0/paths/2", r#""quint/route.qnt""#)]],
+        head: &[CREDIT_TIP],
+        refused: &[("ledger-link", P, "its target's paths hold no quint/detect.qnt, a model that a case of its record reads$")], ..ON_F },
+    Case { name: "a held status on a record with the replays of the detect and the route traces, on a target that holds both models",
+        falsifier: "a target that lists every model its record's cases read is refused",
+        tip: &[TRACES, &[Set(CATALOG, "records/4/tests/3", r#""detect-replay""#), Set(CATALOG, "records/4/tests/4", r#""route-replay""#),
+            Set(F, "targets/0/paths/2", r#""quint/detect.qnt""#), Set(F, "targets/0/paths/3", r#""quint/route.qnt""#)]],
+        head: &[CREDIT_TIP], ..ON_F },
 ];
 
 #[test]

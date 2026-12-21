@@ -117,6 +117,10 @@
        "module coreCase {\n  import detect(BOUND = 7).* from \"./detect\"\n}\n"
       ]
      ]
+    ],
+    "route.qnt": [
+     true,
+     []
     ]
    },
    [
@@ -233,6 +237,10 @@
        "module coreCase {\n  import route(BOUND = 7).* from \"./route\"\n}\n"
       ]
      ]
+    ],
+    "detect.qnt": [
+     true,
+     []
     ]
    },
    [

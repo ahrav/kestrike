@@ -2,7 +2,9 @@
 //! These tests compare `quint-check cases` with the listing that `quint/check.py` gave at the commit
 //! `sweep_listing_recorded.json` names: each case's name in order and the SHA-256 of its JSON text.
 //! One row is the tool's own: the capture family declares its replay case, `capture-replay`, which
-//! the script never listed, and the positions of the join cases behind it count that row.
+//! the script never listed, and the positions of the join cases behind it count that row. Two rows
+//! hold the digest of the tool's text where it departs from the script's: `detect-replay` and
+//! `route-replay` list the other family's model behind their own inputs.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -16,7 +18,7 @@ use crate::scratch_support::scratch_root;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 const RECORD: &str = include_str!("../src/quint_check/sweep_listing_recorded.json");
-const RECORD_SHA256: &str = "bc530e0ff7c241ff528e81e9679516ef4062d5df50a4614861ba0127d6011ae9";
+const RECORD_SHA256: &str = "f59defdd60a79e9777962c57a545b807b3829c142ca984c5d91928f8771732df";
 
 fn tree() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -398,5 +400,43 @@ fn a_listing_reads_the_input_texts_of_the_cases_it_holds_alone() {
         assert!(listing.stdout.is_empty(), "{listing:?}");
         let error = String::from_utf8_lossy(&listing.stderr);
         assert_eq!(error.replace(place, "{top}"), sentence);
+    }
+}
+
+/// `cases --case detect-replay --case route-replay` lists each of the two cases with the inputs
+/// a run of it writes, in their order: its own model, `case.qnt`, then the other family's
+/// model, each model as the checkout holds it. Both cases bind the committed traces of both
+/// models, so a target that holds a case's inputs holds both.
+#[test]
+fn each_replay_of_the_detect_and_route_traces_lists_the_other_model_behind_its_own_inputs() {
+    let stated = [
+        ("detect-replay", vec!["detect.qnt", "case.qnt", "route.qnt"]),
+        ("route-replay", vec!["route.qnt", "case.qnt", "detect.qnt"]),
+    ];
+    let operands = ["--case", stated[0].0, "--case", stated[1].0];
+    let named = listed(&cases(&tree(), &operands));
+    let mut read = Vec::new();
+    for case in &named {
+        let Value::Object(inputs) = member(case, "inputs") else {
+            panic!("a listed case holds its inputs as an object: {case:?}");
+        };
+        let texts = inputs.iter().map(|(file, held)| {
+            let file = file.to_str().expect("an input's name is text");
+            (file, text(held))
+        });
+        let texts: Vec<(&str, &str)> = texts.collect();
+        read.push((text(member(case, "name")), texts));
+    }
+    let listed: Vec<(&str, Vec<&str>)> = read
+        .iter()
+        .map(|(name, texts)| (*name, texts.iter().map(|(file, _)| *file).collect()))
+        .collect();
+    assert_eq!(listed, stated);
+    for (name, texts) in &read {
+        for (file, held) in texts.iter().filter(|(file, _)| *file != "case.qnt") {
+            let model = tree().join("quint").join(file);
+            let whole = fs::read_to_string(model).expect("the model reads");
+            assert_eq!(*held, whole, "{name}: {file}");
+        }
     }
 }

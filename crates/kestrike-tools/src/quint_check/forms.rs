@@ -277,8 +277,7 @@ pub(super) fn framed(
     )
 }
 
-/// `instance_as` is [`framed`] with `case.qnt` for module `main`. [`paths::pure_bytes`] strips `.`
-/// components from `<source>/<family>.qnt` before the model opens.
+/// `instance_as` is [`framed`] with `case.qnt` for module `main`.
 pub(super) fn instance_as(
     case: &Case,
     source: &Path,
@@ -288,14 +287,24 @@ pub(super) fn instance_as(
     frame: fn(Option<&[&str]>) -> String,
 ) -> Result<InputTexts, Refusal> {
     let file = format!("{family}.qnt");
-    let joined = paths::join(source.as_os_str().as_bytes(), file.as_bytes());
-    let path = PathBuf::from(OsString::from_vec(paths::pure_bytes(&joined)));
-    let text = mutate(case, super::dispatch::read_model(&path)?)?;
+    let text = mutate(case, model(source, &file)?)?;
     let f = case.fields();
     let recipe: Vec<&str> = f.recipe.iter().map(String::as_str).collect();
     let extra = f.extra.clone() + &frame(Some(&recipe));
     let instance = fixtures::case::module(main, family, bindings, &extra);
     Ok(vec![(file, text), ("case.qnt".into(), instance)])
+}
+
+/// `model` returns the text of the model `file` under `source`, its CRLF and lone CR read as LF.
+/// [`paths::pure_bytes`] strips `.` components from `<source>/<file>` before the model opens.
+///
+/// # Errors
+///
+/// `Refusal` names the model's path when opening, reading, closing or UTF-8 decoding fails.
+pub(super) fn model(source: &Path, file: &str) -> Result<String, Refusal> {
+    let joined = paths::join(source.as_os_str().as_bytes(), file.as_bytes());
+    let path = PathBuf::from(OsString::from_vec(paths::pure_bytes(&joined)));
+    super::dispatch::read_model(&path)
 }
 
 pub(super) fn setting<'c>(case: &'c Case, name: &str, default: &'c str) -> &'c str {

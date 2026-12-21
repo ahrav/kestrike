@@ -480,7 +480,8 @@
             "actions": 37,
             "inputs": {
               "detect.qnt": "1c4745ee5eb60487e5c50e1e0fe5114f6ea1d98732180f4e2840279d8b2c5089",
-              "case.qnt": "7f1ad033929898d9581d7e4afa12617d22fa9a876775d2b02706225805bda40e"
+              "case.qnt": "7f1ad033929898d9581d7e4afa12617d22fa9a876775d2b02706225805bda40e",
+              "route.qnt": "f035c546a25febfeb30522fcd0fbfcaf66f597f40e407c591db0db1c2593c327"
             }
           }
         ],
@@ -501,6 +502,7 @@
         "detect-replay/case.qnt": "7f1ad033929898d9581d7e4afa12617d22fa9a876775d2b02706225805bda40e",
         "detect-replay/detect.qnt": "1c4745ee5eb60487e5c50e1e0fe5114f6ea1d98732180f4e2840279d8b2c5089",
         "detect-replay/quint.log": "arg=test\narg=-p\narg=kestrike\narg=--lib\narg=--\narg=--ignored\narg=--exact\narg=failover::detect_route_replay_tests::generated_detect_traces_replay\narg=--nocapture\ncore replay: traces=2 actions=37 agreement=all\ntest result: ok. 1 passed;\n",
+        "detect-replay/route.qnt": "f035c546a25febfeb30522fcd0fbfcaf66f597f40e407c591db0db1c2593c327",
         "detect-replay/tlc.json": "{\"workers\": 2}\n"
       }
     },
@@ -4334,6 +4336,7 @@
         "detect-replay/case.qnt": "7f1ad033929898d9581d7e4afa12617d22fa9a876775d2b02706225805bda40e",
         "detect-replay/detect.qnt": "1c4745ee5eb60487e5c50e1e0fe5114f6ea1d98732180f4e2840279d8b2c5089",
         "detect-replay/quint.log": "arg=test\narg=-p\narg=kestrike\narg=--lib\narg=--\narg=--ignored\narg=--exact\narg=failover::detect_route_replay_tests::generated_detect_traces_replay\narg=--nocapture\ncore replay: traces=3 actions=37 agreement=all\ntest result: ok. 1 passed;\n",
+        "detect-replay/route.qnt": "f035c546a25febfeb30522fcd0fbfcaf66f597f40e407c591db0db1c2593c327",
         "detect-replay/tlc.json": "{\"workers\": 2}\n"
       },
       "override": [
@@ -4376,6 +4379,7 @@
         "detect-replay/case.qnt": "7f1ad033929898d9581d7e4afa12617d22fa9a876775d2b02706225805bda40e",
         "detect-replay/detect.qnt": "1c4745ee5eb60487e5c50e1e0fe5114f6ea1d98732180f4e2840279d8b2c5089",
         "detect-replay/quint.log": "arg=test\narg=-p\narg=kestrike\narg=--lib\narg=--\narg=--ignored\narg=--exact\narg=failover::detect_route_replay_tests::generated_detect_traces_replay\narg=--nocapture\ncore replay: traces=2 actions=38 agreement=all\ntest result: ok. 1 passed;\n",
+        "detect-replay/route.qnt": "f035c546a25febfeb30522fcd0fbfcaf66f597f40e407c591db0db1c2593c327",
         "detect-replay/tlc.json": "{\"workers\": 2}\n"
       },
       "override": [
@@ -4418,6 +4422,7 @@
         "detect-replay/case.qnt": "7f1ad033929898d9581d7e4afa12617d22fa9a876775d2b02706225805bda40e",
         "detect-replay/detect.qnt": "1c4745ee5eb60487e5c50e1e0fe5114f6ea1d98732180f4e2840279d8b2c5089",
         "detect-replay/quint.log": "arg=test\narg=-p\narg=kestrike\narg=--lib\narg=--\narg=--ignored\narg=--exact\narg=failover::detect_route_replay_tests::generated_detect_traces_replay\narg=--nocapture\ncore replay: traces=2 actions=37 agreement=none\ntest result: ok. 1 passed;\n",
+        "detect-replay/route.qnt": "f035c546a25febfeb30522fcd0fbfcaf66f597f40e407c591db0db1c2593c327",
         "detect-replay/tlc.json": "{\"workers\": 2}\n"
       },
       "override": [
@@ -4460,6 +4465,7 @@
         "detect-replay/case.qnt": "7f1ad033929898d9581d7e4afa12617d22fa9a876775d2b02706225805bda40e",
         "detect-replay/detect.qnt": "1c4745ee5eb60487e5c50e1e0fe5114f6ea1d98732180f4e2840279d8b2c5089",
         "detect-replay/quint.log": "arg=test\narg=-p\narg=kestrike\narg=--lib\narg=--\narg=--ignored\narg=--exact\narg=failover::detect_route_replay_tests::generated_detect_traces_replay\narg=--nocapture\ncore replay: traces=2 actions=37 agreement=all\ntest result: FAILED. 0 passed;\n",
+        "detect-replay/route.qnt": "f035c546a25febfeb30522fcd0fbfcaf66f597f40e407c591db0db1c2593c327",
         "detect-replay/tlc.json": "{\"workers\": 2}\n"
       },
       "override": [
@@ -4502,6 +4508,7 @@
         "detect-replay/case.qnt": "7f1ad033929898d9581d7e4afa12617d22fa9a876775d2b02706225805bda40e",
         "detect-replay/detect.qnt": "1c4745ee5eb60487e5c50e1e0fe5114f6ea1d98732180f4e2840279d8b2c5089",
         "detect-replay/quint.log": "arg=test\narg=-p\narg=kestrike\narg=--lib\narg=--\narg=--ignored\narg=--exact\narg=failover::detect_route_replay_tests::generated_detect_traces_replay\narg=--nocapture\ncore replay: traces=2 actions=37 agreement=all\ntest result: ok. 1 passed;\n",
+        "detect-replay/route.qnt": "f035c546a25febfeb30522fcd0fbfcaf66f597f40e407c591db0db1c2593c327",
         "detect-replay/tlc.json": "{\"workers\": 2}\n"
       },
       "override": [
@@ -4544,6 +4551,7 @@
         "detect-replay/case.qnt": "7f1ad033929898d9581d7e4afa12617d22fa9a876775d2b02706225805bda40e",
         "detect-replay/detect.qnt": "1c4745ee5eb60487e5c50e1e0fe5114f6ea1d98732180f4e2840279d8b2c5089",
         "detect-replay/quint.log": "arg=test\narg=-p\narg=kestrike\narg=--lib\narg=--\narg=--ignored\narg=--exact\narg=failover::detect_route_replay_tests::generated_detect_traces_replay\narg=--nocapture\ncore replay: traces=2 actions=37 agreement=all\ntest result: ok. 1 passed;\n",
+        "detect-replay/route.qnt": "f035c546a25febfeb30522fcd0fbfcaf66f597f40e407c591db0db1c2593c327",
         "detect-replay/tlc.json": "{\"workers\": 2}\n"
       },
       "override": [

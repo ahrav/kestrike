@@ -139,6 +139,10 @@
         [
           "case.qnt",
           "7f1ad033929898d9581d7e4afa12617d22fa9a876775d2b02706225805bda40e"
+        ],
+        [
+          "route.qnt",
+          "f035c546a25febfeb30522fcd0fbfcaf66f597f40e407c591db0db1c2593c327"
         ]
       ],
       "name": "detect-replay",

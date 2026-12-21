@@ -15,14 +15,18 @@
 //! reader reads a list inside the list, so no item is one. A top-level line is
 //! taken as a plain key with its colon and in no other form, so that no line spells the list's
 //! key a second time to one reader alone. The same set of
-//! characters keeps an item from being a pattern to Git.
+//! characters keeps an item from being a pattern to Git. The chaos contract's reader parts the
+//! file's lines with [`Text::splitlines`], which ends a line at each code point of
+//! [`is_line_break`], where YAML 1.2 (its specification, section 5.4) ends one at a line feed
+//! and a carriage return alone, so the file holds no other line break: behind one a part of a
+//! YAML line is a line of its own to that reader, a key that ends the list among them.
 
 use super::fault::Fault;
 use super::pointer_ledgers::Ledger;
 use super::pointer_sides::{Side, plain};
 use crate::chaos_contract::yaml_list;
 use crate::json::Text;
-use crate::text::is_space;
+use crate::text::{is_line_break, is_space};
 
 /// The name of a verification ledger's project file, which stands beside the ledger.
 const PROJECT: &str = "project.yaml";
@@ -75,7 +79,9 @@ fn plain_key(line: &str) -> bool {
 ///
 /// # Errors
 ///
-/// `frozen_paths` says why the list is none both readers give alike: a line opens with white
+/// `frozen_paths` says why the list is none both readers give alike: the file holds a line
+/// break of [`is_line_break`] other than a line feed and a carriage return, which the sentence
+/// names by its code point, a line opens with white
 /// space other than a space, a line that is white space throughout among them, where it holds
 /// such a character, a top-level line holds a double-quoted key with a backslash, a
 /// top-level line that does not name the key is no [`plain_key`], no
@@ -85,12 +91,19 @@ fn plain_key(line: &str) -> bool {
 /// indentation than the list's first, an item is a dash alone or no [`plain_item`], or the list
 /// reads empty or past the most items.
 ///
-/// Beside these it still takes, where a YAML reader gives another list or none: an item that
+/// Beside these it still takes, where a YAML reader gives none: an item that
 /// opens with `@`, which YAML keeps for itself and the chaos contract's reader gives as a
-/// path; and a file in which a form feed, a vertical tab or one of the separators that
-/// [`Text::splitlines`] parts a line at stands inside a line of YAML's, which both of the
-/// list's readers read as two lines.
+/// path.
 pub(super) fn frozen_paths(text: &str) -> Result<Vec<String>, String> {
+    // Every check below reads the file by the lines of `splitlines`, so a line break that YAML
+    // does not take is refused ahead of them all.
+    let parts = |c: &char| is_line_break(u32::from(*c)) && !matches!(c, '\n' | '\r');
+    if let Some(code) = text.chars().find(parts) {
+        return Err(format!(
+            "it holds U+{:04X}, which ends a line for one of the list's two readers alone",
+            u32::from(code)
+        ));
+    }
     let source = Text::from(text);
     let lines = source.splitlines();
     let lines = lines.iter().filter_map(Text::to_str);
