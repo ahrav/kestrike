@@ -4406,9 +4406,10 @@ const VALUED: [&str; 7] = [
 /// `--all` tests
 /// every package whatever `-p` names, and behind a second `--` the test executable takes each
 /// word as a filter, an option's name among them: the reader takes neither command. A command
-/// with `--no-run` ahead of its `--` builds the test executables and runs none, and one with
-/// `--list` behind its `--` prints the tests' names and runs none: the reader takes neither, so
-/// a line that runs no test explains no name and stands for no keeper's run. Behind the
+/// with `--no-run` ahead of its `--` builds the test executables and runs none. Behind its `--`,
+/// `--list` prints the tests' names, `--bench` runs benchmarks in the tests' place, and `--help`
+/// or `-h` prints the test executable's usage: the reader takes none of these commands, so a
+/// line that runs no test explains no name and stands for no keeper's run. Behind the
 /// command's `--` an option of [`VALUED`] takes the next word as its value, whatever that word
 /// is: the reader takes no command in which such an option stands directly ahead of a word that
 /// opens with `-`, so it reads no option's value as `--skip` or `--exact`, and none in which
@@ -4483,7 +4484,8 @@ fn cargo_test(words: &[Word]) -> Option<CargoTest> {
     if words[names..].iter().any(|word| word.text == "--") {
         return None;
     }
-    if words[names..].iter().any(|word| word.text == "--list") {
+    let unrun = |word: &Word| matches!(word.text.as_str(), "--list" | "--bench" | "--help" | "-h");
+    if words[names..].iter().any(unrun) {
         return None;
     }
     let valued = |word: &Word| VALUED.contains(&word.text.as_str());

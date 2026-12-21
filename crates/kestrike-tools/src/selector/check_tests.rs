@@ -8379,8 +8379,11 @@ fn a_command_that_the_reader_does_not_take_explains_no_name() {
 }
 
 /// A Cargo test command with `--no-run` ahead of its `--` builds the test executables and runs
-/// none, and one with `--list` behind its `--` prints the tests' names and runs none. The reader
-/// takes neither. Each row holds a command's words and two lists of problems.
+/// none. Behind its `--`, `--list` prints the tests' names, `--bench` runs benchmarks in the
+/// tests' place, and `--help` or `-h` prints the test executable's usage: none of these runs a
+/// test either. The reader takes no such command, also where `--list` stands beside a `--bench`
+/// of Cargo ahead of the `--` or beside `--bench` behind it. Each row holds a command's words
+/// and two lists of problems.
 /// - The first is of the command with a test of the keeper `gate.rs`. On a command that runs no
 ///   test the name is refused as a path that no command explains, though the command selects the
 ///   library's target, which builds it; the same command without the word places it and leaves
@@ -8390,7 +8393,7 @@ fn a_command_that_the_reader_does_not_take_explains_no_name() {
 ///   command answers for the keeper and leaves no problem. On a command that runs no test the
 ///   keeper keeps its problem that no lane names a test of it, beside the refusal of the path.
 ///
-/// A reader that takes either command leaves no problem where its row expects one.
+/// A reader that takes one of these commands leaves no problem where its row expects one.
 #[test]
 fn a_command_that_runs_no_test_explains_no_name_and_answers_for_no_keeper() {
     defined("kestrike/src/storage/gate.rs", GATE_CASE);
@@ -8400,18 +8403,22 @@ fn a_command_that_runs_no_test_explains_no_name_and_answers_for_no_keeper() {
         )
     };
     let unnamed = format!("the module storage::churn_tests:: of storage{NO_LANE}");
+    let unrun = |words: &'static str| {
+        (
+            words,
+            vec![unread(GATE_CASE)],
+            vec![unnamed.clone(), unread(CHURN_CASE)],
+        )
+    };
     let commands = [
         ("-p kestrike --lib -- --exact", vec![], vec![]),
-        (
-            "-p kestrike --lib --no-run -- --exact",
-            vec![unread(GATE_CASE)],
-            vec![unnamed.clone(), unread(CHURN_CASE)],
-        ),
-        (
-            "-p kestrike --lib -- --list --exact",
-            vec![unread(GATE_CASE)],
-            vec![unnamed.clone(), unread(CHURN_CASE)],
-        ),
+        unrun("-p kestrike --lib --no-run -- --exact"),
+        unrun("-p kestrike --lib -- --list --exact"),
+        unrun("-p kestrike --lib --bench a_bench -- --list --exact"),
+        unrun("-p kestrike --lib -- --bench --list --exact"),
+        unrun("-p kestrike --lib -- --bench --exact"),
+        unrun("-p kestrike --lib -- --help --exact"),
+        unrun("-p kestrike --lib -- -h --exact"),
     ];
     let found: Vec<_> = commands
         .iter()
