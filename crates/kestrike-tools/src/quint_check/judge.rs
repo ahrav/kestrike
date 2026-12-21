@@ -136,10 +136,10 @@ patterns! {
     LENGTHS = r"Trace length statistics: max=(\d+), min=(\d+), average=([\d.]+)";
     WITNESSED = r"(?m)^(\w+) was witnessed in (\d+) trace\(s\) out of (\d+) explored";
     STATES = r"(?m)^(\d+) states generated, (\d+) distinct states found, (\d+) states left on queue\.?$";
-    SUMMARY = r"(?m)^[ \t]*[^\s]*[ \t]+states generated";
+    SUMMARY = r"(?m)^[ \t]*[^\s]*[ \t]+states[ \t]+generated";
     DEPTH = r"\A\nThe depth of the complete state graph search is (\d+)\.?(?:\n|\z)";
     SEARCHED = r"\A\n[ \t]*The[ \t]+depth[ \t]+of[ \t]+the[ \t]+complete[ \t]+state[ \t]+graph[ \t]+search[ \t]+is\b";
-    TRAILER = r"(?m)^(?:Back to state \d|Error:|Finished (?:in|checking) |\[(?:ok|violation)\]|Progress\(|Trace exploration spec path:|The coverage statistics at |<[^>\n]+>: \d+:\d+|End of statistics\.|The[ \t]+depth[ \t]+of[ \t]+the[ \t]+complete[ \t]+state[ \t]+graph[ \t]+search[ \t]+is\b|[^\s]+[ \t]+states generated|State [^\s:]+: )";
+    TRAILER = r"(?m)^(?:Back to state \d|Error:|Finished (?:in|checking) |\[(?:ok|violation)\]|Progress\(|Trace exploration spec path:|The coverage statistics at |<[^>\n]+>: \d+:\d+|End of statistics\.|The[ \t]+depth[ \t]+of[ \t]+the[ \t]+complete[ \t]+state[ \t]+graph[ \t]+search[ \t]+is\b|[^\s]+[ \t]+states[ \t]+generated|State [^\s:]+: )";
     LABEL = r"(?m)^State ([^\s:]+): ";
     HEADING = r"(?m)^[ \t]*State[ \t]+(?:[^\s:]+[ \t]*:.?|:(?:[ \t]|$)|\d+(?:[^\n:]|$))";
 }

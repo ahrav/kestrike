@@ -1436,6 +1436,7 @@ fn a_last_summary_or_depth_line_with_other_blanks_between_its_words_is_refused()
         judge(&DISPATCH, &deep, &log, &zero, &session)
     };
     let seventeen = Value::Integer(Integer::from(17u64));
+    let found = "7 distinct states found, 0 states left on queue.";
     let rest = "states generated, 7 distinct states found, 0 states left on queue.";
     for unread in [
         String::new(),
@@ -1454,6 +1455,14 @@ fn a_last_summary_or_depth_line_with_other_blanks_between_its_words_is_refused()
         (format!("9 \t {rest}"), format!(r"9 \t {rest}")),
         (format!("\t{rest}"), format!(r"\t{rest}")),
         (format!("  9 {rest}"), format!("  9 {rest}")),
+        (
+            format!("9 states\tgenerated, {found}"),
+            format!(r"9 states\tgenerated, {found}"),
+        ),
+        (
+            format!("9 states  generated, {found}"),
+            format!("9 states  generated, {found}"),
+        ),
     ] {
         let refused = format!(
             "stray: the log's last state-count summary is '{shown}', not one of the form '<count> \
