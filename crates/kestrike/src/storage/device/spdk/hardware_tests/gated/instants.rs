@@ -761,7 +761,8 @@ impl Record {
     /// states [`ASKED`] with its ask's number, which is above 0, and a hold states a held instant's word with no
     /// number. It returns an error for a hold's record that states what no hold writes, as [`Record::held`]
     /// reads it, and for a record, an answer and a hold's alike, that counts more owed acts than acknowledged
-    /// ones: the owner counts its owed acts among its acknowledged ones.
+    /// ones, or fewer taken acts than acknowledged ones: the owner counts its owed acts among its acknowledged
+    /// ones, and the wire counts every acknowledged act as carried, so no watch writes either.
     pub(crate) fn read(dir: &Path, base: &Base, ordinal: u64) -> Result<Option<Self>, String> {
         let record: Option<Self> = recorded(dir, "instant", ordinal, base)?;
         let paired = |record: &Self| match record.ask {
@@ -779,6 +780,10 @@ impl Record {
             )),
             Some(record) if record.owed > record.acked => Err(format!(
                 "{} counts more owed acts than acknowledged ones",
+                record_name("instant", ordinal)
+            )),
+            Some(record) if record.taken < record.acked => Err(format!(
+                "{} counts fewer taken acts than acknowledged ones",
                 record_name("instant", ordinal)
             )),
             record => Ok(record),
@@ -866,7 +871,7 @@ impl Lost {
     /// `read` returns [`recorded`]'s error, which refuses a record that lacks a member, `taken` among them; an
     /// error for a record whose word is another than `loss`; an error for one that states one of `journal` and
     /// `owed` and not the other; and an error for a record no watch writes: more owed acts than acknowledged
-    /// ones, or an unproven stop with no cut.
+    /// ones, fewer taken acts than acknowledged ones, or an unproven stop with no cut.
     pub(crate) fn read(dir: &Path, base: &Base, ordinal: u64) -> Result<Option<Self>, String> {
         let record: Option<Self> = recorded(dir, "loss", ordinal, base)?;
         let name = || record_name("loss", ordinal);
@@ -882,6 +887,10 @@ impl Lost {
             )),
             Some(record) if record.owed.is_some_and(|owed| owed > record.acked) => Err(format!(
                 "{} states more owed acts than acknowledged ones",
+                name()
+            )),
+            Some(record) if record.taken < record.acked => Err(format!(
+                "{} states fewer taken acts than acknowledged ones",
                 name()
             )),
             Some(record) if record.stop.unproven && record.stop.cut.is_none() => {

@@ -1076,6 +1076,20 @@ fn a_tenure_with_no_instant_holds_at_none_and_writes_its_record_only_behind_an_a
             "{lacking}"
         );
     }
+    // Every acknowledged act is a carried one, so no wire counts fewer acts as taken than as acknowledged: the
+    // reader takes an answer and a hold's record with one act more taken than acknowledged, and refuses each
+    // with one fewer.
+    for record in [last, &hold] {
+        let mut counted = record.clone();
+        counted.taken = counted.acked + 1;
+        assert_eq!(read(&counted), Ok(true), "{counted:?}");
+        counted.taken = counted.acked.checked_sub(1).expect("an acknowledged act");
+        assert_eq!(
+            read(&counted),
+            Err("cell-instant.1 counts fewer taken acts than acknowledged ones".to_owned()),
+            "{counted:?}"
+        );
+    }
     // The record of start 1 as a hold wrote it, in turn with another session, with a reversed range and with an
     // empty one: the watch of the start behind it takes the first and refuses each other.
     let held = |session: u64, range: [u64; 2]| {
@@ -2326,6 +2340,11 @@ fn a_loss_record_is_read_as_its_watch_wrote_it_and_refused_where_it_lacks_taken_
             "\"owed\":0",
             "\"owed\":1",
             "states more owed acts than acknowledged ones",
+        ),
+        (
+            "\"acked\":0",
+            "\"acked\":2",
+            "states fewer taken acts than acknowledged ones",
         ),
         (
             "\"cut\":\"halt\"",
