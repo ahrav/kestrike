@@ -174,17 +174,15 @@ Pull requests and pushes to `main` run, in dependency order:
    one of its own, and a test of `host` that a lane, a registry row, a
    hardware profile or the inventory places in the library's target is
    refused; a path of `host` or of `storage` at any depth, a filter among
-   them, on a line of `scripts/rust-lane.sh` outside the line's comment or in
-   a string of the keyops driver is judged by the package and the targets of
-   its command, which the check reads from a `cargo test` command written out
-   on that line or from its table of the script's declarations and the
-   driver's replay constant: a name of the kernel package is placed where a
-   target that its command selects builds it and refused where none does, a
-   command that names no target is read as one of the library's target alone,
-   a name on a command of another package places nothing, and a path that
-   neither form explains is refused; on such a line of the script a
-   documentation case's filter behind `--doc` and a counted entry of the
-   lane's list of documentation cases are read as none.
+   them, read by the check on a line of `scripts/rust-lane.sh` before the
+   check's per-line comment cutoff or in a string of the keyops driver is
+   judged by the package and the targets of the command the check assigns to
+   the path: on a command of the kernel package it is refused where, by the
+   check's rules, no target that the command selects builds it, on a command
+   of another package it places nothing, and one whose command the check does
+   not read is refused; the entry of 2026-12-21 on `select-tests check` in
+   `docs/DECISIONS.md` gives examples of the commands the check reads, what
+   it reads as no path, and its limits.
    `crates/kestrike/src/lib.rs` states how, and the case
    `rust_lane_text::each_unit_test_of_the_kestrike_builds_in_exactly_one_target`
    of `crates/kestrike-tools/tests/rust_lane_text.rs` refuses a group of
