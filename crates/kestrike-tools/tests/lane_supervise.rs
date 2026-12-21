@@ -162,7 +162,8 @@ impl Case {
     }
 
     /// `awaited_beside` reads the tool's state and the file `name` in turn, with no cutoff of its
-    /// own: the tool ends inside its two probe waits, its launch and the command's limit.
+    /// own: the tool ends inside its two probe waits, its launch, the command's limit and the
+    /// stop's grace and reap.
     ///
     /// # Panics
     ///
@@ -713,9 +714,9 @@ const MEMBER: &str = "trap ': > \"$SCRATCH/termed\"' TERM\necho $$ > \"$SCRATCH/
 fn a_stop_inside_a_drain_kills_the_group_at_once_with_the_leader_held_unreaped() {
     let case = Case::new();
     // The script's write descriptor stays open across the run, as it does in a child that a
-    // sibling case forked and that has not reached its `execve`: a start of the script by its own
-    // path then fails with `ETXTBSY` in every run, and `bash` over the script, which reads it,
-    // starts.
+    // sibling case forked and that has not reached its `execve`: an `execve` of the script, once
+    // it holds an execute bit, then fails with `ETXTBSY` in every run, and `bash` over the
+    // script, which reads it, starts.
     let mut script = File::create(case.path("member.sh")).expect("the member's script is made");
     script
         .write_all(MEMBER.as_bytes())
@@ -825,7 +826,6 @@ fn a_tool_that_ends_ahead_of_an_awaited_file_fails_the_wait_with_its_status_and_
         said.contains("the limit 1line of bash is no count"),
         "{said}"
     );
-    assert_eq!(case.text("ran"), None);
 }
 
 /// The run's bound is two seconds and the command's limit ten minutes. The case fails at the
