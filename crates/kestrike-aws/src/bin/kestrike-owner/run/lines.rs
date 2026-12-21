@@ -6,7 +6,7 @@
 //! descriptor stands behind a handoff that takes a line whole or refuses it without a wait, and the run reads
 //! the handoffs' tallies at its end: an end whose lines were not all taken and written whole says so by its
 //! status. The three signals a write to a descriptor can be answered with are ignored for the process ahead
-//! of the owner lock, by the start, so a refused write fails as a write on every thread.
+//! of every lab word, by the binary's entry, so a refused write fails as a write on every thread.
 
 use std::fs::File;
 use std::io::{self, Write};

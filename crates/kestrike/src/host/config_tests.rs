@@ -995,19 +995,21 @@ fn within_the_deadline(id: &str, body: impl FnOnce()) {
 /// `F_SETSIG` as Linux's `fcntl.h` defines it; the `libc` crate has no constant for it.
 const F_SETSIG: libc::c_int = 10;
 
-/// A write lease on `file`, the one open of its file. A lease names its taker for the signal of its break,
+/// A lease of `kind` on `file`: a write lease (`F_WRLCK`), for which `file` is the one open of its file, or
+/// a read lease (`F_RDLCK`), for which no open of its file is one for writing. A lease names its taker for
+/// the signal of its break,
 /// `SIGIO` unless another is set, whose default action ends the process: the helper sets `SIGURG`, which a
 /// process ignores by default, ahead of the lease, and names no process for it behind the lease. A child
 /// another case starts holds a copy of each descriptor this case closed until the child runs its program, and
 /// the kernel answers `EAGAIN` for that long. `false` where the file system grants no lease: `EINVAL`, or
 /// `EAGAIN` for two seconds.
-fn leased(file: &fs::File) -> bool {
+pub(crate) fn leased(file: &fs::File, kind: libc::c_int) -> bool {
     // SAFETY: `file` keeps the descriptor open, and `F_SETSIG` takes an integer argument.
     let quiet = unsafe { libc::fcntl(file.as_raw_fd(), F_SETSIG, libc::SIGURG) };
     assert_eq!(quiet, 0, "F_SETSIG: {}", io::Error::last_os_error());
     let begun = Instant::now();
     // SAFETY: `file` keeps the descriptor open, and `F_SETLEASE` takes an integer argument.
-    while unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETLEASE, libc::F_WRLCK) } != 0 {
+    while unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETLEASE, kind) } != 0 {
         let error = io::Error::last_os_error();
         match error.raw_os_error() {
             Some(libc::EAGAIN) if begun.elapsed() < Duration::from_secs(2) => {
@@ -1041,7 +1043,7 @@ fn a_file_under_a_lease_is_refused_with_no_wait_for_its_holder() {
         let scratch = Scratch::new("owner-config");
         let valid = scratch.file("owner.conf", VALID.as_bytes(), 0o600);
         let holder = fs::File::open(&valid).unwrap();
-        if !leased(&holder) {
+        if !leased(&holder, libc::F_WRLCK) {
             eprintln!("the lease is passed over: the file system grants no write lease");
             return;
         }
@@ -1077,7 +1079,7 @@ fn a_file_the_rules_refuse_is_refused_by_its_rule_and_keeps_its_lease() {
         for (name, mode, bytes, rule) in refused {
             let path = scratch.file(name, bytes, mode);
             let holder = fs::File::open(&path).unwrap();
-            if !leased(&holder) {
+            if !leased(&holder, libc::F_WRLCK) {
                 eprintln!("the lease is passed over: the file system grants no write lease");
                 return;
             }
@@ -1086,7 +1088,7 @@ fn a_file_the_rules_refuse_is_refused_by_its_rule_and_keeps_its_lease() {
         }
         let given = scratch.file("given.conf", VALID.as_bytes(), 0o600);
         let holder = fs::File::open(&given).unwrap();
-        assert!(leased(&holder));
+        assert!(leased(&holder, libc::F_WRLCK));
         let stranger = user().unwrap() + 1;
         // The owner changes through `holder`, the file's one open and the lease's: the change reaches that
         // file, whatever the name leads to by then, and the path names the file for the reader alone.

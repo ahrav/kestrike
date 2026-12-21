@@ -881,6 +881,13 @@ thread_local! {
 }
 
 #[cfg(test)]
+thread_local! {
+    /// The error that this thread's next read of the watermark at a reset's look ends with, in the place of
+    /// what the read gave.
+    static LOOKED: std::cell::Cell<Option<io::Error>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
 type Headed = (u64, Box<dyn FnOnce()>);
 
 #[cfg(test)]
@@ -1362,17 +1369,22 @@ type Named = (Shard, Host, Namespace);
 /// watermark, writes its bytes back and syncs the file's data and the store directory, so the watermark the
 /// client works under is durable ahead of its first request. A caller that owes a status ahead of its first
 /// store read builds the client behind that status. Behind the store directory's open and ahead of the shard
-/// record's, the call takes the store directory's lock with no wait.
+/// record's, the call takes the store directory's lock with no wait. The call writes the watermark and sets no
+/// signal's action itself, so its process has `SIGXFSZ`, `SIGPIPE` and `SIGTTOU` ignored, or blocked on the
+/// calling thread and left blocked for the thread's life, ahead of the call, as `host::serve` states for the
+/// process of its own entry: the default action of the first two ends the process with the lock held.
 ///
 /// Three functions are refused, each by the borrow the constructor takes: one that drops the lock ahead of
 /// its client, one that calls the constructor a second time while the first client lives, and one that
-/// passes a shared borrow of the lock, under which a second call would compile. The blocks are compiled
+/// passes a shared borrow of the lock, under which a second call would compile. The first two take the
+/// client alone out of the result, so the returned view of the lock is gone at that statement's end and the
+/// borrow that refuses each is the one the client's own types hold. The blocks are compiled
 /// where this item is, under the lab cfg alone, so a run of the documentation's cases without that cfg holds
 /// none of them:
 ///
 /// ```compile_fail,E0505
 /// fn outlives(mut lock: kestrike::bind::OwnerLock, nvme: &kestrike::bind::NvmeBinding) {
-///     let client = kestrike::host::lab::lab_client(&mut lock, nvme);
+///     let (_, client, _) = kestrike::host::lab::lab_client(&mut lock, nvme).unwrap();
 ///     drop(lock);
 ///     drop(client);
 /// }
@@ -1380,7 +1392,7 @@ type Named = (Shard, Host, Namespace);
 ///
 /// ```compile_fail,E0499
 /// fn twice(mut lock: kestrike::bind::OwnerLock, nvme: &kestrike::bind::NvmeBinding) {
-///     let first = kestrike::host::lab::lab_client(&mut lock, nvme);
+///     let (_, first, _) = kestrike::host::lab::lab_client(&mut lock, nvme).unwrap();
 ///     let second = kestrike::host::lab::lab_client(&mut lock, nvme);
 ///     drop(first);
 ///     drop(second);
@@ -1395,9 +1407,13 @@ type Named = (Shard, Host, Namespace);
 ///
 /// Limits of the file store that a lab run's record states, each the store's own and none this
 /// constructor's: a record file or the watermark that is bind-mounted into the store directory is not told
-/// from the directory's own files, since the mount check reads the directory alone; a slot whose writeback
-/// failed can be read back from the page cache as durable by a later descriptor; and a create whose directory
-/// sync failed is followed by exact writes that sync the record's file alone. A lab host's store directory
+/// from the directory's own files, since the mount check reads the directory alone; a slot whose data sync
+/// failed can stay in the page cache as clean pages, so a store value's first read of a record writes the slot
+/// it returns back and syncs the file's data ahead of the return, which relies on the device writing a sector
+/// whole; and behind a create whose directory sync failed, the store value that made it refuses the key's
+/// reads and writes, and one whose create ended ahead of that sync syncs the directory before it settles or
+/// overwrites the record, while a later store value over the directory keeps neither mark, so its exact
+/// writes sync the record's file alone. A lab host's store directory
 /// stands on one file system of the host's own with no mount inside it, and a store request that ended
 /// unknown ends the lab cycle: the next cycle starts with a reset.
 ///
@@ -1578,14 +1594,19 @@ fn reset_order(
 ///   beside its own, loads and holds no mark of the shard, and the first coverage page is one the create
 ///   refuses.
 ///
-/// The look reads and writes nothing: it seeds no watermark, runs no open of a client and creates or bumps
-/// no record. The page is judged as the store's load and the client's check of a page it finds judge it,
-/// through `store`; `watermark` is the device and inode the watermark's name resolved to.
+/// The watermark's own file keeps a refusal where the next open meets it as well: a second link, a file the
+/// load does not take, or one that its mode or its owner closes to the read. A read of the watermark that
+/// fails for another cause tells nothing of what the next open reads, and the reset is refused on it.
+///
+/// The look writes nothing: it seeds no watermark, runs no open of a client and creates or bumps no
+/// record. The page is judged as the session's create takes it, through `store`: the store's open of it
+/// for writing, which writes nothing, its load, and the client's check of a page it finds.
+/// `watermark` is the device and inode the watermark's name resolved to.
 ///
 /// # Errors
 ///
 /// As a line for the operator, with nothing removed: the entry the open refuses the store for, and the
-/// step that lets a reset run.
+/// step that lets a reset run; or the read of the watermark that failed.
 #[cfg(any(test, kestrike_lab))]
 fn unguarded(
     store: &LocalStore,
@@ -1612,23 +1633,37 @@ fn unguarded(
     }
     let shard = Shard::new(SHARD).expect("nonzero shard");
     // Whether the watermark's own file keeps a refusal to the reset's end: a name of it outside what the
-    // plan removes, a file that does not load, or the absent shard's mark.
-    let kept = watermark.is_some_and(|_| {
-        let linked = std::fs::symlink_metadata(store.dir.at("watermark"));
-        let loaded = HeldLog::in_dir(&store.dir).and_then(|log| log.load());
-        linked.is_ok_and(|watermark| watermark.nlink() > 1)
-            || match loaded {
+    // plan removes, a file whose read the next open is refused as well, or the absent shard's mark.
+    let kept = match watermark {
+        None => false,
+        Some(_) => {
+            let linked = std::fs::symlink_metadata(store.dir.at("watermark"))
+                .is_ok_and(|watermark| watermark.nlink() > 1);
+            let loaded = HeldLog::in_dir(&store.dir).and_then(|log| log.load());
+            #[cfg(test)]
+            let loaded = LOOKED.take().map_or(loaded, Err);
+            match loaded.map_err(|error| (error.kind(), error)) {
+                _ if linked => true,
                 Ok(mark) => mark.shard_mark(shard).is_some(),
-                Err(error) => error.kind() != io::ErrorKind::NotFound,
+                Err((io::ErrorKind::NotFound, _)) => false,
+                Err((io::ErrorKind::InvalidData | io::ErrorKind::PermissionDenied, _)) => true,
+                Err((_, error)) => {
+                    return Err(format!(
+                        "soak store: with no shard record a reset reads the watermark ahead of its first removal, and that read failed for a cause that is no refusal of the watermark's file, so nothing is removed; a further reset reads it again: {error}"
+                    ));
+                }
             }
-    });
+        }
+    };
     if kept {
         return Ok(());
     }
     let path = store.path(&Key::Page(shard, 0));
-    let refused = match store.load(&path) {
+    // The page as the session's create takes it: opened for writing, which writes nothing, and loaded.
+    let held = (store.open(&path, true)).and_then(|page| page.as_ref().map(current).transpose());
+    let refused = match held {
         Ok(None) => return Ok(()),
-        Ok(Some(Item { version, value })) => {
+        Ok(Some((_, Item { version, value }))) => {
             let empty =
                 CoveragePage::decode(&value).is_ok_and(|page| page == CoveragePage::default());
             if version == Version::FIRST && empty {
@@ -1636,7 +1671,7 @@ fn unguarded(
             }
             "it is no empty page at its first version".to_owned()
         }
-        Err(error) => format!("the store does not load it: {error}"),
+        Err(error) => format!("the store does not open it for writing and load it: {error}"),
     };
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     Err(format!(
@@ -1644,7 +1679,10 @@ fn unguarded(
     ))
 }
 
-/// Empties the volume's records under the locked state directory, for the start of a lab cycle. In order,
+/// Empties the volume's records under the locked state directory, for the start of a lab cycle. The reset
+/// holds the store directory's lock (DIRECTORY-LOCK) from ahead of its listing to its last sync, as a store
+/// value holds it: over a directory that a store value stands over, in this process or in another, it
+/// refuses with nothing removed. In order,
 /// behind the sync of the state directory that [`store_dir`] makes: a look at each of the two names the next
 /// open reads, the shard record's and the watermark's, in the store directory, by which [`reset_order`]
 /// tells the entry that stands last; the records of the store directory but
@@ -1702,7 +1740,7 @@ fn unguarded(
 /// # Errors
 ///
 /// As text for the caller's operator, each with what stands behind it: the failures of [`store_dir`]; with
-/// nothing removed, the listing's error and an entry of the store directory that cannot be read, is no
+/// nothing removed, a store directory's lock that is not free, the listing's error and an entry of the store directory that cannot be read, is no
 /// regular file or is a file of `kept`, and then the same of the state directory's listing and of its local records; then,
 /// still with nothing removed, a look at the shard record's name or at the watermark's that fails otherwise
 /// than by finding nothing, over a store with no shard record the refusal of a plan that would remove the
@@ -1723,6 +1761,10 @@ pub(crate) fn emptied(lock: &mut OwnerLock, kept: &[((u64, u64), &str)]) -> Resu
         (kept.iter()).find_map(|(file, what)| (*file == entry).then_some(*what))
     };
     let (dir, owner) = store_dir(lock)?;
+    // DIRECTORY-LOCK: the reset is the directory's one store value from here to its last sync.
+    let store = LocalStore::over(dir.clone(), owner).map_err(|error| {
+        format!("soak store: the store directory's lock is not free for a reset, and nothing is removed: {error}")
+    })?;
     let mut names = dir.names().map_err(|error| {
         format!("soak store: the store directory cannot be listed, and nothing is removed: {error}")
     })?;
@@ -1793,9 +1835,6 @@ pub(crate) fn emptied(lock: &mut OwnerLock, kept: &[((u64, u64), &str)]) -> Resu
     let shard = resolved(&format!("shard-{SHARD}"))?;
     let watermark = resolved("watermark")?;
     if shard.is_none() {
-        let store = LocalStore::over(dir.clone(), owner).map_err(|error| {
-            format!("soak store: the store directory's lock is not free for a reset's read of it, and nothing is removed: {error}")
-        })?;
         unguarded(&store, watermark, (&names[..], &listed[..]), &recorded)?;
     }
     reset_order(&mut names, &listed, shard, watermark)?;

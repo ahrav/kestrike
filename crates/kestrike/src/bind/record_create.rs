@@ -1,13 +1,17 @@
 //! The record writer's create-only form: a record write that takes its record's name only where the name
 //! links nothing and replaces no entry, for a caller that writes a record only when it is absent. It takes
 //! every step of the replacing write ([`Mappings::write_kept`], [`Mappings::write_bytes_in`]) through the
-//! writer's shared body ([`Mappings::published_in`]) and differs in its publication alone: ahead of the
-//! rename it holds the staging file to the mode a record's reader asks, and the rename is
+//! writer's shared body ([`Mappings::published_in`]), which it asks for the private mode as
+//! [`Mappings::write_private`] does, and differs in its publication alone: ahead of
+//! the rename it holds the staging file to the mode a record's reader asks, and the rename is
 //! [`HeldDirectory::rename_noreplace`].
 //!
-//! - PUBLISHED-PRIVATE: a file this form publishes has mode 0600 when its name first links it. The shared
+//! - PUBLISHED-PRIVATE: a file this form publishes has mode 0600 when its name first links it, and the
+//!   staging file's sync follows the change to that mode. The shared
 //!   body asks that mode at the staging file's creation, and the creation gives what the process's mask
-//!   and the directory's default access rules leave of it. So the publication opens the staging entry with
+//!   and the directory's default access rules leave of it. So the shared body, asked for the private mode,
+//!   sets 0600 through the descriptor that created the staging file, ahead of the write and of the file's
+//!   sync; and the publication opens the staging entry with
 //!   no link followed, sets a regular file there to 0600 through that descriptor and reads the mode back,
 //!   and renames only behind a mode that reads 0600; where it cannot, the write ends with that error ahead
 //!   of the rename, and nothing is published.
@@ -53,15 +57,16 @@ impl std::fmt::Display for Taken {
 impl std::error::Error for Taken {}
 
 impl Mappings {
-    /// Writes `bytes` at `path` only where its name links nothing: the staging file, the write, the file
-    /// sync and the match of [`write_kept`](Self::write_kept), published with mode 0600 (PUBLISHED-PRIVATE)
+    /// Writes `bytes` at `path` only where its name links nothing: the staging file, its mode set to 0600
+    /// through the descriptor that created it, the write, the file
+    /// sync and the match of [`write_private`](Self::write_private), published with mode 0600 (PUBLISHED-PRIVATE)
     /// by a rename that leaves a standing
     /// entry ([`HeldDirectory::rename_noreplace`]), with the look at the record's name and the directory sync
     /// behind it. It replaces no entry and has no replacing fallback.
     ///
     /// # Errors
     ///
-    /// The errors of [`write_kept`](Self::write_kept), and ahead of the rename those of the staging file's
+    /// The errors of [`write_private`](Self::write_private), and ahead of the rename those of the staging file's
     /// change of mode ([`closed`]), with no rename made. Where the record's name links an entry at the
     /// publication, a file, a link or a directory, whether it stood before the call or took the name during
     /// it, the write refuses with an error that carries [`Taken`]: that entry stands as it stood, and the
@@ -73,7 +78,7 @@ impl Mappings {
         let (parent, name) = HeldDirectory::split(path)?;
         check_record_name(name)?;
         let directory = HeldDirectory::open(parent)?;
-        let file = Self::published_in(&directory, name, bytes, false, None, left_standing)?;
+        let file = Self::published_in(&directory, name, bytes, true, None, left_standing)?;
         let installed = directory.links(name, &file);
         let synced = Self::synced(step(RecordStep::DirectoryOpen, move || {
             directory.readable()
@@ -89,7 +94,7 @@ impl Mappings {
         name: &OsStr,
         bytes: &[u8],
     ) -> io::Result<()> {
-        let file = Self::published_in(directory, name, bytes, false, None, left_standing)?;
+        let file = Self::published_in(directory, name, bytes, true, None, left_standing)?;
         let installed = directory.links(name, &file);
         Self::confirmed(installed, Self::sync_in(directory))
     }
@@ -113,16 +118,16 @@ const PRIVATE: u32 = 0o600;
 
 /// PUBLISHED-PRIVATE: sets the staging file `staging` of `directory` to [`PRIVATE`] through a descriptor of
 /// it and reads the mode back. The descriptor is opened by the staging name with no link followed, for
-/// reading and, where the mode the creation left withholds that from its owner, for writing: a change of
+/// reading and, where the entry's mode withholds that from its owner, for writing: a change of
 /// mode needs a descriptor that names an open file, and the shared body keeps the one it created the file
-/// through. The shared body matched the staging name to the file it wrote just ahead of this call, and the
+/// through, by which it set this mode ahead of the file's sync. The shared body matched the staging name to the file it wrote just ahead of this call, and the
 /// caller's look behind the rename holds the record's name to that file, so an entry that the directory's
 /// user or root exchanged under the staging name between the two is closed to group and others here and
 /// then refused there.
 ///
 /// # Errors
 ///
-/// The open's error, a mode the creation left with neither bit for its owner among its causes;
+/// The open's error, an entry whose mode has neither bit for its owner among its causes;
 /// `InvalidData` for an entry that is no regular file, whose mode stays as it is; the error of the change of
 /// mode or of the read behind it; and `PermissionDenied` for a mode that does not read back as [`PRIVATE`],
 /// as on a file system that takes no mode.
