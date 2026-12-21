@@ -1960,19 +1960,25 @@ The rule reads text, and these pass it. Each stays the reviewer's, as
   `exec` of such a path in a comment of a script's text, and a constant that the reader cannot
   place. A start by a constant is refused where a constant of any scope of the source under that
   name holds the interpreter's name, unless a path of module words places the constant and the
-  module it reaches tells the name another program's: a name that only matches by its spelling
-  can add a finding and takes none away. The path opens with `self`, with `super` words or with
-  a module's name, and goes on by modules' names. A word names a module where the module it is
-  looked up in holds one `mod` block of that name at its own depth, no `use` there brings the
-  word or every name, and the source spells the word nowhere but behind `mod` or beside `::`,
-  two colons and no third behind it. A
-  `use` brings the last word of each of its paths, every name by a `*` and by braces that no
-  word stands ahead of, and by a `self` in braces the word ahead of them; a `mod` with no block
+  module it reaches tells the name another program's: only a placed path lets a start pass, and
+  a name that matches by its spelling alone can only add a finding. The path opens with `self`,
+  with `super` words or with a module's name, goes on by modules' names and holds no generic
+  list. A word names a module where the module it is looked up in holds one `mod` block of that
+  name at its own depth, a plain item whose block does not open with `#`; no `use` there brings
+  the word or every name; the word holds no byte above 127; and the source spells the word
+  nowhere but behind `mod` or beside `::`, two colons and no third behind it. An item is plain
+  where the source's start or a `;`, a `{` or a `}` stands ahead of it, behind a `pub` where one
+  stands, so an attribute or a `pub(..)` ahead of it leaves it out. A `use` brings the last word
+  of each of its paths, every name by a `*`, by braces that no word stands ahead of and by a
+  `self` behind `::`, and by a `self` in braces the word ahead of them; a `mod` with no block
   counts as bringing its name. The module reached tells the name where no `use` there brings it
-  and each constant of the name there is a `const` at the module's own depth whose value is one
-  string literal with no backslash that is not the interpreter's. So a bare name, `Self`,
-  `crate` and a type's word are refused where any constant of the source under that name holds
-  the interpreter's name; a source that meets that renames one of the two. The tool `measurement-frame` holds one such start: `python_declarations` of
+  and each constant of the name there is a plain `const` at the module's own depth whose type
+  holds no `!` and whose value is one string literal with no backslash that is not the
+  interpreter's. A source that holds `r#mod` or `macro_rules` places nothing, and the reader
+  reads no macro: a start inside a macro's call, and a module, a constant or an import that a
+  macro's call or an attribute writes, are read as the pieces the source holds. So a bare name,
+  `Self`, `crate` and a type's word are refused where any constant of the source under that
+  name holds the interpreter's name; a source that meets that renames one of the two. The tool `measurement-frame` holds one such start: `python_declarations` of
   `crates/kestrike-tools/src/measurement_frame/declarations.rs` starts the path a lookup gives for the
   name `Sources` holds, for an anchor whose path ends in `.py`. The built tool ends that start at
   once: the `Sources` it makes name no Python command, and it refuses such an anchor with

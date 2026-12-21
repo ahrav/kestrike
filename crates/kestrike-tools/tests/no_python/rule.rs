@@ -1144,6 +1144,99 @@ fn run() {
 }
 "#;
     assert_eq!(launched(kept), ["    Command::new(vcs::PROGRAM);"]);
+    // Eight more starts that no path of plain module words reaches: a path with a generic
+    // list, a constant and a module behind an attribute, a raw `mod` that is a type's name, a
+    // `self` behind `::` in a `use`, a macro in a constant's type, a start in a macro's text,
+    // and a module whose name a type parameter spells in other bytes.
+    let listed = r#"#[cfg(any())]
+mod Option { pub const P: &str = "git"; }
+trait Tr { const P: &'static str = "python3"; }
+impl Tr for std::option::Option<()> {}
+fn f() { std::process::Command::new(Option::<()>::P); }
+"#;
+    assert_eq!(
+        launched(listed),
+        ["fn f() { std::process::Command::new(Option::<()>::P); }"]
+    );
+    let rewritten = r#"const P: &str = "python3";
+mod m {
+    #[a::replace]
+    pub const P: &str = "git";
+}
+fn f() { std::process::Command::new(m::P); }
+"#;
+    assert_eq!(
+        launched(rewritten),
+        ["fn f() { std::process::Command::new(m::P); }"]
+    );
+    let disabled = r#"#[cfg(any())]
+mod String { pub const P: &str = "git"; }
+trait Tr { const P: &'static str; }
+impl Tr for std::string::String { const P: &'static str = "python3"; }
+fn f() { std::process::Command::new(String::P); }
+"#;
+    assert_eq!(
+        launched(disabled),
+        ["fn f() { std::process::Command::new(String::P); }"]
+    );
+    let raw = r#"const P: &str = "python3";
+struct r#mod;
+impl r#mod where Self: Sized {
+    const P: &'static str = "git";
+    fn f() { std::process::Command::new(self::P); }
+}
+"#;
+    assert_eq!(
+        launched(raw),
+        ["    fn f() { std::process::Command::new(self::P); }"]
+    );
+    let inward = r#"mod fixture {
+    pub mod tool {
+        pub const PROGRAM: &str = "python3";
+    }
+}
+
+mod tool {
+    pub const PROGRAM: &str = "git";
+}
+
+fn run() {
+    use crate::fixture::{tool::self};
+    Command::new(tool::PROGRAM);
+}
+"#;
+    assert_eq!(launched(inward), ["    Command::new(tool::PROGRAM);"]);
+    let typed = r#"const P: &str = "python3";
+mod m { pub const P: ty!(= "git";) = super::P; }
+fn f() { std::process::Command::new(m::P); }
+"#;
+    assert_eq!(
+        launched(typed),
+        ["fn f() { std::process::Command::new(m::P); }"]
+    );
+    let written = r#"const P: &str = "git";
+macro_rules! make { () => { mod k { fn f() { std::process::Command::new(super::P); } } } }
+mod m {
+    const P: &str = "python3";
+    make!();
+}
+"#;
+    assert_eq!(
+        launched(written),
+        [
+            "macro_rules! make { () => { mod k { fn f() { std::process::Command::new(super::P); } } \
+             } }"
+        ]
+    );
+    // The module's name is U+00E9, and the parameter spells it as U+0065 U+0301, which the
+    // compiler reads as the same name: the path's word is the parameter.
+    let wide = "mod \u{e9} { pub const P: &str = \"git\"; }\ntrait Tr { const P: &'static str; \
+                }\nstruct Py;\nimpl Tr for Py { const P: &'static str = \"python3\"; }\nfn \
+                f<e\u{301}: Tr>() { std::process::Command::new(\u{e9}::P); }\n";
+    assert_eq!(
+        launched(wide),
+        ["fn f<e\u{301}: Tr>() { std::process::Command::new(\u{e9}::P); }"]
+    );
 }
 
 /// A fault shows a line within a bound and counts the bytes it leaves out. The line holds 31

@@ -450,6 +450,13 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
     let mut brought: Vec<(usize, &[u8])> = Vec::new();
     let mut sites = BTreeMap::new();
     let mut named = BTreeSet::new();
+    // Whether the item whose keyword stands at `index` is plain: ahead of it, behind a `pub`
+    // where one stands, the source opens or a `;`, a `{` or a `}` stands, and so no attribute,
+    // which can disable or rewrite the item, and no `pub(..)`.
+    let edge = |index: usize| {
+        let ahead = index - usize::from(index > 0 && at(index - 1) == Some(Piece::Word(b"pub")));
+        ahead == 0 || matches!(at(ahead - 1), Some(Piece::Mark(b';' | b'{' | b'}')))
+    };
     for (index, (offset, piece)) in pieces.iter().enumerate() {
         let (level, scope) = open.last().copied().unwrap_or_default();
         match piece {
@@ -471,7 +478,10 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
             Piece::Mark(b';') => brought.extend(opening.take().map(|(name, _)| (scope, name))),
             Piece::Word(b"mod") => {
                 if let Some(Piece::Word(name)) = at(index + 1) {
-                    opening = Some((name, braces > level));
+                    // A module below its scope's own depth, one that is no plain item and one
+                    // whose block opens with a `#` are no module that a path's word names.
+                    let deep = braces > level || !edge(index) || mark(index + 3, b'#');
+                    opening = Some((name, deep));
                 }
             }
             Piece::Word(b"Command") => drop(sites.insert(index, scope)),
@@ -494,6 +504,9 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
                         Piece::Mark(b'}') => drop(groups.pop()),
                         Piece::Word(b"self") if ends => {
                             brought.extend(groups.last().map(|group| (scope, *group)));
+                            if mark(ahead - 1, b':') {
+                                brought.push((scope, b"*"));
+                            }
                         }
                         Piece::Word(word) if ends => brought.push((scope, *word)),
                         Piece::Word(word) => last = *word,
@@ -531,7 +544,11 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
                 let literal = text(value).filter(|_| mark(value + 1, b';'));
                 let python = literal.is_some_and(program);
                 let plain = literal.is_some_and(|text| !program(text) && !text.contains(&b'\\'));
-                let tells = *kind == b"const" && braces == level && plain;
+                // A `!` between the name and the `=` is a macro's in the type, which can hold
+                // an `=` of its own.
+                let typed = &pieces[name..name + equals];
+                let banged = typed.iter().any(|(_, piece)| *piece == Piece::Mark(b'!'));
+                let tells = *kind == b"const" && braces == level && plain && edge(index) && !banged;
                 declared.push((scope, constant, python, tells));
                 if python && literal.is_some_and(|path| path.starts_with(b"/")) {
                     named.insert(pieces[value].0);
@@ -601,7 +618,9 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
             let names = |at: &usize| opened[*at].0 == from && opened[*at].1 == word;
             let mut found = (1..opened.len()).filter(names);
             match (found.next(), found.next()) {
-                (Some(at), None) if !opened[at].2 && !brings(from, word) && pathed(word) => {
+                (Some(at), None)
+                    if !opened[at].2 && !brings(from, word) && pathed(word) && word.is_ascii() =>
+                {
                     Some(at)
                 }
                 _ => None,
@@ -628,7 +647,11 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
         };
         let anywhere =
             |(_, constant, python, _): &(usize, &[u8], bool, bool)| *constant == name && *python;
-        declared.iter().any(anywhere) && !reached.as_ref().is_some_and(named)
+        // A source that holds `r#mod`, which the pieces read as the word that opens a module,
+        // or `macro_rules`, whose text stands in another module than its call, places nothing.
+        let holds = |word: &[u8]| found(held, word[0], |at| held[at..].starts_with(word));
+        let placed = || !holds(b"r#mod") && !holds(b"macro_rules");
+        declared.iter().any(anywhere) && !(reached.as_ref().is_some_and(named) && placed())
     };
     for index in 0..pieces.len() {
         if at(index) != Some(Piece::Word(b"Command")) {
@@ -651,13 +674,20 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
         // A path may lead to a constant, as `Self::NAME` and `Runner::<u8>::NAME` do: its last
         // word names the constant and the words ahead of it the constant's scope.
         let mut path = Vec::new();
+        let mut listed = false;
         while let Some(Piece::Word(word)) = at(given) {
             let behind = generics(given + 1);
             if !(mark(behind, b':') && mark(behind + 1, b':')) {
                 break;
             }
+            listed |= behind != given + 1;
             path.push(word);
             given = behind + 2;
+        }
+        // A path with a generic list behind one of its words is a type's, and counts as a
+        // bare name.
+        if listed {
+            path.clear();
         }
         let site = sites.get(&index).copied().unwrap_or_default();
         let started = match at(given) {
