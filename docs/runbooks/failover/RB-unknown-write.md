@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 13 |
+| Revision | 14 |
 | Status | DRAFT |
 | Outcome | The operator knows which tenure the shard record names, and the writer reaches the step that record decides: its same-host restart when its next incarnation reads its volume active and itself owner at `E > 0`, or its standby wait on that volume when it still reads the predecessor owner and itself standby after a takeover write; after a transfer write the target that reads itself owner on the active volume reaches its restart on rerun, or the withdrawn owner's transfer calls for one rerun if a view issued after the unknown outcome still names its tenure (the next incarnation reads its role again); a fresh acquisition's unknown bump on a shard record of shared reach is handed to [RB-retirement](RB-retirement.md) while its request covers the record's tenure; on a shard record of single reach (`Reach::Instance` or `Reach::Attached`) it opens no retirement, and the writer reaches its fresh acquisition again on a rerun as owner of the active volume at `E = 0`, continues a fresh acquisition on its own acknowledged bump to `E = 1` while that incarnation runs, or reaches its same-host restart on a new incarnation as owner of the active volume at `E > 0`; where step 3 cannot compare the held bump, the recorded owner's entry passes step 4's serving check; or step 3 records its later-tenure deviation and stops, or the procedure stops at the indicated handoff or escalation, including the [recovery blocker procedure](RB-blocker.md). No write is retried. |
 | Applies to / excludes | A restart's attempt bump, a takeover's compare-and-swap, a fresh first acquisition's writes or a planned transfer write whose store reply was lost or timed out. Excludes a write the store refused (see [RB-hold-store](RB-blocker.md#a-restart-held-on-a-store-error)). |
@@ -68,6 +68,97 @@ of step 4, and read the absence of this alarm as no evidence that no restart is 
 
 So the operator's job is to read, confirm that the record decides, and not to write.
 
+### Capturing a shard-record read
+
+Every read of the shard record in this runbook is one capture: step 1's two reads, a read that step 2 repeats
+and each read of step 4's watch. A capture makes one strongly consistent request and saves its whole typed reply
+once, with the times of its issue and of its reply. The commands of
+[reading a store record](README.md#reading-a-store-record) keep no reply, and a second request is another
+observation, so this runbook reads by the two forms below, in bash. Run both in one directory kept for this
+procedure's evidence. Enter a form whole, then type or paste its one line where it waits.
+
+The capture takes the key `shard#<shard>`:
+
+```bash
+(
+  LC_ALL=C; shopt -u nocasematch; umask 077; set -C
+  unset -v pk probe refusal expected issued replied base &&
+    IFS= read -r pk || { echo 'key refused'; exit 2; }
+  probe=0; refusal=$(printf x | kestrike-record "$pk" 2>&1) || probe=$?
+  expected="kestrike-record: the 1 bytes do not decode as the record of $pk"
+  case $probe in
+    1) [ "$refusal" = "$expected: Length" ] || { echo 'no decoder'; exit 2; };;
+    0|2) echo 'key refused'; exit 2;; *) echo 'no decoder'; exit 2;;
+  esac
+  [[ $pk == shard#* ]] || { echo 'key refused'; exit 2; }
+  issued=$(date -u +%Y%m%dT%H%M%S.%NZ) && base=shard-${pk#shard#}.$issued &&
+    : > "$base.reply" || { echo 'read failed'; exit 2; }
+  echo "pk: $pk"; echo "issued: $issued"; echo "saved: $base"
+  AWS_IGNORE_CONFIGURED_ENDPOINT_URLS=true command aws dynamodb \
+      get-item --profile {store_read_profile} --region {region} --table-name {store_table} \
+      --consistent-read --key "{\"pk\":{\"S\":\"$pk\"}}" \
+      --return-consumed-capacity TOTAL --output json >> "$base.reply" ||
+    { echo 'read failed'; exit 2; }
+  replied=$(date -u +%Y%m%dT%H%M%S.%NZ) &&
+    printf 'pk: %s\nissued: %s\nreplied: %s\n' "$pk" "$issued" "$replied" \
+      > "$base.read" || { echo 'read failed'; exit 2; }
+  echo "replied: $replied"
+)
+```
+
+The capture makes the decoder's key check as the store read does and prints `pk:` with the key it read,
+`issued:` and `saved:` with the name it saves under. It then makes the one request and prints `replied:`. The
+reply's bytes stand in `<name>.reply` as they came, and the key with the two times in `<name>.read`. The capture
+creates both files new, writes each once and refuses a name that exists. `key refused` and `no decoder` end it
+ahead of the request, as in the store read. `read failed` leaves the record unread: the request failed, or a
+file could not be created or written, which the message on standard error names; what the request printed stays
+in `<name>.reply`. The request asks for the consumed capacity and for JSON output, so a reply that holds no item
+is still a JSON object, and an empty output is no reply.
+
+The check takes the name the capture printed and makes no request:
+
+```bash
+(
+  LC_ALL=C; shopt -u nocasematch
+  unset -v base pk ver val fields s &&
+    IFS= read -r base || { echo 'no capture'; exit 2; }
+  pk=$(sed -n '1s/^pk: //p' "$base.read") && [ -n "$pk" ] ||
+    { echo 'no capture'; exit 2; }
+  jq -e -s 'length == 1 and (.[0] | type == "object"
+      and (.ConsumedCapacity | type == "object"))' "$base.reply" > /dev/null ||
+    { echo 'item unreadable'; exit 2; }
+  jq -e 'has("Item")' "$base.reply" > /dev/null ||
+    { echo "no item: $pk"; exit 2; }
+  jq -e --arg pk "$pk" '.Item | type == "object"
+      and (.pk | type == "object" and keys == ["S"] and .S == $pk)
+      and (.ver | type == "object" and keys == ["N"] and (.N | type == "string"
+        and test("^[1-9][0-9]{0,19}$")
+        and (length < 20 or . <= "18446744073709551615")))
+      and (.val | type == "object" and keys == ["B"] and (.B | type == "string"
+        and test("^[A-Za-z0-9+/]+={0,2}$")))
+      and (.wid | type == "object" and keys == ["B"] and (.B | type == "string"
+        and test("^[A-Za-z0-9+/]{21}[AQgw]==$")))' "$base.reply" > /dev/null ||
+    { echo 'item unreadable'; exit 2; }
+  ver=$(jq -r '.Item.ver.N' "$base.reply") &&
+    val=$(jq -r '.Item.val.B' "$base.reply") &&
+    printf '%s' "$val" | base64 -d > /dev/null ||
+    { echo 'item unreadable'; exit 2; }
+  cat "$base.read"; echo "ver: $ver"; set -o pipefail
+  fields=$(printf '%s' "$val" | base64 -d | kestrike-record "$pk") ||
+    { s=$?; echo "val: $val"; exit "$s"; }
+  printf '%s\n' "$fields"
+)
+```
+
+The check reads the key from `<name>.read` and the reply from `<name>.reply`. `no capture` means the name holds
+no saved key. `item unreadable` means the saved reply is not one JSON object with its consumed capacity, or its
+item fails step 2's envelope check. `no item:` and the key is a reading: the reply holds its consumed capacity
+and no item. Each of the three ends with exit 2 and decodes nothing. Behind the envelope check the commands
+print the saved key and times and `ver:`, then the decoder's lines for the saved `val`. Where the decoder
+refuses the value they print the `val:` line and end with the decoder's status, as the store read does. Compare
+the decoder's `key:` line with the key of the capture. Versions compare as numbers by the `ver:` lines, and
+values at equal versions as bytes by the `Item.val.B` strings of the two saved replies.
+
 ### Step 1: Identify the write
 
 - **Effect:** READ-ONLY
@@ -79,9 +170,9 @@ So the operator's job is to read, confirm that the record decides, and not to wr
   the volume (`entries.volume`), and its report names the writer host.
 - **Action:** this step reads the record, then the report entry, then the record again. First read the record
   of the shard that the alarm's series names (for the blocker, the shard its row names; for a planned transfer
-  seen in a report entry with no alarm, `entries.shard` of that entry), strongly consistent, by the command of
-  [reading a store record](README.md#reading-a-store-record) with the key `shard#<shard>`. Save the item raw,
-  with its `ver` and the time of the read, before any other read or act; step 2 decodes it. Then read the host
+  seen in a report entry with no alarm, `entries.shard` of that entry), strongly consistent, by
+  [the capture](#capturing-a-shard-record-read) with the key `shard#<shard>`. It saves the whole typed reply once,
+  with the times of its issue and of its reply, before any other read or act; step 2 checks and decodes the saved reply. Then read the host
   report entry of that series ([reading a host report](README.md#reading-a-host-report)). For the blocker the
   series is the owner's host and the active volume that the decoded record names: read that entry after step
   2's decode.
@@ -98,8 +189,8 @@ So the operator's job is to read, confirm that the record decides, and not to wr
   or status under the same operation apart as well. If the readable report omits the entry, record its absence
   and keep the opening entry. For the order of record reads on this path, the completed lookup then counts as
   the initial entry read. Behind the entry's read,
-  read the record again, strongly consistent, and save that
-  item as well, whatever time the report states: that time is the later of its writer's best-effort
+  read the record again, strongly consistent, by a capture of its own, which saves that
+  reply as well, whatever time the report states: that time is the later of its writer's best-effort
   wall-clock reading and its previous stamp in this boot and does not
   order against the time of the operator's read. The reread follows the entry read; where the opening evidence
   or the entry showed this write's unknown reply, it follows that observation. A record read issued before the unknown reply is no
@@ -161,7 +252,7 @@ So the operator's job is to read, confirm that the record decides, and not to wr
   read is not retried. On the blocker path make one new lookup for each replacement that changes the selection
   as stated in the Action.
 - **Rollback or roll-forward:** none; nothing changed.
-- **Evidence:** the shard record's raw item with its `ver` and the time of its read, for each read of it, then,
+- **Evidence:** the shard record's raw item with its `ver` and the time of its read, for each read of it, as its capture saved them in `<name>.reply` and `<name>.read`, then,
   where the entry was read, the report entry's fields, its report's sequence number and the time its report states.
   Keep the operator's time and event order for the opening observation, each entry read and each store request's
   issue and any reply received, including repeats. Link each saved reply to its request. Identify which observation,
@@ -178,12 +269,12 @@ So the operator's job is to read, confirm that the record decides, and not to wr
 - **Precondition:** step 1 named the shard and saved the item of each read of its record.
 - **Target proof:** the item key is `shard#<shard>` (`storage/store/dynamo.rs`, `fn text`), the shard of
   step 1.
-- **Action:** decode each item that step 1 saved, as [reading a store record](README.md#reading-a-store-record)
-  states, with `kestrike-record 'shard#<shard>'`, which prints the record's `(g, owner, E)` in its `generation:`,
+- **Action:** check and decode each reply that step 1 saved, by [the check of a capture](#capturing-a-shard-record-read),
+  which runs on the saved reply and makes no request. It makes the envelope check below and decodes the saved `val` with `kestrike-record 'shard#<shard>'` ([reading a store record](README.md#reading-a-store-record) states the decoder's lines and its build), which prints the record's `(g, owner, E)` in its `generation:`,
   `owner:` and `attempts:` lines and its standby in its `standby:` line.
   Step 1 made the first read of the record, so this step makes no first read. It decodes each saved item, not the last alone: step 1's comparison of
   generation and attempt count needs the decode of the earlier item and of the later one.
-  On every shard-record read, including step 4's watch, check the item before using a version or decoding a value.
+  On every shard-record read, including step 4's watch, check the item before using a version or decoding a value: each such read is a capture, and the check of the capture makes this check on the saved reply.
   Each of these attributes must have its one indicated tag with a string value: `pk` (S) equal to the requested key,
   `ver` (N) a positive u64 in canonical decimal, and `val` and `wid` (B) in standard base64, decoding to at most
   400 KiB and exactly 16 bytes respectively. Compare versions as numbers and values at equal versions as bytes.
@@ -201,8 +292,8 @@ So the operator's job is to read, confirm that the record decides, and not to wr
   The final record read behind step 1's initial entry read decides the tenure if it was issued after this write's
   unknown reply, its item is usable and decodes, and the comparisons pass. An earlier item decides none; for the
   blocker, the decode of the first item chooses the entry that step 1 reads. A read this step repeats (Retry or
-  reconcile) is the same strongly consistent read. Save a usable item raw with its read time and `ver`. If the reply
-  holds no usable item, save it as it came with the read time and any `ver`, and take this step's Deviation. A usable
+  reconcile) is the same strongly consistent read, made by a capture of its own. The capture saves a usable item raw with its read time and `ver`. If the reply
+  holds no usable item, the capture saves it as it came with the read time and any `ver`: take this step's Deviation. A usable
   item, once decoded, decides in place of the previous item if the read follows step 1's initial entry read, was
   issued after this write's unknown reply, and the comparisons pass. For a transfer first seen in a report, both entry-read
   conditions above use completion of the initial lookup in the writer's readable report if it omitted the entry.
