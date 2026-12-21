@@ -1842,8 +1842,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         for create in self.creates.values_mut() {
             create.stamp(now_us);
         }
+        let tick_us = self.bounds.config().tick_us;
         for fencing in self.fences.values_mut() {
-            fencing.stamp(now_us);
+            fencing.stamp(now_us, tick_us);
         }
         for (_, sent) in self.deposing.values_mut() {
             sent.returned_us.get_or_insert(now_us.max(sent.at_us));

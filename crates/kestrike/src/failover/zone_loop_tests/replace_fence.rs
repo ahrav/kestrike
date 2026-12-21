@@ -3443,3 +3443,32 @@ fn a_hold_latched_inside_the_fence_s_detach_batch_stops_the_rest_of_the_batch() 
     assert_eq!(fenced.detaches.len(), 1, "{:?}", fenced.detaches);
     assert!(!flipped(&cell, &lost));
 }
+
+#[test]
+fn a_version_moved_ahead_of_the_step_s_read_takes_its_origin_from_the_next_survey() {
+    let Fenced { mut cell, lost, .. } = fenced_zone();
+    kept(&mut cell);
+    let survey = cell.survey();
+    let mut other = super::super::actuate::reconciler_client(cell.store());
+    let read = other
+        .read::<crate::failover::records::ShardRecord>(Key::Shard(shard(1)))
+        .unwrap();
+    other.replace(&read, *read.value()).unwrap();
+    cell.actuate(&survey);
+    cell.after_actuate();
+    assert_eq!(cell.zone.fence_kept(shard(1)), None);
+    let next = cell.now_us;
+    let survey = cell.survey();
+    assert!(
+        cell.zone.fence_origin(shard(1)).unwrap() >= next + TICK_US,
+        "the origin stands behind the survey after the step that read the move"
+    );
+    cell.actuate(&survey);
+    cell.after_actuate();
+    let turns = turns_to_flip(&mut cell, &lost);
+    let flip_at = turns.last().unwrap().at;
+    assert!(
+        flip_at >= next + TICK_US + 2 * SETTLE_US,
+        "{flip_at} {next}"
+    );
+}

@@ -113,6 +113,7 @@ pub(crate) struct Fencing {
     origin: u64,
     inherited: bool,
     restarted: bool,
+    pending: bool,
 }
 
 impl Fencing {
@@ -127,6 +128,7 @@ impl Fencing {
             origin: made_us,
             inherited,
             restarted: false,
+            pending: false,
         }
     }
 
@@ -159,7 +161,10 @@ impl Fencing {
         from.is_some_and(|from| at.saturating_sub(from) >= fence_us)
     }
 
-    pub(super) fn stamp(&mut self, now_us: u64) {
+    pub(super) fn stamp(&mut self, now_us: u64, tick_us: u64) {
+        if std::mem::take(&mut self.pending) {
+            self.origin = self.origin.max(now_us.saturating_add(tick_us));
+        }
         if let Some(last) = &mut self.last {
             let returned = *last.returned_us.get_or_insert(now_us.max(last.at_us));
             self.from_us.get_or_insert(returned);
@@ -925,6 +930,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             *fencing = fencing.renewed(witness, made, inherited);
             if moved {
                 fencing.origin = fencing.origin.max(made.max(floor));
+                fencing.pending = true;
             }
             fencing.restarted = fencing.from_us.is_some();
         }
@@ -1017,6 +1023,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let Some(fencing) = self.fences.get_mut(&shard) else {
             return Fenced::Stop(Verdict::Wait(Reason::Moved));
         };
+        if fencing.pending {
+            return Fenced::Stop(settling);
+        }
         fencing.origin = fencing.origin.max(requested);
         let requested = fencing.origin;
         if at.saturating_sub(requested) < settle_us {
@@ -1167,6 +1176,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         {
             fencing.origin = fencing.origin.max(made.max(floor));
             fencing.kept = None;
+            fencing.pending = true;
         }
     }
 
