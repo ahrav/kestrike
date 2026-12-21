@@ -1588,6 +1588,128 @@ fn the_loop_ends_no_attach_of_a_volume_whose_record_names_another_shard() {
     assert!(detaches(&cell).is_empty());
 }
 
+/// Each `End`, `Detach` and `ReleaseAttach` of `host` that the loop runs through `ticks` ticks, with its verdict.
+fn reclaim_steps(cell: &mut Cell, host: Host, ticks: usize) -> Vec<(Step, Verdict)> {
+    let mut seen = Vec::new();
+    for _ in 0..ticks {
+        let (_, outcomes) = cell.tick();
+        let named = (outcomes.into_iter()).filter(|outcome| host_of(&outcome.step) == Some(host));
+        seen.extend(named.map(|outcome| (outcome.step, outcome.verdict)));
+    }
+    seen
+}
+
+/// HOLD-UNDER-NAMED-SHARD at the plan's end of a retiring and of a lost host's attach. A third host holds a live,
+/// enrolled attach of the shard's volume outside the owner and standby roles, and then drains or is lost. With no
+/// name on the volume record, as a shard's first volume has it, and with the shard's own, the loop ends the entry
+/// and requests the detach of its instance. Where the record names another shard, the loop runs no `End`, no
+/// `Detach` and no `ReleaseAttach` of the host through thirty ticks: the entry stays live, the volume record
+/// takes no write and the provider no detach.
+#[test]
+fn the_loop_ends_no_attach_of_a_retiring_or_a_lost_host_on_a_volume_whose_record_names_another_shard()
+ {
+    for lost in [false, true] {
+        for named in [None, Some(shard(1)), Some(shard(2))] {
+            let mut cell = Cell::new(6, 1);
+            cell.run_until(40, |cell| cell.shard(1).standby.is_some());
+            let third = attach_third(&mut cell);
+            assert!(cell.volume(1).enrolled(third).is_some());
+            plant_volume(&cell, 1, |held| held.shard = named);
+            match lost {
+                true => cell.lose(third.get()),
+                false => cell.drain(third),
+            }
+            let held = cell.volume(1);
+            let steps = reclaim_steps(&mut cell, third, 30);
+            let entry = cell.volume(1).latest(third).map(|(_, event)| event.kind);
+            if named == Some(shard(2)) {
+                assert!(steps.is_empty(), "lost {lost}: {steps:?}");
+                assert_eq!(cell.volume(1), held, "lost {lost}: no volume write");
+                assert_eq!(entry, Some(EventKind::Attach), "lost {lost}");
+                assert!(detaches(&cell).is_empty(), "lost {lost}");
+            } else {
+                assert_eq!(
+                    entry,
+                    Some(EventKind::Ended),
+                    "lost {lost}, naming {named:?}"
+                );
+                assert_eq!(
+                    detaches(&cell),
+                    [instance(third.get())],
+                    "lost {lost}, naming {named:?}"
+                );
+            }
+        }
+    }
+}
+
+/// HOLD-UNDER-NAMED-SHARD at the plan's detach of an entry that already reads ended. The loop ends a draining
+/// third host's attach under a volume record that names no shard, and the record then takes a name ahead of the
+/// detach. With the shard's own name, and with none, the loop requests the detach of the entry's instance. Where
+/// the record names another shard, the loop runs no `Detach` and no `ReleaseAttach` of the host through thirty
+/// ticks: the entry stays ended, the volume record takes no write and the provider no detach.
+#[test]
+fn the_loop_detaches_no_ended_entry_of_a_volume_whose_record_names_another_shard() {
+    for named in [None, Some(shard(1)), Some(shard(2))] {
+        let mut cell = Cell::new(6, 1);
+        cell.run_until(40, |cell| cell.shard(1).standby.is_some());
+        let third = attach_third(&mut cell);
+        cell.drain(third);
+        let entry = |cell: &Cell| cell.volume(1).latest(third).map(|(_, event)| event.kind);
+        cell.run_until(40, |cell| entry(cell) == Some(EventKind::Ended));
+        assert!(
+            detaches(&cell).is_empty(),
+            "the name lands ahead of the detach"
+        );
+        plant_volume(&cell, 1, |held| held.shard = named);
+        let held = cell.volume(1);
+        let steps = reclaim_steps(&mut cell, third, 30);
+        if named == Some(shard(2)) {
+            assert!(steps.is_empty(), "{steps:?}");
+            assert_eq!(cell.volume(1), held, "no volume write");
+            assert!(detaches(&cell).is_empty());
+        } else {
+            assert_eq!(detaches(&cell), [instance(third.get())], "naming {named:?}");
+        }
+    }
+}
+
+/// HOLD-UNDER-NAMED-SHARD at the capacity end. The shard's volume holds `MAX_ATTACHED` live attaches, of the
+/// owner, of the named standby and of a third host outside both roles, and the named standby is lost. With no
+/// name on the volume record and with the shard's own, the loop ends the third host's attach to free a place and
+/// the shard names another standby. Where the record names another shard, the loop runs no `End`, no `Detach`
+/// and no `ReleaseAttach` of the third host through sixty ticks: its entry stays live, the volume record takes no
+/// write, the provider no detach, and the shard record keeps the lost standby.
+#[test]
+fn the_loop_ends_no_attach_for_capacity_on_a_volume_whose_record_names_another_shard() {
+    for named in [None, Some(shard(1)), Some(shard(2))] {
+        let mut cell = Cell::new(6, 1);
+        cell.run_until(40, |cell| cell.shard(1).standby.is_some());
+        let standby = cell.shard(1).standby.unwrap();
+        let third = attach_third(&mut cell);
+        assert_eq!(cell.volume(1).live_hosts().count(), MAX_ATTACHED);
+        plant_volume(&cell, 1, |held| held.shard = named);
+        cell.lose(standby.get());
+        let held = cell.volume(1);
+        let steps = reclaim_steps(&mut cell, third, 60);
+        let entry = cell.volume(1).latest(third).map(|(_, event)| event.kind);
+        if named == Some(shard(2)) {
+            assert!(steps.is_empty(), "{steps:?}");
+            assert_eq!(cell.volume(1), held, "no volume write");
+            assert_eq!(entry, Some(EventKind::Attach));
+            assert!(detaches(&cell).is_empty());
+            assert_eq!(cell.shard(1).standby, Some(standby));
+        } else {
+            assert_eq!(entry, Some(EventKind::Ended), "naming {named:?}");
+            let replaced = cell.shard(1).standby;
+            assert!(
+                replaced.is_some_and(|host| host != standby && host != third),
+                "naming {named:?}: {replaced:?}"
+            );
+        }
+    }
+}
+
 /// HOLD-UNDER-NAMED-SHARD at the stuck tracker: a volume whose record names a shard is that shard's to judge.
 /// The named shard records a candidate's attach on its volume and the census holds the candidate's slot at the
 /// record's target. No `Attach` step runs here, as a hold on new attaches leaves it, so the entry waits for its
