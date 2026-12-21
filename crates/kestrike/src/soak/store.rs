@@ -1751,13 +1751,17 @@ fn unguarded(
                 .is_some_and(|stem| stem.eq_ignore_ascii_case(record.as_bytes()))
         })
     };
-    let staged = staging("watermark");
+    let path = store.path(&Key::Page(shard, 0));
+    let page = path.file_name().unwrap_or_default().to_string_lossy();
+    let paged = (stored.0.iter()).any(|name| name.as_str() == page);
+    let staged = staging("watermark")
+        .or_else(|| staging(&format!("shard-{SHARD}")))
+        .or_else(|| staging(&page).filter(|_| !paged));
     if let Some(staged) = staged {
         return Err(format!(
             "soak store: with no shard record the next open refuses this store for the staging entry {staged:?} where its sweep keeps it, and the watermark keeps no refusal of its own; {stopped}: move that entry aside, as RB-bind-volume step 3 states, and run the reset again"
         ));
     }
-    let path = store.path(&Key::Page(shard, 0));
     let refused = match store.load(&path) {
         Ok(None) => return Ok(()),
         Ok(Some(Item { version, value })) => {
@@ -1770,9 +1774,8 @@ fn unguarded(
         }
         Err(error) => format!("the store does not load it: {error}"),
     };
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
     Err(format!(
-        "soak store: with no shard record the next open refuses this store for its first coverage page {name:?}, which the create of the shard does not take ({refused}); {stopped}: remove that page, with no owner started over the store meanwhile, and run the reset again"
+        "soak store: with no shard record the next open refuses this store for its first coverage page {page:?}, which the create of the shard does not take ({refused}); {stopped}: remove that page, with no owner started over the store meanwhile, and run the reset again"
     ))
 }
 

@@ -4247,6 +4247,37 @@ fn a_reset_over_a_store_with_no_shard_record_refuses_a_plan_that_removes_a_stage
 }
 
 #[test]
+fn a_reset_over_a_store_with_no_shard_record_refuses_a_plan_that_removes_a_staged_shard_record_or_first_page()
+ {
+    let unknown = ("soak store: Unknown", false);
+    let shard = |state: &Path, store: &Path| {
+        fs::write(state.join("authority"), b"a local record").unwrap();
+        plant_first_page(store, &empty_first_page(), 0o600);
+        let stage = store.join("shard-1.tmp");
+        staged(&stage, b"a cut shard record");
+        stage
+    };
+    plan_refused(
+        "reset-plan-staged-shard",
+        shard,
+        "the staging entry \"shard-1.tmp\"",
+        unknown,
+    );
+    let page = |state: &Path, store: &Path| {
+        fs::write(state.join("authority"), b"a local record").unwrap();
+        let stage = store.join("page-1-0.tmp");
+        staged(&stage, b"a cut page");
+        stage
+    };
+    plan_refused(
+        "reset-plan-staged-page",
+        page,
+        "the staging entry \"page-1-0.tmp\"",
+        unknown,
+    );
+}
+
+#[test]
 fn a_reset_s_look_at_a_marked_staged_watermark_beside_the_live_log_writes_and_removes_nothing() {
     use crate::bind::record_step::{SCRIPT, Script};
     let marked = include_bytes!("../storage/store/fixtures/watermark-v2.marks");
