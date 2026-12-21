@@ -1,9 +1,10 @@
-//! SHAPE-IS-EXACT: [`AttachShape::admit`] requires the storage bounds, both arena buffer lengths, and the table
-//! depth to match the shape exactly.
+//! SHAPE-IS-EXACT: [`AttachShape::admit_granted`] requires the storage bounds, both arena buffer lengths, and the
+//! table depth to match the selected shape exactly.
 //!
-//! DEVICE-GRANTS-SHAPE: [`AttachShape::admit`] requires [`CommandTable::check_driver`] to accept a table of
-//! `table_depth` slots over the device, and the device's largest usable transfer to be at least `buffer_bytes`.
-//! [`AttachShape::select`] bounds `buffer_bytes` by its `granted` argument.
+//! DEVICE-GRANTS-SHAPE: [`AttachShape::admit_granted`] requires [`CommandTable::check_driver`] to accept a table
+//! of `table_depth` slots over the device. [`AttachShape::select`] returns a `buffer_bytes` at or below its
+//! `granted` argument, and `admit_granted` checks only the shape [`AttachShape::granted`] selects from the
+//! device's validated `max_transfer`.
 
 use super::super::geometry::EXTENT_CHARGE_LIMIT;
 use super::super::os::Platform;
@@ -55,9 +56,6 @@ pub enum ShapeRefusal {
     HeaderFit { granted: u32, chunk: u32 },
     /// [`CommandTable::check_driver`] refused a table of the attach's depth over the device.
     Table(TableError),
-    /// The device's largest usable transfer (`granted` bytes) falls below the shape's buffer length (`buffer`
-    /// bytes).
-    Transfer { granted: u32, buffer: u32 },
 }
 
 impl AttachShape {
@@ -81,15 +79,11 @@ impl AttachShape {
         metadata_commands: 1,
     };
 
-    /// [`admit_granted`](Self::admit_granted) checks the shape that [`granted`](Self::granted) returns, so the
-    /// serving gate's refusals come in this order: `Table(Geometry(..))`, [`ShapeRefusal::HeaderFit`], then the
-    /// refusals below.
-    ///
     /// # Errors
     ///
     /// [`ShapeRefusal::Departs`] for the first member that differs from the shape, in the order of
-    /// [`ShapeMember`]'s variants; then [`ShapeRefusal::Table`]; then [`ShapeRefusal::Transfer`].
-    pub fn admit<P: Platform, D: Disk>(
+    /// [`ShapeMember`]'s variants; then [`ShapeRefusal::Table`].
+    fn admit<P: Platform, D: Disk>(
         &self,
         storage: &Storage<P>,
         arena: &BufferArena<P>,
@@ -138,13 +132,7 @@ impl AttachShape {
                 shape,
             });
         }
-        let geometry = CommandTable::<D>::check_driver(disk, depth).map_err(ShapeRefusal::Table)?;
-        if geometry.max_transfer() < self.buffer_bytes {
-            return Err(ShapeRefusal::Transfer {
-                granted: geometry.max_transfer(),
-                buffer: self.buffer_bytes,
-            });
-        }
+        CommandTable::<D>::check_driver(disk, depth).map_err(ShapeRefusal::Table)?;
         Ok(())
     }
 
@@ -190,8 +178,10 @@ impl AttachShape {
 
     /// # Errors
     ///
-    /// A refusal from [`granted`](Self::granted) takes precedence. If selection succeeds, [`admit`](Self::admit)
-    /// determines the refusal.
+    /// The refusals come in this order: `Table(Geometry(..))` and [`ShapeRefusal::HeaderFit`] from
+    /// [`granted`](Self::granted); [`ShapeRefusal::Departs`] for the first member that differs from the selected
+    /// shape, in the order of [`ShapeMember`]'s variants; [`ShapeRefusal::Table`] where
+    /// [`CommandTable::check_driver`] refuses a table of `depth` slots over the device.
     pub fn admit_granted<P: Platform, D: Disk>(
         storage: &Storage<P>,
         arena: &BufferArena<P>,
