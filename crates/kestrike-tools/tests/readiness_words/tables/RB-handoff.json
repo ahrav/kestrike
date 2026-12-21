@@ -626,7 +626,7 @@
   {"case": "a_committed_handoff_resends_behind_a_read_or_the_spacing_bound_and_edits_no_record_on_a_timer",
    "document": "crates/kestrike/src/failover/rollout/gate.rs",
    "region": [{"after": "pub fn succeeding("}, {"before": "\n    }\n"}],
-   "count": {"..Self::new(bounds)": 1}},
+   "count": {"let mut gate = Self::new(bounds);": 1, "if settled && admitted.action.release().is_some() {": 1, "gate.actions.push(admitted.clone());": 1}},
   {"case": "a_committed_handoff_names_a_new_admission_that_no_owner_receipt_matches",
    "document": "crates/kestrike/src/failover/rollout/gate.rs",
    "region": [{"after": "fn replayed("}, {"before": "\n    }\n"}],

@@ -183,7 +183,7 @@
               {"before": "The authorization names this zone"}],
    "in": ["The release id is bound to no other target or descriptor",
           "the gate holds no restart of that id toward another digest",
-          "the gate holds no restart of that id toward another digest and no restored record of members of that id under another target", "or on the gate of a reopen while the halt it carries stands and no wave is installed the release that gate carries (step 3), carries that id only where it equals this release in every field (`Gate::start`)",
+          "the gate holds no restart of that id toward another digest and no restored record of members of that id under another target", "or on the gate of a reopen until that gate installs a wave the release that gate carries (step 3), carries that id only where it equals this release in every field (`Gate::start`)",
           "a release that changed in a field, its target, configuration, policy, color order or format list, takes a new release id",
           "A new release id carries no evidence of the old one (`Gate::verified` reads evidence by release id): send it for the first color of its color order",
           "Sent for a later color it reads `Refused` with `order` while a host of an earlier color owns a shard",

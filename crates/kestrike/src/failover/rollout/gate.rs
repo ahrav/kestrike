@@ -136,7 +136,6 @@
 //!   gate.
 //!   [`Gate::members`] returns the canary under the admission time the controller's log holds for it.
 //!   [`Gate::standing`] names the release of that canary for a gate that holds neither a wave nor a record.
-//!   [`Gate::staged`] adds the restored canary as the first row of a first rebuild, ahead of each logged row.
 //!   A logged row with a verified canary's identity and logged time takes the canary's place, unverified.
 //!   A logged row that repeats an abandoned canary leaves the canary abandoned.
 //!   A rebuild returns [`RebuildError::Conflict`] when it adds a row with a verified or abandoned parent's first
@@ -145,7 +144,6 @@
 //!   The checks between two logged rows apply between the canary and each logged row.
 //!   A logged action or canary above [`ATTEMPTS_MAX`] attempts returns [`RebuildError::Malformed`].
 //!   [`Gate::staged_kept`] keeps, on a gate that has rebuilt, the recorded owner of a restored row's shard.
-//!   The canary is the one verified row a successor takes, and the wave restarts every other shard again.
 //! - WAIT: a refused rebuild returns the gate to its rebuild wait. A seeded gate is one whose first rebuild
 //!   succeeded. Admission and delivery require a successful rebuild. During the rebuild wait, the gate refuses
 //!   each install with [`Reason::Rebuilding`].
@@ -1298,9 +1296,19 @@ pub struct Gate {
     /// The release and authorization that [`Gate::succeeding`] carries from the replaced gate.
     /// On a rebuilt gate, `start` returns `Accepted` and keeps `halt` for a current `Rollback` that repeats this pair.
     /// A current `Rollback` of an earlier color of this release also returns `Accepted` and keeps `halt`.
-    /// While `halt` stands, this release's id names its descriptor on this gate.
-    /// A `Resume` and an installed `Rollback` clear `halt` and this field.
-    carried_wave: Option<(Release, Authorization)>,
+    /// Until this gate installs a wave, this release's id names its descriptor on this gate.
+    /// A `Resume` clears `halt` and the carried authorization. An install clears this field.
+    carried_wave: Option<Carried>,
+    spaced: BTreeMap<Host, u64>,
+}
+
+/// [`Gate::succeeding`] carries the descriptor of the release that the replaced gate held, with that gate's
+/// authorization. A `Resume` clears `authorization`.
+#[derive(Debug, Clone)]
+struct Carried {
+    release: Release,
+    authorization: Option<Authorization>,
+    done: Vec<Color>,
 }
 
 /// What [`Gate::start_head`] reads of a `Start` or a `Rollback`: the decision of a command that installs nothing,
@@ -1444,6 +1452,7 @@ impl Gate {
             superseded: BTreeSet::new(),
             unkept: false,
             carried_wave: None,
+            spaced: BTreeMap::new(),
         }
     }
 
@@ -1451,14 +1460,27 @@ impl Gate {
     /// With a halt, the replacement gate carries `earlier.wave`'s release and authorization if `earlier.wave` is
     /// `Some`, or `earlier.carried_wave` if `earlier.wave` is `None`.
     pub fn succeeding(bounds: Bounds, earlier: &Gate) -> Self {
-        let installed = (earlier.wave.as_ref())
-            .map(|started| (started.release.clone(), started.authorization))
-            .or_else(|| earlier.carried_wave.clone());
-        Self {
-            halt: earlier.halt,
-            carried_wave: installed.filter(|_| earlier.halt.is_some()),
-            ..Self::new(bounds)
+        let mut gate = Self::new(bounds);
+        if earlier.halt.is_none() {
+            return gate;
         }
+        let installed = earlier.wave.as_ref().map(|started| Carried {
+            release: started.release.clone(),
+            authorization: Some(started.authorization),
+            done: started.done.clone(),
+        });
+        gate.halt = earlier.halt;
+        gate.carried_wave = installed.or_else(|| earlier.carried_wave.clone());
+        gate.spaced = earlier.spaced.clone();
+        for admitted in &earlier.actions {
+            let last = gate.spaced.entry(admitted.action.host).or_default();
+            *last = (*last).max(admitted.action.admitted_us);
+            let settled = admitted.progress != Progress::Unverified;
+            if settled && admitted.action.release().is_some() {
+                gate.actions.push(admitted.clone());
+            }
+        }
+        gate
     }
 
     /// Takes the controller's log of the actions admitted before this gate started, each unverified until graded.
@@ -1695,23 +1717,26 @@ impl Gate {
                 admitted_us: logged_us.min(now_us),
                 ..canary.action
             };
-            if index.contains_key(&action.id.bytes()) {
-                return Err(RebuildError::Conflict(action.id));
+            match index.get(&action.id.bytes()) {
+                Some(&at) if repeats(&actions[at], &action, logged_us) => {}
+                Some(_) => return Err(RebuildError::Conflict(action.id)),
+                None => {
+                    self.one_digest(&actions, &action)?;
+                    let progress = match canary.abandoned {
+                        true => Progress::Abandoned { past: false },
+                        false => Progress::Verified { full: false },
+                    };
+                    handed = Some(actions.len());
+                    index.insert(action.id.bytes(), actions.len());
+                    actions.push(Admitted {
+                        action,
+                        logged_us,
+                        progress,
+                        resumed_us: None,
+                        latched: Latched::Neither,
+                    });
+                }
             }
-            self.one_digest(&actions, &action)?;
-            let progress = match canary.abandoned {
-                true => Progress::Abandoned { past: false },
-                false => Progress::Verified { full: false },
-            };
-            handed = Some(actions.len());
-            index.insert(action.id.bytes(), actions.len());
-            actions.push(Admitted {
-                action,
-                logged_us,
-                progress,
-                resumed_us: None,
-                latched: Latched::Neither,
-            });
         }
         for (row, mut action) in log.into_iter().enumerate() {
             if row >= MAX_HOSTS {
@@ -1817,18 +1842,23 @@ impl Gate {
         }
     }
 
-    fn carried(&self) -> Option<&(Release, Authorization)> {
+    /// While the carried halt stands and before the gate installs a wave, `carried` returns the release and
+    /// authorization [`Gate::succeeding`] carried.
+    fn carried(&self) -> Option<(&Release, &Authorization)> {
         let held = self.halt.is_some() && self.wave.is_none();
-        self.carried_wave.as_ref().filter(|_| held)
+        let carried = self.carried_wave.as_ref().filter(|_| held)?;
+        Some((&carried.release, carried.authorization.as_ref()?))
     }
 
     fn beside(&self, release: u64) -> bool {
         (self.carried()).is_some_and(|(held, _)| held.id != release)
     }
 
+    /// The release whose id this gate holds to one descriptor: the installed release, or the release
+    /// [`Gate::succeeding`] carried until the gate installs a wave.
     fn bound(&self) -> Option<&Release> {
         let installed = self.wave.as_ref().map(|started| &started.release);
-        installed.or_else(|| self.carried().map(|(release, _)| release))
+        installed.or_else(|| self.carried_wave.as_ref().map(|carried| &carried.release))
     }
 
     fn rebinds(&self, release: u64, digest: [u8; 32]) -> bool {
@@ -1898,6 +1928,8 @@ impl Gate {
             return self.refuse(observation, commands);
         }
         let mut admitted = Vec::new();
+        let spacing_us = self.bounds.spacing_us;
+        (self.spaced).retain(|_, last| observation.now_us < last.saturating_add(spacing_us));
         self.grade_all(observation);
         let mut raised = self.latch(observation);
         let commanded = !commands.is_empty();
@@ -2645,7 +2677,9 @@ impl Gate {
             }
             Command::Resume => {
                 self.halt = None;
-                self.carried_wave = None;
+                if let Some(carried) = self.carried_wave.as_mut() {
+                    carried.authorization = None;
+                }
                 Decision::Accepted
             }
             Command::Abandon { id } => {
@@ -3040,9 +3074,11 @@ impl Gate {
         if !observation.inputs.store && (order > 0 || (!renewed && unknown())) {
             return Decision::Refused(Reason::Store);
         }
+        let carried = (self.carried_wave.as_ref()).filter(|held| held.release.id == release.id);
         let mut done: Vec<Color> = (self.wave.as_ref())
             .filter(|started| started.release.id == release.id)
             .map(|started| started.done.clone())
+            .or_else(|| carried.map(|held| held.done.clone()))
             .unwrap_or_default();
         // An install that changes the release id on a gate that holds a wave ends every verified restart's evidence
         // ([`Gate::forget`]), so an earlier color reads done only where its hosts own no shard.
@@ -3077,8 +3113,8 @@ impl Gate {
         }
         if rollback {
             self.halt = None;
-            self.carried_wave = None;
         }
+        self.carried_wave = None;
         if let Some(owed) = self.recovered.as_mut() {
             owed.colors
                 .retain(|(color, _)| *color != wave.color && !done.contains(color));
@@ -3115,10 +3151,10 @@ impl Gate {
     /// since the release between the two may have restarted the shard again, and ends each abandoned restart of
     /// such an install as an action of its release. [`Gate::start`] calls it, before it replaces the wave, for an
     /// install that changes the installed release id, and reads its earlier colors by the evidence this leaves. On a
-    /// gate that holds a wave it ends every verified and every abandoned restart, those of `release` included. On a
-    /// gate that holds none, whose restarts are rows a rebuild restored, the restarts of `release` stay its evidence
-    /// and its actions. A row whose evidence ended is dropped once its spacing has passed and stays `Superseded`
-    /// until then. An abandoned row stays for the gate's life, marked as an action of no release ([`Admitted::of`]):
+    /// gate that holds a wave it ends every verified and every abandoned restart, those of `release` included.
+    /// Before the gate's first install, `release` retains the restarts the gate holds as evidence.
+    /// A row whose evidence ended stays `Superseded` until its spacing has passed; the gate then drops the row.
+    /// The gate retains an abandoned row for its lifetime with the row's release affiliation unset ([`Admitted::of`]):
     /// it is no canary of its release installed again, and a replaced row whose retry it is stands for nothing
     /// ([`Gate::canary`]). So the accounting holds the unreleased and ended actions, every handoff as the receipt a
     /// replayed command answers from, the evidence of the installed release and the admissions the spacing still
@@ -3892,6 +3928,7 @@ impl Gate {
         let last = (self.actions.iter())
             .filter(|admitted| admitted.action.host == host && admitted.action.id != action.id)
             .map(|admitted| admitted.action.admitted_us)
+            .chain(self.spaced.get(&host).copied())
             .max();
         if last.is_some_and(|last| observation.now_us < last.saturating_add(self.bounds.spacing_us))
         {

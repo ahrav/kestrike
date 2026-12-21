@@ -30,6 +30,7 @@ mod handed;
 mod handover;
 mod host_move;
 mod refused;
+mod reopen;
 mod rules;
 mod unknown_build;
 mod wait;

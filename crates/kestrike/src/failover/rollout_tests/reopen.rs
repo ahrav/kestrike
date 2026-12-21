@@ -1,0 +1,261 @@
+//! The gate of a reopen over a latched halt answers a renewed `Rollback` as the gate it replaces would.
+
+use super::baseline::{TAKEOVER, read, unfinished, unreleased_rows};
+use super::gate::{admitted_pairs, solo, tick};
+use super::rules::handoff;
+use super::*;
+
+const ALARMED: (State, Option<Reason>) = (State::Halted, Some(Reason::StoreRegression));
+
+/// `spaced` sets both admission caps to 1 and requires 1,000 µs between admissions for the same host.
+fn spaced() -> Bounds {
+    Bounds::new(1, 1, 10, 10_000, 5_000, 100, 1_000).unwrap()
+}
+
+fn rebuilt(bounds: Bounds) -> Gate {
+    let mut gate = Gate::new(bounds);
+    gate.rebuild([], [], [], None, 0).unwrap();
+    gate
+}
+
+fn rollback(color: Color, until_us: u64) -> Command {
+    Command::Rollback {
+        authorization: Authorization {
+            wave: Wave { zone: ZONE, color },
+            target: NEW,
+            until_us,
+        },
+        release: release(1, NEW),
+    }
+}
+
+/// The controller rebuilds the successor from records it reads from `replaced`.
+fn reopened(replaced: &Gate, bounds: Bounds, now_us: u64) -> Gate {
+    let moves: Vec<(Host, MoveId)> = (replaced.host_moves())
+        .map(|moving| (moving.host, moving.id))
+        .collect();
+    let kept: Vec<Kept> = replaced.kept().collect();
+    let mut gate = Gate::succeeding(bounds, replaced);
+    let handed = gate.rebuild(
+        unreleased_rows(replaced),
+        moves,
+        kept,
+        replaced.members(),
+        now_us,
+    );
+    assert_eq!(handed, Ok(()));
+    gate
+}
+
+#[track_caller]
+fn answered_alike(
+    replaced: &Gate,
+    reopened: &mut Gate,
+    world: &World,
+    command: Command,
+) -> TickOutcome {
+    let mut standing = replaced.clone();
+    let on_replaced = tick(&mut standing, &mut world.clone(), vec![command.clone()]);
+    let on_reopened = tick(reopened, &mut world.clone(), vec![command]);
+    assert_eq!(
+        (
+            read(&on_reopened),
+            &on_reopened.decisions,
+            &on_reopened.admitted,
+            reopened.halt()
+        ),
+        (
+            read(&on_replaced),
+            &on_replaced.decisions,
+            &on_replaced.admitted,
+            standing.halt()
+        ),
+        "the gate of the reopen answers as the gate it replaces"
+    );
+    on_reopened
+}
+
+fn pairs_of(admitted: &[Action]) -> Vec<(u64, u32)> {
+    (admitted.iter())
+        .map(|action| (action.host.get(), action.shard.0.get()))
+        .collect()
+}
+
+#[test]
+fn the_gate_of_a_reopen_spaces_a_host_from_the_replaced_gate_s_last_admission() {
+    let waiting = (State::Verifying, Some(Reason::Spacing));
+    for moved in [false, true] {
+        let name = match moved {
+            false => "a verified restart of host 1",
+            true => "a verified handoff from host 1",
+        };
+        let mut world = solo();
+        let mut replaced = rebuilt(spaced());
+        let first = match moved {
+            false => vec![rollback(A, u64::MAX)],
+            true => vec![handoff(&world, 5, 7)],
+        };
+        let admitted = tick(&mut replaced, &mut world, first).admitted;
+        assert_eq!(admitted.len(), 1, "{name}");
+        world.later(20);
+        world.complete(&admitted[0]);
+        let installed = tick(&mut replaced, &mut world, vec![rollback(A, u64::MAX)]);
+        assert_eq!(
+            (read(&installed), installed.admitted.len()),
+            (waiting, 0),
+            "{name}: the replaced gate holds host 1's next restart inside the spacing"
+        );
+        assert_eq!(replaced.unreleased().count(), 0, "{name}");
+        world.later(1);
+        world.inputs.store_alarm = true;
+        let halted = tick(&mut replaced, &mut world, Vec::new());
+        assert_eq!(read(&halted), ALARMED, "{name}");
+        world.inputs.store_alarm = false;
+        world.later(1);
+        let mut gate = reopened(&replaced, spaced(), world.now_us);
+        let renewed = rollback(A, u64::MAX - 1);
+        let inside = answered_alike(&replaced, &mut gate, &world, renewed);
+        assert_eq!(
+            (read(&inside), inside.decisions, inside.admitted.len()),
+            (waiting, vec![Decision::Accepted], 0),
+            "{name}: the installed wave waits out the spacing that the replaced gate's admission started"
+        );
+        world.later(1_000);
+        let past = tick(&mut gate, &mut world, Vec::new());
+        assert_eq!(
+            past.admitted.len(),
+            1,
+            "{name}: past the spacing the wave admits host 1's restart"
+        );
+        if moved {
+            world.later(1);
+            let abandon = Command::Abandon { id: admitted[0].id };
+            let receipt = tick(&mut gate, &mut world, vec![abandon]);
+            assert_eq!(
+                receipt.decisions,
+                [Decision::Refused(Reason::Unknown)],
+                "{name}: the gate of the reopen holds the handoff's time and no row of it"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_gate_of_a_reopen_admits_no_restart_under_an_identity_the_replaced_gate_abandoned() {
+    let mut world = solo();
+    let mut replaced = gate();
+    let canary = tick(&mut replaced, &mut world, vec![rollback(A, u64::MAX)]).admitted;
+    assert_eq!(pairs_of(&canary), [(1, 1)]);
+    world.later(20);
+    world.complete(&canary[0]);
+    let second = tick(&mut replaced, &mut world, Vec::new()).admitted;
+    assert_eq!(
+        pairs_of(&second),
+        [(1, 5)],
+        "the canary's full evidence releases the second restart"
+    );
+    world.later(1);
+    let abandon = Command::Abandon { id: second[0].id };
+    let abandoned = tick(&mut replaced, &mut world, vec![abandon.clone()]);
+    assert_eq!(abandoned.decisions, [Decision::Accepted]);
+    world.later(1);
+    world.inputs.store_alarm = true;
+    let halted = tick(&mut replaced, &mut world, Vec::new());
+    assert_eq!(read(&halted), ALARMED);
+    world.inputs.store_alarm = false;
+    world.later(1);
+    let mut gate = reopened(&replaced, bounds(), world.now_us);
+    let renewed = rollback(A, u64::MAX - 1);
+    let installed = answered_alike(&replaced, &mut gate, &world, renewed);
+    assert_eq!(
+        (installed.decisions, installed.admitted.len(), gate.halt()),
+        (vec![Decision::Accepted], 0, None),
+        "the installed wave restarts neither the verified shard nor the abandoned one a second time"
+    );
+    world.later(1);
+    let copy = tick(&mut gate, &mut world, vec![abandon]);
+    assert_eq!(
+        copy.decisions,
+        [Decision::Accepted],
+        "a copy of the abandon answers from the row the reopen kept"
+    );
+}
+
+#[test]
+fn the_gate_of_a_reopen_installs_a_renewed_rollback_over_the_colors_the_replaced_gate_recorded_done()
+ {
+    let (mut replaced, mut world) = unfinished();
+    world.later(1);
+    let second = tick(&mut replaced, &mut world, vec![rollback(B, u64::MAX)]);
+    assert_eq!(
+        (admitted_pairs(&second), second.decisions),
+        (vec![(3, 3)], vec![Decision::Accepted]),
+        "color A is recorded done, so color B installs"
+    );
+    world.later(1);
+    world.records.get_mut(&shard(4)).unwrap().owner = host(1);
+    let halted = tick(&mut replaced, &mut world, Vec::new());
+    assert_eq!(
+        read(&halted),
+        TAKEOVER,
+        "host 1, of the color recorded done, took shard 4 over"
+    );
+    world.later(1);
+    let mut gate = reopened(&replaced, bounds(), world.now_us);
+    let renewed = rollback(B, u64::MAX - 1);
+    let installed = answered_alike(&replaced, &mut gate, &world, renewed);
+    assert_eq!(
+        (installed.decisions, gate.halt()),
+        (vec![Decision::Accepted], None),
+        "color A stays done on the gate of the reopen, whatever host 1 owns since"
+    );
+}
+
+#[test]
+fn a_gate_that_replaces_an_unhalted_gate_carries_no_release_and_no_row() {
+    let mut world = solo();
+    let mut replaced = gate();
+    let canary = tick(&mut replaced, &mut world, vec![rollback(A, u64::MAX)]).admitted;
+    assert_eq!(pairs_of(&canary), [(1, 1)]);
+    world.later(20);
+    world.complete(&canary[0]);
+    let second = tick(&mut replaced, &mut world, Vec::new()).admitted;
+    assert_eq!(pairs_of(&second), [(1, 5)]);
+    world.later(1);
+    let abandon = Command::Abandon { id: second[0].id };
+    let abandoned = tick(&mut replaced, &mut world, vec![abandon.clone()]);
+    assert_eq!(
+        (abandoned.decisions, replaced.halt()),
+        (vec![Decision::Accepted], None)
+    );
+    world.later(1);
+    let mut gate = Gate::succeeding(bounds(), &replaced);
+    assert_eq!(gate.rebuild([], [], [], None, world.now_us), Ok(()));
+    let unknown = tick(&mut gate, &mut world, vec![abandon]);
+    assert_eq!(
+        (read(&unknown), unknown.decisions),
+        (
+            (State::Idle, Some(Reason::NoWave)),
+            vec![Decision::Refused(Reason::Unknown)]
+        ),
+        "the new gate holds no halt and no row of the gate it replaces"
+    );
+    world.later(1);
+    let rebound = Command::Rollback {
+        authorization: Authorization {
+            wave: Wave {
+                zone: ZONE,
+                color: A,
+            },
+            target: OLD,
+            until_us: u64::MAX,
+        },
+        release: release(1, OLD),
+    };
+    let installed = tick(&mut gate, &mut world, vec![rebound]);
+    assert_eq!(
+        installed.decisions,
+        [Decision::Accepted],
+        "the new gate carries no release, so release 1's id names no descriptor on it"
+    );
+}
