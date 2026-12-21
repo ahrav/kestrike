@@ -157,8 +157,8 @@ pub(crate) fn authority_directory(state_dir: &Path) -> Result<u32, AdmissionErro
     Ok(owner)
 }
 
-/// `durable_type` rejects failed type reads and file system types that [`tmpfs_or_ramfs`] identifies. On a test
-/// thread that sets [`STAND_IN_ROOTS`], `durable_type` passes every type.
+/// `durable_type` rejects failed type reads and file system types that [`tmpfs_or_ramfs`] identifies. In a test
+/// build, on a thread that sets `STAND_IN_ROOTS`, `durable_type` passes every type.
 pub(super) fn durable_type(
     kind: std::io::Result<super::local_fs::Magic>,
 ) -> Result<(), AdmissionError> {
