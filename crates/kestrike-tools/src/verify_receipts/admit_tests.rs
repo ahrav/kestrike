@@ -768,9 +768,12 @@ fn the_admission_lists_the_quint_records_as_saved_join_only_until_the_upload_lis
 /// and behind a name whose expression ends on a later line, a comment or an exclusion that
 /// names the directory is no entry, a comment ends the list ahead of an entry behind it, and
 /// a line deeper than the list's first line stays in the list.
-/// A `path` key with no list behind it, and a list whose first line is blank, a comment, an
-/// exclusion or a path behind no expression, is no upload step of the form the admission
-/// reads.
+/// A `path` key with no list behind it is no upload step of the form the admission reads,
+/// whether the step's next key behind it opens with a name or with an expression: a key at
+/// the `path` key's depth that opens with an expression is no entry, and neither is the line
+/// of its value that names the directory, with a final newline or none behind it. A list
+/// whose first line is blank, a comment, an exclusion or a path behind no expression is no
+/// such step either.
 #[test]
 fn the_admission_reads_a_path_list_as_the_runner_and_the_upload_action_read_it() {
     let scratch = Scratch::new("verify-receipts-admit");
@@ -877,8 +880,9 @@ fn the_admission_reads_a_path_list_as_the_runner_and_the_upload_action_read_it()
             true,
         ),
     ];
+    let no_step = "Crash: the committed workflow holds no evidence-quint upload step of the shape this checkout reads";
     // Each list stands at its own depths behind the `path` key, which stands ten blanks deep.
-    let stepped: [(&str, Result<bool, &str>); 2] = [
+    let stepped: [(&str, Result<bool, &str>); 4] = [
         // A key of the step's inputs at the `path` key's depth, behind a list of one entry at
         // the committed list's depth. The key's value names the directory, and the list ends
         // ahead of the key, with a final newline behind the value and with none.
@@ -890,8 +894,17 @@ fn the_admission_reads_a_path_list_as_the_runner_and_the_upload_action_read_it()
             "            ${{ env.EVIDENCE }}/receipt.json\n          ${{ 'note' }}: >-\n            ${{ env.EVIDENCE }}/shards",
             Ok(false),
         ),
+        // The same key behind a `path` key with no list: the key's line is no entry, so the
+        // step holds no list, with a final newline behind the key's value and with none.
+        (
+            "          ${{ 'note' }}: >-\n            ${{ env.EVIDENCE }}/shards\n",
+            Err(no_step),
+        ),
+        (
+            "          ${{ 'note' }}: >-\n            ${{ env.EVIDENCE }}/shards",
+            Err(no_step),
+        ),
     ];
-    let no_step = "Crash: the committed workflow holds no evidence-quint upload step of the shape this checkout reads";
     let mut differing = Vec::new();
     let mut held = |written: String, list: &str, wanted: Result<bool, &str>| {
         fs::write(&workflow, written).expect("the workflow is written");

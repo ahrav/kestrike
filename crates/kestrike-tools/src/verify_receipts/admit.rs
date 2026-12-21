@@ -358,13 +358,17 @@ pub(crate) fn quint_blocks(top: &Path, catalog: &Value) -> Result<Object, Fault>
 /// it reads, and the fault of the workflow's read.
 fn quint_shards_uploaded(top: &Path) -> Result<bool, Fault> {
     let workflow = read_text(&path(top, WORKFLOW))?;
-    let found = QUINT_UPLOAD.captures(&workflow).ok_or_else(|| {
-        Fault::new(
-            "Crash",
-            "the committed workflow holds no evidence-quint upload step of the shape this checkout reads",
-        )
-    })?;
-    Ok(Names(block(&found[1])).any(|name| {
+    let found = QUINT_UPLOAD.captures(&workflow);
+    let list = found
+        .and_then(|found| found.get(1))
+        .and_then(|list| block(&workflow[..list.start()], list.as_str()))
+        .ok_or_else(|| {
+            Fault::new(
+                "Crash",
+                "the committed workflow holds no evidence-quint upload step of the shape this checkout reads",
+            )
+        })?;
+    Ok(Names(list).any(|name| {
         let name = name.trim_end_matches(action_trims).trim_end_matches('/');
         name.starts_with('/') && name.trim_start_matches('/') == "shards"
     }))
@@ -372,13 +376,20 @@ fn quint_shards_uploaded(top: &Path) -> Result<bool, Fault> {
 
 /// `block` is the part of the captured `list` that the YAML block of the path list holds:
 /// its lines up to the first that stands shallower than its first line, where the block ends
-/// whatever that line opens with. `list` is what [`QUINT_UPLOAD`] captures, a line feed ahead
-/// of each line.
-fn block(list: &str) -> &str {
+/// whatever that line opens with. It is `None` where the first line stands no deeper than
+/// the `path` key, which is the last line of `ahead`: the key's block then holds no line, and
+/// the captured lines stand behind it. `list` is what [`QUINT_UPLOAD`] captures, a line feed
+/// ahead of each line, and `ahead` is the workflow's text up to it.
+fn block<'a>(ahead: &str, list: &'a str) -> Option<&'a str> {
     let depth = |line: &str| line.len() - line.trim_start_matches(' ').len();
-    let shallower = |&(at, _): &(usize, &str)| depth(&list[at + 1..]) < depth(&list[1..]);
+    let first = depth(&list[1..]);
+    let key = ahead.rsplit_once('\n').map_or(ahead, |(_, key)| key);
+    if first <= depth(key) {
+        return None;
+    }
+    let shallower = |&(at, _): &(usize, &str)| depth(&list[at + 1..]) < first;
     let end = list.match_indices('\n').find(shallower);
-    end.map_or(list, |(at, _)| &list[..at])
+    Some(end.map_or(list, |(at, _)| &list[..at]))
 }
 
 /// `Names` yields the texts of a path list that stand behind the leading expression of a
