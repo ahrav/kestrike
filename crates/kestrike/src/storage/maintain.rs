@@ -53,7 +53,8 @@
 //! `transfer_bytes` are what the call debited from the operation and byte
 //! allowances, zero for every stage, and `reclaimed_bytes` is the bytes of
 //! the full charged extents (header, payload and padding) Reclaim returned
-//! to the allocator in this call.
+//! to the allocator's free set in this call; an extent the hold set takes
+//! after a failed write adds no byte.
 //!
 //! Minimum. [`Storage::maintain_minimum`] is the root gate attempt plus the
 //! largest stage minimum, derived from the configuration: fill service's
@@ -451,7 +452,8 @@ pub struct MaintainReport {
     /// The allowance dimension that stopped the call in front of a stage.
     pub stopped_by: Option<BudgetDimension>,
     /// Bytes of the full charged extents (header, payload and padding)
-    /// Reclaim returned to the allocator in this call.
+    /// Reclaim returned to the allocator's free set in this call. An extent
+    /// the hold set takes after a failed write adds no byte.
     pub reclaimed_bytes: usize,
     /// Storage commands this call debited from the operation allowance.
     pub operations: usize,

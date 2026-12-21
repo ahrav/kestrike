@@ -4742,6 +4742,7 @@
             "storage::sequence_write_tests::duplicate_first_completions_never_stand_in_for_a_missing_final_write",
             "storage::sequence_write_tests::fills_share_the_write_share_and_a_read_keeps_its_own",
             "storage::sequence_write_tests::outstanding_commands_count_each_partial_segment_across_an_extent_boundary",
+            "storage::sequence_write_tests::service_reports_as_reclaimed_only_the_units_that_rejoin_the_free_set",
             "storage::service_tests::a_distant_park_is_reached_with_every_summary_probe_charged",
             "storage::service_tests::a_distant_sparse_obligation_is_reached_across_capacities_with_every_probe_charged",
             "storage::service_tests::a_fragmented_refusal_keeps_the_accounting_exact_and_a_returned_address_is_reused",
