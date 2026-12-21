@@ -6396,6 +6396,76 @@ fn a_refused_restart_reaches_its_stop_ahead_of_every_record_read_behind_its_reco
     }
 }
 
+/// A park whose first role read fails stands, and takes its parked status at the first of its later role reads
+/// that returns another shard's name. The name lands in the vetting step and step 1 refuses the volume, as in the
+/// restart's case, and the caller's stop arms the store's next request to fail: the park's first read of the
+/// volume's record. The client stays usable, so the park reads its role again a period later, and that read
+/// returns the name. A view period takes two calls of `park` here: the two calls of the first period find the
+/// `Starting` status and then nothing, and the two of the second find the parked status, published ahead of each.
+/// A park that judged its first role read alone would publish nothing.
+#[test]
+fn a_park_whose_first_role_read_fails_takes_its_parked_status_at_a_later_read_of_another_shard_s_name()
+ {
+    let (shard, holder) = (inputs().shard(), *inputs().holder());
+    let another = crate::net::ownership::Shard::new(shard.get() + 1).unwrap();
+    let (volume, record) = (Key::Volume(holder.volume), Key::Shard(shard));
+    let (world, link) = (World::warm(false), Link::default());
+    let lands = world.store.clone();
+    let vet: Vet = Box::new(move |_, _, _, _| {
+        crate::host::duties::tests::rewrite::<VolumeRecord>(&lands, volume, |held| VolumeRecord {
+            shard: Some(another),
+            ..held
+        });
+        Ok(())
+    });
+    let failing = world.store.clone();
+    let took = RefCell::new(Vec::new());
+    let mut turn = || took.borrow_mut().push(link.status.take());
+    let drive = Drive {
+        vet,
+        stopping: Box::new(move || failing.schedule(Arm::Unavailable)),
+        park: &mut turn,
+        park_calls: 2,
+        ..Drive::plain()
+    };
+    let ran = incarnation(&world, &link, drive);
+    let ending = ran.ending.expect("a restart role runs its sequence");
+    assert!(
+        matches!(ending.exit, Exit::Retire(target) if target.attempts == 4),
+        "{:?}",
+        ending.exit
+    );
+    assert_eq!(first_word(&ending.open), "restart::Check::Volume");
+    assert_eq!(
+        ending.left,
+        Some(Exit::Stopped),
+        "the park stands behind its failed read and ends on its stop"
+    );
+    assert_eq!(
+        ran.recorder.take(),
+        [
+            Request::Read(volume),
+            Request::Read(volume),
+            Request::Read(record)
+        ],
+        "behind the stop, the park's failed read of the volume's record and its second role read"
+    );
+    let starting = Status::idle(shard, holder.volume, run(2), Phase::Starting);
+    let parked = Status {
+        ended: Some(Label::Retire),
+        ..Status::idle(shard, holder.volume, run(2), Phase::Parked)
+    };
+    assert_eq!(
+        took.take(),
+        [Some(starting), None, Some(parked), Some(parked)],
+        "what each call of `park` found in the cell"
+    );
+    assert!(
+        ending.unpublished.is_none(),
+        "the cell took the parked status"
+    );
+}
+
 /// A park keeps its parked status in the host's reports under a view period longer than the agent's staleness
 /// bound. The caller's view period is five status periods here. The host's agent turns once in each call of
 /// `park`, a status period apart, over the status the link's cell holds, and seals a report a status period:
