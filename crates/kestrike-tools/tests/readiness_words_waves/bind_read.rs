@@ -894,8 +894,11 @@ struct StopReads {
 
 impl StopReads {
     /// Takes the four reads from the committed runbook. It fails the case where step 2 lacks the
-    /// sentence that opens with [`STOP`] behind its route of a confirmed line, and where the step
-    /// states one of the reads no times or more than once between the two.
+    /// sentence that opens with [`STOP`] behind its route of a confirmed line, where the step
+    /// states one of the reads no times or more than once between the two, and where a read it
+    /// takes does not stand on the page between backticks in the same bytes: the step's cut reads
+    /// each run of white space as one blank, a line's end and a no-break space among them, and the
+    /// case runs the page's own bytes.
     fn stated() -> Self {
         let runbook = read(RUNBOOK);
         let step = super::step(&runbook, "2", RUNBOOK);
@@ -916,6 +919,10 @@ impl StopReads {
                     found.len()
                 );
             };
+            assert!(
+                runbook.contains(&format!("`{one}`")),
+                "{RUNBOOK}: step 2's read `{one}` does not stand on the page in those bytes"
+            );
             one.to_owned()
         };
         Self {
@@ -966,7 +973,9 @@ fn instant(words: &[&str]) -> Option<i64> {
 
 /// Makes the read at the stop of a confirmed holder as step 2's Deviation states it, on `line`, which
 /// the scan by device number printed over the tree `proc`, and on `saved`, the line `date -u` printed
-/// ahead of that scan. It runs the step's re-read of the line's entry over the tree. It runs the
+/// ahead of that scan. It runs the step's re-read of the line's entry over the tree: the descriptor's
+/// for an entry under the process's `task` and the mapping's for one under its `map_files`, by the
+/// entry's path below `proc`. It runs the
 /// step's reads of the process's start and of its unit with functions in the place of `ps` and of
 /// `systemctl`, which answer with the files that `table` holds under the process number they are
 /// given. No program of the tree makes
@@ -991,16 +1000,18 @@ fn read_at_the_stop(
         .strip_prefix(CONFIRMED)
         .and_then(|held| held.rsplit_once(' '))
         .unwrap_or_else(|| panic!("{line}: no confirmed line"));
-    let reread = if entry.contains("/map_files/") {
-        reads.mapping.replace(MAPPING_ENTRY, entry)
-    } else {
-        reads.descriptor.replace(DESCRIPTOR_ENTRY, entry)
+    let below = entry
+        .strip_prefix(proc)
+        .and_then(|below| below.strip_prefix('/'))
+        .unwrap_or_else(|| panic!("{entry}: no entry of a process under {proc}"));
+    let mut parts = below.split('/');
+    let pid = parts.next().unwrap_or_default();
+    let reread = match parts.next() {
+        Some("task") => reads.descriptor.replace(DESCRIPTOR_ENTRY, entry),
+        Some("map_files") => reads.mapping.replace(MAPPING_ENTRY, entry),
+        _ => panic!("{entry}: neither a descriptor's entry nor a mapping's"),
     };
     let printed = shell(&reread, &[], &[]).out.trim_end().to_owned();
-    let pid = entry
-        .strip_prefix(proc)
-        .and_then(|below| below.split('/').nth(1))
-        .unwrap_or_else(|| panic!("{entry}: no entry of a process under {proc}"));
     let answered = |stated: &str| {
         let text = format!(
             "ps() {{ all=\"$*\"; cat \"{0}/${{all##* -p }}\"; }}\n\
