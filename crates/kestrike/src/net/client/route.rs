@@ -41,11 +41,12 @@
 //! - The table lives in memory and never removes a route. A restarted client starts with every route None; the hosts'
 //!   tenure fences enforce their guarantees without it. The high-water rejects deposed responses only and never proves
 //!   a response current: a client whose high-water is below the successor may accept the deposed tenure's responses.
-//! - HELD AHEAD OF ITS FRAMES: `ShardRoutes::hold` gives a shard its place before any frame names it. The place holds
-//!   the shard's word and no route, counts against the table's capacity from the claim, and is counted once: the first
-//!   route there adds nothing. Every reader reads it as a shard with no route, and every merge finds it as it finds a
-//!   vacant place of a table with room, so a hold makes up no tenure, lowers no high-water and passes no admission by
-//!   tenure. A place is never given back.
+//! - HELD AHEAD OF ITS FRAMES: `ShardRoutes::hold` gives each shard of a list its place before any frame names it, all
+//!   of them or none: where the vacant places do not take every shard of the list that has none, it holds nothing. A
+//!   held place holds the shard's word and no route, counts against the table's capacity from the claim, and is counted
+//!   once: the first route there adds nothing. Every reader reads it as a shard with no route, and every merge finds it
+//!   as it finds a vacant place of a table with room, so a hold makes up no tenure, lowers no high-water and passes no
+//!   admission by tenure. A place is never given back.
 
 use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -365,21 +366,31 @@ impl ShardRoutes {
         self.lock().refused
     }
 
-    /// Holds a place for `shard` ahead of its frames (HELD AHEAD OF ITS FRAMES), and returns whether the shard has a
-    /// place behind the call. A shard that has one, held or with a route, keeps it as it stands. A shard with none
-    /// takes a vacant place, which holds the shard's word and no route and counts in [`held`](Self::held) from this
-    /// call; on a full table it takes none, and the call returns `false`, changes nothing and counts no refused frame.
-    pub(crate) fn hold(&self, shard: Shard) -> bool {
+    /// Holds a place for each shard of `shards` ahead of its frames (HELD AHEAD OF ITS FRAMES), all of them or none, and
+    /// returns whether each has a place behind the call. A shard that has one, held or with a route, keeps it as it
+    /// stands. The shards of the list that have none are counted, each once, against the vacant places. Where they fit,
+    /// each takes a vacant place, which holds the shard's word and no route and counts in [`held`](Self::held) from
+    /// this call. Where they do not, none takes one: the call returns `false`, changes nothing and counts no refused
+    /// frame. The count and the claim run under the table's one lock, so no frame takes a place between them.
+    pub(crate) fn hold(&self, shards: impl IntoIterator<Item = Shard, IntoIter: Clone>) -> bool {
+        let shards = shards.into_iter();
         let mut table = self.lock();
-        match self.find(shard) {
-            Ok(_) => true,
-            Err(_) if table.held == self.capacity => false,
-            Err(at) => {
+        let placeless = (shards.clone().enumerate())
+            .filter(|&(at, shard)| {
+                self.find(shard).is_err()
+                    && !shards.clone().take(at).any(|earlier| earlier == shard)
+            })
+            .count();
+        if placeless > self.capacity - table.held {
+            return false;
+        }
+        for shard in shards {
+            if let Err(at) = self.find(shard) {
                 table.held += 1;
                 self.slots[at].shard.store(shard.get(), Ordering::Relaxed);
-                true
             }
         }
+        true
     }
 
     /// Runs `step` on the shard's route and the binder of its latest binding admission under the table's lock, and

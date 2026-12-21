@@ -99,7 +99,7 @@ pub fn boxes_fit(clients: &[ClientConfig], data_cap: u32) -> bool {
     clients.iter().map(boxes).sum::<u64>() <= u64::from(data_cap)
 }
 
-/// The routes a driver of `slots` slots and `endpoints` endpoints asks of its shard route table: a place for each declared shard, which the build holds ahead of its first client, and one spare place for each endpoint. The engine client merges an activating READY and an authenticated ownership frame into the table under the shard each names before the router can refuse it, and a route keeps its place for the table's life: the spare places go to the first undeclared shards that reach the table, the table refuses the frames of each further one, and a declared shard keeps its place whatever the endpoints announce.
+/// The routes a driver of `slots` slots and `endpoints` endpoints asks of its shard route table: a place for each declared shard, which the build holds as its last refusal, ahead of its first turn, and one spare place for each endpoint. The engine client merges an activating READY and an authenticated ownership frame into the table under the shard each names before the router can refuse it, and a route keeps its place for the table's life: the spare places go to the first undeclared shards that reach the table, the table refuses the frames of each further one, and a declared shard keeps its place whatever the endpoints announce.
 pub fn routes_needed(slots: usize, endpoints: usize) -> usize {
     slots.saturating_add(endpoints)
 }

@@ -226,8 +226,11 @@ fn arrive(routes: &ShardRoutes) -> Arrived {
 fn a_place_held_ahead_of_its_frames_is_kept_for_its_shard_and_counted_once() {
     let (declared, own) = (shard(7), tenure(1, 1, 1));
     let routes = table(2);
-    assert!(routes.hold(declared), "a table with room holds the place");
-    assert!(routes.hold(declared), "a second hold finds the place held");
+    assert!(routes.hold([declared]), "a table with room holds the place");
+    assert!(
+        routes.hold([declared]),
+        "a second hold finds the place held"
+    );
     assert_eq!(
         (routes.held(), routes.refused()),
         (1, 0),
@@ -259,7 +262,7 @@ fn a_place_held_ahead_of_its_frames_is_kept_for_its_shard_and_counted_once() {
     );
     assert_eq!(routes.route(shard(12)), None);
     assert!(
-        !routes.hold(shard(12)),
+        !routes.hold([shard(12)]),
         "a full table holds no place for a further shard"
     );
     assert_eq!(

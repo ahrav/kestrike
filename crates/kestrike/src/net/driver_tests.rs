@@ -3018,12 +3018,12 @@ const STAND: Stand = Stand {
     one_nonce: false,
 };
 
-/// Builds a driver from `config` over a link and memory of its own on `stand`, charged to `budget`, and returns what refused the build, if anything did, with the count of nonces the build drew. A refused build left the budget as it was.
-fn refusal_over(
+/// Builds a driver from `config` over a link and memory of its own on `stand`, charged to `budget`, and returns what refused the build, if anything did, with the count of nonces the build drew and the places and the refused frames of the shard route table, `(held(), refused())`, ahead of the build and behind it. A refused build left the budget as it was.
+fn refusal_and_table(
     config: DriverConfig<'_>,
     budget: &mut EngineBudget,
     stand: Stand,
-) -> (Option<DriverError>, u8) {
+) -> (Option<DriverError>, u8, [(usize, u64); 2]) {
     let endpoints = stand.boards.unwrap_or(config.clients.len());
     let (packets, sourcing) = (
         test_arena(stand.buffers, 16384),
@@ -3049,6 +3049,8 @@ fn refusal_over(
         let shard = super::ownership::Shard::new(21 + other).expect("a nonzero shard number");
         assert!(routes.ready(shard, tenure(1, 1, 1), Some(SESSION)));
     }
+    let table = Arc::clone(&routes);
+    let ahead = (table.held(), table.refused());
     let memory = DriverMemory {
         receive: &receive,
         endpoint: SHAPE.validate(packets.config()).unwrap(),
@@ -3068,6 +3070,16 @@ fn refusal_over(
     if let Some(refused) = refused {
         assert_eq!(*budget, before, "{refused:?} left the budget charged");
     }
+    (refused, drawn, [ahead, (table.held(), table.refused())])
+}
+
+/// [`refusal_and_table`] without the table's counts.
+fn refusal_over(
+    config: DriverConfig<'_>,
+    budget: &mut EngineBudget,
+    stand: Stand,
+) -> (Option<DriverError>, u8) {
+    let (refused, drawn, _) = refusal_and_table(config, budget, stand);
     (refused, drawn)
 }
 

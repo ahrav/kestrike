@@ -36,7 +36,8 @@ use crate::storage::{CacheVersion, EngineBudget, ServingAuthority, Storage};
 
 use super::{
     Driver, LIMITS, OPEN_US, OperationId, Outcome, POLICY, Plant, ROUND_US, Request, SHAPE, STAND,
-    Stand, Submit, Taken, Terminal, config, fixed, home, plant, refusal_over, sealed_holder,
+    Stand, Submit, Taken, Terminal, config, fixed, home, plant, refusal_and_table, refusal_over,
+    sealed_holder,
 };
 
 /// What a case launches an owner under: its shard number, its shard generation and its count of attempts, which order two tenures of one shard.
@@ -1610,7 +1611,7 @@ fn a_control_kept_past_a_scene_of_several_owners_holds_no_pending_command() {
     }
 }
 
-/// The build of a driver for several owners, row by row; every refused row leaves its budget as it was. Over two clients of the fixtures: two slots of one endpoint each under rising shard numbers build, as does one slot of both endpoints in either order, each with a nonce drawn for each client. Refused as `Slots`, with no nonce drawn: an endpoint no slot names, a shard number that repeats, numbers that fall, an endpoint named twice, an endpoint past the clients, and a slot of no endpoint. Refused as `Clients`: no client, and a memory of one board for two clients. A route table of three routes is refused as `Routes` where two slots and two endpoints ask four, which build. A table of those four routes in which three other shards hold a route ahead of the build is refused as `Routes` with no nonce drawn, since the second declared shard has no place left to hold, and one in which two do builds. A second client whose window cap is zero is refused by that client's own check behind the first client's nonce, and a budget that held 1,000 bytes ahead of the build holds them behind it. A fill that hands both clients one nonce is refused as `Nonce`.
+/// The build of a driver for several owners, row by row; every refused row leaves its budget as it was. Over two clients of the fixtures: two slots of one endpoint each under rising shard numbers build, as does one slot of both endpoints in either order, each with a nonce drawn for each client. Refused as `Slots`, with no nonce drawn: an endpoint no slot names, a shard number that repeats, numbers that fall, an endpoint named twice, an endpoint past the clients, and a slot of no endpoint. Refused as `Clients`: no client, and a memory of one board for two clients. A route table of three routes is refused as `Routes` where two slots and two endpoints ask four, which build. A table of those four routes in which three other shards hold a route ahead of the build is refused as `Routes` behind both clients' nonces, since the claim is the build's last refusal and the two declared shards do not fit the one place left, and one in which two do builds. A second client whose window cap is zero is refused by that client's own check behind the first client's nonce, and a budget that held 1,000 bytes ahead of the build holds them behind it. A fill that hands both clients one nonce is refused as `Nonce`.
 ///
 /// The shared receive view, for two clients of four fetch boxes each over 32 buffers, a receive ring of 16 and a batch of 8: a reserve of 24 builds, since the ring and one batch are held once (16 + 8 = 24) and the boxes in sum (4 + 4 = 8 = 32 - 24); a reserve of 23 is refused by the first client's own check of the ring plus its batch, though the boxes fit; and at the reserve of 24, clients of five and four boxes, each within the eight buffers of data, are refused as `Boxes`.
 fn the_build_of_a_driver_for_several_owners() {
@@ -1664,12 +1665,12 @@ fn the_build_of_a_driver_for_several_owners() {
     let pair = [slot(7, &[0, 1])];
     assert_eq!(build(&two, &pair, routes(2)).0, Some(DriverError::Routes));
     assert_eq!(build(&two, &pair, routes(3)).0, None);
-    // A table of the routes the build asks, in which other shards took places ahead of it: with two taken, the two declared shards are held in the two that are left; with three taken, the second declared shard has no place to hold.
+    // A table of the routes the build asks, in which other shards took places ahead of it: with two taken, the two declared shards are held in the two that are left; with three taken, the two declared shards do not fit the one place left, and the claim, the build's last refusal, refuses behind both clients' nonces.
     let taken = |taken| Stand { taken, ..routes(4) };
     assert_eq!(build(&two, &apart, taken(2)).0, None);
     assert_eq!(
         build(&two, &apart, taken(3)),
-        (Some(DriverError::Routes), 0),
+        (Some(DriverError::Routes), 2),
         "a declared shard with no place left to hold"
     );
 
@@ -1721,6 +1722,76 @@ fn the_build_of_a_driver_for_several_owners() {
 #[test]
 fn a_driver_for_several_owners_refuses_each_row_of_its_build_and_charges_nothing() {
     the_build_of_a_driver_for_several_owners();
+}
+
+/// The stand and the slots of the two cases on a refused build's route table: a pool for two clients, a table of the four routes that two slots of one endpoint each ask, and the slots of shards 7 and 9.
+fn a_table_of_four_for_two_slots() -> (Stand, [Slot<'static>; 2]) {
+    let stand = Stand {
+        buffers: 65 + 48,
+        routes: 4,
+        ..STAND
+    };
+    let slot = |number, endpoints| Slot {
+        shard: shard(number),
+        endpoints,
+    };
+    (stand, [slot(7, &[0]), slot(9, &[1])])
+}
+
+/// A build refused at its claim leaves the route table as it was. Three other shards hold a route in a table of four ahead of the build, so one place is vacant and the two declared shards have none. The build is refused as `Routes` behind both clients' nonces, and the table reads three places and no refused frame, as ahead of the build. A claim that held one shard at a time would give shard 7 the last place before it refused shard 9, and the table would read four places.
+#[test]
+fn a_build_refused_at_its_claim_leaves_the_route_table_as_it_was() {
+    let (stand, slots) = a_table_of_four_for_two_slots();
+    let config = DriverConfig {
+        clients: &[client_config(0); 2],
+        slots: &slots,
+        key_function: key_number,
+        ..config()
+    };
+    let stand = Stand { taken: 3, ..stand };
+    let (refused, drawn, [ahead, behind]) =
+        refusal_and_table(config, &mut EngineBudget::new(1 << 24), stand);
+    assert_eq!((refused, drawn), (Some(DriverError::Routes), 2));
+    assert_eq!(
+        ahead,
+        (3, 0),
+        "premise: three places taken ahead of the build"
+    );
+    assert_eq!(
+        behind, ahead,
+        "a build refused at its claim held a place of the table"
+    );
+}
+
+/// A build that a client's own check or the nonce fill refuses leaves the route table as it was, since the claim is the build's last refusal. Over a table of four with no place taken, a build whose second client's window cap is zero is refused by that client's own check, and a build whose fill hands both clients one nonce is refused as `Nonce`: behind each the table holds no place. A claim ahead of the first client would leave the two declared shards' places held behind each refusal.
+#[test]
+fn a_build_refused_by_a_client_or_by_the_nonce_leaves_the_route_table_as_it_was() {
+    let (stand, slots) = a_table_of_four_for_two_slots();
+    let two = [client_config(0); 2];
+    let mut narrow = two;
+    narrow[1].caps.window = 0;
+    let one_nonce = Stand {
+        one_nonce: true,
+        ..stand
+    };
+    let caps = DriverError::Client(ClientError::Caps);
+    let rows = [(narrow, stand, caps), (two, one_nonce, DriverError::Nonce)];
+    let tables = rows.map(|(clients, stand, refusal)| {
+        let config = DriverConfig {
+            clients: &clients,
+            slots: &slots,
+            key_function: key_number,
+            ..config()
+        };
+        let (refused, _, table) = refusal_and_table(config, &mut EngineBudget::new(1 << 24), stand);
+        assert_eq!(refused, Some(refusal));
+        table
+    });
+    assert_eq!(
+        tables,
+        [[(0, 0); 2]; 2],
+        "the table ahead of each build and behind it, for the client's refusal and for the nonce's"
+    );
 }
 
 /// The control: a build that holds each client's boxes to the data capacity alone, with no sum over the clients, takes the two clients whose boxes each fit and together pass it.

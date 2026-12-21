@@ -130,9 +130,9 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
     ///
     /// # Errors
     ///
-    /// `Entries` for a table of no entry, `Clients` for no client, more clients than a peer index names or another count of boards and sources in `memory`, `Slots` as [`slots_stand`] judges the slots over the clients, `Batch` for a client batch above the 64 INVALIDATED frames the engine keeps between two turns, `BackoffCeiling` and `SilenceFloor` as the policy's two values stand against each client's timing, `Boxes` for fetch boxes that together pass the receive view's data capacity, `Routes` for a shard route table of fewer routes than [`routes_needed`], `Budget` when the table's bytes, the hub's or what the driver holds of each endpoint do not fit, `Routes` for a table with no place left to hold for a slot's declared shard, `Budget` when a request table's bytes do not fit, `Client` as [`Client::initialize`] refuses a client, the first in endpoint order, and `Nonce` for a fill that handed two clients one nonce; `budget` is unchanged on every error, `nonce` runs only where a client's own checks reach it, and a refused build drops `transport`, as the client's own does.
+    /// `Entries` for a table of no entry, `Clients` for no client, more clients than a peer index names or another count of boards and sources in `memory`, `Slots` as [`slots_stand`] judges the slots over the clients, `Batch` for a client batch above the 64 INVALIDATED frames the engine keeps between two turns, `BackoffCeiling` and `SilenceFloor` as the policy's two values stand against each client's timing, `Boxes` for fetch boxes that together pass the receive view's data capacity, `Routes` for a shard route table of fewer routes than [`routes_needed`], `Budget` when the table's bytes, the hub's, what the driver holds of each endpoint or a request table's do not fit, `Client` as [`Client::initialize`] refuses a client, the first in endpoint order, `Nonce` for a fill that handed two clients one nonce, and last `Routes` for a table whose vacant places do not take the declared shards that have none; `budget` and `memory.routes` are unchanged on every error, `nonce` runs only where a client's own checks reach it, a nonce drawn for a build that is then refused reached no owner, since no client polls inside the build, and a refused build drops `transport`, as the client's own does.
     ///
-    /// The build holds a place of `memory.routes` for each slot's declared shard, behind its own refusals and ahead of its first client, so the frames of other shards share the spare places and a declared shard's READY finds its own. A place is held for the table's life: a build that a client's own check, a request table's bytes or the nonce fill refuses behind the claim leaves the places held, and one refused at the claim leaves those of the slots before the one it could not hold. A held place holds no route, and a later build over the same table finds it held.
+    /// The build holds a place of `memory.routes` for each slot's declared shard, all of them or none, as its last refusal, ahead of its first turn, so the frames of other shards share the spare places and a declared shard's READY finds its own. A client takes a frame only in a turn, so no frame reaches the table between a client's build and the claim. A held place holds no route and stays for the table's life, and a later build over the same table finds it held.
     pub fn new(
         config: DriverConfig<'_>,
         memory: DriverMemory<'m>,
@@ -175,10 +175,6 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
             .saturating_add(endpoints.saturating_mul(size_of::<Client<'m, Port<'m, D>>>()))
             .saturating_add(Router::bytes(config.slots.len(), endpoints));
         staged.charge(table).map_err(DriverError::Budget)?;
-        // A PLACE FOR EACH DECLARED SHARD: held behind the build's own refusals and ahead of its first client, so no frame takes it for another shard.
-        if !(config.slots.iter()).all(|slot| memory.routes.hold(slot.shard)) {
-            return Err(DriverError::Routes);
-        }
         let hub = Hub::new(transport, memory.receive, batch, endpoints as u16);
         // Each nonce the fill handed out, so a fill that hands two clients one nonce is refused.
         let mut drawn = Vec::with_capacity(endpoints);
@@ -214,6 +210,10 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
             if repeated {
                 return Err(DriverError::Nonce);
             }
+        }
+        // A PLACE FOR EACH DECLARED SHARD, ALL OR NONE: the build's last refusal, so a refused build leaves the table as it leaves the budget. A client takes a frame only in a turn, so no frame takes a place for another shard ahead of the claim.
+        if !(memory.routes).hold(config.slots.iter().map(|slot| slot.shard)) {
+            return Err(DriverError::Routes);
         }
         *budget = staged;
         Ok(Self {
