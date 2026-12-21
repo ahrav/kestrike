@@ -1046,6 +1046,11 @@ file under such a name, as a staging name.
   device that gives no marker, or `unjudged` for a marker with no snapshot to compare it with; and `read=3` with
   the reading's `trust`, its `cause`, its `earliest` and `latest` bounds, its `width` (`inside`, `wider`, or
   `unjudged` for an untrusted reading, whose bounds print as 0), the count of its readings and the time it waited.
+  For each input that did not open, the probe writes one line on standard error ahead of the first line,
+  `kestrike-inspect: clock-probe: the segment "<path>" did not open: <error>` or the same line with
+  `marker device`, with the error of that input's last open, such as `No such file or directory` for a path
+  that holds nothing and `Permission denied` for one the probe's user may not read; the run's exit status stays
+  the reading's.
   Read 1 passes at `readable`, read 2 at `equal`, and the probe's part of read 3 at `trust=trusted` with
   `width=inside` and a waited time no greater than the bound, in a run that was given a bound by `--wait-ms`.
   It exits 0 where the three pass. The run for a change that names no bound is given `--no-wait-bound`: the
@@ -1058,6 +1063,9 @@ file under such a name, as a staging name.
   run. It exits 1 for every other reading, and 2 for a command line it refuses, an input that
   opens as a pipe
   or a reader that refuses its construction, with no line on standard output, and for a report it cannot write.
+  A run started with its standard output closed reports to the null device, which stands at that descriptor
+  ahead of the probe's first call, and exits with the reading's status: a run counts with its four lines in
+  hand.
   A path of the segment or of the marker device that opens as a pipe is refused at once, by the kind of the
   opened descriptor and ahead of the first line, with one sentence on standard error that names the input, since
   an owner's open of that path would wait for a writer: the operator records the read of that input as blocked
@@ -1234,6 +1242,13 @@ file under such a name, as a staging name.
   revision no verdict of the reader reads trusted there, so read 3 fails at that reading. Where the probe's
   reader cannot open the segment or the marker device at its construction, it takes one reading and waits for
   none as well: that input stays absent for the reader's life, so read 3 fails at that reading.
+  The bound the change names is longer, by 50 ms or more, than the longest time between two writes of the host's
+  daemon to its segment. The reader trusts only a snapshot written at or after its first clock bracket, which its
+  construction takes, so on a host whose daemon is in order a wait shorter than that time ends at
+  `cause=NoWriterUpdate` in about the share of runs by which the bound falls short of it. A run of one reading
+  takes it directly behind the reader's construction: on an AArch64 host, and under `--no-wait-bound` or
+  `--wait-ms 0`, the reading's cause reads `NoWriterUpdate` beside a daemon that writes its segment as beside
+  one that has stopped, where the reader's earlier checks pass.
 - **Deviation:** a host of a deployment enabled for warm recovery runs on AArch64; a host's daemon executable has
   no reading of its writer in machine order, a reading shows a body store ahead of the odd generation's store, a
   body store behind the even generation's store or a non-temporal store, its digest cannot be read, or its digest
