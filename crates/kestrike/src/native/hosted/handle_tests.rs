@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use super::handle::{Completion, Handle, Lent, Refusal, Shell, Submitted, Taken, Ticket};
 use super::lock::Report;
-use crate::net::driver::table::{Table, Work};
+use crate::net::driver::table::{Started, Table, Work};
 use crate::net::driver::{self, Limits, Object, Outcome, Request, Submit, Terminal};
 use crate::net::{AdmissionRefusals, FetchReport, Status};
 use crate::storage::CacheVersion;
@@ -180,16 +180,60 @@ fn a_put_inside_the_cap_and_above_the_written_count_is_refused_on_a_fresh_loan()
     assert_eq!(answer(&shell, Outcome::Published), []);
 }
 
+/// A put whose body length and time to live trade places is refused. On a one-entry table a loan with 13 bytes written, one of metadata and twelve of body, meant to live seven milliseconds, is put with the last two numbers in each other's place: the lengths then sum to eight, below the count, and the put is refused `Invalid`, starts no request and returns its entry. A fresh loan with the same bytes, put with the numbers in their order, is admitted and carries all thirteen.
 #[test]
-fn a_put_of_a_written_prefix_is_admitted_and_carries_the_bytes_written() {
+fn a_put_whose_body_length_and_time_to_live_trade_places_is_refused() {
     let shell = shell(1);
     let handle = shell.handle();
-    let mut lent = written(&handle, b"mb");
-    assert!(lent.write(b"ody"), "a second write follows the first");
-    assert!(!lent.write(&[0; 12]), "bytes past the room are not written");
-    assert_eq!(lent.written(), 5);
-    let submitted =
-        put(lent, &handle, 1, 3).expect("declared lengths below the count stay admitted");
+    let object = *b"m-twelve-body";
+    let deadline_us = handle.now_us() + FAR_US;
+    let traded = written(&handle, &object).put(KEY, 1, 1, 7, 12, 0, deadline_us);
+    assert_eq!(traded.unwrap_err().cause, Refusal::Invalid);
+    assert_eq!(
+        answer(&shell, Outcome::Published),
+        [],
+        "the next turn starts no request"
+    );
+    assert_eq!(handle.counters().entries_in_use, 0);
+    let meant = written(&handle, &object).put(KEY, 1, 1, 12, 7, 0, deadline_us);
+    let submitted = meant.expect("the lengths in their order sum to the bytes written");
+    let mut carried = Vec::new();
+    let started = turn(&shell, |submit, now_us| {
+        carried.extend_from_slice(&submit.buffer[..13]);
+        Terminal::of(submit, Outcome::Published, now_us)
+    });
+    let put = Request::Put {
+        version: CacheVersion(1),
+        metadata_len: 1,
+        body_len: 12,
+        ttl_ms: 7,
+    };
+    assert_eq!(started, [put]);
+    assert_eq!(carried, object);
+    let completion = done(handle.wait(submitted.ticket));
+    assert_eq!(completion.outcome(), Outcome::Published);
+}
+
+/// A put publishes the bytes written on its loan, all of them: with five bytes written in two calls, declared lengths that sum to four are refused `Invalid` and queue no work, and a fresh loan with the same five bytes, put with lengths that sum to five, is admitted and its start carries all five.
+#[test]
+fn a_put_below_the_written_count_is_refused_and_one_of_the_whole_count_carries_the_bytes_written() {
+    let shell = shell(1);
+    let handle = shell.handle();
+    let five = |handle: &Handle| {
+        let mut lent = written(handle, b"mb");
+        assert!(lent.write(b"ody"), "a second write follows the first");
+        assert!(!lent.write(&[0; 12]), "bytes past the room are not written");
+        assert_eq!(lent.written(), 5);
+        lent
+    };
+    assert_eq!(put(five(&handle), &handle, 1, 3), Err(Refusal::Invalid));
+    assert_eq!(
+        answer(&shell, Outcome::Published),
+        [],
+        "the refused put queued no work"
+    );
+    assert_eq!(handle.counters().entries_in_use, 0);
+    let submitted = put(five(&handle), &handle, 1, 4).expect("lengths that sum to the count");
     let mut carried = Vec::new();
     let started = turn(&shell, |submit, now_us| {
         carried.extend_from_slice(&submit.buffer[..5]);
@@ -198,7 +242,7 @@ fn a_put_of_a_written_prefix_is_admitted_and_carries_the_bytes_written() {
     let put = Request::Put {
         version: CacheVersion(1),
         metadata_len: 1,
-        body_len: 3,
+        body_len: 4,
         ttl_ms: 1_000,
     };
     assert_eq!(started, [put]);
@@ -206,6 +250,38 @@ fn a_put_of_a_written_prefix_is_admitted_and_carries_the_bytes_written() {
     let completion = done(handle.wait(submitted.ticket));
     assert_eq!(completion.outcome(), Outcome::Published);
     assert_eq!(completion.attempted_us(), submitted.attempted_us);
+}
+
+/// Each byte limit bounds its own component, and spare room of one pays for none of the other. On a one-entry table a put one byte above its metadata limit and a put one byte above its body limit are each refused `Invalid`, start no request and give the entry back; each loan wrote exactly the bytes its put declares, so the limit is the one cause. A put with both lengths at their limits passes.
+#[test]
+fn a_put_one_byte_above_either_limit_is_refused_and_one_at_both_limits_is_admitted() {
+    let shell = shell(1);
+    let handle = shell.handle();
+    let whole = [0xA5; (LIMITS.metadata_cap + LIMITS.body_cap) as usize];
+    for (metadata_len, body_len) in [(LIMITS.metadata_cap + 1, 0), (0, LIMITS.body_cap + 1)] {
+        const { assert!(LIMITS.metadata_cap >= 1 && LIMITS.body_cap >= 1) };
+        let declared = (metadata_len + body_len) as usize;
+        let lent = written(&handle, &whole[..declared]);
+        assert_eq!(
+            lent.written(),
+            declared,
+            "the loan wrote what the put declares"
+        );
+        assert_eq!(
+            put(lent, &handle, metadata_len, body_len),
+            Err(Refusal::Invalid),
+            "lengths of ({metadata_len}, {body_len}) over as many bytes written"
+        );
+        assert_eq!(
+            answer(&shell, Outcome::Published),
+            [],
+            "a refused put starts no request"
+        );
+    }
+    let lent = written(&handle, &whole);
+    let at_both = put(lent, &handle, LIMITS.metadata_cap, LIMITS.body_cap);
+    assert!(at_both.is_ok(), "both lengths at their limits pass");
+    assert_eq!(answer(&shell, Outcome::Published).len(), 1);
 }
 
 /// A loan's room is both caps of the table: a write that exactly fills what is left is taken, one byte more is not, and a put of both caps, the whole of what the loan wrote, is admitted and carries each byte.
@@ -476,7 +552,7 @@ fn the_counters_join_the_table_s_with_the_engine_s_last_report() {
         request_pressure: 4,
         ..AdmissionRefusals::default()
     };
-    shell.report(driver::Counters {
+    let engine = driver::Counters {
         fetch: FetchReport::default(),
         refusals,
         entries_in_use: 0,
@@ -484,7 +560,9 @@ fn the_counters_join_the_table_s_with_the_engine_s_last_report() {
         failed_polls: 0,
         last_failure: None,
         strangers: 0,
-    });
+    };
+    shell.report(engine, 0);
+    assert_eq!(shell.refused_reports(), 0);
     late_result(&shell, &handle);
     let counters = handle.counters();
     assert_eq!(counters.fetch, Some(FetchReport::default()));
@@ -525,7 +603,7 @@ fn the_late_count_saturates_where_the_table_s_and_the_driver_s_sum_would_pass_th
     let shell = shell(1);
     let handle = shell.handle();
     late_result(&shell, &handle);
-    shell.report(driver::Counters {
+    let largest = driver::Counters {
         fetch: FetchReport::default(),
         refusals: AdmissionRefusals::default(),
         entries_in_use: 0,
@@ -533,7 +611,8 @@ fn the_late_count_saturates_where_the_table_s_and_the_driver_s_sum_would_pass_th
         failed_polls: 0,
         last_failure: None,
         strangers: 0,
-    });
+    };
+    shell.report(largest, 0);
     assert_eq!(
         handle.counters().late_results,
         u64::MAX,
@@ -645,7 +724,7 @@ fn a_last_finished_turn_snapshot_stays_the_same_until_another_turn_finishes() {
         last_failure: None,
         strangers: 0,
     };
-    shell.report(finished(4));
+    shell.report(finished(4), 0);
     let first = handle.counters();
     assert_eq!((first.entries_in_use, first.busy), (0, 0));
     assert_eq!(first.refusals, Some(finished(4).refusals));
@@ -658,7 +737,7 @@ fn a_last_finished_turn_snapshot_stays_the_same_until_another_turn_finishes() {
         (first.fetch, first.refusals, first.late_results),
         "no turn finished between the two reads"
     );
-    shell.report(finished(9));
+    shell.report(finished(9), 0);
     let third = handle.counters();
     assert_eq!(third.refusals, Some(finished(9).refusals));
     assert_eq!((third.entries_in_use, third.busy), (1, 1));
@@ -756,18 +835,33 @@ fn the_all_zero_ticket_names_no_request_of_a_runtime() {
     assert_eq!(done(handle.take(own)).outcome(), Outcome::Missing);
 }
 
+/// A put that still waits in its entry ends `NotStarted`, by a take at its deadline, by the turn that finds it there and by the stop; a get that waits in its entry ends as the stop's. The two puts of the deadline are queued inside a window of 50 milliseconds. Where the thread stalls past that window the table refuses a put whose deadline the clock has reached, and the setup is made again on a fresh table: a refusal with the clock still ahead of the deadline fails the case.
 #[test]
 fn a_put_that_still_waits_in_its_entry_ends_not_started_at_its_deadline_and_at_the_stop() {
-    let shell = shell(3);
-    let handle = shell.handle();
-    // The window holds the two lends, writes and puts ahead of the deadline also where the thread stalls for some milliseconds between them.
-    let soon_us = handle.now_us() + 50_000;
-    let (taken, turned) = (written(&handle, b"abc"), written(&handle, b"abc"));
+    let queue = |handle: &Handle, deadline_us| {
+        let lent = written(handle, b"abc");
+        lent.put(KEY, 1, 1, 2, 1_000, 0, deadline_us)
+    };
+    let mut tries = 0..100;
+    let (shell, handle, soon_us, taken, turned) = loop {
+        tries
+            .next()
+            .expect("one try in a hundred stays inside its window");
+        let shell = shell(3);
+        let handle = shell.handle();
+        let soon_us = handle.now_us() + 50_000;
+        match (queue(&handle, soon_us), queue(&handle, soon_us)) {
+            (Ok(taken), Ok(turned)) => break (shell, handle, soon_us, taken.ticket, turned.ticket),
+            refused => assert!(
+                handle.now_us() >= soon_us,
+                "a put ahead of its deadline was refused: {refused:?}"
+            ),
+        }
+    };
     let put_at = |lent: Lent, deadline_us| {
         let submitted = lent.put(KEY, 1, 1, 2, 1_000, 0, deadline_us);
         submitted.expect("the table takes the put").ticket
     };
-    let (taken, turned) = (put_at(taken, soon_us), put_at(turned, soon_us));
     while handle.now_us() < soon_us {
         std::thread::sleep(std::time::Duration::from_millis(1));
     }
@@ -796,4 +890,78 @@ fn a_put_that_still_waits_in_its_entry_ends_not_started_at_its_deadline_and_at_t
         Outcome::Stopped,
         "a get that waits in its entry ends as the stop's"
     );
+}
+
+/// A put of three written bytes with `wait_us` to its deadline, drained by one turn of the polling side: its ticket, its start's key and the request the turn holds for it.
+fn driven_put(shell: &Arc<Shell>, wait_us: u64) -> (Ticket, Started, Submit) {
+    let handle = shell.handle();
+    let lent = written(&handle, b"abc");
+    let deadline_us = handle.now_us() + wait_us;
+    let submitted = lent.put(KEY, 1, 1, 2, 1_000, 0, deadline_us);
+    let ticket = submitted.expect("the table takes the put").ticket;
+    let mut work = Vec::new();
+    shell.lock.drain(&mut work);
+    let Some(Work::Start { started, submit }) = work.pop() else {
+        panic!("the turn starts the put");
+    };
+    (ticket, started, submit)
+}
+
+/// The admission's report through the lock, in its three orders against the ending of a put the polling side holds. Published first, the stamp stands in the terminal a waiter writes, at the deadline and at the proven stop. With the waiter first, the terminal holds no stamp, the report that comes behind it changes nothing, and the ending stays the conservative one of a put a turn started: `Expired` or `Stopped`, not `NotStarted`. With the polling side's own terminal first, the completion reads that terminal's stamp.
+#[test]
+fn an_admission_is_carried_by_the_ending_it_was_published_ahead_of() {
+    let admitted_us = 7;
+    let admit = |scene: &Shell, started| {
+        let mut reports = vec![Report::Admitted {
+            started,
+            admitted_us,
+        }];
+        let refused = scene.lock.publish(&mut reports);
+        assert_eq!(refused, 0, "an admission is refused nowhere");
+    };
+    // The waiter's read: a take, repeated to the put's deadline where the put is still pending.
+    let ended = |scene: &Arc<Shell>, ticket| loop {
+        match scene.handle().take(ticket) {
+            Taken::Pending => std::thread::sleep(std::time::Duration::from_millis(1)),
+            taken => break done(taken),
+        }
+    };
+    let stop = |scene: &Shell| {
+        scene.lock.close();
+        scene.lock.stop();
+    };
+    type Ending = (&'static str, u64, fn(&Shell), Outcome);
+    let waiters: [Ending; 2] = [
+        ("the deadline", 2_000, |_| {}, Outcome::Expired),
+        ("the proven stop", FAR_US, stop, Outcome::Stopped),
+    ];
+    for (waiter, wait_us, end, outcome) in waiters {
+        // The publication first.
+        let scene = shell(1);
+        let (ticket, started, _held) = driven_put(&scene, wait_us);
+        admit(&scene, started);
+        end(&scene);
+        let completion = ended(&scene, ticket);
+        assert_eq!(completion.outcome(), outcome, "{waiter}");
+        assert_eq!(completion.admitted_us(), Some(admitted_us), "{waiter}");
+        // The waiter first.
+        let scene = shell(1);
+        let (ticket, started, _held) = driven_put(&scene, wait_us);
+        end(&scene);
+        let completion = ended(&scene, ticket);
+        admit(&scene, started);
+        assert_eq!(completion.outcome(), outcome, "{waiter}");
+        assert_eq!(completion.admitted_us(), None, "{waiter}");
+    }
+    // The terminal first: the polling side's own answer carries its own stamp, and a report behind it changes nothing.
+    let scene = shell(1);
+    let (ticket, started, submit) = driven_put(&scene, FAR_US);
+    let mut terminal = Terminal::of(submit, Outcome::Published, scene.lock.now_us());
+    terminal.admitted_us = Some(admitted_us + 1);
+    let mut reports = vec![Report::Ended { started, terminal }];
+    assert_eq!(scene.lock.publish(&mut reports), 0);
+    admit(&scene, started);
+    let completion = ended(&scene, ticket);
+    assert_eq!(completion.outcome(), Outcome::Published);
+    assert_eq!(completion.admitted_us(), Some(admitted_us + 1));
 }
