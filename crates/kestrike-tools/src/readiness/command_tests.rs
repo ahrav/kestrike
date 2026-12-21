@@ -2179,7 +2179,12 @@ fn judging(rows: Rows) -> Judging {
     set(&mut environ, "PATH", joined);
     let sources = Sources::new(root.clone(), root, environ)
         .with_cargo(twin.sources.cargo().to_owned())
-        .with_python(twin.sources.python().to_owned());
+        .with_python(
+            twin.sources
+                .python()
+                .expect("the sources name a stand-in")
+                .to_owned(),
+        );
     Judging {
         twin,
         head,
@@ -2225,7 +2230,12 @@ impl Judging {
     fn fresh(&mut self) {
         let sources = Sources::new(self.root(), self.root(), self.sources.environ().clone())
             .with_cargo(self.sources.cargo().to_owned())
-            .with_python(self.sources.python().to_owned());
+            .with_python(
+                self.sources
+                    .python()
+                    .expect("the sources name a stand-in")
+                    .to_owned(),
+            );
         self.sources = sources;
     }
 
