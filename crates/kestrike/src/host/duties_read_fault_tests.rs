@@ -1132,7 +1132,7 @@ fn two_reads_that_lie_alike_drop_the_checkpoint_as_bytes_changed_at_rest_do() {
 #[test]
 fn a_second_read_that_fails_another_check_or_comes_back_short_holds_with_the_checkpoint_named() {
     let base = base(1);
-    for unit in [base.slot[1], base.certified[0], base.last] {
+    for unit in [base.slot[1]] {
         for second in [Bad::Other(other(unit)), Bad::Short] {
             let mut world = base.world.fork();
             let form = Form::Each(Bad::Lying, second);
@@ -1159,6 +1159,36 @@ fn a_second_read_that_fails_another_check_or_comes_back_short_holds_with_the_che
                 "unit {unit} {second:?}: {fired:?}"
             );
             let served = tally(incs[1].ran(), &base.world.held, &base.ever);
+            assert_eq!(served, whole(&base.world.held), "unit {unit} {second:?}");
+        }
+    }
+}
+
+#[test]
+fn a_journal_read_whose_second_read_fails_another_check_or_comes_back_short_loads_at_its_third_issue()
+ {
+    let base = base(1);
+    for unit in [base.certified[0], base.last] {
+        for second in [Bad::Other(other(unit)), Bad::Short] {
+            let mut world = base.world.fork();
+            let form = Form::Each(Bad::Lying, second);
+            let incs = recover(&mut world, (unit, form), [2, 0]);
+            assert_eq!(incs.len(), 1, "unit {unit} {second:?}");
+            assert_eq!(
+                (incs[0].applied, issues(&incs[0], unit)),
+                (2, 3),
+                "unit {unit} {second:?}"
+            );
+            assert_eq!(
+                incs[0].after.checkpoint, incs[0].before.checkpoint,
+                "unit {unit} {second:?}"
+            );
+            assert_eq!(
+                firing(&incs[0].ran().entries),
+                NONE,
+                "unit {unit} {second:?}"
+            );
+            let served = tally(incs[0].ran(), &base.world.held, &base.ever);
             assert_eq!(served, whole(&base.world.held), "unit {unit} {second:?}");
         }
     }

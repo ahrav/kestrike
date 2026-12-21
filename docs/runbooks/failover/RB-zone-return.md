@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 28 |
+| Revision | 29 |
 | Status | DRAFT |
 | Outcome | A return stopped before a batch or before the hold clears (a deviation of step 2) or at an unverified batch (a deviation of step 3 or step 4): the verified batches run, the hosts not yet started stay stopped, `holds.operator` is recorded as the run last read it, and what stopped it is recorded with the runbook, the escalation or the pending read it stands at: a shard row, a count, a record, a listed volume or a receipt, by step 2's Deviation; a shard that held or parked, in [RB-blocker](RB-blocker.md); an owner entry that serves with a withhold or a refusal label, pending by step 4's Deviation; and an owner entry that serves without a warm load, a host that does not run or report, or an origin rate past its budget, at its escalation. Otherwise every host of the zone runs again, and each shard of the zone serves on the host its record names: its recorded owner by a same-host restart, or a host that returned earlier and took the shard over while its owner was still down. Each fences its coverage before its first admission and serves warm at an unchanged generation; no volume was created. |
 | Applies to / excludes | The return of one zone's hosts after they stopped together. Excludes the loss of one host ([RB-blocker](RB-blocker.md)), a volume loss ([RB-correlated-hold](RB-correlated-hold.md)), an impaired volume ([RB-hold-device](RB-hold-device.md)) and a retirement request ([RB-retirement](RB-retirement.md)). |
@@ -90,8 +90,16 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   finds that run under the lock. An inherited hold stays set at this rollback,
   unless its original reason is accounted for and the two persons of this step agree to clear it, as step 1 of
   RB-zone-hold states.
-- **Evidence:** the version, and the three things the Action records; where this run set the hold, also its own
-  reason for the hold, as step 1 of RB-zone-hold records it.
+  Ahead of either clear, and under that lock, the two persons of this step read the Evidence of every other run
+  that recorded this hold as relied on, as step 1 of RB-zone-hold states, and the hold stays set at this
+  rollback while one of those runs has recorded neither completion nor rollback, nor its abandonment. Where this
+  run recorded a hold as relied on, record this rollback as this run's end, as step 1 of RB-zone-hold records it.
+- **Evidence:** the version, and the three things the Action records; where this run goes on under an inherited
+  hold, also that it relies on the hold from that read on, recorded before this run releases the directory
+  lock, and, at this step's rollback, this run's end; where this run set the hold, also its own reason for
+  the hold, as step 1 of RB-zone-hold records it. If this run recorded reliance, record any abandonment here
+  as step 1 of RB-zone-hold states; name the later record or reading showing that no host started in step 3
+  still awaits step 4's verification and no step's read or write is open.
 
 ### Step 2: Confirm nothing was replaced
 
@@ -232,12 +240,15 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   - `RetirementRequested`: [RB-retirement](RB-retirement.md).
   - `Unobserved`: the tick did not read the shard's records, so the row shows neither a loss nor a receipt of
     the shard, and step 2 has not passed for it. With `source` `Store`, open the store guide at its row
-    `store-unread` ([RB-route-store](RB-route-store.md)). With `source` `Directory` or `Succession`, the loop
-    admitted no directory file: open [RB-control-plane](RB-control-plane.md), whose step 1 reads the refusal;
+    `store-unread` ([RB-route-store](RB-route-store.md)).
+    With `source` `Directory` or `Succession`, the loop admitted no directory file: open
+    [RB-control-plane](RB-control-plane.md), whose step 1 reads the refusal;
     where the refused file is step 1's own edit, [RB-zone-hold](RB-zone-hold.md#step-1-set-or-clear-the-flag)
-    restores the content from before that edit, in which `zone_hold` reads as it did before step 1 set it. So a
-    repaired file can leave the hold cleared, and while a file is refused the document reports the hold of the
-    directory the loop last admitted (`survey` in `failover/zone_loop/plan.rs`). After the repair read
+    restores the content from before that edit, in which `zone_hold` reads as it did before step 1 set it, or
+    keeps the hold set where the read that its Rollback asks ahead of a restore that writes `false` requires
+    it. So a repaired file can leave the hold cleared, and while a file is refused the document reports the
+    hold of the directory the loop last admitted (`survey` in `failover/zone_loop/plan.rs`).
+    After the repair read
     `holds.operator`: where it reads false, set the hold again by step 1 and wait until it reads true. Only
     then run step 2 again on a tick that read the shard.
   - `Initial`: the record reads `E = 0`, or the store holds no record of the shard and the census no slot for
@@ -633,16 +644,25 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   the return's completion, whether step 1 recorded it as set before this run or another run set it since: this
   step clears it only where its
   original reason is accounted for, as step 1 of RB-zone-hold states, and the two persons of this step agree
-  to clear it; a hold whose setting run cannot be found has no reason accounted for. Where this step does not
-  clear the hold, it writes nothing. Where the hold reads true under the lock and this step leaves it set, the return is complete with
-  the hold recorded as inherited. Where it reads false, record that the
+  to clear it; a hold whose setting run cannot be found has no reason accounted for.
+  Ahead of any clear, of this run's own hold or of an inherited one, and under that lock, the two persons of
+  this step read the Evidence of every other run that recorded this hold as relied on, as step 1 of RB-zone-hold
+  states: this step leaves the hold set while one of those runs has recorded neither completion nor rollback,
+  nor its abandonment. At completion, if this run recorded a hold as relied on, record the return's completion
+  as this run's end, as step 1 of RB-zone-hold records it.
+  Where this step does not
+  clear the hold, it writes nothing.
+  Where the hold reads true under the lock and this step leaves it set, the return is complete with the hold
+  recorded as inherited, or as this run's own hold left set.
+  Where it reads false, record that the
   flag was already clear and that this step made no change. Stop here; the record claims no
   hold over the reads made before the lock. Release the lock and run step 1 again. Once the admitted document
   reads `holds.operator` true, repeat this step's full precondition. Judge any changed rows, records and live
   attach entries on the new reads: setting the hold does not cancel work admitted in the gap. Where that work
   leaves the preflight unresolved, stay stopped. Return to this Action on a fresh preflight that passes.
-- **Expected invariant:** the loop resumes enrollment for shards that lost a standby. Under an inherited hold
-  left set, `holds.operator` keeps reading true and the loop goes on withholding what that hold withholds
+- **Expected invariant:** the loop resumes enrollment for shards that lost a standby.
+  Under an inherited hold left set, or under this run's own hold left set, `holds.operator` keeps reading true
+  and the loop goes on withholding what that hold withholds
   ([RB-zone-hold](RB-zone-hold.md#step-2-watch-what-waits)).
 - **Timeout:** one tick.
 - **Deviation:** as that runbook.
@@ -657,3 +677,5 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   and the host part of each named standby, with `writer.boot` and `sequence` from every such report read,
   including an owner's report missing its entry; and the three things the Action records. Where this step clears an inherited hold, also what showed that its reason's event
   had ended, as step 1 of RB-zone-hold records it.
+  Where this run recorded a hold as relied on, at completion record the return's completion as this run's end in
+  its step 1 Evidence, as step 1 of RB-zone-hold records it.
