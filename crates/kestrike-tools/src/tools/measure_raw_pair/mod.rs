@@ -7,12 +7,14 @@
 //! [`schedule`] builds the tape again from the workload and the seed, [`raw`] refuses a samples file that
 //! differs from it, `derive` computes the lines, `record` writes each part's raw figures as one JSON object
 //! and `arrival` states, for standard error alone, how the reads of the volume's open part arrived.
-//! The last three are private to the tool: the command hands `derive` and `record` the pair of files it read
+//! `derive` and `record` are private to the tool: the command hands them the pair of files it read
 //! against one workload and one schedule, the volume's first, and `arrival` the volume's open part.
+//! `arrival` is open to the crate for the rule of an arrival's form and the idle share's print, which
+//! stand in it once and which the tool `measure-pair` reads its steady hits by as well.
 
 pub const NAME: &str = "measure-raw-pair";
 
-mod arrival;
+pub(crate) mod arrival;
 mod command;
 mod derive;
 pub mod plan;

@@ -150,7 +150,9 @@ counts as holding between two of its commands. The held read of a run that held 
 no form: for such a file the first sentence says that each form is of the rows alone and that none says the
 volume was idle. For each form the sentence gives the count of the reads that
 ended ok and the nearest-rank median of their end less their start in microseconds, then the idle share of
-the arrivals whose form is known as a decimal rounded down to a thousandth, the count of the reads that
+the successful reads whose form is known, a successful read being a read that ended ok, as a decimal of
+three places rounded down, ahead of the count of those reads, or the words that no form is known, the
+count of the reads that
 ended otherwise, and the lag of a start behind its intended time at its median, its 99th percentile and its
 greatest value over the reads of either outcome; the record's lag_us also takes the writes and can stand
 above that greatest value. A figure that no row gives reads none. The figures are an observation: they

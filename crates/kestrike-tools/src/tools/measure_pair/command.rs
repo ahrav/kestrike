@@ -97,11 +97,14 @@ build, standard error also holds an observation of the steady phase, each line o
 words measure-pair: observed: and none of them a note. For each body size among the steady hits one
 line gives the count of hits that arrived beside a request in flight, behind a gap shorter than
 250 microseconds with none in flight, idle behind 250 microseconds or more with none in flight,
-and first or with an unknown predecessor; the idle share of the arrivals whose form is known,
-rounded down to a thousandth; the median of end less start for each form; and the median, the
+and first or with an unknown predecessor; the idle share of the successful reads whose form is
+known, a successful read being a GET that hit and no miss, as a decimal of three places rounded
+down, ahead of the count of those reads, or the words that no form is known; the median of end
+less start for each form; and the median, the
 99th percentile and the greatest of a start less its intended send. The rows are read in the
 order of their starts, and a request in flight is a GET that hit or a fill that was acknowledged
-or failed, from its start to its end: beside is read from requests and not from commands, so a
+or failed, from its start to its end, so a row that starts at the microsecond of that end
+starts behind a gap of 0: beside is read from requests and not from commands, so a
 large hit counts as holding between two of its commands, and one line says so. For each body
 size among the steady fills one line gives their count and the median, the 99th percentile and
 the greatest of a fill's first attempt less its miss's end, an interval that includes the work
