@@ -2319,3 +2319,12 @@ fn a_depth_line_with_other_white_space_among_its_words_is_a_damaged_depth_line()
         assert_eq!(traced(&case, &under), empty(2), "{below:?}");
     }
 }
+
+#[test]
+fn a_stuttering_marker_s_line_ends_at_its_own_break() {
+    let second = "State 2: <step>\n/\\ x = 1\n\n";
+    for ahead in breaks() {
+        let states = format!("{FIRST}{second}State 3: Stuttering{ahead}foo\n{COUNTS}");
+        assert_eq!(traced(&stray(false), &states), length(2), "{ahead:?}");
+    }
+}
