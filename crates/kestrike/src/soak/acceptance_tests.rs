@@ -2888,11 +2888,14 @@ fn a_step_that_ends_inside_its_deadlines_releases_the_device_lock() {
     child(
         "a_step_that_ends_inside_its_deadlines_releases_the_device_lock",
         || {
+            // The last row is the step as `opened` runs it: the claim its `claimed` returns is handed to the
+            // step, whose attach connects under that lock and takes none of its own.
             let rows = [
-                (Live::Serial("vol0fedcba9876543210"), "0000:5d:03.0"),
-                (Live::Recorded, "0000:5d:03.1"),
+                (Live::Serial("vol0fedcba9876543210"), "0000:5d:03.0", false),
+                (Live::Recorded, "0000:5d:03.1", false),
+                (Live::Recorded, "0000:5d:03.2", true),
             ];
-            for (live, bdf) in rows {
+            for (live, bdf, claiming) in rows {
                 let setup = recorded_attach(0, live, bdf);
                 let (deadlines, supervisor) =
                     (Deadlines::default(), Arc::new(Contained::default()));
@@ -2901,21 +2904,47 @@ fn a_step_that_ends_inside_its_deadlines_releases_the_device_lock() {
                     instance: &mappings.instance,
                     boot: &mappings.boot,
                 };
+                let device = Named::of(mappings.nvme.as_ref().unwrap()).unwrap();
+                let locks = setup.host().under_root(Path::new(DEVICE_LOCKS));
+                let claim = claiming.then(|| {
+                    let claim = super::acceptance::claimed(
+                        setup.host(),
+                        provenance,
+                        device,
+                        &mut Vec::new(),
+                    );
+                    claim.unwrap_or_else(|ended| panic!("{bdf}: the claim is refused: {ended:?}"))
+                });
+                assert_eq!(
+                    claimed(&locks, bdf),
+                    claiming,
+                    "{bdf}: premise: the step's claim holds the device lock ahead of the step"
+                );
                 let (env, arena) = (Environment::detached(), registration_tests::new_arena());
                 let (registration, _) = registration_tests::registered_counted(&env, &arena);
+                let mut out = Vec::new();
                 let stepped = step::<Scripted>(
                     setup.host(),
                     &setup.lock,
                     registration,
                     provenance,
-                    (Named::of(mappings.nvme.as_ref().unwrap()).unwrap(), None),
+                    (device, claim),
                     limits().unwrap(),
-                    &mut Vec::new(),
+                    &mut out,
                     arming(deadlines.clone(), supervisor.clone()),
                 );
                 assert!(stepped.is_ok(), "{bdf}: {:?}", stepped.err());
+                if claiming {
+                    assert_eq!(
+                        (
+                            stepped.map(|stepped| stepped.judged).ok(),
+                            String::from_utf8(out)
+                        ),
+                        (Some(Judged::Accepted), Ok(accepted_ebs(bdf))),
+                        "{bdf}: the attach connected under the step's claim"
+                    );
+                }
                 assert_eq!(supervisor.0.load(Ordering::SeqCst), 0, "{bdf}");
-                let locks = setup.host().under_root(Path::new(DEVICE_LOCKS));
                 assert!(!claimed(&locks, bdf), "{bdf}: the step released the lock");
             }
         },
@@ -2972,12 +3001,26 @@ fn a_connect_that_returns_at_the_attach_s_deadline_parks_the_owner_ahead_of_the_
     );
 }
 
+/// An attach that is due at its first deadline check parks the owner ahead of every native call, with what the
+/// owner held when the check ran. The step as `opened` runs it hands its attach the claim its `claimed` returned,
+/// taken ahead of the environment: the parked owner then holds the device lock, and the notice names the claim.
+/// An attach that was handed no claim parks ahead of its device lock, which stays free.
 #[test]
-fn an_attach_due_ahead_of_the_device_lock_parks_the_owner_with_no_lock_and_no_native_call() {
+fn an_attach_due_at_its_first_deadline_check_parks_the_owner_with_its_claim_alone_and_no_native_call()
+ {
+    const CLAIMED: &str =
+        "the attach outlived its deadline under its caller's device claim, ahead of its connect";
+    const UNCLAIMED: &str = "the attach outlived its deadline ahead of its device lock";
     child(
-        "an_attach_due_ahead_of_the_device_lock_parks_the_owner_with_no_lock_and_no_native_call",
+        "an_attach_due_at_its_first_deadline_check_parks_the_owner_with_its_claim_alone_and_no_native_call",
         || {
-            for (bdf, (how, late)) in ["0000:5d:08.0", "0000:5d:08.1"].into_iter().zip(LATENESS) {
+            let rows = [
+                ("0000:5d:08.0", true, LATENESS[0]),
+                ("0000:5d:08.1", true, LATENESS[1]),
+                ("0000:5d:08.2", false, LATENESS[0]),
+                ("0000:5d:08.3", false, LATENESS[1]),
+            ];
+            for (bdf, claiming, (how, late)) in rows {
                 let supervisor = Arc::new(Contained::default());
                 let containing = supervisor.clone();
                 let (holding, held) = std::sync::mpsc::channel();
@@ -2994,6 +3037,13 @@ fn an_attach_due_ahead_of_the_device_lock_parks_the_owner_with_no_lock_and_no_na
                         instance: &mappings.instance,
                         boot: &mappings.boot,
                     };
+                    let nvme = mappings.nvme.as_ref().unwrap();
+                    let (host, lock, limits) = (setup.host(), &setup.lock, limits().unwrap());
+                    let handed = claiming.then(|| {
+                        let device = Named::of(nvme).unwrap();
+                        super::acceptance::claimed(host, provenance, device, &mut Vec::new())
+                            .unwrap_or_else(|ended| panic!("the claim is refused: {ended:?}"))
+                    });
                     let (env, arena) = (Environment::detached(), registration_tests::new_arena());
                     let (mut registration, _) =
                         registration_tests::registered_counted(&env, &arena);
@@ -3005,8 +3055,6 @@ fn an_attach_due_ahead_of_the_device_lock_parks_the_owner_with_no_lock_and_no_na
                         deadline: &deadline,
                         claim: &mut claim,
                     };
-                    let nvme = mappings.nvme.as_ref().unwrap();
-                    let (host, lock, limits) = (setup.host(), &setup.lock, limits().unwrap());
                     let registration = &mut registration;
                     drop(attach::<Scripted>(
                         host,
@@ -3015,7 +3063,7 @@ fn an_attach_due_ahead_of_the_device_lock_parks_the_owner_with_no_lock_and_no_na
                         provenance,
                         nvme,
                         limits,
-                        (within, None),
+                        (within, handed),
                     ));
                 });
                 let locks = located
@@ -3024,10 +3072,7 @@ fn an_attach_due_ahead_of_the_device_lock_parks_the_owner_with_no_lock_and_no_na
                 let (why, log) = held
                     .recv_timeout(SETTLED)
                     .expect("the attach's thread parked in `hold`");
-                assert_eq!(
-                    why, "the attach outlived its deadline ahead of its device lock",
-                    "{how}"
-                );
+                assert_eq!(why, if claiming { CLAIMED } else { UNCLAIMED }, "{how}");
                 assert_eq!(log, [], "{how}: the owner made no native call");
                 let containing = Instant::now();
                 while supervisor.0.load(Ordering::SeqCst) == 0 {
@@ -3039,9 +3084,10 @@ fn an_attach_due_ahead_of_the_device_lock_parks_the_owner_with_no_lock_and_no_na
                 }
                 assert_eq!(supervisor.0.load(Ordering::SeqCst), 1, "{how}");
                 assert!(!scripted_attached(bdf), "{how}: no address is attached");
-                assert!(
-                    !claimed(&locks, bdf),
-                    "{how}: the device lock is free for a second acquisition"
+                assert_eq!(
+                    claimed(&locks, bdf),
+                    claiming,
+                    "{how}: the parked owner holds the device lock of the claim it was handed, and no other"
                 );
                 assert!(!attaching.is_finished(), "{how}: the owner stays parked");
             }

@@ -861,10 +861,14 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             return Err(SpdkAttachError::KernelBinding);
         }
         if let Some(within) = &within {
-            super::connect::admit(
-                within.deadline,
-                "the attach outlived its deadline ahead of its device lock",
-            );
+            // A caller that claimed ahead of its environment holds the device lock at this check, so an attach
+            // that is due here parks with that claim held; one that claimed nothing parks with no device lock.
+            let due = if claim.is_some() {
+                "the attach outlived its deadline under its caller's device claim, ahead of its connect"
+            } else {
+                "the attach outlived its deadline ahead of its device lock"
+            };
+            super::connect::admit(within.deadline, due);
         }
         let device = match claim {
             None => DeviceClaim::acquire(host, binding)?.lock,
