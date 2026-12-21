@@ -356,6 +356,8 @@ mod rings_closing_tests;
 mod rings_tests;
 #[cfg(test)]
 mod round_trip_tests;
+#[cfg(test)]
+mod staging_sweep_tests;
 mod tool;
 #[cfg(test)]
 pub(crate) mod tool_tests;
@@ -402,7 +404,11 @@ pub use eni::{Eni, EniError, NetState, is_eni_id};
 pub(crate) use held_directory::{HeldDirectory, Place};
 #[cfg(test)]
 pub(crate) use held_directory::{INTERRUPTED, OPEN_RETRIES, UNREPORTED};
-pub use host::{Fed, Host, Kernel, Started, SysfsKernel, is_cache_volume, is_volume_id};
+#[cfg(test)]
+pub(crate) use host::INSTANCE_MARK;
+pub use host::{
+    Fed, Host, InstanceMark, Kernel, Started, SysfsKernel, is_cache_volume, is_volume_id,
+};
 pub(crate) use host::{STATUS_BYTES, serial_of};
 #[cfg(test)]
 pub(crate) use identity::IDENTITIES;
@@ -417,8 +423,15 @@ pub(crate) use lock::LOCK_NAME;
 pub(crate) use lock::{DEVICE_LOCKS, open_directory, overflow_uid};
 pub use lock::{DeviceLock, LockOwnerRefusal, OverflowUserRefusal, OwnerLock};
 pub(crate) use mappings::FORMAT_VERSION as MAPPINGS_VERSION;
-pub use mappings::{EniBinding, Mappings, MappingsError, NvmeBinding};
-pub(crate) use mappings::{MAPPINGS_NAME, STAGING_SUFFIX, check_record_name, staged_record};
+#[cfg(test)]
+pub(crate) use mappings::{
+    CLEANUP_LOOK_ERRNO, CLEANUP_UNLINK_ERRNO, LINKED, MODE_KEPT, PROCFS_USER,
+};
+pub use mappings::{EniBinding, KeptStaging, Mappings, MappingsError, NvmeBinding};
+pub(crate) use mappings::{
+    Family, MAPPINGS_NAME, STAGING_SUFFIX, canonical_number, check_record_name, staged_record,
+    sweep, sweep_at,
+};
 pub(crate) use mappings::{Unconfirmed, Unsynced};
 pub use metadata::{ENDPOINT, Imds, LIMITS, Limits, Metadata};
 #[cfg(any(test, kestrike_lab))]

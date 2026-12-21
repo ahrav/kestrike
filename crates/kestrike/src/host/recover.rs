@@ -685,7 +685,11 @@ pub struct Signals<'w, W, N, T> {
 
 /// The standby arm and the unnamed arm of the recovery: holds a host the records name standby, or name in no role,
 /// through [`wait_with`], and calls `fencer` only inside a takeover, so a fencer that connects at its first
-/// command holds no device during the wait. Each view period, after the role read:
+/// command holds no device during the wait. A controller that the caller's stage attached ahead of the records,
+/// by the withheld attach (which resets and connects this host's own controller, with no host identifier, no
+/// reservation command and no read or write: the WITHHELD invariant of `storage::device::spdk::withheld`), is the
+/// caller's to quiesce to its proven stop ahead of the wait's
+/// first status. Each view period, after the role read:
 ///
 /// - `Role::Unnamed` or `Role::Standby`,
 ///   while the role read's volume record shows this host's live attach with no enrolled pair
