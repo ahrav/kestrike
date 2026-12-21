@@ -2219,3 +2219,103 @@ fn a_state_numbered_0_is_refused_where_the_labels_go_unread() {
         Err(Refused::Mismatch(labelled.into()))
     );
 }
+
+const BLANKS: [char; 3] = ['\u{1f}', '\u{a0}', '\u{2003}'];
+
+fn shown(line: &str) -> String {
+    python::repr(&Value::String(line.into()))
+}
+
+#[test]
+fn a_last_summary_with_other_white_space_among_its_words_is_a_damaged_summary() {
+    let found = "7 distinct states found, 2 states left on queue.";
+    let last = |line: &str| searched(&format!("{COMPLETED}{WHOLE}\n{DEEP}\n{line}\n"));
+    let damaged = |line: &str| {
+        Err(Refused::Mismatch(format!(
+            "stray: the log's last state-count summary is {}, not one of the form '<count> states \
+             generated, <count> distinct states found, <count> states left on queue'",
+            shown(line)
+        )))
+    };
+    let case = stray(true);
+    for blank in BLANKS {
+        let counted = [
+            format!("9{blank}states generated, {found}"),
+            format!("9 states{blank}generated, {found}"),
+        ];
+        let indented = [
+            format!("{blank}9 states generated, {found}"),
+            format!("{blank}states generated, {found}"),
+        ];
+        for line in counted.iter().chain(&indented) {
+            assert_eq!(last(line), damaged(line), "{line:?}");
+        }
+        for line in &counted {
+            let under = format!("{FIRST}State 2: <step>\n{line}\n{COUNTS}");
+            assert_eq!(traced(&case, &under), empty(2), "{line:?}");
+        }
+    }
+}
+
+#[test]
+fn a_state_header_behind_other_white_space_is_a_stray_header() {
+    let two = stray_of(true, 2);
+    let second = "State 2: <step>\n/\\ x = 1\n\n";
+    for blank in BLANKS {
+        for header in [format!("{blank}State 3: "), format!("State{blank}3: ")] {
+            let states = format!("{FIRST}{second}{header}<step>\n/\\ x = 2\n\n{COUNTS}");
+            let stray = format!(
+                "stray: the violation's trace holds the state header {}, not one of the form 'State \
+                 <label>: '",
+                shown(&header)
+            );
+            assert_eq!(
+                traced(&two, &states),
+                Err(Refused::Mismatch(stray)),
+                "{header:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_depth_line_with_other_white_space_among_its_words_is_a_damaged_depth_line() {
+    let session = recorded_session();
+    let zero = Value::Integer(Integer::from(0u64));
+    let undeclared = Case::try_from(CaseFields {
+        invariant: Some("safety".into()),
+        ..CaseFields::new("stray")
+    })
+    .unwrap();
+    let depth = |below: &str| {
+        let log = format!("{COMPLETED}{WHOLE}\n{below}\n");
+        let found = verdict(
+            &undeclared,
+            &log,
+            &zero,
+            Ok(false),
+            Ok(None),
+            None,
+            &session,
+        );
+        found.map(|facts| facts.get("depth").cloned())
+    };
+    let case = stray(true);
+    for blank in BLANKS {
+        for line in [
+            format!("The depth of the complete state graph search{blank}is 18."),
+            format!("The{blank}depth of the complete state graph search is 18."),
+            format!("{blank}The depth of the complete state graph search is 18."),
+        ] {
+            let refused = format!(
+                "stray: the log's depth line is {}, not one of the form 'The depth of the complete \
+                 state graph search is <depth>'",
+                shown(&line)
+            );
+            assert_eq!(depth(&line), Err(Refused::Mismatch(refused)), "{line:?}");
+        }
+        let below = format!("The{blank}depth of the complete state graph search is 2.");
+        let under = format!("{FIRST}State 2: <step>\n{below}\n{COUNTS}");
+        assert_eq!(traced(&case, &under), empty(2), "{below:?}");
+    }
+}
