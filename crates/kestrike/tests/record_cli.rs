@@ -1482,9 +1482,19 @@ fn the_unknown_write_runbook_s_capture_keeps_each_reply_once_and_its_check_reads
     ] {
         cases.push((reply, unreadable.clone()));
     }
-    for (reply, (status, outcome)) in cases {
+    // The last case reads the first reply in a shell that holds `pk` as a name reference to `base`, a name that
+    // both forms assign: each form removes the reference ahead of its read.
+    let aliased = ("declare -n pk=base", cases[0].clone());
+    let cases = cases.into_iter().map(|case| ("", case)).chain([aliased]);
+    for (prefix, (reply, (status, outcome))) in cases {
         fs::write(dir.join("record.reply"), &reply).unwrap();
-        let output = run_script(&dir, "", &capture, b"shard#7\n", "cat \"$RECORD.reply\"");
+        let output = run_script(
+            &dir,
+            prefix,
+            &capture,
+            b"shard#7\n",
+            "cat \"$RECORD.reply\"",
+        );
         let stderr = text(&output.stderr);
         assert_eq!(output.status.code(), Some(0), "{reply}: {stderr}");
         assert_eq!(asked(&stderr), capture_request("shard#7"), "{reply}");
@@ -1507,7 +1517,13 @@ fn the_unknown_write_runbook_s_capture_keeps_each_reply_once_and_its_check_reads
         let saved = |end: &str| fs::read_to_string(dir.join(format!("{name}.{end}"))).unwrap();
         assert_eq!(saved("reply"), reply);
         assert_eq!(saved("read"), read, "{reply}");
-        let checked = run_script(&dir, "", &check, format!("{name}\n").as_bytes(), "exit 97");
+        let checked = run_script(
+            &dir,
+            prefix,
+            &check,
+            format!("{name}\n").as_bytes(),
+            "exit 97",
+        );
         let stderr = text(&checked.stderr);
         assert_eq!(checked.status.code(), Some(status), "{reply}: {stderr}");
         let wanted = match status {
