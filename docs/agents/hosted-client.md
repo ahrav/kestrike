@@ -142,7 +142,7 @@ The program `kestrike-client` (`crates/kestrike/src/native/hosted.rs`) starts th
 | `dataplane.teardown` | The deadline of the release's watched steps together. It bounds when containment is asked, not how long a release takes or when `stop` returns. | `dataplane.teardown`: a deadline of zero, with which a release that runs as it should would be held at its first watched stage and containment asked for. A positive deadline is no promise that a release ends within it. |
 | `dataplane.peers` | Each peer's address and base UDP port. This runtime takes one peer. | `dataplane.peers`, as `PeerPort`: a peer's base port whose last source port is no port number, by the same predicate as this host's. `dataplane.peers`, as `Peers`: any count of peers but one. |
 | `dataplane.engine_bytes` | The bytes the start may charge: the limit of its one budget. It limits what the runtime charges, not the memory of the process. | `dataplane.engine_bytes`: a budget that is short for the entries' one debit, their buffers and their fixed bytes together, with the bytes needed, the limit and the first part past the limit, which reads `entries` ([The table's memory](#the-tables-memory)). |
-| `mappings` | The absolute path of the `mappings` file in the state directory that `kestrike-bind` wrote for this host's network device. The start takes its devices and its peers' next hops from that file, so it holds the file to one rule of owner, the client program's: only root and the starting thread's user own and can write the file, its directory and every directory above it, and the path reads no entry of a proc file system. The start holds that directory's lock while the dataplane is up. The file is a client's inventory: it records this host's network device and no storage controller. An inventory that records a controller is an owner's, and the start refuses it, since the native environment may attach every device an inventory records. | `mappings`: a relative path, or one whose last component is not `mappings`. At the start: the directory, a directory above it or the file is one that another user owns or can write, or that reads as the kernel's overflow user's; the path reads an entry of a proc file system; the lock could not be taken; the file could not be read; it records a storage controller, as an owner's inventory does, or no network device; or it records another host's or another boot's devices. |
+| `mappings` | The absolute path of the `mappings` file in the state directory that `kestrike-bind` wrote for this host's network device. The start takes its devices and its peers' next hops from that file, so it holds the file to one rule of owner, the client program's: only root and the starting thread's user own and can write the file, its directory and every directory above it, and the path reads no entry of a proc file system. The start holds that directory's lock while the dataplane is up, through the directory's lock file ([The user that starts](#the-user-that-starts)). The file is a client's inventory: it records this host's network device and no storage controller. An inventory that records a controller is an owner's, and the start refuses it, since the native environment may attach every device an inventory records. | `mappings`: a relative path, or one whose last component is not `mappings`. At the start: the directory, a directory above it or the file is one that another user owns or can write, or that reads as the kernel's overflow user's; the path reads an entry of a proc file system; the lock could not be taken; the file could not be read; it records a storage controller, as an owner's inventory does, or no network device; or it records another host's or another boot's devices. |
 | `principal`, `key`, `key_epoch` | The principal the runtime authenticates as, its credential and the credential's epoch. The credential is a `PrincipalKey`, built by `PrincipalKey::from_bytes` ([The principal's credential](#the-principals-credential)). It stays out of every printed form of `Config`, and `Config` implements no equality. | `principal`: the client's own `principal` differs from it. No value of the credential is refused. |
 | `clients` | The engine's `ClientConfig`, one for every peer in the dataplane's order. This runtime takes one. | `clients`: any count but one. |
 | `clients[0].endpoint` | The owner endpoint's identifier, which every tag's domain names. | |
@@ -167,6 +167,28 @@ Two of these checks read the pools ahead of any native step, and each names `dat
 
 A configuration that passed these checks meets the same bounds again behind the reservation, where the request driver's build and the native stages keep their own refusals: the driver's of a client's batch above 64, the source slots' of a `ReadResponse` buffer shorter than one fragment, and the native pool's and the port's of a packet buffer's room.
 
+### The fields' types
+
+`Config` and `Dataplane` stand in `kestrike::native::hosted`, and every field of both is public. A service writes each as a struct literal.
+
+| Field | Type |
+| --- | --- |
+| `dataplane` | `Dataplane` |
+| `dataplane.pools` | `Vec<PoolSpec>`, each `PoolSpec { kind: PoolKind, count: u32, buffer_len: u32 }` with the kind `PoolKind::PacketReceive`, `PoolKind::PacketHeader` or `PoolKind::ReadResponse`; both under `kestrike::storage` |
+| `dataplane.page` | `HugepageSize::TwoMiB` or `HugepageSize::OneGiB` |
+| `dataplane.nodes` | `NodeMask`, from `NodeMask::from_nodes(&[usize])`, which returns `None` for a node at or above `MAX_NODES` |
+| `dataplane.reserve`, `dataplane.descriptors` | `u32` |
+| `dataplane.batch`, `dataplane.engine_bytes` | `usize` |
+| `dataplane.port` | `u16` |
+| `dataplane.hugepage_dir`, `mappings` | `PathBuf` |
+| `dataplane.dma` | `DmaPolicy { allow_no_iommu: bool }`, under `kestrike::native` |
+| `dataplane.recovery`, `dataplane.teardown` | `Duration` |
+| `dataplane.peers` | `Vec<(Ipv4Addr, u16)>`: each peer's address and base UDP port |
+| `principal`, `key_epoch`, `entries`, `metadata_cap`, `body_cap` | `u32` |
+| `key` | `PrincipalKey` |
+| `clients` | `Vec<ClientConfig>`. `ClientConfig` holds `endpoint: u32`, `principal: u32`, `caps: Caps { slots: u32, window: u32 }`, `fetch: FetchConfig { retry_us: u64, attempts: u32, window: u32, boxes: u32 }`, `upload: UploadConfig { retry_us: u64, attempts: u32 }`, `bootstrap_retry_us: u64`, `bootstrap_attempts: u32` and `batch: u32`; all four types under `kestrike::net` |
+| `idle_sleep_us`, `backoff_ceiling_us`, `silence_floor_us` | `u64` |
+
 ### A session cap outside the engine's range
 
 After the engine's endpoint check passes, the configuration calls the engine's own range check of both caps, `client.caps.in_range()`, and copies no comparison of it: "Slots must be in `1..=MAX_SLOT_CAP` and the window in `1..=MAX_WINDOW`. With the other bounds met, windows of 1 and `MAX_WINDOW` pass; 0 and `MAX_WINDOW + 1` return `ConfigError::Caps`, a variant with no field whose `field()` reads `clients.caps`." A value the earlier endpoint check refuses keeps that check's kind.
@@ -174,6 +196,14 @@ After the engine's endpoint check passes, the configuration calls the engine's o
 "At `start` the service receives `StartError::Config` for this refusal. No native stage has run and no start is spent; the service can correct the caps and start in the same process. The engine client keeps its own range check."
 
 Passing the caps' check promises neither bound that stays on the polling thread ([Refusals behind the reservation](#refusals-behind-the-reservation)): the reserve against the port's effective receive ring plus the client's batch, and `fetch.boxes` against the clamped fetch window and the receive pool's data capacity.
+
+### The user that starts
+
+The start takes the lock of the mappings' directory through that directory's lock file, `bind.lock`. The lock file is its directory's owner's, with mode 0600, and a start opens it and makes one only as that owner. `kestrike-bind` runs as root on a directory that root owns, so the directory it wrote holds root's lock file, and a start on that directory runs as root.
+
+A start by another user on that directory is refused as `Config` naming `mappings`. Where root's lock file stands the refusal reads `the lock of "<directory>": Permission denied (os error 13)`, and where none stands it reads `the lock of "<directory>": the directory of user 0 holds no lock file bind.lock, and user <uid> makes none there`.
+
+The rule of owner admits a directory of the starting user's own, and a start on a copy of the file there holds the copy's lock. `kestrike-bind --release` takes the lock of the directory it wrote, so a release there runs beside a client that started from a copy. Start on the directory `kestrike-bind` wrote.
 
 ### The principal's credential
 
