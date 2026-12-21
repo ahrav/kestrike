@@ -300,7 +300,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use crate::failover::arbiter::QUORUM_MIN;
-use crate::failover::attachments::InstanceId;
+use crate::failover::attachments::{InstanceId, Peer};
 use crate::failover::loss::{self, Decision, Health, Phase, Receipt, Request};
 use crate::failover::reconcile::{
     self, detach_ready, end_binds, end_ready, relist_ready, reservable,
@@ -851,6 +851,7 @@ struct Zone<'a> {
     /// The displaced designations among `designations`, which `Roles::displaced` counts by host.
     displaced: BTreeSet<(Shard, Host)>,
     unread: usize,
+    peers: Vec<Peer>,
     owing: BTreeMap<Host, u64>,
     debts: &'a Debts,
     now_us: u64,
@@ -923,6 +924,7 @@ impl<'a> Zone<'a> {
             designations,
             displaced,
             unread,
+            peers: view.directory.peers(),
             owing: (context.debts).by_host(context.now_us, context.bounds.config().debt_max_us),
             debts: context.debts,
             now_us: context.now_us,
@@ -1801,12 +1803,12 @@ impl<'a> Zone<'a> {
             return None;
         }
         let (seq, event) = volume.latest(owner)?;
-        let peers = self.view.directory.peers();
-        let shared = reconcile::owner_shares_instance(volume, owner, &peers);
+        let (view, peers) = (self.view, &self.peers);
+        let shared = || reconcile::owner_shares_instance(volume, owner, peers);
         if let Some((_, instance)) = volume.deposed(owner) {
             let detach = Step::Detach { shard, host: owner };
             return match self.shows(records, instance)? {
-                true if shared => {
+                true if shared() => {
                     self.refused.push(detach);
                     None
                 }
@@ -1816,21 +1818,20 @@ impl<'a> Zone<'a> {
         }
         let live = self.verdict(standby) == HostEvidence::Live;
         let deposes = live && self.nominated(record, standby);
-        let listed = || self.view.directory.host(owner);
+        let listed = || view.directory.host(owner);
         let binds = event.instance.is_some()
             || listed().is_some_and(|row| !reconcile::bound(volume, row.instance));
         let own = event.instance.or_else(|| listed().map(|row| row.instance));
-        let listing = self
-            .view
-            .listing(record.active)
-            .unwrap_or(reconcile::UNREAD);
-        let full = !reconcile::mark_room(volume, owner, own, &peers, &[listing]);
+        let full = || {
+            let listing = view.listing(record.active).unwrap_or(reconcile::UNREAD);
+            !reconcile::mark_room(volume, owner, own, peers, &[listing])
+        };
         match event.kind {
-            EventKind::Attach if deposes && shared => {
+            EventKind::Attach if deposes && shared() => {
                 self.refused.push(Step::End { shard, host: owner });
                 None
             }
-            EventKind::Attach if deposes && full => {
+            EventKind::Attach if deposes && full() => {
                 self.capped.push(Step::End { shard, host: owner });
                 None
             }
@@ -1839,7 +1840,7 @@ impl<'a> Zone<'a> {
                 self.refused.push(Step::End { shard, host: owner });
                 None
             }
-            EventKind::Ended if shared && volume.pinned(owner, seq).is_some() => {
+            EventKind::Ended if shared() && volume.pinned(owner, seq).is_some() => {
                 self.refused.push(Step::Detach { shard, host: owner });
                 None
             }
