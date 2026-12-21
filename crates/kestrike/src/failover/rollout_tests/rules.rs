@@ -963,10 +963,9 @@ fn each_basic_evidence_clause_keeps_the_first_action_unreleased() {
 #[test]
 fn a_build_that_differs_only_in_a_retained_file_format_or_a_lower_read_bound_is_incompatible() {
     let current = FormatSet::current();
-    let mapping = crate::bind::MAPPINGS_VERSION;
     assert_eq!(
         current.versions(Family::Mappings).writes,
-        (mapping, mapping)
+        crate::bind::MAPPINGS_READS
     );
     let clock = u32::from(crate::storage::portable::CONTRACT_VERSION);
     assert_eq!(
@@ -974,7 +973,7 @@ fn a_build_that_differs_only_in_a_retained_file_format_or_a_lower_read_bound_is_
         (clock, clock)
     );
     for family in [Family::Mappings, Family::ClockContract] {
-        // One past the versions this build reads: the mappings file is read one format above the one written.
+        // One past the versions this build reads.
         let mut rows = Family::ALL.map(|at| current.versions(at));
         rows[family as usize] = Versions::one(rows[family as usize].reads.1 + 1);
         let ahead = FormatSet::new(rows).unwrap();

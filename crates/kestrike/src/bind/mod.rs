@@ -44,10 +44,11 @@
 //! - The [`Mappings`] file is written atomically and records the instance,
 //!   the boot, and each bound device's identity, geometry and original
 //!   driver and override, and names its format; the binder and the owner
-//!   refuse a file naming a format they do not read. This build writes
-//!   format 4 and reads formats 4 and 5, the format of a record whose
-//!   controller entry also carries the mark of the kernel device object its
-//!   bind bound ([`InstanceMark`]); this build's bind records no mark. The
+//!   refuse a file naming a format they do not read. A bind of a controller
+//!   records the mark of the kernel device object it bound
+//!   ([`InstanceMark`]) and writes format 5, which holds that mark; a
+//!   record with no mark, as a bind of the ENI alone writes, is format 4,
+//!   and both are read. The
 //!   owner refuses a file from another
 //!   instance or boot and re-identifies the device before any payload I/O. Its
 //!   admission, its restart authority, its fresh records and its storage
@@ -231,6 +232,8 @@ pub(crate) mod authority_tests;
 mod binder;
 #[cfg(test)]
 mod binder_tests;
+#[cfg(test)]
+mod bound_instance_tests;
 #[cfg(test)]
 mod capture_closing_tests;
 #[cfg(test)]
@@ -428,7 +431,6 @@ pub use kind::{DeviceKind, DeviceRequest, is_serial};
 pub(crate) use lock::LOCK_NAME;
 pub(crate) use lock::{DEVICE_LOCKS, open_directory, overflow_uid};
 pub use lock::{DeviceLock, LockOwnerRefusal, OverflowUserRefusal, OwnerLock};
-pub(crate) use mappings::FORMAT_VERSION as MAPPINGS_VERSION;
 pub(crate) use mappings::READS as MAPPINGS_READS;
 #[cfg(test)]
 pub(crate) use mappings::{

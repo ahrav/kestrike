@@ -1,9 +1,9 @@
-//! The mappings file's two formats as this build takes them: it writes format 4, and it reads format 4 and
-//! format 5, the record of a bind that recorded the mark of its bound instance.
+//! The mappings file's two formats as this build takes them: it reads and writes format 4, the record with no
+//! mark, and format 5, the record of a bind that recorded the mark of its bound instance.
 //!
 //! A format 5 record is a format 4 record with one more line, `nvme.instance=<n>`, behind `nvme.pci`, and the
 //! first line `format=5`. Each format 5 text here is built by hand from the bytes the writer wrote for the same
-//! record with no mark, so no expected text comes from a writer of format 5: this build has none.
+//! record with no mark, so no expected text comes from the writer of format 5.
 
 use std::fs;
 
@@ -30,7 +30,7 @@ fn marked(text: &str, format: &str, value: &str) -> String {
 }
 
 /// The bytes this build writes for a record whose entry carries no mark are format 4's, as a build that knew no
-/// format 5 wrote them: the expected text is spelled here line by line. A writer that named its records format
+/// format 5 wrote them: the expected text is spelled here line by line. A writer that named every record format
 /// 5, or wrote an empty mark line, would differ.
 #[test]
 fn a_record_with_no_mark_is_written_as_the_format_4_bytes() {
@@ -175,12 +175,14 @@ fn a_format_5_record_refuses_a_mark_that_is_no_canonical_number_and_a_second_mar
     );
 }
 
-/// This build writes no byte of format 5: its writer refuses an entry that carries a mark, as it refuses every
-/// record its reader would read as another, and leaves the record's name as it stood. The entry is one a format
-/// 5 record gave, so nothing here builds a mark of its own. A writer that dropped the mark would have written
-/// the format 4 record, and a later read would hold a claim to the PCI pair alone with no word of it.
+/// The bytes this build writes for a record whose entry carries a mark are format 5's: the format 4 lines of the
+/// same record with the first line `format=5` and the mark's line behind the PCI line, spelled here by hand.
+/// The entry is one a hand-built format 5 record gave, so nothing here builds a mark of its own, and the written
+/// record reads back as that entry. A writer that dropped the mark would have written the format 4 record, and a
+/// later read would hold a claim to the PCI pair alone with no word of it; a writer that put the line elsewhere,
+/// or kept the number 4, writes a record that a reader refuses.
 #[test]
-fn the_writer_refuses_an_entry_that_carries_a_mark_and_writes_nothing() {
+fn a_record_whose_entry_carries_a_mark_is_written_as_the_format_5_bytes() {
     let dir = crate::scratch::own_dir(&super::fixture::temp_base(), "marked-writer", 0o700);
     let path = dir.join("mappings");
     let unmarked = sample(Some("nvme"));
@@ -189,31 +191,24 @@ fn the_writer_refuses_an_entry_that_carries_a_mark_and_writes_nothing() {
     let record = marked(&text, "format=4", MARK);
     fs::write(&path, &record).unwrap();
     let read = Mappings::read(&path).unwrap();
-    let refused = read.write(&path).map_err(|error| error.kind());
-    let standing = fs::read_to_string(&path).unwrap();
-    let elsewhere = read.write(&dir.join("other")).map_err(|error| error.kind());
-    let listed: Vec<_> = fs::read_dir(&dir)
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name())
-        .collect();
+    let other = dir.join("other");
+    let wrote = read.write(&other).map_err(|error| error.kind());
+    let written = fs::read_to_string(&other).unwrap_or_default();
+    let again = Mappings::read(&other).ok();
     fs::remove_dir_all(dir).unwrap();
-    assert_eq!(
-        (refused, elsewhere),
-        (
-            Err(std::io::ErrorKind::InvalidInput),
-            Err(std::io::ErrorKind::InvalidInput)
-        )
+    assert_eq!(wrote, Ok(()));
+    assert_eq!(written, record, "the hand-built format 5 text");
+    assert!(
+        written.starts_with("format=5\n")
+            && written.contains(&format!("nvme.pci=1d0f:8061\nnvme.instance={MARK}\n")),
+        "{written}"
     );
-    assert_eq!(standing, record, "the standing record keeps its bytes");
-    assert_eq!(
-        listed,
-        ["mappings"],
-        "no record and no staging file was written"
-    );
+    assert_eq!(again.as_ref(), Some(&read), "the written record reads back");
     assert_ne!(read, unmarked, "premise: the read entry carries the mark");
 }
 
-/// A release over a format 5 record, as a later build's bind wrote it on the host: this build reads the record,
+/// A release over a format 5 record, as a bind that recorded the mark wrote it on the host: the release reads
+/// the record,
 /// restores the controller to its recorded driver and removes the record, and writes no record again, so no
 /// entry under the record's name or its staging name stands behind it. The record is placed by hand: the
 /// format 4 record of the fixture's controller on `vfio-pci`, with the first line `format=5` and the mark's

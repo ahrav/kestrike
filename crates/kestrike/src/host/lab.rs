@@ -43,9 +43,10 @@
 //!   device entry, which the stage takes ahead of the environment's initialization
 //!   (`storage::device::BoundClaim::acquire`): under the device lock the PCI pair and the mark of the function
 //!   at the recorded address read as the entry's, and the mark is the one the entry's bind recorded of the
-//!   instance it bound. A format 4 mappings file holds no mark, and this build's bind writes format 4 alone,
+//!   instance it bound. A bind of a controller records that mark in a format 5 mappings file. A format 4
+//!   record, as a bind by an earlier build wrote it, holds none,
 //!   so that claim is refused for every entry of such a record, ahead of every lock and native call, and no
-//!   stage reaches the attach until a bind that records the mark wrote the record. The claim is no item of
+//!   stage reaches the attach on it until the volume is bound again. The claim is no item of
 //!   the door: it holds a device lock and gives no access to the device. It
 //!   returns a [`LabPending`], on which the sequence's connect installs its authority, once, through the
 //!   admission the standing attach runs. Every end gives the controller to one stop as a [`LabHanded`], whose

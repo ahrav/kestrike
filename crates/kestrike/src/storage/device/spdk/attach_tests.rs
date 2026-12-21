@@ -873,7 +873,7 @@ pub(crate) fn record_mark(host: &crate::bind::Host, state: &Path, bdf: &str) -> 
 /// Turns the mappings file of `state`, a format 4 record, into a format 5 record whose device entry carries
 /// `mark`. The text is built here by hand and through no writer of the tree: the first line becomes `format=5`,
 /// and the line `nvme.instance=<mark>` goes behind the `nvme.pci` line.
-pub(crate) fn write_mark(state: &Path, mark: u64) {
+fn write_mark(state: &Path, mark: u64) {
     let path = state.join("mappings");
     let before = std::fs::read_to_string(&path).unwrap();
     let rest = before

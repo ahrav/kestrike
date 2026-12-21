@@ -587,6 +587,14 @@ impl InstanceMark {
     }
 }
 
+/// The mark as a mappings record spells it: the number in canonical decimal, which [`InstanceMark::parsed`]
+/// reads back as this mark.
+impl std::fmt::Display for InstanceMark {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
 /// Where the host's kernel state is read: the sysfs, procfs and device roots.
 #[derive(Debug, Clone)]
 pub struct Host {

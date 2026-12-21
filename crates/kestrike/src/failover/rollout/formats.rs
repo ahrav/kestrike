@@ -215,9 +215,10 @@ impl FormatSet {
     /// Each family reads every version it writes. The recovery block also reads a version above its write range,
     /// and so does the watermark log: this build writes format 2 and reads formats 2 to 3, so [`compatible`]
     /// admits it beside a build that reads and writes format 2 alone and beside one that reads both and writes
-    /// format 3. The mappings file stands the same way one format on: this build writes format 4 and reads
-    /// formats 4 to 5, so [`compatible`] admits it beside a build of format 4 alone and beside one that reads
-    /// both and writes format 5, the record of a bind that records the mark of its bound instance.
+    /// format 3. The mappings file's write range holds both formats this build's writer gives a record: format 4
+    /// for a record with no mark of a bound instance, as a bind of the ENI alone writes, and format 5 for the
+    /// record of a bind that recorded the mark. This build reads both, so [`compatible`] admits it beside the
+    /// bridge build, which reads both and writes format 4 alone, and refuses it beside a build of format 4 alone.
     ///
     /// The shard record's write range holds every version this build's writers give a record. A create introduces
     /// formats 2 and 3 alone (CREATE-WITHIN-WRITES in `records`). A successor write keeps format 4 on a stored
@@ -268,13 +269,10 @@ impl FormatSet {
             Family::ClockContract => {
                 Versions::one(u32::from(crate::storage::portable::CONTRACT_VERSION))
             }
-            Family::Mappings => {
-                let written = crate::bind::MAPPINGS_VERSION;
-                Versions {
-                    reads: crate::bind::MAPPINGS_READS,
-                    writes: (written, written),
-                }
-            }
+            Family::Mappings => Versions {
+                reads: crate::bind::MAPPINGS_READS,
+                writes: crate::bind::MAPPINGS_READS,
+            },
             Family::Link => Versions::one(version(crate::host::link::VERSION)),
             Family::Report => Versions::one(version(report::SCHEMA)),
             Family::Status => Versions::one(version(report::status::SCHEMA)),

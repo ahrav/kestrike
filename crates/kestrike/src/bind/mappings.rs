@@ -14,8 +14,9 @@
 //!
 //! The file's `format` field names its format, and a reader refuses a file
 //! with no `format` line naming a format it reads before it reads any other
-//! key. This build writes [`FORMAT`] and reads it and [`MARKED`], the format
-//! of a record whose device entry carries the mark of its bound instance.
+//! key. This build reads and writes [`FORMAT`] and [`MARKED`]: it writes a
+//! record whose device entry carries the mark of its bound instance as
+//! `MARKED`, and every other record as `FORMAT`.
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
@@ -364,9 +365,9 @@ pub struct NvmeBinding {
     /// The PCI vendor and device.
     pub pci: (u16, u16),
     /// The mark of the kernel's device object the bind bound ([`Host::instance_mark`](super::Host::instance_mark)),
-    /// which a device claim holds the function at [`bdf`](Self::bdf) to. `None` for an entry with no mark, as
-    /// every entry of a format 4 record is. An entry read from a format 5 record carries its mark; this build's
-    /// bind records none, and its writer refuses an entry that carries one.
+    /// which a device claim holds the function at [`bdf`](Self::bdf) to. A bind records it, and the record is
+    /// then a format 5 record. `None` for an entry with no mark, as every entry of a format 4 record is: the
+    /// record of a bind by a build that recorded none.
     pub instance: Option<InstanceMark>,
 }
 
@@ -554,12 +555,12 @@ impl std::error::Error for Precondition {
     }
 }
 
-/// The format version of the file this build writes: every record it writes carries no mark of a bound instance.
+/// The format version of a record whose device entry carries no mark of a bound instance: the record of a bind
+/// of the ENI alone, and of a bind by a build that recorded no mark.
 const FORMAT: &str = "4";
 
 /// The format version of a record whose device entry carries the mark of the instance its bind bound
-/// ([`NvmeBinding::instance`]): format 4's lines and one more, [`INSTANCE`]. This build reads such a record and
-/// writes no byte of one: [`Mappings::write`] refuses an entry that carries a mark.
+/// ([`NvmeBinding::instance`]): format 4's lines and one more, [`INSTANCE`]. A bind of a controller writes it.
 const MARKED: &str = "5";
 
 /// The key of the line a format 5 record holds beyond format 4's: the mark of the bound instance, a canonical
@@ -579,10 +580,10 @@ const fn version(format: &str) -> u32 {
     version
 }
 
-pub(crate) const FORMAT_VERSION: u32 = version(FORMAT);
+const FORMAT_VERSION: u32 = version(FORMAT);
 
-/// The format versions this build reads, low to high: the one it writes and the marked record's. The row this
-/// build declares to the rollout gate is built from these and [`FORMAT_VERSION`].
+/// The format versions this build reads and writes, low to high: the record with no mark and the marked
+/// record's. The row this build declares to the rollout gate is built from these.
 pub(crate) const READS: (u32, u32) = (FORMAT_VERSION, version(MARKED));
 
 const _: () = assert!(READS.0 + 1 == READS.1);
@@ -774,10 +775,16 @@ impl Mappings {
             }
         };
         let modules: Vec<String> = w.modules.iter().map(WcModule::format).collect();
+        // The format's number says whether the device entry carries a mark.
+        let mark = self.nvme.as_ref().and_then(|entry| entry.instance);
+        let format = match mark {
+            Some(_) => MARKED,
+            None => FORMAT,
+        };
         let mut fields: Vec<(&str, String)> = HEAD
             .into_iter()
             .zip([
-                FORMAT.to_owned(),
+                format.to_owned(),
                 self.instance.clone(),
                 self.boot.clone(),
                 w.kernel.clone(),
@@ -799,6 +806,7 @@ impl Mappings {
                 n.serial.clone(),
                 format_pci(n.pci),
             ]));
+            fields.extend(mark.map(|mark| (INSTANCE, mark.to_string())));
         }
         if let Some(binding) = &self.eni {
             let e = &binding.eni;

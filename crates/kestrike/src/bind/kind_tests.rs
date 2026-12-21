@@ -258,13 +258,13 @@ fn release_of_a_format_3_record_answers_version_and_moves_nothing() {
     let outcome = release_after(&fixture, DeviceRequest::ebs(VOLUME), |fixture, text| {
         let older: String = (text.lines())
             .filter(|line| {
-                !["nvme.kind=", "nvme.serial=", "nvme.pci="]
+                !["nvme.kind=", "nvme.serial=", "nvme.pci=", "nvme.instance="]
                     .iter()
                     .any(|key| line.starts_with(key))
             })
             .map(|line| format!("{line}\n"))
             .collect();
-        edit_record(fixture, &older, "format=4", "format=3");
+        edit_record(fixture, &older, "format=5", "format=3");
     });
     let expected = (
         "Err(Mappings(Version))".to_owned(),

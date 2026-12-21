@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 29 |
+| Revision | 30 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host, a hardware lane's host included. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). Excludes a bind of kind `nvme` or `hdd`, which takes those options, the ENI's own conditions, which the tool's help text states, and a release. |
@@ -74,6 +74,20 @@ Behind a count that read the size a first open sets the tool syncs the device, a
 controller's `driver_override` and the controller's address to the `unbind` file of `nvme`
 (`Binder::move_to_vfio` in `bind/binder.rs`). Nothing between the count's last open and that write reads a
 process or the count again.
+
+The tool also records which kernel device object it binds. Behind its first check it reads the mark of the
+function at the controller's address, the inode number of that function's sysfs directory as a `stat` through
+`/sys/bus/pci/devices/<address>` reads it, and publishes it in the record as the line `nvme.instance=<n>` of a
+format 5 mappings file (`Binder::bound` in `bind/binder.rs`). It reads the mark again behind its second check,
+which read the serial at that address in between, and once more behind the move to `vfio-pci`
+(`Binder::move_recorded` in `bind/binder.rs`). Where one of those reads shows another mark, or none, another
+volume took the address while the tool ran: the tool answers `Changed`, restores the device it moved to the
+recorded driver and override, and removes its record. A later start of the owner, of the acceptance mode or of
+the bound soak holds the function at the address to the recorded mark under the device lock, ahead of its
+environment and of its connect, so a volume that takes the address behind the bind is refused before it is
+connected. The mark names the instance and holds nothing in place, and it holds within one boot, as the record
+does. A record that an earlier build's bind wrote is a format 4 record with no such line: it is read, and a
+start over it holds the PCI pair alone, as before.
 
 The count does not judge:
 
@@ -635,6 +649,20 @@ What the read does not see:
   for that moment, as a probe of the device manager does, or a file the kernel has yet to release behind a
   process that ended a moment ago, as it releases a ring's registered files: run step 2 and this step again,
   and where the refusal stays, escalate to `{escalation_owner}` with the output.
+  `kestrike-bind: Changed`: the controller left `nvme`, or its identity, driver or override changed between the
+  tool's two checks, or the function at its address showed another mark than the one the tool recorded, behind
+  the second check or behind the move, as it does where a volume is detached and another attached at the
+  address while the tool runs. The tool restored the device it moved to the recorded driver and override and
+  removed its record; where the restore failed it prints `Unrestored` with both errors and the record stays for
+  a release. Run step 1 again, since the address can hold another volume than the one step 1 named, then step 2
+  and this step; where the refusal stays with nothing attaching or detaching volumes on `{bind_host}`, escalate
+  to `{escalation_owner}` with the output.
+  `kestrike-bind: identity: unverifiable what=instance`: the host showed no mark for the function at the
+  controller's address, as where a mount covers the function's sysfs directory or the function left the bus
+  behind the first check. The tool wrote no record and no driver attribute. Read
+  `stat -L -c %i /sys/bus/pci/devices/$bdf` and the mounts over `/sys`; where the directory reads and no mount
+  covers it, run step 1, step 2 and this step again, and otherwise escalate to `{escalation_owner}` with the
+  output.
   `kestrike-bind: identity: unverifiable what=canary`: the kernel refused the tool's set of the block size,
   as it does without `CAP_SYS_ADMIN`, and as a kernel that takes no block size above a page does for a
   namespace whose logical block size is the page size; nothing was set. Take the required access and run

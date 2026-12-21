@@ -715,34 +715,42 @@ fn a_sealed_writer_is_admitted_beside_this_build_and_refused_beside_an_atomic_pe
     assert_eq!(current.versions(unread).reads, (atomic, sealed));
 }
 
-/// This build is the bridge of two families' formats: it reads the watermark log's formats 2 and 3 and writes
-/// format 2, and it reads the mappings file's formats 4 and 5 and writes format 4. For each family the
-/// comparison admits it, in both directions, beside a build that reads and writes the lower format alone and
-/// beside the writer, which reads both and writes the higher. The control holds the comparison to the row: the
-/// writer beside the build of the lower format alone is refused in both directions, by the side that cannot read
-/// the higher format.
+/// Two families' formats came in a bridge build and a writer. For the watermark log this build is the bridge: it
+/// reads formats 2 and 3 and writes format 2. For the mappings file it is the writer: it reads formats 4 and 5
+/// and writes both, format 5 for the record of a bind that recorded the mark of its bound instance. For each
+/// family the comparison admits the bridge, in both directions, beside a build that reads and writes the lower
+/// format alone and beside the writer. The control holds the comparison to the row: the writer beside the build
+/// of the lower format alone is refused in both directions, by the side that cannot read the higher format.
 #[test]
 fn each_bridge_is_admitted_beside_its_lower_format_alone_and_beside_the_writer_of_its_higher_format()
  {
-    let bridge = FormatSet::current();
-    for (unread, low, high) in [(Family::Watermark, 2, 3), (Family::Mappings, 4, 5)] {
+    let current = FormatSet::current();
+    // The family, its two formats, and the writer's write range: the watermark log's writer writes the higher
+    // format alone, and the mappings file's writer keeps the lower one for a record with no mark.
+    for (unread, low, high, written, this_build) in [
+        (Family::Watermark, 2, 3, (3, 3), "the bridge"),
+        (Family::Mappings, 4, 5, (4, 5), "the writer"),
+    ] {
+        let bridge_row = Versions {
+            reads: (low, high),
+            writes: (low, low),
+        };
+        let writer_row = Versions {
+            reads: (low, high),
+            writes: written,
+        };
+        let own = match this_build {
+            "the bridge" => bridge_row,
+            _ => writer_row,
+        };
         assert_eq!(
-            bridge.versions(unread),
-            Versions {
-                reads: (low, high),
-                writes: (low, low),
-            },
-            "{unread:?}: this build's row"
+            current.versions(unread),
+            own,
+            "{unread:?}: this build's row, {this_build}'s"
         );
-        let alone = with_row(bridge, unread, Versions::one(low));
-        let writer = with_row(
-            bridge,
-            unread,
-            Versions {
-                reads: (low, high),
-                writes: (high, high),
-            },
-        );
+        let alone = with_row(current, unread, Versions::one(low));
+        let bridge = with_row(current, unread, bridge_row);
+        let writer = with_row(current, unread, writer_row);
         for (what, present, target, expected) in [
             (
                 "the bridge over the lower format alone",
@@ -834,7 +842,7 @@ fn each_row_of_the_format_table_holds_its_codec_s_version() {
             Family::ClockContract,
             one(crate::storage::portable::CONTRACT_VERSION.into()),
         ),
-        (Family::Mappings, one(crate::bind::MAPPINGS_VERSION)),
+        (Family::Mappings, crate::bind::MAPPINGS_READS),
         (Family::Link, one(crate::host::link::VERSION.into())),
         (Family::Report, one(report::SCHEMA.into())),
         (Family::Status, one(report::status::SCHEMA.into())),
@@ -852,7 +860,6 @@ fn each_row_of_the_format_table_holds_its_codec_s_version() {
                 let (low, high) = crate::storage::store::WATERMARK_READS;
                 (low.into(), high.into())
             }
-            Family::Mappings => crate::bind::MAPPINGS_READS,
             _ => range,
         };
         assert_eq!(

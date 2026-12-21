@@ -10,7 +10,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use super::attach_tests::{CONFIG, record_mark, replace_function, write_mark};
+use super::attach_tests::{CONFIG, record_mark, replace_function};
 use super::connect::{ConnectError, Unready};
 use super::connect_tests::{bound, reservation_calls};
 use super::disk::{BoundClaim, HostIdFailure, SpdkAttachError, SpdkDisk, attached};
@@ -33,20 +33,16 @@ use crate::storage::{
 
 const PATIENCE: Duration = Duration::from_secs(5);
 
-/// Rewrites the locked mappings file as `change` leaves the record it holds, with the mark its entry carries.
-/// The tree's writer refuses an entry that carries a mark, so it writes the changed record without it, and the
-/// mark's lines go back by hand ([`write_mark`]).
+/// Rewrites the locked mappings file as `change` leaves the record it holds, with the mark its entry carries:
+/// the tree's writer writes the changed record as the format 5 record it read.
 fn rewrite(setup: &Setup, change: impl FnOnce(&mut crate::bind::Mappings)) {
-    let path = setup.state.join("mappings");
-    let text = std::fs::read_to_string(&path).unwrap();
-    let mark = (text.lines())
-        .find_map(|line| line.strip_prefix("nvme.instance="))
-        .expect("premise: a record whose entry carries a mark");
     let mut mappings = setup.lock.mappings().unwrap();
+    assert!(
+        (mappings.nvme.as_ref()).is_some_and(|entry| entry.instance.is_some()),
+        "premise: a record whose entry carries a mark"
+    );
     change(&mut mappings);
-    mappings.nvme.as_mut().unwrap().instance = None;
-    mappings.write(&path).unwrap();
-    write_mark(&setup.state, mark.parse().unwrap());
+    mappings.write(&setup.state.join("mappings")).unwrap();
 }
 
 /// A bound scripted controller with the environment and the arena of one case.

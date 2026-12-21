@@ -6,7 +6,11 @@
 //! records each device's original driver and override, and the ENI's
 //! network state and next hops, in the mappings file before its first
 //! driver write, so a bind that dies midway leaves a record `--release`
-//! restores from.
+//! restores from. Of the controller it also records the mark of the kernel
+//! device object it binds ([`InstanceMark`]), which it reads behind its first
+//! check, and it holds the function at the address to that mark behind its
+//! second check and behind its move: a later start holds the function to the
+//! instance this record names.
 //!
 //! Owners on one host exclude each other per device through the host-wide
 //! device locks and identify each other through their mappings files. A bind
@@ -36,7 +40,7 @@ use super::eni::{
 };
 use super::group::GroupError;
 use super::held_directory::HeldDirectory;
-use super::host::{Host, Kernel, batch, rereads_name_after_number, volume_id_of};
+use super::host::{Host, InstanceMark, Kernel, batch, rereads_name_after_number, volume_id_of};
 use super::identity::{Controller, IdentityError, LINKS_FOLLOWED, Mounts};
 use super::kind::DeviceRequest;
 use super::local_fs;
@@ -135,7 +139,10 @@ pub enum BindError {
     Identity(IdentityError),
     Eni(EniError),
     /// The device is off its kernel driver, or its identity, driver or
-    /// override changed between the two checks; or, at a release's restore,
+    /// override changed between the two checks; or the function at the
+    /// controller's address shows another mark than the one the bind
+    /// recorded, or none, behind the second check or behind the move; or,
+    /// at a release's restore,
     /// the device sits on a driver release may not unbind it from.
     Changed,
     /// `vfio-pci` is not loaded, or the VFIO mode contradicts the guest IOMMU or the allowlist.
@@ -928,7 +935,11 @@ impl<K: Kernel> Binder<K> {
                     kind: controller.kind,
                     serial: controller.serial.clone(),
                     pci: controller.pci,
-                    instance: None,
+                    instance: Some(
+                        self.host
+                            .instance_mark(&controller.bdf)
+                            .ok_or(BindError::Identity(IdentityError::Unverifiable("instance")))?,
+                    ),
                 })
             })
             .transpose()?;
@@ -948,7 +959,9 @@ impl<K: Kernel> Binder<K> {
             state: self.state(mappings.first_bdf()),
         })?;
         let mut moved = Vec::new();
-        if let Err(error) = self.move_recorded(request, controller, eni, &mut moved) {
+        let recorded = mappings.nvme.as_ref().and_then(|entry| entry.instance);
+        let moving = self.move_recorded(request, controller, recorded, eni, &mut moved);
+        if let Err(error) = moving {
             let error = match self.restore_moved(&mappings, &moved) {
                 Ok(()) => match checkpoint::step("unlink", "", || {
                     Mappings::discard_in(lock.directory(), record)
@@ -985,10 +998,21 @@ impl<K: Kernel> Binder<K> {
     /// Every bind holds a device's lock from its ownership check through its
     /// move, so of two binds naming one device, the second finds it locked,
     /// recorded or on `vfio-pci` and moves nothing.
+    ///
+    /// `recorded` is the mark the published record holds of the controller,
+    /// read behind the first check. The function at the address must show
+    /// it behind the second check, which read the serial at that address in
+    /// between, so the object the record names is the one that showed the
+    /// serial, and once more behind the move, so the object the bind moved
+    /// is the one the record names. A function that shows another mark, or
+    /// none, ends the bind with `Changed`: behind the second check with no
+    /// driver write, and behind the move with the device noted in `moved`,
+    /// which the caller restores.
     fn move_recorded(
         &self,
         request: &BindRequest<'_>,
         controller: Option<(DeviceRequest<'_>, Controller, DeviceState, File)>,
+        recorded: Option<InstanceMark>,
         eni: Option<(EniRequest<'_>, EniChecked)>,
         moved: &mut Vec<String>,
     ) -> Result<(), BindError> {
@@ -1001,6 +1025,11 @@ impl<K: Kernel> Binder<K> {
             if again != controller || state != original {
                 return Err(BindError::Changed);
             }
+            let held = || match self.host.instance_mark(&controller.bdf) {
+                shown if shown.is_some() && shown == recorded => Ok(()),
+                _ => Err(BindError::Changed),
+            };
+            held()?;
             self.host
                 .check_wc_loaded(request.wc)
                 .map_err(BindError::Wc)?;
@@ -1016,6 +1045,7 @@ impl<K: Kernel> Binder<K> {
                 .map_err(BindError::Identity)?;
             moved.push(controller.bdf.clone());
             self.move_to_vfio(&controller.bdf, KERNEL_DRIVER, Some(claim))?;
+            held()?;
         }
         if let Some((eni, checked)) = eni {
             let bdf = checked.binding.eni.bdf.clone();
