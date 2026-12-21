@@ -58,6 +58,7 @@ use crate::failover::evidence::Pair;
 use crate::failover::identity::Exhid;
 use crate::native::{
     ArenaRegistration, DeviceLease, DeviceStopped, Readiness, RegistrationId, Unregistered,
+    Watchdog,
 };
 
 /// The canary's token, outside the command table's token space.
@@ -859,16 +860,15 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         if host.driver(&binding.bdf).as_deref() != Some(crate::bind::VFIO) {
             return Err(SpdkAttachError::KernelBinding);
         }
-        if let Some(within) = &within {
-            // A caller that claimed ahead of its environment holds the device lock at this check, so an attach
-            // that is due here parks with that claim held; one that claimed nothing parks with no device lock.
-            let due = if claim.is_some() {
-                "the attach outlived its deadline under its caller's device claim, ahead of its connect"
-            } else {
-                "the attach outlived its deadline ahead of its device lock"
-            };
-            super::connect::admit(within.deadline, due);
-        }
+        let deadline = within.as_ref().map(|within| within.deadline);
+        // A caller that claimed ahead of its environment holds the device lock at this check, so an attach
+        // that is due here parks with that claim held; one that claimed nothing parks with no device lock.
+        let due = if claim.is_some() {
+            "the attach outlived its deadline under its caller's device claim, ahead of its connect"
+        } else {
+            "the attach outlived its deadline ahead of its device lock"
+        };
+        super::connect::admit_within(deadline, due);
         let device = match claim {
             None => DeviceClaim::acquire(host, binding)?.lock,
             Some(claim)
@@ -919,14 +919,13 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             // can carry an authority (`resolve_notice`), ahead of an install's authority (`resolve_list`) and behind a
             // statistics page (`read_changed_list`).
             opts.disable_read_changed_ns_list_log_page = 1;
+            super::connect::admit_within(
+                deadline,
+                "the attach outlived its deadline ahead of its connect",
+            );
             NonNull::new(N::connect(&trid, &opts))
         };
-        if let Some(within) = &within {
-            super::connect::admit(
-                within.deadline,
-                "the attach outlived its deadline at its connect",
-            );
-        }
+        super::connect::admit_within(deadline, "the attach outlived its deadline at its connect");
         let Some(ctrlr) = ctrlr else {
             attached().remove(&binding.bdf);
             return Err(SpdkAttachError::Connect);
@@ -944,7 +943,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
                 config,
                 reservation_limits,
                 (own, checked.purpose()),
-                registration,
+                (registration, deadline),
             )
         }?;
         if let Some(device) = custody.device.take() {
@@ -1494,7 +1493,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         config: SpdkConfig,
         reservation_limits: Option<ReservationLimits>,
         (own, purpose): (Option<Pair>, Purpose),
-        registration: &mut ArenaRegistration<'_>,
+        (registration, deadline): (&mut ArenaRegistration<'_>, Option<&Watchdog>),
     ) -> Result<Self, SpdkAttachError> {
         let lease = registration.device_attached();
         let request = NonNull::from(Box::leak(Box::new(AdminRequest::<16>::new())));
@@ -1510,11 +1509,15 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
                 config,
                 reservation_limits,
                 sent(kind, expected.pci, own),
-                (request, list),
+                (request, list, deadline),
             )
         } {
             Ok(configured) => configured,
             Err(error) => {
+                super::connect::admit_within(
+                    deadline,
+                    "the attach outlived its deadline ahead of its rollback detach",
+                );
                 // SAFETY: no qpair or timeout callback exists yet; the application callbacks the detach may run are
                 // the Get Features completion into `request` and the list read's into `list`, which stay allocated
                 // through the detach.
@@ -1620,9 +1623,10 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         config: SpdkConfig,
         reservation_limits: Option<ReservationLimits>,
         exhid: Option<Exhid>,
-        (request, list): (
+        (request, list, deadline): (
             NonNull<AdminRequest<16>>,
             Option<NonNull<AdminRequest<PAGE_LEN>>>,
+            Option<&Watchdog>,
         ),
     ) -> Result<Configured, SpdkAttachError> {
         use SpdkAttachError::Identity;
@@ -1721,12 +1725,20 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         // A submit writes its queue entry; the next completion poll rings the
         // submission doorbell once for all entries written since the last ring.
         qopts.__bindgen_anon_1.delay_cmd_submit = true;
+        super::connect::admit_within(
+            deadline,
+            "the attach outlived its deadline ahead of its queue pair",
+        );
         // SAFETY: the controller is connected and `qopts` holds its defaults with the sizes above.
         let qpair = unsafe { N::alloc_io_qpair(ctrlr.as_ptr(), &qopts) };
         let Some(qpair) = NonNull::new(qpair) else {
             return Err(SpdkAttachError::Qpair(Box::new(acceptance)));
         };
         let slots = Slots::new(limits.depth);
+        super::connect::admit_within(
+            deadline,
+            "the attach outlived its deadline ahead of its timeout registration",
+        );
         // SAFETY: the timeout argument stays allocated until detach, after which SPDK holds no pointer to it.
         unsafe {
             N::register_timeout(
