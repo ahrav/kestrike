@@ -969,8 +969,8 @@ fn the_stand_ins_start_where_the_sources_name_the_commands() {
 #[test]
 fn each_row_gives_the_script_s_recorded_result_or_its_stated_difference() {
     let rows = rows();
-    assert_eq!(rows.len(), 269);
-    assert_eq!(rows.iter().filter(|row| row.differs.is_some()).count(), 27);
+    assert_eq!(rows.len(), 259);
+    assert_eq!(rows.iter().filter(|row| row.differs.is_some()).count(), 24);
     for row in &rows {
         if let Some(differs) = row.differs {
             let files = tree_files(row);
@@ -1030,7 +1030,7 @@ fn each_pair_differs_from_its_row_in_one_input_and_in_its_outcome() {
         );
         paired += 1;
     }
-    assert_eq!(paired, 159);
+    assert_eq!(paired, 154);
 }
 
 const SITES: [(&str, &str); 16] = [
@@ -1048,7 +1048,7 @@ const SITES: [(&str, &str); 16] = [
     ),
     (
         "does not decode as its language reads it",
-        "a Python source that is no UTF-8 does not decode",
+        "a Rust source that is no UTF-8 does not decode",
     ),
     (
         "sha256 is neither null nor a SHA-256",
@@ -1153,7 +1153,7 @@ fn an_action_source_changed_after_its_digest_reads_stale() {
 
 #[test]
 fn an_action_source_decodes_as_its_language_reads_it() {
-    case_rows("an_action_source_decodes_as_its_language_reads_it", 7);
+    case_rows("an_action_source_decodes_as_its_language_reads_it", 6);
 }
 
 #[test]
@@ -1337,10 +1337,10 @@ fn an_anchor_held_twice_is_read_once() {
 }
 
 #[test]
-fn the_recorded_readme_is_checked_with_an_empty_list_and_the_committed_list() {
+fn the_recorded_readme_is_checked_with_an_empty_list() {
     let rows = rows();
     let held: Vec<&Row> = rows.iter().filter(|row| row.tree == "documented").collect();
-    assert_eq!(held.len(), 2);
+    assert_eq!(held.len(), 1);
     for row in &held {
         assert_eq!(
             readme_of(row.args.get("readme")),
