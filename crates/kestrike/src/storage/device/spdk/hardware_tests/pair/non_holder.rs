@@ -441,7 +441,9 @@ fn register_end(at: u128, status: Option<DeviceStatus>) -> String {
 /// shows of the function. The registration run claims nothing, as the standing attach it makes claims nothing
 /// ahead of its environment, and reads only where the host shows the recorded PCI pair at the address. Either run
 /// reads only where the recorded kind and pair have a row of the identity table whose ownership mechanism is NVMe
-/// reservations, as the attach behind it holds them ahead of its connect.
+/// reservations. An attach holds its entry to that row ahead of its connect, and the withheld attach holds the
+/// mechanism there as well; the registration's standing attach would connect to a single-reach entry and fail
+/// behind it.
 ///
 /// # Errors
 ///
