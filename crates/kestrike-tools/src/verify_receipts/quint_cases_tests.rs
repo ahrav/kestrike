@@ -430,10 +430,13 @@ fn a_listing_of_other_cases_than_the_ones_named_is_a_crash() {
 /// one action of a recipe of the same length. A reader that compares the fields it reads of a
 /// case alone, with a recipe as the count of its actions, takes each of the three as the case
 /// named. A reply that differs in the members one form alone states, the input texts and the
-/// module, is the case named.
+/// module, is the case named. The read of a case's input files by name holds its reply to the
+/// fields entry alike: each of the three is a crash of that read, and the case named gives the
+/// names of its inputs.
 #[test]
 fn a_named_case_that_differs_from_its_fields_entry_in_one_declared_member_is_a_crash() {
     let other = "its passing cases differ from the cases named";
+    let another = "its cases differ from the cases named";
     let declared = |extra: &str, depth: u8, action: &str, form: &str| {
         let members =
             format!(r#""extra": "{extra}", "depth": {depth}, "recipe": ["{action}"], {form}"#);
@@ -453,19 +456,22 @@ fn a_named_case_that_differs_from_its_fields_entry_in_one_declared_member_is_a_c
         let runner = answering(&scratch, &fields, &named);
         let chosen: Vec<&Listed> = runner.cases().unwrap().iter().collect();
         let read = runner.passing(&chosen).map(|texts| texts.len());
-        (kind, read.map_err(|fault| fault.to_string()))
+        let inputs = runner.inputs(&["scripted"]);
+        let names = inputs.map(|inputs| inputs.map(|mut inputs| inputs.remove("scripted")));
+        let said = |fault: super::fault::Fault| fault.to_string();
+        (kind, read.map_err(said), names.map_err(said))
     });
-    let crash = || {
-        Err(format!(
-            "Crash: quint-check cases printed no list of cases: {other}"
-        ))
-    };
+    let crash =
+        |reason: &str| format!("Crash: quint-check cases printed no list of cases: {reason}");
+    let differs = || (Err(crash(other)), Err(crash(another)));
+    let named = (Ok(1), Ok(Ok(Some(vec!["a.qnt".to_owned()]))));
     let expected = [
-        ("the case named", Ok(1)),
-        ("extra", crash()),
-        ("depth", crash()),
-        ("recipe", crash()),
-    ];
+        ("the case named", named),
+        ("extra", differs()),
+        ("depth", differs()),
+        ("recipe", differs()),
+    ]
+    .map(|(kind, (read, names))| (kind, read, names));
     assert_eq!(read, expected);
 }
 

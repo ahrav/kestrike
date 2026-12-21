@@ -86,6 +86,16 @@ const FORM: [&str; 3] = ["inputs", "module", "stepped"];
 #[derive(Debug)]
 pub(super) struct Declared(Value);
 
+impl Declared {
+    /// The members of `listed`, a case of either form, less those of [`FORM`].
+    fn of(mut listed: Object) -> Self {
+        for member in FORM {
+            listed.remove(member);
+        }
+        Self(Value::Object(listed))
+    }
+}
+
 impl PartialEq for Declared {
     fn eq(&self, other: &Self) -> bool {
         same_json(&self.0, &other.0)
@@ -172,7 +182,7 @@ fn unscripted(step: &str) -> Value {
 /// `case` reads a listed case's fields, and the texts of a case that passes, and keeps the
 /// members of its declaration that both forms of the listing hold.
 fn case(listed: Value) -> Result<(Listed, Option<Passing>), Fault> {
-    let Value::Object(mut listed) = listed else {
+    let Value::Object(listed) = listed else {
         return Err(unlisted("a case is no object"));
     };
     let case = &listed;
@@ -203,9 +213,6 @@ fn case(listed: Value) -> Result<(Listed, Option<Passing>), Fault> {
     let passes = checks && replacements.is_empty();
     let exhaustive = tlc && passes && recipe.is_empty() && whole;
     let texts = passes.then(|| passing(case)).transpose()?;
-    for member in FORM {
-        listed.remove(member);
-    }
     let fields = Listed {
         name,
         family,
@@ -217,7 +224,7 @@ fn case(listed: Value) -> Result<(Listed, Option<Passing>), Fault> {
         expected,
         replacements,
         step,
-        declared: Declared(Value::Object(listed)),
+        declared: Declared::of(listed),
     };
     Ok((fields, texts))
 }
@@ -355,13 +362,18 @@ impl Runner {
     /// asks for no new case starts nothing. A case the answer lacks has no entry, and a later
     /// call asks for it again. The inner error is the runner's own sentence where that one
     /// start is the runner's refusal of the listing, by [`refusal`]: the start is judged by its
-    /// own end, so no second start is asked which answer the first one gave.
+    /// own end, so no second start is asked which answer the first one gave. A case of the
+    /// answer whose name [`Runner::cases`] lists is held to an entry of that name in every
+    /// member both forms state ([`Declared`]); a case of a name the fields listing lacks is
+    /// compared with nothing.
     ///
     /// # Errors
     ///
-    /// `inputs` returns the crash of [`Starts::run`] and the fault of [`printed`], a read that
-    /// found no room among them, and `quint-check cases printed no list of cases: <reason>`
-    /// for a case with no text `name` or whose `inputs` are no object of names that are texts.
+    /// `inputs` returns the fault of [`Runner::cases`], the crash of [`Starts::run`] and the
+    /// fault of [`printed`], a read that found no room among them, and `quint-check cases
+    /// printed no list of cases: <reason>` for a case with no text `name`, for one whose
+    /// `inputs` are no object of names that are texts, and for one that differs from each
+    /// entry of its name in the fields listing.
     pub(super) fn inputs(
         &self,
         named: &[&str],
@@ -374,11 +386,11 @@ impl Runner {
                 words.extend([OsString::from(CASE), OsString::from(*name)]);
             }
         }
-        let read = |listed: &Value| {
+        let read = |listed: Value| {
             let Value::Object(case) = listed else {
                 return Err(unlisted("a case is no object"));
             };
-            let Value::Object(inputs) = held(case, "inputs")? else {
+            let Value::Object(inputs) = held(&case, "inputs")? else {
                 return Err(unlisted("a case's inputs are no object"));
             };
             let names = inputs
@@ -386,15 +398,21 @@ impl Runner {
                 .map(|(name, _)| name.to_str().map(str::to_owned));
             let names: Option<Vec<String>> = names.collect();
             let unnamed = || unlisted("a case's inputs hold a name that is no text");
-            Ok((word(case, "name")?, names.ok_or_else(unnamed)?))
+            let (name, names) = (word(&case, "name")?, names.ok_or_else(unnamed)?);
+            Ok((name, names, Declared::of(case)))
         };
         if !asked.is_empty() {
+            let fields = self.cases()?;
             let ended = self.starts.run(TOOL, &words, LISTING, &[])?;
             if let Some(said) = refusal(&ended) {
                 return Ok(Err(said));
             }
-            for case in &printed(ended, &words)? {
-                let (name, names) = read(case)?;
+            for case in printed(ended, &words)? {
+                let (name, names, declared) = read(case)?;
+                let mut listed = fields.iter().filter(|entry| entry.name == name).peekable();
+                if listed.peek().is_some() && listed.all(|entry| entry.declared != declared) {
+                    return Err(unlisted("its cases differ from the cases named"));
+                }
                 kept.insert(name, names);
             }
         }
