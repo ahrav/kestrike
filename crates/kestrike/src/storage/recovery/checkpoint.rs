@@ -27,6 +27,8 @@
 //!   encoding succeeds for both reads or fails for both.
 //!   The replay runs at most [`CONFIRM_ROUNDS`] such rounds; after the last, such a block in a read issued once
 //!   counts as unread.
+//!   If a block's second read fails a check and its verdict differs from the first, the replay requests that
+//!   suffix read a third time, subject to [`CONFIRM_ROUNDS`].
 //! - The checkpoint's ancestry suffixes replay as one job beside the slot's windows, and each destination gives its
 //!   whole entries their fate under the replay's [`Patch`] and withholds those of a session the reader does not admit,
 //!   as the replay withholds them; the load is the destination's kept entries and the suffix's live entries routed to
@@ -1595,6 +1597,8 @@ pub struct ReplayJob {
     changed: Vec<(u64, Vec<u8>)>,
     /// The LSNs whose two reads fail different checks, in ascending order. The replay reads them as unread.
     withheld: Vec<u64>,
+    /// The first LSN of each read requested a third time.
+    thirds: Vec<u64>,
 }
 
 /// The maximum number of second-read rounds one replay requests.
@@ -1721,11 +1725,21 @@ impl ReplayJob {
     /// `self.rounds < CONFIRM_ROUNDS`, `replay` returns `Err((self, reads))` so the caller can reread each affected
     /// range once. The job keeps the replay's result, and the next call returns that result when every reread
     /// returned its first read's bytes.
+    ///
+    /// If a range's second read contradicts its first on a block ([`disputed`](Self::disputed)) and
+    /// `self.rounds < CONFIRM_ROUNDS`, `replay` returns `Err((self, disputed))`, where `disputed` includes that range.
     fn replay(mut self: Box<Self>) -> Result<Replayed, Again> {
         #[cfg(test)]
         assert!(!REPLAY_PANIC.with(std::cell::Cell::get));
         let context = Arc::clone(&self.context);
         let changed = std::mem::take(&mut self.changed);
+        let disputed = self.disputed(&changed);
+        if !disputed.is_empty() && self.rounds < CONFIRM_ROUNDS {
+            self.rounds += 1;
+            self.thirds.extend(disputed.iter().map(|read| read.0));
+            self.kept = None;
+            return Err((self, disputed));
+        }
         let kept = self.kept.take().filter(|_| changed.is_empty());
         let (live, mut report, patch) = kept.unwrap_or_else(|| {
             self.withhold(changed);
@@ -1808,28 +1822,47 @@ impl ReplayJob {
     /// first read gave a different verdict ([`judged`](Self::judged)). `changed` holds the bytes from the first read
     /// of each range whose second read differed.
     fn withhold(&mut self, changed: Vec<(u64, Vec<u8>)>) {
-        for (read, first) in changed {
-            let Some((count, second)) = self.blocks.get(&read) else {
-                continue;
-            };
-            for at in 0..*count {
-                let range = at as usize * UNIT_LEN..(at as usize + 1) * UNIT_LEN;
-                let (first, second) = (first.get(range.clone()), second.get(range));
-                if first == second {
-                    continue;
-                }
-                let lsn = read + at;
-                let kind = |lsn: u64, bytes: Option<&[u8]>| {
-                    let judged = self.judged(lsn, bytes)?;
-                    Some((check_kind(&judged.0), judged.1))
-                };
-                let second = kind(lsn, second);
-                if second.is_some() && second != kind(lsn, first) {
-                    self.withheld.push(lsn);
-                }
-            }
+        for (read, earlier) in changed {
+            let lsns = self.contradicted(read, &earlier);
+            self.withheld.extend(lsns);
         }
         self.withheld.sort_unstable();
+    }
+
+    /// Returns LSNs whose current bytes differ from `earlier` and for which [`verdict`](Self::verdict) returns
+    /// `Some` for the current bytes and a different result for `earlier`.
+    fn contradicted(&self, read: u64, earlier: &[u8]) -> Vec<u64> {
+        let Some((count, latest)) = self.blocks.get(&read) else {
+            return Vec::new();
+        };
+        let contradicts = |at: &u64| {
+            let range = *at as usize * UNIT_LEN..(*at as usize + 1) * UNIT_LEN;
+            let (earlier, latest) = (earlier.get(range.clone()), latest.get(range));
+            if earlier == latest {
+                return false;
+            }
+            let lsn = read + at;
+            let latest = self.verdict(lsn, latest);
+            latest.is_some() && latest != self.verdict(lsn, earlier)
+        };
+        let blocks = (0..*count).filter(contradicts);
+        blocks.map(|at| read + at).collect()
+    }
+
+    /// Returns `(first LSN, block count)` for each twice-read range in `changed` for which
+    /// [`contradicted`](Self::contradicted) returns an LSN.
+    fn disputed(&self, changed: &[(u64, Vec<u8>)]) -> Vec<(u64, u64)> {
+        let disputed = |(read, earlier): &(u64, Vec<u8>)| {
+            let count = self.blocks.get(read)?.0;
+            let twice = !self.thirds.contains(read);
+            (twice && !self.contradicted(*read, earlier).is_empty()).then_some((*read, count))
+        };
+        changed.iter().filter_map(disputed).collect()
+    }
+
+    fn verdict(&self, lsn: u64, bytes: Option<&[u8]>) -> Option<(CheckKind, bool)> {
+        let (hole, crossed) = self.judged(lsn, bytes)?;
+        Some((check_kind(&hole), crossed))
     }
 
     fn unit(&self, lsn: u64) -> Option<&[u8]> {
@@ -2114,6 +2147,7 @@ impl SlotDecode {
                 kept: None,
                 changed: Vec::new(),
                 withheld: Vec::new(),
+                thirds: Vec::new(),
             })),
             left: lsns.try_fold(0, |sum: u64, lsns| {
                 sum.checked_add(lsns.end.saturating_sub(lsns.start))
