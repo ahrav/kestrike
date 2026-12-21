@@ -3814,7 +3814,8 @@ fn readings(text: &str) -> Vec<serde_json::Value> {
 /// end, and its close reading's request and return. In the file's order reading `n` is three lines under the
 /// driver's sequence number `n` with [`numbered_page`] `n`, reads and writes apart, its two histograms and no
 /// queue length; a part's open reading stands ahead of its opening line and its close reading behind its
-/// closing line; and the six stamps rise.
+/// closing line; and the six stamps rise. The pairs' lines are all the file's page lines, three for each of a
+/// part's two readings, so a reading that stands behind the last part fails the helper.
 fn paired(text: &str) -> Vec<[u64; 6]> {
     let lines: Vec<&str> = text.lines().collect();
     let mut around = Vec::new();
@@ -3860,6 +3861,12 @@ fn paired(text: &str) -> Vec<[u64; 6]> {
         );
         around.push(six);
     }
+    let paged = |line: &&&str| line.starts_with("{\"page");
+    assert_eq!(
+        lines.iter().filter(paged).count(),
+        6 * around.len(),
+        "the file's page lines beside its parts' pairs"
+    );
     around
 }
 
