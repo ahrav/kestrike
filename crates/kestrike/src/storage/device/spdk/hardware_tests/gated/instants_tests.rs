@@ -2316,27 +2316,35 @@ fn a_loss_record_whose_publication_is_refused_is_handed_over_once_and_no_second_
     );
     // The same latch set on the turn of the loss itself: the watch samples the loss and then answers the
     // standing ask on that turn, and the answer's publication is refused. A further turn one ask period later
-    // looks for the standing ask again, and the watch tries no second answer on it.
+    // reads no loss and looks for the standing ask again: the watch holds the sample of the turn of the loss
+    // and tries no second answer.
     handed.borrow_mut().clear();
+    let names = || -> Vec<String> {
+        (handed.borrow().iter())
+            .map(|(name, _)| name.clone())
+            .collect()
+    };
     let guard = watching(watch());
     turned(|| {
         let mut shown = turn(&storage, &dir, &refusing, &lost);
         shown.now_us = ASK_PERIOD_US;
         shown
     });
+    assert_eq!(
+        names(),
+        ["cell-instant.1"],
+        "the watch answers the standing ask on the turn of the loss itself, once, and hands over nothing else"
+    );
     turned(|| {
-        let mut shown = turn(&storage, &dir, &refusing, &lost);
+        let mut shown = turn(&storage, &dir, &refusing, &unlost);
         shown.now_us = 2 * ASK_PERIOD_US;
         shown
     });
     exited(|| "Exit::Rerun(ControllerEvent)".to_owned());
     stopped(&Stopped::Clean, &taking);
     drop(guard);
-    let names: Vec<String> = (handed.borrow().iter())
-        .map(|(name, _)| name.clone())
-        .collect();
     assert_eq!(
-        names,
+        names(),
         ["cell-instant.1", "cell-loss.1"],
         "an answer refused on the turn of the loss, behind the loss's sample, bars no loss record"
     );
