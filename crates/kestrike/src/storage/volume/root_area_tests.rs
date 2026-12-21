@@ -70,7 +70,14 @@ fn two_checkpoints(unit: u32) -> (Media, u64) {
                     volume.take_unit()
                 })
                 .expect("the unit command ends");
-            assert_eq!(done, UnitDone::Written { slot, unit: at });
+            assert_eq!(
+                done,
+                UnitDone::Written {
+                    slot,
+                    unit: at,
+                    count: 1
+                }
+            );
         }
     }
     drop(volume);

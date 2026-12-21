@@ -354,8 +354,8 @@ impl Figures {
             return;
         }
         let counted = started().filter(|request| request.outcome == outcome);
-        let span = run.spans.iter().find(|(held, ..)| *held == stage);
-        let span = span.map(|&(_, begin_us, end_us)| (begin_us, u128::from(end_us - begin_us)));
+        let span = run.phases.iter().find(|phase| phase.stage == stage);
+        let span = span.map(|phase| (phase.begin_us, u128::from(phase.end_us - phase.begin_us)));
         let Some((begin_us, span)) = span.filter(|(_, span)| *span > 0) else {
             let note = format!("{name}: phase {word} spans no time");
             self.notes.push(note);
