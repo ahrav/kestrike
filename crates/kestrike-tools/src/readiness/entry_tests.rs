@@ -1539,7 +1539,7 @@ fn the_sections_list_takes_the_text_of_the_second_readme_read() {
         got.got
     };
     assert_eq!(ran(bound), Ok(Value::Array(vec![Value::Null])));
-    let cited = " or a source those sections cite ['scripts/hit-gate.py'] changed after";
+    let cited = " or a source those sections cite ['crates/kestrike/src/storage/store/dynamo.rs'] changed after";
     assert!(reason(stale).contains(cited), "{}", reason(stale));
     assert_eq!(
         ran(stale),
