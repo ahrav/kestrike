@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-loss-flip-settles-behind-every-detach-fourth",
+  "kind": "contract-change",
+  "changed": "The invariant of loss-flip-settles-behind-every-detach states that a witness whose shard read moved raises the fence's settle origin ahead of the barrier the loop's own stamped return owes, and that the barrier behind a return is written on the step that reaches the fence and by a wait's barrier that commits its receipt write-back, a wait ahead of the fence over a clean listing leaving the return unwritten until the loop's next step that reaches the fence and the other loops' settle counting from their reading of the first barrier plus a tick, where it read that the barrier behind a return is the code's guard for a return the provider answers later than a reader's survey plus a tick. The list of rules whose removal violates the property adds an origin that a moved shard read behind the loop's own stamped return leaves where it stood, and loses a doubled comma. The record's controls add bar-hides-the-moved-version, its tests add LfNoFlip, and its transition names the loss fence.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "loss-flip-settles-behind-every-detach",
+    "reason": "The code raises the origin on a moved shard read ahead of the owed barrier (ZoneLoop::fence_read in ZoneLoop::promote), and writes the owed barrier on the promote path and in a wait's sighting barrier whose receipt write-back commits; the invariant states both in the clauses that begin \"a witness whose shard read moved\" and \"and the barrier behind a return, which the code writes\". loss-fence (126693677 distinct states) and loss-fence-turning (279578756) pass with FlipBehindDetaches among Safety's invariants, and bar-hides-the-moved-version, which skips the raise where the loop owes the barrier, violates FlipBehindDetaches with its last step Land (30 states)."
+  }
+}

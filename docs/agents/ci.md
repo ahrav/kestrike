@@ -4165,8 +4165,8 @@ require:
   `verification/tlc/expected.json` declares the case catalog and binds the lane,
   and the runner’s recovery test reads `verification/obligations.json`. The
   verifier integration cases start the built receipt verifier. The launcher
-  path selects the row because the judge's launcher replay runs it in the
-  tip's worktree. That replay builds or reuses the worktree's own `target/tools`.
+  path selects the row as well, a selection the frozen table keeps from the
+  judge's launcher replay, which the judge's cases no longer run.
   The verifier's sources stand under `crates/kestrike-tools/src/verify_receipts/` and
   `crates/kestrike-tools/src/control_text/` and in the roots
   `crates/kestrike-tools/src/tools/verify_receipts*`. These

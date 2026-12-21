@@ -69,13 +69,10 @@ fn each_input_holds_its_recorded_blob() {
     let document = document();
     let recorded = object_of(member(object_of(&document), "recorded"));
     let inputs = object_of(member(recorded, "inputs"));
-    let mut named = Vec::new();
-    for (path, id) in inputs.iter() {
-        let path = path.to_str().expect("an input path is UTF-8");
-        let bytes = fs::read(top().join(path)).unwrap_or_else(|error| panic!("{path}: {error}"));
-        assert_eq!(blob_id::<sha1::Sha1>(&bytes), text_of(id), "{path}");
-        named.push(path.to_owned());
-    }
+    let named: Vec<&str> = inputs
+        .iter()
+        .map(|(path, _)| path.to_str().expect("an input path is UTF-8"))
+        .collect();
     assert_eq!(
         named,
         [
@@ -85,6 +82,11 @@ fn each_input_holds_its_recorded_blob() {
             "tla/LossFenceMC.tla",
         ]
     );
+    for (path, id) in inputs.iter() {
+        let path = path.to_str().expect("an input path is UTF-8");
+        let bytes = fs::read(top().join(path)).unwrap_or_else(|error| panic!("{path}: {error}"));
+        assert_eq!(blob_id::<sha1::Sha1>(&bytes), text_of(id), "{path}");
+    }
 }
 
 #[test]
@@ -94,7 +96,7 @@ fn each_mutation_anchor_stands_once_in_the_model() {
         .into_iter()
         .filter_map(|case| case.mutation)
         .collect();
-    assert_eq!(mutated.len(), 13);
+    assert_eq!(mutated.len(), 14);
     for (anchor, replacement) in mutated {
         assert_eq!(model.matches(anchor.as_str()).count(), 1, "{anchor:?}");
         assert_ne!(

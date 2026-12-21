@@ -1,13 +1,13 @@
-//! The safety cases inherit `Loops` and `Settle` from `LossFence.cfg`.
+//! The `tla/LossFence.tla` safety cases inherit `Loops` and `Settle` from `LossFence.cfg`.
 
 use super::case::{Case, Settings, mutation, owned, pairs, violation};
 
 #[rustfmt::skip]
-pub(super) const LOSS_FENCE_ACTIONS: &[&str] = &["Witness", "Ahead", "Bar", "Detach", "Foreign", "Keep", "Flip", "Land",
-                      "Restart", "BRead", "BWrite", "BBack", "BLand", "Hold", "Relist", "SpareLost", "Abandon",
-                      "Tick", "Leave"];
+pub(super) const LOSS_FENCE_ACTIONS: &[&str] = &["Look", "Witness", "Ahead", "Bare", "Post", "Bar", "Listed", "Detach",
+                      "Send", "Foreign", "Keep", "Flip", "Land", "Restart", "BRead", "BWrite", "BBack", "BSend",
+                      "BLand", "Hold", "Relist", "SpareLost", "Abandon", "Tick", "Leave"];
 #[rustfmt::skip]
-pub(super) const LOSS_FENCE_LIVE_ACTIONS: &[&str] = &["Witness", "Wait", "Bar", "Detach", "Keep", "Flip", "Land", "Restart",
+pub(super) const LOSS_FENCE_LIVE_ACTIONS: &[&str] = &["Look", "Witness", "Wait", "Bar", "Listed", "Detach", "Send", "Keep", "Flip", "Land", "Restart",
                            "Elapse", "End", "Hold", "Relist", "Evidence", "SpareLost", "Abandon", "Tick",
                            "Leave"];
 #[rustfmt::skip]
@@ -16,9 +16,11 @@ pub(super) const LOSS_FENCE_LIVE: &[(&str, &str)] = &[("Loops", "{1}"), ("Settle
 #[rustfmt::skip]
 pub(super) const LOSS_FENCE_TURNING: &[(&str, &str)] = &[("Turns", "1")];
 #[rustfmt::skip]
-pub(super) const LOSS_FENCE_TURNING_ACTIONS: &[&str] = &["Witness", "Wait", "Ahead", "Bar", "Detach", "Foreign", "Keep", "Flip",
-                              "Land", "Restart", "BRead", "BWrite", "BBack", "BLand", "Hold", "Relist",
-                              "Evidence", "SpareLost", "Abandon", "Tick", "Leave"];
+pub(super) const LOSS_FENCE_TURNING_ACTIONS: &[&str] = &["Look", "Witness", "Wait", "Ahead", "Bare", "Post", "Bar", "Listed",
+                              "Detach", "Send", "Foreign", "Keep", "Flip", "Land", "Restart", "BRead", "BWrite", "BBack",
+                              "BSend", "BLand", "Hold", "Relist", "Evidence", "SpareLost", "Abandon", "Tick", "Leave"];
+
+type Mutant<'a> = (&'a str, &'a str, &'a [&'a str], (&'a str, &'a str));
 
 pub(super) fn loss_fence(
     name: &str,
@@ -37,9 +39,8 @@ pub(super) fn loss_fence(
     }
 }
 
-/// Each violation case names in `ends` the action that takes its counterexample's last step. The
-/// `write_back` mutant runs twice: against `FlipUnreachable`, whose counterexample ends at `BLand`,
-/// and against `BinderOrFlip`, whose counterexample ends at `Land`.
+/// Each violation case names in `ends` the actions that can take its counterexample's last step,
+/// and the temporal control expects a lasso.
 #[rustfmt::skip]
 pub(super) fn cases() -> Vec<Case> {
     let none = Settings::new();
@@ -55,7 +56,8 @@ pub(super) fn cases() -> Vec<Case> {
         all.push(Case { extra: format!("INVARIANT {case}\n"), expected: violation(case), ends: owned(&[last]),
                         ..loss_fence(case, &none, Some(&[])) });
     }
-    for (case, last) in [("LfNoLandOverRelisting", "Land"), ("LfNoStaleLanding", "Land"), ("LfNoHeldRefusal", "Detach")] {
+    for (case, last) in [("LfNoLandOverRelisting", "Land"), ("LfNoStaleLanding", "Land"), ("LfNoHeldRefusal", "Detach"),
+                         ("LfNoLandBehindListing", "Land"), ("LfNoLandBehindReturn", "Land"), ("LfNoHeldRequest", "Send")] {
         all.push(Case { extra: format!("PROPERTY {case}\n"),
                         expected: format!("Error: Action property {case} is violated."), ends: owned(&[last]),
                         ..loss_fence(case, &none, Some(&[])) });
@@ -63,38 +65,41 @@ pub(super) fn cases() -> Vec<Case> {
     all.push(Case { invariant: Some("TypeOK".to_owned()), extra: "PROPERTY LfNoRestartedAlarm\n".to_owned(),
                     expected: "Error: Action property LfNoRestartedAlarm is violated.".to_owned(), ends: owned(&["Wait"]),
                     ..loss_fence("LfNoRestartedAlarm", &live, Some(&[])) });
-    let write_back = ("       THEN /\\ bph' = \"sent\"\n            /\\ ShardWritten(None)\n",
-                      "       THEN /\\ bph' = \"sent\"\n            /\\ UNCHANGED << cur, pkCur, bcur >>\n");
-    let mutations: [(&str, &str, &str, (&str, &str)); 10] = [
-        ("binder-without-write-back", "FlipUnreachable", "BLand", write_back),
-        ("binder-commits-beside-flip", "BinderOrFlip", "Land", write_back),
-        ("detach-without-barrier", "FlipUnreachable", "Land",
-         ("    /\\ Barred(l) /\\ seen' = IF flipped THEN seen ELSE seen \\cup att\n",
-          "    /\\ UNCHANGED << cur, pkCur, bcur, rcur >> /\\ seen' = IF flipped THEN seen ELSE seen \\cup att\n")),
-        ("origin-ignores-moved-version", "FlipBehindDetaches", "Land",
-         ("IF moved THEN Max(Stamped(l), now + Floor) ELSE Stamped(l)]", "Stamped(l)]")),
-        ("fresh-fence-without-floor", "FlipBehindDetaches", "Land",
+    let write_back = ("       THEN /\\ bph' = \"back\"\n            /\\ ShardWritten(None)\n",
+                      "       THEN /\\ bph' = \"back\"\n            /\\ UNCHANGED << cur, pkCur, bcur >>\n");
+    let mutations: [Mutant<'_>; 11] = [
+        ("binder-without-write-back", "FlipUnreachable", &["BLand", "Land"], write_back),
+        ("binder-commits-beside-flip", "BinderOrFlip", &["Land"], write_back),
+        ("detach-without-barrier", "FlipUnreachable", &["Land"],
+         ("    /\\ Barred(l) /\\ seen' = IF flipped THEN seen ELSE seen \\cup (lst[l] \\cap att)\n",
+          "    /\\ UNCHANGED << cur, pkCur, bcur, rcur >> /\\ seen' = IF flipped THEN seen ELSE seen \\cup (lst[l] \\cap att)\n")),
+        ("origin-ignores-moved-version", "FlipBehindDetaches", &["Land"],
+         ("IF moved THEN Max(origin[l], now + Floor) ELSE origin[l]]", "origin[l]]")),
+        ("bar-hides-the-moved-version", "FlipBehindDetaches", &["Land"],
+         ("                moved == held[l] /\\ ~cur[l]\n", "                moved == held[l] /\\ ~cur[l] /\\ ~due[l]\n")),
+        ("fresh-fence-without-floor", "FlipBehindDetaches", &["Land"],
          ("Made(l) == IF held[l] THEN origin[l] ELSE Max(origin[l], now + Floor)", "Made(l) == origin[l]")),
-        ("barrier-skips-receipt", "DetachUnheld", "Detach",
+        ("barrier-skips-receipt", "DetachUnheld", &["Detach"],
          ("BarReceipt(l) == cur[l] /\\ rcur[l] /\\ ~rheld", "BarReceipt(l) == cur[l]")),
-        ("ahead-bars-only-a-held-fence", "FlipUnreachable", "Land",
-         ("    /\\ IF went[l] \\cap att # {}\n", "    /\\ IF held[l] /\\ went[l] \\cap att # {}\n")),
-        ("abandon-carries-the-fence", "FlipBehindDetaches", "Land", ("Carried(l) == {}", "Carried(l) == {l}")),
-        ("abandon-without-its-writes", "FlipOfAttempt", "Land",
+        ("ahead-bars-only-a-held-fence", "FlipUnreachable", &["Land"],
+         ("    /\\ IF Seen(l) \\cap lst[l] # {} /\\ ~Refused(l)\n",
+          "    /\\ IF held[l] /\\ Seen(l) \\cap lst[l] # {} /\\ ~Refused(l)\n")),
+        ("abandon-carries-the-fence", "FlipBehindDetaches", &["Land"], ("Carried(l) == {}", "Carried(l) == {l}")),
+        ("abandon-without-its-writes", "FlipOfAttempt", &["Land"],
          ("       ELSE /\\ ShardWritten(Writer(l)) /\\ ReceiptWritten(Writer(l))\n",
           "       ELSE /\\ UNCHANGED << cur, pkCur, bcur, rcur >>\n")),
-        ("flip-on-a-lost-host", "FlipOnLive", "Land",
-         ("    /\\ att = {} /\\ Settled(l) /\\ ~slost[l]\n", "    /\\ att = {} /\\ Settled(l)\n")),
+        ("flip-on-a-lost-host", "FlipOnLive", &["Land"],
+         ("    /\\ att \\cup lst[l] = {} /\\ Settled(l) /\\ ~slost[l]\n", "    /\\ att \\cup lst[l] = {} /\\ Settled(l)\n")),
     ];
     for (name, invariant, last, (old, new)) in mutations {
         all.push(Case { invariant: Some(invariant.to_owned()), mutation: mutation(old, new), expected: violation(invariant),
-                        ends: owned(&[last]), ..loss_fence(name, &none, Some(&[])) });
+                        ends: owned(last), ..loss_fence(name, &none, Some(&[])) });
     }
     let turned: [(&str, &str, &str, (&str, &str)); 2] = [
         ("origin-at-the-moved-survey", "FlipBehindDetaches", "Land",
-         ("IF moved THEN Max(Stamped(l), now + Floor)", "IF moved THEN Max(Stamped(l), now)")),
+         ("IF moved THEN Max(origin[l], now + Floor)", "IF moved THEN Max(origin[l], now)")),
         ("wait-without-barrier", "FlipUnreachable", "Land",
-         ("    /\\ IF att \\cap went[l] # {}\n", "    /\\ IF FALSE\n")),
+         ("    /\\ IF lst[l] \\cap Seen(l) # {} /\\ ~Refused(l)\n", "    /\\ IF FALSE\n")),
     ];
     for (name, invariant, last, (old, new)) in turned {
         all.push(Case { invariant: Some(invariant.to_owned()), mutation: mutation(old, new), expected: violation(invariant),

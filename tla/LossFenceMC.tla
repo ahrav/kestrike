@@ -3,9 +3,11 @@
 (* named states and steps: a flip that commits, a commit that lands while  *)
 (* the relisted owner's instance is attached, a binder and a flip that      *)
 (* both commit at two shard versions, a parked commit the barrier refuses,  *)
-(* a barrier whose receipt write-back a hold refuses, a loop restarted in  *)
-(* the unconfirmed wait that raises Fence from its restaged fence, and a   *)
-(* flip that commits on the attempt after an abandon.                       *)
+(* a barrier whose receipt write-back a hold refuses, a Wait behind a      *)
+(* restart that raises Fence, a flip that commits on the attempt after an  *)
+(* abandon, and the three windows of the split steps: a commit behind a    *)
+(* listing or a return whose barrier has yet to run, and a detach request  *)
+(* behind a hold.                                                          *)
 EXTENDS LossFence
 
 LfNoFlip == ~flipped
@@ -22,10 +24,21 @@ LfNoStaleLanding == [][\A l \in Loops : ~(Land(l) /\ ~pkCur[l])]_vars
 \* witness: the shard write-back commits, the receipt's refuses, and no
 \* detach goes out.
 LfNoHeldRefusal == [][\A l \in Loops : ~(Detach(l) /\ rheld /\ cur[l])]_vars
-\* A loop restarted in the unconfirmed wait raises Fence from the fence it
-\* restaged there.
+\* A Wait behind a loop's restart raises Fence; `wait-without-restage`
+\* shows the restage it rests on.
 LfNoRestartedAlarm ==
     [][\A l \in Loops : ~(Wait(l) /\ restarts > 0 /\ ~alarmed /\ alarmed')]_vars
+\* The listing-to-barrier window: a commit lands while the relisted owner's
+\* instance is attached and a loop's listing of it waits for its barrier.
+LfNoLandBehindListing ==
+    [][\A l, m \in Loops : ~(Land(m) /\ pkCur[m] /\ "o" \in lst[l] \cap att)]_vars
+\* The return-to-post-pass window: a commit lands while a loop that listed
+\* the relisted owner's instance returned and waits for the post-pass.
+LfNoLandBehindReturn ==
+    [][\A l, m \in Loops : ~(Land(m) /\ pkCur[m] /\ pc[l] = "post" /\ "o" \in lst[l] \cap att)]_vars
+\* The barrier-to-request window: a detach request goes out while the
+\* receipt reads held, a hold having latched behind the barrier.
+LfNoHeldRequest == [][\A l \in Loops : ~(Send(l) /\ rheld)]_vars
 \* A flip commits on the attempt after an abandon.
 LfNoNextFlip == ~(flipped /\ abandoned > 0)
 =============================================================================

@@ -219,6 +219,7 @@ pub fn killing(case: &Case) -> Result<Option<String>, Error> {
     Ok(None)
 }
 
+/// Each case name stands once in the list, and each family keeps its declared order.
 pub fn cases() -> Vec<Case> {
     let mut all = lifecycle::cases();
     all.extend(identity::cases());
