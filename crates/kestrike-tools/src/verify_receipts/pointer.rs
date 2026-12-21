@@ -405,12 +405,14 @@ fn record_models<'a>(head: &Head<'a>, record: &Object) -> Result<Result<Cited<'a
 /// model by its name and no regular file is the reason returned, and the runner is not started
 /// over it. A listing the runner refuses of its own accord, as for a model it cannot open, is
 /// a reason as well, with the runner's sentence, and so is a case whose inputs the listing
-/// lacks.
+/// lacks. The runner is started once for the cases: [`Runner::inputs`] reads the refusal from
+/// that start's own end.
 ///
 /// # Errors
 ///
 /// `input_models` returns the crash of the walk, and the fault of the runner's listing where
-/// the runner does not refuse it by its own sentence.
+/// the runner does not refuse it by its own sentence: a listing whose read found no room ends
+/// the run with that fault.
 fn input_models(
     head: &Head,
     cited: &[&str],
@@ -421,17 +423,14 @@ fn input_models(
             "the models' directory holds {entry}, which is no regular file of the tree, so the Quint runner, which reads a case's models by their paths, is asked for no case's inputs"
         ));
     }
-    let inputs = match head.quint.inputs(cited) {
+    let inputs = match head.quint.inputs(cited)? {
         Ok(inputs) => inputs,
-        Err(fault) => match head.quint.declined(cited)? {
-            Some(said) => {
-                return gap(format!(
-                    "the Quint runner refuses to list the inputs of the cases its record names: {}",
-                    shown(&said)
-                ));
-            }
-            None => return Err(fault),
-        },
+        Err(said) => {
+            return gap(format!(
+                "the Quint runner refuses to list the inputs of the cases its record names: {}",
+                shown(&said)
+            ));
+        }
     };
     for case in cited {
         let Some(names) = inputs.get(*case) else {

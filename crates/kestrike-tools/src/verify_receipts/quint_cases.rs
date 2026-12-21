@@ -1,5 +1,6 @@
 //! [`Runner`] reads the Quint runner's cases for one command through starts of `quint-check
-//! cases`, each through [`Starts::json`] under [`LISTING`]. The first judgment that reads a
+//! cases`, each one [`Starts::run`] under [`LISTING`] whose end [`printed`] reads. The first
+//! judgment that reads a
 //! case starts `quint-check cases --fields`, which lists the fields of every family's cases in
 //! the runner's order from their declarations alone, and with them what the runner states of
 //! the step it passes for a case; the runner keeps that list for the
@@ -16,7 +17,7 @@ use std::num::NonZeroU32;
 
 use super::fault::Fault;
 use super::shared::{Crash, same_json};
-use super::starts::{Limit, Starts};
+use super::starts::{Ended, Limit, Starts};
 use crate::json::{Integer, Object, Value};
 use crate::text::text;
 
@@ -221,31 +222,34 @@ fn case(listed: Value) -> Result<(Listed, Option<Passing>), Fault> {
     Ok((fields, texts))
 }
 
-/// `printed` starts `quint-check` with `words` under [`LISTING`] and reads its output as UTF-8
-/// and as strict JSON: one array, whose items are the cases.
+/// `printed` reads what `ended`, the end of a start of `quint-check` with `words`, printed: as
+/// UTF-8 and as strict JSON, one array, whose items are the cases.
 ///
 /// # Errors
 ///
-/// `printed` returns a `Crash` fault: the crash of [`Starts::json`], or `quint-check cases
+/// `printed` returns a `Crash` fault: the crash of [`Ended::json`], or `quint-check cases
 /// printed no list of cases: <reason>` for any other output.
-fn printed(starts: &Starts, words: &[OsString]) -> Result<Vec<Value>, Fault> {
-    let printed = starts.json(TOOL, words, LISTING, &[])?;
+fn printed(ended: Ended, words: &[OsString]) -> Result<Vec<Value>, Fault> {
+    let printed = ended.json(TOOL, words)?;
     match printed.map_err(|reason| unlisted(&reason))? {
         Value::Array(cases) => Ok(cases),
         _ => Err(unlisted("it holds no JSON array")),
     }
 }
 
-/// `listed` reads the cases that [`printed`] gives for `words`.
+/// `listed` starts `quint-check` with `words` under [`LISTING`] and reads the cases that
+/// [`printed`] gives for its end.
 ///
 /// # Errors
 ///
-/// `listed` returns the fault of [`printed`], and `quint-check cases printed no list of cases:
-/// <reason>` for a case that lacks a member the verifier reads or holds it as another kind.
+/// `listed` returns the crash of [`Starts::run`] and the fault of [`printed`], and `quint-check
+/// cases printed no list of cases: <reason>` for a case that lacks a member the verifier reads
+/// or holds it as another kind.
 /// The member `stepped` is none of those: a case that lacks it, or holds another value than
 /// the one [`unscripted`] gives, reads as a case whose step does not leave its search whole.
 fn listed(starts: &Starts, words: &[OsString]) -> Result<Vec<(Listed, Option<Passing>)>, Fault> {
-    printed(starts, words)?.into_iter().map(case).collect()
+    let ended = starts.run(TOOL, words, LISTING, &[])?;
+    printed(ended, words)?.into_iter().map(case).collect()
 }
 
 /// The exit code with which `quint-check cases` refuses a listing of its own accord, by one
@@ -253,24 +257,18 @@ fn listed(starts: &Starts, words: &[OsString]) -> Result<Vec<(Listed, Option<Pas
 /// read.
 const DECLINED: u8 = 2;
 
-/// `declined` starts `quint-check` with `words` under [`LISTING`] as [`printed`] does, reads
-/// nothing of what it prints, and returns the runner's own sentence where the runner refuses
-/// the listing: it ends with [`DECLINED`], prints nothing and writes one line of UTF-8 to its
-/// standard error. Any other end is `None`. The sentence is the runner's answer to the
-/// question it was asked, that it lists no inputs for these cases, and it passes nothing: a
-/// caller refuses its entry for it, so a model the runner cannot open is the entry's fault by
-/// name and ends no run as a crash.
-///
-/// # Errors
-///
-/// `declined` returns the crash of [`Starts::run`].
-fn declined(starts: &Starts, words: &[OsString]) -> Result<Option<String>, Fault> {
-    let ended = starts.run(TOOL, words, LISTING, &[])?;
+/// `refusal` returns the runner's own sentence where `ended` is the end of a start by which
+/// the runner refuses a listing: it ended with [`DECLINED`], printed nothing and wrote one line
+/// of UTF-8 to its standard error, not empty and closed by a line feed. Any other end is
+/// `None`. The sentence is the runner's answer to the question it was asked, that it lists no
+/// inputs for these cases, and it passes nothing: a caller refuses its entry for it, so a model
+/// the runner cannot open is the entry's fault by name and ends no run as a crash.
+fn refusal(ended: &Ended) -> Option<String> {
     let said = str::from_utf8(ended.stderr()).ok();
     let line = said.and_then(|said| said.strip_suffix('\n'));
     let line = line.filter(|line| !line.is_empty() && !line.contains('\n'));
     let refused = ended.code() == DECLINED && ended.stdout().is_empty();
-    Ok(line.filter(|_| refused).map(str::to_owned))
+    line.filter(|_| refused).map(str::to_owned)
 }
 
 /// The Quint runner's cases for one command: the fields of every case, listed once by the first
@@ -355,14 +353,19 @@ impl Runner {
     /// earlier answer gave, once, and the runner keeps each answer for the calls behind it,
     /// since the committed runner and models stay unchanged for one command; a selection that
     /// asks for no new case starts nothing. A case the answer lacks has no entry, and a later
-    /// call asks for it again.
+    /// call asks for it again. The inner error is the runner's own sentence where that one
+    /// start is the runner's refusal of the listing, by [`refusal`]: the start is judged by its
+    /// own end, so no second start is asked which answer the first one gave.
     ///
     /// # Errors
     ///
-    /// `inputs` returns the fault of [`printed`], and `quint-check cases printed no list of
-    /// cases: <reason>` for a case with no text `name` or whose `inputs` are no object of names
-    /// that are texts.
-    pub(super) fn inputs(&self, named: &[&str]) -> Result<HashMap<String, Vec<String>>, Fault> {
+    /// `inputs` returns the crash of [`Starts::run`] and the fault of [`printed`], a read that
+    /// found no room among them, and `quint-check cases printed no list of cases: <reason>`
+    /// for a case with no text `name` or whose `inputs` are no object of names that are texts.
+    pub(super) fn inputs(
+        &self,
+        named: &[&str],
+    ) -> Result<Result<HashMap<String, Vec<String>>, String>, Fault> {
         let mut kept = self.inputs.borrow_mut();
         let mut words = vec![OsString::from(COMMAND)];
         let mut asked = HashSet::new();
@@ -386,36 +389,17 @@ impl Runner {
             Ok((word(case, "name")?, names.ok_or_else(unnamed)?))
         };
         if !asked.is_empty() {
-            for case in &printed(&self.starts, &words)? {
+            let ended = self.starts.run(TOOL, &words, LISTING, &[])?;
+            if let Some(said) = refusal(&ended) {
+                return Ok(Err(said));
+            }
+            for case in &printed(ended, &words)? {
                 let (name, names) = read(case)?;
                 kept.insert(name, names);
             }
         }
         let held = |name: &&str| Some(((*name).to_owned(), kept.get(*name)?.clone()));
-        Ok(named.iter().filter_map(held).collect())
-    }
-
-    /// `declined` returns the runner's own sentence where it refuses to list the inputs of the
-    /// cases `named`, by [`declined`] over the start that [`Runner::inputs`] makes for them:
-    /// one `--case` pair for each name no earlier answer gave. A caller asks it behind an
-    /// [`Runner::inputs`] that failed, so a listing that ends well costs no second start.
-    ///
-    /// # Errors
-    ///
-    /// `declined` returns the crash of [`Starts::run`].
-    pub(super) fn declined(&self, named: &[&str]) -> Result<Option<String>, Fault> {
-        let kept = self.inputs.borrow();
-        let mut words = vec![OsString::from(COMMAND)];
-        let mut asked = HashSet::new();
-        for name in named {
-            if !kept.contains_key(*name) && asked.insert(*name) {
-                words.extend([OsString::from(CASE), OsString::from(*name)]);
-            }
-        }
-        match asked.is_empty() {
-            true => Ok(None),
-            false => declined(&self.starts, &words),
-        }
+        Ok(Ok(named.iter().filter_map(held).collect()))
     }
 
     /// `outcomes` maps each case's name to `<expected> <property>`, with `None` for a case that
