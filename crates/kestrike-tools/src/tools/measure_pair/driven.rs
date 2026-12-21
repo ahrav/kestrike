@@ -4,7 +4,7 @@
 //! `end_us` is detected at the phase's closing line and reported at the row's line.
 //!
 //! Line 1 is `{"form":2,"kind":K,"seed":S,"workload_sha256":H,"run":RUN,"members":{NAME:NUMBER,
-//! ...},"zero_unix_us":Z,"debug_assertions":B}`. Every stamp of the file is on the driver's sample
+//! ...},"zero_unix_us":Z,"caller":C,"debug_assertions":B}`. Every stamp of the file is on the driver's sample
 //! clock, which reads
 //! 0 as the driver starts, and `zero_unix_us` is the client's wall clock at that instant, in
 //! microseconds since the Unix epoch: it places an event of another host among the requests. No
@@ -15,7 +15,12 @@
 //! `false` where it was not, as the caller of the driver stated it. A header that holds no such
 //! member is refused with the member's name: a file that does not state its driver's build
 //! gives no line. From a file whose member is `true` the command prints no line, as `rows`
-//! states.
+//! states. `caller`, a text, states how the driver takes the client's decisions: a driver
+//! writes `polling`, for a loop of its own thread that turns the client's poll and neither
+//! sleeps nor waits blocked between two turns. It is the one member a header may leave out. The
+//! reader holds it to a text and decides nothing on it: the record of `--record` states the
+//! caller's form as the header states it, and nothing of it where the header holds no such
+//! member, so a header's silence states no `polling`.
 //!
 //! The phases `load`, `steady` and `saturation` follow in that order, each opened by
 //! `{"phase":NAME,"begin_us":N}` and closed by `{"phase":NAME,"end_us":N}`, with
@@ -30,6 +35,10 @@
 //! Held here: every stamp and count is a whole number; a GET ends as `hit`, `miss`, `refused` or
 //! `error` and a fill as `acked`, `refused` or `error`; `intended_us <= attempted_us <= start_us
 //! <= end_us` in every row, with `attempted_us` equal to `start_us` in `load` and `saturation`; a
+//! row of `load` or of `saturation`, the two closed loops, is intended at its start, since a
+//! closed loop sends a request as a slot frees and holds no schedule of its own: a row of
+//! either whose `intended_us` is earlier than its `start_us` is refused by its line with the
+//! phase's name, and the steady phase, an open loop, is held to no such rule; a
 //! row is intended at or behind its phase's `begin_us` and ends at or ahead of its `end_us`, and
 //! a phase begins at or behind the end of the one before it and ends at or behind its own begin;
 //! `load` holds fills alone and `saturation` GETs alone, since a driver answers no saturation
@@ -63,6 +72,10 @@ pub(super) const FORM: u64 = 2;
 
 /// The header's member that states the driver's build.
 const BUILD: &str = "debug_assertions";
+
+/// The header's member that states how the driver takes the client's decisions, the one member
+/// a header may leave out.
+const CALLER: &str = "caller";
 
 /// The most bytes of line 1, which holds the run's members, ahead of its line feed.
 pub(super) const HEADER_MAX_BYTES: usize = 1 << 16;
@@ -110,6 +123,9 @@ pub(super) struct Driven {
     pub(super) name: String,
     pub(super) members: Vec<(String, u64)>,
     pub(super) zero_unix_us: u64,
+    /// How the driver takes the client's decisions, as the header's `caller` states it, and
+    /// `None` for a header that holds no such member.
+    pub(super) caller: Option<String>,
     /// Whether the driver ran with debug assertions on, as the header states.
     pub(super) debug_assertions: bool,
     pub(super) spans: Vec<Span>,
@@ -144,6 +160,7 @@ impl Driven {
             form: Form::Driven {
                 name: self.name,
                 debug_assertions: self.debug_assertions,
+                caller: self.caller,
             },
             seed: self.seed,
             zero_unix_us: u128::from(self.zero_unix_us),
@@ -157,7 +174,9 @@ impl Driven {
 /// # Errors
 ///
 /// The first fault detected, as `line N: <what>`: each line's own form as the line is read, and a
-/// row's end against its phase's `end_us` at the phase's closing line. A header that holds no
+/// row's end against its phase's `end_us` at the phase's closing line. A row of `load` or of
+/// `saturation` whose intended send is earlier than its start is named as that, with its
+/// phase. A header that holds no
 /// member `debug_assertions` is named as that. `the file holds no closing
 /// line` for a file that ends ahead of it.
 pub(super) fn read(bytes: &[u8]) -> Result<Driven, String> {
@@ -181,9 +200,15 @@ pub(super) fn read(bytes: &[u8]) -> Result<Driven, String> {
                 };
                 let row = entry(&items, stage).filter(|row| row.intended_us >= span.begin_us);
                 let word = stage.word();
-                span.entries.push(
-                    row.ok_or_else(|| refuse(&format!("is no row of the phase {word} in form 2")))?,
-                );
+                let row =
+                    row.ok_or_else(|| refuse(&format!("is no row of the phase {word} in form 2")))?;
+                if stage != Stage::Steady && row.intended_us < row.start_us {
+                    return Err(refuse(&format!(
+                        "is a row of the closed phase {word} whose intended send is earlier \
+                         than its start"
+                    )));
+                }
+                span.entries.push(row);
             }
             Value::Object(members) => match &members[..] {
                 [(name, Value::Object(counts))] if name == "closed" => {
@@ -258,11 +283,19 @@ fn fields<'v, const N: usize>(
     members: &'v [(String, Value)],
     keys: [&str; N],
 ) -> Option<[&'v Value; N]> {
+    found(members, keys).filter(|_| members.len() == N)
+}
+
+/// The values of `keys` where `members` holds each of them, beside whatever else it holds.
+fn found<'v, const N: usize>(
+    members: &'v [(String, Value)],
+    keys: [&str; N],
+) -> Option<[&'v Value; N]> {
     let mut found: [&'v Value; N] = [&Value::Null; N];
     for (slot, key) in found.iter_mut().zip(keys) {
         *slot = &members.iter().find(|(name, _)| name == key)?.1;
     }
-    (members.len() == N).then_some(found)
+    Some(found)
 }
 
 fn integer(value: &Value) -> Option<u64> {
@@ -303,7 +336,8 @@ fn headed(value: &Value) -> Result<Driven, &'static str> {
     formed(members).ok_or(NO_HEADER)
 }
 
-/// The file of a header's `members`, or `None` where they are not the form's.
+/// The file of a header's `members`, or `None` where they are not the form's: the eight members
+/// every header holds, each in its form, and beside them [`CALLER`] alone, as a text.
 fn formed(members: &[(String, Value)]) -> Option<Driven> {
     let keys = [
         "form",
@@ -315,7 +349,15 @@ fn formed(members: &[(String, Value)]) -> Option<Driven> {
         "zero_unix_us",
         BUILD,
     ];
-    let [form, kind, seed, digest, run, named, zero, built] = fields(members, keys)?;
+    let [form, kind, seed, digest, run, named, zero, built] = found(members, keys)?;
+    let caller = members.iter().find(|(name, _)| name == CALLER);
+    let caller = match caller {
+        Some((_, caller)) => Some(text(caller)?.to_owned()),
+        None => None,
+    };
+    if members.len() != keys.len() + usize::from(caller.is_some()) {
+        return None;
+    }
     let Value::Object(named) = named else {
         return None;
     };
@@ -333,6 +375,7 @@ fn formed(members: &[(String, Value)]) -> Option<Driven> {
         name: text(run)?.to_owned(),
         members: named.collect::<Option<_>>()?,
         zero_unix_us: integer(zero)?,
+        caller,
         debug_assertions: *debug_assertions,
         spans: Vec::new(),
         closing: Closing::default(),
