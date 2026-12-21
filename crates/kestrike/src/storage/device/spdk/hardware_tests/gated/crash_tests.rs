@@ -9707,18 +9707,25 @@ fn a_tenure_armed_with_loss_records_the_loss_its_owner_reports_and_one_with_no_w
         let record = record.expect("the owner's loss record");
         let sent = cycle.acts.steps().count() as u64;
         assert_eq!(
-            (record.instant, record.exit.as_str(), &record.stop),
-            (Instant::Loss, CONTROLLER_EVENT, &Stop::of(&first.stopped)),
-            "the word, the loop's exit and the stop's outcome: {case}"
+            (record.instant, record.exit.as_str()),
+            (Instant::Loss, CONTROLLER_EVENT),
+            "the word and the loop's exit: {case}"
         );
-        let cut = match pending {
+        // The serving loop of a listening owner ended with no drain, and the tenure's own outcome joins that
+        // cut ahead of the driver's. The record states the outcome of the driver's stop alone.
+        let joined = match pending {
             true => format!("{UNDRAINED}; stop stop-driver"),
             false => UNDRAINED.to_owned(),
         };
         assert_eq!(
+            Stop::of(&first.stopped).cut.as_deref(),
+            Some(joined.as_str()),
+            "premise: the tenure's outcome holds the serving loop's cut: {case}"
+        );
+        assert_eq!(
             (record.stop.cut.as_deref(), record.stop.unproven),
-            (Some(cut.as_str()), pending),
-            "the cut's word and whether the stop is unproven: {record:?}"
+            (pending.then_some("stop-driver"), pending),
+            "the driver's stop alone: clean with no cut, or its own word and unproven: {record:?}"
         );
         let opened = last_open(exercise, WORKLOAD).unwrap().1;
         assert_eq!(Some(record.session), opened.session, "{record:?}");

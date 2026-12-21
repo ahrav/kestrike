@@ -814,9 +814,10 @@ enum Cause {
     Asked(u64),
 }
 
-/// The outcome of a tenure's stop, in the tenure's own words. `cut` reads null behind a clean stop and else holds
-/// the cut's words, the serving loop's cut ahead of the teardown's where both stand; the teardown's cut is the
-/// driver's, or the word of an owner that the teardown kept and stopped no driver for. `unproven` tells that the
+/// The outcome of a driver's stop, as a loss record states it. `cut` reads null behind a clean stop and else holds
+/// the cut's words: the driver's, or the word of an owner, a table or a volume that the teardown kept and stopped
+/// no driver for. The serving loop's own cut, which the tenure's outcome joins ahead of the driver's, is no part
+/// of it: the record's `exit` states how the loop ended. `unproven` tells that the
 /// stop is not proven, so the owner parts with its stop mark standing.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -844,7 +845,7 @@ impl Stop {
 /// mutex found the mutex held or the storage closed. Under a try that succeeds, each acknowledgment that took
 /// no journal end on an earlier try takes the end this try reads, as [`sampled`] gives it, so `owed` counts as
 /// in [`Record`], against that turn's persisted prefix, over every act the turn counts as acknowledged. `exit`
-/// is the serving loop's exit in the owner's words, and `stop` the outcome of the tenure's stop behind it.
+/// is the serving loop's exit in the owner's words, and `stop` the outcome of the driver's stop behind it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Lost {
@@ -985,7 +986,7 @@ pub(super) fn exited(exit: impl FnOnce() -> String) {
     });
 }
 
-/// `stopped` tells the thread's watch the outcome of the tenure's stop, behind the tenure's teardown, which stops
+/// `stopped` tells the thread's watch the outcome of the driver's stop, behind the tenure's teardown, which stops
 /// the driver or keeps an owner that refused to shut down. A watch that holds a loss's sample and the serving
 /// loop's exit then hands `publish` its loss record, whatever earlier publication of the watch failed. With no
 /// watch installed it reads [`WATCH`] and returns.
@@ -1156,7 +1157,7 @@ impl Watch {
     }
 
     /// `stopped` publishes the loss record once, for a loss whose serving loop has returned: the sample of the
-    /// turn of the loss, the loop's exit and the outcome of the tenure's stop. It tries that publication
+    /// turn of the loss, the loop's exit and the outcome of the driver's stop. It tries that publication
     /// whatever earlier publication of the watch failed: the latch bars a second try at one staging name, and
     /// the loss record has a name and a staging name of its own. A
     /// refusal of `publish` is told, and the watch hands the record over no second time.

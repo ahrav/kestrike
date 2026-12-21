@@ -1737,13 +1737,16 @@ fn a_loss_with_a_journal_block_s_write_outstanding_records_that_write_and_owes_n
         "an act whose journal block is unwritten at the loss is not owed: {record:?}"
     );
     assert_eq!(
-        (record.stop.unproven, &tenured.stopped),
-        (true, &Stopped::Unproven(record.stop.cut.clone().unwrap())),
-        "an owner that keeps a command it cannot end parts with an unproven stop: {record:?}"
+        (record.stop.unproven, record.stop.cut.as_deref()),
+        (true, Some("shutdown")),
+        "an owner that keeps a command it cannot end parts with an unproven stop, whose cut is the owner's \
+         own refusal to shut down over the command it keeps: {record:?}"
     );
     assert!(
-        record.stop.cut.unwrap().ends_with("shutdown"),
-        "the stop's cut is the owner's own refusal to shut down over the command it keeps"
+        matches!(&tenured.stopped, Stopped::Unproven(cut) if cut.ends_with("; stop shutdown")),
+        "the tenure's own outcome joins the serving loop's cut ahead of that word, and the record leaves \
+         that cut out: {:?}",
+        tenured.stopped
     );
 }
 
@@ -2410,7 +2413,10 @@ fn a_turn_with_no_watch_builds_no_view_and_the_serving_turn_reads_the_watch_once
         .find("match opened(rig, inside, gated, &scope)")
         .unwrap();
     let stopped = source.find(stopped).unwrap();
-    let proven = tenured + source[tenured..].find("if inside.unproven(rig) {").unwrap();
+    let proven = tenured
+        + source[tenured..]
+            .find("let unstopped = inside.unproven(rig);")
+            .unwrap();
     let next = source.find("pub(super) fn turned(").unwrap();
     assert!(
         proven < stopped && stopped < next && !source[proven..stopped].contains("\n}"),

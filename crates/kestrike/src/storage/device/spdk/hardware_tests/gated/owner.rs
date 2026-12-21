@@ -474,6 +474,9 @@ struct Scope<'d> {
     spared: AtomicBool,
     /// `offered` holds the accepted line and the spare from the start of `accepted`.
     offered: OnceLock<(String, String)>,
+    /// The outcome of the driver's stop as the tenure's release read it, ahead of the serving loop's own cut,
+    /// which the tenure's outcome joins to it: the loss record states the driver's stop alone.
+    driver: OnceLock<Stopped>,
 }
 
 impl Scope<'_> {
@@ -744,6 +747,7 @@ where
         foreign: AtomicBool::new(false),
         spared: AtomicBool::new(false),
         offered: OnceLock::new(),
+        driver: OnceLock::new(),
     };
     let mut tenured = match opened(rig, inside, gated, &scope) {
         Ok(mut tenured) => {
@@ -769,15 +773,21 @@ where
         }
     };
     tenured.start_unsettled = scope.unsettled.load(Ordering::Acquire);
-    if inside.unproven(rig) {
-        tenured.stopped = match tenured.stopped {
-            Stopped::Clean => Stopped::Unproven("rig-unstopped".to_owned()),
-            Stopped::Unfinished(what) | Stopped::Unproven(what) => Stopped::Unproven(what),
-        };
-    }
+    let unstopped = inside.unproven(rig);
+    let unproven = |stopped: Stopped| match stopped {
+        stopped if !unstopped => stopped,
+        Stopped::Clean => Stopped::Unproven("rig-unstopped".to_owned()),
+        Stopped::Unfinished(what) | Stopped::Unproven(what) => Stopped::Unproven(what),
+    };
+    tenured.stopped = unproven(tenured.stopped);
+    // The loss record states the outcome of the driver's stop alone, as the release read it ahead of the
+    // serving loop's cut, with the rig's own record of a stop it could not prove. A tenure whose release never
+    // ran holds no other outcome than its own.
+    let driver = scope.driver.get().cloned();
+    let driver = unproven(driver.unwrap_or_else(|| tenured.stopped.clone()));
     // The write of the owner's loss record replaces a record that stands at the record's name.
     let published = |name: &str, bytes: &[u8]| scope.written(name, bytes, Put::Replacing);
-    super::instants::stopped(&tenured.stopped, &published);
+    super::instants::stopped(&driver, &published);
     tenured
 }
 
@@ -1585,6 +1595,8 @@ where
             }
             released => released,
         };
+        // The loss record states this outcome, the driver's or the keep's, ahead of the serving loop's cut.
+        drop(scope.driver.set(self::stopped(released.clone())));
         match serving.and_then(|serving| serving.closed(closed)) {
             Some(cut) => Err(Cut::new(cut).behind(released)),
             None => released,
