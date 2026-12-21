@@ -246,9 +246,9 @@ impl<P: Platform> Storage<P> {
         let records = pool.records();
         // Level 0 holds whole words, at least one, so the copy reaches the
         // bits past the last slot, which the set keeps clear.
-        for slot in 0..level0_words(records.len()) * u64::BITS as usize {
-            out.free_slots.push(free.contains(slot));
-        }
+        let bits = level0_words(records.len()) * u64::BITS as usize;
+        out.free_slots
+            .extend((0..bits).map(|slot| free.contains(slot)));
         out.unreadable = copy_slots(records, &mut tables, out).err();
         access.release();
     }
