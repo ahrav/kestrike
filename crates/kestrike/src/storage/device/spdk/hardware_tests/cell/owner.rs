@@ -26,7 +26,7 @@ use crate::storage::volume_fixture::fenced;
 use crate::storage::warm_cycle::{Captured, Rig, RigVolume, warmed};
 use crate::storage::{
     BufferArena, CpuSet, EXTENT_PAYLOAD, EngineBudget, IO_UNIT, MetadataOutcome, PlacementConfig,
-    QuiesceProgress, ReadEvent, Readiness, ServingAuthority, Storage, StorageConfig, UnitDone,
+    QuiesceProgress, ReadEvent, Readiness, ServingAuthority, Storage, StorageConfig,
     ValidatedBufferConfig, WarmSource,
 };
 
@@ -343,6 +343,7 @@ impl Shape {
         volume.read_commands = values.read_commands;
         volume.read_ahead = values.read_ahead;
         volume.metadata_commands = values.metadata_commands;
+        super::binding::joined(&mut volume, values.write_join)?;
         volume.block_roots = self.roots()?;
         let jobs = (crate::storage::checkpoint::WINDOWS + 2) as u32;
         (volume.recovery.jobs, volume.recovery.adopt) = (jobs, jobs);
@@ -1555,11 +1556,13 @@ fn checkpoint<'a, R: CellRig<'a>>(
     let scope = bound(rig, (shape.bytes, &line))?;
     retire_owner((&device, rig.serial()), dir).map_err(failed)?;
     let mut out = Vec::with_capacity(EVENTS);
-    for unit in 0..stage.units().len() as u32 {
+    let units = stage.units().len() as u32;
+    let mut unit = 0;
+    while unit < units {
         // A refusal ends the unit writes.
         admit()?;
-        volume
-            .stage_unit_write(&possible, &mut stage, unit)
+        let count = super::binding::checkpoint_run(volume).min(units - unit);
+        super::binding::stage_run(volume, &possible, &mut stage, (unit, count))
             .map_err(|error| Cut::new(format!("checkpoint-unit {error:?}")))?;
         let done = waited::<R, _>(|| {
             if rig.read_failure().is_some() {
@@ -1581,13 +1584,11 @@ fn checkpoint<'a, R: CellRig<'a>>(
             return Err(Cut::new(format!("read-step {failure}")));
         }
         let done = done.transpose()?.flatten();
-        let written = UnitDone::Written {
-            slot: stage.slot(),
-            unit,
-        };
+        let written = super::binding::run_written(stage.slot(), unit, count);
         if done != Some(written) {
             return Err(Cut::new(format!("checkpoint-unit {done:?}")));
         }
+        unit += count;
     }
     (storage.cut_intact((shard, session), counter))
         .map_err(|error| Cut::new(format!("capture {error:?}")))?;
