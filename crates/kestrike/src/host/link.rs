@@ -34,13 +34,13 @@
 //!   set before the lock is released over a status or a message, cleared by the take that leaves the cell empty
 //!   and by the drain that passed its last message. The flag is true whenever a status or a message waits. After a
 //!   drain whose callback unwinds on the last message it stays true over an empty queue until the next drain.
-//!   [`StatusCell::take`] and
-//!   [`Inbox::drain`] load the flag first and a call that loads false returns without the lock, so the owner's
-//!   turn with nothing delivered costs one load. A false load is a missed poll, as a contended `try_lock` is, and a
-//!   later call takes what waits. The flag gates the `try_lock`: the lock orders every read and write of the
-//!   status and the queue, so the flag's loads and stores are relaxed. [`StatusCell::waiting`] also loads the
-//!   cell's flag; it orders no data, so a relaxed load gives it the occupancy the last store left, and a publisher
-//!   that reads it after its own accepted publication learns whether a take has followed that publication.
+//!   [`StatusCell::take`] and [`Inbox::drain`] load the flag first and a call that loads false returns without the
+//!   lock, so the owner's turn with nothing delivered costs one load. A false load is a missed poll, as a contended
+//!   `try_lock` is, and a later call takes what waits. The flag gates the `try_lock`: the lock orders every read
+//!   and write of the statuses and the queue, so the flag's loads and stores are relaxed. [`StatusCell::waiting`]
+//!   also loads the cell's flag; it orders no data, so a relaxed load gives it the occupancy the last store left.
+//!   A publisher that reads `false` after its own accepted publication learns that a take has followed that
+//!   publication; `true` shows that a status waits, its own or a final status in the cell's second slot.
 //! - LINK-CARRIES-VALUES: a nomination starts the takeover sequence, and that sequence's step 1 and its
 //!   compare-and-swap determine whether the takeover commits. A peer read time is an availability input. A status
 //!   and a request carry observations and bytes. The owner's records and its device change only through the
