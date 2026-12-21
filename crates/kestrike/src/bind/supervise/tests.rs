@@ -122,9 +122,14 @@ impl Stage {
         self.text("starts").lines().map(began).collect()
     }
 
-    /// The record's lines.
+    /// The record's lines, and none for a record that does not stand yet: a script can run ahead of the
+    /// shell's first act, which makes the record.
     fn record(&self) -> Vec<String> {
-        let record = fs::read_to_string(self.state.join(RECORD_NAME)).unwrap();
+        let record = match fs::read_to_string(self.state.join(RECORD_NAME)) {
+            Ok(record) => record,
+            Err(absent) if absent.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(error) => panic!("read the record: {error}"),
+        };
         assert!(
             record.is_empty() || record.ends_with('\n'),
             "the record ends in a whole line"
