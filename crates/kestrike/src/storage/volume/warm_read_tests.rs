@@ -2541,22 +2541,6 @@ fn the_warm_envelope_holds_a_chunk_for_every_window_the_slot_touches_and_the_suf
     );
 }
 
-fn four_shards() -> Storage<TestPlatform> {
-    use super::super::super::publish_tests::{PAGE, index_config, storage_config, storage_from};
-    let fills = [2; 4];
-    let index = crate::index::IndexConfig {
-        fills: &fills,
-        ..index_config(&[64; 4], (1, 1), 1)
-    };
-    let config = super::super::super::config::StorageConfig {
-        lease_limit: 16,
-        ..storage_config(300)
-    };
-    let storage = storage_from(&config, &index, TestPlatform::heap(PAGE));
-    storage.platform.ticks(&[Some(1)]);
-    storage
-}
-
 /// `split_compact` returns the decoded load, the read plan, and the reader's estimate. Each data unit before the last
 /// holds 48 rows, so a one-unit read splits each 48-row unit. Entries cycle through the four destinations.
 fn split_compact(
@@ -2652,15 +2636,10 @@ fn split_compact(
         reader(&wide, (named, 0, &[]), charged, planned.read_len).unwrap() as i128
     };
     let step = |units: u32| at(units + 1) - at(units);
-    let window = super::super::super::recovery::checkpoint::chunk_bytes(
-        (1, wide.slot_units),
-        planned.destinations,
-        u128::from(planned.read_len),
-    ) as i128;
     assert_eq!(
         (step(7) - step(12), step(10) - step(12)),
-        (window, -8 * window),
-        "the reader's estimate counts a second window for each read `split_reads` counts"
+        (1536, -8 * 1536),
+        "the reader's estimate counts 384 bytes a destination for each read `split_reads` counts"
     );
     let load = slot.load();
     let held = HELD.take().unwrap();
@@ -2691,6 +2670,16 @@ fn split_compact(
 
 #[test]
 fn a_compact_slot_whose_reads_split_stages_within_the_planned_envelope_and_installs_every_entry() {
+    let four_shards = || {
+        use super::super::super::publish_tests::{index_config, storage};
+        let index = crate::index::IndexConfig {
+            fills: &[2; 4],
+            ..index_config(&[64; 4], (1, 1), 1)
+        };
+        let storage = storage(300, &index);
+        storage.platform.ticks(&[Some(1)]);
+        storage
+    };
     let (store, entries, _) = super::tests::written_in(four_shards, 1);
     let planned = std::cell::Cell::new(None);
     relaunch_in(

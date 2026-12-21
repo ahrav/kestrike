@@ -1879,8 +1879,8 @@ struct Facts {
 }
 
 impl Facts {
-    fn clear(&mut self) {
-        (self.stitched, self.entries) = (Entries::default(), Chunk::of(Entries::default()));
+    fn clear(&mut self, empty: &Chunk) {
+        (self.stitched, self.entries) = (Entries::default(), empty.clone());
         (self.units, self.gone) = (0, Gone::default());
     }
 }
@@ -2329,7 +2329,6 @@ impl SlotDecode {
         }
         let (slots, payload) = shares(&limits, destinations);
         let (config, layout) = layout();
-        let charged = charged_rows(units, prefix.slot_units);
         let context = Context {
             crc,
             write,
@@ -2344,7 +2343,7 @@ impl SlotDecode {
             destinations,
             slots,
             units: payload,
-            charged_rows: charged,
+            charged_rows: charged_rows(units, prefix.slot_units),
             past_charge: past_charge(units, prefix.slot_units),
         };
         let context = Arc::new(context);
@@ -2644,14 +2643,14 @@ impl SlotDecode {
                 self.damage.get_or_insert(UnitDamage::Unread { unit });
             }
         }
+        let empty = past_room.then(|| Chunk::of(Entries::default()));
         for (dest, mut facts) in out.facts.into_iter().enumerate() {
             facts.stitched = std::mem::take(&mut self.regroup.chunks[dest]);
-            // When `past_room` is true, the whole window contributes zero entries to `self.found`, even if some rows
-            // would fit.
-            if past_room {
-                facts.clear();
-            }
             self.found += (facts.stitched.entries.len() + facts.entries.entries.len()) as u64;
+            // When `past_room` is true, the window's destinations share one empty chunk in place of its entries.
+            if let Some(empty) = &empty {
+                facts.clear(empty);
+            }
             self.queues[dest].push(facts);
         }
         self.stitched += 1;
@@ -3085,7 +3084,7 @@ struct Regroup {
     /// `proven.0` totals each judged gap's rows above `hidden * counts.fewest`, and `proven.1` each exact gap's room
     /// below `hidden * counts.most`.
     proven: (u64, u64),
-    /// `counts[form as usize]` bounds the rows per undecoded or upcoming unit under the slot's block-write encoding.
+    /// `counts[form as usize]` holds the [`Counts`] of that form under the slot's block-write encoding.
     counts: [Counts; 2],
     starts: u64,
     /// The first unit whose rows break an entry.

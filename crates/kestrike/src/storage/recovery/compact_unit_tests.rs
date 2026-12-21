@@ -3,8 +3,8 @@
 use super::GuardedLoad;
 use super::capture::CaptureEntry;
 use super::checkpoint::{
-    Checkpoint, Counted, SlotDecode, SlotLoad, UNIT_LEN, UnitDamage, encode_counted, key, layout,
-    rows_bound, sectored_key, units,
+    Checkpoint, Counted, SlotDecode, SlotLoad, UNIT_LEN, UnitDamage, Work, encode_counted, key,
+    layout, rows_bound, run, sectored_key, units,
 };
 use super::checkpoint_tests::{
     Fed, SESSION, canonical, checkpoint, damaged, entries as varied, limits, settle, whole,
@@ -1676,16 +1676,17 @@ fn an_entry_that_resumes_in_a_window_s_lead_reserves_the_rows_of_that_lead() {
 
 #[test]
 fn the_decode_s_estimate_counts_a_second_window_for_each_read_split_reads_counts() {
-    use super::checkpoint::chunk_bytes;
+    use super::checkpoint::{Chunk, chunk_bytes};
     let limits = limits();
     let slot_units = 1000;
-    for destinations in [1, 4] {
+    let chunk = 4 * size_of::<Chunk>() + 4 * size_of::<usize>() + 2 * size_of::<[u64; 4]>() + 32;
+    assert_eq!(chunk, 384, "one window's chunk state at one destination");
+    for (destinations, window) in [(1, 384), (4, 1536)] {
         let at = |units: u32| {
             let held = (1, UNIT_LEN);
             SlotDecode::bytes((units, slot_units), &limits, destinations, held).unwrap() as i128
         };
         let step = |units: u32| at(units + 1) - at(units);
-        let window = chunk_bytes((1, slot_units), destinations, UNIT_LEN as u128) as i128;
         assert_eq!(
             step(7) - step(12),
             window,
@@ -1699,6 +1700,76 @@ fn the_decode_s_estimate_counts_a_second_window_for_each_read_split_reads_counts
         let wide = (UNIT_LEN as u128) << 64;
         assert_eq!(chunk_bytes((2, 2), destinations, wide) as i128, window);
     }
+}
+
+#[test]
+fn a_form_0_slot_whose_last_unit_names_form_1_and_fails_finds_the_same_entries_under_any_read() {
+    for write in BOTH {
+        let entries = one_tenure(9 * CHARGED + 5, sized);
+        let mut units = twin(write, &entries);
+        assert_eq!(units.len(), 11, "{write:?}");
+        let mut payload = logical(write, &units[10]);
+        (payload[4], payload[6]) = (1, 1);
+        units[10] = sealed(write, CAPTURE, 10, &payload);
+        let place = (CAPTURE, units_of_rows(&entries));
+        for (how, window) in [("one read", units.len()), ("one-unit reads", 1)] {
+            let case = format!("{write:?}, {how}");
+            let load = read(write, place, &every(&units), window);
+            assert_eq!(load.slot_found, 9 * CHARGED as u64, "{case}");
+            assert_eq!(
+                (load.verdict, load.cause),
+                (
+                    Err(super::LoadRefusal::StaleWrite),
+                    Some(super::LoadCause::Saved)
+                ),
+                "{case}"
+            );
+            let (damage, load) = damaged(load);
+            assert_eq!(damage.first, UnitDamage::Content { unit: 10 }, "{case}");
+            assert_eq!((damage.failed, damage.unread), (vec![10], vec![]), "{case}");
+            assert!(cold(&load), "{case}: {load:?}");
+        }
+    }
+}
+
+#[test]
+fn a_window_cleared_past_its_charge_queues_no_more_heap_than_the_same_window_kept() {
+    let write = BlockWrite::Atomic;
+    let destinations = 32;
+    let unit = sealed(
+        write,
+        CAPTURE,
+        1,
+        &data_payload(&rows_of(&one_tenure(1, sized)), ALL),
+    );
+    let queued = |named: usize| {
+        let slot = (limits(), named as u32);
+        let mut fed = Fed::reading_under(write, named, slot, destinations, (READER, CAPTURE));
+        fed.land(0, &[]);
+        let live = crate::instrument::live_bytes();
+        crate::instrument::reset_peak();
+        fed.land_unapplied(1, std::slice::from_ref(&unit));
+        let queued = crate::instrument::live_bytes().wrapping_sub(live);
+        let load = fed.finish();
+        let peak = crate::instrument::peak_bytes().wrapping_sub(live);
+        (queued, peak, load)
+    };
+    let (kept, _, load) = queued(3);
+    assert_eq!(
+        load.slot_found, 1,
+        "a slot of three named units keeps the window"
+    );
+    let (cleared, peak, load) = queued(12);
+    assert_eq!(in_order(&load).concat(), [], "twelve named units clear it");
+    assert!(
+        cleared <= kept,
+        "{cleared} heap bytes queued for the cleared window beside {kept} for the same window kept"
+    );
+    let charged = SlotDecode::bytes((12, 12), &limits(), destinations, (1, UNIT_LEN)).unwrap();
+    assert!(
+        peak <= charged,
+        "{peak} heap bytes at the peak beside {charged} charged"
+    );
 }
 
 /// The result gives each entry's extent count in row order over `total` rows. `pairs` must name nonoverlapping two-row
@@ -1742,10 +1813,15 @@ fn a_compact_slot_whose_every_read_splits_beside_entries_crossing_both_cuts_peak
         let live = crate::instrument::live_bytes();
         crate::instrument::reset_peak();
         let mut fed = Fed::reading_under(write, units, (limits(), named), 1, (READER, CAPTURE));
+        let replay = fed.decode.work().unwrap();
+        assert!(matches!(replay, Work::Replay(_)), "{write:?}");
         for (at, unit) in slot.units.iter().enumerate() {
             fed.land(at, &unit[..]);
         }
         let state = fed.decode.chunk_state();
+        fed.decode.landed(run(replay));
+        settle(&mut fed.decode, None);
+        let sealed = fed.decode.chunk_state();
         let load = fed.finish();
         let peak = crate::instrument::peak_bytes().wrapping_sub(live);
         assert_eq!(
@@ -1759,8 +1835,8 @@ fn a_compact_slot_whose_every_read_splits_beside_entries_crossing_both_cuts_peak
         );
         let windows = super::checkpoint::chunk_bytes((named, named), 1, UNIT_LEN as u128);
         assert!(
-            state as u128 <= windows,
-            "{write:?}, {data} data units: {state} bytes of chunk state beside {windows} charged"
+            state > sealed && state as u128 <= windows,
+            "{write:?}, {data} data units: {state} bytes of chunk state ahead of the seal and {sealed} behind it beside {windows} charged"
         );
     }
 }
@@ -1785,6 +1861,21 @@ fn a_compact_slot_that_ends_cold_whose_every_read_splits_peaks_within_its_charge
     let entries = long_entries(&counts);
     let mut slot = Slot::whole(write, &entries, &vec![(mask, least); decoded]);
     slot.units[0][UNIT_LEN - 1] ^= 1;
+    let mut landed = every(&slot.units);
+    landed.resize(units, None);
+    super::checkpoint::HELD.set(Some(Vec::new()));
+    let traced = read(write, (CAPTURE, named), &landed, 1);
+    let held = super::checkpoint::HELD.take().unwrap();
+    assert!(cold(&traced.load()), "the traced read");
+    let continued: Vec<_> = held.iter().filter(|&&(_, skip, _)| skip > 0).collect();
+    let expected: Vec<_> = (1..=decoded as u32)
+        .map(|unit| (unit, CHARGED, least - CHARGED))
+        .collect();
+    assert_eq!(
+        continued,
+        expected.iter().collect::<Vec<_>>(),
+        "each decoded unit's read continues from row 41 with its other rows"
+    );
     for destinations in [1, 4] {
         let case = format!("{destinations} destinations");
         let charged =
@@ -1795,6 +1886,8 @@ fn a_compact_slot_that_ends_cold_whose_every_read_splits_peaks_within_its_charge
         crate::instrument::reset_peak();
         let reader = (READER, CAPTURE);
         let mut fed = Fed::reading_under(write, units, (limits(), named), destinations, reader);
+        let replay = fed.decode.work().unwrap();
+        assert!(matches!(replay, Work::Replay(_)), "{case}");
         for at in 0..units {
             match slot.units.get(at) {
                 Some(unit) => fed.land(at, &unit[..]),
@@ -1802,8 +1895,15 @@ fn a_compact_slot_that_ends_cold_whose_every_read_splits_peaks_within_its_charge
             }
         }
         let state = fed.decode.chunk_state();
+        fed.decode.landed(run(replay));
+        settle(&mut fed.decode, None);
         let load = fed.finish();
         let peak = crate::instrument::peak_bytes().wrapping_sub(live);
+        assert_eq!(
+            in_order(&load).concat(),
+            [],
+            "{case}: the cold slot retains no entry"
+        );
         let (damage, load) = damaged(load);
         assert_eq!(damage.failed, [0], "{case}");
         assert_eq!(damage.unread.len(), unread, "{case}");
