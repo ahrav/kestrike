@@ -1,0 +1,173 @@
+//! The admission's one parse of the Quint declaration, at the command line. Each case builds
+//! the pointer cases' fixture, whose catalog cites one Quint record, with the case's text as
+//! the Quint declaration, commits it as a repository's root under the name `origin/main` and
+//! runs the built tool's `admit --base origin/main` on it. The catalog's lookup of the names
+//! that record may cite reads the declaration ahead of the admission's first question to Git,
+//! which asks for the base, and the check of the declaration's `blocked` mapping stands behind
+//! that question. A stand-in for Git, first on the tool's search path, therefore changes the
+//! file between those two uses at its first call, and hands every question on to Git.
+
+use std::ffi::OsString;
+use std::fs;
+use std::path::Path;
+
+use super::json::{self, Value};
+use super::pointer::{self, EXPECTED, WORKFLOW};
+use super::runner::{Seam, git};
+use super::{CRASH, CommandLine};
+
+/// A case that the fixture's Quint record cites and the checkout's declaration lists.
+const CITED: &str = "binder-reach-guarded-unlink";
+
+/// The lane's fault for a `blocked` mapping that holds an empty gate.
+const EMPTY_GATE: &str = "the blocked mapping names an undeclared case or empty gate";
+
+/// What the stand-in for Git does to the declaration at its first call.
+enum Between<'a> {
+    /// Puts this text in the declaration's place.
+    Replaced(&'a str),
+    /// Takes the declaration out of the checkout.
+    Removed,
+}
+
+/// `declaration` is the checkout's Quint declaration on one line, with each value of `members`
+/// in the place of the member of its name.
+fn declaration(members: &[(&str, &str)]) -> String {
+    let text = fs::read_to_string(Path::new(pointer::REAL).join(EXPECTED));
+    let text = text.expect("the checkout holds its Quint declaration");
+    let Ok(Value::Object(mut declared)) = json::parse(&text) else {
+        panic!("the Quint declaration is an object");
+    };
+    for (name, value) in members {
+        declared.insert(*name, json::parse(value).expect("a member is JSON"));
+    }
+    json::line(&Value::Object(declared))
+}
+
+/// The first version of a declaration that changes: it lists every case the fixture's record
+/// cites, so the catalog's lookup passes it, and its `blocked` mapping holds an empty gate,
+/// which the lane's validation refuses.
+fn first() -> String {
+    declaration(&[("blocked", &format!(r#"{{"{CITED}": ""}}"#))])
+}
+
+/// `admitted` runs the admission over the fixture with `first` as its Quint declaration, under
+/// a workflow whose `evidence-quint` upload lists the directory of the shard runs where
+/// `listed` holds and the join's report in its place otherwise, and returns the run's exit
+/// status with the crash lines of its standard error. With a change `between`, Git's stand-in
+/// makes it at its first call, and the declaration's path is held to the change behind the
+/// run, so a run that asked Git nothing fails the case.
+fn admitted(first: &str, listed: bool, between: Option<Between<'_>>) -> (u8, Vec<String>) {
+    let (scratch, _removed) = CommandLine.scratch();
+    let (top, bin) = (scratch.join("checkout"), scratch.join("bin"));
+    for directory in [&top, &bin] {
+        fs::create_dir(directory).expect("a scratch directory is made");
+    }
+    pointer::fixture(&top);
+    if !listed {
+        let workflow = fs::read_to_string(top.join(WORKFLOW)).expect("the workflow reads");
+        let shards = "            ${{ env.EVIDENCE }}/shards\n";
+        let unlisted = workflow.replace(shards, "            ${{ env.EVIDENCE }}/report.json\n");
+        assert_ne!(
+            unlisted, workflow,
+            "the fixture's upload lists the directory"
+        );
+        pointer::write(&top, WORKFLOW, &unlisted);
+    }
+    pointer::write(&top, EXPECTED, first);
+    let root: [&[&str]; 4] = [
+        &[
+            "init",
+            "-q",
+            "-b",
+            "main",
+            "--object-format=sha1",
+            "--template=",
+        ],
+        &["add", "-A"],
+        &["commit", "-q", "-m", "the root"],
+        &["update-ref", "refs/remotes/origin/main", "HEAD"],
+    ];
+    for words in root {
+        git(&top, words).expect("git runs in the checkout");
+    }
+    let (declared, aside) = (top.join(EXPECTED), scratch.join("aside.json"));
+    let mut search = OsString::from("/usr/bin:/bin");
+    if let Some(between) = &between {
+        let (from, to) = match between {
+            Between::Replaced(second) => {
+                fs::write(&aside, second).expect("the second version is written");
+                (&aside, &declared)
+            }
+            Between::Removed => (&declared, &aside),
+        };
+        let (from, to) = (from.display().to_string(), to.display().to_string());
+        assert!(
+            !from.contains('\'') && !to.contains('\''),
+            "the shell text quotes each path whole"
+        );
+        let stand_in = format!(
+            "#!/bin/sh\nif [ -e '{from}' ]; then mv '{from}' '{to}'; fi\nPATH=/usr/bin:/bin exec git \"$@\"\n"
+        );
+        crate::stand_in::executable(&bin.join("git"), &stand_in);
+        search = bin.into_os_string();
+        search.push(":/usr/bin:/bin");
+    }
+    let args = ["admit", "--base", "origin/main"].map(OsString::from);
+    let (code, _, stderr) = CommandLine.run(&top, &args, &[("PATH".into(), search)]);
+    let stands = fs::read_to_string(&declared).ok();
+    match between {
+        Some(Between::Replaced(second)) => {
+            assert_eq!(stands.as_deref(), Some(second), "the file was replaced");
+        }
+        Some(Between::Removed) => assert_eq!(stands, None, "the file was removed"),
+        None => assert_eq!(stands.as_deref(), Some(first), "the file stands"),
+    }
+    let stderr = String::from_utf8(stderr).expect("the notices are UTF-8");
+    let crashes = stderr.lines().filter(|line| line.starts_with(CRASH));
+    (code, crashes.map(str::to_owned).collect())
+}
+
+/// One admission judges one version of the declaration. The second version, put in the
+/// first's place between the lookup and the check, holds a valid empty mapping and lists no
+/// case: an admission that read the file once for each use would pass the lookup on the first
+/// version and the check on the second, and end at exit 0. The run ends in the first
+/// version's fault, whether or not the upload lists the directory of the shard runs.
+#[test]
+fn the_admission_judges_one_version_of_a_declaration_that_is_replaced_behind_its_lookup() {
+    let second = declaration(&[("blocked", "{}"), ("tests", "[]")]);
+    let replaced = |listed| admitted(&first(), listed, Some(Between::Replaced(&second)));
+    let fault = (2, vec![format!("{CRASH}{EMPTY_GATE}")]);
+    assert_eq!([true, false].map(replaced), [fault.clone(), fault]);
+}
+
+/// A declaration that the lookup read is judged as it stood, also where the file is gone by
+/// the time of the check. Under an upload that lists the directory of the shard runs, an
+/// admission that looked at the path again for the check would find no declaration there, hold
+/// no mapping to the lane's validation and end at exit 0.
+#[test]
+fn the_admission_judges_the_declaration_it_read_where_the_file_is_removed_behind_its_lookup() {
+    let ended = admitted(&first(), true, Some(Between::Removed));
+    assert_eq!(ended, (2, vec![format!("{CRASH}{EMPTY_GATE}")]));
+}
+
+/// The admission parses the declaration as the Quint judge does, which refuses an object that
+/// repeats a member. The declaration here holds `blocked` twice at its top level, first as a
+/// mapping with an empty gate and last as a valid empty mapping: a parse that kept the last
+/// value would admit the checkout, and one that kept the first would end in the lane's fault
+/// for the gate. The run ends in the crash of an unreadable declaration that names the member,
+/// whether or not the upload lists the directory of the shard runs.
+#[test]
+fn the_admission_refuses_a_declaration_that_repeats_a_member_as_unreadable() {
+    let last = declaration(&[("blocked", "{}")]);
+    let repeated = format!(r#"{{"blocked": {{"{CITED}": ""}}, {}"#, &last[1..]);
+    let ended = [true, false].map(|listed| admitted(&repeated, listed, None));
+    let unreadable = |(code, crashes): &(u8, Vec<String>)| {
+        let named = |crash: &String| {
+            crash.starts_with(&format!("{CRASH}unreadable "))
+                && crash.ends_with("/verification/quint/expected.json: repeated member blocked")
+        };
+        *code == 2 && crashes.len() == 1 && crashes.iter().all(named)
+    };
+    assert!(ended.iter().all(unreadable), "{ended:?}");
+}
