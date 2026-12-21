@@ -5528,6 +5528,7 @@
             "storage::volume::write_join_tests::a_refused_run_saves_its_refusal_on_the_sets_its_members_name_and_passes_a_stale_member_by",
             "storage::volume::write_join_tests::a_run_a_full_queue_sends_back_takes_no_member_and_its_retry_writes_it_whole",
             "storage::volume::write_join_tests::a_run_of_one_member_is_the_command_a_join_size_of_zero_issues",
+            "storage::volume::write_join_tests::a_run_refused_ahead_of_its_submit_saves_the_refusal_each_set_s_later_segment_reads_back",
             "storage::volume::write_join_tests::a_saved_refusal_s_code_reads_back_its_refusal_and_a_full_queue_as_the_loss",
             "storage::volume::write_join_tests::a_segment_longer_than_the_join_goes_out_behind_the_runs_already_waiting",
             "storage::volume::write_join_tests::a_segment_longer_than_the_join_is_refused_at_the_window_s_end_behind_a_flush_s_submit",
