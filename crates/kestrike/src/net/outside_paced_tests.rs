@@ -52,6 +52,7 @@ struct Disk<'c> {
     ranges: Vec<(u64, u64)>,
     most: usize,
     on: bool,
+    staying: bool,
 }
 
 impl<'c> Disk<'c> {
@@ -69,6 +70,7 @@ impl<'c> Disk<'c> {
             ranges: Vec::new(),
             most: 0,
             on: false,
+            staying: false,
         }
     }
 
@@ -103,8 +105,9 @@ impl<'c> Disk<'c> {
         self.most = (self.most).max(self.sent.len() + usize::from(self.serving.is_some()));
     }
 
-    /// `start` puts the idle arm on the queued command with the least positioning among the first `held` that reached the disk by `at_us`. It returns false when none has.
-    fn start(&mut self, at_us: f64) -> bool {
+    /// `start` returns `false` if no command has arrived by `at_us`. Otherwise, it selects the arrived command requiring the least positioning within the first `held` queue entries. When `linger_us > 0` or `segments > 0` and the selection requires positioning, the arm prefers the first awaited follower arriving after `at_us`. If no such follower exists and `arm.leaves(at_us) > now_us`, `start` sets `staying` and returns `false`.
+    fn start(&mut self, at_us: f64, now_us: f64) -> bool {
+        self.staying = false;
         if !matches!(self.sent.first(), Some(sent) if sent.arrive_us <= at_us) {
             self.waiting = true;
             return false;
@@ -113,7 +116,7 @@ impl<'c> Disk<'c> {
             true => at_us + self.terms.idle_us,
             false => at_us,
         };
-        self.waiting = false;
+        let formed = self.terms.linger_us > 0.0 || self.terms.segments > 0;
         let reach = self.sent.len().min(self.terms.held);
         let (mut pick, mut least, mut from) = (0, f64::INFINITY, leave);
         for (at, sent) in self.sent[..reach].iter().enumerate() {
@@ -121,15 +124,34 @@ impl<'c> Disk<'c> {
                 break;
             }
             let (positioning, begin) = match self.arm.through(at_us, sent.command.start) {
+                _ if formed && self.arm.holds(sent.command) => (0.0, at_us),
                 Some(wait) => (wait, at_us),
+                None if formed => {
+                    let left = self.arm.leaves(leave);
+                    (self.arm.positioning(left, sent.command.start), leave)
+                }
                 None => (self.arm.positioning(leave, sent.command.start), leave),
             };
             if positioning < least {
                 (pick, least, from) = (at, positioning, begin);
             }
         }
+        let mut begin = if least > 0.0 { from } else { at_us };
+        if formed && least > 0.0 {
+            let awaited = (self.sent.iter()).position(|sent| {
+                sent.arrive_us > at_us && self.arm.awaits(sent.arrive_us, sent.command)
+            });
+            match awaited {
+                Some(at) => (pick, begin) = (at, self.sent[at].arrive_us),
+                None if self.arm.leaves(at_us) > now_us => {
+                    self.staying = true;
+                    return false;
+                }
+                None => {}
+            }
+        }
+        self.waiting = false;
         let sent = self.sent.remove(pick);
-        let begin = if least > 0.0 { from } else { at_us };
         let (done_us, positioned) = self.arm.serve(begin, sent.command);
         let transfer = f64::from(sent.command.bytes) / self.terms.track_bytes * self.terms.turn_us;
         let served = Served {
@@ -165,7 +187,10 @@ impl<'c> Disk<'c> {
                 _ => break,
             };
             self.clock_us = at_us;
-            if !self.start(at_us) {
+            if !self.start(at_us, now_us) {
+                if self.staying {
+                    return;
+                }
                 break;
             }
         }
@@ -236,6 +261,12 @@ fn disk(name: &str) -> Terms {
         },
         "N" => Terms {
             strict: true,
+            ..fitted
+        },
+        "F" | "G" => Terms {
+            linger_us: if name == "F" { 100.0 } else { 25.0 },
+            skip: 65_536.0,
+            segments: 1,
             ..fitted
         },
         other => panic!("no disk {other}"),
@@ -622,4 +653,18 @@ fn a_grant_round_reads_a_paced_get_in_runs() {
         rounds_ms <= 0.6 * single_ms,
         "{rounds_ms} ms against {single_ms}"
     );
+}
+
+#[test]
+fn a_disk_that_waits_for_a_follower_keeps_unpaced_runs_with_nothing_ahead_and_no_paced_ones() {
+    let (left, _) = pairs("E", 0, 4, 0, 0);
+    let (kept, kept_ms) = pairs("F", 0, 4, 0, 0);
+    assert!(left > 16.0 && kept < 3.0, "{left} {kept}");
+    assert!(kept_ms < 30.0, "{kept_ms}");
+    let (short, _) = pairs("G", 0, 4, 0, 0);
+    assert!(short > 16.0, "{short}");
+    let (paced, paced_ms) = pairs("F", 1, 4, 25, 0);
+    let (_, as_was_ms) = pairs("E", 1, 4, 25, 0);
+    assert!(paced > 14.0, "{paced}");
+    assert!((paced_ms / as_was_ms - 1.0).abs() < 0.05, "{paced_ms}");
 }
