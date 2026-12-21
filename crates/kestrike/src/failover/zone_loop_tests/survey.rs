@@ -1121,16 +1121,105 @@ fn each_candidate_filter_excludes_its_host_and_names_its_blocker() {
 
 #[test]
 fn a_host_with_a_live_attach_ranks_first() {
-    let mut scene = Scene::new(vec![records(
-        1,
-        OWNER,
-        None,
-        lineage(&[(c_host(), c_pair())]),
-    )]);
-    scene.listing.hosts.push(placed(c_host().get(), 0, 0));
-    scene.verdicts.insert(c_host().get(), HostEvidence::Live);
-    scene.reports.insert(c_host().get(), plenty(c_host().get()));
+    let attached = || records(1, OWNER, None, lineage(&[(c_host(), c_pair())]));
+    let listed = |shards: Vec<ShardRecords>| {
+        let mut scene = Scene::new(shards);
+        scene.listing.hosts.push(placed(c_host().get(), 0, 0));
+        scene.verdicts.insert(c_host().get(), HostEvidence::Live);
+        scene.reports.insert(c_host().get(), plenty(c_host().get()));
+        scene
+    };
+    let scene = listed(vec![attached()]);
     assert_eq!(reserves(&scene.plan()), [(1, c_host().get())]);
+    // LOSS-SPREAD ranks behind the live attach: the host stands by for shard 2 of the same owner, where hosts 12,
+    // 16 and 18 stand by for none, and it still takes shard 1.
+    let beside = records(2, OWNER, Some(c_host().get()), volume_record());
+    let mut scene = listed(vec![attached(), beside]);
+    scene.census = census_of(&[(scene.shards[1].record, c_host().get())]);
+    assert_eq!(reserves(&scene.plan()), [(1, c_host().get())]);
+}
+
+/// The scene of `shards`, numbered from 1, each its owner and its standby: a shard with a standby holds the census
+/// entry that names it, and a shard with none needs one. Hosts 12, 16 and 18 can stand by for a shard
+/// of `OWNER` or of host 17, which the directory places in partition 2 with it; hosts 13 and 15 own in partitions 1
+/// and 0.
+fn spread_scene(shards: &[(u64, Option<u64>)]) -> Scene {
+    let numbered = (1..).zip(shards);
+    let mut scene = Scene::new(
+        numbered
+            .map(|(n, &(owner, standby))| records(n, owner, standby, volume_record()))
+            .collect(),
+    );
+    let slots: Vec<_> = (scene.shards.iter().zip(shards))
+        .filter_map(|(records, &(_, standby))| Some((records.record, standby?)))
+        .collect();
+    scene.census = census_of(&slots);
+    scene
+}
+
+/// LOSS-SPREAD, the counts in their order. In the first scene hosts 12 and 18 each stand by for one shard of
+/// `OWNER` and host 16 for two shards of host 17: the need takes host 16, which the loss of `OWNER` lands no shard
+/// on, though the loss of the partition lands the most on it and it holds the most entries. In the second each
+/// host holds one entry, host 12's for a shard of host 17 and the others' outside the partition: no host stands by
+/// for `OWNER`, and the need passes over host 12, which the loss of the partition lands a shard on, for host 16.
+/// A rank by entries alone, by the partition's count first or by that count alone takes host 12 in the first
+/// scene, and a rank by the owner's count with no partition count takes host 12 in the second.
+#[test]
+fn a_standby_need_takes_the_host_the_loss_of_its_owner_then_of_its_partition_lands_fewest_shards_on()
+ {
+    let owner_first = spread_scene(&[
+        (OWNER, Some(12)),
+        (OWNER, Some(18)),
+        (17, Some(16)),
+        (17, Some(16)),
+        (OWNER, None),
+    ]);
+    assert_eq!(reserves(&owner_first.plan()), [(5, 16)]);
+    let partition_next = spread_scene(&[
+        (17, Some(12)),
+        (13, Some(18)),
+        (15, Some(16)),
+        (OWNER, None),
+    ]);
+    assert_eq!(reserves(&partition_next.plan()), [(4, 16)]);
+}
+
+/// LOSS-SPREAD counts the reservations of the tick in both counts. Host 12 holds no entry and takes shard 1 of
+/// `OWNER` in each scene. In the first scene hosts 16 and 18 each stand by for a shard of host 17, so the second
+/// shard of `OWNER` finds one shard of the partition on each of the three hosts and its owner's own on host 12
+/// alone: it takes host 16. In the second their entries lie outside the partition and shard 2 is host 17's: it
+/// finds one entry or reservation on each host and its partition's on host 12 alone, and takes host 16. A rank
+/// that reads the census alone gives host 12 both shards in both scenes; one that adds the tick's reservations
+/// to the partition's count alone does in the first, and to the owner's count alone in the second.
+#[test]
+fn one_tick_s_earlier_reservation_counts_for_its_owner_and_for_its_partition() {
+    let same_owner = spread_scene(&[(OWNER, None), (OWNER, None), (17, Some(16)), (17, Some(18))]);
+    assert_eq!(reserves(&same_owner.plan()), [(1, 12), (2, 16)]);
+    let same_partition = spread_scene(&[(OWNER, None), (17, None), (13, Some(18)), (15, Some(16))]);
+    assert_eq!(reserves(&same_partition.plan()), [(1, 12), (2, 16)]);
+}
+
+/// LOSS-SPREAD reads an entry under the owner its shard's record names. Shard 1's entry names host 12 and was
+/// reserved while `OWNER` owned the shard; its record now names host 13 the owner, outside `OWNER`'s partition.
+/// Hosts 16 and 18 hold one entry each outside that partition too, so the need of `OWNER` finds no shard of its
+/// owner or its partition on any host and takes host 12, the lowest of three hosts of one entry. A count under
+/// the owner an entry was reserved for passes host 12 over for host 16.
+#[test]
+fn a_census_entry_counts_for_the_owner_its_shard_s_record_names() {
+    let mut scene = spread_scene(&[
+        (13, Some(12)),
+        (13, Some(18)),
+        (15, Some(16)),
+        (OWNER, None),
+    ]);
+    let reserved = shard_record(1, OWNER, Some(12));
+    let slots = [
+        (reserved, 12),
+        (scene.shards[1].record, 18),
+        (scene.shards[2].record, 16),
+    ];
+    scene.census = census_of(&slots);
+    assert!(reserves(&scene.plan()).contains(&(4, 12)));
 }
 
 #[test]
@@ -4815,6 +4904,8 @@ fn each_remaining_candidate_filter_excludes_its_host() {
     assert_eq!(reserves(&live.plan()), [(1, 12)]);
 }
 
+/// Each census entry here, and the second need, is of a shard of host 13, which the directory places outside
+/// `OWNER`'s partition, so the counts of LOSS-SPREAD read zero for every host and the entries decide.
 #[test]
 fn candidates_rank_by_census_entries_then_free_recovery_slots() {
     let three = || {
@@ -4822,11 +4913,11 @@ fn candidates_rank_by_census_entries_then_free_recovery_slots() {
         scene
             .listing
             .hosts
-            .retain(|entry| [OWNER, 12, 18].contains(&entry.host.get()));
+            .retain(|entry| [OWNER, 12, 13, 18].contains(&entry.host.get()));
         scene
     };
     let mut entries = three();
-    entries.census = census_of(&[(shard_record(2, OWNER, None), 12)]);
+    entries.census = census_of(&[(shard_record(2, 13, None), 12)]);
     assert_eq!(reserves(&entries.plan()), [(1, 18)]);
     let mut recovery = three();
     let roomier = report_of(host(18), Gauge::known(0, 64), Gauge::known(0, 4));
@@ -4834,7 +4925,7 @@ fn candidates_rank_by_census_entries_then_free_recovery_slots() {
     assert_eq!(reserves(&recovery.plan()), [(1, 18)]);
     // Fewer census entries outrank more free recovery slots.
     let mut both = three();
-    both.census = census_of(&[(shard_record(2, OWNER, None), 12)]);
+    both.census = census_of(&[(shard_record(2, 13, None), 12)]);
     let roomier = report_of(host(12), Gauge::known(0, 64), Gauge::known(0, 4));
     both.reports.insert(12, roomier);
     assert_eq!(reserves(&both.plan()), [(1, 18)]);
@@ -4845,7 +4936,7 @@ fn candidates_rank_by_census_entries_then_free_recovery_slots() {
     assert_eq!(reserves(&used.plan()), [(1, 18)]);
     // A reservation this plan made counts as an entry of its host when the next start ranks its candidates.
     let mut pair = three();
-    pair.shards.push(records(2, OWNER, None, volume_record()));
+    pair.shards.push(records(2, 13, None, volume_record()));
     pair.listing.shards.push(shard_entry(2));
     pair.volumes.push(listed(volume(2), &[]));
     assert_eq!(reserves(&pair.plan()), [(1, 12), (2, 18)]);

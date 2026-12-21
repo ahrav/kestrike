@@ -59,6 +59,16 @@
 //!   target and a reclaim, the reservation of a displaced designation's entry for its standby, keep that sum and are
 //!   held to its entries alone, and a reservation that turns the host's designation into its census entry counts
 //!   once toward each limit.
+//! - LOSS-SPREAD: `Zone::choose` orders the hosts that passed its filters by the takeovers each would run together
+//!   at one loss, and takes the first of them that has headroom. A host with a live attach of the active volume
+//!   comes first. Next comes the host that the fewest census entries name for a shard of the record's owner: a
+//!   host designated on such entries takes those shards over together when that owner is lost. Next comes the
+//!   host that the fewest entries name for a shard whose owner the directory places in that owner's partition,
+//!   the shards it takes over together when the partition is lost. The host's count of census entries, its free
+//!   recovery slots and its number order the hosts that both counts leave equal. Each count reads a census entry
+//!   under the owner its shard's record names, or under the owner the entry was reserved for where the survey
+//!   read no record of the shard, and adds the reservations `Zone::charge` counted earlier in the tick. The
+//!   partition count reads the entries whose owner the directory lists.
 //! - DIRECTORY-SCOPE: only directory-listed shards contribute to `inflight`. A census entry of any other shard
 //!   counts toward `Roles::named` for the host it names. The survey reads the records of listed shards alone, so
 //!   the store judges such an entry: each tick that plans steps gives one of them a `Release` that carries the
@@ -286,7 +296,7 @@ use core::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use crate::failover::arbiter::QUORUM_MIN;
+use crate::failover::arbiter::{Partition, QUORUM_MIN};
 use crate::failover::attachments::InstanceId;
 use crate::failover::loss::{self, Decision, Health, Phase, Receipt, Request};
 use crate::failover::reconcile::{end_binds, end_ready, foreign, relist_ready, reservable};
@@ -773,7 +783,43 @@ struct Tally {
     /// The reservations among `converted` that are reclaims (`Zone::reclaims`).
     reclaimed: BTreeMap<Host, usize>,
     owed: BTreeMap<Host, u64>,
+    /// The reservations among `named`, as LOSS-SPREAD counts them.
+    backed: Backed,
     added: usize,
+}
+
+/// LOSS-SPREAD: entries counted by the loss that lands their shards on one host.
+#[derive(Default)]
+struct Backed {
+    /// By the owner of an entry's shard and the entry's host.
+    owner: BTreeMap<(Host, Host), usize>,
+    /// By the placement partition of that owner and the entry's host.
+    partition: BTreeMap<(u32, Host), usize>,
+}
+
+impl Backed {
+    /// Counts one entry that names `host` for a shard of `owner`, under `partition` where the directory lists
+    /// `owner` there.
+    fn count(&mut self, owner: Host, partition: Option<Partition>, host: Host) {
+        *self.owner.entry((owner, host)).or_default() += 1;
+        if let Some(Partition(partition)) = partition {
+            *self.partition.entry((partition, host)).or_default() += 1;
+        }
+    }
+
+    /// The entries that name `host` for a shard of `owner`, then those that name it for a shard of an owner in
+    /// `partition`, zero for an owner the directory places in no partition.
+    fn by(&self, owner: Host, partition: Option<Partition>, host: Host) -> (usize, usize) {
+        let beside =
+            partition.and_then(|Partition(partition)| self.partition.get(&(partition, host)));
+        let counted = |found: Option<&usize>| found.copied().unwrap_or_default();
+        (counted(self.owner.get(&(owner, host))), counted(beside))
+    }
+}
+
+/// The placement partition `directory` lists for `host`.
+fn partition_of(directory: &Directory<ReconcilerProjection>, host: Host) -> Option<Partition> {
+    (directory.host(host)).map(|entry| entry.placement.partition)
 }
 
 impl Tally {
@@ -802,6 +848,8 @@ struct Zone<'a> {
     bounds: &'a ZoneBounds,
     hosts: BTreeMap<Host, &'a HostView>,
     roles: BTreeMap<Host, Roles>,
+    /// The census entries, as LOSS-SPREAD counts them.
+    backed: Backed,
     /// The shards whose record names a standby that their census entry does not name, with that standby.
     designations: BTreeSet<(Shard, Host)>,
     /// The displaced designations among `designations`, which `Roles::displaced` counts by host.
@@ -836,8 +884,13 @@ impl<'a> Zone<'a> {
     ) -> Self {
         let bounds = context.bounds;
         let mut roles: BTreeMap<Host, Roles> = BTreeMap::new();
-        for (_, entry) in census.entries() {
+        let mut backed = Backed::default();
+        for (shard, entry) in census.entries() {
             roles.entry(entry.host).or_default().named += 1;
+            let at = ordered.binary_search_by_key(&shard, |held| held.shard);
+            let read = (at.ok()).and_then(|at| ordered[at].records.as_ref().ok()?.as_ref());
+            let owner = read.map_or(entry.target.owner, |records| records.record.owner);
+            backed.count(owner, partition_of(&view.directory, owner), entry.host);
         }
         let mut designations = BTreeSet::new();
         let mut displaced = BTreeSet::new();
@@ -874,6 +927,7 @@ impl<'a> Zone<'a> {
             bounds,
             hosts,
             roles,
+            backed,
             designations,
             displaced,
             unread,
@@ -1526,6 +1580,7 @@ impl<'a> Zone<'a> {
             return Err(none(Blocker::NoEligibleHost));
         }
         let owner = self.view.directory.host(record.owner);
+        let partition = owner.map(|owner| owner.placement.partition);
         if let (Need::Standby, None, Some(owner)) = (need, fixed, owner) {
             let owner = owner.placement;
             hosts.retain(|view| {
@@ -1574,7 +1629,16 @@ impl<'a> Zone<'a> {
             let recovery = report.map_or(0, |report| free(report.host.headroom.recovery));
             let host = view.entry.host;
             let named = self.roles(host, shard).named + tally.named(host);
-            (*attach != Attach::Live, named, Reverse(recovery), host)
+            let (owned, beside) = self.backed.by(record.owner, partition, host);
+            let (more, wider) = tally.backed.by(record.owner, partition, host);
+            (
+                *attach != Attach::Live,
+                owned + more,
+                beside + wider,
+                named,
+                Reverse(recovery),
+                host,
+            )
         });
         let mut ranked = attachable.into_iter();
         let best = ranked.find(|(view, attach)| self.headroom(view, record, *attach, tally));
@@ -2119,12 +2183,14 @@ impl<'a> Zone<'a> {
         }
     }
 
-    /// The tally counts a new census role on `host` for `record`'s shard, and marks it converted when the record
-    /// names `host` its standby, reclaimed as well when the reservation is a reclaim (`Zone::reclaims`). If `host`'s
-    /// report lists that shard in the standby role on `record`'s active volume, the tally counts zero attachments
-    /// owed; otherwise, it counts one.
+    /// The tally counts a new census role on `host` for `record`'s shard, under `record`'s owner for LOSS-SPREAD,
+    /// and marks it converted when the record names `host` its standby, reclaimed as well when the reservation is a
+    /// reclaim (`Zone::reclaims`). If `host`'s report lists that shard in the standby role on `record`'s active
+    /// volume, the tally counts zero attachments owed; otherwise, it counts one.
     fn charge(&self, tally: &mut Tally, host: Host, record: &ShardRecord) {
         *tally.named.entry(host).or_default() += 1;
+        let partition = partition_of(&self.view.directory, record.owner);
+        tally.backed.count(record.owner, partition, host);
         if self.designations.contains(&(record.shard, host)) {
             *tally.converted.entry(host).or_default() += 1;
             if self.reclaims(host, record.shard) {
