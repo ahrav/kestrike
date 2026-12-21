@@ -999,8 +999,16 @@ impl Provision {
         };
         let signed = |_: &[u8], staged: &std::fs::File| {
             let bytes = Mappings::read_opened(staged, ASSIGNMENT_BYTES as u64, |_| true)?;
-            let key = Mappings::read_bytes_in(directory, host_key, KEY_LEN as u64, private);
-            let key = key.ok().and_then(|key| <[u8; KEY_LEN]>::try_from(key).ok());
+            let key = match Mappings::read_bytes_in(directory, host_key, KEY_LEN as u64, private) {
+                Ok(key) => <[u8; KEY_LEN]>::try_from(key).ok(),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+                Err(error) => {
+                    return Err(io::Error::new(
+                        error.kind(),
+                        format!("the host key beside it does not read: {error}"),
+                    ));
+                }
+            };
             Ok(key.is_some_and(|key| verify(&bytes, &key).is_ok()))
         };
         let leftovers = [
@@ -1027,11 +1035,12 @@ impl Provision {
             if !absent {
                 continue;
             }
-            if let Some(kept) = sweep(directory, &[family]).first() {
-                return Err(match kept.failed() {
-                    true => Unprovisioned::Unremoved(file, kept.to_string()),
-                    false => Unprovisioned::Staged(file),
-                });
+            let kept = sweep(directory, &[family]);
+            if let Some(failed) = kept.iter().find(|kept| kept.failed()) {
+                return Err(Unprovisioned::Unremoved(file, failed.to_string()));
+            }
+            if !kept.is_empty() {
+                return Err(Unprovisioned::Staged(file));
             }
         }
         if !keys_absent {

@@ -1945,3 +1945,55 @@ fn a_failed_look_at_the_key_file_s_staging_name_ends_the_provision_with_nothing_
     );
     assert_eq!(rig.entries(), before, "nothing is written");
 }
+
+#[test]
+fn a_failed_sync_behind_a_removal_ends_the_provision_unremoved_beside_a_kept_spelling() {
+    let rig = Rig::new();
+    let (provision, _) = rig.provision();
+    let lock = rig.lock();
+    let staged = rig.state.path("host.key.tmp");
+    fs::write(&staged, [7; 32]).unwrap();
+    let spelled = rig.state.file("host.key.TMP", &[7; 27], 0o600);
+    let outcomes = [(RecordStep::DirectorySync, Scripted::Errno(libc::EIO))];
+    let written = || provision.written(&lock, HOST, draws());
+    let (ended, _) = scripted_run(&outcomes, |_| {}, written);
+    let Err(Unprovisioned::Unremoved(File::HostKey, why)) = &ended else {
+        panic!("{ended:?}");
+    };
+    assert!(why.contains("Input/output error"), "{why}");
+    assert_eq!(
+        (staged.exists(), spelled.exists()),
+        (false, true),
+        "(the whole staging file, the kept spelling)"
+    );
+}
+
+#[test]
+fn a_host_key_that_fails_to_read_ends_the_provision_unremoved_over_a_staged_assignment() {
+    if crate::bind::fixture::euid() == 0 {
+        return crate::bind::fixture::not_run("root opens a file whatever its mode");
+    }
+    let rig = Rig::new();
+    let (provision, _) = rig.provision();
+    let lock = rig.lock();
+    assert_eq!(provision.written(&lock, HOST, draws()), Ok([true; 3]));
+    let assignment = rig.state.path("assignment");
+    fs::rename(&assignment, rig.state.path("assignment.tmp")).unwrap();
+    let before = rig.entries();
+    rig.mode("host.key", 0o000);
+    let ended = provision.written(&lock, HOST, draws());
+    rig.mode("host.key", 0o600);
+    let Err(Unprovisioned::Unremoved(File::Assignment, why)) = &ended else {
+        panic!("{ended:?}");
+    };
+    assert!(
+        why.contains("the host key beside it does not read"),
+        "{why}"
+    );
+    assert_eq!(rig.entries(), before, "every entry stands");
+    assert_eq!(
+        provision.written(&lock, HOST, draws()),
+        Ok([false, false, true]),
+        "control: with the host key readable the whole staged assignment is removed and written again"
+    );
+}
