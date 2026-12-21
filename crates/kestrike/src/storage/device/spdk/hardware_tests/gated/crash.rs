@@ -37,8 +37,9 @@
 //!   neither, `check` prints `RESULT` only for a cycle whose records it can place, and then leaves the standing
 //!   verdict as it reads unless `check:missed-fill` fails a verdict that holds. Such a cycle is no result where
 //!   a start below the judged one was armed with `loss` and its owner left no loss record (the judged start, the
-//!   restart, owes none); where a loss record stands beside no armed record of `loss`, beside a clean end record
-//!   of its start or under another session than its start's open; where an interrupted start's loss record
+//!   restart, owes none); where a loss record stands beside no armed record of `loss`, beside an end record
+//!   of its start that reads a clean stop, confirmed or pending, or under another session than its start's
+//!   open; where an interrupted start's loss record
 //!   counts fewer taken, acknowledged or owed acts than its owner's record of the same session, a pair that no
 //!   owner writes; where the judged start was given `loss` and
 //!   the interrupted start it stands behind was not armed with it; where the interrupted start was armed with
@@ -1866,10 +1867,31 @@ fn lost_under(
     }
 }
 
+/// Whether the end record of start `ordinal` reads a clean stop, confirmed or pending, as the cell's `ending`
+/// reads the record's claim. A tenure that a loss ended leaves a failed end record or none, so [`witnessed`]
+/// and [`loss_run`] refuse a loss record beside either form of a clean stop by this one reading.
+///
+/// # Errors
+///
+/// `clean_end` returns the refusal of the end record.
+fn clean_end(dir: &Path, ordinal: u64, base: &Base) -> Result<bool, String> {
+    let ending = super::super::cell::exercise::ending(dir, ordinal, base)?;
+    Ok(ending.is_some_and(|(_, clean)| clean))
+}
+
+/// The words of the refusal of a loss record beside an end record that [`clean_end`] reads as a clean stop.
+fn beside_clean_end(ordinal: u64) -> String {
+    format!(
+        "{} stands beside a clean end record of its start, which no loss leaves",
+        record_name("loss", ordinal)
+    )
+}
+
 /// `witnessed` holds the cycle's loss records to its armed records, its end records and its accepted opens,
 /// whatever ended each start's tenure: every start below `last` that was armed with `loss` left a loss record,
-/// every loss record stands beside its start's armed record of `loss`, no loss record stands beside a clean end
-/// record of its start, since a tenure that a loss ended does not stop cleanly, and every loss record names the
+/// every loss record stands beside its start's armed record of `loss`, no loss record stands beside an end
+/// record of its start that reads a clean stop, confirmed or pending as [`clean_end`] reads it, since a tenure
+/// that a loss ended does not stop cleanly, and every loss record names the
 /// session of its start's accepted open, as [`accepted_opens`] lists the cycle's opens: [`Interrupted::read`]
 /// holds that for an interrupted start alone, and a loss record behind a later start's clean stop, or at the
 /// judged start, is read by no interrupted start. The judged start `last` owes no loss record: it
@@ -1916,10 +1938,8 @@ fn witnessed(
         if !armed(ordinal)? {
             return Err(format!("{name} stands beside no armed record of loss"));
         }
-        if end_status(dir, ordinal, base)? == Some(0) {
-            return Err(format!(
-                "{name} stands beside a clean end record of its start, which no loss leaves"
-            ));
+        if clean_end(dir, ordinal, base)? {
+            return Err(beside_clean_end(ordinal));
         }
         let Some(&(_, session)) = opens.iter().find(|(start, _)| *start == ordinal) else {
             return Err(format!(
@@ -2938,12 +2958,16 @@ pub(crate) fn loss_command(var: Var<'_>) -> i32 {
 /// refused as the standing stop reads it (`started` of the cell). It exits 1 with no line where no loss record
 /// stands inside the limit, where the record is refused, and where the last start holds no accepted open of
 /// the record's session, as [`accepted_opens`] lists the cycle's opens, or that listing is refused, so that
-/// `loss` relays no record that `check` refuses for its open; and where the metadata of the directory it holds
+/// `loss` relays no record that `check` refuses for its open; where that start's end record reads a clean stop,
+/// confirmed or pending as [`clean_end`] reads it, or is refused, so that `loss` relays no record that `check`
+/// refuses beside its end record; and where the metadata of the directory it holds
 /// cannot be read. It exits 0 where its three lines are printed, the wait succeeded, the stop
 /// reached its release, and the start whose record is printed is still the cycle's last under the stop's lock,
 /// read ahead of the wait. It exits 1 otherwise, with each reason told: a later start, which gets no wait, no
 /// `MARK` and no release; a wait that failed, also on a start history that the standing stop refuses in its
-/// final scan, behind the release and so behind all three lines; a stop that ended ahead of its release; or a
+/// final scan, behind the release and so behind all three lines; a stop that ended ahead of its release; an end
+/// record of the start that reads a clean stop, or is refused, under the lock behind the wait, where the unit
+/// has ended and its command's end record can stand; or a
 /// line that could not be printed. A mark that stands and what the release answers leave exit 0 as it is:
 /// behind a device that is gone the driver's stop is unproven, so the owner parts with its mark standing and
 /// the release is refused.
@@ -3019,6 +3043,13 @@ where
         }
         Err(why) => return failed(&why),
     }
+    // A tenure that a loss ended does not stop cleanly: the record is relayed beside no end record that reads a
+    // clean stop, the pair that `check` refuses.
+    match clean_end(dir, last, base) {
+        Ok(false) => {}
+        Ok(true) => return failed(&beside_clean_end(last)),
+        Err(why) => return failed(&why),
+    }
     let lined = tagged(&mut &mut *out, "LOSS", instants::line(&record).trim_end());
     let _said = super::super::cell::said::Deferred::begin();
     let (ran, released) = (Cell::new(false), RefCell::new(Vec::new()));
@@ -3067,6 +3098,8 @@ where
         },
     };
     let mark = ran.get().then(|| standing_mark(base, custody));
+    // Under the lock and behind the wait, where the unit has ended and its command's end record can stand.
+    let ending = (cycle.as_ref()).map_or(Ok(false), |_| clean_end(dir, last, base));
     drop(cycle);
     let mut lines = Vec::new();
     let marked = mark.map_or(Ok(()), |mark| {
@@ -3080,6 +3113,11 @@ where
     let cuts = [
         (waited.is_ok() && !ran.get()).then(|| "the stop ended ahead of its release".to_owned()),
         waited.err(),
+        match ending {
+            Ok(false) => None,
+            Ok(true) => Some(beside_clean_end(last)),
+            Err(why) => Some(why),
+        },
         unsaid.map(|error| format!("standard output: {:?}", error.kind())),
     ];
     let cuts: Vec<String> = cuts.into_iter().flatten().collect();

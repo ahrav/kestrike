@@ -10164,9 +10164,10 @@ fn a_restart_given_loss_behind_three_starts_is_held_to_its_own_predecessor_and_t
     }
 }
 
-/// The witness rule holds each loss record to its start's accepted open also where no interrupted start reads
-/// it: behind a later start's clean stop the cycle holds no interruption, and a loss record of another session
-/// than its start's open, or of a start that holds no accepted open, still leaves the cycle no result.
+/// The witness rule holds each loss record to its start's accepted open and to its end record also where no
+/// interrupted start reads it: behind a later start's clean stop the cycle holds no interruption, and a loss
+/// record of another session than its start's open, one beside the pending form of a clean end record, or one
+/// of a start that holds no accepted open, still leaves the cycle no result.
 #[test]
 fn a_loss_record_behind_a_later_clean_stop_is_held_to_the_accepted_open_of_its_start() {
     let (armed, unarmed) = (loss(), Given::default());
@@ -10213,6 +10214,15 @@ fn a_loss_record_behind_a_later_clean_stop_is_held_to_the_accepted_open_of_its_s
         state::publish(dir, &name, line(&foreign).as_bytes()).unwrap();
         let other = check_with(exercise, None, 4);
         state::publish(dir, &name, line(&record).as_bytes()).unwrap();
+        // The end record of start 1: a failed one, which a loss leaves, and the pending form of a clean stop.
+        let end = record_name("end", 1);
+        let failed = end_record(base, 1, Ended::Failed);
+        state::publish(dir, &end, failed.as_bytes()).unwrap();
+        let ended = check_with(exercise, None, 4);
+        let pending = super::super::cell::exercise::pending_end_record(base, 1);
+        state::publish(dir, &end, pending.as_bytes()).unwrap();
+        let pending = check_with(exercise, None, 4);
+        std::fs::remove_file(dir.join(&end)).unwrap();
         // A loss record at start 3, which was armed with loss and holds no accepted open.
         let given = Armed::of((base, 3), &armed).unwrap();
         state::publish(dir, &record_name("armed", 3), line(&given).as_bytes()).unwrap();
@@ -10220,21 +10230,28 @@ fn a_loss_record_behind_a_later_clean_stop_is_held_to_the_accepted_open_of_its_s
         third["ordinal"] = 3.into();
         let third: Lost = serde_json::from_value(third).unwrap();
         state::publish(dir, &record_name("loss", 3), line(&third).as_bytes()).unwrap();
-        [own, other, check_with(exercise, None, 4)]
+        (
+            [own, ended],
+            [other, pending, check_with(exercise, None, 4)],
+        )
     });
     assert_eq!(
         (fourth.open, &fourth.stopped),
         (Opened::Warm, &Stopped::Clean),
         "{fourth:?}"
     );
-    let [(exit, result, _), cut @ ..] = judged;
-    assert_eq!(
-        (exit, &result["ok"]),
-        (0, &json!(true)),
-        "the control: the loss record of start 1 under its own open's session leaves the standing line"
-    );
+    let (held, cut) = judged;
+    for (exit, result, _) in held {
+        assert_eq!(
+            (exit, &result["ok"]),
+            (0, &json!(true)),
+            "the control: the loss record of start 1 under its own open's session, beside no end record \
+             and beside a failed one, leaves the standing line"
+        );
+    }
     let whys = [
         "cell-loss.1 names another session than the open of its start",
+        "cell-loss.1 stands beside a clean end record of its start, which no loss leaves",
         "start 3 left a loss record and no accepted open",
     ];
     for ((exit, result, report), why) in cut.into_iter().zip(whys) {
@@ -10872,6 +10889,42 @@ fn loss_exits_0_behind_a_record_and_an_ended_unit_and_1_with_no_line_at_its_limi
         (0, whole.clone()),
         "a record read inside the limit and an ended unit, with no mark standing and a release that failed"
     );
+    // A tenure that a loss ended does not stop cleanly. Beside an end record of the start that reads a clean
+    // stop, confirmed or pending, no LOSS is printed; a failed end record, which a loss leaves, changes nothing.
+    let end = record_name("end", 1);
+    let pending = super::super::cell::exercise::pending_end_record(base, 1);
+    for clean in [end_record(base, 1, Ended::Clean), pending.clone()] {
+        publish(&end, clean.as_bytes());
+        assert_eq!(
+            lost(base, ended, (&mut clock_us, 60), None),
+            (1, none.clone()),
+            "a loss record beside an end record that reads a clean stop prints no LOSS: {clean}"
+        );
+        remove(&end);
+    }
+    publish(&end, end_record(base, 1, Ended::Failed).as_bytes());
+    assert_eq!(
+        lost(base, ended, (&mut clock_us, 60), None),
+        (0, whole.clone()),
+        "a failed end record beside the loss record leaves the run as it is"
+    );
+    remove(&end);
+    // The unit is live at the first listing and leaves the pending form as it ends, behind the LOSS line.
+    let mut live = 1;
+    let leaving = |_: u64| match live {
+        0 => Ok(Vec::new()),
+        _ => {
+            live -= 1;
+            publish(&end, pending.as_bytes());
+            Ok(vec![unit.clone()])
+        }
+    };
+    assert_eq!(
+        lost(base, leaving, (&mut clock_us, 60), None),
+        (1, whole.clone()),
+        "an end record that reads a clean stop behind the unit's end fails the run behind its wait"
+    );
+    remove(&end);
     // A boot id that does not read is a standing mark only on a host that takes custody ahead of its bind.
     let unread = format!(
         "MARK {}",
