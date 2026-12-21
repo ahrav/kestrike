@@ -223,10 +223,9 @@ fn a_failed_terminal_under_a_token_the_volume_no_longer_maps_is_stale_and_marks_
         let stale = volume.report().stale;
         control.fault(token, Fault::Status(EIO));
         settle(&mut volume, &control);
-        assert_eq!(
-            volume.report().stale,
-            stale + 1,
-            "join {join}: premise: the terminal is counted stale"
+        assert!(
+            !marked(&storage, &reservation),
+            "join {join}: the stale terminal marks nothing"
         );
         assert_eq!(
             (
@@ -236,6 +235,10 @@ fn a_failed_terminal_under_a_token_the_volume_no_longer_maps_is_stale_and_marks_
             (Some(1), 1),
             "join {join}: the set keeps its command and its right"
         );
-        assert!(!marked(&storage, &reservation), "join {join}");
+        assert_eq!(
+            volume.report().stale,
+            stale + 1,
+            "join {join}: the terminal is counted stale"
+        );
     }
 }
