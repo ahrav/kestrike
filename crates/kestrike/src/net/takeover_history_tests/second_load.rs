@@ -251,7 +251,7 @@ fn covers(ranges: &[(u64, u64)], (start, end): (u64, u64)) -> bool {
 ///
 /// # Panics
 ///
-/// When C's takeover is refused, when a read of the bootstrap that covers `unit` starts elsewhere or is not one
+/// When C's takeover is refused, when a read of the bootstrap that meets `unit` starts elsewhere or is not one
 /// unit long, when the device refuses the fault, when the bootstrap runs past its 2,000 rounds, when other than
 /// one read was armed with the fault, and when the unit's bytes on the media differ behind the bootstrap from
 /// those ahead of it.
