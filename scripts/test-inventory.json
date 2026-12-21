@@ -2615,6 +2615,7 @@
             "host::fencer_tests::a_takeover_over_its_own_register_beside_a_full_table_refuses_at_report_1_and_its_restart_completes",
             "host::fencer_tests::an_ended_preempt_ends_the_registrations_under_its_key_and_keeps_the_holder",
             "host::fencer_tests::the_predecessor_over_a_table_above_the_bound_holds_unobserved_and_serves_once_a_registration_leaves",
+            "host::gate::tests::a_table_of_forty_slots_starts_under_the_serving_gate_with_thirty_two_puts_beside_eight_read_backed_slots",
             "host::incarnation::tests::a_bring_up_held_on_a_clock_refusal_writes_its_line_to_the_sink_and_nothing_to_the_record",
             "host::incarnation::tests::a_bring_up_held_on_a_refused_warm_load_is_followed_by_exactly_one_fall_back",
             "host::incarnation::tests::a_bring_up_short_of_live_that_asks_to_retire_parks_in_the_restart_role_on_a_status_with_no_entry",
