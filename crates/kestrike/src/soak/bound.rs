@@ -58,12 +58,25 @@ pub struct BoundConfig {
 pub(super) enum OperatorInputError {
     Missing(&'static str),
     Invalid(&'static str),
+    /// Four inputs jointly decide the window rule, so the refusal prints both numbers and names all four.
+    Window {
+        window: u64,
+        needed_above: u64,
+    },
 }
 impl std::fmt::Display for OperatorInputError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Missing(name) => write!(f, "missing {name}"),
             Self::Invalid(name) => write!(f, "invalid {name}"),
+            Self::Window {
+                window,
+                needed_above,
+            } => write!(
+                f,
+                "invalid KESTRIKE_SERVING_WINDOW_US: {window} is at most {needed_above}, the sum of \
+                 KESTRIKE_REPORT_PERIOD_US, KESTRIKE_T_REPORT and KESTRIKE_CLOCK_ERROR_US, each in microseconds"
+            ),
         }
     }
 }
@@ -131,19 +144,30 @@ fn operator_serving(
         number(read, "KESTRIKE_REPORT_PERIOD_US")?,
         number(read, "KESTRIKE_CLOCK_ERROR_US")?,
     )
-    .map_err(|error| {
-        OperatorInputError::Invalid(match error {
-            BoundsError::Zero(Parameter::RegistrantMax) => "KESTRIKE_N_REG",
-            BoundsError::Zero(Parameter::RetryMax) => "KESTRIKE_N_RETRY",
-            BoundsError::Zero(Parameter::Window) | BoundsError::WindowTooShort { .. } => {
-                "KESTRIKE_SERVING_WINDOW_US"
-            }
-            BoundsError::Zero(Parameter::ReportDeadline) => "KESTRIKE_T_REPORT",
-            BoundsError::Zero(Parameter::ReportPeriod) => "KESTRIKE_REPORT_PERIOD_US",
-            BoundsError::Overflow => {
-                "KESTRIKE_REPORT_PERIOD_US, KESTRIKE_T_REPORT or KESTRIKE_CLOCK_ERROR_US"
-            }
-        })
+    .map_err(|error| match error {
+        BoundsError::WindowTooShort {
+            window,
+            needed_above,
+        } => OperatorInputError::Window {
+            window,
+            needed_above,
+        },
+        BoundsError::Zero(Parameter::RegistrantMax) => {
+            OperatorInputError::Invalid("KESTRIKE_N_REG")
+        }
+        BoundsError::Zero(Parameter::RetryMax) => OperatorInputError::Invalid("KESTRIKE_N_RETRY"),
+        BoundsError::Zero(Parameter::Window) => {
+            OperatorInputError::Invalid("KESTRIKE_SERVING_WINDOW_US")
+        }
+        BoundsError::Zero(Parameter::ReportDeadline) => {
+            OperatorInputError::Invalid("KESTRIKE_T_REPORT")
+        }
+        BoundsError::Zero(Parameter::ReportPeriod) => {
+            OperatorInputError::Invalid("KESTRIKE_REPORT_PERIOD_US")
+        }
+        BoundsError::Overflow => OperatorInputError::Invalid(
+            "KESTRIKE_REPORT_PERIOD_US, KESTRIKE_T_REPORT or KESTRIKE_CLOCK_ERROR_US",
+        ),
     })
 }
 
@@ -1163,7 +1187,6 @@ mod operator_input_tests {
         for (name, value) in [
             ("KESTRIKE_N_RETRY", "0"),
             ("KESTRIKE_SERVING_WINDOW_US", "0"),
-            ("KESTRIKE_SERVING_WINDOW_US", "110"),
             ("KESTRIKE_REPORT_PERIOD_US", "0"),
             ("KESTRIKE_CLOCK_ERROR_US", "-1"),
         ] {
@@ -1177,6 +1200,47 @@ mod operator_input_tests {
                 "{name}={value}"
             );
         }
+        for (name, value, window, needed_above) in [
+            ("KESTRIKE_SERVING_WINDOW_US", "110", 110, 110),
+            ("KESTRIKE_T_REPORT", "10000", 1000, 10_100),
+            ("KESTRIKE_REPORT_PERIOD_US", "100000", 1000, 100_010),
+            ("KESTRIKE_CLOCK_ERROR_US", "890", 1000, 1000),
+        ] {
+            let refusal = operator_serving(|field| {
+                if field == name {
+                    Ok(value.to_owned())
+                } else {
+                    fixture(field)
+                }
+            })
+            .unwrap_err();
+            assert_eq!(
+                refusal,
+                OperatorInputError::Window {
+                    window,
+                    needed_above
+                },
+                "{name}={value}"
+            );
+            assert_eq!(
+                refusal.to_string(),
+                format!(
+                    "invalid KESTRIKE_SERVING_WINDOW_US: {window} is at most {needed_above}, the sum of \
+                     KESTRIKE_REPORT_PERIOD_US, KESTRIKE_T_REPORT and KESTRIKE_CLOCK_ERROR_US, each in \
+                     microseconds"
+                ),
+                "{name}={value}"
+            );
+        }
+        assert!(
+            operator_serving(|field| if field == "KESTRIKE_CLOCK_ERROR_US" {
+                Ok("889".to_owned())
+            } else {
+                fixture(field)
+            })
+            .is_ok(),
+            "a sum of 999 under a window of 1000"
+        );
     }
 
     #[test]
