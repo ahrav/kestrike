@@ -1,3 +1,5 @@
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::rc::Rc;
 use std::sync::atomic::AtomicBool;
 
 use super::HostGate;
@@ -8,14 +10,14 @@ use crate::host::Exit;
 use crate::host::fencer::Fencer;
 use crate::host::fencer_tests::{Driving, commands, connected, shared_table};
 use crate::host::recover::{Role, Sources, Tenure, recover};
-use crate::host::recover_tests::{fresh_own, inputs, reached_over, tenure};
+use crate::host::recover_tests::{Watch, WatchedClock, fresh_own, inputs, reached_over, tenure};
 use crate::host::serve::tests::{Wire, endpoint, inline, release, turns, unread};
 use crate::host::serve::{Attachment, Custody, Endpoint, Served, bring_up, serve, start_up};
 use crate::net::owner_tests::OWNER;
 use crate::storage::device::sim::{
     Mode, SCRIPT, SimConfig, SimControl, StatusForm, media, sim_attached,
 };
-use crate::storage::gate_fixture::{Control, Reserving, ZeroClock, reserving_as};
+use crate::storage::gate_fixture::{Control, GEOMETRY_UNWINDS, Reserving, ZeroClock, reserving_as};
 use crate::storage::portable::scripted::ScriptedClock;
 use crate::storage::store_tests::client;
 use crate::storage::test_platform::TestPlatform;
@@ -71,6 +73,17 @@ fn acquired<'a>(
     arena: &'a BufferArena<TestPlatform>,
     clock: &'a Driving,
 ) -> Tenure<'a, TestPlatform, Reserving> {
+    acquired_on(gate, disk, arena, clock, Box::new(ZeroClock))
+}
+
+/// [`acquired`] whose tenure's authority holds `serving` as its serving clock.
+fn acquired_on<'a>(
+    gate: &HostGate,
+    disk: Reserving,
+    arena: &'a BufferArena<TestPlatform>,
+    clock: &'a Driving,
+    serving: Box<dyn crate::storage::ServingClock>,
+) -> Tenure<'a, TestPlatform, Reserving> {
     let store = fresh_tests::store(fresh_tests::shard_record(0), fresh_tests::volume_record());
     let log = fresh_tests::Log::default();
     let mut local = fresh_tests::records(&log);
@@ -88,7 +101,7 @@ fn acquired<'a>(
             refusals: &mut Refusals::default(),
         },
         fencer,
-        Box::new(ZeroClock),
+        serving,
         (&mut attempts, 0),
     ))
 }
@@ -362,4 +375,71 @@ fn a_qualified_gate_admits_a_fixture_composition_that_the_serving_gate_refuses()
             shape: 8,
         })
     );
+}
+
+/// The serving gate's shape check reads the driver's geometry, and that read is the driver's code. Where it
+/// unwinds, the start-up catches the unwind, drops what the tenure held beside its driver once inside an unwind
+/// boundary, and resumes the same payload: the caller of `bring_up` receives the geometry's own payload and no
+/// refusal of the shape. The tenure's authority holds the serving clock, so with a clock whose drop unwinds and
+/// with one that drops in quiet the clock drops once, while its thread is not panicking. Where the authority
+/// stands in the start-up's frame as the unwind passes it, the clock drops while its thread is panicking, which
+/// a clock whose drop always unwinds turns into a second panic. The recovery's ready step reads the geometry
+/// too, so the case sets the driver's plant behind the recovery: the shape's admission is the first read that
+/// meets it.
+#[test]
+fn a_geometry_that_unwinds_in_the_shape_s_admission_reaches_the_caller_behind_the_authority_s_drop()
+{
+    for unwinds in [true, false] {
+        let gate = HostGate::serving();
+        let registry = shared_table(Vec::new());
+        let (disk, control) = device(&registry, u32::from(EBS.table_depth), EBS.buffer_bytes);
+        let arena = arena(EBS.buffer_bytes, EBS.buffer_bytes);
+        let clock = Driving::new(&control, []);
+        let watch = Watch::default();
+        let serving = Box::new(WatchedClock {
+            watch: Rc::clone(&watch),
+            unwinds,
+        });
+        let tenure = acquired_on(&gate, disk, &arena, &clock, serving);
+        assert_eq!(
+            *watch.borrow(),
+            [],
+            "{unwinds}: the authority holds the clock"
+        );
+
+        let storage = storage_of(EBS);
+        let wire = Wire::new();
+        let receive = wire.pool();
+        let mut budget = EngineBudget::new(1 << 26);
+        GEOMETRY_UNWINDS.set(true);
+        let brought = catch_unwind(AssertUnwindSafe(|| {
+            inline(|| {
+                bring_up(
+                    &gate,
+                    tenure,
+                    attachment(&storage, EBS.table_depth),
+                    endpoint(&wire, &receive),
+                    &mut budget,
+                    None,
+                    turns(&control),
+                    unread(&crate::host::link::Link::default()),
+                )
+            })
+        }));
+        GEOMETRY_UNWINDS.set(false);
+        let Err(payload) = brought else {
+            panic!("{unwinds}: the bring-up returned");
+        };
+        assert_eq!(
+            payload.downcast_ref::<&str>(),
+            Some(&"the driver's geometry unwound"),
+            "{unwinds}: the geometry's unwind leaves with its own payload"
+        );
+        assert_eq!(
+            *watch.borrow(),
+            [("clock", false)],
+            "{unwinds}: the authority dropped once, outside the unwind"
+        );
+        assert!(!storage.is_issued(), "{unwinds}: no volume attached");
+    }
 }

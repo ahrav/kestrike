@@ -3,10 +3,10 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 39 |
+| Revision | 42 |
 | Status | DRAFT |
 | Outcome | The operator knows what the recovery alarm means and has opened the procedure its row names, or has recorded an observation. |
-| Applies to / excludes | Every alarm row whose `route` is `recovery` and whose `runbook` is this guide. The rows `hold-no-holder`, `suffix-only`, `recovery-stuck`, `shard-blocked`, `replacement-held` and `volume-unnamed` name their procedures directly. An owner entry that reads `entries.metadata` `unsupported`, `foreign-format`, `format-mismatch` or `slot-unreadable` fires no row of this guide; [the section below](#an-owner-entry-that-reads-entriesmetadata-unsupported) routes it. An owner entry that reads `other-device` or `blank-device` fires no row either; [its section below](#an-owner-entry-that-reads-entriesmetadata-other-device-or-blank-device) routes it. An owner entry with `entries.metadata` `unloadable` that RB-blocker's step 3 sends to the row `load-refused` enters at that row. |
+| Applies to / excludes | Every alarm row whose `route` is `recovery` and whose `runbook` is this guide. The rows `hold-no-holder`, `suffix-only`, `recovery-stuck`, `shard-blocked`, `fresh-refused`, `owner-stalled`, `owner-ended-fault`, `metadata-unsupported`, `replacement-held` and `volume-unnamed` name their procedures directly. An owner entry that reads `entries.metadata` `unsupported`, `foreign-format`, `format-mismatch` or `slot-unreadable` fires no row of this guide; [the section below](#an-owner-entry-that-reads-entriesmetadata-unsupported) routes it. An owner entry that reads `other-device` or `blank-device` fires no row either; [its section below](#an-owner-entry-that-reads-entriesmetadata-other-device-or-blank-device) routes it. An owner entry with `entries.metadata` `unloadable` that RB-blocker's step 3 sends to the row `load-refused` enters at that row. |
 | Entry conditions | A recovery alarm fired, or a host report read by hand shows an owner entry with `entries.metadata` `unsupported`, `foreign-format`, `format-mismatch`, `slot-unreadable`, `other-device` or `blank-device`, or RB-blocker's step 3 sent an owner entry with `entries.metadata` `unloadable` to this guide's row for a refused load. |
 | Global abort | A step would act: every action is a step of the procedure the table names. |
 | Required access | `{report_viewer}`; `{state_dir}`; `{store_read_role}`; `{evidence_store}`, with a search by key and the three writes step C1's records rest on: a write that creates a record only where none stands under its key, a write that adds an item to a record and changes no other item of it, and a write that changes a record only where the condition its writer states on the record holds; where the operator file does not state each of the three, step C1 keeps no C1 record and each execution escalates on its own. The host reads of step C1 (the refusing host's architecture and the preflight's three reads) and their access: `TBD - BLOCKS EXECUTION`. The deployment's records of the retained state's writers, which step C1's escalation reads, and their access: `TBD - BLOCKS EXECUTION`. The read of the held bring-up's line and of its join to the refusing owner's run, which [the section on a warm load refused unrestorable](#a-warm-load-refused-unrestorable) names: `TBD - BLOCKS EXECUTION`. The read of the retained report that the firing of a `load-refused` or `load-refused-clock` alarm names by writer host, writer boot and sequence, which step G1 takes, and its access: `TBD - BLOCKS EXECUTION`. |
@@ -15,7 +15,7 @@
 | Execution ownership | `{oncall}` |
 | Verification | The procedure the table names is open, or the observation is recorded. |
 | Escalation | `{escalation_owner}`; for an escalation of step C1 that returns no reference at either send: `TBD - BLOCKS EXECUTION` |
-| Entry points | `replacement-exhausted` (page); `load-refused`, `load-refused-clock`, `retention-damage`, `chain-at-cap`, `first-hit-slow`, `suffix-backlog-full`, `publication-stuck`, `owner-attach-ended` (ticket); an owner entry that reads `entries.metadata` `unsupported`, `foreign-format`, `format-mismatch`, `slot-unreadable`, `other-device` or `blank-device` on a host report, which no row reads (an observation with no alarm); the last two at [their section](#an-owner-entry-that-reads-entriesmetadata-other-device-or-blank-device); an owner entry with `entries.metadata` `unloadable` that RB-blocker's step 3 sends to the row `load-refused` (a handoff from RB-blocker). |
+| Entry points | `replacement-exhausted` (page); `load-refused`, `load-refused-clock`, `retention-damage`, `chain-at-cap`, `first-hit-slow`, `suffix-backlog-full`, `publication-stuck`, `owner-attach-ended` (ticket); an owner entry that reads `entries.metadata` `unsupported`, `foreign-format`, `format-mismatch`, `slot-unreadable`, `other-device` or `blank-device` on a host report, which no row of this guide reads (an observation with no alarm of this guide; `metadata-unsupported` tickets `unsupported` in phase `recovering` or `withdrawn` and names RB-blocker); the last two at [their section](#an-owner-entry-that-reads-entriesmetadata-other-device-or-blank-device); an owner entry with `entries.metadata` `unloadable` that RB-blocker's step 3 sends to the row `load-refused` (a handoff from RB-blocker). |
 | Evidence | The alarm record and the fields read, in `{evidence_store}`. |
 
 An alarm confers no authority. A page never licenses a takeover, a replacement, a retirement or a hold release.
@@ -176,7 +176,9 @@ retain both root slots (on an atomic area the whole root area, the device's firs
 
 ## An owner entry that reads `entries.metadata` `unsupported`
 
-No row reads this label, `foreign-format`, `format-mismatch` or `slot-unreadable`. `load-refused` reads `entries.load_refusal`, which
+`metadata-unsupported` (ticket) reads this label in phase `recovering` or `withdrawn` and names
+[RB-blocker](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses) directly. No row reads it in another
+phase, and no row reads `foreign-format`, `format-mismatch` or `slot-unreadable`. `load-refused` reads `entries.load_refusal`, which
 an owner's entry carries beside `entries.metadata` `unloadable`, and beside `open` on an attach that opened cold behind the cold fallback's drop, until that drop's record is retired or replaced (`Owner::report_entry_at` in `net/owner.rs`).
 An entry that reads
 `unsupported` refused its volume's root blocks: a root's version differs from this build's and its crc does not
@@ -194,8 +196,12 @@ the volume without formatting it. The shard counts in `shard-blocked` while the 
 [RB-blocker](RB-blocker.md#step-1-find-the-blocked-shard) at step 1 for the shard (index id
 `RB-unsupported-volume`); its steps 2 and 3 read the owner the shard record names and send the entry to
 [the section on a refused stored format](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses). An
-entry that reads `unsupported` in another phase classes the shard `recovering` or `withdrawn` and fires no row;
-open RB-blocker at step 1 the same way.
+entry that reads `unsupported` in phase `recovering` or `withdrawn` classes the shard `recovering` or `withdrawn`
+where the owner's entry decides the class, and `shard-blocked` does not count it there; `metadata-unsupported`
+tickets the entry whatever class the shard reads, a class `blocked` that a hold or a survey state gives included;
+open RB-blocker at step 1 the same way. An entry that reads `unsupported` in phase `starting`, `standby` or
+`closing` classes the shard the same way and fires no row: read by hand on a host report, it opens RB-blocker at
+step 1 as well.
 
 An entry that reads `entries.metadata` `foreign-format` holds a volume whose whole root another root encoding
 version wrote, with no valid root of this build's version beside it. Every attach probes both root slots before any
@@ -488,14 +494,32 @@ or, for an arrival with no ticket, at the place the Deviation names for such an 
 - **Action:** read what the host holds now, as it stands and with no process stopped or started, and record each as an
   observation: the host's architecture, and the three reads of the preflight of RB-activation step 12: whether the
   segment is readable; whether the marker device is readable and its marker equals the one the segment's snapshot
-  records; and whether a fresh trusted reading inside the clock contract stands behind a writer's update. No
-  production command makes any of the three reads. The third is an operator's probe that opens the segment and the
-  marker device behind its own start, waits for a snapshot whose `as_of` lies at or after its reader's first clock
-  bracket, and compares the reading's width with the contract's maximum uncertainty; it needs read access to both
-  files, the host's clocks, the configured contract and the read attempts and suspend-bracket limit the cache's reader
-  takes, with no more access than the cache's process holds, and it would construct a reader by `SegmentV2::open` and
-  take its `read`. No probe for the three reads ships: `TBD - BLOCKS EXECUTION`, and each of the three reads reads
-  blocked. A read whose paths, settings or access cannot be shown to match the owner's reads blocked, and a blocked
+  records; and whether a fresh trusted reading inside the clock contract stands behind a writer's update. The three
+  reads are an operator's probe: the word `clock-probe` of the image inspector, `kestrike-inspect clock-probe`, with
+  the words and the access RB-activation step 12 names. For the third read it opens the segment and the marker
+  device behind its own start, waits for a snapshot whose `as_of` lies at or after its reader's first clock
+  bracket, and compares the reading's width with the contract's maximum uncertainty; it opens both files for
+  reading, each without waiting for another process, reads the host's clocks, and takes the contract's maximum uncertainty and the scale, the read attempts
+  and the suspend-bracket limit the cache's reader takes as its words, with no more access than the cache's
+  process holds, and it constructs a reader over the two opened files by `SegmentV2::from_files` and takes its `read`. It prints a first line with
+  the paths and the settings it took, the run's mode, the link of its time namespace and which of the two inputs
+  opened, and one line for each read, and writes no file; the text of the module
+  `clock_probe` in `crates/kestrike/src/bin/kestrike-inspect.rs` states its lines and its exit statuses. The probe runs
+  in the time namespace of the clock daemon and of the cache's process, shown by the links that
+  RB-activation step 12 names: the link the probe printed as the word `time-ns` of its first line, which is
+  the `ns/time` of the probe's own process and no link of a shell, compared with the `ns/time` of the clock
+  daemon and, where the cache's
+  process runs, with that process's own `ns/time`, read under its process directory; the `ns/time_for_children` of
+  the process that starts the cache is the compared link only where the cache's process does not run yet; a link
+  that cannot be read, the probe's `time-ns=unreadable` among them, and a run that is not shown to share the
+  namespace, reads each read blocked; an absent `ns/time` entry counts as one time namespace only where the
+  process's `ns` directory lists another namespace entry and no `time`, as RB-activation step 12 has it, and
+  an `ns` directory that is missing, cannot be listed or lists no namespace entry reads each read blocked. Where
+  the segment's path or the marker device's opens as a pipe, the probe refuses the run at once, with status 2,
+  one sentence on standard error that names the input and no line on standard output: the operator records the
+  read of that input as blocked with the refusal's line, read 1 for the segment and read 2 for the marker
+  device, and the run's other reads as blocked with it, and this step goes on. A read whose paths,
+  settings or access cannot be shown to match the owner's reads blocked, and a blocked
   read, or one that reaches the Timeout's bound, is recorded as it stands and holds up no escalation. Record the
   fields the inconsistency rule reads before the clock's candidates: the entry's `entries.load_refusal` and
   `entries.load_cause` and, where it carries `entries.retention`, the account's `slot_withheld`, `unread_units` and
@@ -584,9 +608,13 @@ or, for an arrival with no ticket, at the place the Deviation names for such an 
 - **Expected invariant:** each observation is recorded with its time, and each cause it leaves is named as a
   candidate.
 - **Timeout:** read 3 waits for a trusted verdict of the probe reader whose reading is no wider than the contract's
-  maximum uncertainty, up to the bound RB-activation step 12's Timeout names: `TBD - BLOCKS EXECUTION`; a trusted
+  maximum uncertainty, up to the bound RB-activation step 12's Timeout names, which the probe takes as `--wait-ms`;
+  where the change named no bound, the probe is given `--no-wait-bound` in the place of `--wait-ms`, and read 3 is recorded as blocked on a host
+  where the wait applies, an x86-64 host on which the probe's reader opened both inputs, as the probe prints it
+  there: `read=3 blocked` ahead of the reading's members, with exit status 1, and the members behind the word
+  `blocked` are what the one sample showed and pass nothing; a trusted
   reading that is wider does not end the wait, and a read that reaches the bound is recorded as failed at that bound.
-  On an AArch64 host the probe takes one reading and waits for none: at this revision no verdict of the reader reads
+  On an AArch64 host the probe takes one reading and waits for none, whatever bound it is given and with none: at this revision no verdict of the reader reads
   trusted there, so read 3 is recorded as failed at that reading, with the cause it gives: the reader's floor where no
   update of the writer stands behind the probe reader's construction, and the writer's order behind such an update,
   where every earlier check passes. Where the probe's reader cannot open the segment or the marker device at its
@@ -695,7 +723,8 @@ or, for an arrival with no ticket, at the place the Deviation names for such an 
 - **Rollback or roll-forward:** none.
 - **Evidence:** the entry, its refusal and its cause and, where it carries `entries.retention`, its `slot_withheld`,
   `unread_units` and `suffix_unread` counts, the host's architecture, the configured clock contract, the paths,
-  settings and access the probe used, each read with its time and its result, a blocked read included, the candidate
+  settings and access the probe used, the word `time-ns` of the probe's first line and the link of each
+  process it was compared with, the cache's own `ns/time` among them where its process runs, or, for each of them, the words that its `ns` directory lists another namespace entry and no `time`, with that listing, or the words that a link could not be read or that an `ns` directory is missing, cannot be listed or lists no namespace entry, each read with its time and its result, a blocked read included, the candidate
   causes named and, where a pair the clock withholds stays a candidate, the writers and the lineage of the retained
   state that the deployment's records name, or, for each of the two, the words that they hold none or cannot be read;
   both alarm records where both rows fired, and the handoff record where RB-blocker's step 3 sent the entry, with the
