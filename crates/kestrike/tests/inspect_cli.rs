@@ -64,6 +64,53 @@ fn scan(image: &Path) -> Output {
     ])
 }
 
+/// The image scan formats rejected `--chunk-len` and `--range` values with `Debug`.
+#[test]
+fn the_image_scan_quotes_a_refused_value_with_its_undrawn_characters_escaped() {
+    let usage = "; give --image <path> --chunk-len <bytes> [--range <start>:<end>]\n";
+    for (name, value, sentence) in [
+        (
+            "--chunk-len",
+            &b"4096\r"[..],
+            r#"--chunk-len needs a byte count, not "4096\r""#,
+        ),
+        (
+            "--chunk-len",
+            "4096\u{a0}".as_bytes(),
+            r#"--chunk-len needs a byte count, not "4096\u{a0}""#,
+        ),
+        (
+            "--chunk-len",
+            b"4096 ",
+            r#"--chunk-len needs a byte count, not "4096 ""#,
+        ),
+        (
+            "--range",
+            b"0:4096\t",
+            r#"--range needs <start>:<end> byte offsets, not "0:4096\t""#,
+        ),
+        (
+            "--range",
+            "0:4096\u{200b}".as_bytes(),
+            r#"--range needs <start>:<end> byte offsets, not "0:4096\u{200b}""#,
+        ),
+        (
+            "--chunk-len",
+            b"4096\xff",
+            r#"--chunk-len needs UTF-8, not "4096\xFF""#,
+        ),
+    ] {
+        let output = inspect(&[name.as_ref(), OsStr::from_bytes(value)]);
+        assert_eq!(status(&output), Some(2), "{name} {value:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr),
+            format!("kestrike-inspect: {sentence}{usage}"),
+            "{name} {value:?}"
+        );
+        assert_eq!(output.stdout, b"", "{name} {value:?}");
+    }
+}
+
 /// A verified image at a path whose bytes are not UTF-8 is read through
 /// those bytes, exits 0 and keeps its contents.
 #[test]
@@ -275,6 +322,8 @@ mod clock_probe {
         "--wait-ms",
         "0",
     ];
+
+    const USAGE: &str = "; give clock-probe [--segment <path>] [--marker <path>] --scale <utc-smeared|utc-stepped> --read-attempts <n> --bracket-limit-ns <n> --max-uncertainty-ns <n> <--wait-ms <n>|--no-wait-bound>\n";
 
     /// The 80 bytes of a protocol v2 segment as the daemon leaves them behind an update: generation 4, `as_of`
     /// at the monotonic clock's origin, void at the last second the reader decodes, a bound of 500 µs, the
@@ -629,7 +678,7 @@ mod clock_probe {
                 "{words:?}: a refused run reports nothing"
             );
         };
-        let usage = "; give clock-probe [--segment <path>] [--marker <path>] --scale <utc-smeared|utc-stepped> --read-attempts <n> --bracket-limit-ns <n> --max-uncertainty-ns <n> <--wait-ms <n>|--no-wait-bound>\n";
+        let usage = USAGE;
         for word in 0..SETTINGS.len() / 2 {
             let mut words = settings();
             let name = words.remove(2 * word);
@@ -644,7 +693,7 @@ mod clock_probe {
             refused(&words, &sentence);
         }
         for (more, sentence) in [
-            (&["--bogus", "1"][..], "unknown argument --bogus"),
+            (&["--bogus", "1"][..], "unknown argument \"--bogus\""),
             (&["--segment"][..], "--segment needs a value"),
             (
                 &["--no-wait-bound"][..],
@@ -665,21 +714,29 @@ mod clock_probe {
             (
                 "--read-attempts",
                 "three",
-                "--read-attempts needs a decimal count",
+                "--read-attempts needs a decimal count, not \"three\"",
             ),
-            ("--wait-ms", "-1", "--wait-ms needs a decimal count"),
-            ("--wait-ms", "", "--wait-ms needs a decimal count"),
+            (
+                "--wait-ms",
+                "-1",
+                "--wait-ms needs a decimal count, not \"-1\"",
+            ),
+            ("--wait-ms", "", "--wait-ms needs a decimal count, not \"\""),
             (
                 "--read-attempts",
                 "4294967296",
-                "--read-attempts needs a decimal count",
+                "--read-attempts needs a decimal count, not \"4294967296\"",
             ),
             (
                 "--wait-ms",
                 "18446744073709551616",
-                "--wait-ms needs a decimal count",
+                "--wait-ms needs a decimal count, not \"18446744073709551616\"",
             ),
-            ("--scale", "tai", "--scale needs utc-smeared or utc-stepped"),
+            (
+                "--scale",
+                "tai",
+                "--scale needs utc-smeared or utc-stepped, not \"tai\"",
+            ),
             (
                 "--max-uncertainty-ns",
                 "0",
@@ -691,6 +748,67 @@ mod clock_probe {
         let mut words = settings();
         words.push(OsStr::from_bytes(b"\xff"));
         refused(&words, "unknown argument ");
+    }
+
+    /// `clock-probe` formats rejected count and scale values with `Debug`. A space stays inside the quotes; a
+    /// tab, a carriage return, a line feed, U+00A0, U+200B, U+FEFF and the byte 0xFF print as escapes. A word
+    /// joined to its value by U+00A0 is one unknown argument in the same form.
+    #[test]
+    fn a_refused_value_is_quoted_with_its_undrawn_characters_escaped() {
+        let fixture = Fixture::new("quoted");
+        let refused = |words: &[&OsStr], sentence: &str| {
+            let output = probe(&fixture, words);
+            assert_eq!(status(&output), Some(2), "{words:?}");
+            assert_eq!(
+                String::from_utf8_lossy(&output.stderr),
+                format!("kestrike-inspect: clock-probe: {sentence}{USAGE}"),
+                "{words:?}"
+            );
+            assert_eq!(output.stdout, b"", "{words:?}");
+        };
+        let count = "needs a decimal count, not";
+        let scale = "needs utc-smeared or utc-stepped, not";
+        for (name, value, needs, quoted) in [
+            ("--read-attempts", &b"3 "[..], count, r#""3 ""#),
+            ("--read-attempts", b" 3", count, r#"" 3""#),
+            ("--wait-ms", b"0\t", count, r#""0\t""#),
+            ("--wait-ms", b"0\r", count, r#""0\r""#),
+            (
+                "--bracket-limit-ns",
+                b"3600000000000\n",
+                count,
+                r#""3600000000000\n""#,
+            ),
+            (
+                "--max-uncertainty-ns",
+                "10000000\u{a0}".as_bytes(),
+                count,
+                r#""10000000\u{a0}""#,
+            ),
+            ("--wait-ms", b"0\xff", count, r#""0\xFF""#),
+            (
+                "--scale",
+                "utc-smeared\u{200b}".as_bytes(),
+                scale,
+                r#""utc-smeared\u{200b}""#,
+            ),
+            (
+                "--scale",
+                "\u{feff}utc-smeared".as_bytes(),
+                scale,
+                r#""\u{feff}utc-smeared""#,
+            ),
+            ("--scale", b"utc-smeared\r", scale, r#""utc-smeared\r""#),
+        ] {
+            let mut words: Vec<&OsStr> = settings();
+            let at = words.iter().position(|word| *word == name).unwrap();
+            words[at + 1] = OsStr::from_bytes(value);
+            refused(&words, &format!("{name} {needs} {quoted}"));
+        }
+        let joined = OsString::from("--scale\u{a0}utc-smeared");
+        let mut words: Vec<&OsStr> = settings();
+        words.splice(0..2, [joined.as_os_str()]);
+        refused(&words, r#"unknown argument "--scale\u{a0}utc-smeared""#);
     }
 
     /// A reader that refuses its construction, for no read attempt or no bracket limit, ends 2 with the reader's
@@ -1241,7 +1359,7 @@ mod clock_probe {
             assert_eq!(
                 String::from_utf8_lossy(&output.stderr),
                 format!(
-                    "kestrike-inspect: unknown argument {named}; give --image <path> --chunk-len <bytes> [--range <start>:<end>]\n"
+                    "kestrike-inspect: unknown argument {named:?}; give --image <path> --chunk-len <bytes> [--range <start>:<end>]\n"
                 ),
                 "{args:?}"
             );

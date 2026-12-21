@@ -142,12 +142,13 @@ mod clock_probe {
         }
     }
 
-    /// The decimal count `value` holds for the word `name`.
+    /// `T::from_str` determines which UTF-8 inputs `count` accepts. The refusal quotes `value` in its `Debug`
+    /// form, so a carriage return, a zero-width character and a non-UTF-8 byte appear as escapes.
     fn count<T: FromStr>(name: &str, value: &OsStr) -> Result<T, String> {
         value
             .to_str()
             .and_then(|text| text.parse().ok())
-            .ok_or_else(|| format!("{name} needs a decimal count"))
+            .ok_or_else(|| format!("{name} needs a decimal count, not {value:?}"))
     }
 
     /// The words of `args`, the command line behind `clock-probe`, or the sentence that refuses it.
@@ -159,17 +160,22 @@ mod clock_probe {
         while let Some(arg) = args.next() {
             let name = arg
                 .to_str()
-                .ok_or_else(|| format!("unknown argument {}", arg.display()))?;
+                .ok_or_else(|| format!("unknown argument {arg:?}"))?;
             let mut value = || args.next().ok_or_else(|| format!("{name} needs a value"));
             match name {
                 "--no-wait-bound" => set(&mut no_wait_bound, name, ())?,
                 "--segment" => set(&mut segment, name, PathBuf::from(value()?))?,
                 "--marker" => set(&mut marker, name, PathBuf::from(value()?))?,
                 "--scale" => {
-                    let named = match value()?.to_str() {
+                    let given = value()?;
+                    let named = match given.to_str() {
                         Some("utc-smeared") => ("utc-smeared", ClockScale::UtcSmeared),
                         Some("utc-stepped") => ("utc-stepped", ClockScale::UtcStepped),
-                        _ => return Err("--scale needs utc-smeared or utc-stepped".into()),
+                        _ => {
+                            return Err(format!(
+                                "--scale needs utc-smeared or utc-stepped, not {given:?}"
+                            ));
+                        }
                     };
                     set(&mut scale, name, named)?;
                 }
@@ -179,7 +185,7 @@ mod clock_probe {
                     set(&mut max_uncertainty_ns, name, count(name, &value()?)?)?;
                 }
                 "--wait-ms" => set(&mut wait_ms, name, count(name, &value()?)?)?,
-                _ => return Err(format!("unknown argument {name}")),
+                _ => return Err(format!("unknown argument {arg:?}")),
             }
         }
         let needed = |name: &str| format!("{name} is required");
@@ -651,10 +657,10 @@ fn scan(mut args: impl Iterator<Item = OsString>) -> ExitCode {
     let (mut image, mut chunk_len, mut range) = (None::<PathBuf>, None, None);
     while let Some(arg) = args.next() {
         let Some(name) = arg.to_str() else {
-            return usage(&format!("unknown argument {}", arg.display()));
+            return usage(&format!("unknown argument {arg:?}"));
         };
         if !matches!(name, "--image" | "--chunk-len" | "--range") {
-            return usage(&format!("unknown argument {name}"));
+            return usage(&format!("unknown argument {arg:?}"));
         }
         let Some(value) = args.next() else {
             return usage(&format!("{name} needs a value"));
@@ -662,7 +668,7 @@ fn scan(mut args: impl Iterator<Item = OsString>) -> ExitCode {
         let text = || {
             value
                 .to_str()
-                .ok_or_else(|| usage(&format!("{name} needs UTF-8")))
+                .ok_or_else(|| usage(&format!("{name} needs UTF-8, not {value:?}")))
         };
         let parsed = match name {
             "--image" => {
@@ -674,7 +680,9 @@ fn scan(mut args: impl Iterator<Item = OsString>) -> ExitCode {
                     chunk_len = Some(len);
                     Ok(())
                 }
-                Err(_) => Err(usage("--chunk-len needs a byte count")),
+                Err(_) => Err(usage(&format!(
+                    "--chunk-len needs a byte count, not {value:?}"
+                ))),
             }),
             "--range" => text().and_then(|text| {
                 match text
@@ -685,7 +693,9 @@ fn scan(mut args: impl Iterator<Item = OsString>) -> ExitCode {
                         range = Some(bounds);
                         Ok(())
                     }
-                    None => Err(usage("--range needs <start>:<end> byte offsets")),
+                    None => Err(usage(&format!(
+                        "--range needs <start>:<end> byte offsets, not {value:?}"
+                    ))),
                 }
             }),
             _ => unreachable!("the name check above admits only these three"),
@@ -1566,7 +1576,7 @@ mod clock_probe_tests {
                 &["--no-wait-bound", "--no-wait-bound"][..],
                 "--no-wait-bound is given twice",
             ),
-            (&["--no-wait-bound", "0"][..], "unknown argument 0"),
+            (&["--no-wait-bound", "0"][..], "unknown argument \"0\""),
         ] {
             assert_eq!(parsed(more).err().as_deref(), Some(sentence), "{more:?}");
         }
