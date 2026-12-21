@@ -878,6 +878,9 @@ const PROCESS: &str = " PID";
 /// The service unit that the case takes as the one the operator file names.
 const UNIT: &str = "fill-daemon.service";
 
+/// The state a unit's status shows on its `Active:` line where the step permits the stop.
+const RUNNING: &str = "active (running)";
+
 /// The reads step 2's Deviation states for the stop of a confirmed holder, each a literal of the
 /// runbook: the re-read of a descriptor's entry, the re-read of a mapping's entry, the read of the
 /// process's start, whose columns are the process number, the user, the start and the command, and
@@ -966,16 +969,17 @@ fn instant(words: &[&str]) -> Option<i64> {
 /// ahead of that scan. It runs the step's re-read of the line's entry over the tree. It runs the
 /// step's reads of the process's start and of its unit with functions in the place of `ps` and of
 /// `systemctl`, which answer with the files that `table` holds under the process number they are
-/// given; the second exits with the status its file of that name holds. No program of the tree makes
+/// given. No program of the tree makes
 /// the step's comparison, so this function makes it for such a line, from the step's sentences, which
 /// the word table holds in the runbook. The entry matches where its re-read prints the line's type
 /// and number; a re-read that fails prints neither. The process predates the scan where its row's
 /// start prints at least two seconds before the saved time, both read in UTC; a read that fails
 /// prints no row, and a time laid out otherwise, a saved time with an AM or PM hour among them, gives
 /// no difference. Where either fails, the acts are to leave the process, to keep the bind blocked and
-/// to repeat the step. Where both hold, the unit is read: where that read exits 0 and its first line
-/// names [`UNIT`], the acts are a stop by that unit's procedure and a repeat, and otherwise to leave
-/// the process, to keep the bind blocked and to escalate.
+/// to repeat the step. Where both hold, the unit is read: where the first line of that read names
+/// [`UNIT`] and a later line shows it `active (running)`, the acts are a stop by that unit's procedure
+/// and a repeat, and otherwise to leave the process, to keep the bind blocked and to escalate. The
+/// read's exit status decides nothing.
 fn read_at_the_stop(
     reads: &StopReads,
     proc: &str,
@@ -1000,13 +1004,13 @@ fn read_at_the_stop(
     let answered = |stated: &str| {
         let text = format!(
             "ps() {{ all=\"$*\"; cat \"{0}/${{all##* -p }}\"; }}\n\
-             systemctl() {{ cat \"{0}/$2.unit\"; return \"$(cat \"{0}/$2.exit\")\"; }}\n{1}",
+             systemctl() {{ cat \"{0}/$2.unit\"; }}\n{1}",
             table.display(),
             stated.replace(PROCESS, &format!(" {pid}"))
         );
-        shell(&text, &[], &[])
+        shell(&text, &[], &[]).out
     };
-    let rows = answered(&reads.start).out;
+    let rows = answered(&reads.start);
     let started = rows
         .lines()
         .map(|row| row.split_whitespace().collect::<Vec<_>>())
@@ -1017,9 +1021,14 @@ fn read_at_the_stop(
         _ => None,
     };
     let predates = matches!((started, scanned), (Some(start), Some(scan)) if scan - start >= 2);
-    let named = |status: &Ran| {
-        let first = status.out.lines().next().unwrap_or_default();
-        status.code == Some(0) && first.split_whitespace().nth(1) == Some(UNIT)
+    let named = |status: &str| {
+        let mut lines = status.lines();
+        let first = lines.next().unwrap_or_default();
+        first.split_whitespace().nth(1) == Some(UNIT)
+            && lines.any(|line| {
+                let state = line.trim_start().strip_prefix("Active: ");
+                state.is_some_and(|state| state.starts_with(RUNNING))
+            })
     };
     let acts = if printed != pair || !predates {
         vec![Act::Leave, Act::Block, Act::Repeat]
@@ -1036,9 +1045,10 @@ fn read_at_the_stop(
 /// mapped device in turn. Process 200 of a tree holds the controller's node, a scan prints its
 /// confirmed line, and the time saved ahead of the scan is a value of the case. With the entry as the
 /// scan read it and an old start, the comparison records an escalation and no stop under a unit the
-/// operator file does not name, whose status holds the named unit's name behind its own, and under
-/// the named unit where the read of it exits 3; the first of these starts stands on the last day of
-/// the year before, a day the month before it lacks. Under the named unit and a read that exits 0,
+/// operator file does not name, whose status reads `active (running)` and holds the named unit's
+/// name behind its own, and under the named unit where its status reads `deactivating` or
+/// `activating`; each of these reads exits 0. The first of these starts stands on the last day of
+/// the year before, a day the month before it lacks. Under the named unit shown `active (running)`,
 /// with a start in the month before and with one two seconds before the saved time, the comparison
 /// records a stop by that unit's procedure, so the read can permit one. Under the row that permitted
 /// the stop, four reads then record the process left, the bind blocked and a repeat: one on a saved
@@ -1069,15 +1079,17 @@ fn the_bind_runbook_s_read_at_the_stop_asks_no_stop_of_a_process_it_does_not_sho
         let mut printed = sys(Path::new(&sys_root), &["nvme7n1"]);
         let table = scratch.path().join("ps");
         fs::create_dir(&table).expect("the table of answers is made");
-        let answers = |started: &str, unit: &str, exit: u8| {
+        let answers = |started: &str, unit: &str, state: &str| {
             let row = format!(
                 "    PID USER                      STARTED COMMAND\n    200 root     {started} \
                  /usr/sbin/fill-daemon --volume 7\n"
             );
             fs::write(table.join("200"), row).expect("the row is written");
-            let status = format!("* {unit} - a unit of the case\n     Loaded: loaded\n");
+            let status = format!(
+                "* {unit} - a unit of the case\n     Loaded: loaded\n     Active: {state} since \
+                 Tue 2026-12-01 11:00:00 UTC\n"
+            );
             fs::write(table.join("200.unit"), status).expect("the unit's status is written");
-            fs::write(table.join("200.exit"), exit.to_string()).expect("the exit is written");
         };
         let held = holder.place(&task(&proc, "200"), scratch.path());
         printed.extend(held.iter().cloned());
@@ -1086,20 +1098,25 @@ fn the_bind_runbook_s_read_at_the_stop_asks_no_stop_of_a_process_it_does_not_sho
         let at_the_stop = |saved: &str| read_at_the_stop(&reads, &proc, &held[0], saved, &table);
 
         let other = "session-7.scope - beside fill-daemon.service";
-        for (started, unit, exit) in [
-            ("Wed Dec 31 23:59:59 2025", other, 0),
-            ("Mon Nov 30 23:59:59 2026", UNIT, 3),
+        for (started, unit, state) in [
+            ("Wed Dec 31 23:59:59 2025", other, RUNNING),
+            (
+                "Mon Nov 30 23:59:59 2026",
+                UNIT,
+                "deactivating (stop-sigterm)",
+            ),
+            ("Mon Nov 30 23:59:59 2026", UNIT, "activating (start)"),
         ] {
-            answers(started, unit, exit);
+            answers(started, unit, state);
             let escalated = vec![Act::Leave, Act::Block, Act::Escalate];
             assert_eq!(
                 at_the_stop(saved),
                 recorded(&zero, escalated),
-                "{holder:?}, {unit}"
+                "{holder:?}, {unit}, {state}"
             );
         }
         for started in ["Mon Nov 30 23:59:59 2026", "Tue Dec  1 11:59:58 2026"] {
-            answers(started, UNIT, 0);
+            answers(started, UNIT, RUNNING);
             let stopped = vec![Act::Stop(UNIT), Act::Repeat];
             assert_eq!(
                 at_the_stop(saved),
@@ -1133,7 +1150,7 @@ fn the_bind_runbook_s_read_at_the_stop_asks_no_stop_of_a_process_it_does_not_sho
             "Wed Dec  2 00:00:00 2026",
             "Mon Nov 30 23:59 2026",
         ] {
-            answers(started, UNIT, 0);
+            answers(started, UNIT, RUNNING);
             assert_eq!(
                 at_the_stop(saved),
                 recorded(&zero, left()),

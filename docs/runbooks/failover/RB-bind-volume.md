@@ -438,7 +438,7 @@ echo "controller: $ctrl namespace: $ns address: $bdf driver: $(readlink /sys/bus
 - **Expected invariant:** no line behind the two headings: 0 processes hold the namespace open. The script
   exits 0.
 - **Timeout:** none for the script. Each
-  read the Deviation asks for a line by name has `{bind_wait}`: one that does not return within it is a
+  read the Deviation asks for a line by name has `{bind_wait}`, as do the entry re-read, PID-row read and unit-status read for a confirmed holder: one that does not return within it is a
   read that cannot be made.
 - **Deviation:** a line behind the two headings: a scan by device number matched, a scan by name matched,
   or the error filter kept a line. Do not
@@ -478,12 +478,12 @@ echo "controller: $ctrl namespace: $ns address: $bdf driver: $(readlink /sys/bus
   and number from its confirming read, not the pathname in `maps`. If this read does not give a listed pair,
   follow "Where it cannot" below instead of the retry here.
   Read `TZ=UTC0 ps -o pid,user,lstart,args -p PID` for the PID immediately after `/proc/`.
-  Compare the start in that PID's row with this run's `date -u` in UTC, converting any AM or PM hour to 24-hour time.
+  Compare the start in that PID's row with this run's `date -u` in UTC, converting any AM or PM hour to 24-hour time (12 AM is hour 00, 12 PM is hour 12).
   Require the printed start to be at least two seconds before the recorded pre-scan time.
   If the entry or that PID's row is missing, either read fails or does not return within `{bind_wait}`, the type or number differs,
   the printed times do not show that difference, or their clocks or precision do not allow the comparison,
   leave the process alone and keep the bind blocked: for a confirmed `maps` line follow "Where it cannot" below; otherwise repeat this step from its start.
-  Unless `systemctl status PID` succeeds within `{bind_wait}` and places the matching holder under a service unit the operator file names,
+  Unless `systemctl status PID` returns within `{bind_wait}`, names on its first line a service unit the operator file names, and shows it `active (running)`,
   leave the process running, keep the bind blocked and escalate to `{escalation_owner}` with the line and the reads.
   The PID alone is not authority to signal a process. Stop that process by the procedure of the service it belongs to
   only where the entry matches, the process predates this scan and you can identify its service, or wait for it to end;
