@@ -411,13 +411,17 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         buffer: Buffer<'a>,
         offset_units: u32,
     ) -> Result<(), (Buffer<'a>, Refusal)> {
-        let (token, refused) = match self.writes.get(set.slot, set.generation) {
-            Some(record) => (record.authority, record.flush_refusal.refusal()),
-            None => (None, None),
+        // `write_room` reads no write set, so its reading stands ahead of the set's borrow; a flush at a nonzero `write_join` reads it again.
+        let mut room = self.write_room();
+        // A direct write looks its set up once: this record serves its checks, its range and its counts through the submit. A set that is gone holds no serving token, and a fill without one is refused `Closed`.
+        let Some(mut record) = self.writes.get_mut(set.slot, set.generation) else {
+            return Err((buffer, Refusal::Closed));
         };
+        let token = record.authority;
         if self.closed
             || self
-                .admit_authority(crate::failover::serving::Operation::Fill, token)
+                .authority
+                .admit(crate::failover::serving::Operation::Fill, token)
                 .is_err()
         {
             return Err((buffer, Refusal::Closed));
@@ -428,21 +432,14 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             "a payload write submitted before both RESET roots persisted or the warm commit"
         );
         // A set whose run a flush ended unwritten sends no later segment: the segment takes the saved refusal ahead of a join or a flush, whatever its length.
-        if let Some(refusal) = refused {
+        if let Some(refusal) = record.flush_refusal.refusal() {
             return Err((buffer, refusal));
         }
-        if self.write_join > 0
-            && self
-                .writes
-                .get(set.slot, set.generation)
-                .is_some_and(|record| {
-                    let remaining = (record.extent_units - offset_units) as usize * IO_UNIT;
-                    remaining.min(self.write_max as usize) <= self.write_join as usize
-                })
-        {
-            return self.join_at(set, buffer, offset_units);
-        }
         if self.write_join > 0 {
+            let remaining = (record.extent_units - offset_units) as usize * IO_UNIT;
+            if remaining.min(self.write_max as usize) <= self.write_join as usize {
+                return self.join_at(set, buffer, offset_units);
+            }
             if !self.open_runs.is_empty() {
                 self.flush_runs();
                 // A refusal this flush saved on the set comes ahead of the `TableFull` of a run that stays open: the set sends no later segment, so its segment has no retry to wait for.
@@ -461,16 +458,16 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 }
             }
             // A segment sent as its own command passes the checks the flush gives a run, whether or not a run waited at this call: the volume's loss, the storage's cutoff and readiness, the metadata, and the set's token on a reading taken behind any flush.
-            match self.ending_before_submit(token) {
-                Some(Ending::Failed) => return Err((buffer, Refusal::DeviceLost)),
-                Some(_) => return Err((buffer, Refusal::Closed)),
-                None => {}
+            if let Some((_, refusal)) = self.ending_before_submit(token) {
+                return Err((buffer, refusal));
             }
+            // The flush and the checks end runs and change counts, so the room and the set are read again behind them.
+            room = self.write_room();
+            record = match self.writes.get_mut(set.slot, set.generation) {
+                Some(record) => record,
+                None => return Err((buffer, Refusal::Closed)),
+            };
         }
-        let room = self.write_room();
-        let Some(record) = self.writes.get_mut(set.slot, set.generation) else {
-            return Err((buffer, Refusal::Closed));
-        };
         if room == 0 {
             return Err((
                 buffer,
@@ -660,12 +657,14 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     }
 
     /// `ending_before_submit` gives recorded volume loss precedence over refusal. A poll, an accepted submit, or a quiesce can record the loss.
+    /// It returns the ending with the refusal that the ended run saves on its sets and that a segment sent as its own command returns: a loss pairs `Ending::Failed` with `Refusal::DeviceLost`, and every other cause pairs `Ending::Refused` with `Refusal::Closed`.
     fn ending_before_submit(
         &mut self,
         token: Option<crate::failover::serving::Token>,
-    ) -> Option<Ending> {
+    ) -> Option<(Ending, Refusal)> {
+        const LOST: (Ending, Refusal) = (Ending::Failed, Refusal::DeviceLost);
         if self.observe_recorded_loss() {
-            Some(Ending::Failed)
+            Some(LOST)
         } else if self.closed
             || self.storage.closed().load(Ordering::Relaxed)
             || matches!(
@@ -678,9 +677,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 .is_err()
         {
             Some(if self.flush_reads_loss() {
-                Ending::Failed
+                LOST
             } else {
-                Ending::Refused
+                (Ending::Refused, Refusal::Closed)
             })
         } else {
             None
@@ -706,12 +705,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
         while let Some(&index) = self.open_runs.front() {
             let token = self.runs[index as usize].token;
-            if let Some(ending) = self.ending_before_submit(token) {
+            if let Some((ending, refusal)) = self.ending_before_submit(token) {
                 self.open_runs.pop_front();
-                let refusal = match ending {
-                    Ending::Failed => Refusal::DeviceLost,
-                    _ => Refusal::Closed,
-                };
                 self.refuse_members(index, refusal);
                 self.end_run(index, ending);
                 continue;
