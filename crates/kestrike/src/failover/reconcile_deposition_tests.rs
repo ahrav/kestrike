@@ -778,6 +778,28 @@ fn a_deposition_refuses_a_standby_whose_attach_is_ended() {
     assert_eq!(refused, Some(ReconcileError::Conflict));
 }
 
+/// If the standby's live entry ends after the deposition while its pair remains recorded, `end_deposed` returns
+/// `Err(ReconcileError::Stale)` and leaves the volume unchanged with the owner still live.
+#[test]
+fn an_end_behind_a_standby_whose_attach_ended_after_the_deposition_ends_nothing() {
+    let (store, mut steps, read) = first_witness();
+    let owner = read.owner();
+    rewrite_volume(&store, |volume| {
+        let standby = volume
+            .events
+            .iter_mut()
+            .find(|event| event.host == c_host());
+        standby.unwrap().kind = EventKind::Ended;
+    });
+    let before = volume_now(&store);
+    assert!(before.records_pair_of(c_host()) && before.enrolled(c_host()).is_none());
+    let gate = StandbyGate::qualified();
+    let ended = steps.end_deposed(&gate, &read, Some(instance_of(owner)), &[], &[]);
+    let after = volume_now(&store);
+    assert_eq!((ended, &after), (Err(ReconcileError::Stale), &before));
+    assert!(after.live(owner).is_some());
+}
+
 fn first_witness() -> (Shared, Steps, Deposition) {
     let store = world();
     let mut steps = steps(&store);

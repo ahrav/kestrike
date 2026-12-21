@@ -1473,6 +1473,9 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// rejects the volume record the end step reads for a live attach, `end_deposed` returns
     /// [`ReconcileError::Conflict`] before the end write. `mark_room` checks that record with `peers` and with
     /// `listing`, the caller's listing of the witnessed volume or [`UNREAD`].
+    ///
+    /// The end of a live attach also requires that record to retain the enrollment of the witness's standby
+    /// (`VolumeRecord::enrolled`).
     pub fn end_deposed(
         &mut self,
         _gate: &StandbyGate,
@@ -1539,6 +1542,10 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
                     ended.is_some_and(|ended| ended.instance.is_some())
                 };
                 if let Some(fenced) = fenced {
+                    // The fence witness remains valid only while `held` retains the standby's enrollment.
+                    if held.enrolled(fenced.witness.standby).is_none() {
+                        return Err(ReconcileError::Stale);
+                    }
                     // A fenced write requires room in `held` for the fence's mark.
                     let own = event.instance.or(lookup);
                     if !mark_room(held, host, own, fenced.peers, &[fenced.listing]) {
