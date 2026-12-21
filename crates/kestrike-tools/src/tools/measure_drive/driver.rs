@@ -9,7 +9,11 @@
 //! fill until the client admits it, so a call offered again generates nothing and neither a
 //! fill's `attempted_us` nor its `start_us` stands ahead of the generation of its own content. A
 //! steady fill's `intended_us` is its GET's, so the fill's interval from its intended time does
-//! hold that generation. What the driver does between two turns, the
+//! hold that generation. A row's `order` is its call's token, which counts the calls of the run
+//! that the client admitted ahead of it, a read-back's among them; its `in_flight` is the count
+//! of requests its loop held in flight directly behind its admission, itself among them; and
+//! its `engine_us` is the instant the client reported for the engine's admission, less the
+//! sample clock's zero, where the client reported one. What the driver does between two turns, the
 //! generation of a fill's content and the comparison of a hit, delays the next turn, so it
 //! stands inside the span of every request in flight across it and inside the phase's span. The
 //! driver holds the content of every fill that waits for admission, at the most one object of the
@@ -33,7 +37,7 @@ use std::mem;
 
 use super::client::{Admission, Client, Decided, Decision};
 use super::content;
-use super::samples::{Cause, Op, Outcome, Phase, Row, Samples};
+use super::samples::{Cause, Op, Outcome, Patches, Phase, Row, Samples};
 use super::tape::{Request, Tape};
 
 /// Why the driver stopped ahead of the closing line.
@@ -90,7 +94,8 @@ impl Error for Stop {
     }
 }
 
-/// One admitted request: row `at` of its phase, with its stamps on the sample clock.
+/// One admitted request: row `at` of its phase, with its stamps on the sample clock and the
+/// count of requests its loop held in flight directly behind its admission, itself among them.
 pub(super) struct Flight<'t> {
     pub(super) at: usize,
     pub(super) op: Op,
@@ -98,6 +103,7 @@ pub(super) struct Flight<'t> {
     pub(super) intended_us: u64,
     pub(super) attempted_us: u64,
     pub(super) start_us: u64,
+    pub(super) in_flight: u64,
 }
 
 /// The requests in flight by their tokens.
@@ -229,8 +235,9 @@ impl<C: Client, W: Write> Run<'_, C, W> {
     /// # Errors
     ///
     /// `Stop::Failed` for a hit that differs from the content and for a read-back that is no hit,
-    /// and `Stop::Client` for a decision that names no request in flight or that the request's
-    /// operation cannot end as. A request that stops the run gets no row.
+    /// and `Stop::Client` for a decision that names no request in flight, that the request's
+    /// operation cannot end as, or whose engine's admission stands ahead of the run's start. A
+    /// request that stops the run gets no row.
     fn settle(
         &mut self,
         phase: Phase,
@@ -241,6 +248,14 @@ impl<C: Client, W: Write> Run<'_, C, W> {
     ) -> Result<(usize, Outcome), Stop> {
         let flight = flights.remove(&decided.token);
         let flight = flight.ok_or(Stop::Client("a decision names no request in flight"))?;
+        // The engine admits a request of the run behind the run's start, on the client's clock.
+        let engine_us = decided.engine_us.map(|engine_us| {
+            let behind = engine_us.checked_sub(self.zero_us);
+            behind.ok_or(Stop::Client(
+                "an engine's admission stands ahead of the run's start",
+            ))
+        });
+        let engine_us = engine_us.transpose()?;
         let (request, key) = (flight.request, flight.request.key);
         let failed = |cause| Stop::Failed { phase, key, cause };
         let (outcome, compared) = match (flight.op, decided.decision) {
@@ -287,6 +302,9 @@ impl<C: Client, W: Write> Run<'_, C, W> {
             compared,
             attempted_us: flight.attempted_us,
             owner: decided.owner,
+            order: decided.token,
+            in_flight: flight.in_flight,
+            engine_us,
         });
         Ok((flight.at, outcome))
     }
@@ -379,6 +397,11 @@ impl<C: Client, W: Write> Run<'_, C, W> {
 /// this crate reads it of the crate's own build; a caller in another crate states the word of
 /// the build that compiled the driver, which a profile can set apart from its own.
 ///
+/// `patches` is the header's word on the patch set of the program that runs the driver, stated
+/// the same way: `None` where that program linked no native install, and otherwise the two
+/// digests of its own install and the owner's pair as the run's order states it. The driver
+/// writes the value into the header and reads no fact of a build for it.
+///
 /// The run takes a client of its own, one that holds no admitted request and no decision to hand
 /// over as the run starts: the run's tokens count from 0, so a decision of an earlier run would
 /// name a request of this one. A run that closes leaves the client with no request. A run that
@@ -392,13 +415,14 @@ pub fn drive<C: Client, W: Write>(
     client: &mut C,
     tape: &Tape,
     debug_assertions: bool,
+    patches: Option<&Patches>,
     out: W,
 ) -> Result<(), Stop> {
     let zero_us = client.now_us();
     let (zero_unix_us, members) = (client.unix_us(), client.members());
     let mut run = Run {
         client,
-        samples: Samples::new(out, debug_assertions),
+        samples: Samples::new(out, debug_assertions, patches),
         zero_us,
         tokens: 0,
         decided: Vec::new(),

@@ -214,7 +214,7 @@ impl Case {
 
 /// The driver on `rig`, writing to `out`.
 pub(super) fn drive(rig: &mut Rig, tape: &Tape, out: &mut Vec<u8>) -> Result<(), Stop> {
-    super::drive(rig, tape, false, out)
+    super::drive(rig, tape, false, None, out)
 }
 
 /// A second copy of the content rule: byte `at` of the stream of `key` is byte `at % 8`, in little
@@ -242,6 +242,20 @@ pub(super) fn owner(key: u64) -> Option<u64> {
     (key % 4 != 3).then_some(key % 4)
 }
 
+/// The microseconds behind a call's admission at which the rig's engine admits its request.
+pub(super) const ENGINE_US: u64 = 7;
+
+/// How far behind a call's admission the rig reports its engine's admission of a request of
+/// `key`: two turns later, behind the end of a request the rig decides at once, for one key in
+/// four, no instant for another, and inside the request's turn for the other two.
+pub(super) fn engine(key: u64) -> Option<u64> {
+    match key % 4 {
+        1 => Some(2 * TURN_US + ENGINE_US),
+        2 => None,
+        _ => Some(ENGINE_US),
+    }
+}
+
 /// What a rig does to one decision of the stand-in.
 #[derive(Clone, Debug)]
 pub(super) enum Change {
@@ -264,6 +278,8 @@ pub(super) enum Change {
     To(Decision),
     /// Hands the decision over this many turns late.
     Hold(u64),
+    /// Reports this reading of the rig's clock as the instant of the engine's admission.
+    Engine(u64),
 }
 
 /// The operation of a call.
@@ -308,14 +324,18 @@ pub(super) struct Rig {
     pub(super) gets: Vec<(u64, u64)>,
     /// Each admitted PUT: its key, its metadata and its body.
     pub(super) puts: Vec<(u64, Vec<u8>, Vec<u8>)>,
+    /// Each admitted call in the order of admission: its operation, its key and the count of
+    /// requests the rig held admitted directly behind its admission, itself among them.
+    pub(super) admissions: Vec<(Call, u64, usize)>,
     /// The clock at each turn's start and the count of requests in flight there.
     pub(super) turns: Vec<(u64, usize)>,
     /// The sample clock at each turn's end.
     pub(super) turn_ends: Vec<u64>,
     /// The microseconds a [`Slow`] writer of this rig has added to the rig's clock.
     written_us: Rc<Cell<u64>>,
-    /// The requests the stand-in has yet to decide, by their tokens.
-    named: HashMap<u64, Named>,
+    /// The requests the stand-in has yet to decide, by their tokens, each with the rig's clock
+    /// at its admission.
+    named: HashMap<u64, (Named, u64)>,
     places: HashMap<(Call, u64), usize>,
     /// The decisions the rig holds back, each with the clock that hands it over.
     held: Vec<(u64, Decided)>,
@@ -388,8 +408,10 @@ impl Rig {
             place: *place,
         };
         *place += 1;
-        let shared = self.named.insert(token, named);
+        let shared = self.named.insert(token, (named, self.now_us()));
         assert_eq!(shared, None, "two requests in flight share token {token}");
+        let held = self.named.len() + self.held.len();
+        self.admissions.push((call, key, held));
         Admission::Admitted
     }
 }
@@ -462,13 +484,15 @@ impl Client for Rig {
         self.turn_ends.push(now_us + self.written_us.get());
         for mut one in fresh {
             let request = self.named.remove(&one.token);
-            let request = request.expect("the stand-in decides a request in flight");
+            let (request, admitted_us) = request.expect("the stand-in decides a request in flight");
             one.owner = owner(request.key);
+            one.engine_us = engine(request.key).map(|behind| admitted_us + behind);
             let change = self.changes.iter().find(|(named, _)| *named == request);
             self.changed += usize::from(change.is_some());
             match (change.map(|(_, change)| change), &mut one.decision) {
                 (None, _) => {}
                 (Some(Change::To(to)), decision) => *decision = to.clone(),
+                (Some(Change::Engine(at_us)), _) => one.engine_us = Some(*at_us),
                 (Some(Change::Hold(turns)), _) => {
                     self.held.push((now_us + turns * TURN_US, one));
                     continue;
@@ -528,6 +552,9 @@ pub(super) struct Sample {
     pub(super) compared: Option<u64>,
     pub(super) attempted_us: u64,
     pub(super) owner: Option<u64>,
+    pub(super) order: u64,
+    pub(super) in_flight: u64,
+    pub(super) engine_us: Option<u64>,
     pub(super) line: String,
 }
 
@@ -556,7 +583,7 @@ impl File {
             if at == 0 {
                 assert!(member(&value, "form").is_some(), "{line} is no header");
             } else if let Value::Array(row) = &value {
-                assert_eq!(row.len(), 10, "{line}");
+                assert_eq!(row.len(), 13, "{line}");
                 let span = spans.last_mut().expect("a row stands in a phase");
                 assert_eq!(span.end_us, None, "a row stands in an open phase");
                 span.rows.push(Sample {
@@ -570,6 +597,9 @@ impl File {
                     compared: or_null(&row[7]),
                     attempted_us: whole(&row[8]),
                     owner: or_null(&row[9]),
+                    order: whole(&row[10]),
+                    in_flight: whole(&row[11]),
+                    engine_us: or_null(&row[12]),
                     line: line.clone(),
                 });
             } else if let Some(name) = member(&value, "phase") {
