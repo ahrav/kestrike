@@ -26,7 +26,9 @@ const LIMIT: Duration = Duration::from_secs(600);
 
 /// `Sources` configures reads from one checkout: the root Git lists and reads, the build directory
 /// where Cargo, the lister and the Python command start, the environment of each child, the Cargo
-/// and Python commands, the timeout that `with_limit` sets and the limit of a blob. [`tracked`] and
+/// command, the Python command where a caller set one, the timeout that `with_limit` sets and the
+/// limit of a blob. A new `Sources` names no Python command, so the built tool starts no
+/// interpreter. [`tracked`] and
 /// `rust_declarations` cache in it the first successful listing of tracked files, the lister's path
 /// and the rows of each distinct source.
 pub struct Sources {
@@ -34,7 +36,7 @@ pub struct Sources {
     build: PathBuf,
     environ: Environ,
     cargo: OsString,
-    python: OsString,
+    python: Option<OsString>,
     limit: Duration,
     blob_limit: u64,
     tracked: Option<Arc<Tracked>>,
@@ -48,7 +50,7 @@ impl Sources {
             build,
             environ: first_of_each(environ),
             cargo: OsString::from("cargo"),
-            python: OsString::from("python3"),
+            python: None,
             limit: LIMIT,
             blob_limit: READ_LIMIT,
             tracked: None,
@@ -61,10 +63,11 @@ impl Sources {
         self.emptied()
     }
 
-    /// `with_python` sets the Python command and keeps the cached listing of tracked files, the
-    /// lister's path and the lister's rows, which come from Git and Cargo alone.
+    /// `with_python` sets the Python command, which a case's stand-in takes, and keeps the cached
+    /// listing of tracked files, the lister's path and the lister's rows, which come from Git and
+    /// Cargo alone.
     pub fn with_python(mut self, python: OsString) -> Self {
-        self.python = python;
+        self.python = Some(python);
         self
     }
 
@@ -108,8 +111,10 @@ impl Sources {
         &self.cargo
     }
 
-    pub fn python(&self) -> &OsStr {
-        &self.python
+    /// The Python command a caller set with [`Sources::with_python`], and `None` for the sources
+    /// the built tool makes.
+    pub fn python(&self) -> Option<&OsStr> {
+        self.python.as_deref()
     }
 
     pub fn limit(&self) -> Duration {
