@@ -5517,115 +5517,230 @@ fn a_collided_load_s_final_status_latches_and_leaves_its_volume_s_row_and_the_he
     );
 }
 
-/// The final status of a hold on a collided or metadata-failed load takes the status cell from a status of its
-/// incarnation that the
-/// agent had yet to take, and the health bit can then turn at another instant than for the same hold with no final
-/// status. The agent syncs and keeps `kept` at time 0 and takes one status at `T`, one report period later: the
-/// untaken status itself, as with no final status, or the final status that replaced it. `G` is the restart grace.
-/// HOST-HEALTH reads a row silent once its receipt is more than `G` old, unless it reads `Parked` or `Closing`,
-/// reads a non-serving row that carries the exit label `held` as held at once, and reads a role with no status
-/// silent once its unreported run is more than `G` old. The untaken status takes the row at `T` and seals no
-/// entry. The final status latches, so the turn seals its entry alone, and it takes no row, so the row the agent
-/// kept at 0 stands:
-///
-/// - a predecessor's `Starting` row: unhealthy from `G + 1`, where the lost `Starting` gives `T + G + 1`;
-/// - the incarnation's own `Starting` row behind a lost `Standby`: `G + 1` against `T + G + 1`;
-/// - a predecessor's `Starting` row behind a lost `Starting` that carries the exit label `held`: `G + 1`, later
-///   than the `T` at which that label reads held;
-/// - a predecessor's `Closing` row: at none of the instants, where the lost `Starting` gives `T + G + 1`;
-/// - no row: the unreported run from 0 gives `G + 1`, where the lost `Starting` gives `T + G + 1`;
-/// - a predecessor's `Starting` row that carries the exit label `held`: unhealthy at every instant, where the lost
-///   `Starting` takes the row at `T` and gives `T + G + 1`.
+/// The statuses the agent's caller takes in one turn from a cell that took `published` in that order: it takes
+/// until the cell is empty.
+fn taken(published: &[Status]) -> Vec<Status> {
+    let cell = super::super::link::StatusCell::default();
+    assert!(published.iter().all(|status| cell.publish(*status)));
+    std::iter::from_fn(|| cell.take()).collect()
+}
+
+/// What an agent reads that synced `records` and kept `kept` at time 0 and takes `taken` at `T`, one report period
+/// later: the entries that turn seals, the row of the first record's volume, and the health bit at `T`, `G`,
+/// `G + 1`, `T + G` and `T + G + 1`, where `G` is the restart grace.
+fn read_at_t(
+    records: &[ShardRecord],
+    kept: &[Status],
+    taken: &[Status],
+) -> (Vec<VolumeEntry>, Option<(Run, Phase)>, [bool; 5]) {
+    let mut agent = synced(records, kept);
+    let entries = sealed_entries(&mut agent, REPORT_US, taken, None);
+    let row = row_of(&agent, records[0].active);
+    (entries, row, instants().map(|now| agent.healthy(now)))
+}
+
+/// The instants at which [`read_at_t`] reads the health bit.
+fn instants() -> [u64; 5] {
+    let (t, g) = (REPORT_US, RESTART_GRACE_US);
+    [t, g, g + 1, t + g, t + g + 1]
+}
+
+/// The health bit at [`instants`] for a host that reads unhealthy from `onset` on.
+fn healthy_until(onset: u64) -> [bool; 5] {
+    instants().map(|now| now < onset)
+}
+
+/// The final status of a hold on a collided or metadata-failed load that the agent takes with no status of its
+/// incarnation ahead of it leaves the row the agent kept. The agent syncs and keeps `kept` at time 0 and takes the
+/// final status alone at `T`. The status latches, so the turn seals its entry alone, and it takes no row and
+/// starts no count. Beside a predecessor's `Starting` row the host reads unhealthy from `G + 1`, once that row's
+/// receipt at 0 is more than the grace `G` old; beside no row it reads unhealthy from `G + 1` as well, once the
+/// role's unreported run, which began at 0, is that old.
 ///
 /// The final status counts in INCARNATION-ORDER: a predecessor's status that arrives behind it is dropped, so the
-/// latch and the row stand. Each order and that tail hold for a load that ended `collided` and for one that ended
-/// `metadata-failed`.
+/// latch and the row stand. Both hold for a load that ended `collided` and for one that ended `metadata-failed`.
 #[test]
 fn a_collided_load_s_final_status_that_replaced_an_untaken_status_leaves_the_row_the_agent_kept() {
     use crate::failover::report::Metadata;
     let records = [record(1, OWN, Some(11))];
     let (shard, volume) = (records[0].shard, records[0].active);
     let (t, g) = (REPORT_US, RESTART_GRACE_US);
-    let at = [t, g, g + 1, t + g, t + g + 1];
-    let read = |kept: &[Status], taken: Status| {
-        let mut agent = synced(&records, kept);
-        let entries = sealed_entries(&mut agent, t, &[taken], None);
-        let row = row_of(&agent, volume);
-        (entries, row, at.map(|now| agent.healthy(now)))
-    };
-    let healthy_until = |onset: Option<u64>| at.map(|now| onset.is_none_or(|onset| now < onset));
+    let idle = |phase: Phase| Status::idle(shard, volume, run(6), phase);
+    let kept_row = Some((run(6), Phase::Starting));
+    for ending in [Metadata::Collided, Metadata::MetadataFailed] {
+        let last = unrefused_load_final(&records[0], run(7), ending);
+        for (kept, row) in [(vec![idle(Phase::Starting)], kept_row), (vec![], None)] {
+            assert_eq!(
+                read_at_t(&records, &kept, &[last]),
+                (vec![last.entry.unwrap()], row, healthy_until(g + 1)),
+                "{ending:?} beside {row:?}"
+            );
+        }
+        let mut agent = synced(&records, &[idle(Phase::Starting)]);
+        sealed_entries(&mut agent, t, &[last], None);
+        let late = sealed_entries(&mut agent, 2 * t, &[idle(Phase::Closing)], None);
+        assert_eq!(late, [last.entry.unwrap()], "a predecessor's late status");
+        assert_eq!(row_of(&agent, volume), kept_row);
+    }
+}
+
+/// The final status of a hold on a collided or metadata-failed load waits in a slot of its own in the status cell,
+/// so it replaces no untaken status of its incarnation, and the health bit turns when it turns for the same hold
+/// with no final status. The agent syncs and keeps `kept` at time 0. At `T` its caller takes the cell until it is
+/// empty: the untaken status alone, or that status and the final status behind it. Either way the untaken status
+/// takes the row at `T`; the final status then latches and takes no row, so the turn seals its entry alone.
+/// HOST-HEALTH reads a row silent once its receipt is more than the grace `G` old, so a row received at `T` turns
+/// the bit at `T + G + 1`, and it reads a non-serving row that carries the exit label `held` as held at once, at
+/// `T`. Six orders, each with the same onset beside the final status as with none:
+///
+/// - a predecessor's `Starting` row and an untaken `Starting`: `T + G + 1`;
+/// - the incarnation's own `Starting` row and an untaken `Standby`: `T + G + 1`;
+/// - a predecessor's `Starting` row and an untaken `Starting` that carries the exit label `held`: `T`;
+/// - a predecessor's `Closing` row and an untaken `Starting`: `T + G + 1`;
+/// - no row and an untaken `Starting`: `T + G + 1`;
+/// - a predecessor's `Starting` row that carries the exit label `held` and an untaken `Starting`: `T + G + 1`.
+///
+/// A cell of one slot, in which the final status replaced the untaken one, leaves the row the agent kept at 0 and
+/// fails each order on the row. Each order holds for both endings.
+#[test]
+fn a_collided_load_s_final_status_behind_an_untaken_status_leaves_the_health_bit_s_onset() {
+    use crate::failover::report::Metadata;
+    let records = [record(1, OWN, Some(11))];
+    let (shard, volume) = (records[0].shard, records[0].active);
+    let (t, g) = (REPORT_US, RESTART_GRACE_US);
     let idle = |pid: u32, phase: Phase| Status::idle(shard, volume, run(pid), phase);
     let starting = idle(7, Phase::Starting);
     let labelled = |status: Status| Status {
         ended: Some(Ended::Held),
         ..status
     };
-    let finals = [Metadata::Collided, Metadata::MetadataFailed]
-        .map(|ending| unrefused_load_final(&records[0], run(7), ending));
-    let rows = [
-        (
-            "a predecessor's Starting row",
-            vec![idle(6, Phase::Starting)],
-            (starting, Some(t + g + 1)),
-            (Some((run(6), Phase::Starting)), Some(g + 1)),
-        ),
-        (
-            "the incarnation's Starting row behind a lost Standby",
-            vec![starting],
-            (idle(7, Phase::Standby), Some(t + g + 1)),
-            (Some((run(7), Phase::Starting)), Some(g + 1)),
-        ),
-        (
-            "a lost Starting that carries the exit label held",
-            vec![idle(6, Phase::Starting)],
-            (labelled(starting), Some(t)),
-            (Some((run(6), Phase::Starting)), Some(g + 1)),
-        ),
-        (
-            "a predecessor's Closing row",
-            vec![idle(6, Phase::Closing)],
-            (starting, Some(t + g + 1)),
-            (Some((run(6), Phase::Closing)), None),
-        ),
-        (
-            "no row",
-            vec![],
-            (starting, Some(t + g + 1)),
-            (None, Some(g + 1)),
-        ),
-        (
-            "a predecessor's Starting row that carries the exit label held",
-            vec![labelled(idle(6, Phase::Starting))],
-            (starting, Some(t + g + 1)),
-            (Some((run(6), Phase::Starting)), Some(0)),
-        ),
+    let predecessor = idle(6, Phase::Starting);
+    let orders = [
+        (vec![predecessor], starting, t + g + 1),
+        (vec![starting], idle(7, Phase::Standby), t + g + 1),
+        (vec![predecessor], labelled(starting), t),
+        (vec![idle(6, Phase::Closing)], starting, t + g + 1),
+        (vec![], starting, t + g + 1),
+        (vec![labelled(predecessor)], starting, t + g + 1),
     ];
-    for (name, kept, (untaken, unreplaced), (row, replaced)) in rows {
+    for (order, (kept, untaken, onset)) in orders.into_iter().enumerate() {
+        let (row, healthy) = (Some((untaken.run(), untaken.phase)), healthy_until(onset));
         assert_eq!(
-            read(&kept, untaken),
-            (
-                vec![],
-                Some((untaken.run(), untaken.phase)),
-                healthy_until(unreplaced)
-            ),
-            "{name}: no final status"
+            read_at_t(&records, &kept, &taken(&[untaken])),
+            (vec![], row, healthy),
+            "order {order}: no final status"
         );
-        for last in finals {
-            let ending = last.entry.unwrap().metadata;
+        for ending in [Metadata::Collided, Metadata::MetadataFailed] {
+            let last = unrefused_load_final(&records[0], run(7), ending);
             assert_eq!(
-                read(&kept, last),
-                (vec![last.entry.unwrap()], row, healthy_until(replaced)),
-                "{name}: the final status, {ending:?}"
+                read_at_t(&records, &kept, &taken(&[untaken, last])),
+                (vec![last.entry.unwrap()], row, healthy),
+                "order {order}: the final status, {ending:?}"
             );
         }
     }
-    for last in finals {
-        let mut agent = synced(&records, &[idle(6, Phase::Starting)]);
-        sealed_entries(&mut agent, t, &[last], None);
-        let late = sealed_entries(&mut agent, 2 * t, &[idle(6, Phase::Closing)], None);
-        assert_eq!(late, [last.entry.unwrap()], "a predecessor's late status");
-        assert_eq!(row_of(&agent, volume), Some((run(6), Phase::Starting)));
+}
+
+/// The status cell keeps the final status of a hold on a collided or metadata-failed load in a slot of its own. A
+/// take gives an untaken status of the other slot first and the final status behind it, the flag clears on the
+/// take that leaves both slots empty, and a publication or a take that the held cell refuses changes neither
+/// slot. Every other status replaces an untaken one of its slot, an unloadable hold's final status included.
+///
+/// A successor's `Starting` status published while the final status waits is taken ahead of it. The agent keeps
+/// the successor's row and drops the predecessor's final status by INCARNATION-ORDER, so it latches nothing and
+/// seals no entry, as an agent does that takes the successor's status alone.
+#[test]
+fn the_status_cell_gives_a_collided_load_s_final_status_behind_an_untaken_status() {
+    use crate::failover::report::Metadata;
+    let records = [record(1, OWN, Some(11))];
+    let (shard, volume) = (records[0].shard, records[0].active);
+    let starting = |pid: u32| Status::idle(shard, volume, run(pid), Phase::Starting);
+    for ending in [Metadata::Collided, Metadata::MetadataFailed] {
+        let last = unrefused_load_final(&records[0], run(7), ending);
+        let cell = super::super::link::StatusCell::default();
+        assert!(cell.publish(starting(7)) && cell.publish(last));
+        {
+            let _held = cell.hold();
+            assert!(!cell.publish(starting(8)) && cell.take().is_none());
+        }
+        assert_eq!((cell.take(), cell.waiting()), (Some(starting(7)), true));
+        assert_eq!((cell.take(), cell.waiting()), (Some(last), false));
+        assert_eq!(taken(&[last]), [last], "{ending:?}: alone");
+        let successor = taken(&[last, starting(8)]);
+        assert_eq!(successor, [starting(8), last], "{ending:?}");
+        let read = |statuses: &[Status]| {
+            let mut agent = synced(&records, &[starting(7)]);
+            let entries = sealed_entries(&mut agent, REPORT_US, statuses, None);
+            (entries, row_of(&agent, volume))
+        };
+        assert_eq!(
+            read(&successor),
+            (vec![], Some((run(8), Phase::Starting))),
+            "{ending:?}: the successor's row and no latch"
+        );
+        assert_eq!(read(&successor), read(&[starting(8)]), "{ending:?}");
     }
+    let unloadable = held_load_final(&records[0], run(7));
+    assert_eq!(taken(&[starting(7), unloadable]), [unloadable]);
+    assert_eq!(taken(&[starting(7), starting(8)]), [starting(8)]);
+}
+
+/// Behind a cleared latch no report holds the entry of a row its incarnation's status replaced. A waiting
+/// standby's status stands fresh with its entry when the volume's next incarnation publishes `Starting` and then
+/// hands over the final status of a hold on a collided load. The agent takes both in one turn: the `Starting`
+/// status takes the row and the final status latches. A sync that lists the record two attempts past the status's
+/// target clears the latch, and the report of that turn holds no entry of the volume, since the `Starting` row
+/// carries none. A cell in which the final status replaced the `Starting` one leaves the standby's row, and that
+/// report holds the standby's entry again.
+#[test]
+fn a_cleared_latch_of_a_collided_load_brings_back_no_entry_of_a_row_its_incarnation_replaced() {
+    let records = [record(2, OWN, Some(11))];
+    let waiting = waiting_status(2);
+    let next = run(waiting.pid + 1);
+    let starting = Status::idle(waiting.shard, waiting.volume, next, Phase::Starting);
+    let last = collided_load_final(&records[0], next);
+    let mut agent = synced(&records, &[waiting]);
+    let latched = sealed_entries(&mut agent, REPORT_US, &taken(&[starting, last]), None);
+    assert_eq!(latched, [last.entry.unwrap()], "while the latch stands");
+    let moved = ShardRecord {
+        attempts: records[0].attempts + 2,
+        ..records[0]
+    };
+    let at = 2 * REPORT_US;
+    assert!(at < STALE_US, "the standby's status is fresh");
+    let cleared = sealed_entries(&mut agent, at, &[], Some(&[moved]));
+    assert_eq!(cleared, [], "no entry of the replaced row");
+    assert_eq!(
+        row_of(&agent, waiting.volume),
+        Some((next, Phase::Starting))
+    );
+}
+
+/// The heartbeat reads the row of the incarnation that held. A predecessor's serving status stands fresh, with a
+/// tenure and a pending count, when the volume's next incarnation publishes `Starting` and then hands over the
+/// final status of a hold on a collided load. The agent takes both in one turn, so the row is the `Starting` one:
+/// the heartbeat of that turn holds no entry and a pending count of zero. A cell in which the final status
+/// replaced the `Starting` one leaves the predecessor's row, and the heartbeat carries its tenure's entry and its
+/// pending count.
+#[test]
+fn a_heartbeat_behind_a_collided_load_s_final_status_reads_its_incarnation_s_row() {
+    let records = [record(1, OWN, Some(11))];
+    let serving = status(1, Phase::Serving);
+    assert!(serving.tenure.is_some() && serving.pending > 0);
+    let next = run(serving.pid + 1);
+    let starting = Status::idle(serving.shard, serving.volume, next, Phase::Starting);
+    let last = collided_load_final(&records[0], next);
+    let mut agent = synced(&records, &[serving]);
+    let out = agent.turn(
+        H,
+        Inputs {
+            statuses: &taken(&[starting, last]),
+            clock: clock(H),
+            ..Inputs::NONE
+        },
+    );
+    let (header, entries) = beat_to(&out, 11);
+    assert_eq!((entries.len(), header.pending), (0, 0));
 }
 
 /// The latch of a hold on a collided load keeps no row. Behind the `Starting` status and the final status, a lagging

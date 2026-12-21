@@ -101,17 +101,13 @@
 //!   statuses the agent kept ahead of it: unhealthy where the row it kept reads held, or once the agent's receipt of
 //!   that row is more than one restart grace old and the row reads neither `Parked` nor `Closing`, or, where it
 //!   kept none, once the role's unreported run is that old. A successor's first status that carries the exit
-//!   label `held` turns the bit when the agent takes it. The final status can take the cell from a status of its
-//!   incarnation that the agent had yet to take, where with no final status the agent takes that status. In that
-//!   order the bit can turn at another instant than for a hold that hands over no final status: earlier where
-//!   silence decides both ways and dates from an earlier receipt or from the earlier start of the unreported
-//!   run, and unhealthy throughout where the row the agent kept reads held; later, by up to the grace plus one
-//!   microsecond less the time from that receipt or run start to the take, where the lost status carried the
-//!   exit label `held` and the kept row or the role's unreported run counts silence; and not by silence while
-//!   the row the agent kept reads `Parked` or `Closing`. While that latch stands, a fresh row of its volume seals
-//!   no entry, so the latched entry is the volume's one entry in each report, as it is behind every other final
-//!   held status: the report's codec refuses a second entry of one volume, and the writer would seal no report
-//!   that held both.
+//!   label `held` turns the bit when the agent takes it. The cell holds this final status in a slot of its own
+//!   ([`StatusCell`](super::link::StatusCell)), so its publication replaces no untaken status of its incarnation:
+//!   the agent receives that status first, as the volume's row at the take's time, and the final status behind it
+//!   in the same turn, so the bit turns when it turns for a hold that hands over no final status. While that latch
+//!   stands, a fresh row of its volume seals no entry, so the latched entry is the volume's one entry in each
+//!   report, as it is behind every other final held status: the report's codec refuses a second entry of one
+//!   volume, and the writer would seal no report that held both.
 //! - INCARNATION-ORDER: the agent keeps, for each volume, the greatest [`Incarnation`] of a status it took, for as
 //!   long as it runs, and drops every later-received status of a lower incarnation before the replay checks: it
 //!   changes no row, latch, baseline or progress total. A predecessor's final held status or `Closing` status that
