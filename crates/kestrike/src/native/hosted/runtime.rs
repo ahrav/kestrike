@@ -16,7 +16,7 @@
 //! - THE LOCK OUTLIVES AN UNWIND: the polling thread gives the lock of the mappings' directory back only behind a release that ran to its end. Behind a held release, and where the bring-up, a stage, a hook or the body unwinds, the port, the pools and the arena stay held, so the lock stays with the process for its life and no other process binds that directory or starts on it.
 //! - ONE START IN A PROCESS: a start takes the one reservation of the process's one environment on its calling thread, behind its configuration's checks and ahead of its table and its polling thread, and holds it through the bring-up, which takes none of its own. A second start whose configuration passes finds none and returns [`StartError::Started`] there, with nothing allocated or spawned and no native step taken; this module keeps no latch of its own.
 //! - THE TABLE'S ENTRIES ARE CHARGED FIRST: the budget the bring-up's stages charge is the one the configuration's checks built and debited the completion table's entries to, their buffers, their records and their waiters in one debit, ahead of the table's allocation, the thread's spawn and every stage. A budget short of that debit is refused as the configuration's, with no stage called and no release to run.
-//! - THE POLLING SIDE'S STORAGE IS CHARGED: the polling side's records of the requests it drives and the two vectors a turn fills, its work and its reports, are debited to the same budget once, ahead of their allocation and first of what the runtime's body charges. A budget that does not hold them refuses the start at its memory stage, behind the ordered release, and no turn allocates for them.
+//! - THE POLLING SIDE'S STORAGE IS CHARGED: the polling side's records of the requests it drives, the words that mark the records it holds and the two vectors a turn fills, its work and its reports, are debited to the same budget once, ahead of their allocation and first of what the runtime's body charges. A budget that does not hold them refuses the start at its memory stage, behind the ordered release, and no turn allocates for them.
 //! - A STOP ENDS EVERY REQUEST ONCE ITS OUTCOME IS KNOWN: [`Runtime::stop`] closes admission, joins the thread behind the bring-up's ordered release, and ends each request that has no terminal only where that release shows the port's stop proven and its proof accepted by the registration, by a release that ran to its end or a held one that got behind the registration's undo: `Stopped`, or `NotStarted` for a put that still waits in its entry, which no turn started. An unproven stop is the supervisor's: the port asks it to contain, and the parking supervisor holds the polling thread and with it the stop.
 //! - THE THREAD'S SLEEP HAS A PERIOD OF ITS OWN: between two turns the thread waits no later than the driver's returned time, and never to that time alone: while it holds a request it turns again within [`OUTSTANDING_PERIOD_US`], and while it holds none within the configuration's `idle_sleep_us`, the period at which an idle runtime services its device. A submit, a cancel and the stop wake it at once. The periods bound what the thread asks of its timed wait; the system's scheduling is not this module's to promise.
 //! - ZERO IS THE PRODUCT'S IDLE SLEEP: the service writes `idle_sleep_us`, which has no default, and zero is the value the product runs at: the polling thread holds one core and never sleeps, the form in which the product's latency is measured. A value above zero costs three things. A request that finds the runtime idle waits for one wake of the sleeping thread ahead of its first turn, whatever the value, since a submit signals the thread. While the thread holds a request it asks its timed wait for no more than the smaller of [`OUTSTANDING_PERIOD_US`] and the value, so that sleep adds up to that much to the time a reply waits to be read, beside the kernel's timer slack; it limits the sleep and bounds no reply's latency, to which a turn's own work, the batches received ahead of the reply, a recovery of the port and the system's scheduling add. And the value itself is the longest sleep an idle runtime asks for between two services of its device.
@@ -857,7 +857,7 @@ pub(crate) fn serve<'m, D: Datagrams<'m>, P: Platform>(
     // The configuration's checks leave exactly one client.
     let client = config.clients[0];
     let memory = |cause| (Stage::Memory, cause);
-    // THE POLLING SIDE'S STORAGE IS CHARGED: its records and its two vectors are debited ahead of their allocation, first of what this body charges.
+    // THE POLLING SIDE'S STORAGE IS CHARGED: its records, their marks and its two vectors are debited ahead of their allocation, first of what this body charges.
     let mut polling = Polling::new(config.entries, config.idle_sleep_us, budget)
         .map_err(|exceeded| memory(Failure::Budget(exceeded)))?;
     let slots = source_slots(parts.arena);
@@ -1022,22 +1022,25 @@ struct Driven {
 /// The polling side of one runtime: the operations the driver holds for the table's entries, and the turn that moves requests in and terminals out.
 pub(crate) struct Polling {
     driven: Box<[Option<Driven>]>,
+    /// One bit for each slot of `driven` that holds a request, sixty-four entries a word, lowest entry lowest: a turn visits the held slots alone, in entry order.
+    held: Box<[u64]>,
     work: Vec<Work>,
     reports: Vec<Report>,
     idle_sleep_us: u64,
 }
 
 impl Polling {
-    /// The bytes the allocator is asked for the polling side of a table of `entries`: one record of a driven request for each entry, and the room of the two vectors a turn fills, its work at twice the entries and its reports at three times. `None` where the count cannot be formed.
+    /// The bytes the allocator is asked for the polling side of a table of `entries`: one record of a driven request for each entry, one bit for each entry in whole words of sixty-four, and the room of the two vectors a turn fills, its work at twice the entries and its reports at three times. `None` where the count cannot be formed.
     pub(crate) fn bytes(entries: u32) -> Option<usize> {
         let entries = entries as usize;
         let driven = entries.checked_mul(size_of::<Option<Driven>>())?;
+        let held = entries.div_ceil(64).checked_mul(size_of::<u64>())?;
         let work = (entries.checked_mul(2))?.checked_mul(size_of::<Work>())?;
         let reports = (entries.checked_mul(3))?.checked_mul(size_of::<Report>())?;
-        driven.checked_add(work)?.checked_add(reports)
+        (driven.checked_add(held)?.checked_add(work)?).checked_add(reports)
     }
 
-    /// A polling side for a table of `entries`, with room for a turn's work and reports, so no turn allocates for them. THE POLLING SIDE'S STORAGE IS CHARGED: [`bytes`](Self::bytes) of `entries` are debited to `budget` once, ahead of the three allocations, which ask the allocator for exactly those bytes.
+    /// A polling side for a table of `entries`, with room for a turn's work and reports, so no turn allocates for them. THE POLLING SIDE'S STORAGE IS CHARGED: [`bytes`](Self::bytes) of `entries` are debited to `budget` once, ahead of the four allocations, which ask the allocator for exactly those bytes.
     ///
     /// # Errors
     ///
@@ -1058,16 +1061,18 @@ impl Polling {
         let entries = entries as usize;
         Ok(Self {
             driven: (0..entries).map(|_| None).collect(),
+            held: (0..entries.div_ceil(64)).map(|_| 0).collect(),
             work: Vec::with_capacity(2 * entries),
             reports: Vec::with_capacity(3 * entries),
             idle_sleep_us,
         })
     }
 
-    /// The bytes this side's three allocations hold, by their own lengths and capacities.
+    /// The bytes this side's four allocations hold, by their own lengths and capacities.
     #[cfg(test)]
     pub(crate) fn allocated(&self) -> usize {
         self.driven.len() * size_of::<Option<Driven>>()
+            + self.held.len() * size_of::<u64>()
             + self.work.capacity() * size_of::<Work>()
             + self.reports.capacity() * size_of::<Report>()
     }
@@ -1134,6 +1139,7 @@ impl Polling {
                         #[cfg(test)]
                         kept,
                     });
+                    self.held[started.entry as usize / 64] |= 1 << (started.entry % 64);
                 }
                 Work::Cancel { started } => {
                     // ONE ANSWER A START, UNDER THE START'S KEY: a cancel names the start whose key it carries, and no later request of its entry.
@@ -1149,33 +1155,41 @@ impl Polling {
         }
         let due_us = driver.turn(now_us);
         let mut outstanding = false;
-        for slot in &mut self.driven {
-            let Some(driven) = slot else { continue };
-            let started = driven.started;
-            #[cfg(test)]
-            let started = stale(started);
-            if !driven.ended {
-                if !driven.admitted
-                    && let Some(admitted_us) = driver.admitted_us(driven.id)
-                {
-                    driven.admitted = true;
-                    self.reports.push(Report::Admitted {
-                        started: driven.started,
-                        admitted_us,
-                    });
+        // A TURN VISITS WHAT IT HOLDS: each set bit names a held slot, and the words and the bits of a word are read lowest first, so the reports stand in entry order and a turn that holds nothing reads the words alone.
+        for (word_at, word) in self.held.iter_mut().enumerate() {
+            let mut bits = *word;
+            while bits != 0 {
+                let bit = bits.trailing_zeros() as usize;
+                bits &= bits - 1;
+                let slot = &mut self.driven[word_at * 64 + bit];
+                let Some(driven) = slot else { continue };
+                let started = driven.started;
+                #[cfg(test)]
+                let started = stale(started);
+                if !driven.ended {
+                    if !driven.admitted
+                        && let Some(admitted_us) = driver.admitted_us(driven.id)
+                    {
+                        driven.admitted = true;
+                        self.reports.push(Report::Admitted {
+                            started: driven.started,
+                            admitted_us,
+                        });
+                    }
+                    if let driver::Taken::Done(terminal) = driver.take(driven.id) {
+                        #[cfg(test)]
+                        let terminal = rebuffered(stamped(terminal, driven.asked));
+                        driven.ended = true;
+                        self.reports.push(Report::Ended { started, terminal });
+                    }
                 }
-                if let driver::Taken::Done(terminal) = driver.take(driven.id) {
-                    #[cfg(test)]
-                    let terminal = rebuffered(stamped(terminal, driven.asked));
-                    driven.ended = true;
-                    self.reports.push(Report::Ended { started, terminal });
+                if driven.ended && driver.retired(driven.id) {
+                    self.reports.push(Report::Retired { started });
+                    *slot = None;
+                    *word &= !(1 << bit);
+                } else {
+                    outstanding = true;
                 }
-            }
-            if driven.ended && driver.retired(driven.id) {
-                self.reports.push(Report::Retired { started });
-                *slot = None;
-            } else {
-                outstanding = true;
             }
         }
         // A TURN'S COUNTERS STAND AHEAD OF ITS TERMINALS: the engine's counters as this turn left them are recorded first, with the starts the table would not take back, so a caller that holds a completion this turn publishes reads counters that hold the turn.

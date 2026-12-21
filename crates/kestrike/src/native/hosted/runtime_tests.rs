@@ -962,9 +962,9 @@ fn a_budget_that_holds_the_buffers_and_not_the_backing_is_refused_at_the_arena_s
     assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
 }
 
-/// THE POLLING SIDE'S STORAGE IS CHARGED, at tables of one, six and 64 entries: the bytes the polling side debits are the bytes its three allocations hold, a budget of exactly those bytes passes with its use at its limit, and a budget one byte short is refused as the budget's own refusal with its use unchanged.
+/// THE POLLING SIDE'S STORAGE IS CHARGED, at tables of one, six and 64 entries: the bytes the polling side debits are the bytes its four allocations hold, a budget of exactly those bytes passes with its use at its limit, and a budget one byte short is refused as the budget's own refusal with its use unchanged.
 #[test]
-fn the_polling_side_debits_the_bytes_its_records_and_its_two_vectors_hold() {
+fn the_polling_side_debits_the_bytes_its_records_their_marks_and_its_two_vectors_hold() {
     for entries in [1, 6, 64] {
         let bytes = Polling::bytes(entries).expect("a count that forms");
         let mut exact = EngineBudget::new(bytes);
@@ -982,6 +982,32 @@ fn the_polling_side_debits_the_bytes_its_records_and_its_two_vectors_hold() {
         assert_eq!(refused, Err(exceeded), "{entries} entries");
         assert_eq!(short.used(), 0, "a refused debit charges nothing");
     }
+}
+
+/// A TURN VISITS WHAT IT HOLDS, past one word of marks: a table of 130 entries whose every entry holds a get at once answers each of them once, `OwnerUnavailable` with every owner dark, so a request whose entry's mark stands in the second or the third word is visited as one of the first word's is.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_turn_answers_the_requests_of_the_entries_past_the_first_sixty_four() {
+    let scene = Scripted::new();
+    let mut config = config();
+    (config.entries, config.body_cap) = (130, 64);
+    let runtime = (scene.start(config, None, None)).expect("the start returned with no owner");
+    let handle = runtime.handle();
+    let tickets: Vec<_> = (0..130).map(|_| get(&handle, KEY)).collect();
+    let entries: Vec<_> = tickets.iter().map(|ticket| ticket.entry).collect();
+    assert_eq!(
+        entries,
+        (0..130).collect::<Vec<_>>(),
+        "each entry holds one"
+    );
+    for ticket in tickets {
+        let completion = done(handle.wait(ticket));
+        assert_eq!(completion.outcome(), Outcome::OwnerUnavailable);
+    }
+    assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
 }
 
 /// The runtime's body debits the polling side's storage first of its charges. Over a link, a budget one byte short of that storage refuses the body at its memory stage with the budget's own refusal, uncharged and with nothing lent; a budget of exactly those bytes passes that debit, and the body then refuses at its next charge, the source slots'.
