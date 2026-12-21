@@ -359,10 +359,10 @@ impl<T: AsRawFd> Pipe<T> {
 /// # Errors
 ///
 /// The `fcntl` error.
-fn nonblocking(fd: RawFd) -> io::Result<()> {
-    // SAFETY: `fd` is a pipe descriptor the caller's `ChildStd*` owns for
-    // the call's duration; `F_GETFL` and `F_SETFL` read and set its status
-    // flags and touch no memory.
+pub(super) fn nonblocking(fd: RawFd) -> io::Result<()> {
+    // SAFETY: `fd` is a descriptor the caller holds open for the call's
+    // duration; `F_GETFL` and `F_SETFL` read and set its status flags and
+    // touch no memory.
     let set = unsafe {
         let flags = libc::fcntl(fd, libc::F_GETFL);
         if flags < 0 {

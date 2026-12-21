@@ -94,7 +94,9 @@
 //!    provider there passes. `host/mod.rs` declares the
 //!    door once, out of line, under the lab cfg as its one attribute, and `storage/portable/mod.rs` declares
 //!    the fixture clock's module once, out of line, under
-//!    `cfg(any(test, feature = "measure", kestrike_lab))` as its one attribute. What a build with neither
+//!    `cfg(any(test, feature = "measure", kestrike_lab))` as its one attribute, and `bind/mod.rs` declares the
+//!    supervisor's shell once, out of line, under `cfg(any(test, kestrike_lab))` as its one attribute, so a build
+//!    with neither `test` nor the lab cfg compiles no supervisor of an owner process. What a build with neither
 //!    `test` nor the feature `measure` compiles of the fixture's file holds neither name of
 //!    [`FIXTURE`], no module and no `include!`, by that name, under one an import gives the macro, or as the
 //!    word `include` inside a macro's input, where a macro can take the name and call it, one
@@ -417,6 +419,10 @@ const FIXTURE_DECLARED: &str =
     "#[cfg(any(test, feature = \"measure\", kestrike_lab))]\npub(crate) mod scripted;";
 const FIXTURE: [&str; 2] = ["ScriptedClock", "ClockScript"];
 const PROVIDED: [&str; 3] = ["lab_clock", "read", "scale"];
+
+/// The declaration of the supervisor's shell in [`BIND_MOD`]: the module compiles for tests and under the lab
+/// cfg alone.
+const SHELL_DECLARED: &str = "#[cfg(any(test, kestrike_lab))]\npub mod supervise;";
 
 /// The manifests that declare the lab cfg to the compiler's cfg check.
 const DECLARING: [&str; 2] = [
@@ -2040,6 +2046,11 @@ fn item_findings(files: &Files) -> Vec<String> {
             "clause 7: {PORTABLE} declares the fixture clock's module otherwise than once, out of line, under cfg(any(test, feature = \"measure\", {LAB})) as its one attribute"
         ));
     }
+    if !once(BIND_MOD, SHELL_DECLARED, "supervise") {
+        found.push(format!(
+            "clause 7: {BIND_MOD} declares the supervisor's shell otherwise than once, out of line, under cfg(any(test, {LAB})) as its one attribute"
+        ));
+    }
     let untested = without(&files[SCRIPTED], excludes_non_test);
     if let Some(name) = FIXTURE.iter().find(|name| untested.contains(*name)) {
         found.push(format!(
@@ -2284,11 +2295,12 @@ fn each_planted_opening_fails_its_own_clause() {
     const DOOR_FINDING: &str = "clause 7: crates/kestrike/src/host/mod.rs declares the lab door otherwise than once, out of line, under cfg(kestrike_lab) as its one attribute";
     const FIXTURE_FINDING: &str = r#"clause 7: crates/kestrike/src/storage/portable/mod.rs declares the fixture clock's module otherwise than once, out of line, under cfg(any(test, feature = "measure", kestrike_lab)) as its one attribute"#;
     const PROVIDER_DECLARED: &str = "#[cfg(kestrike_lab)]\nstruct LabClock;";
+    const SHELL_FINDING: &str = "clause 7: crates/kestrike/src/bind/mod.rs declares the supervisor's shell otherwise than once, out of line, under cfg(any(test, kestrike_lab)) as its one attribute";
     const PROVIDER_MADE: &str = "    Box::new(LabClock)\n}";
     const CONSTRUCTOR: &str = "#[cfg(kestrike_lab)]\npub fn lab_clock()";
     const MODULE_FINDING: &str = "clause 7: crates/kestrike/src/storage/portable/scripted.rs: a build with neither test nor the feature measure compiles a module or an include of the fixture's file";
     const CONSTRUCTOR_FINDING: &str = "clause 7: crates/kestrike/src/storage/portable/scripted.rs: a build with neither test nor the feature measure compiles another constructor of the lab clock than lab_clock";
-    let plants: [(&str, &str, &str, &str); 163] = [
+    let plants: [(&str, &str, &str, &str); 166] = [
         (
             WITHHELD,
             "#[cfg(kestrike_lab)]\npub fn lab_withheld_attach<'l>(",
@@ -2464,6 +2476,24 @@ fn each_planted_opening_fails_its_own_clause() {
             FIXTURE_FINDING,
         ),
         (HOST_MOD, DOOR_DECLARED, "pub mod lab;", DOOR_FINDING),
+        (
+            BIND_MOD,
+            SHELL_DECLARED,
+            "pub mod supervise;",
+            SHELL_FINDING,
+        ),
+        (
+            BIND_MOD,
+            SHELL_DECLARED,
+            "#[cfg(any(test, kestrike_lab, fuzzing))]\npub mod supervise;",
+            SHELL_FINDING,
+        ),
+        (
+            BIND_MOD,
+            SHELL_DECLARED,
+            "#[cfg(any(test, kestrike_lab))]\npub mod supervise;\n#[cfg(not(any(test, kestrike_lab)))]\nmod supervise {}",
+            SHELL_FINDING,
+        ),
         (
             HOST_MOD,
             DOOR_DECLARED,

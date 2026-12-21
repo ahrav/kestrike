@@ -5,8 +5,15 @@
 //! label: the closed set of labels holds eight, of which three park, and a park leaves through a stop or a
 //! rerun, so the table holds no status for a label that parks.
 
-use kestrike::failover::report::Ended as Label;
+use kestrike::bind::supervise;
 use kestrike::host::Exit;
+
+/// The words of `--ended`, each with the label it names: `none` for a first start, and the eight labels. The
+/// table is the supervisor's, which gives a child the word of the volume's last end and writes the same word
+/// into its record.
+pub(crate) use supervise::LABELS;
+/// The word of [`LABELS`] that names a label.
+pub(crate) use supervise::word;
 
 /// How a `run` ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -77,19 +84,6 @@ pub(crate) const ENDS: [(End, u8, &str); 10] = [
     ),
 ];
 
-/// The words of `--ended`, each with the label it names: `none` for a first start, and the eight labels.
-pub(crate) const LABELS: [(&str, Option<Label>); 9] = [
-    ("none", None),
-    ("stopped", Some(Label::Stopped)),
-    ("rerun", Some(Label::Rerun)),
-    ("held", Some(Label::Held)),
-    ("deposed", Some(Label::Deposed)),
-    ("retire", Some(Label::Retire)),
-    ("refused", Some(Label::Refused)),
-    ("retired", Some(Label::Retired)),
-    ("fault", Some(Label::Fault)),
-];
-
 impl End {
     /// The end's status, from [`ENDS`].
     pub(crate) fn status(self) -> u8 {
@@ -111,12 +105,6 @@ impl End {
             (Exit::Rerun(_) | Exit::Retire(_) | Exit::Refused(_) | Exit::Retired, _) => Self::Rerun,
         }
     }
-}
-
-/// The word of [`LABELS`] that names `label`.
-pub(crate) fn word(label: Option<Label>) -> &'static str {
-    let listed = LABELS.iter().find(|(_, named)| *named == label);
-    listed.map_or("none", |(word, _)| word)
 }
 
 /// The usage text: the one command line, its words and each status of [`ENDS`].

@@ -220,6 +220,13 @@
 //!   disposition. Another waiter in the same process can also reap the
 //!   tool between the wait and the signal. The PID can then name another
 //!   process at the signal (`tool`).
+//! - The supervisor of an owner process (`supervise`), which tests and the
+//!   lab build alone compile, starts each incarnation as its child and reads
+//!   that child's end through the process descriptor
+//!   `kept_threads::descriptor::of_child` opened for it, behind that
+//!   function's wait and parent check. It signals through that descriptor
+//!   alone, by no process ID, and the one signal it sends is `SIGTERM`
+//!   (`supervise`, `descriptor`).
 
 mod authority;
 #[cfg(test)]
@@ -361,6 +368,9 @@ mod rings_tests;
 mod round_trip_tests;
 #[cfg(test)]
 mod staging_sweep_tests;
+// The supervisor's shell has its callers in tests and in the lab build's word `supervise`.
+#[cfg(any(test, kestrike_lab))]
+pub mod supervise;
 mod tool;
 #[cfg(test)]
 pub(crate) mod tool_tests;
