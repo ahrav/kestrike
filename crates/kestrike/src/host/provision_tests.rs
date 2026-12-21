@@ -1960,6 +1960,33 @@ fn an_entry_at_the_key_file_s_staging_name_ends_the_provision_and_stands() {
 }
 
 #[test]
+fn a_whole_host_key_under_another_spelling_of_its_staging_name_alone_ends_the_provision_staged_and_stands()
+ {
+    let rig = Rig::new();
+    let (provision, _) = rig.provision();
+    let lock = rig.lock();
+    let spelled = rig.state.file("host.key.TMP", &[7; 32], 0o600);
+    let before = rig.entries();
+    let ended = provision.written(&lock, HOST, draws());
+    assert_eq!(ended, Err(Unprovisioned::Staged(File::HostKey)));
+    let line = Unprovisioned::Staged(File::HostKey).to_string();
+    assert!(
+        line.starts_with("the staging name of the host key")
+            && line.contains("another spelling of that name links an entry")
+            && !line.contains("host.key.TMP"),
+        "the refusal names the file's role and no entry: {line}"
+    );
+    assert_eq!(
+        rig.entries(),
+        before,
+        "the entry stands and nothing is written"
+    );
+    assert_eq!(fs::read(&spelled).unwrap(), [7; 32], "the entry's bytes");
+    fs::remove_file(spelled).unwrap();
+    assert_eq!(provision.written(&lock, HOST, draws()), Ok([true; 3]));
+}
+
+#[test]
 fn a_staging_entry_of_a_file_that_stands_is_left_as_it_is_and_ends_no_provision() {
     let rig = Rig::new();
     let (provision, _) = rig.provision();

@@ -94,11 +94,19 @@ stood and nothing written, over an entry under such a name that another user own
 whose bytes are neither empty nor whole, over an entry under another spelling of such a name, and over any
 entry under the staging name of a key file it is about to write, the staged key file that an `init` which
 ended ahead of the rename leaves among them; that refusal's line holds `the staging name of` and names the file.
-Such an entry stays until the lab host's operator moves it aside and runs `init` again: the reads, the move
-and the sync of the item on a kept staging entry in [RB-bind-volume](RB-bind-volume.md) step 3's Deviation,
-under that item's guard for the state directory's owner lock, with `dir` set to the directory that holds the
-entry, the key file's own for a key file and the state directory for a host key or an assignment, and
-`pattern` set from the file's name with `.tmp` behind it as that item sets it from a kept line's text.
+Such an entry stays until the lab host's operator moves it aside and runs `init` again, by the item on a kept
+staging entry in [RB-bind-volume](RB-bind-volume.md) step 3's Deviation: under that item's guard for the
+state directory's owner lock, with no listing, from the item's first read of the entry through its move and
+its sync. The refusal's line names the file, and the entry's name is that file's literal staging name. `dir`
+is the directory that holds the entry, the key file's own for a key file and the state directory for a host
+key or an assignment. `keys`, the configuration's `keys` path, and `dir` are each set as one shell-quoted
+word, `name="${keys##*/}.tmp"` for a key file, `name='host.key.tmp'` for a host key and
+`name='assignment.tmp'` for an assignment, and `kept="$dir/$name.legacy"`. Where the item's first read,
+`LC_ALL=C stat -c '%F %u %h %s %d %i' -- "$dir/$name"`, prints an error that ends
+`No such file or directory`, the refusal stands for an entry under another spelling of that name, as
+`host.key.TMP`, which the line does not name: make no move, and escalate to `{escalation_owner}` with the
+line and the output of `LC_ALL=C ls -lab -- "$dir/."`. Such an entry moves only where that listing
+identifies the one entry byte for byte.
 `init` reads the host's instance and boot as the binder stamps them and as a start reads them, each only
 where no mount covers its file, and ends with status 1 ahead of the owner lock where either cannot be read
 so. `init` signs the assignment for the zone the host's metadata reports, read ahead of the owner lock; where
