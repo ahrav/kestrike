@@ -107,8 +107,10 @@
 //!   whose last row starts at or behind that span's end holds exactly its depth of rows that end there: the raw
 //!   volume case's turn that starts a row leaves the depth in flight ahead of its one pick of completions, as
 //!   [`Drain`] states it. Apart from that the reader holds the depth from above alone: how a part kept its rows
-//!   in flight over `saturation_s` is its raw case's rule, the depth throughout on the volume and in the wire's
-//!   parts of fills, and in a part of hits of the wire at most the depth, with the depth again on the first
+//!   in flight over `saturation_s` is its raw case's rule. The volume's case holds the depth throughout. On the
+//!   wire the depth is a target and an upper bound that the pinger refills toward: a send that the transport
+//!   refuses leaves that turn below it, for either operation, and a part of hits starts toward the depth
+//!   again on the first
 //!   turn on which no receipt waits.
 //! - Parts follow each other in time, the rows of a part stand in the order they started, and each row satisfies
 //!   `begin_us <= intended_us <= start_us <= end_us <= part.end_us`.

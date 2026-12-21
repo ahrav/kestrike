@@ -110,9 +110,11 @@ body bytes a second at depth concurrency, with low and high the least and greate
 file whose part counts fewer bytes gives all three figures, and the volume's where both count the same. A
 rate and its ten parts are taken over a rate part's first saturation_s, the span in which the turns begin
 on which the raw cases
-start the part's rows: the volume's case and the wire's in a part of fills hold the part at its depth there,
-and a part of hits of the wire has at most its depth in flight, and the depth again on the first turn on
-which no receipt waits. A row that ends at or behind that span's end counts for no rate. The bound on a
+start the part's rows: the volume's case holds the part at its depth there. On the wire the depth is a
+target and an upper bound that the pinger refills toward: a send that the transport refuses leaves that
+turn below it, for a fill and for a hit, and a part of hits starts toward the depth again on the first
+turn on which no receipt waits. A row that ends at or behind that span's end counts for no rate. The
+bound on a
 throughput line holds by record size for each raw rate part a throughput row reads, the volume's and the
 wire's at depth concurrency: where a record size of positive weight has no row that started inside that
 span, or more than one in a thousand of the rows of one record size that started inside it ended otherwise,
