@@ -31,7 +31,7 @@ const LANDED: &[Row] = &[
     ("Assignment", (3, 3), (3, 3)),
     ("Frame", (3, 3), (3, 3)),
     ("ClockContract", (2, 2), (2, 2)),
-    ("Mappings", (4, 4), (4, 4)),
+    ("Mappings", (4, 5), (4, 4)),
     ("Link", (2, 2), (2, 2)),
     ("Report", (3, 3), (3, 3)),
     ("Request", (1, 1), (1, 1)),
@@ -93,10 +93,7 @@ const BREAKS: [Break; 3] = [
         change: "bind-by-kind",
         migration: Migration::Owed {
             before: Versions::one(3),
-            after: Versions {
-                reads: (4, 5),
-                writes: (4, 4),
-            },
+            after: Versions::both(4, 5),
             work: "format-step-migrations",
         },
     },
@@ -274,23 +271,20 @@ fn a_family_of_the_table_holds_one_landed_row_or_enters_with_the_table_s_row() {
 #[test]
 fn an_owed_break_excuses_a_refusal_between_its_two_rows_alone() {
     let three = Versions::one(3);
-    let four = Versions {
-        reads: (4, 5),
-        writes: (4, 4),
-    };
+    let both = Versions::both(4, 5);
     assert!(BREAKS.iter().any(|each| {
         each.family == "Mappings"
-            && matches!(each.migration, Migration::Owed { before, after, .. } if (before, after) == (three, four))
+            && matches!(each.migration, Migration::Owed { before, after, .. } if (before, after) == (three, both))
     }));
-    assert_eq!(FormatSet::current().versions(Family::Mappings), four);
+    assert_eq!(FormatSet::current().versions(Family::Mappings), both);
     assert_eq!(unrecorded(&with_row("Mappings", 3), &BREAKS), [""; 0]);
     assert_eq!(
         unrecorded(&with_rows("Mappings", (2, 4), (2, 3)), &BREAKS),
-        ["Mappings 3 to 4 is refused with no break that holds its two rows"]
+        ["Mappings 3 to 5 is refused with no break that holds its two rows"]
     );
     assert_eq!(
         unrecorded(&with_rows("Mappings", (2, 3), (3, 3)), &BREAKS),
-        ["Mappings 3 to 4 is refused with no break that holds its two rows"]
+        ["Mappings 3 to 5 is refused with no break that holds its two rows"]
     );
 }
 
@@ -317,7 +311,7 @@ fn a_break_that_names_no_migration_is_reported() {
     assert_eq!(
         unrecorded(LANDED, &blank),
         [
-            "Mappings 3 to 4 (bind-by-kind) names no migration",
+            "Mappings 3 to 5 (bind-by-kind) names no migration",
             "Status 2 to 3 (status-lsn-budget) names no migration"
         ]
     );
@@ -335,11 +329,11 @@ fn a_refused_step_with_no_recorded_break_is_reported() {
     assert_eq!(unrecorded(&with_row("Mappings", 3), &BREAKS), [""; 0]);
     assert_eq!(
         unrecorded(&with_row("Mappings", 3), &without),
-        ["Mappings 3 to 4 is refused with no break that holds its two rows"]
+        ["Mappings 3 to 5 is refused with no break that holds its two rows"]
     );
     assert_eq!(
         unrecorded(&with_row("Mappings", 2), &BREAKS),
-        ["Mappings 2 to 4 is refused with no break that holds its two rows"]
+        ["Mappings 2 to 5 is refused with no break that holds its two rows"]
     );
 }
 
@@ -371,6 +365,6 @@ fn a_family_that_left_the_table_needs_a_telemetry_break_and_such_a_family_has_no
     owed[0].family = "Mapping";
     assert_eq!(
         unrecorded(&sealed, &owed),
-        ["Mapping names no family of the table in its break 3 to 4 (bind-by-kind)"]
+        ["Mapping names no family of the table in its break 3 to 5 (bind-by-kind)"]
     );
 }
