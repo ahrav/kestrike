@@ -771,14 +771,10 @@ fn a_second_whose_report_the_table_refuses_prints_the_refusal_and_fails_the_judg
     assert!(judged.contains(" errors 1 "), "{judged}");
 }
 
-/// A second that passed with no reading of the run's clock is unsent and fails the judgement, and no Report
-/// submitted later carries its number. The clock here steps as a scripted console's does through the first
-/// second's lines and from reading 22 on shows three seconds more: the run did not run across them, and its next
-/// reading stands behind its bound of three seconds. Second 2 passed with no sample, and the sample taken at
-/// that reading is second 3's.
-#[test]
-fn a_second_that_passed_with_no_reading_of_the_clock_is_unsent_and_no_later_report_fills_it() {
-    let bdf = "0000:d2:05.0";
+/// Runs the holder for `seconds` over a scripted controller bound at `bdf`, under a clock that steps as a
+/// scripted console's does and from reading `from` on shows `lost` more: the run did not run across that time.
+/// Returns the lines it said and its summary.
+fn ran_across(bdf: &str, seconds: u64, (from, lost): (u32, Duration)) -> (Vec<String>, Summary) {
     let setup = bound(bdf);
     let (env, arena) = (Environment::detached(), arena());
     let station = Station {
@@ -792,7 +788,12 @@ fn a_second_that_passed_with_no_reading_of_the_clock_is_unsent_and_no_later_repo
     let (mut lines, mut readings) = (Vec::new(), 0);
     let mut clock = || {
         readings += 1;
-        STEP * readings + Duration::from_secs(if readings < 22 { 0 } else { 3 })
+        STEP * readings
+            + if readings < from {
+                Duration::ZERO
+            } else {
+                lost
+            }
     };
     let mut say = |line: String| lines.push(line);
     let mut console = Console {
@@ -800,14 +801,29 @@ fn a_second_that_passed_with_no_reading_of_the_clock_is_unsent_and_no_later_repo
         clock: &mut clock,
         say: &mut say,
     };
-    let summary = hold::<Scripted>(station, &Placement, Duration::from_secs(3), &mut console);
+    let bound = Duration::from_secs(seconds);
+    let summary = hold::<Scripted>(station, &Placement, bound, &mut console);
     assert!(!attached().contains(bdf), "the run ends detached");
-    let opening = |prefix: &str| {
-        (lines.iter())
-            .filter(|line| line.starts_with(prefix))
-            .map(String::as_str)
-            .collect::<Vec<_>>()
-    };
+    (lines, summary)
+}
+
+/// The lines of `lines` that open with `prefix`.
+fn opening<'l>(lines: &'l [String], prefix: &str) -> Vec<&'l str> {
+    (lines.iter())
+        .filter(|line| line.starts_with(prefix))
+        .map(String::as_str)
+        .collect()
+}
+
+/// A second that passed with no reading of the run's clock is unsent and fails the judgement, and no Report
+/// submitted later carries its number. The clock here steps as a scripted console's does through the first
+/// second's lines and from reading 22 on shows three seconds more: the run did not run across them, and its next
+/// reading stands behind its bound of three seconds. Second 2 passed with no sample, and the sample taken at
+/// that reading is second 3's.
+#[test]
+fn a_second_that_passed_with_no_reading_of_the_clock_is_unsent_and_no_later_report_fills_it() {
+    let (lines, summary) = ran_across("0000:d2:05.0", 3, (22, Duration::from_secs(3)));
+    let opening = |prefix: &str| opening(&lines, prefix);
     assert_eq!(
         opening("holder second: n 1 ").len(),
         1,
@@ -830,6 +846,58 @@ fn a_second_that_passed_with_no_reading_of_the_clock_is_unsent_and_no_later_repo
     );
     let judged = summary.judged().unwrap_err();
     assert!(judged.contains(" unheld 1 "), "{judged}");
+}
+
+/// Seconds that passed with no reading of the clock inside the run's bound are unsent, no Report is submitted
+/// under their numbers, and the run goes on to its later seconds and its last Report. The bound is six seconds
+/// and the clock shows three seconds more from reading 22 on, so that reading stands in the run's fifth second:
+/// seconds 2 and 3 passed with no sample, the sample taken there is second 4's, and seconds 5 and 6 follow at
+/// their own times. The Reports the run submits are the gate's, those of seconds 1, 4, 5 and 6, and the last.
+#[test]
+fn seconds_missed_inside_the_bound_are_unsent_and_the_run_goes_on_to_its_later_seconds() {
+    let (lines, summary) = ran_across("0000:d2:08.0", 6, (22, Duration::from_secs(3)));
+    let opening = |prefix: &str| opening(&lines, prefix);
+    let unsent = |n: u32| {
+        format!(
+            "holder report: n {n} at-ms 5200 unsent: the second passed with no reading of the clock"
+        )
+    };
+    assert_eq!(opening("holder report: n 2 "), [unsent(2)]);
+    assert_eq!(opening("holder report: n 3 "), [unsent(3)]);
+    for missed in [2, 3] {
+        let second = format!("holder second: n {missed} ");
+        assert!(opening(&second).is_empty(), "{lines:?}");
+    }
+    assert_eq!(
+        opening("holder second: n 4 at-ms 5200 ").len(),
+        1,
+        "{lines:?}"
+    );
+    for taken in [1, 4, 5, 6] {
+        let (second, report) = (
+            format!("holder second: n {taken} "),
+            format!("holder report: n {taken} "),
+        );
+        assert_eq!(opening(&second).len(), 1, "second {taken}: {lines:?}");
+        let reports = opening(&report);
+        assert!(
+            reports.len() == 1 && reports[0].contains(" check passed "),
+            "second {taken}: {reports:?}"
+        );
+    }
+    assert_eq!(opening("holder last-report: n 7 ").len(), 1, "{lines:?}");
+    assert_eq!(
+        reservation_calls().len(),
+        8,
+        "the Register, the Acquire and six Reports: none under a missed second's number"
+    );
+    assert_eq!(
+        (summary.errors, summary.reports, summary.unheld),
+        (0, 6, 2),
+        "every command ended in success, and two seconds took no Report"
+    );
+    let judged = summary.judged().unwrap_err();
+    assert!(judged.contains(" unheld 2 "), "{judged}");
 }
 
 /// The run's table stands at the depth the attach granted. A queue of eight entries accepts six commands where
@@ -966,6 +1034,71 @@ fn a_report_that_shows_the_hold_lost_mid_run_fails_a_run_whose_commands_all_succ
             }
         },
     );
+    assert_eq!((ran.summary.errors, ran.summary.mismatches), (0, 0));
+    assert_eq!(
+        (ran.summary.reports, ran.summary.unheld),
+        (4, 3),
+        "the gate's Report held; the two seconds' and the last one did not"
+    );
+    let judged = ran.summary.judged().unwrap_err();
+    assert!(
+        judged.contains(" errors 0 ") && judged.contains(" unheld 3 "),
+        "{judged}"
+    );
+}
+
+/// A Report behind an opened gate that the shared parser refuses shows no holder: its line prints the refusal,
+/// it counts with the Reports that showed none, and the judgement fails though every command ended in success.
+/// From reading 15 on, behind the gate, the controller's Reports show the own pair holding and, under the own
+/// key, a second host identifier that holds nothing, which the driver's check passes.
+#[test]
+fn a_later_report_the_parser_refuses_shows_no_holder_and_fails_the_judgement() {
+    let own = std::cell::Cell::new(None);
+    let ran = ran(
+        "0000:d2:09.0",
+        2,
+        |pair| own.set(Some(pair)),
+        |reading| {
+            if reading == 15 {
+                let own = own.get().expect("the run starts behind the binding");
+                let beside = Pair {
+                    key: own.key,
+                    ..foreign()
+                };
+                let rows = [(1, own), (2, beside)].map(|(cntlid, pair)| Registrant {
+                    cntlid,
+                    holder: pair == own,
+                    pair,
+                });
+                SCRIPT.with_borrow_mut(|script| script.report_bytes = encode_report(2, &rows));
+            }
+        },
+    );
+    assert!(
+        ran.opening("holder gate:").is_empty(),
+        "premise: the gate opened on its own Report: {:?}",
+        ran.lines
+    );
+    let refused =
+        " check DuplicateKey generation 0 type 2 registrants 2 persist 0 rows 2 own-holds 1 | ";
+    assert_eq!(
+        ran.opening("holder report: n 1 at-ms 2100 check ").len(),
+        1,
+        "{:?}",
+        ran.lines
+    );
+    let later = [
+        "holder report: n 1 ",
+        "holder report: n 2 ",
+        "holder last-report: n 3 ",
+    ];
+    for word in later {
+        let lines = ran.opening(word);
+        assert!(
+            lines.len() == 1 && lines[0].contains(refused),
+            "{word}: {lines:?}"
+        );
+    }
     assert_eq!((ran.summary.errors, ran.summary.mismatches), (0, 0));
     assert_eq!(
         (ran.summary.reports, ran.summary.unheld),
