@@ -48,7 +48,7 @@ const SAVED_JOIN_ONLY: &str = "saved-join-only";
 
 static QUINT_UPLOAD: LazyLock<Regex> = LazyLock::new(|| {
     compiled(&format!(
-        r"evidence-quint-\$\{{\{{ github\.run_id{SPACE}*\}}\}}-\$\{{\{{ github\.run_attempt \}}\}}\n{SPACE}*path: \|\n((?:[ ]+\$\{{\{{[^\n]*(?:\n|\z))+)"
+        r"evidence-quint-\$\{{\{{ github\.run_id{SPACE}*\}}\}}-\$\{{\{{ github\.run_attempt \}}\}}\n{SPACE}*path: \|((?:\n[ ]+\$\{{\{{[^\n]*)+)"
     ))
 });
 
@@ -329,7 +329,7 @@ pub(crate) fn quint_blocks(top: &Path, catalog: &Value) -> Result<Object, Fault>
 }
 
 /// `quint_shards_uploaded` returns whether the workflow's `evidence-quint` upload lists the
-/// directory of the join's raw shard runs: a name of [`names`], the text behind the leading
+/// directory of the join's raw shard runs: a name of [`Names`], the text behind the leading
 /// `${{ ... }}` expression of a listed line, that is `shards` behind one separator or more,
 /// once the blanks and the separators behind the name are dropped. The upload action drops
 /// those from a listed line and reads a run of separators as one, and [`action_trims`] says
@@ -339,12 +339,15 @@ pub(crate) fn quint_blocks(top: &Path, catalog: &Value) -> Result<Object, Fault>
 /// glob. A listed line whose leading expression does not end in the list gives no name.
 ///
 /// The answer is of the list's text and not of the artifact. It reads the leading run of lines
-/// that open with `${{`, the last of which may end the file with no newline, and no line
-/// behind the first that opens otherwise, a blank or a comment among them, it expands no
-/// glob, and it leaves unread which directory the leading expression names. False therefore
-/// means that those lines name no such directory, and an upload whose list a glob or a later
-/// line completes can still carry the shard runs: an expression that runs on to a line that
-/// opens otherwise ends on no line this reads. A line ends at a line feed, which the read also
+/// that open with `${{`, the last of which may end the file with no newline, as far as
+/// [`block`] keeps it, and no line behind the first that opens otherwise, a blank or a
+/// comment among them, it expands no glob, and it leaves unread which directory the leading
+/// expression names. False therefore means that those lines name no such directory, and an
+/// upload whose list a glob or a later line completes can still carry the shard runs: an
+/// expression that runs on to a line that opens otherwise ends on no line this reads. True
+/// means that a name of the text is the directory: where a leading expression runs over a
+/// line end and its value keeps the string that holds that line end, the action reads two
+/// lines there, and neither is the name. A line ends at a line feed, which the read also
 /// gives for a carriage return, and at no other character, so a name with U+0085 behind it
 /// answers false, as the action's trim leaves it, also where a YAML reader ends the line at
 /// that character.
@@ -361,34 +364,47 @@ fn quint_shards_uploaded(top: &Path) -> Result<bool, Fault> {
             "the committed workflow holds no evidence-quint upload step of the shape this checkout reads",
         )
     })?;
-    Ok(names(&found[1]).iter().any(|name| {
+    Ok(Names(block(&found[1])).any(|name| {
         let name = name.trim_end_matches(action_trims).trim_end_matches('/');
         name.starts_with('/') && name.trim_start_matches('/') == "shards"
     }))
 }
 
-/// `names` are the texts of the path list `list` that stand behind the leading expression of
-/// a listed line, each from the expression's end to the end of that end's line. `list` is
-/// the list [`QUINT_UPLOAD`] captures, each line of which opens with `${{` behind blanks. The
-/// walk reads it as the workflow runner reads a text: each `${{` outside an expression opens
-/// one, [`behind_expression`] gives its end, and the next is sought behind that end. An
-/// expression leads a listed line where it is the list's first or a line ends between the
-/// expression ahead of it and its `${{`, so a line that stands inside an expression, the
-/// leading one or one behind a name, opens no listed line. The walk ends at an expression
-/// with no end in `list`.
-fn names(list: &str) -> Vec<&str> {
-    let mut names = Vec::new();
-    let (mut rest, mut leads) = (list, true);
-    while let Some((ahead, opened)) = rest.split_once("${{") {
-        let Some(behind) = behind_expression(opened) else {
-            break;
-        };
-        if leads || ahead.contains('\n') {
-            names.push(behind.split_once('\n').map_or(behind, |(name, _)| name));
+/// `block` is the part of the captured `list` that the YAML block of the path list holds:
+/// its lines up to the first that stands shallower than its first line, where the block ends
+/// whatever that line opens with. `list` is what [`QUINT_UPLOAD`] captures, a line feed ahead
+/// of each line.
+fn block(list: &str) -> &str {
+    let depth = |line: &str| line.len() - line.trim_start_matches(' ').len();
+    let shallower = |&(at, _): &(usize, &str)| depth(&list[at + 1..]) < depth(&list[1..]);
+    let end = list.match_indices('\n').find(shallower);
+    end.map_or(list, |(at, _)| &list[..at])
+}
+
+/// `Names` yields the texts of a path list that stand behind the leading expression of a
+/// listed line, each from the expression's end to the end of that end's line. Its text is
+/// the part of the list that the walk has not read: at first what [`block`] keeps of the
+/// capture, a line feed ahead of each line, and then the text behind the end of the last
+/// expression read. The walk reads the list as the workflow runner reads a text: each `${{`
+/// outside an expression opens one, [`behind_expression`] gives its end, and the next is
+/// sought behind that end. An expression leads a listed line where a line ends between the
+/// text the walk has read and its `${{`, so a line that stands inside an expression, the
+/// leading one or one behind a name, opens no listed line. The walk reads no entry behind
+/// the name it yields, and it ends at an expression with no end in the list.
+struct Names<'a>(&'a str);
+
+impl<'a> Iterator for Names<'a> {
+    type Item = &'a str;
+
+    fn next(&mut self) -> Option<&'a str> {
+        loop {
+            let (ahead, opened) = self.0.split_once("${{")?;
+            self.0 = behind_expression(opened)?;
+            if ahead.contains('\n') {
+                return Some(self.0.split_once('\n').map_or(self.0, |(name, _)| name));
+            }
         }
-        (rest, leads) = (behind, false);
     }
-    names
 }
 
 /// `behind_expression` is the text behind the end of an expression, where `opened` is the
@@ -412,8 +428,8 @@ fn behind_expression(opened: &str) -> Option<&str> {
 }
 
 /// `action_trims` is whether the upload action drops `here` from the ends of a listed line.
-/// The action trims each line with JavaScript's `trim`, whose blanks are the `White_Space`
-/// characters of Unicode less U+0085, and U+FEFF.
+/// The action trims each line with JavaScript's `trim`, whose blanks are U+FEFF and the
+/// `White_Space` characters of Unicode but U+0085.
 fn action_trims(here: char) -> bool {
     here == '\u{feff}' || (here.is_whitespace() && here != '\u{85}')
 }
