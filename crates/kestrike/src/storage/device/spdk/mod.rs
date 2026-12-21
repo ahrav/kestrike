@@ -19,6 +19,8 @@
 //!   served a notice, which SPDK leaves uncleared, and a list that does not
 //!   spare the namespace, a read that fails and a read still open at the
 //!   deadline end the attach ahead of the qpair. An inspection reads none.
+//!   The install on a withheld attachment reads the list the same way ahead
+//!   of its authority.
 //! - A submit is refused before SPDK sees it at the admission depth, for a
 //!   range past the capacity or the transfer limit, once the driver is
 //!   gone or stopping, and `NotVerified` while no verified arena range is

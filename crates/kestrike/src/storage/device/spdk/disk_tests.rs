@@ -334,7 +334,7 @@ pub(super) fn serve_masked_change(named: &[u32]) {
 
 /// Sets the Namespace Attribute Notices bit of OAES in the scripted controller's Identify data, through the
 /// binding's own field: a driver that attaches to this controller reads the Changed Namespace List behind its
-/// statistics pages, and ahead of its queue pair where it can carry an authority.
+/// statistics pages, ahead of its queue pair where it can carry an authority, and ahead of an install's authority.
 /// A scripted controller advertises no notices until a case calls this, ahead of its attach.
 pub(super) fn advertise_notices() {
     SCRIPT.with_borrow_mut(|script| {

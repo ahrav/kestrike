@@ -152,10 +152,10 @@ pub enum SpdkAttachError {
     /// A Host Identifier command left the host identifier unconfirmed; `HostIdFailure` records the cause.
     HostIdUnconfirmed(HostIdFailure),
     /// The driver's read of the Changed Namespace List, ahead of the I/O queue pair of an attach that can carry an
-    /// authority, did not spare the namespace. The verdict is never
+    /// authority or ahead of the authority of an install, did not spare the namespace. The verdict is never
     /// [`ListVerdict::Spared`]: the list names the namespace or every namespace, the read gave no list, or it was
     /// still open at the deadline of the phase's admin commands. A notice the phase's admin polls served may have
-    /// masked a change of the namespace, so the attach allocates no queue pair.
+    /// masked a change of the namespace, so the attach allocates no queue pair and the install gives no authority.
     ChangedList(ListVerdict),
     /// Attachment requires the recorded address's driver link to resolve to `vfio-pci`.
     KernelBinding,
@@ -916,7 +916,8 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             // the life of every connection this function makes. SPDK leaves the list unread, so a notice stays uncleared,
             // and the NVMe base specification (2.0c, section 5.2) has the controller report an uncleared notice at most
             // once, until a read of the list by the driver's own request clears it: ahead of the qpair of an attach that
-            // can carry an authority (`resolve_notice`) and behind a statistics page (`read_changed_list`).
+            // can carry an authority (`resolve_notice`), ahead of an install's authority (`resolve_list`) and behind a
+            // statistics page (`read_changed_list`).
             opts.disable_read_changed_ns_list_log_page = 1;
             NonNull::new(N::connect(&trid, &opts))
         };
@@ -1024,8 +1025,11 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
     /// controller's readiness; the registration, which must be the one that leased the device, verified, with the
     /// range [`record_range`](Self::record_range) recorded; the controller's identity, the namespace, the geometry
     /// and the limits ([`revalidate`](Self::revalidate)); the Set Features of the pair's extended host identifier
-    /// and the Get Features that confirms it; the second [`revalidate`](Self::revalidate), behind the admin polls
-    /// of those two commands; and the controller's readiness once more, read behind those
+    /// and the Get Features that confirms it; on a controller that advertises Namespace Attribute Notices, the
+    /// driver's read of the Changed Namespace List ([`resolve_list`](Self::resolve_list)), which must spare the
+    /// namespace and which waits inside the admin timeout of that Get Features; the second
+    /// [`revalidate`](Self::revalidate), behind the admin polls
+    /// of those commands; and the controller's readiness once more, read behind those
     /// commands, which a driver that left the running state does not pass. Each of the two readiness samples is the
     /// one the single-reach statement takes: the registers read CC.EN and CSTS.RDY set and CSTS.CFS clear, and the
     /// library's failure flag is clear, on a running driver. The standing connect's readiness sample takes the
@@ -1040,7 +1044,9 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
     /// `Authority(AdmissionError::Binding)` for another entry than `entry` and for an entry whose kind sends no
     /// host identifier, which the withheld attach refuses ahead of its connect, a refusal of
     /// [`revalidate`](Self::revalidate), `HostIdUnconfirmed` with the failure of either Host Identifier command,
-    /// or `HostIdMismatch` for a controller that returns another identifier than the one set; `Controller` for a
+    /// `HostIdMismatch` for a controller that returns another identifier than the one set, or `ChangedList` with
+    /// the verdict of a list read that did not spare the namespace, behind which the driver is gone and, where the
+    /// read is still open, keeps its request until the detach; `Controller` for a
     /// controller whose registers read CC.EN or CSTS.RDY clear or CSTS.CFS set, or whose failure flag is set,
     /// ahead of the two commands or behind the confirming
     /// Get Features, or that left the running state under either command: a controller that fails under the Set
@@ -1086,9 +1092,16 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         if self.state != State::Running {
             return Err(InstallRefusal::Controller);
         }
+        let confirming = Instant::now();
         let held = self.host_id_command(None, timeout).map_err(unconfirmed)?;
         if held != exhid.bytes() {
             return Err(install(SpdkAttachError::HostIdMismatch));
+        }
+        let budget = timeout.saturating_sub(confirming.elapsed());
+        if let Some(verdict) = self.resolve_list(budget)
+            && verdict != ListVerdict::Spared
+        {
+            return Err(install(SpdkAttachError::ChangedList(verdict)));
         }
         self.revalidate(entry, config.queue_depth)
             .map_err(install)?;
@@ -1099,6 +1112,51 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         Ok(own)
     }
 
+    /// Resolves, ahead of an install's authority, a namespace notice that an admin poll may have served with no
+    /// statistics request behind it: a poll of the connect's initialization, or of the install's two Host
+    /// Identifier commands. A notice that names another namespace changes nothing in SPDK's cache, so every
+    /// compare of the cache passes behind it, and while it stands uncleared the controller reports no change of
+    /// the driver's own namespace. The driver reads the Changed Namespace List through its one read
+    /// ([`read_changed_list`](Self::read_changed_list)) and polls the admin queue until the read's verdict stands
+    /// or `budget` has passed, at least once, with the clock read behind each poll. It submits no statistics
+    /// command and no other command. The install calls it behind its Host Identifier commands, which refuse a
+    /// driver whose log-page request is outstanding, so the list read is the driver's one log-page request here.
+    ///
+    /// Returns `None`, with no read issued, where the controller advertises no Namespace Attribute Notices. Under
+    /// every verdict but [`ListVerdict::Spared`] the driver has turned gone, as the statistics road leaves it:
+    /// the use of the connection ends. A read that is still [`ListVerdict::Open`] at the end of the wait, at the
+    /// deadline, under a failed poll or with the controller's loss, stays allocated as [`LogPage::Abandoned`]
+    /// until the controller detached, because SPDK may still write its page or run its callback.
+    fn resolve_list(&mut self, budget: Duration) -> Option<ListVerdict> {
+        let waiting = Instant::now();
+        let mut verdict = self.read_changed_list()?;
+        while verdict == ListVerdict::Open && self.state == State::Running {
+            // An open read is the request `log_page` names as listing, as `read_changed_list` states.
+            let LogPage::Listing(request) = self.log_page else {
+                break;
+            };
+            let ctrlr = self.ctrlr.as_ptr();
+            // SAFETY: the controller is attached and polled only on this thread; admin-poll callbacks reach the
+            // list read's request and the staging cell, and the driver holds no reference into either.
+            let rc = self.outside_poll(|| unsafe { N::process_admin_completions(ctrlr) });
+            if rc < 0 {
+                self.failed(ControllerEvent::Reset, Some(-rc));
+            } else if self.state == State::Running {
+                verdict = self.take_log_page(request).unwrap_or(verdict);
+            }
+            if waiting.elapsed() >= budget {
+                break;
+            }
+        }
+        if verdict == ListVerdict::Open {
+            if self.state == State::Running {
+                self.failed(ControllerEvent::Reset, None);
+            }
+            self.abandon_statistics();
+        }
+        Some(verdict)
+    }
+
     /// Reads the connected controller and its namespace again and holds them to what the attach accepted for
     /// `entry` under `queue_depth`: the serial, model and PCI identity of the recorded identity; the namespace on
     /// the active list, whose Identify capture equals the attach's; the recorded geometry; the limits the
@@ -1106,7 +1164,8 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
     /// its boundary, which the attach kept beside the limits it derived from them. Every read is of SPDK's cache and issues no
     /// device command: the cache changes only where an admin poll served a namespace notice and SPDK's refresh
     /// behind it succeeded, so a change the controller did not notify, or one whose refresh failed, is not seen
-    /// here, as it is not seen by the attach under an authority at its confirmation. The driver then submits through the handle of this lookup.
+    /// here, as it is not seen by the attach under an authority at its confirmation. A change that an uncleared
+    /// notice masked is the list read's to refuse, ahead of this read. The driver then submits through the handle of this lookup.
     ///
     /// # Errors
     ///
@@ -2086,8 +2145,9 @@ impl<N: Native> SpdkDisk<'_, N> {
         None
     }
 
-    /// Reads the Changed Namespace List (log page 04h) by a request of the driver's own, behind a statistics
-    /// page whose polls may have served a Namespace Attribute Changed notice. SPDK's handler leaves the list
+    /// Reads the Changed Namespace List (log page 04h) by a request of the driver's own, where an admin poll may
+    /// have served a Namespace Attribute Changed notice: behind a statistics page, and ahead of the authority of
+    /// an install (`resolve_list`). SPDK's handler leaves the list
     /// unread under the option every connect sets, so the notice stays uncleared and the controller reports no
     /// further one on the connection; this read, which leaves the Retain Asynchronous Event bit clear, clears
     /// it, and a later change of a namespace raises its notice again.
@@ -2366,7 +2426,8 @@ impl<N: Native> SpdkDisk<'_, N> {
     /// a driver that holds a pair or an authority, whichever command is asked. The identifier a driver's pair names
     /// is set once, by the install, and a second set would leave the pair naming an identity the controller no
     /// longer holds; and the command's admin polls can serve a namespace notice, behind which no read of the
-    /// namespace follows here as it follows in the install and behind a statistics poll, so a driver that can
+    /// namespace and of the Changed Namespace List follows here as it follows in the install and behind a
+    /// statistics poll, so a driver that can
     /// submit a command of its pair polls its admin queue through the statistics path alone. Then the
     /// failures of [`host_id_request`]. Behind `Poll` and `Timeout` the request stays allocated until the
     /// controller detached, and every later Host Identifier command of the driver refuses. A command that
@@ -3094,7 +3155,7 @@ unsafe fn admin_wait<N: Native, const LEN: usize>(
 }
 
 /// Submits the driver's read of the Changed Namespace List (log page 04h) with `request` and returns SPDK's
-/// result. It is the one submit of that read, for the statistics road and the attach; the command
+/// result. It is the one submit of that read, for the statistics road, the attach and the install; the command
 /// leaves the Retain Asynchronous Event bit clear, so the controller clears the notice when it serves the read.
 ///
 /// # Safety

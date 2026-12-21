@@ -14,7 +14,7 @@ use super::attach_tests::CONFIG;
 use super::checks::ListVerdict;
 use super::connect::{ConnectError, Unready};
 use super::connect_tests::{bound, reservation_calls};
-use super::disk::{BoundClaim, HostIdFailure, SpdkAttachError, SpdkDisk, attached};
+use super::disk::{BoundClaim, HostIdFailure, SpdkAttachError, SpdkConfig, SpdkDisk, attached};
 use super::disk_tests::{Call, SCRIPT, Scripted, calls, ready_masks};
 use super::withheld::{Handed, Pending, StopCause};
 use crate::bind::authority_tests::{Placement, Setup};
@@ -77,6 +77,15 @@ impl Rig {
         &'l self,
         registration: &mut ArenaRegistration<'_>,
     ) -> Result<Pending<'l, Scripted>, SpdkAttachError> {
+        self.attach_under(registration, CONFIG)
+    }
+
+    /// [`attach`](Self::attach) under `config`, which the install's commands run under as well.
+    fn attach_under<'l>(
+        &'l self,
+        registration: &mut ArenaRegistration<'_>,
+        config: SpdkConfig,
+    ) -> Result<Pending<'l, Scripted>, SpdkAttachError> {
         let claim = self.claim(Some(InstanceMark::of(MARK)))?;
         let inventory = self.setup.lock.mappings().unwrap();
         let host = self.setup.host();
@@ -84,7 +93,7 @@ impl Rig {
             host,
             &self.setup.lock,
             registration,
-            CONFIG,
+            config,
             &inventory,
             (limits(), claim),
         )
@@ -92,7 +101,16 @@ impl Rig {
 
     /// The attach, the registration's map and verify behind it, and the stage's check.
     fn checked<'l>(&'l self, registration: &mut ArenaRegistration<'_>) -> Pending<'l, Scripted> {
-        let mut pending = self.attach(registration).unwrap();
+        self.checked_under(registration, CONFIG)
+    }
+
+    /// [`checked`](Self::checked) with the attach under `config`.
+    fn checked_under<'l>(
+        &'l self,
+        registration: &mut ArenaRegistration<'_>,
+        config: SpdkConfig,
+    ) -> Pending<'l, Scripted> {
+        let mut pending = self.attach_under(registration, config).unwrap();
         registration.map().unwrap();
         registration.verify().unwrap();
         pending.check(registration).unwrap();
@@ -1241,6 +1259,272 @@ fn a_controller_that_advertises_no_namespace_notices_gets_no_list_read_and_serve
     assert_eq!(disk.controller_event(), None);
     assert_eq!(read(&mut disk, reading), Ok(()));
     released(Handed::Driver(disk), registration);
+}
+
+/// The native calls of `log` but the reads of the failure flag, which stand behind each call outside a poll.
+fn commands(log: &[Call]) -> Vec<Call> {
+    let kept = log.iter().filter(|call| **call != Call::Failed);
+    kept.copied().collect()
+}
+
+/// A row of an install's read of the Changed Namespace List: its address, its name, what is scripted behind the
+/// attach, and the verdict the install refuses with, where it refuses.
+type InstallListed = (&'static str, &'static str, fn(), Option<ListVerdict>);
+
+/// An install resolves a namespace notice that its admin polls may have served, by the driver's own read of the
+/// Changed Namespace List behind the confirming Get Features and ahead of its second read of the cache, of its
+/// readiness sample and of the authority, with no statistics request made. The first row is the masked change:
+/// the poll of the Set Features serves a notice that names another namespace, which changes nothing in SPDK's
+/// cache and stands uncleared, and the driver's own namespace then changes. The controller raises no notice for
+/// that change, the cache keeps the accepted sector size, and the install's second read would pass. The list
+/// names the namespace, so the install ends refused and hands the driver back with no authority, no pair and the
+/// medium withheld, gone as the statistics road leaves a driver whose list does not spare its namespace, and no
+/// reservation command was issued. It ends the same way where the list names every namespace, where the
+/// controller fails the read and where SPDK refuses it.
+///
+/// Behind a list that names another namespace alone, and behind an empty one, the install goes on, and its
+/// native calls are those of the same install on a controller that advertises no notices with one submit of the
+/// list and one admin poll behind the confirmation's poll: one admin round trip more.
+#[test]
+fn an_install_resolves_a_notice_of_its_admin_polls_by_the_changed_namespace_list_ahead_of_its_authority()
+ {
+    use super::disk_tests::{advertise_notices, notice_of_at_next_admin_poll, serve_masked_change};
+    use crate::storage::device::ControllerEvent;
+    const INVALID_FIELD: u16 = 0x0002 << 1;
+    let quiet = {
+        let rig = rig("0000:bb:01.0");
+        let mut registration = registration_tests::registered(&rig.env, &rig.arena);
+        let pending = rig.checked(&mut registration);
+        let attached = calls().len();
+        let (disk, _) = pending.install_restart(&registration, rig.local()).unwrap();
+        let log = commands(&calls()[attached..]);
+        released(Handed::Driver(disk), registration);
+        log
+    };
+    assert!(
+        !quiet.contains(&Call::ChangedList),
+        "a controller that advertises no notices gets no read of the list: {quiet:?}"
+    );
+    let rows: [InstallListed; 6] = [
+        (
+            "0000:bb:02.0",
+            "a notice of another namespace, then a masked change of the driver's own",
+            || {
+                SCRIPT.with_borrow_mut(|script| {
+                    script.polling = Some(Box::new(|| serve_masked_change(&[2])));
+                });
+            },
+            Some(ListVerdict::Named),
+        ),
+        (
+            "0000:bb:03.0",
+            "a notice that names every namespace",
+            || notice_of_at_next_admin_poll(&[u32::MAX], |_| {}),
+            Some(ListVerdict::Every),
+        ),
+        (
+            "0000:bb:04.0",
+            "a read the controller fails",
+            || SCRIPT.with_borrow_mut(|script| script.list_status.push_back(INVALID_FIELD)),
+            Some(ListVerdict::Unread),
+        ),
+        (
+            "0000:bb:05.0",
+            "a read SPDK refuses",
+            || SCRIPT.with_borrow_mut(|script| script.list_rc.push_back(-libc::ENOMEM)),
+            Some(ListVerdict::Unread),
+        ),
+        (
+            "0000:bb:06.0",
+            "a notice of another namespace alone",
+            || notice_of_at_next_admin_poll(&[2], |_| {}),
+            None,
+        ),
+        ("0000:bb:07.0", "no notice", || {}, None),
+    ];
+    for (bdf, name, scripted, refusal) in rows {
+        let rig = rig(bdf);
+        advertise_notices();
+        let record = rig.local();
+        let own = record.pair();
+        let mut registration = registration_tests::registered(&rig.env, &rig.arena);
+        let pending = rig.checked(&mut registration);
+        let attached = calls().len();
+        scripted();
+        let installed = pending.install_restart(&registration, record);
+        let log = commands(&calls()[attached..]);
+        let sector =
+            SCRIPT.with_borrow(|script| script.facts.as_ref().map(|facts| facts.sector_size));
+        let lists = log.iter().filter(|call| **call == Call::ChangedList);
+        assert_eq!(lists.count(), 1, "{name}: one read of the list: {log:?}");
+        assert!(
+            !log.contains(&Call::LogPage) && reservation_calls().is_empty(),
+            "{name}: no statistics request and no reservation command: {log:?}"
+        );
+        assert_eq!(sector, Some(512), "{name}: the cache shows no change");
+        match (installed, refusal) {
+            (Err(ConnectError::Unready(disk, Unready::Install(error))), Some(verdict)) => {
+                assert_eq!(error, SpdkAttachError::ChangedList(verdict), "{name}");
+                assert!(disk.medium_withheld() && disk.lost(), "{name}");
+                assert_eq!(
+                    disk.controller_event(),
+                    Some(ControllerEvent::Reset),
+                    "{name}"
+                );
+                assert_eq!(
+                    (disk.authority_pair(), disk.pair(), disk.gates().1),
+                    (None, None, false),
+                    "{name}: no authority and no pair"
+                );
+                released(Handed::Driver(*disk), registration);
+            }
+            (Ok((disk, pair)), None) => {
+                assert_eq!(pair, own, "{name}");
+                let mut expected = quiet.clone();
+                let confirmed = quiet.iter().rposition(|call| *call == Call::Admin);
+                let behind = confirmed.expect("the install polled for its commands") + 1;
+                expected.splice(behind..behind, [Call::ChangedList, Call::Admin]);
+                assert_eq!(log, expected, "{name}: one admin round trip more");
+                released(Handed::Driver(disk), registration);
+            }
+            (installed, refusal) => panic!("{name}: {installed:?} where {refusal:?} stands"),
+        }
+    }
+}
+
+/// A list read that does not answer inside the install's budget ends the install refused with the request kept.
+/// The scripted controller holds the driver's read of the list. The install ends with the verdict of an open
+/// read and hands the driver back gone, with no authority, no pair and the medium withheld, and with no
+/// reservation command issued. The read is still outstanding and its request is not freed: it stays with the
+/// driver until the detach of the hand-back's stop completes it, and the drop behind that detach frees it with
+/// the slots.
+///
+/// The rows: a read still open at the admin deadline; a read under which an admin poll fails, which is gone
+/// with the poll's code; and the budget, where the poll of the confirming Get Features outlasts the admin
+/// timeout, the command completes in it, and the list read, which waits inside the same timeout, is polled once
+/// and no more. A read that took a timeout of its own would be polled until that timeout passed.
+#[test]
+fn an_install_whose_list_read_stays_open_ends_refused_and_keeps_the_request_until_the_detach() {
+    use super::disk_tests::advertise_notices;
+    use super::statistics::StatisticsFailure;
+    const SPENT: Duration = Duration::from_millis(60);
+    /// A row: its address, its name, the admin timeout, what is scripted behind the attach, and the code the
+    /// driver is gone with.
+    type Row = (&'static str, &'static str, u64, fn(), Option<i32>);
+    let rows: [Row; 3] = [
+        (
+            "0000:bb:08.0",
+            "a read still open at the admin deadline",
+            1,
+            || {},
+            None,
+        ),
+        (
+            "0000:bb:09.0",
+            "a failed admin poll under the read",
+            CONFIG.timeout_admin_us,
+            || SCRIPT.with_borrow_mut(|script| script.admin_rc.extend([1, 1, -libc::ENXIO])),
+            Some(libc::ENXIO),
+        ),
+        (
+            "0000:bb:0a.0",
+            "a confirmation that spent the budget",
+            50_000,
+            || {
+                // The next admin poll is the Set Features'; the one behind it is the confirming Get Features'.
+                SCRIPT.with_borrow_mut(|script| {
+                    script.polling = Some(Box::new(|| {
+                        SCRIPT.with_borrow_mut(|script| {
+                            script.polling = Some(Box::new(|| std::thread::sleep(SPENT)));
+                        });
+                    }));
+                });
+            },
+            None,
+        ),
+    ];
+    for (bdf, name, timeout_admin_us, scripted, code) in rows {
+        let rig = rig(bdf);
+        let config = SpdkConfig {
+            timeout_admin_us,
+            ..CONFIG
+        };
+        advertise_notices();
+        let record = rig.local();
+        let mut registration = registration_tests::registered(&rig.env, &rig.arena);
+        let pending = rig.checked_under(&mut registration, config);
+        let attached = calls().len();
+        SCRIPT.with_borrow_mut(|script| script.driver_list_held = true);
+        scripted();
+        let freed = super::disk::FREED.get();
+        let refused = pending
+            .install_restart(&registration, record)
+            .expect_err("the list read stayed open");
+        let log = commands(&calls()[attached..]);
+        let ConnectError::Unready(disk, Unready::Install(error)) = refused else {
+            panic!("{name}: {refused:?}");
+        };
+        let mut disk = *disk;
+        assert_eq!(
+            error,
+            SpdkAttachError::ChangedList(ListVerdict::Open),
+            "{name}"
+        );
+        assert!(disk.medium_withheld() && disk.lost(), "{name}");
+        assert_eq!(
+            (disk.authority_pair(), disk.pair(), disk.gates().1),
+            (None, None, false),
+            "{name}: no authority and no pair"
+        );
+        assert!(
+            !log.contains(&Call::LogPage) && reservation_calls().is_empty(),
+            "{name}: no statistics request and no reservation command: {log:?}"
+        );
+        let listed = log.iter().position(|call| *call == Call::ChangedList);
+        let polled = listed.map_or(&[][..], |at| &log[at + 1..]);
+        assert!(
+            !polled.is_empty() && polled.iter().all(|call| *call == Call::Admin),
+            "{name}: admin polls alone behind the read's submit, and no second read of the cache: {log:?}"
+        );
+        if timeout_admin_us > 1 {
+            assert_eq!(
+                polled.len(),
+                1,
+                "{name}: the list read is polled once: {log:?}"
+            );
+        }
+        let logged = calls().len();
+        let handle = disk.statistics();
+        handle.request();
+        disk.service();
+        assert_eq!(
+            handle.latest().map(|reading| reading.outcome),
+            Some(Err(StatisticsFailure::DeviceGone(code))),
+            "{name}"
+        );
+        assert_eq!(
+            calls().len(),
+            logged,
+            "{name}: a gone driver's statistics request makes no native call"
+        );
+        assert_eq!(
+            (
+                SCRIPT.with_borrow(|script| script.lists.len()),
+                super::disk::FREED.get() - freed
+            ),
+            (1, 0),
+            "{name}: the read is outstanding and nothing of the driver is freed"
+        );
+        released(Handed::Driver(disk), registration);
+        assert_eq!(
+            (
+                SCRIPT.with_borrow(|script| script.lists.len()),
+                super::disk::FREED.get() - freed
+            ),
+            (0, 2),
+            "{name}: the detach completes the read, and the drop frees the slots and the request"
+        );
+    }
 }
 
 /// The withheld attach sends no Host Identifier, and its connect's own polls can serve a namespace notice. On a

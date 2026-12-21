@@ -61,12 +61,19 @@
 //!   registration that leased the controller to be verified with the range the check recorded, and reads the
 //!   controller's identity, the namespace, the geometry and the limits again, which must be the attach's. It sets
 //!   the controller's extended host identifier to the authority's pair by Set Features and confirms it by Get
-//!   Features, then reads identity and namespace once more, since those admin polls can serve a namespace notice,
+//!   Features. Those admin polls, and the connect's before them, can serve a namespace notice, and a notice that
+//!   names another namespace changes nothing in SPDK's cache and, uncleared, keeps the controller from reporting
+//!   a change of the driver's own. So on a controller that advertises Namespace Attribute Notices the install then
+//!   reads the Changed Namespace List by the driver's own request, inside the admin timeout of the confirming
+//!   Get Features, and gives no authority unless the list spares the namespace: a list that names it or every
+//!   namespace, a read that fails and a read still open at that deadline end the install and the use of the
+//!   connection. It then reads identity and namespace once more,
 //!   and the controller's readiness once more. Both readiness reads are the single-reach statement's sample:
 //!   CC.EN and CSTS.RDY set, CSTS.CFS clear and the library's failure flag clear, so a controller that reports a
 //!   fatal status gets no authority. The reads of identity, namespace, geometry and limits are of
 //!   SPDK's cache, as the confirmation of an attach under an authority reads it: a change the controller did not
-//!   notify, or one whose refresh SPDK failed, is not seen.
+//!   notify, or one whose refresh SPDK failed, is not seen; a change that an uncleared notice masked is the list
+//!   read's to refuse.
 //!   Only then does the driver take the authority and the pair, ahead of any reservation command.
 //! - INSTALL-KEEPS-WITHHELD: an installed driver still refuses reads and writes until a gate pass for its own
 //!   pair (`Disk::admit_medium`), as an attach under an authority does. A refused install hands the driver back
@@ -193,7 +200,8 @@ impl<'l, N: Native> Pending<'l, N> {
     /// a state directory whose record does not read (`Authority(AdmissionError::Record)`), for a refusal of the admission
     /// (`OwnerLock::restart_authority`, as `attach_restart` maps it), of the mappings check, of an entry that
     /// differs from the attach's (`Authority(AdmissionError::Binding)`), of the controller's or the namespace's
-    /// second read, or of the host identifier (`HostIdUnconfirmed`, `HostIdMismatch`);
+    /// second read, of the host identifier (`HostIdUnconfirmed`, `HostIdMismatch`), or of the driver's read of
+    /// the Changed Namespace List (`ChangedList`), behind which the driver that comes back is gone;
     /// [`ConnectError::Controller`] for a controller that reads not ready or stopped running;
     /// [`ConnectError::Unready`] with [`Unready::Reservations`] for a registration
     /// that is not the attach's, is
