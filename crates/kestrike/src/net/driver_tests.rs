@@ -3383,6 +3383,20 @@ fn one_client_holds_thirty_two_puts_in_flight_while_a_get_completes_and_each_put
             "no PUT and no get met request pressure or a volume out of read records"
         );
         assert_eq!(scene.begins.len(), width as usize, "one BEGIN a PUT");
+        // Each key reads back as its own object, one get at a time behind the counts above: a PUT that published under another key, or with another PUT's bytes, ends here.
+        for (object, name) in objects.iter().zip(1u8..) {
+            let get = scene.submit(key(name), Request::Get, &[], 30_000_000);
+            let read = scene.end(get, 50_000);
+            assert_eq!(
+                (read.outcome, read.status),
+                (Outcome::Complete, None),
+                "key {name} reads back"
+            );
+            assert!(
+                read.bytes() == object.as_slice(),
+                "key {name} read back other bytes than its object's"
+            );
+        }
         scene.drain();
     });
 }
