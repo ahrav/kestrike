@@ -3498,6 +3498,84 @@ fn a_file_whose_failed_lines_hold_no_state_is_taken_for_its_rows() {
     );
 }
 
+/// A file whose failed page lines hold no `state` names no reading that set the case's latch, and the
+/// reader holds its looks to what needs no failure's text: the case looks only once the latch is set, and
+/// asks no page from there on. Each of the four broken orders of looks and pages is refused at the line
+/// that shows it, where a reader that held no look of such a file to a latch took all four for their rows.
+///
+/// Two of them stand in a file with one failed line, the fixture with both readings at every part and one
+/// reading as a failed line with no state. A look behind a close reading that returned a page: the first
+/// reading is the failed line, at line 2, the open part's close reading holds the lines 3,005 to 3,007 and
+/// a look stands ahead of `read-1`, at line 3,008. A page beside a look: the open part's close reading is
+/// the failed line, at line 3,007, a look stands behind it at line 3,008, and the open reading of `read-1`
+/// returned a page, at line 3,009. The two others need a second look, which stands behind failed lines
+/// alone: in the file whose every reading is one failed line, a part behind a look that holds none, `read`
+/// with its look at line 3,261 taken out, and a look that reads `not ended` behind one that read `ended`,
+/// at that line. The file whose fourth reading is its first failed line holds three pages ahead of its
+/// first look and is taken, as it was.
+#[test]
+fn a_file_whose_failed_lines_hold_no_state_holds_its_looks_to_the_case_s_order() {
+    let plain = samples(Which::Volume, 3);
+    let look = |at_us: u64, command: &str| {
+        format!("{{\"page_look\":{{\"at_us\":{at_us},\"command\":\"{command}\"}}}}\n")
+    };
+    let status = "the page command completed with the status word 0x0004";
+    let held = paged(&plain);
+    let third = page_lines("open", (6_021_004, 6_021_005, 3));
+    let looked = held.replacen(&third, &format!("{}{third}", look(6_021_003, "ended")), 1);
+    assert_ne!(looked, held);
+    let one = |at: &str, stamps: (u64, u64, u64)| {
+        let failed = unstated(&failed_line(at, "failed", status));
+        let file = looked.replacen(&page_lines(at, stamps), &failed, 1);
+        assert_eq!(file.matches("\"failed\"").count(), 1);
+        file
+    };
+    let late = overdue();
+    let quiet = |words| unstated(&silent(&late, ("unanswered", LATE), words));
+    let older = quiet(["not ended", "ended", "ended", "ended"]);
+    assert_eq!(
+        line(&older, 3261),
+        look(8_021_017, "ended").trim_end(),
+        "the look of the part read"
+    );
+    let files = [
+        (
+            one("open", (994, 995, 1)),
+            3008,
+            "the part read-1 holds a look behind a close reading that returned a page, and the raw volume case looks only behind a reading that did not return or came out of sequence, behind which it asks no page",
+        ),
+        (
+            one("close", (6_021_001, 6_021_002, 2)),
+            3009,
+            "the open reading of the part read-1 returned a page behind a reading that did not return or came out of sequence, where the raw volume case asks no page",
+        ),
+        (
+            older.replacen(&look(8_021_017, "ended"), "", 1),
+            3261,
+            "the part read holds no look, and a reading before it did not return or came out of sequence",
+        ),
+        (
+            quiet(["ended", "not ended", "ended", "ended"]),
+            3261,
+            "the part read holds a look that reads not ended, and a look before it read ended",
+        ),
+    ];
+    // The four are judged together, so a reader that takes one of them shows which.
+    let refused = files.iter().map(|(file, ..)| admitted(file).err());
+    let expected = files
+        .iter()
+        .map(|(_, at, reason)| Some((*at, (*reason).to_owned())));
+    assert_eq!(
+        refused.collect::<Vec<_>>(),
+        expected.collect::<Vec<_>>(),
+        "a look behind a page, a page behind a look, a part with no look and a look that reads not ended"
+    );
+    let stray = "the reading came out of sequence, as number 7 behind number 5";
+    let later = ["not ended", "not ended", "ended"];
+    let middle = unstated(&silent_from(&plain, 3, ("out-of-sequence", stray), &later));
+    assert!(read(Which::Volume, &middle).unwrap().stateless());
+}
+
 /// The reader holds each page line to its form and the stamps of a part's page lines to the case's order.
 /// Each file is the fixture with both readings at every part, changed in one place: in the lines 2 to 4, the
 /// open part's open reading, asked at 994 and returned at 995 ahead of the part's begin at 1,000; in its

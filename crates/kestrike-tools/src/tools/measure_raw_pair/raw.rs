@@ -92,8 +92,12 @@
 //!   state: a file that does is refused at the reading and is not read on as behind another failure, whether
 //!   a part's lines stand behind the reading or it is the file's last line. A file whose failed lines hold no
 //!   `state`, `{"page":AT,"failed":REASON}`, is one the case wrote ahead of that member. The reader takes it
-//!   for its rows and holds its page lines to their form and their stamps to that order, and it reads no
-//!   reading and no look from it: each reading of such a file is stated as [`STATELESS`], and
+//!   for its rows and holds its page lines to their form and their stamps to that order. No line of such a
+//!   file names the reading that set the latch, so the reader holds its looks to what needs no failure's
+//!   text: the case looks only once the latch is set, so a look behind a close reading that returned a page
+//!   is refused, and from the file's first look on each later part holds its look, no look reads
+//!   `not ended` behind one that read `ended`, and no reading returns a page. The reader reads no
+//!   reading and no look from such a file: each reading of it is stated as [`STATELESS`], and
 //!   [`Raw::stateless`] names the file. A file that holds failed lines of both forms is refused, and a line
 //!   out of form refuses a file of either. The reader compares no two readings: a pair's counters, sequence
 //!   numbers and bins are stated as the case
@@ -953,13 +957,16 @@ fn head(which: Which, header: &Value, workload: &Workload) -> Result<Head, Strin
 }
 
 /// What the page lines read so far leave of the raw volume case's latch. The reader holds it by the `state`
-/// of each failed line and by no word of its reason.
+/// of each failed line and by no word of its reason, and in a file whose failed lines hold no `state` by
+/// its looks alone.
 #[derive(Clone, Copy, Debug, Default)]
 struct Latch {
     /// Whether the file's failed page lines hold a `state`, from the first of them on: a file states it at
     /// each failed line or at none.
     stated: Option<bool>,
-    /// A reading did not return or came out of sequence: from there on the case asks no page.
+    /// A reading did not return or came out of sequence: from there on the case asks no page. A failed
+    /// line's `state` says so, and in a file whose failed lines hold none the first look, which the case
+    /// writes behind such a reading alone.
     silent: bool,
     /// A look behind that reading read `ended`.
     ended: bool,
@@ -1179,7 +1186,8 @@ impl<R: BufRead> Opened<R> {
         // The line a look stands at, where the part holds one: the line read last.
         let looked_at = self.lines.at;
         if paged {
-            self.looked(name, look)?;
+            let returned = behind.is_some_and(|pages| pages.close.is_ok());
+            self.looked(name, look, returned)?;
         }
         let opened = match paged {
             true => Some(self.paged(name, "open")?),
@@ -1313,15 +1321,25 @@ impl<R: BufRead> Opened<R> {
     }
 
     /// Holds the look of the part `name`, or the lack of one, to the case's latch and takes what the look
-    /// read into it. A file whose failed page lines hold no `state` gives no latch to hold a look to.
+    /// read into it. `returned` says whether the reading behind the look, the close reading of the part
+    /// before, returned a page. A file whose failed page lines hold no `state` names no reading that set
+    /// the latch, and its looks are held to what needs no failure's text: the case looks only once the
+    /// latch is set, so the close reading behind a look gave no page, and a look there sets the latch for
+    /// the arms below and for each reading from its part on.
     ///
     /// # Errors
     ///
     /// A part with no look behind a reading that did not return or came out of sequence, a part with a look
-    /// and no such reading before it, and a look that reads `not ended` behind one that read `ended`.
-    fn looked(&mut self, name: &str, look: Option<Look>) -> Result<(), Refused> {
-        if self.latch.stated == Some(false) {
-            return Ok(());
+    /// and no such reading before it, a look that reads `not ended` behind one that read `ended`, and, in a
+    /// file whose failed page lines hold no `state`, a look behind a close reading that returned a page.
+    fn looked(&mut self, name: &str, look: Option<Look>, returned: bool) -> Result<(), Refused> {
+        if self.latch.stated == Some(false) && look.is_some() {
+            if returned {
+                return Err(self.lines.refused(format!(
+                    "the part {name} holds a look behind a close reading that returned a page, and the raw volume case looks only behind a reading that did not return or came out of sequence, behind which it asks no page"
+                )));
+            }
+            self.latch.silent = true;
         }
         let fault = match look {
             None if self.latch.silent => {

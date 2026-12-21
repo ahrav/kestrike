@@ -231,7 +231,10 @@ and writes no line of that part, so lines refuses a file that holds that state a
 it. It
 compares no two readings. A file whose failed lines hold no state, as the case wrote them ahead of that
 member, is taken for its rows: lines holds its page lines to their form and reads no reading and no look
-from it, and a file that holds failed lines of both forms is refused.
+from it, and a file that holds failed lines of both forms is refused. No line of such a file names the
+reading behind which the case asked no further page, so lines holds its looks to what needs no state: it
+refuses a look behind a close reading that returned a page and, from the file's first look on, a later part
+with no look, a look that reads not ended behind one that read ended and a reading that returned a page.
 The wire's file holds no page line.
 --record FILE creates FILE, which holds no entry, with the mode 0644 at most, so that no group and no other
 account is given write on it whatever the umask, and with one JSON object: both headers and, for each part and
