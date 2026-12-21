@@ -808,8 +808,13 @@ fn return_held(
 /// run, so the check catches an overfull extent that spare capacity in an
 /// adjoining extent of the same run would conceal.
 ///
-/// Returns the units returned, those of them that rejoined the free set
-/// and the visits counted.
+/// A slot whose word held the failed-write mark, `failed`, lists one extent
+/// at most here: the mark follows a submitted write, a reservation with a
+/// submitted write refuses its rollback, and service returns a sequence of
+/// two or more extents one a visit through [`return_last`]. The hold set
+/// takes that extent while it has room, and the free set takes it
+/// otherwise. Returns the units returned, those of them that rejoined the
+/// free set and the visits counted.
 #[cold]
 #[inline(never)]
 fn return_sequence(
@@ -820,11 +825,15 @@ fn return_sequence(
     tail: u16,
     (phase, failed): (HeldPhase, bool),
 ) -> (u32, u32, usize) {
-    let (mut units, mut freed, mut visits, mut holding) = (0, 0, 0, failed);
+    let (mut units, mut freed, mut visits) = (0, 0, 0);
     // The run of adjoining popped extents not yet returned: its first and
     // end units and its payload bytes.
     let mut run: Option<(u64, u64, usize)> = None;
     let mut prefix = arena.open(block, owner, count).expect(SEQUENCE_REFUSED);
+    debug_assert!(
+        !failed || prefix.len() <= 1,
+        "a final return of a marked slot whose sequence lists two or more extents"
+    );
     while let Some((index, locator)) = prefix.pop() {
         let payload = pool.extent_payload(locator, (index + 1 == count).then_some(tail));
         let (start, end) = (
@@ -839,15 +848,9 @@ fn return_sequence(
             payload <= locator.len_units() as usize * IO_UNIT,
             "{EXTENT_REFUSED}"
         );
-        if holding {
-            if let Some(held) = hold_extent(&mut extents, locator, phase, payload) {
-                visits += held;
-                if let Some(other) = run.take() {
-                    visits += release_run(&mut extents, other, phase);
-                }
-                continue;
-            }
-            holding = false;
+        if failed && let Some(taken) = hold_extent(&mut extents, locator, phase, payload) {
+            visits += taken;
+            continue;
         }
         freed += locator.len_units();
         run = match run {
