@@ -274,3 +274,76 @@ pub(crate) fn scripted_split_over(
     let _split = Split::on();
     super::outstanding_tests::scripted_silent_over(address, registration, polls, grant)
 }
+
+/// Each row records a target's largest transfer (bytes) and boundary (sectors), a read's byte offset and length,
+/// and the read's command count and held request count on the pinned driver. Each boundary is a power of two.
+const BOUNDED: [(u32, u32, u64, u64, u32, u32); 8] = [
+    (131_072, 64, 4096, 131_072, 5, 6),
+    (131_072, 64, 0, 262_144, 8, 9),
+    (131_072, 64, 4096, 262_144, 9, 10),
+    (131_072, 256, 0, 262_144, 2, 3),
+    (131_072, 256, 4096, 262_144, 3, 4),
+    (65_536, 64, 4096, 262_144, 9, 10),
+    (262_144, 64, 4096, 262_144, 9, 10),
+    (262_144, 512, 4096, 262_144, 2, 3),
+];
+
+/// Each row has the fields of a [`BOUNDED`] row, recorded at a boundary of 100, 255 or 24 sectors.
+const MASKED: [(u32, u32, u64, u64, u32, u32); 6] = [
+    (131_072, 100, 16_384, 118_784, 17, 18),
+    (131_072, 100, 16_384, 249_856, 33, 34),
+    (262_144, 100, 16_384, 249_856, 33, 34),
+    (262_144, 255, 4096, 262_144, 5, 6),
+    (131_072, 24, 8192, 126_976, 17, 18),
+    (65_536, 100, 16_384, 53_248, 9, 10),
+];
+
+fn read_by_the_rule((grant, boundary, start, len, runs, requests): (u32, u32, u64, u64, u32, u32)) {
+    assert_eq!(
+        cut(
+            start / SECTOR,
+            len / SECTOR,
+            u64::from(grant) / SECTOR,
+            u64::from(boundary)
+        ),
+        (runs, requests),
+        "grant {grant}, boundary {boundary} sectors, {len} bytes at {start}"
+    );
+}
+
+#[test]
+fn the_cut_rule_and_the_bounds_read_the_pinned_driver_s_counts_at_a_power_of_two_boundary() {
+    for row in BOUNDED {
+        read_by_the_rule(row);
+        let (grant, boundary, _, len, runs, requests) = row;
+        let transfer = u32::try_from(len).unwrap();
+        let (trackers, pool) = children(transfer, grant, u64::from(boundary) * SECTOR);
+        assert!(
+            runs <= trackers && requests <= pool,
+            "grant {grant}, boundary {boundary} sectors, {len} bytes: {trackers} trackers and {pool} requests"
+        );
+    }
+}
+
+#[test]
+fn a_boundary_that_is_no_power_of_two_held_more_runs_and_requests_than_limits_reserve() {
+    for row in MASKED {
+        read_by_the_rule(row);
+        let (grant, boundary, _, len, runs, requests) = row;
+        let cut_at = grant.min(MAX_COMMAND) / IO_UNIT as u32 * IO_UNIT as u32;
+        if len > u64::from(cut_at) {
+            continue;
+        }
+        let limits = facts(grant, boundary, 256).limits(1000).unwrap();
+        assert_eq!(limits.transfer, cut_at);
+        let (trackers, pool) = children(cut_at, grant, u64::from(boundary) * SECTOR);
+        assert_eq!(
+            (limits.depth, limits.io_queue_requests),
+            (192 / trackers, 192 / trackers * pool)
+        );
+        assert!(
+            runs > trackers && requests > pool,
+            "grant {grant}, boundary {boundary} sectors, {len} bytes: {runs} runs and {requests} requests against the {trackers} and {pool} reserved"
+        );
+    }
+}
