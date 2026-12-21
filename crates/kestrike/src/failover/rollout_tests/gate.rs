@@ -664,7 +664,8 @@ fn checkpoint_builds(current: FormatSet) -> (FormatSet, FormatSet) {
 }
 
 #[test]
-fn a_reader_of_both_checkpoint_forms_is_admitted_beside_form_0_builds_and_a_form_1_writer_is_not() {
+fn a_reader_of_both_checkpoint_forms_is_admitted_beside_form_0_builds_and_a_writer_of_family_version_2_is_not()
+ {
     let current = FormatSet::current();
     let forms = Family::CheckpointUnit;
     let versions = current.versions(forms);
@@ -679,31 +680,49 @@ fn a_reader_of_both_checkpoint_forms_is_admitted_beside_form_0_builds_and_a_form
             Ok(()),
         ),
         (
-            "a writer of form 1 over this build",
+            "a writer of family version 2 over this build",
             current,
             writer,
             Err(FormatRefusal::PresentReads(forms)),
         ),
         (
-            "a writer of form 1 rolled back to this build",
+            "a writer of family version 2 rolled back to this build",
             writer,
             current,
             Err(FormatRefusal::TargetReads(forms)),
         ),
         (
-            "a writer of form 1 over a build of form 0",
+            "a writer of family version 2 over a build of form 0",
             form_0,
             writer,
             Err(FormatRefusal::PresentReads(forms)),
         ),
         (
-            "a writer of form 1 rolled back to a build of form 0",
+            "a writer of family version 2 rolled back to a build of form 0",
             writer,
             form_0,
             Err(FormatRefusal::TargetReads(forms)),
         ),
     ] {
         assert_eq!(compatible(&present, &target), expected, "{what}");
+    }
+}
+
+#[test]
+fn a_peer_that_writes_family_version_1_is_admitted_beside_this_build_in_both_orders() {
+    let current = FormatSet::current();
+    let forms = Family::CheckpointUnit;
+    assert_eq!(current.versions(forms).reads, (0, 1));
+    let peer = Versions {
+        reads: (0, 1),
+        writes: (1, 1),
+    };
+    let peer = with_row(current, forms, peer);
+    for (what, present, target) in [
+        ("the peer over this build", current, peer),
+        ("the peer rolled back to this build", peer, current),
+    ] {
+        assert_eq!(compatible(&present, &target), Ok(()), "{what}");
     }
 }
 
@@ -760,7 +779,7 @@ fn the_watermark_bridge_is_admitted_beside_format_2_alone_and_beside_the_writer_
 }
 
 #[test]
-fn a_rollout_onto_this_build_and_its_rollback_are_admitted_beside_a_form_0_build_and_a_form_1_writer_is_refused()
+fn a_rollout_onto_this_build_and_its_rollback_are_admitted_beside_a_form_0_build_and_a_writer_of_family_version_2_is_refused()
  {
     let current = FormatSet::current();
     let (form_0, writer) = checkpoint_builds(current);
@@ -769,28 +788,28 @@ fn a_rollout_onto_this_build_and_its_rollback_are_admitted_beside_a_form_0_build
         ("onto this build", false, form_0, current, ok),
         ("back from this build", true, current, form_0, ok),
         (
-            "onto a writer of form 1 over a build of form 0",
+            "onto a writer of family version 2 over a build of form 0",
             false,
             form_0,
             writer,
             no,
         ),
         (
-            "back from a writer of form 1 to a build of form 0",
+            "back from a writer of family version 2 to a build of form 0",
             true,
             writer,
             form_0,
             no,
         ),
         (
-            "onto a writer of form 1 over this build",
+            "onto a writer of family version 2 over this build",
             false,
             current,
             writer,
             no,
         ),
         (
-            "back from a writer of form 1 to this build",
+            "back from a writer of family version 2 to this build",
             true,
             writer,
             current,
