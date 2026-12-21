@@ -4216,6 +4216,77 @@ fn a_reset_over_a_store_with_no_shard_record_refuses_a_plan_that_removes_a_first
     plan_refused("reset-plan-mode", closed, page, unsent);
 }
 
+#[test]
+fn a_reset_over_a_store_with_no_shard_record_refuses_a_plan_that_removes_a_staged_watermark_the_open_keeps()
+ {
+    let kept = ("kept the staging entry \"watermark.tmp\"", false);
+    let cut = |state: &Path, store: &Path| {
+        fs::write(state.join("authority"), b"a local record").unwrap();
+        let stage = store.join("watermark.tmp");
+        staged(&stage, b"a cut watermark");
+        stage
+    };
+    plan_refused(
+        "reset-plan-staged",
+        cut,
+        "the staging entry \"watermark.tmp\"",
+        kept,
+    );
+}
+
+#[test]
+fn a_reset_s_look_at_a_marked_staged_watermark_beside_the_live_log_writes_and_removes_nothing() {
+    use crate::bind::record_step::{SCRIPT, Script};
+    let marked = include_bytes!("../storage/store/fixtures/watermark-v2.marks");
+    let (state, mut lock) = shardless("reset-plan-unwritten");
+    let store = state.join(STORE_DIR);
+    fs::write(state.join("authority"), b"a local record").unwrap();
+    plant_first_page(&store, &[0xff; 64], 0o600);
+    staged(&store.join("watermark.tmp"), marked);
+    let live = fs::File::options()
+        .write(true)
+        .open(store.join("watermark"))
+        .unwrap();
+    let past = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(86_400);
+    live.set_modified(past).unwrap();
+    let stood = [names(&store), names(&state)];
+    SCRIPT.set(Some(Script {
+        outcomes: Vec::new(),
+        reached: Vec::new(),
+        observe: Box::new(|_| {}),
+    }));
+    let ended = emptied(&mut lock, &[]);
+    let script = SCRIPT.take().expect("the script this case set");
+    let changing = |step: &RecordStep| {
+        matches!(
+            step,
+            RecordStep::Write | RecordStep::FileSync | RecordStep::Unlink
+        )
+    };
+    let changed: Vec<RecordStep> = (script.reached.into_iter())
+        .map(|(step, _)| step)
+        .filter(changing)
+        .collect();
+    let unwritten = live.metadata().unwrap().modified().unwrap() == past;
+    let stands = [names(&store), names(&state)];
+    let stage = fs::read(store.join("watermark.tmp")).unwrap();
+    drop(lock);
+    remove(&state);
+    let ended = ended.unwrap_err();
+    assert!(
+        ended.contains("the staging entry \"watermark.tmp\"")
+            && ended.contains("so nothing is removed"),
+        "{ended}"
+    );
+    assert_eq!(
+        (changed, unwritten),
+        (Vec::new(), true),
+        "(the write, sync and unlink steps the look reached, the live log's file is unwritten)"
+    );
+    assert_eq!(stands, stood, "every entry stands");
+    assert_eq!(stage, marked, "the stage holds its bytes");
+}
+
 /// The control: a complete empty first page of the owner's mode 0600 beside an unmarked watermark and no
 /// shard record, the store a first run leaves when it stops between its first page and its shard record. The
 /// next open takes that store, so no refusal rests on the page: a reset over it is no refused plan, a reset

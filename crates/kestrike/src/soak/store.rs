@@ -1690,6 +1690,7 @@ fn reset_order(
 /// - an entry the plan removes is the watermark's file under a second name, whatever the watermark holds:
 ///   an entry of `stored`, the store directory's listed names with the device and inode of each, other than
 ///   the one under the watermark's exact name, or one of `recorded`, the local records with theirs;
+/// - or the watermark passes its own checks and `stored` lists `watermark.tmp`;
 /// - or the watermark keeps no refusal of its own, since none stands or the one that stands has no name
 ///   beside its own, loads and holds no mark of the shard, and the first coverage page is one the create
 ///   refuses.
@@ -1731,7 +1732,7 @@ fn unguarded(
     // plan removes, a file that does not load, or the absent shard's mark.
     let kept = watermark.is_some_and(|_| {
         let linked = std::fs::symlink_metadata(store.dir.at("watermark"));
-        let loaded = HeldLog::in_dir(&store.dir).and_then(|log| log.load());
+        let loaded = FileLog::new(store.dir.at("watermark")).and_then(|log| log.load());
         linked.is_ok_and(|watermark| watermark.nlink() > 1)
             || match loaded {
                 Ok(mark) => mark.shard_mark(shard).is_some(),
@@ -1740,6 +1741,13 @@ fn unguarded(
     });
     if kept {
         return Ok(());
+    }
+    let staged = (stored.0.iter())
+        .find(|name| staged_record(name.as_bytes()) == Some(b"watermark".as_slice()));
+    if let Some(staged) = staged {
+        return Err(format!(
+            "soak store: with no shard record the next open refuses this store for the staging entry {staged:?} where its sweep keeps it, and the watermark keeps no refusal of its own; {stopped}: move that entry aside, as RB-bind-volume step 3 states, and run the reset again"
+        ));
     }
     let path = store.path(&Key::Page(shard, 0));
     let refused = match store.load(&path) {
