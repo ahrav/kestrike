@@ -326,9 +326,54 @@
     },
     "kestrike": {
       "required": {
+        "cell_unit": {
+          "modules": [
+            "storage::device::spdk::hardware_tests::batch",
+            "storage::device::spdk::hardware_tests::cell",
+            "storage::device::spdk::hardware_tests::gated"
+          ],
+          "tests": [
+            "storage::device::spdk::hardware_tests::cell::binding::forward_tests::a_clean_stop_whose_last_run_lands_in_the_pick_that_latches_the_loss_leaves_no_owner_file",
+            "storage::device::spdk::hardware_tests::cell::binding::forward_tests::the_capped_driver_and_its_table_read_the_loss_the_inner_driver_latches",
+            "storage::device::spdk::hardware_tests::cell::owner_tests::a_clean_stop_cut_inside_a_joined_run_leaves_no_owner_file_and_the_next_open_is_cold",
+            "storage::device::spdk::hardware_tests::cell::owner_tests::a_clean_stop_writes_ceil_units_over_the_run_and_the_warm_open_installs_the_same_entries",
+            "storage::device::spdk::hardware_tests::cell::shape_tests::a_record_s_optional_write_join_reaches_the_plan_and_the_attach_check_and_an_absent_one_reads_zero",
+            "storage::device::spdk::hardware_tests::gated::commands_tests::a_coverage_write_that_drops_the_first_of_two_invalidations_on_one_page_reads_check_2",
+            "storage::device::spdk::hardware_tests::gated::commands_tests::a_hit_s_bytes_take_the_issued_version_they_equal_and_bytes_of_none_read_check_1",
+            "storage::device::spdk::hardware_tests::gated::commands_tests::a_killed_owner_s_next_start_in_a_second_boot_opens_warm_and_the_checker_passes",
+            "storage::device::spdk::hardware_tests::gated::commands_tests::check_takes_the_named_checkpoint_from_the_gated_start_s_record_of_the_judged_ordinal",
+            "storage::device::spdk::hardware_tests::gated::commands_tests::the_arm_word_event_or_unset_keeps_the_event_s_rule_control_keeps_the_event_and_another_word_is_refused",
+            "storage::device::spdk::hardware_tests::gated::hold_tests::an_arming_that_ends_with_no_hold_leaves_its_line_and_no_trip_record",
+            "storage::device::spdk::hardware_tests::gated::hold_tests::each_state_holds_its_own_write_among_a_tenure_s_writes",
+            "storage::device::spdk::hardware_tests::gated::hold_tests::the_recording_wrapper_forwards_its_simulated_device_s_loss_and_word",
+            "storage::device::spdk::hardware_tests::gated::hold_tests::the_unwinding_double_keeps_the_default_loss_answers",
+            "storage::device::spdk::hardware_tests::gated::reading_tests::a_completed_write_under_a_write_with_no_seen_terminal_reads_back_whole_as_either_and_as_no_third",
+            "storage::device::spdk::hardware_tests::gated::reading_tests::a_longer_write_and_two_writes_with_no_seen_terminal_are_judged_at_each_settled_piece_alone",
+            "storage::device::spdk::hardware_tests::gated::reading_tests::a_node_that_is_not_the_volume_s_or_gives_no_read_leaves_the_reading_unread_and_owed",
+            "storage::device::spdk::hardware_tests::gated::reading_tests::a_piece_that_read_with_other_bytes_stays_failed_past_a_refused_read_and_past_the_wait_s_end",
+            "storage::device::spdk::hardware_tests::gated::reading_tests::a_planted_lost_completed_write_and_a_short_read_each_read_check_completed_write",
+            "storage::device::spdk::hardware_tests::gated::reading_tests::a_reading_that_is_missing_foreign_or_unreadable_reads_check_reading_and_never_passes",
+            "storage::device::spdk::hardware_tests::gated::reading_tests::a_refused_kernel_read_takes_the_road_through_the_driver_the_owner_attached",
+            "storage::device::spdk::hardware_tests::gated::reading_tests::a_report_passes_only_its_own_start_with_every_settled_piece_read_back",
+            "storage::device::spdk::hardware_tests::gated::reading_tests::a_report_stands_only_behind_its_file_s_sync_and_a_reading_that_cannot_sync_leaves_none",
+            "storage::device::spdk::hardware_tests::gated::reading_tests::a_skipped_hold_leaves_no_trip_record_and_reads_check_held_unit",
+            "storage::device::spdk::hardware_tests::gated::reading_tests::a_trip_record_is_taken_only_as_the_hold_the_writes_record_states_last",
+            "storage::device::spdk::hardware_tests::gated::reading_tests::a_unit_of_two_pieces_passes_only_where_each_piece_reads_as_its_hold_requires",
+            "storage::device::spdk::hardware_tests::gated::reading_tests::a_write_with_no_recorded_terminal_is_compared_whole_only_where_the_profile_qualifies_it",
+            "storage::device::spdk::hardware_tests::gated::reading_tests::behind_a_killed_tenure_the_next_start_reads_each_settled_piece_back_and_check_passes",
+            "storage::device::spdk::hardware_tests::gated::reading_tests::each_cycle_held_in_its_first_start_runs_through_its_second_start_and_the_check",
+            "storage::device::spdk::hardware_tests::gated::reading_tests::each_state_holds_its_write_behind_its_trip_record_and_reads_as_its_hold_requires",
+            "storage::device::spdk::hardware_tests::gated::reading_tests::the_check_judges_the_directory_and_the_start_it_held_ahead_of_the_cell_s_check",
+            "storage::device::spdk::hardware_tests::gated::reading_tests::the_replay_settles_a_piece_by_the_last_write_that_completed_whole_over_it",
+            "storage::device::spdk::hardware_tests::gated::relay_tests::a_relay_over_a_driver_whose_word_behind_the_fault_no_loss_sets_fails_the_loss_pairing",
+            "storage::device::spdk::hardware_tests::gated::relay_tests::the_relay_s_word_reads_the_loss_of_the_driver_it_samples",
+            "storage::device::spdk::hardware_tests::gated::relay_tests::the_sampling_wrapper_forwards_its_simulated_device_s_loss_and_word"
+          ]
+        },
         "failover_unit": {
           "modules": [
-            "failover"
+            "failover",
+            "host"
           ],
           "tests": [
             "failover::add_spare_tests::an_unused_volume_whose_record_names_another_shard_or_none_is_refused_foreign_with_no_shard_write",
@@ -4817,7 +4862,6 @@
             "storage::device::spdk::disk_tests::commands_are_refused_until_the_canary_passes",
             "storage::device::spdk::disk_tests::drained_reads_true_only_for_a_healthy_poll_below_its_effective_budget_that_delivers_everything",
             "storage::device::spdk::disk_tests::the_scripted_driver_s_word_reads_the_loss_a_refused_submit_latches_behind_its_stop",
-            "storage::device::spdk::hardware_tests::cell::shape_tests::a_record_s_optional_write_join_reaches_the_plan_and_the_attach_check_and_an_absent_one_reads_zero",
             "storage::device::spdk::outstanding_tests::a_report_only_timeout_retains_every_command_and_bounds_admission",
             "storage::device::spdk::outstanding_tests::a_rewritten_status_reaches_the_failed_terminal_unchanged",
             "storage::device::spdk::reach_tests::a_fatal_status_or_a_set_failure_flag_beside_enable_and_ready_leaves_no_statement_no_fence_and_no_admission",
@@ -6255,6 +6299,7 @@
       "targets": [
         "bind_cli",
         "bind_kind",
+        "cell_unit",
         "client_cli",
         "doc:kestrike",
         "failover_unit",
@@ -6275,7 +6320,8 @@
         "kestrike",
         "net_unit",
         "failover_unit",
-        "storage_unit"
+        "storage_unit",
+        "cell_unit"
       ]
     },
     "kestrike-aws": {
