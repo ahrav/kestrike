@@ -146,8 +146,14 @@
 //! `{"page_read_latency":[[LOWER_US,UPPER_US,COUNT],...]}` and `{"page_write_latency":[...]}`, the bins of the
 //! page's two histograms in the page's order. The page's queue length is written nowhere. A page of 64 bins of
 //! the longest figures gives no line above 4,096 bytes, the longest line the tool's reader takes. A reading
-//! that gave no page is the one line `{"page":AT,"failed":REASON}`, its reason in words. Behind a reading that
-//! did not return, one line stands ahead of each later part's open reading,
+//! that gave no page is the one line `{"page":AT,"state":STATE,"failed":REASON}`: its state, one word of a
+//! closed set, and its reason in words. The states are `unanswered`, a reading that did not return inside
+//! [`PAGE_BOUND_US`]; `out-of-sequence`, one the driver published under another number than the next;
+//! `unasked`, each reading behind either of those two; `lost`, a reading the driver answered with the loss
+//! of its device; and `failed`, every other failure, behind which the run goes on. The tool's reader tells
+//! the states by that member and by no word of the reason. The run ends at a reading that finds the device
+//! lost, with neither reading of that part written, so a file the case completed holds no `lost`. Behind a
+//! reading that did not return, one line stands ahead of each later part's open reading,
 //! `{"page_look":{"at_us":N,"command":WORD}}`: the clock behind the look, and `ended` or `not ended`. The
 //! header and each part's lines are handed to the file and synced to
 //! its device before the next part begins, so no part is timed while the samples file's own bytes are written
@@ -837,15 +843,17 @@ struct Pages {
     silent: Option<u64>,
 }
 
-/// PAGE: the one line of a reading that gave no page, `at` a part's `open` or `close`, with its reason in words.
-/// A reason holds no character a JSON text escapes.
-fn pageless(at: &str, reason: &str) -> String {
-    format!("{{\"page\":\"{at}\",\"failed\":\"{reason}\"}}\n")
+/// PAGE: the one line of a reading that gave no page, `at` a part's `open` or `close`, with its `state`, one
+/// word of the closed set the module's text gives, and its reason in words. A reason holds no character a
+/// JSON text escapes.
+fn pageless(at: &str, state: &str, reason: &str) -> String {
+    format!("{{\"page\":\"{at}\",\"state\":\"{state}\",\"failed\":\"{reason}\"}}\n")
 }
 
-/// PAGE: why a reading the driver published holds no page, in words.
-fn unread(failure: StatisticsFailure) -> String {
-    match failure {
+/// PAGE: the state of a reading the driver published with no page, and why it holds none, in words: `lost`
+/// where the driver's reason is its lost device, and `failed` for every other failure.
+fn unread(failure: StatisticsFailure) -> (&'static str, String) {
+    let reason = match failure {
         StatisticsFailure::Refused(code) => {
             format!("the driver's submit of the page command was refused with the code {code}")
         }
@@ -862,7 +870,12 @@ fn unread(failure: StatisticsFailure) -> String {
         StatisticsFailure::DeviceGone(Some(code)) => {
             format!("the driver's device is gone with the code {code}")
         }
-    }
+    };
+    let state = match failure {
+        StatisticsFailure::DeviceGone(_) => "lost",
+        _ => "failed",
+    };
+    (state, reason)
 }
 
 /// PAGE: the three lines of a reading that returned `page`, `at` a part's `open` or `close`: the counters with
@@ -1462,7 +1475,7 @@ impl<D: Disk> Rig<'_, '_, D> {
                 lines =
                     format!("{{\"page_look\":{{\"at_us\":{at_us},\"command\":\"{command}\"}}}}\n");
             }
-            lines.push_str(&pageless(at, UNASKED));
+            lines.push_str(&pageless(at, "unasked", UNASKED));
             return lines;
         }
         let before = published(pages);
@@ -1475,6 +1488,7 @@ impl<D: Disk> Rig<'_, '_, D> {
                 pages.silent = Some(before);
                 return pageless(
                     at,
+                    "unanswered",
                     &format!(
                         "the reading asked at {asked_us} did not return inside {PAGE_BOUND_US} microseconds"
                     ),
@@ -1492,6 +1506,7 @@ impl<D: Disk> Rig<'_, '_, D> {
             pages.silent = Some(sequence);
             return pageless(
                 at,
+                "out-of-sequence",
                 &format!(
                     "the reading came out of sequence, as number {sequence} behind number {before}"
                 ),
@@ -1499,7 +1514,10 @@ impl<D: Disk> Rig<'_, '_, D> {
         }
         match reading.outcome {
             Ok(page) => paged(at, (asked_us, returned_us, sequence), &page),
-            Err(failure) => pageless(at, &unread(failure)),
+            Err(failure) => {
+                let (state, reason) = unread(failure);
+                pageless(at, state, &reason)
+            }
         }
     }
 

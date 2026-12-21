@@ -10,8 +10,8 @@ use std::path::Path;
 use super::{
     COMMAND_MAX_BYTES, COMMANDS_MAX, Counters, DATA_BYTES, Flight, Grounded, HeldRead,
     LINE_MAX_BYTES, LOST_US, Look, Opened, PAGE_BINS, Page, Pages, Part, QUEUE, QUEUE_PER_OBJECT,
-    ROWS_PER_SECOND, Raw, Refused, SLOTS, SPAN_GIB_MAX, SPAN_MAX_US, STRIPE_DATAGRAMS, Sample,
-    UNIT_BYTES, Which, queue, storage,
+    ROWS_PER_SECOND, Raw, Refused, SLOTS, SPAN_GIB_MAX, SPAN_MAX_US, STATELESS, STRIPE_DATAGRAMS,
+    Sample, UNIT_BYTES, Which, queue, storage,
 };
 use crate::heap::{asked, limited};
 use crate::measure::bounds::COUNT_MAX;
@@ -2905,46 +2905,86 @@ fn a_volume_s_file_holds_both_readings_at_every_part_or_a_page_line_at_none() {
 pub(crate) const UNASKED: &str =
     "no page is asked behind a reading that did not return or came out of sequence";
 
-/// A volume's file `text` as a run writes it whose first reading did not return: every reading as one line
-/// with its reason, the first as `unanswered` and each later one as [`UNASKED`], and ahead of the open
-/// reading of each later part the line of a look, 3 microseconds ahead of the part's begin, with the word of
-/// `commands` for its part.
-pub(crate) fn silent(text: &str, unanswered: &str, commands: [&str; 4]) -> String {
-    let (mut out, mut commands, mut reason) = (String::new(), commands.into_iter(), unanswered);
-    let failed =
-        |at: &str, reason: &str| format!("{{\"page\":\"{at}\",\"failed\":\"{reason}\"}}\n");
+/// The one line of a reading that gave no page, `at` a part's `open` or `close`, as the raw volume case
+/// writes it: its state and its reason.
+fn failed_line(at: &str, state: &str, reason: &str) -> String {
+    format!("{{\"page\":\"{at}\",\"state\":\"{state}\",\"failed\":\"{reason}\"}}\n")
+}
+
+/// A volume's file `text` as a run writes it whose reading `from`, counted from 0 in the file's order, did
+/// not return or came out of sequence: each reading ahead of it as [`paged`] writes it, that reading as one
+/// line with the state and the reason of `first`, each later one as `unasked` with [`UNASKED`], and ahead of
+/// the open reading of each part behind that reading the line of a look, 3 microseconds ahead of the part's
+/// begin, with the next word of `commands`.
+pub(crate) fn silent_from(
+    text: &str,
+    from: usize,
+    (state, reason): (&str, &str),
+    commands: &[&str],
+) -> String {
+    let (mut out, mut commands, mut reading) = (String::new(), commands.iter(), 0);
+    let one =
+        |at: &str, reading: usize, (asked_us, returned_us): (u64, u64)| match reading.cmp(&from) {
+            std::cmp::Ordering::Less => page_lines(at, (asked_us, returned_us, reading as u64 + 1)),
+            std::cmp::Ordering::Equal => failed_line(at, state, reason),
+            std::cmp::Ordering::Greater => failed_line(at, "unasked", UNASKED),
+        };
     for line in text.lines() {
         if line.contains(",\"begin_us\":") {
-            if reason == UNASKED {
-                let (at_us, command) = (part_stamp(line) - 3, commands.next().unwrap());
+            let begin_us = part_stamp(line);
+            if reading > from {
+                let (at_us, command) = (begin_us - 3, commands.next().unwrap());
                 out.push_str(&format!(
                     "{{\"page_look\":{{\"at_us\":{at_us},\"command\":\"{command}\"}}}}\n"
                 ));
             }
-            out.push_str(&failed("open", reason));
-            reason = UNASKED;
+            out.push_str(&one("open", reading, (begin_us - 6, begin_us - 5)));
+            reading += 1;
         }
         out.push_str(&format!("{line}\n"));
         if line.starts_with("{\"part\":") && line.contains(",\"end_us\":") {
-            out.push_str(&failed("close", reason));
+            let end_us = part_stamp(line);
+            out.push_str(&one("close", reading, (end_us + 1, end_us + 2)));
+            reading += 1;
         }
     }
     out
 }
 
+/// [`silent_from`] the file's first reading: every reading is one line, and each of the four later parts
+/// holds its look.
+pub(crate) fn silent(text: &str, first: (&str, &str), commands: [&str; 4]) -> String {
+    silent_from(text, 0, first, &commands)
+}
+
+/// `text` with the `state` taken out of each failed page line: the form the raw volume case wrote ahead of
+/// that member.
+pub(crate) fn unstated(text: &str) -> String {
+    let line = |line: &str| match line.split_once(",\"state\":\"") {
+        Some((page, rest)) if line.starts_with("{\"page\":") => {
+            let (_, reason) = rest.split_once("\",").expect("a state ahead of its reason");
+            format!("{page},{reason}\n")
+        }
+        _ => format!("{line}\n"),
+    };
+    text.lines().map(line).collect()
+}
+
+/// The reason the raw volume case writes for a reading that did not return, asked at 994.
+const LATE: &str = "the reading asked at 994 did not return inside 1000000 microseconds";
+
 /// A reading that gave no page is kept as its reason, and a look as its stamp and its word. In a file whose
 /// first reading did not return, every reading holds its reason, the first the one of the unanswered reading
 /// and each later one the one of a reading the case did not ask, and each part behind the first holds its
 /// look: `not ended` ahead of `read-1` and `ended` from `read` on. A reading that failed with another reason
-/// stands beside readings that returned a page and is followed by no look. The reader holds a look to its
-/// place: behind a close reading that gave no page, at each part behind a part that holds one, and beside no
-/// reading that returned a page.
+/// stands beside readings that returned a page and is followed by no look. The reader holds a look to the
+/// case's latch: at each part behind a reading that did not return or came out of sequence, at no other
+/// part, and beside no reading that returned a page.
 #[test]
 fn a_reading_that_gave_no_page_holds_its_reason_and_a_look_its_place() {
     let plain = samples(Which::Volume, 3);
-    let unanswered = "the reading asked at 994 did not return inside 1000000 microseconds";
     let words = ["not ended", "ended", "ended", "ended"];
-    let quiet = silent(&plain, unanswered, words);
+    let quiet = silent(&plain, ("unanswered", LATE), words);
     let raw = read(Which::Volume, &quiet).unwrap();
     let unasked: Page = Err(UNASKED.to_owned());
     for (place, part) in raw.parts().iter().enumerate() {
@@ -2953,7 +2993,7 @@ fn a_reading_that_gave_no_page_holds_its_reason_and_a_look_its_place() {
             ended: at > 0,
         });
         let open = match place {
-            0 => Err(unanswered.to_owned()),
+            0 => Err(LATE.to_owned()),
             _ => unasked.clone(),
         };
         let pages = Pages {
@@ -2967,11 +3007,7 @@ fn a_reading_that_gave_no_page_holds_its_reason_and_a_look_its_place() {
     let held = paged(&plain);
     let status = "the page command completed with the status word 0x0004";
     let sixth = page_lines("close", (8_021_021, 8_021_022, 6));
-    let failed = held.replacen(
-        &sixth,
-        &format!("{{\"page\":\"close\",\"failed\":\"{status}\"}}\n"),
-        1,
-    );
+    let failed = held.replacen(&sixth, &failed_line("close", "failed", status), 1);
     let raw = read(Which::Volume, &failed).unwrap();
     let closes: Vec<bool> = raw
         .parts()
@@ -2994,30 +3030,287 @@ fn a_reading_that_gave_no_page_holds_its_reason_and_a_look_its_place() {
         |at_us: u64| format!("{{\"page_look\":{{\"at_us\":{at_us},\"command\":\"ended\"}}}}\n");
     let opened = page_lines("open", (6_021_004, 6_021_005, 3));
     let looked = held.replacen(&opened, &format!("{}{opened}", look(6_021_003)), 1);
-    let reason = "the part read-1 holds a look at a page command that did not return, and the reading before it returned a page";
+    let reason = "the part read-1 holds a look, and no reading before it did not return or came out of sequence";
     assert_eq!(refusal(Which::Volume, &looked), (3010, reason.to_owned()));
     // In the file of the reading that did not return, each reading is one line: the look of the part `read`
     // stands at line 3,261. Without it the open reading stands in its place.
     let third = look(7_021_017);
     assert_eq!(line(&quiet, 3261), third.trim_end());
-    let reason = "the part read holds no look at the page command that did not return, and the part before it holds one";
+    let reason = "the part read holds no look, and a reading before it did not return or came out of sequence";
     assert_eq!(
         refusal(Which::Volume, &quiet.replacen(&third, "", 1)),
         (3261, reason.to_owned())
     );
-    // A reading that returned a page beside a look: the close reading of the part `read-1`, whose three
-    // lines end at line 3,262.
+    // A reading that returned a page behind the one that did not return: the close reading of the part
+    // `read-1`, at line 3,260.
     let closed = format!(
-        "{{\"part\":\"read-1\",\"end_us\":7021010}}\n{{\"page\":\"close\",\"failed\":\"{UNASKED}\"}}\n"
+        "{{\"part\":\"read-1\",\"end_us\":7021010}}\n{}",
+        failed_line("close", "unasked", UNASKED)
     );
     let returned = format!(
         "{{\"part\":\"read-1\",\"end_us\":7021010}}\n{}",
         page_lines("close", (7_021_011, 7_021_012, 1))
     );
-    let reason = "the close reading of the part read-1 returned a page behind a look, and the raw volume case asks no page behind a reading that did not return";
+    let reason = "the close reading of the part read-1 returned a page behind a reading that did not return or came out of sequence, where the raw volume case asks no page";
     assert_eq!(
         refusal(Which::Volume, &quiet.replacen(&closed, &returned, 1)),
         (3260, reason.to_owned())
+    );
+}
+
+/// Whether the open and the close reading of one part returned a page, with the part's look.
+type Shape = (bool, bool, Option<Look>);
+
+/// What the reader makes of the volume's file `text`, apart from the words of each reason: each part's
+/// [`Shape`], or the refusal's line and sentence.
+fn admitted(text: &str) -> Result<Vec<Shape>, (usize, String)> {
+    let raw = read(Which::Volume, text).map_err(|refused| (refused.line, refused.reason))?;
+    let shape = |part: &Part| {
+        let pages = part.pages().expect("a file with page lines");
+        (pages.open.is_ok(), pages.close.is_ok(), pages.look)
+    };
+    Ok(raw.parts().iter().map(shape).collect())
+}
+
+/// The reader holds the raw volume case's latch by the `state` of each failed line. It takes a file of each
+/// state the case writes into a file it completed: the file above whose first reading did not return and
+/// the one with a reading that `failed` beside pages; a file whose first reading came out of sequence, with
+/// each later reading `unasked` behind its look; and one whose fourth reading, the close reading of `read-1`,
+/// came out of sequence, with the three readings ahead of it as pages and a look from `read` on. A file
+/// whose last reading is `lost` is cut there and taken, nothing standing behind that reading; with the ninth
+/// reading `lost`, the open reading of `write`, the line behind it is refused, where a reader that took
+/// `lost` for another failure would read the part on. Each other order of lines the case cannot write is
+/// refused at the line that shows it: the first look left out, which no look of an earlier part shows; a
+/// look that reads `not ended` behind one that read `ended`; another state than `unasked` behind the reading
+/// that did not return; `unasked` with no such reading before it; a look behind a reading that `failed`,
+/// which set no latch; and a state outside the closed set, by its word.
+#[test]
+fn the_reader_holds_the_case_s_latch_by_the_state_of_each_failed_line() {
+    let plain = samples(Which::Volume, 3);
+    let stray = "the reading came out of sequence, as number 7 behind number 5";
+    let words = ["not ended", "ended", "ended", "ended"];
+    let looks = |shape: &[Shape]| -> Vec<Option<bool>> {
+        let ended = |(_, _, look): &Shape| look.map(|look| look.ended);
+        shape.iter().map(ended).collect()
+    };
+    let first = admitted(&silent(&plain, ("out-of-sequence", stray), words)).unwrap();
+    assert!(first.iter().all(|(open, close, _)| !open && !close));
+    assert_eq!(
+        looks(&first),
+        [None, Some(false), Some(true), Some(true), Some(true)]
+    );
+    let later = ["not ended", "not ended", "ended"];
+    let middle = silent_from(&plain, 3, ("out-of-sequence", stray), &later);
+    let raw = read(Which::Volume, &middle).unwrap();
+    assert_eq!(raw.parts()[1].pages().unwrap().close, Err(stray.to_owned()));
+    let shape = admitted(&middle).unwrap();
+    let returned: Vec<(bool, bool)> = shape
+        .iter()
+        .map(|(open, close, _)| (*open, *close))
+        .collect();
+    assert_eq!(
+        returned,
+        [
+            (true, true),
+            (true, false),
+            (false, false),
+            (false, false),
+            (false, false)
+        ]
+    );
+    assert_eq!(
+        looks(&shape),
+        [None, None, Some(false), Some(false), Some(true)]
+    );
+    // The file with both readings at every part holds 4,941 lines: the last close reading stands at the
+    // lines 4,939 to 4,941, and the open reading of the part `write` at the lines 4,534 to 4,536, ahead of
+    // the part's opening line.
+    let held = paged(&plain);
+    assert_eq!(held.lines().count(), 4941);
+    let gone = "the driver's device is gone with the code 6";
+    let tenth = page_lines("close", (10_021_041, 10_021_042, 10));
+    let cut = held.replacen(&tenth, &failed_line("close", "lost", gone), 1);
+    assert_eq!(admitted(&cut).unwrap()[4], (true, false, None));
+    let ninth = page_lines("open", (9_021_034, 9_021_035, 9));
+    let behind = "stands behind the open reading of the part write, which found the device lost: the raw volume case ends its run at that reading";
+    assert_eq!(
+        refusal(
+            Which::Volume,
+            &held.replacen(&ninth, &failed_line("open", "lost", gone), 1)
+        ),
+        (4535, behind.to_owned())
+    );
+    // In the file whose first reading did not return each reading is one line: the open part's close reading
+    // stands at line 3,005, the look of `read-1` at line 3,006 and the look of `read` at line 3,261.
+    let quiet = silent(&plain, ("unanswered", LATE), words);
+    let look = |at_us: u64, command: &str| {
+        format!("{{\"page_look\":{{\"at_us\":{at_us},\"command\":\"{command}\"}}}}\n")
+    };
+    let unasked = failed_line("close", "unasked", UNASKED);
+    let status = "the page command completed with the status word 0x0004";
+    let sixth = page_lines("close", (8_021_021, 8_021_022, 6));
+    let failed = held.replacen(&sixth, &failed_line("close", "failed", status), 1);
+    let seventh = page_lines("open", (8_021_024, 8_021_025, 7));
+    let other = |state: &str| {
+        format!(
+            "the close reading of the part open holds the state {state:?} behind a reading that did not return or came out of sequence, where the raw volume case asks no page and writes each reading as unasked"
+        )
+    };
+    for (file, at, reason) in [
+        (
+            quiet.replacen(&look(6_021_007, "not ended"), "", 1),
+            3006,
+            "the part read-1 holds no look, and a reading before it did not return or came out of sequence".to_owned(),
+        ),
+        (
+            silent(&plain, ("unanswered", LATE), ["ended", "not ended", "ended", "ended"]),
+            3261,
+            "the part read holds a look that reads not ended, and a look before it read ended".to_owned(),
+        ),
+        (
+            quiet.replacen(&unasked, &failed_line("close", "failed", UNASKED), 1),
+            3005,
+            other("failed"),
+        ),
+        (
+            quiet.replacen(&unasked, &failed_line("close", "unanswered", UNASKED), 1),
+            3005,
+            other("unanswered"),
+        ),
+        (
+            held.replacen(&sixth, &unasked, 1),
+            4273,
+            "the close reading of the part read holds the state \"unasked\", and no reading before it did not return or came out of sequence".to_owned(),
+        ),
+        (
+            failed.replacen(&seventh, &format!("{}{seventh}", look(8_021_023, "ended")), 1),
+            4274,
+            "the part write-1 holds a look, and no reading before it did not return or came out of sequence".to_owned(),
+        ),
+        (
+            held.replacen(&sixth, &failed_line("close", "gone", status), 1),
+            4273,
+            "the close reading of the part read holds the state \"gone\", which is none of unanswered, out-of-sequence, unasked, lost and failed".to_owned(),
+        ),
+    ] {
+        assert_eq!(refusal(Which::Volume, &file), (at, reason));
+    }
+}
+
+/// The reader tells the states by `state` and by no word of `failed`. Under each state the words of the
+/// reason are replaced by the words the case writes under another state, and the file is admitted as it
+/// was: taken with the same pages and looks, or, under `lost`, refused at the same line with the same
+/// sentence. A reader that told the states by those words would take the reading that `failed` under the
+/// words of one that did not return for the latch and ask a look behind it, and would read on behind the
+/// reading that is `lost` under the words of a failed command.
+#[test]
+fn the_words_of_a_failed_line_change_no_admission() {
+    let plain = samples(Which::Volume, 3);
+    let words = ["not ended", "ended", "ended", "ended"];
+    let stray = "the reading came out of sequence, as number 7 behind number 5";
+    let status = "the page command completed with the status word 0x0004";
+    let gone = "the driver's device is gone with the code 6";
+    let held = paged(&plain);
+    let sixth = page_lines("close", (8_021_021, 8_021_022, 6));
+    let ninth = page_lines("open", (9_021_034, 9_021_035, 9));
+    let quiet = silent(&plain, ("unanswered", LATE), words);
+    for (state, file, from, to) in [
+        ("unanswered", quiet.clone(), LATE, UNASKED),
+        (
+            "out-of-sequence",
+            silent(&plain, ("out-of-sequence", stray), words),
+            stray,
+            status,
+        ),
+        ("unasked", quiet, UNASKED, LATE),
+        (
+            "failed",
+            held.replacen(&sixth, &failed_line("close", "failed", status), 1),
+            status,
+            LATE,
+        ),
+        (
+            "lost",
+            held.replacen(&ninth, &failed_line("open", "lost", gone), 1),
+            gone,
+            status,
+        ),
+    ] {
+        let varied = file.replace(from, to);
+        assert_ne!(varied, file, "{state}");
+        assert_eq!(admitted(&file).is_ok(), state != "lost", "{state}");
+        assert_eq!(admitted(&varied), admitted(&file), "{state}");
+    }
+}
+
+/// A file whose failed page lines hold no `state` is of the form the raw volume case wrote ahead of that
+/// member, and the reader takes it for its rows: the parts hold the rows of the file without page lines,
+/// each reading of every part, one that returned a page among them, is stated as [`STATELESS`], no part
+/// holds a look, and the file is named as stateless. So it is with the file whose first reading did not
+/// return and with the one that holds one failed reading beside nine pages. The reader falls back for no
+/// single line. A file that holds failed lines of both forms is refused at the first line of the second
+/// form, here the open part's close reading at line 3,005, the file's second failed line. In a file of the
+/// older form a row that is malformed, at line 4, and a failed line with a member more are refused as in
+/// any file. A file with no page line and a file whose every reading returned a page hold no failed line:
+/// the second reads the same in both forms, and neither is stateless.
+#[test]
+fn a_file_whose_failed_lines_hold_no_state_is_taken_for_its_rows() {
+    let plain = samples(Which::Volume, 3);
+    let bare = read(Which::Volume, &plain).unwrap();
+    let words = ["not ended", "ended", "ended", "ended"];
+    let quiet = silent(&plain, ("unanswered", LATE), words);
+    let held = paged(&plain);
+    let status = "the page command completed with the status word 0x0004";
+    let sixth = page_lines("close", (8_021_021, 8_021_022, 6));
+    let failed = held.replacen(&sixth, &failed_line("close", "failed", status), 1);
+    let unread = Pages {
+        open: Err(STATELESS.to_owned()),
+        close: Err(STATELESS.to_owned()),
+        look: None,
+    };
+    for stated in [&quiet, &failed] {
+        let older = unstated(stated);
+        assert!(&older != stated && !older.contains("\"state\""));
+        let raw = read(Which::Volume, &older).unwrap();
+        assert!(raw.stateless() && !read(Which::Volume, stated).unwrap().stateless());
+        assert_eq!(raw.parts().len(), 5);
+        for (part, unpaged) in raw.parts().iter().zip(bare.parts()) {
+            assert_eq!(part.pages(), Some(&unread), "the part {}", part.name());
+            assert_eq!(part.samples(), unpaged.samples());
+        }
+    }
+    assert_eq!(unstated(&held), held);
+    assert!(!bare.stateless() && !read(Which::Volume, &held).unwrap().stateless());
+    let older = unstated(&quiet);
+    let with = failed_line("close", "unasked", UNASKED);
+    let without = unstated(&with);
+    let both = "a file states it at each failed line or at none";
+    assert_eq!(
+        refusal(Which::Volume, &quiet.replacen(&with, &without, 1)),
+        (
+            3005,
+            format!(
+                "is a failed page line with no state, and the file holds one with a state: {both}"
+            )
+        )
+    );
+    assert_eq!(
+        refusal(Which::Volume, &older.replacen(&without, &with, 1)),
+        (
+            3005,
+            format!("is a failed page line with a state, and the file holds one with none: {both}")
+        )
+    );
+    let torn = changed(&older, 4, |_| Some("[1,2]".to_owned()));
+    assert_eq!(
+        refusal(Which::Volume, &torn),
+        (4, "is no row of six members".to_owned())
+    );
+    let more = without.replacen("}\n", ",\"sequence\":2}\n", 1);
+    let formless = "is no close reading of the statistics page of the part open, and the file holds both readings of every part";
+    assert_eq!(
+        refusal(Which::Volume, &older.replacen(&without, &more, 1)),
+        (3005, formless.to_owned())
     );
 }
 
@@ -3071,6 +3364,19 @@ fn a_page_line_is_held_to_its_form_and_its_stamps_to_the_case_s_order() {
     let failed = "{\"page\":\"open\",\"failed\":\"\"}\n";
     let empty = held.replacen(&page_lines("open", (994, 995, 1)), failed, 1);
     assert_eq!(refusal(Which::Volume, &empty), (2, unread("open", "open")));
+    // A failed line with its state is held to its form as well: a reason of a character or more, a state
+    // that is a text, and no member more or under another name.
+    for failed in [
+        "{\"page\":\"open\",\"state\":\"failed\",\"failed\":\"\"}\n",
+        "{\"page\":\"open\",\"state\":4,\"failed\":\"the page command failed\"}\n",
+        "{\"page\":\"open\",\"failed\":\"the page command failed\",\"state\":\"failed\"}\n",
+        "{\"page\":\"open\",\"status\":\"failed\",\"failed\":\"the page command failed\"}\n",
+        "{\"page\":\"close\",\"state\":\"failed\",\"failed\":\"the page command failed\"}\n",
+    ] {
+        let changed = held.replacen(&page_lines("open", (994, 995, 1)), failed, 1);
+        let refused = refusal(Which::Volume, &changed);
+        assert_eq!(refused, (2, unread("open", "open")), "{failed}");
+    }
     let early = "the open reading of the part open returns ahead of its request or holds the sequence number 0";
     for to in [
         "{\"page\":\"open\",\"asked_us\":996,\"returned_us\":995,\"sequence\":1,",
@@ -3140,7 +3446,7 @@ fn a_page_line_is_held_to_its_form_and_its_stamps_to_the_case_s_order() {
     // begins at 6,021,010 behind the open part's end at 6,021,000.
     let quiet = silent(
         &samples(Which::Volume, 3),
-        "the reading did not return",
+        ("unanswered", "the reading did not return"),
         ["ended"; 4],
     );
     let look = "{\"page_look\":{\"at_us\":6021007,\"command\":\"ended\"}}\n";

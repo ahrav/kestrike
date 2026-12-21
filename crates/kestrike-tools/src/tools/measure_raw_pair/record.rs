@@ -34,7 +34,12 @@
 //! `read_latency` and `write_latency`, each histogram's bins as `[lower_us,upper_us,count]`. A reading that
 //! gave no page holds `failed` alone, the reason in words: the case's for a reading that failed, did not
 //! return or was not asked, and for a file that holds no page line, one written ahead of these readings
-//! among them, the same words in every member. Behind a reading that did not return or came out of sequence,
+//! among them, the same words in every member. A volume's file whose failed page lines hold no `state`, the
+//! form the case wrote ahead of that member, is taken for its rows: each of its page members states one fixed
+//! reason in the failed form, the reader's `STATELESS`, no part of it holds `page_look`, and no page value
+//! and no look of the file stands in the record. The volume's member of such a file, and of no other, holds
+//! `page_lines` with the word `first-unit-form`, between its `header` and its `parts`. Behind a reading that
+//! did not return or came out of sequence,
 //! each later part also
 //! holds `page_look`: `at_us`, the case's clock behind its look ahead of the part's open reading, and
 //! `command`, `ended` or `not ended`, whether the unanswered page command had ended by then. A part that
@@ -269,8 +274,13 @@ fn file(raw: &Raw, workload: &Workload) -> String {
         write!(text, ",\"ops\":{{{}}}}}", ops.join(",")).expect("a string takes every write");
         parts.push(text);
     }
+    // A volume's file whose failed page lines hold no state names its form: its parts state no reading.
+    let form = match raw.stateless() {
+        true => ",\"page_lines\":\"first-unit-form\"",
+        false => "",
+    };
     format!(
-        "{{\"header\":{},\"parts\":[{}]}}",
+        "{{\"header\":{}{form},\"parts\":[{}]}}",
         raw.header(),
         parts.join(",")
     )

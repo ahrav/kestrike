@@ -4249,9 +4249,10 @@ fn paged_rig<'d, 'a>(
     (rigged(disk, arena, 8), pages)
 }
 
-/// PAGE: a reading that gives no page is one line with its reason in words, and the next reading is asked as
-/// any other. Each reading is taken through the run's own `reading`, which hands the lines on from a driver
-/// that still runs and refuses none of them. The driver's submit that is refused, here for want of memory,
+/// PAGE: a reading that gives no page is one line with its state and its reason in words, and the next
+/// reading is asked as any other. Each reading is taken through the run's own `reading`, which hands the
+/// lines on from a driver that still runs and refuses none of them. Four readings are `failed`, a failure
+/// behind which the run goes on. The driver's submit that is refused, here for want of memory,
 /// code -12; a page command that
 /// completes with another status than success, here the invalid field's, the status word `0x0004`; a page
 /// that opens with other bytes than the magic, here with zeros; and a page whose reads' histogram names 65
@@ -4260,8 +4261,9 @@ fn paged_rig<'d, 'a>(
 /// last reading is published under another number than the next: two readings of another requester stand
 /// between the case's read of the last number and its request, so the first reading it finds is number 7
 /// behind number 5, which answers no request of the case, while the case's own page command, the sixth the
-/// driver took, is still unanswered. From there on the case asks no page: the reading behind it is written
-/// as not asked behind one look, whose service call finds the case's command answered, as number 8 behind
+/// driver took, is still unanswered: the reading is `out-of-sequence`. From there on the case asks no page:
+/// the reading behind it is written
+/// as `unasked` behind one look, whose service call finds the case's command answered, as number 8 behind
 /// the 7 the case saw, and the driver has taken no seventh page command.
 #[test]
 fn a_reading_that_gives_no_page_is_written_with_its_reason() {
@@ -4280,14 +4282,16 @@ fn a_reading_that_gives_no_page_is_written_with_its_reason() {
         let lines = rig.reading(&mut pages, ("read", at), &clock);
         lines.unwrap_or_else(|refused| panic!("a reading on a running driver: {refused}"))
     };
-    let failed =
-        |at: &str, reason: &str| format!("{{\"page\":\"{at}\",\"failed\":\"{reason}\"}}\n");
+    let failed = |at: &str, state: &str, reason: &str| {
+        format!("{{\"page\":\"{at}\",\"state\":\"{state}\",\"failed\":\"{reason}\"}}\n")
+    };
     assert_eq!(
         read("open", &|script| script
             .log_page_rc
             .push_back(-libc::ENOMEM)),
         failed(
             "open",
+            "failed",
             "the driver's submit of the page command was refused with the code -12"
         )
     );
@@ -4297,6 +4301,7 @@ fn a_reading_that_gives_no_page_is_written_with_its_reason() {
             .push_back(0x0002 << 1)),
         failed(
             "close",
+            "failed",
             "the page command completed with the status word 0x0004"
         )
     );
@@ -4304,6 +4309,7 @@ fn a_reading_that_gives_no_page_is_written_with_its_reason() {
         read("open", &|script| script.page = None),
         failed(
             "open",
+            "failed",
             "the page opens with 0x00000000 and not with the statistics page's magic"
         )
     );
@@ -4313,6 +4319,7 @@ fn a_reading_that_gives_no_page_is_written_with_its_reason() {
         read("close", &|script| script.page = Some(Box::new(crowded))),
         failed(
             "close",
+            "failed",
             "a histogram of the page names 65 bins, more than a page holds"
         )
     );
@@ -4328,12 +4335,14 @@ fn a_reading_that_gives_no_page_is_written_with_its_reason() {
         read("close", &|_| strays.set(2)),
         failed(
             "close",
+            "out-of-sequence",
             "the reading came out of sequence, as number 7 behind number 5"
         )
     );
     assert_eq!(asked(), 6, "one page command for each reading so far");
     let unasked = failed(
         "open",
+        "unasked",
         "no page is asked behind a reading that did not return or came out of sequence",
     );
     // The out-of-sequence reading took the clock's reads 14 and 15, and the look reads it once more.
@@ -4353,7 +4362,8 @@ fn a_reading_that_gives_no_page_is_written_with_its_reason() {
 /// PAGE: the bound of a reading is judged at the clock's read behind each service call, ahead of the reading.
 /// The driver publishes the page at its second service call. Where the clock reads 999,999 microseconds
 /// behind the request there, the reading returned inside its bound and is written with both stamps. Where it
-/// reads 1,000,000, the reading came late: it is written as one that did not return, though the driver has
+/// reads 1,000,000, the reading came late: it is written as one that did not return, `unanswered`, though
+/// the driver has
 /// published it, the case asks no further page, and the look ahead of the next part finds the command ended.
 /// The driver takes one page command for each of the two readings and none behind the late one.
 #[test]
@@ -4370,12 +4380,14 @@ fn a_reading_published_at_its_bound_is_written_as_one_that_did_not_return() {
     );
     assert_eq!(inside.lines().next(), Some(counters.as_str()));
     assert_eq!(pages.silent, None);
-    let failed =
-        |at: &str, reason: &str| format!("{{\"page\":\"{at}\",\"failed\":\"{reason}\"}}\n");
+    let failed = |at: &str, state: &str, reason: &str| {
+        format!("{{\"page\":\"{at}\",\"state\":\"{state}\",\"failed\":\"{reason}\"}}\n")
+    };
     assert_eq!(
         rig.page(&mut pages, "open", &clock),
         failed(
             "open",
+            "unanswered",
             "the reading asked at 2000000 did not return inside 1000000 microseconds"
         )
     );
@@ -4386,6 +4398,7 @@ fn a_reading_published_at_its_bound_is_written_as_one_that_did_not_return() {
     );
     let unasked = failed(
         "open",
+        "unasked",
         "no page is asked behind a reading that did not return or came out of sequence",
     );
     assert_eq!(
@@ -4398,7 +4411,8 @@ fn a_reading_published_at_its_bound_is_written_as_one_that_did_not_return() {
 
 /// PAGE: a reading or a look that finds the driver's device lost ends the run between two parts. The admin
 /// poll of the first page command fails with the code 6, which turns the driver gone. On a rig the reading
-/// is written with that reason, and the run's own reading of the same boundary refuses with the part, the
+/// is written with that reason, as `lost`, and the run's own reading of the same boundary refuses with the
+/// part, the
 /// place and the reading's line. A look finds the loss as a reading does: behind a reading that did not
 /// return, the poll of the look's service call fails, and the refusal holds the line of the reading not
 /// asked, a look having no reason of the driver's. The reading follows the driver's latch and not its own
@@ -4406,7 +4420,7 @@ fn a_reading_published_at_its_bound_is_written_as_one_that_did_not_return() {
 /// the driver running, and the reading hands its line on. One that ends with the status of a controller
 /// event, an abort's `0x000e` or a deleted queue's `0x0010`, latches the loss in the driver while the
 /// reading's own outcome is that status and no lost device: the refusal holds the line with that status
-/// word. A whole run ends at its first reading with the refusal:
+/// word, whose state is `failed`. A whole run ends at its first reading with the refusal:
 /// behind its prefill of 4,096 writes the driver
 /// takes no data command, the file holds the header alone, and no command is outstanding, so the case reaches
 /// its stop and its teardown where the open part's first submit would have ended it in a panic.
@@ -4415,8 +4429,10 @@ fn a_reading_that_finds_the_device_lost_ends_the_run_between_two_parts() {
     let lost = |place: &str, line: &str| {
         format!("the driver's device is lost behind the {place}, which reads {line}")
     };
-    let failed = |at: &str, reason: &str| format!("{{\"page\":\"{at}\",\"failed\":\"{reason}\"}}");
-    let gone = |at: &str| failed(at, "the driver's device is gone with the code 6");
+    let failed = |at: &str, state: &str, reason: &str| {
+        format!("{{\"page\":\"{at}\",\"state\":\"{state}\",\"failed\":\"{reason}\"}}")
+    };
+    let gone = |at: &str| failed(at, "lost", "the driver's device is gone with the code 6");
     {
         let (arena, mut disk) = scripted("lost", 256 << 10);
         SCRIPT.with_borrow_mut(|script| script.admin_rc.push_back(-libc::ENXIO));
@@ -4440,6 +4456,7 @@ fn a_reading_that_finds_the_device_lost_ends_the_run_between_two_parts() {
         SCRIPT.with_borrow_mut(|script| script.admin_rc.push_back(-libc::ENXIO));
         let unasked = failed(
             "open",
+            "unasked",
             "no page is asked behind a reading that did not return or came out of sequence",
         );
         assert_eq!(
@@ -4457,6 +4474,7 @@ fn a_reading_that_finds_the_device_lost_ends_the_run_between_two_parts() {
         let (mut rig, mut pages) = paged_rig(&mut disk, &arena);
         let line = failed(
             "open",
+            "failed",
             &format!("the page command completed with the status word {status:#06x}"),
         );
         let expected = match latched {
@@ -4508,7 +4526,7 @@ fn a_run_ends_at_whichever_reading_finds_the_device_lost() {
         let ended = ran((&mut disk, &arena), &plan(), 300_000, &stepped(), &mut out);
         let refusal = format!(
             "the driver's device is lost behind the {at} reading of the part {name}, which reads \
-             {{\"page\":\"{at}\",\"failed\":\"the driver's device is gone with the code 6\"}}"
+             {{\"page\":\"{at}\",\"state\":\"lost\",\"failed\":\"the driver's device is gone with the code 6\"}}"
         );
         assert_eq!(ended, Err(refusal), "{case}");
         let text = String::from_utf8(out).unwrap();
@@ -4615,13 +4633,16 @@ fn a_reading_that_does_not_return_is_followed_by_a_look_at_each_later_part() {
     let reasons: Vec<String> = readings(&text)
         .iter()
         .map(|page| {
-            let place = page["page"].as_str().unwrap();
-            format!("{place}: {}", page["failed"].as_str().unwrap())
+            let (place, state) = (
+                page["page"].as_str().unwrap(),
+                page["state"].as_str().unwrap(),
+            );
+            format!("{place}: {state}: {}", page["failed"].as_str().unwrap())
         })
         .collect();
-    let mut expected = vec![format!("open: {unanswered}")];
+    let mut expected = vec![format!("open: unanswered: {unanswered}")];
     for place in ["close", "open"].into_iter().cycle().take(9) {
-        expected.push(format!("{place}: {unasked}"));
+        expected.push(format!("{place}: unasked: {unasked}"));
     }
     assert_eq!(reasons, expected);
     assert_eq!(
@@ -4700,6 +4721,11 @@ fn a_device_lost_behind_a_quiet_boundary_ends_the_run_at_the_next_part_s_first_s
         reasons[1..],
         ["no page is asked behind a reading that did not return or came out of sequence"]
     );
+    let states: Vec<_> = readings(&text)
+        .iter()
+        .map(|page| page["state"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(states, ["unanswered", "unasked"]);
     // One page command, which the one poll of the admin queue answered: the reading the look finds.
     assert_eq!((asked(), page_calls(&calls())), (1, 2));
     let published = disk.statistics().latest();
