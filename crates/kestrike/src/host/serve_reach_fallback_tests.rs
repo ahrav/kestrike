@@ -1,27 +1,29 @@
 use std::rc::Rc;
 
 use super::{Serving, World, key, rewrite, shard_now, start_up, tenure_over, turn, turn_up};
-use crate::failover::records::{Ancestry, Host, Label, LabelState, Reach, ShardRecord};
+use crate::failover::records::{Ancestry, Host, Label, LabelState, Reach, ShardRecord, Suffix};
 use crate::failover::retire::Target;
 use crate::host::fallback::{self, Fallback, fall_back, fall_back_owner};
 use crate::host::recover_reach_tests::{recovered, tenure};
 use crate::host::recover_tests::{own_holds, role_pair};
 use crate::host::renewal::Renewal;
 use crate::host::serve::tests::{
-    Wire, attachment, endpoint, inline, release, restarted, turns, warm_volume_with,
+    Wire, attachment, endpoint, inline, release, restarted, turns, warm_volume_holding,
+    warm_volume_with,
 };
 use crate::host::serve::{Custody, Rising, bring_up};
 use crate::host::{Exit, HostGate, Role};
-use crate::storage::device::sim::{Media, sim_attached};
+use crate::storage::device::sim::{Fault, Media, Stage, sim_attached};
 use crate::storage::gate_fixture::{Ticking, arena_with};
 use crate::storage::owner_fixture::residents;
 use crate::storage::store::sim::Shared;
 use crate::storage::store::{Read, Refusal, StoreError};
 use crate::storage::store_tests::client;
 use crate::storage::volume_fixture::{BUFFER, config_for, facts};
-use crate::storage::warm_sim::storage;
+use crate::storage::warm_sim::{block_unit, storage};
 use crate::storage::{
-    EngineBudget, FormatId, Labeled, LoadRefusal, MetadataOutcome, Operation, Readiness,
+    DeviceStatus, EngineBudget, FormatId, Labeled, LoadRefusal, MetadataOutcome, Operation,
+    Readiness,
 };
 
 fn decided_fall_back<'a, P, D, T, S, L>(
@@ -117,7 +119,15 @@ fn committed(id: FormatId) -> Option<Label> {
 }
 
 fn incarnation<R>(
+    world: (&World, &Media),
+    then: impl FnOnce(&mut Serving<'_, '_, '_>, &Exit, &Read<ShardRecord>, usize) -> R,
+) -> Result<(Readiness, usize, usize), R> {
+    incarnation_failing(world, None, then)
+}
+
+fn incarnation_failing<R>(
     (world, media): (&World, &Media),
+    failing: Option<u32>,
     then: impl FnOnce(&mut Serving<'_, '_, '_>, &Exit, &Read<ShardRecord>, usize) -> R,
 ) -> Result<(Readiness, usize, usize), R> {
     let arena = arena_with(16, 9);
@@ -141,7 +151,20 @@ fn incarnation<R>(
     );
     let mut owner =
         started.unwrap_or_else(|unbrought| panic!("the start ended {:?}", unbrought.exit));
-    let mut now = turns(&control);
+    let mut ticks = turns(&control);
+    let mut now = || {
+        let ready = control.ready(Stage::Execute);
+        let candidates = control.candidates(Stage::Execute);
+        for (token, candidate) in ready.into_iter().zip(candidates) {
+            let [.., high, mid, low] = candidate.0;
+            let start = u32::from_be_bytes([0, high, mid, low]);
+            if candidate.0[10] == 0 && Some(start) == failing {
+                let status = DeviceStatus::Nvme(0x02 << 1);
+                let _ = control.try_fault(token, Fault::Status(status));
+            }
+        }
+        ticks()
+    };
     let rising = inline(|| {
         loop {
             match turn_up(&gate, &mut owner, Some(&mut renewal), &mut now) {
@@ -254,6 +277,90 @@ fn a_single_reach_restart_over_a_damaged_suffix_drops_once_and_the_next_incarnat
             ..dropped
         },
         "the same generation and label, E two higher, no checkpoint"
+    );
+}
+
+#[test]
+fn a_single_reach_restart_holds_on_an_unreadable_block_that_a_later_suffix_follows_and_loads_once_it_reads()
+ {
+    let (store, media, _) = warm_volume_holding((0, 1), false, |replace, _| vec![replace]);
+    let world = World::over(store);
+    assert_eq!(shard_now(&world.store).1.reach, Reach::Instance);
+    let gate = HostGate::qualified();
+    let (twin, twin_media, _) = warm_volume_with(true);
+    let id = format_id(&World::over(twin), &twin_media);
+    labeled(&world, committed(id));
+    let written = shard_now(&world.store).1.ancestry.as_slice()[0];
+    assert_eq!(
+        (written.certified, written.end),
+        (written.start, written.start + 1),
+        "the suffix's one block, a REPLACE, stands at its certified end"
+    );
+    let following = Suffix {
+        session: crate::storage::session_at(3, 1).get(),
+        start: written.end,
+        certified: written.end,
+        end: written.end + 1,
+    };
+    let followed = Ancestry::new(&[written, following]).expect("two suffixes");
+    crate::failover::takeover::tests::rewrite(&world.store, |record| ShardRecord {
+        ancestry: followed,
+        ..record
+    });
+    let before = shard_now(&world.store).1;
+    let block = block_unit(written.start);
+    for start in 1..=2 {
+        let held = incarnation_failing((&world, &media), Some(block), |owner, exit, _, writes| {
+            assert_eq!(
+                owner.volume_metadata_outcome(),
+                MetadataOutcome::Unloadable(LoadRefusal::Unreadable),
+                "start {start}"
+            );
+            let warm = owner.recovery_report().warm;
+            assert_eq!(
+                (
+                    warm.suffix_followed_unreadable,
+                    warm.suffix_unread,
+                    warm.suffix_missed,
+                    warm.cause
+                ),
+                (1, 1, 1, None),
+                "start {start}"
+            );
+            assert_eq!(writes, 0, "start {start}: the refused load wrote nothing");
+            let at = requests(&world.store);
+            let fallen = decided_fall_back(&gate, owner, exit, &mut client(&world.store));
+            assert_eq!(
+                requests(&world.store),
+                at,
+                "start {start}: a hold issues no shard request"
+            );
+            fallen
+        })
+        .expect_err("the load over the unreadable block ends short of Live");
+        assert_eq!(held, Fallback::Held(fallback::Held::Cause), "start {start}");
+        let after = shard_now(&world.store).1;
+        assert_eq!(
+            after,
+            ShardRecord {
+                attempts: before.attempts + start,
+                binding: after.binding,
+                ..before
+            },
+            "start {start}: the held restart keeps the checkpoint, the cut and both suffixes"
+        );
+    }
+    let read = incarnation((&world, &media), |owner, exit, _, _| {
+        panic!(
+            "the restart over a device that reads ended {exit:?} at {:?}",
+            owner.volume_metadata_outcome()
+        )
+    });
+    let Ok((readiness, residents, _)) = read;
+    assert_eq!(
+        (readiness, residents),
+        (Readiness::Live, 4),
+        "the load that reads the block opens warm with its REPLACE applied"
     );
 }
 

@@ -729,6 +729,10 @@ fn a_load_refused_by_this_storages_own_limits_records_no_cause_and_holds() {
             let bare = format!("LoadRefusal::{refusal:?}");
             assert_eq!(owner.open_reason().to_string(), bare, "row {at}");
             assert_eq!((warm.unread_units, warm.suffix_missed), (0, 0));
+            assert_eq!(
+                warm.suffix_followed_unreadable, 0,
+                "row {at}: the refusal's unread LSN is no block named apart"
+            );
             assert!(warm.cold_root && owner.covered(), "row {at}");
             assert_eq!(owner.authority_state(), State::Recovering, "row {at}");
             let requested = requests(&store);

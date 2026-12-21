@@ -91,8 +91,7 @@ pub struct SuffixReport {
     /// The LSNs whose unit the device could not read, the region's end of each suffix recorded longer than it, and,
     /// when the replay refuses its limits, the first LSN it leaves unread.
     pub unread: Vec<u64>,
-    /// `tail_unreadable` lists the LSNs that UNREADABLE-TAIL classifies as tail and is disjoint from `unread`.
-    pub tail_unreadable: Vec<u64>,
+    pub followed_unreadable: Vec<u64>,
     /// The LSNs at or above their suffix's certified end whose block passes the other block-write encoding's checks
     /// of its length, record header and chunk checksum and, for the sealed encoding, its sector stamps
     /// (`delta::verifies`); the check parses no part.
@@ -598,7 +597,7 @@ fn records<F: Into<Fetch>>(
     let (mut unit, mut spare) = (Box::new([0; UNIT_LEN]), Vec::new());
     for (at, suffix) in ancestry.iter().enumerate() {
         let (mut assembler, mut first) = (Assembler::default(), None::<FirstHole>);
-        let (followed, mut tail) = (at + 1 < ancestry.len(), Vec::new());
+        let (followed, mut apart) = (at + 1 < ancestry.len(), Vec::new());
         let (session, region) = (suffix.session, suffix.start.saturating_add(blocks(layout)));
         load.unread.extend((suffix.end > region).then_some(region));
         load.overlong += u64::from(suffix.end > region);
@@ -632,12 +631,11 @@ fn records<F: Into<Fetch>>(
             let mut failed = decoded.as_ref().err().map(|&hole| (hole, crossed));
             let missed = matches!(failed, Some((BlockHole::Unread, _)));
             load.missed += u64::from(missed);
-            // UNREADABLE-TAIL: the suffix's first hole determines where the LSNs of `tail` go: `unread` if it is
-            // damage, `tail_unreadable` otherwise.
+            load.unread.extend(missed.then_some(lsn));
+            // `apart` holds candidate LSNs until the first-hole classification determines whether they join
+            // `followed_unreadable`.
             if fetched == Fetch::Unreadable && !below && followed {
-                tail.push(lsn);
-            } else {
-                load.unread.extend(missed.then_some(lsn));
+                apart.push(lsn);
             }
             if let (Some(first), true) = (first.as_mut(), passed) {
                 first.damaged = true;
@@ -712,11 +710,10 @@ fn records<F: Into<Fetch>>(
             }) => {
                 load.damage.push(hole);
                 load.limited += u64::from(limited);
-                load.unread.append(&mut tail);
             }
             Some(FirstHole { hole, .. }) => {
                 load.tails.push(hole);
-                load.tail_unreadable.append(&mut tail);
+                load.followed_unreadable.append(&mut apart);
             }
             None if assembler.open.is_some() => load.damage.push(Hole { lsn, cause }),
             None => {}

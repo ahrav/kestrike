@@ -74,39 +74,6 @@ fn started(
     incs
 }
 
-fn serves_behind_the_tail(inc: &Inc, (held, ever): (&Held, &Ever), what: &str) -> bool {
-    let Opened::Live(ran) = &inc.opened else {
-        let end = inc.end();
-        panic!("{what}: the start ended {:?} {}", end.outcome, end.fell);
-    };
-    let read = inc.failed[0] > 0;
-    let warm = ran.warm.as_ref().expect("the tenure's report").warm;
-    if read {
-        assert_eq!(
-            inc.failed,
-            [1 + RETRIES, 0],
-            "{what}: every read of the budget fails"
-        );
-        assert_eq!(u64::from(warm.read_retries), RETRIES, "{what}");
-    }
-    let tail = u64::from(read);
-    assert_eq!(
-        (
-            warm.suffix_tail_unreadable,
-            warm.suffix_missed,
-            warm.suffix_unread,
-            warm.unread_units
-        ),
-        (tail, tail, 0, 0),
-        "{what}"
-    );
-    assert_eq!(warm.suffix_damage, 0, "{what}");
-    assert!(inc.after.checkpoint.is_some(), "{what}");
-    assert_eq!(firing(&ran.entries), NONE, "{what}");
-    assert_eq!(tally(ran, held, ever), whole(held), "{what}");
-    read
-}
-
 fn holds_unreadable(inc: &Inc, what: &str) {
     assert!(
         inc.held_on("Unloadable(Unreadable)", ("Hold(Cause)", "Held(Cause)")),
@@ -120,9 +87,32 @@ fn holds_unreadable(inc: &Inc, what: &str) {
     assert_eq!(inc.after.checkpoint, inc.before.checkpoint, "{what}");
 }
 
-fn tail_class(inc: &Inc) -> u64 {
+fn named_apart(inc: &Inc) -> u64 {
     let warm = inc.end().warm.as_ref().expect("the held owner's report");
-    warm.warm.suffix_tail_unreadable
+    warm.warm.suffix_followed_unreadable
+}
+
+fn holds_apart(inc: &Inc, what: &str) {
+    holds_unreadable(inc, what);
+    assert_eq!(
+        inc.failed,
+        [1 + RETRIES, 0],
+        "{what}: every read of the budget fails"
+    );
+    let warm = inc.end().warm.as_ref().expect("the held owner's report");
+    assert_eq!(u64::from(warm.warm.read_retries), RETRIES, "{what}");
+    assert_eq!(
+        (
+            warm.warm.suffix_followed_unreadable,
+            warm.warm.suffix_unread,
+            warm.warm.suffix_missed,
+            warm.warm.unread_units
+        ),
+        (1, 1, 1, 0),
+        "{what}"
+    );
+    assert_eq!(warm.warm.suffix_damage, 0, "{what}");
+    assert_eq!(warm.warm.cause, None, "{what}");
 }
 
 fn unread_blocks(inc: &Inc) -> u64 {
@@ -167,7 +157,7 @@ fn an_unreadable_block_behind_the_first_unwritten_block_of_a_tenure_s_range_hold
             );
             assert_eq!(inc.failed, [1 + RETRIES, 0], "{what}");
             assert_eq!(issues(inc, ahead) as u64, 1 + RETRIES, "{what}");
-            assert_eq!((tail_class(inc), unread_blocks(inc)), (0, 1), "{what}");
+            assert_eq!((named_apart(inc), unread_blocks(inc)), (0, 1), "{what}");
         }
     }
 }
@@ -190,7 +180,7 @@ fn an_unreadable_written_block_behind_a_first_hole_that_landed_and_was_damaged_h
                 holds_unreadable(inc, &what);
                 assert_eq!(inc.failed, [1 + RETRIES, 0], "{what}");
                 assert_eq!(issues(inc, base.last) as u64, 1 + RETRIES, "{what}");
-                assert_eq!((tail_class(inc), unread_blocks(inc)), (0, 1), "{what}");
+                assert_eq!((named_apart(inc), unread_blocks(inc)), (0, 1), "{what}");
                 let warm = inc.end().warm.as_ref().expect("the held owner's report");
                 assert_eq!(
                     (warm.warm.suffix_tails, warm.warm.suffix_damage),
@@ -209,8 +199,7 @@ fn an_unreadable_written_block_behind_a_first_hole_that_landed_and_was_damaged_h
 }
 
 #[test]
-fn the_block_behind_the_last_verified_one_holds_in_the_last_suffix_and_an_unwritten_one_is_the_tail_behind_a_later_tenure()
- {
+fn the_block_behind_the_last_verified_one_holds_in_the_last_suffix_and_behind_a_later_tenure() {
     for seed in SEEDS {
         let base = base(seed);
         let ledger = (&base.world.held, &base.ever);
@@ -221,35 +210,40 @@ fn the_block_behind_the_last_verified_one_holds_in_the_last_suffix_and_an_unwrit
                 let what = format!("seed {seed} unit {unit} start {start}, the last suffix");
                 holds_unreadable(inc, &what);
                 assert_eq!(inc.failed, [1 + RETRIES, 0], "{what}");
-                assert_eq!(tail_class(inc), 0, "{what}");
+                assert_eq!(named_apart(inc), 0, "{what}");
             }
 
             let mut world = followed(&base, &format!("seed {seed}"));
-            let incs = started(&mut world, unreadable(unit), (1, 0));
-            let what = format!("seed {seed} unit {unit}, behind a later tenure");
-            match wrote {
-                false => assert!(
-                    serves_behind_the_tail(&incs[0], ledger, &what),
-                    "{what}: the start reads the unit"
-                ),
-                true => {
-                    holds_unreadable(&incs[0], &what);
-                    assert_eq!(tail_class(&incs[0]), 0, "{what}");
+            let incs = started(&mut world, unreadable(unit), (2, 1));
+            for (start, inc) in incs.iter().enumerate() {
+                let what = format!("seed {seed} unit {unit} start {start}, behind a later tenure");
+                match wrote {
+                    false => holds_apart(inc, &what),
+                    true => {
+                        holds_unreadable(inc, &what);
+                        assert_eq!(named_apart(inc), 0, "{what}");
+                    }
                 }
             }
+            let next = world.incarnate(Identity::standby(), VERIFY, None);
+            assert_eq!(
+                tally(next.ran(), ledger.0, ledger.1),
+                whole(ledger.0),
+                "seed {seed} unit {unit}: the start over a device that reads serves the ledger"
+            );
         }
     }
 }
 
 #[test]
-fn a_unit_that_held_saved_state_keeps_the_hold_beside_a_block_of_the_tail_and_no_checkpoint_is_cleared()
+fn a_unit_that_held_saved_state_keeps_the_hold_beside_a_block_named_apart_and_no_checkpoint_is_cleared()
  {
     let base = base(1);
     let later = followed(&base, "seed 1");
     let ledger = (&base.world.held, &base.ever);
     let beside = unreadable(base.unwritten);
     let always = Form::Always(Bad::Failed);
-    for (unit, tail) in [
+    for (unit, apart) in [
         (base.certified[0], 0),
         (base.last, 0),
         (base.slot[0], 1),
@@ -261,7 +255,7 @@ fn a_unit_that_held_saved_state_keeps_the_hold_beside_a_block_of_the_tail_and_no
         for (start, inc) in incs.iter().enumerate() {
             let what = format!("unit {unit} start {start}");
             holds_unreadable(inc, &what);
-            assert_eq!(tail_class(inc), tail, "{what}");
+            assert_eq!(named_apart(inc), apart, "{what}");
             assert_eq!(inc.failed, [1 + RETRIES, 0], "{what}");
             assert_eq!(issues(inc, unit) as u64, 1 + RETRIES, "{what}");
         }
@@ -277,16 +271,8 @@ fn a_unit_that_held_saved_state_keeps_the_hold_beside_a_block_of_the_tail_and_no
     let mut world = later.fork();
     let incs = recover_beside(&mut world, twice, beside, [1, 0]);
     let inc = &incs[0];
-    assert!(
-        inc.held_on("Unloadable(StaleWrite)", ("Hold(Unread)", "Held(Unread)")),
-        "{:?} {} {}",
-        inc.end().outcome,
-        inc.end().verdict,
-        inc.end().fell
-    );
-    assert_eq!(tail_class(inc), 1);
-    assert!(inc.before.checkpoint.is_some());
-    assert_eq!(inc.after.checkpoint, inc.before.checkpoint);
+    holds_unreadable(inc, "a unit two reads fail alike beside the block");
+    assert_eq!((named_apart(inc), unread_blocks(inc)), (1, 1));
     let next = world.incarnate(Identity::owner(), VERIFY, None);
     assert_eq!(
         tally(next.ran(), ledger.0, ledger.1),
@@ -319,54 +305,145 @@ fn a_unit_that_held_saved_state_keeps_the_hold_beside_a_block_of_the_tail_and_no
     }
 }
 
-#[test]
-fn a_block_the_following_tenure_misread_as_the_tail_is_the_tail_again_where_the_next_start_cannot_read_it()
- {
-    let base = base(1);
-    let ledger = (&base.world.held, &base.ever);
-    for bad in [Bad::Lying, Bad::Other(other(base.last))] {
-        let mut world = base.world.fork();
-        let misread = recover(&mut world, (base.last, Form::Twice(bad)), [1, 0]);
-        let following = &misread[0];
-        let behind = tally(following.ran(), ledger.0, ledger.1);
-        assert!(
-            behind.lost.len() + behind.back.len() >= 1,
-            "{bad:?}: the following tenure serves without the block's records: {behind:?}"
-        );
-        assert_eq!(
-            following.after.ancestry.as_slice().len(),
-            following.before.ancestry.as_slice().len() + 1,
-            "{bad:?}: the following tenure's suffix follows the misread one"
-        );
+fn misread_twice(
+    world: &mut World,
+    (unit, bad): (u64, Bad),
+    ever: &Ever,
+    what: &str,
+) -> (Tally, ShardRecord) {
+    let ledger = world.held.clone();
+    let misread = recover(world, (unit, Form::Twice(bad)), [1, 0]);
+    let following = &misread[0];
+    assert_eq!(
+        (following.applied, issues(following, unit)),
+        (2, 2),
+        "{what}: the following tenure reads the block twice and both reads fail its check"
+    );
+    assert_eq!(
+        following.after.ancestry.as_slice().len(),
+        following.before.ancestry.as_slice().len() + 1,
+        "{what}: the following tenure's suffix follows the misread one"
+    );
+    let behind = tally(following.ran(), &ledger, ever);
+    assert!(
+        behind.wrong.is_empty() && behind.odd == 0,
+        "{what}: {behind:?}"
+    );
+    (behind, following.after)
+}
 
-        let incs = started(&mut world, unreadable(base.last), (1, 0));
-        let inc = &incs[0];
-        let Opened::Live(ran) = &inc.opened else {
-            let end = inc.end();
-            panic!("{bad:?}: the start ended {:?} {}", end.outcome, end.fell);
-        };
-        assert_eq!(inc.failed, [1 + RETRIES, 0], "{bad:?}");
-        let warm = ran.warm.as_ref().expect("the tenure's report").warm;
+fn holds_apart_on_both_hosts(world: &mut World, unit: u64, followed: &ShardRecord, what: &str) {
+    let incs = started(world, unreadable(unit), (2, 1));
+    for (start, inc) in incs.iter().enumerate() {
+        let what = format!("{what}, start {start}");
+        holds_apart(inc, &what);
+        assert_eq!(issues(inc, unit) as u64, 1 + RETRIES, "{what}");
         assert_eq!(
-            (
-                warm.suffix_tail_unreadable,
-                warm.suffix_unread,
-                warm.unread_units
-            ),
-            (1, 0, 0),
-            "{bad:?}"
-        );
-        let served = tally(ran, ledger.0, ledger.1);
-        assert!(
-            served.wrong.is_empty() && served.stale.is_empty() && served.odd == 0,
-            "{bad:?}: {served:?}"
-        );
-        assert_eq!(
-            (&served.lost, &served.back),
-            (&behind.lost, &behind.back),
-            "{bad:?}: the start serves what the following tenure served"
+            (inc.after.ancestry, inc.after.cut, inc.after.pages),
+            (followed.ancestry, followed.cut, followed.pages),
+            "{what}: the held start appends no suffix and clears nothing"
         );
     }
+}
+
+fn reads_then_publishes(world: &mut World, ever: &mut Ever, what: &str) {
+    let ledger = world.held.clone();
+    let before = shard_record(&world.volume.0);
+    let read = world.incarnate(Identity::standby(), TENURE, None);
+    let ran = read.ran();
+    assert_eq!(
+        tally(ran, &ledger, ever),
+        whole(&ledger),
+        "{what}: the start that reads the block serves the ledger with the block's record applied"
+    );
+    assert_eq!(firing(&ran.entries), NONE, "{what}");
+    assert!(ran.publications >= 1, "{what}: the tenure publishes");
+    assert_ne!(read.after.checkpoint, before.checkpoint, "{what}");
+    ever.extend(ran.ever.iter().cloned());
+    let next = world.incarnate(Identity::standby(), VERIFY, None);
+    assert_eq!(
+        tally(next.ran(), &world.held, ever),
+        whole(&world.held),
+        "{what}: the start behind the publication serves the ledger"
+    );
+}
+
+#[test]
+fn a_block_the_following_tenure_misread_as_the_tail_holds_each_start_that_cannot_read_it_on_both_hosts()
+ {
+    for (one, lying) in [One::Fill, One::Replace, One::Remove]
+        .into_iter()
+        .flat_map(|one| [(one, true), (one, false)])
+    {
+        let what = format!("{one:?}, lying {lying}");
+        let plan = Plan {
+            one: Some(one),
+            ..Plan::of(3_000, 14)
+        };
+        let base = built(1, plan);
+        let key = base.closed.expect("the tenure's last mutation");
+        let mut ever = base.ever.clone();
+        let mut world = base.world.fork();
+        let bad = match lying {
+            true => Bad::Lying,
+            false => Bad::Other(other(base.last)),
+        };
+        let (behind, followed) = misread_twice(&mut world, (base.last, bad), &ever, &what);
+        let absent = behind.lost.contains(&key) || behind.stale.contains(&key);
+        assert_eq!(
+            (absent, behind.back.contains(&key)),
+            (one != One::Remove, false),
+            "{what}: the following tenure serves without the fill or the replacement of the tenure's last block, and \
+             an invalidated key stays out: {behind:?}"
+        );
+        holds_apart_on_both_hosts(&mut world, base.last, &followed, &what);
+        reads_then_publishes(&mut world, &mut ever, &what);
+    }
+}
+
+#[test]
+fn a_block_behind_blocks_the_following_tenure_misread_holds_where_the_next_start_reads_them() {
+    let (seed, units) = (SEEDS.into_iter())
+        .flat_map(|seed| [2_u32, 4, 8].map(|units| (seed, units)))
+        .find(|&(seed, units)| {
+            let base = base(seed);
+            let window = base.last - base.last % u64::from(units);
+            base.later.first().is_some_and(|first| *first <= window) && window < base.last
+        })
+        .expect("a read window that holds two written blocks above the certified end alone");
+    let base = base(seed);
+    let what = format!("seed {seed}, reads of {units} blocks");
+    let mut world = base.world.fork();
+    let lying = (base.last, Form::Twice(Bad::Lying));
+    let misread = span::with_reads(units, || recover(&mut world, lying, [1, 0]));
+    let following = &misread[0];
+    let (first, span) = following.hit.expect("the misread read");
+    assert!(
+        first < base.last && base.last < first + span && base.later.contains(&first),
+        "{what}: the misread carries written blocks at or above the certified end alone: {span} from {first}"
+    );
+    let behind = tally(following.ran(), &base.world.held, &base.ever);
+    assert!(
+        behind.wrong.is_empty() && behind.odd == 0,
+        "{what}: {behind:?}"
+    );
+    assert_eq!(
+        following.after.ancestry.as_slice().len(),
+        following.before.ancestry.as_slice().len() + 1,
+        "{what}: the following tenure's suffix follows the misread one"
+    );
+
+    let incs = started(&mut world, unreadable(base.last), (2, 1));
+    for (start, inc) in incs.iter().enumerate() {
+        let what = format!("{what}, start {start}");
+        holds_apart(inc, &what);
+        assert!(
+            issues(inc, first) >= 1,
+            "{what}: the start reads a block the following tenure misread"
+        );
+    }
+    let mut ever = base.ever.clone();
+    reads_then_publishes(&mut world, &mut ever, &what);
 }
 
 fn taken_one_block_a_read(inc: &Inc, (failed, beside): (u64, u64), what: &str) {
@@ -394,17 +471,13 @@ fn a_failed_read_of_several_blocks_is_taken_one_block_a_read_and_its_class_falls
  {
     let base = base(1);
     let later = followed(&base, "seed 1");
-    let ledger = (&base.world.held, &base.ever);
     let defect = unreadable(base.unwritten);
     for units in [4_u32, 8] {
         let mut world = later.fork();
         let incs = span::with_reads(units, || started(&mut world, defect, (1, 0)));
         let inc = &incs[0];
         let what = format!("reads of {units} blocks behind a later tenure");
-        assert!(
-            serves_behind_the_tail(inc, ledger, &what),
-            "{what}: the start reads the unit"
-        );
+        holds_apart(inc, &what);
         assert_eq!(issues(inc, base.unwritten) as u64, 1 + RETRIES, "{what}");
         assert_eq!(
             issues(inc, base.last),
@@ -418,7 +491,7 @@ fn a_failed_read_of_several_blocks_is_taken_one_block_a_read_and_its_class_falls
         let inc = &incs[0];
         let what = format!("reads of {units} blocks in the last suffix");
         holds_unreadable(inc, &what);
-        assert_eq!((tail_class(inc), unread_blocks(inc)), (0, 1), "{what}");
+        assert_eq!((named_apart(inc), unread_blocks(inc)), (0, 1), "{what}");
         assert_eq!(issues(inc, base.unwritten) as u64, 1 + RETRIES, "{what}");
         assert_eq!(
             issues(inc, base.last),

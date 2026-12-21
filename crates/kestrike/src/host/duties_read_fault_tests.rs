@@ -201,12 +201,20 @@ fn damage(media: &Media, unit: u64, rest: Rest) {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum One {
+    Fill,
+    Replace,
+    Remove,
+}
+
 #[derive(Debug, Clone, Copy)]
 struct Plan {
     period_us: u64,
     mutating_turns: u64,
     keys: u8,
     fill_to: u8,
+    one: Option<One>,
 }
 
 impl Plan {
@@ -216,6 +224,7 @@ impl Plan {
             mutating_turns,
             keys: *KEYS.end(),
             fill_to: 0,
+            one: None,
         }
     }
 }
@@ -232,6 +241,7 @@ struct Ran {
     entries: Vec<VolumeEntry>,
     warm: Option<RecoveryReport>,
     log: Option<(u64, u64)>,
+    last: Option<u8>,
 }
 
 struct ShortEnd {
@@ -317,6 +327,7 @@ struct Mutations<'w> {
     removals: u64,
     refusals: BTreeMap<String, u64>,
     ever: BTreeSet<(u8, Vec<u8>)>,
+    last: Option<u8>,
 }
 
 impl<'w> Mutations<'w> {
@@ -328,6 +339,7 @@ impl<'w> Mutations<'w> {
             removals: 0,
             refusals: BTreeMap::new(),
             ever: held.iter().map(|(n, bytes)| (*n, bytes.clone())).collect(),
+            last: None,
         }
     }
 
@@ -368,14 +380,32 @@ impl<'w> Mutations<'w> {
         let (n, payload) = self.target.get_or_insert_with(|| {
             let drawn = choices.next(keys.len() as u64) as usize;
             let fills = held.len() < usize::from(plan.fill_to);
+            let fits = |n: &u8| match plan.one {
+                Some(One::Fill) => !held.contains_key(n),
+                Some(One::Replace | One::Remove) => held.contains_key(n),
+                None => !(fills && held.contains_key(n)),
+            };
             let n = (0..keys.len())
                 .map(|step| keys[(drawn + step) % keys.len()])
-                .find(|n| !(fills && held.contains_key(n)))
+                .find(fits)
                 .unwrap_or(keys[drawn]);
             (n, body(n, serial))
         });
         let (n, payload) = (*n, payload.clone());
+        let before = self.fills + self.removals;
         match held.entry(n) {
+            Entry::Occupied(mut object) if plan.one == Some(One::Replace) => {
+                match self.fill_of(owner, storage, (n, &payload)) {
+                    None => {}
+                    Some(Ok(())) => {
+                        self.ever.insert((n, payload.clone()));
+                        object.insert(payload);
+                        self.fills += 1;
+                        self.target = None;
+                    }
+                    Some(Err(refusal)) => self.refused(refusal),
+                }
+            }
             Entry::Occupied(object) => {
                 let mut budget = WorkBudget::new(1 << 20);
                 match owner.invalidate(&object_key(n), 4, &mut budget) {
@@ -398,6 +428,9 @@ impl<'w> Mutations<'w> {
                 }
                 Some(Err(refusal)) => self.refused(refusal),
             },
+        }
+        if self.fills + self.removals > before {
+            self.last = Some(n);
         }
     }
 }
@@ -427,7 +460,7 @@ fn live<'w>(
     let (checks_done, ended) = (Cell::new(false), Cell::new(false));
     let mut mutations = Mutations::new(held);
     let (mut entries, mut warm, mut log_end) = (Vec::new(), None, None);
-    let (mut turn, mut serial) = (0_u64, 0_u64);
+    let (mut turn, mut serial, mut closing) = (0_u64, 0_u64, None);
     let (ending, _) = stage.serve_until(
         |rounds, _, stop| {
             let active = rounds.client.borrow().state() == SessionState::Active;
@@ -464,13 +497,25 @@ fn live<'w>(
                 return exit;
             }
             turn += 1;
-            if turn <= plan.mutating_turns {
+            let count = mutations.fills + mutations.removals;
+            let pending = plan.one.is_some() && closing.is_none() && mutations.target.is_some();
+            let mixed = turn <= plan.mutating_turns || pending;
+            if !mixed {
+                closing.get_or_insert(count);
+            }
+            let owed = plan.one.filter(|_| closing == Some(count));
+            let over = turn > plan.mutating_turns + 400;
+            if (mixed || owed.is_some()) && !over {
                 serial += 1;
                 let ledger = (&mut *held, &mut *choices);
+                let plan = Plan {
+                    one: owed.filter(|_| !mixed),
+                    ..plan
+                };
                 mutations.step(owner, storage, ledger, serial, plan);
             } else {
                 let idle = log.map(|log| log.2).unwrap_or(false);
-                ended.set(idle || turn > plan.mutating_turns + 400);
+                ended.set(idle || over);
             }
             exit
         },
@@ -487,6 +532,7 @@ fn live<'w>(
         entries,
         warm,
         log: log_end,
+        last: mutations.last,
     }
 }
 
@@ -726,6 +772,7 @@ struct Base {
     last: u64,
     unwritten: u64,
     slot: Vec<u64>,
+    closed: Option<u8>,
 }
 
 fn journal_unit(lsn: u64) -> u64 {
@@ -733,8 +780,12 @@ fn journal_unit(lsn: u64) -> u64 {
 }
 
 fn base(seed: u64) -> Base {
+    built(seed, BUILD)
+}
+
+fn built(seed: u64, plan: Plan) -> Base {
     let mut world = World::seeded(seed);
-    let built = world.incarnate(Identity::owner(), BUILD, None);
+    let built = world.incarnate(Identity::owner(), plan, None);
     let ran = built.ran();
     assert_eq!(ran.exit, Exit::Stopped);
     assert!(
@@ -751,11 +802,15 @@ fn base(seed: u64) -> Base {
         "the building tenure stopped with its log idle"
     );
     let suffix = *built.after.ancestry.as_slice().last().expect("a suffix");
+    let uncertified = head - suffix.certified.min(head);
     assert!(
-        suffix.start + 1 < suffix.certified && suffix.certified + 1 < head && head < suffix.end,
+        suffix.start + 1 < suffix.certified
+            && uncertified >= 2 - u64::from(plan.one.is_some())
+            && head < suffix.end,
         "the left state holds certified blocks, later blocks and an unwritten one: {suffix:?}, head {head}"
     );
     let ever = ran.ever.clone();
+    let closed = ran.last;
     let mut control = world.fork();
     let again = control.incarnate(Identity::owner(), VERIFY, None);
     let whole = Tally {
@@ -781,6 +836,7 @@ fn base(seed: u64) -> Base {
         last: journal_unit(head - 1),
         unwritten: journal_unit(head),
         slot,
+        closed,
     }
 }
 

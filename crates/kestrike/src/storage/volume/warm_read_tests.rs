@@ -1055,8 +1055,8 @@ fn a_suffix_remove_reaches_the_warm_load_and_the_predecessor_suffix_is_certified
 /// `Unreadable` with `warm.cause == None`. The first suffix block adds two entries to the slot's three, exceeding the
 /// cap of four, so a suffix of that block alone ends `Entries` with `LoadCause::Limit`. When both suffix reads succeed,
 /// the same load ends `Entries` with `LoadCause::Limit`, and a slot whose own entries pass the cap keeps `Entries` with
-/// `LoadCause::Limit` beside the failed read. When the final set passes the cap and `warm.suffix_tail_unreadable`
-/// counts the only failed read, the load ends `Entries` with `LoadCause::Limit`.
+/// `LoadCause::Limit` beside the failed read. When the slot fits the entry cap, suffix inserts exceed it, and
+/// `warm.suffix_followed_unreadable` counts the only failed read, the load ends `Unreadable` with `warm.cause == None`.
 #[test]
 fn a_final_set_past_the_entry_cap_beside_a_failed_suffix_read_ends_unreadable() {
     use super::super::super::recovery::LoadCause;
@@ -1119,7 +1119,7 @@ fn a_final_set_past_the_entry_cap_beside_a_failed_suffix_read_ends_unreadable() 
             (
                 volume.metadata_outcome(),
                 warm.cause,
-                (warm.suffix_missed, warm.suffix_tail_unreadable),
+                (warm.suffix_missed, warm.suffix_followed_unreadable),
             )
         })
     };
@@ -1175,11 +1175,7 @@ fn a_final_set_past_the_entry_cap_beside_a_failed_suffix_read_ends_unreadable() 
     ];
     assert_eq!(
         loaded(4, &followed, true),
-        (
-            refused(LoadRefusal::Entries),
-            Some(LoadCause::Limit),
-            (1, 1)
-        ),
+        (refused(LoadRefusal::Unreadable), None, (1, 1)),
         "the failed read is of a block at the certified end of a suffix that a later suffix follows"
     );
 }
@@ -1237,25 +1233,22 @@ fn a_completion_count_above_the_request_leaves_a_block_of_a_followed_suffix_unre
             (
                 volume.metadata_outcome(),
                 (faulted, 1 + retries),
-                (warm.suffix_tail_unreadable, warm.suffix_unread),
+                (warm.suffix_followed_unreadable, warm.suffix_unread),
             )
         })
     };
+    let unreadable = MetadataOutcome::Unloadable(LoadRefusal::Unreadable);
     let (outcome, (faulted, budget), counts) = loaded(DeviceStatus::Kernel(-5));
     assert_eq!(
         (outcome, faulted == budget, counts),
-        (MetadataOutcome::Open, true, (1, 0)),
-        "control: an error status on every issue of the budget places the block in the tail"
+        (unreadable, true, (1, 1)),
+        "control: an error status on every issue of the budget names the block apart"
     );
     let above = DeviceStatus::Kernel(IO_UNIT as i32 + 1);
     let (outcome, (faulted, _), counts) = loaded(above);
     assert_eq!(
         (outcome, faulted, counts),
-        (
-            MetadataOutcome::Unloadable(LoadRefusal::Unreadable),
-            1,
-            (0, 1)
-        ),
+        (unreadable, 1, (0, 1)),
         "a count above the request is issued once and leaves the block unread"
     );
 }

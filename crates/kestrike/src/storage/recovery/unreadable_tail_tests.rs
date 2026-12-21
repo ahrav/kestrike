@@ -1,10 +1,10 @@
 use super::capture::CaptureEntry;
 use super::checkpoint::{CONFIRM_ROUNDS, Reread};
 use super::confirm_read_tests::{chain_decode, chunk_torn, feed, removals};
-use super::delta::{BlockHole, Record, UNIT_LEN};
+use super::delta::{BlockHole, Cause, Record, UNIT_LEN, identity_of};
 use super::delta_replay::{Fetch, Hole, SuffixLoad, replay};
 use super::delta_replay_tests::{limits, suffix};
-use super::delta_tests::{SESSION, packed, shard, wide};
+use super::delta_tests::{SESSION, block, packed, packed_at, shard, wide};
 use crate::failover::records::{FIRST_SLOT_UNIT, Layout, Suffix};
 use crate::storage::record::Crc32c;
 
@@ -21,6 +21,15 @@ fn written() -> (Vec<Unit>, Vec<CaptureEntry>) {
 }
 
 fn replayed(units: &[Unit], ancestry: &[Suffix], fetch: impl Fn(u64) -> Fetch) -> SuffixLoad {
+    replayed_over(Vec::new(), units, ancestry, fetch)
+}
+
+fn replayed_over(
+    base: Vec<CaptureEntry>,
+    units: &[Unit],
+    ancestry: &[Suffix],
+    fetch: impl Fn(u64) -> Fetch,
+) -> SuffixLoad {
     let layout = Layout {
         units: FIRST_SLOT_UNIT + (1 << 20),
         slots: 0,
@@ -33,7 +42,7 @@ fn replayed(units: &[Unit], ancestry: &[Suffix], fetch: impl Fn(u64) -> Fetch) -
         *unit = held.map_or([0; UNIT_LEN], |unit| **unit);
         fetch(lsn)
     };
-    replay(reader, (&layout, &limits()), Vec::new(), 5, ancestry, read).unwrap()
+    replay(reader, (&layout, &limits()), base, 5, ancestry, read).unwrap()
 }
 
 fn one(lsn: u64, fetch: Fetch) -> impl Fn(u64) -> Fetch {
@@ -57,7 +66,7 @@ fn an_unreadable_block_behind_a_first_hole_holds_in_the_last_suffix() {
         assert_eq!(
             (
                 &report.unread[..],
-                &report.tail_unreadable[..],
+                &report.followed_unreadable[..],
                 report.missed
             ),
             (&[hole + 1][..], &[][..], 1),
@@ -82,28 +91,56 @@ fn an_unreadable_block_behind_a_first_hole_holds_in_the_last_suffix() {
 }
 
 #[test]
-fn an_unreadable_block_of_a_suffix_that_a_later_suffix_follows_joins_the_tail() {
+fn an_unreadable_block_of_a_suffix_that_a_later_suffix_follows_is_named_apart_and_holds() {
     let (units, inserts) = written();
     let (units, inserts) = (&units[..3], &inserts[..3]);
-    for (certified, lsn) in [(8, 8), (5, 8), (8, 9)] {
+    let rows = [
+        ("the first hole at the certified end", 8, 8, [8, 10]),
+        (
+            "behind blocks that passed above the certified end",
+            5,
+            8,
+            [8, 10],
+        ),
+        ("behind the first hole", 8, 9, [8, 10]),
+        (
+            "behind a first hole and a block that passed at the certified end",
+            7,
+            9,
+            [8, 10],
+        ),
+    ];
+    for (what, certified, lsn, holes) in rows {
         let followed = [suffix(5, certified, 10), suffix(10, 10, 12)];
         let load = replayed(units, &followed, one(lsn, Fetch::Unreadable));
         let report = &load.report;
-        assert_eq!(report.tail_unreadable, [lsn], "{certified} {lsn}");
-        assert!(report.unread.is_empty(), "{certified} {lsn}");
-        let first: Vec<u64> = report.tails.iter().map(|hole| hole.lsn).collect();
         assert_eq!(
-            first,
-            [8, 10],
-            "{certified} {lsn}: each suffix's first hole"
+            (
+                &report.followed_unreadable[..],
+                &report.unread[..],
+                report.missed
+            ),
+            (&[lsn][..], &[lsn][..], 1),
+            "{what}"
         );
-        assert!(load.installable(), "{certified} {lsn}");
-        assert_eq!(load.entries, inserts, "{certified} {lsn}");
+        let first: Vec<u64> = report.tails.iter().map(|hole| hole.lsn).collect();
+        assert_eq!(first, holes, "{what}: each suffix's first hole");
+        assert!(report.damage.is_empty(), "{what}");
+        assert!(!load.installable(), "{what}");
+        let read = replayed(units, &followed, |_| Fetch::Read);
+        assert!(
+            read.report.followed_unreadable.is_empty() && read.installable(),
+            "{what}: the same suffixes load once the block reads"
+        );
+        assert_eq!(read.entries, inserts, "{what}");
     }
     let last = [suffix(5, 8, 10)];
     let load = replayed(units, &last, one(8, Fetch::Unreadable));
     assert_eq!(
-        (&load.report.unread[..], &load.report.tail_unreadable[..]),
+        (
+            &load.report.unread[..],
+            &load.report.followed_unreadable[..]
+        ),
         (&[8][..], &[][..]),
         "the first hole of the last suffix holds"
     );
@@ -113,6 +150,86 @@ fn an_unreadable_block_of_a_suffix_that_a_later_suffix_follows_joins_the_tail() 
     };
     assert_eq!(load.report.tails, [unread]);
     assert!(!load.installable());
+}
+
+#[test]
+fn a_block_the_next_tenure_read_as_the_tail_holds_a_later_load_that_cannot_read_it_and_applies_once_read()
+ {
+    let (kept, old, gone) = (wide(10, 100, 1), wide(11, 101, 1), wide(12, 102, 1));
+    let base = vec![kept.clone(), old.clone(), gone.clone()];
+    let (first, fill) = (wide(13, 103, 1), wide(14, 104, 1));
+    let mut new = wide(11, 105, 1);
+    new.allocation += 1;
+    let replace = Record::Replace {
+        old: identity_of(&old),
+        cause: Cause::Evict,
+        new: new.clone(),
+    };
+    let remove = Record::Remove {
+        identity: identity_of(&gone),
+        cause: Cause::Invalidate,
+    };
+    let without = vec![kept.clone(), old.clone(), gone.clone(), first.clone()];
+    let rows = [
+        (
+            "an acknowledged fill",
+            Record::Insert(fill.clone()),
+            vec![kept.clone(), old.clone(), gone.clone(), first.clone(), fill],
+            vec![],
+        ),
+        (
+            "an acknowledged REPLACE",
+            replace,
+            vec![kept.clone(), gone.clone(), first.clone(), new],
+            vec![identity_of(&old)],
+        ),
+        (
+            "an acknowledged REMOVE",
+            remove,
+            vec![kept.clone(), old.clone(), first.clone()],
+            vec![identity_of(&gone)],
+        ),
+    ];
+    for (what, record, with, excluded) in rows {
+        let mut units = packed(5, &[Record::Insert(first.clone())]);
+        units.extend(packed_at(block(6), [(1, &record)]));
+        assert_eq!(units.len(), 2, "{what}: one block a record");
+        let written = [suffix(5, 6, 10)];
+        let misread = replayed_over(base.clone(), &units[..1], &written, |_| Fetch::Read);
+        assert!(misread.installable(), "{what}");
+        assert_eq!(
+            (&misread.entries, misread.report.tails[0].lsn),
+            (&without, 6),
+            "{what}: the next tenure's load read the block as the tail and served without its record"
+        );
+
+        let followed = [suffix(5, 6, 10), suffix(10, 10, 12)];
+        let fetch = one(6, Fetch::Unreadable);
+        let held = replayed_over(base.clone(), &units, &followed, fetch);
+        let report = &held.report;
+        assert_eq!(
+            (
+                &report.followed_unreadable[..],
+                &report.unread[..],
+                report.missed
+            ),
+            (&[6][..], &[6][..], 1),
+            "{what}"
+        );
+        assert!(
+            !held.installable(),
+            "{what}: a load that cannot read the block installs nothing"
+        );
+
+        let read = replayed_over(base.clone(), &units, &followed, |_| Fetch::Read);
+        assert!(read.installable(), "{what}");
+        assert!(read.report.unread.is_empty(), "{what}");
+        assert_eq!(
+            (&read.entries, &read.report.excluded),
+            (&with, &excluded),
+            "{what}: the load that reads the block applies its record"
+        );
+    }
 }
 
 #[test]
@@ -176,7 +293,7 @@ fn an_unreadable_block_holds_below_the_certified_end_and_before_a_block_that_pas
         let load = replayed(units, &ancestry, one(lsn, Fetch::Unreadable));
         let report = &load.report;
         assert_eq!(
-            (&report.unread[..], &report.tail_unreadable[..]),
+            (&report.unread[..], &report.followed_unreadable[..]),
             (&[lsn][..], &[][..]),
             "{what}"
         );
@@ -222,24 +339,37 @@ fn the_decode_gives_the_replay_a_marked_block_as_unreadable_and_any_other_failed
         confirm_holes(&mut decode);
         assert!(decode.done(), "{what}");
         let load = decode.finish().expect("no helper failed");
-        let placed = marked && suffixes == 2;
-        let (tail, unread): (&[u64], &[u64]) = match placed {
-            true => (&[3], &[]),
-            false => (&[], &[3]),
+        let apart: &[u64] = match marked && suffixes == 2 {
+            true => &[3],
+            false => &[],
         };
         assert_eq!(
-            (&load.suffix.tail_unreadable[..], &load.suffix.unread[..]),
-            (tail, unread),
+            (
+                &load.suffix.followed_unreadable[..],
+                &load.suffix.unread[..]
+            ),
+            (apart, &[3][..]),
             "{what}"
         );
         assert_eq!(load.suffix.missed, 1, "{what}");
-        assert_eq!(load.installable(), placed, "{what}");
-        if placed {
-            let whole = super::checkpoint_tests::whole(load);
-            let canonical = super::checkpoint_tests::canonical(kept.clone());
-            assert_eq!(whole, super::GuardedLoad::Warm(canonical));
-        }
+        assert!(!load.installable(), "{what}");
     }
+    let mut decode = chain_decode(&units, &followed);
+    feed(&mut decode, 0, &written[0][..]);
+    feed(&mut decode, 1, &written[1][..]);
+    for lsn in 2..6 {
+        feed(&mut decode, lsn, &zeros());
+    }
+    confirm_holes(&mut decode);
+    let load = decode.finish().expect("no helper failed");
+    assert!(load.suffix.unread.is_empty() && load.installable());
+    let whole = super::checkpoint_tests::whole(load);
+    let canonical = super::checkpoint_tests::canonical(kept);
+    assert_eq!(
+        whole,
+        super::GuardedLoad::Warm(canonical),
+        "the same suffixes load once every block reads"
+    );
 }
 
 #[test]
@@ -261,7 +391,10 @@ fn a_block_that_a_completed_read_returned_stays_unread_when_its_second_read_is_u
         assert!(decode.done());
         let load = decode.finish().expect("no helper failed");
         assert_eq!(
-            (&load.suffix.unread[..], &load.suffix.tail_unreadable[..]),
+            (
+                &load.suffix.unread[..],
+                &load.suffix.followed_unreadable[..]
+            ),
             (&[1][..], &[][..])
         );
         assert!(!load.installable());
@@ -285,9 +418,12 @@ fn blocks_marked_unreadable_in_any_order_each_reach_the_replay_as_unreadable() {
     assert!(decode.done());
     let load = decode.finish().expect("no helper failed");
     assert_eq!(
-        (&load.suffix.tail_unreadable[..], &load.suffix.unread[..]),
-        (&[2, 3, 4, 5][..], &[][..])
+        (
+            &load.suffix.followed_unreadable[..],
+            &load.suffix.unread[..]
+        ),
+        (&[2, 3, 4, 5][..], &[2, 3, 4, 5][..])
     );
     assert_eq!(load.suffix.missed, 4);
-    assert!(load.installable());
+    assert!(!load.installable());
 }

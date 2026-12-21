@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 77 |
+| Revision | 78 |
 | Status | DRAFT |
 | Outcome | The operator knows which check holds the shard, the hold ends by the event the code names for it, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume retained. For a host that serves below the record's tenure, the stale process stops serving or the procedure ends at its blocked stop; for a host that suspects itself, the reach of the suspicion is read and the network repair is escalated. For a tenure withdrawn on an unverified registrant, the poll's judgment is watched to one of its three ends, or the wait is escalated at its timeout. For a tenure withdrawn with no flip request and no hold, the operator knows how the tenure ended: a retirement request, a later tenure, the next incarnation's restart, or a stop, which only a planned transfer brings: its commit, or a stop request that finds it outstanding. For a lost owner whose standby cannot gather a quorum, the operator knows the premise the loop read, and the return of the standby's probers is escalated. For a held owner whose volume's stored format this build refuses, the refusal and its reach are read; a volume another build formatted (`foreign-format`) on a shard of shared reach whose root version step M1 read, other than `0x8005`, is retired to the spare through [RB-retirement](RB-retirement.md) exit B under step M1's rollback check; a `foreign-format` entry whose root version reads `0x8005`, this build's sealed encoding, or cannot be read is held and escalated, and every other refusal is escalated, with the volume retained and unchanged. For a held single-reach open that ends `other-device`, `blank-device` or `format-mismatch`, the operator retains both root slots (on an atomic area the whole root area, the device's first 32,768 bytes) and the shard record and escalates to `{escalation_owner}` with the owner entry and the shard record item, and for `format-mismatch` also with the device's persistence unit where read and the last serving build's `build.digest`. Reading the record's label and a root's format ID waits for their commands (`TBD - BLOCKS EXECUTION`), as [the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one) states. |
 | Applies to / excludes | A restart or takeover that refused and holds or parks, a tenure withdrawn on an unverified registrant, a lost owner whose standby cannot gather a quorum, a tenure withdrawn with no flip request and no hold under a foreign registrant label or under an attachment listing that reads `foreign` or `duplicate`, a shard the reconciler reads blocked, a stopped takeover, a held owner on a live host, a held owner whose volume's stored format this build refuses, an owner that stalls while its health bit reads true, a host that serves below the record's tenure and a host that suspects itself. Excludes a device hold or an impaired volume ([RB-hold-device](RB-hold-device.md)), a retirement request ([RB-retirement](RB-retirement.md)) and a write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). It also applies to a held single-reach open whose owner entry reads `entries.metadata` `other-device` or `blank-device` ([the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one)). No alarm row reads the label; at `E > 0` a held owner entry at the record's tenure on a fresh owner report classes its shard blocked, so `shard-blocked` can ticket it through step 1. |
@@ -778,12 +778,12 @@ The drop is issued exactly when all of these hold (`decide` and `fall_back`, mod
   each under the same budget, so the count falls on the unit that fails (ONE-UNIT-RETRY in the same file). Once 64
   one-unit reads of a load have failed past the budget (`SPLIT_UNITS` in `storage/checkpoint.rs`), the load
   retries each later failed read whole, and a read that then fails past the budget counts every unit it spans. A
-  suffix block that stays unreadable through that budget and that the replay reads as the tail
-  ([a unit or block the device cannot read](#a-warm-load-held-on-a-unit-or-block-the-device-cannot-read))
-  refuses no load by itself and counts as unread here: a load that refuses for another cause beside such a block
-  holds. Its verdict reads `Hold(Unread)` beside a refusal of cause `Saved` or `Limit` and `Hold(Cause)` beside
-  any other, and its entry reads that refusal with the block counted in neither `unread_units` nor
-  `suffix_unread`, since the retention account carries no count of the blocks read as the tail;
+  suffix block that stays unreadable through that budget holds wherever it stands, a block of an earlier suffix
+  that a later suffix follows among them
+  ([a unit or block the device cannot read](#a-warm-load-held-on-a-unit-or-block-the-device-cannot-read)): the
+  load refuses `unreadable` with no cause, the verdict reads `Hold(Cause)`, and `suffix_unread` counts the block.
+  A load that refuses for another cause beside an unread block holds as well, with `Hold(Unread)` beside a
+  refusal of cause `Saved` or `Limit`;
 - the load read each failed unit or block twice: a unit or a block that fails its check has its whole read issued
   once more, and it counts as failed only where both reads fail the same check. Where the second read verifies the
   load goes on with those bytes, and where it fails another check or returns fewer bytes the unit or block counts
@@ -917,7 +917,7 @@ Step K1 tells the three apart. For the first two the bring-up holds with the che
 refusal of cause `Saved` or `Limit` (`decide`, module `host::fallback`). Each next start of the owner or of the
 standby behind a takeover reads the unit again and holds the same way while the device fails the read.
 
-Which unread unit or block holds, and which block reads as the tail (`records` in
+Which unread unit or block holds, and the one class of block that the replay also names apart (`records` in
 `storage/recovery/delta_replay.rs`; the corruption table's rows `unit-unread`, `block-unread` and
 `suffix-damage`):
 
@@ -932,13 +932,17 @@ Which unread unit or block holds, and which block reads as the tail (`records` i
   check is a block the tenure left unwritten or a block that landed and was damaged later, and behind a block
   that landed the tenure may have written the blocks that follow, so a block behind such a hole holds as well.
 - A block at or above its suffix's certified end that the device fails on every one-block read of the budget
-  reads as the tail where a later suffix follows in the record's ancestry: that tenure's open certified the
-  suffix to the end its completed load read, behind the fence that ended the suffix's writer. A block read as
-  the tail refuses no load by itself. Where nothing else refuses, the
-  load opens warm with the records before the suffix's first hole, and its entry reads no refusal and no unread
-  count; the owner's recovery report counts the block (`WarmReport::suffix_tail_unreadable`), and no report
-  field or alarm row carries that count. A load that refuses for another cause beside such a block holds, as
-  [the cold fallback](#the-cold-fallback-behind-an-unloadable-warm-load) states.
+  holds as well where a later suffix follows in the record's ancestry, and the replay names it apart
+  (`WarmReport::suffix_followed_unreadable`) where the suffix's first hole is the tail. The cause of the class:
+  the later suffix's tenure certified the earlier suffix to the first hole that its own load read, and a block
+  that load read as a failed check on two reads alike can be the last block the earlier tenure wrote, with
+  acknowledged records. The later suffix shows where that load stopped, and no store record says that the block
+  held no acknowledged record, so no load opens warm past it. The cost of the class is the shard's warmth and
+  its service together: while the device fails the read each start of the owner and of the standby holds with
+  the checkpoint named, and the cold fallback clears nothing, since it holds on an unread block
+  ([the cold fallback](#the-cold-fallback-behind-an-unloadable-warm-load)). The start that reads the block
+  applies its records and opens warm. `entries.retention` counts the block in `suffix_unread`, and no report
+  field or alarm row carries the count of the blocks named apart.
 
 ### Step K1: Read the hold and escalate
 
