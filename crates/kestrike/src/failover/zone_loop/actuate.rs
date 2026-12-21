@@ -217,7 +217,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::failover::attachments::{ControlPlane, InstanceId, Mismatch, Peer, Unlisted, check};
 use crate::failover::loss::{Health, Phase, Provider, Request};
 use crate::failover::reconcile::{
-    Binding, ReconcileError, StandbyGate, belongs, bindings_hold, nameable, reservable,
+    Binding, ReconcileError, StandbyGate, belongs, bindings_hold, foreign, nameable, reservable,
 };
 use crate::failover::records::{
     EventKind, Host, MAX_EVENTS, MIN_ERA, Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState,
@@ -1366,6 +1366,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// after the first survey in the run that observes the displacement; a survey that reads the shard and finds the
     /// entry outside that state ends the run. An entry is also stuck once a
     /// survey listing has shown its instance for `enroll_stuck_us`.
+    ///
+    /// HOLD-UNDER-NAMED-SHARD (`failover::flip`): a shard whose active volume's record names another shard has no
+    /// row here. The entries of that volume are the named shard's to judge: where two shard records name one
+    /// active volume, the row of the shard the record does not name starts no clock on an entry that waits for
+    /// the named shard's first request, and a sighting that shard held ends at the next survey that reads it.
     pub(super) fn stuck(
         &mut self,
         observation: &Observation,
@@ -1387,6 +1392,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     continue;
                 };
                 let volume = &records.active;
+                // HOLD-UNDER-NAMED-SHARD: a volume whose record names another shard is that shard's to judge. The
+                // rows of this shard start and keep no clock on its entries, which share their keys with the
+                // named shard's rows, and the shard's place in `read` lets a sighting it held expire.
+                if foreign(volume, held.shard) {
+                    continue;
+                }
                 let slot = census.and_then(|census| census.slot(held.shard));
                 for (seq, host) in volume.live_attaches() {
                     if volume.enrolled(host).is_some() {
@@ -1506,7 +1517,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// recent and [`Self::stuck`] leaves the entry out. The plan reads this set in `Zone::holds_slot` alone, where it
     /// returns the in-flight unit of the standby's census slot to the tick's other starts. The entry stays in the
     /// set for as long as the loop keeps its request time, so the slot asks for no unit again and its attach step
-    /// stays planned without one (UNITS in `plan`).
+    /// stays planned without one (UNITS in `plan`). HOLD-UNDER-NAMED-SHARD (`failover::flip`): a shard whose active
+    /// volume's record names another shard has no row here, as it has none in [`Self::stuck`]: the entries of
+    /// that volume share their keys with the named shard's.
     pub(super) fn overdue(
         &self,
         observation: &Observation,
@@ -1519,6 +1532,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let read = (view.shards.iter()).filter_map(|held| held.records.as_ref().ok()?.as_ref());
         read.filter_map(|records| {
             let volume = &records.active;
+            if foreign(volume, records.record.shard) {
+                return None;
+            }
             let standby = records.record.standby?;
             let enrolled = volume.enrolled(standby).is_some();
             let entry = (volume.volume, volume.live(standby).filter(|_| !enrolled)?);

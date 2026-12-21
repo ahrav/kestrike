@@ -20,7 +20,7 @@ use crate::storage::store::Key;
 use crate::storage::store::sim::Arm;
 
 use super::actuate::{
-    After, Cell, Faults, Hook, census_of, hosts_of, keeps_volume, owner, plant_volume,
+    After, Cell, Faults, Hook, census_of, hosts_of, keeps_volume, owner, plant_shard, plant_volume,
     reconciler_client, shard,
 };
 use super::config::config_of;
@@ -1586,6 +1586,163 @@ fn the_loop_ends_no_attach_of_a_volume_whose_record_names_another_shard() {
     );
     assert_eq!(cell.volume(1), held, "the name lands behind the survey");
     assert!(detaches(&cell).is_empty());
+}
+
+/// HOLD-UNDER-NAMED-SHARD at the stuck tracker: a volume whose record names a shard is that shard's to judge.
+/// The named shard records a candidate's attach on its volume and the census holds the candidate's slot at the
+/// record's target. No `Attach` step runs here, as a hold on new attaches leaves it, so the entry waits for its
+/// first attach request while the volume's listing, read whole, omits its instance: a state in which the loop
+/// keeps no sighting of the entry. The other shard's record then names the same volume active. That shard's
+/// attach step refuses the volume, and its row is no state of the named shard's entry: through twice the stuck
+/// bound the loop keeps no sighting of the entry, the named shard's plan holds no `End` of the candidate and the
+/// entry stays live. The rows run the named shard as the first and as the second of the survey's two, with the
+/// other shard's census slot on the candidate and with it on another host; the control leaves the other shard on
+/// its own volume. In the second order the fixture's candidate is the other shard's owner, on which the census
+/// holds no slot of that shard, so that order has no row of a slot on the candidate.
+///
+/// The overdue scan reads the same keys: where the other shard's record also names the candidate standby and the
+/// entry's first attach request is a stuck bound old, the entry is overdue under a volume record that names no
+/// shard and is not under one that names the first shard.
+#[test]
+fn a_shard_the_volume_record_does_not_name_starts_no_stuck_clock_on_the_named_shard_s_waiting_entry()
+ {
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Other {
+        OwnVolume,
+        SlotOnTheCandidate,
+        SlotElsewhere,
+    }
+    // One tick under a hold on new attaches: every planned step runs but an `Attach`.
+    fn held_tick(cell: &mut Cell) -> Survey {
+        let mut survey = cell.survey();
+        let planned = survey.clone();
+        let plan = survey.edit().plan;
+        plan.steps
+            .retain(|step| !matches!(step, Step::Attach { .. }));
+        cell.actuate(&survey);
+        cell.after_actuate();
+        planned
+    }
+    let slot_of = |cell: &Cell, number: u32| {
+        census_of(cell.store()).and_then(|census| census.slot(shard(number)))
+    };
+    let mut seen = Vec::new();
+    let mut rows = Vec::new();
+    for (named, unnamed) in [(1, 2), (2, 1)] {
+        for other in [
+            Other::OwnVolume,
+            Other::SlotOnTheCandidate,
+            Other::SlotElsewhere,
+        ] {
+            if (named, other) == (2, Other::SlotOnTheCandidate) {
+                continue;
+            }
+            let row = (named, other);
+            let mut config = config_of(8);
+            config.attach_stuck_us = 120 * S;
+            let stuck_us = config.attach_stuck_us;
+            let mut cell = Cell::with(6, 2, true, config.validate().unwrap());
+            for _ in 0..60 {
+                let recorded = hosts_of(&cell.volume(named)).len() == 2;
+                if recorded && slot_of(&cell, unnamed).is_some() {
+                    break;
+                }
+                held_tick(&mut cell);
+            }
+            let candidate = hosts_of(&cell.volume(named))[1];
+            // FEASIBLE-SLOT: the census holds no slot of a shard on that shard's owner.
+            assert_eq!(
+                cell.shard(unnamed).owner == candidate,
+                named == 2,
+                "{row:?}"
+            );
+            let entry = (volume(named), cell.volume(named).live(candidate).unwrap());
+            let shown = instance(candidate.get()).as_str().to_owned();
+            let own = slot_of(&cell, named).expect("the named shard's slot");
+            assert_eq!(
+                (own.host, own.target),
+                (candidate, Target::of(&cell.shard(named))),
+                "{row:?}: the candidate's slot"
+            );
+            let elsewhere = slot_of(&cell, unnamed).expect("the other shard's slot");
+            assert_ne!(elsewhere.host, candidate, "{row:?}: {elsewhere:?}");
+            assert!(cell.attach_calls().is_empty(), "{row:?}");
+            if other != Other::OwnVolume {
+                plant_volume(&cell, named, |held| held.shard = Some(shard(named)));
+                plant_shard(&cell, unnamed, |record| record.active = volume(named));
+            }
+            if other == Other::SlotOnTheCandidate {
+                let mut census = reconciler_client(cell.store());
+                let read = census.read::<Census>(Key::Standbys(ZONE)).unwrap();
+                let moved = crate::failover::standbys::tests::rehosted(
+                    read.value(),
+                    shard(unnamed),
+                    candidate,
+                );
+                let moved = moved.expect("the candidate is not the other shard's owner");
+                census.replace(&read, moved).unwrap();
+                let both =
+                    [slot_of(&cell, 1), slot_of(&cell, 2)].map(|slot| slot.map(|slot| slot.host));
+                assert_eq!(
+                    both,
+                    [Some(candidate); 2],
+                    "{row:?}: the two slots stand on the candidate"
+                );
+            }
+            let from_us = cell.now_us;
+            let mut sighting = None;
+            let mut ends = Vec::new();
+            while cell.now_us - from_us < 2 * stuck_us {
+                let at = cell.now_us - from_us;
+                let survey = held_tick(&mut cell);
+                let view = survey.observation().zone.as_ref().unwrap();
+                assert!(
+                    (view.listing(volume(named))).is_some_and(|ids| !ids.contains(&shown)),
+                    "{row:?} at {at}: the listing, read whole, omits the instance"
+                );
+                let plan = survey.plan();
+                let ending = (plan.steps.iter().chain(&plan.refused))
+                    .filter(|step| matches!(step, Step::End { host, .. } if *host == candidate));
+                ends.extend(ending.map(|step| (at, *step)));
+                let sighted = cell.zone.sighted.get(&entry).map(|&(by, _, _)| (at, by));
+                sighting = sighting.or(sighted);
+            }
+            let live = cell.volume(named).live(candidate).is_some();
+            seen.push((row, sighting, ends, live, cell.attach_calls().len()));
+            rows.push(row);
+        }
+    }
+    // No sighting of the waiting entry, no end of the candidate, the entry live and no attach request.
+    let waited = |row: (u32, Other)| (row, None, Vec::new(), true, 0);
+    assert_eq!(seen, rows.into_iter().map(waited).collect::<Vec<_>>());
+
+    for named in [None, Some(shard(1))] {
+        let mut config = config_of(8);
+        config.attach_stuck_us = 120 * S;
+        let stuck_us = config.attach_stuck_us;
+        let mut cell = Cell::with(6, 2, true, config.validate().unwrap());
+        cell.run_until(40, |cell| hosts_of(&cell.volume(1)).len() == 2);
+        let candidate = hosts_of(&cell.volume(1))[1];
+        assert_ne!(cell.shard(2).owner, candidate);
+        cell.unenrolled.push(candidate.get());
+        let entry = (volume(1), cell.volume(1).live(candidate).unwrap());
+        cell.run_until(10, |cell| cell.zone.requests.contains_key(&entry));
+        assert!(cell.zone.requests.contains_key(&entry), "naming {named:?}");
+        plant_volume(&cell, 1, |held| held.shard = named);
+        plant_shard(&cell, 2, |record| {
+            record.active = volume(1);
+            record.standby = Some(candidate);
+        });
+        cell.now_us += stuck_us;
+        let survey = cell.survey();
+        assert!(cell.volume(1).live(candidate).is_some(), "naming {named:?}");
+        let overdue = cell.zone.overdue(survey.observation(), cell.now_us);
+        assert_eq!(
+            overdue.contains(&entry),
+            named.is_none(),
+            "naming {named:?}: the other shard's named standby in the overdue scan"
+        );
+    }
 }
 
 /// The end of the two tests above: the entry of [`unrequestable_slot_host`] is ended `attach_stuck_us` after its
