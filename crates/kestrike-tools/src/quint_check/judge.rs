@@ -128,7 +128,8 @@ patterns! {
     NAME = r"\w+";
     HEADER = r"\AState (\d+): ";
     LAST = r"(?s)session_last = (.*?)(?:\n/\\ |\n\n|\z)";
-    BACK = r"\ABack to state (\d+)";
+    BACK = r"\ABack to state (\d+)(?:\.|: .*)?\z";
+    EDGE = r"\ABack to state\b";
     PEER = r#"peer \|-> "(\w+)""#;
     ERROR = "(?i)error";
     CORE = r"(?m)^core replay: traces=(\d+) actions=(\d+) agreement=all$";
@@ -139,7 +140,7 @@ patterns! {
     SUMMARY = r"\A[ \t]*(?:[^\s]+[ \t]+)?states[ \t]+generated";
     DEPTH = r"\AThe depth of the complete state graph search is (\d+)\.?\z";
     SEARCHED = r"\A[ \t]*The[ \t]+depth[ \t]+of[ \t]+the[ \t]+complete[ \t]+state[ \t]+graph[ \t]+search[ \t]+is\b";
-    TRAILER = r"\A(?:Back to state \d|Error:|Finished (?:in|checking) |\[(?:ok|violation)\]|Progress\(|Trace exploration spec path:|The coverage statistics at |<[^>\n]+>: \d+:\d+|End of statistics(?:\.| \()|The[ \t]+depth[ \t]+of[ \t]+the[ \t]+complete[ \t]+state[ \t]+graph[ \t]+search[ \t]+is\b|(?:[^\s]+[ \t]+)?states[ \t]+generated|State [^\s:]+: )";
+    TRAILER = r"\A(?:Back to state\b|Error:|Finished (?:in|checking) |\[(?:ok|violation)\]|Progress\(|Trace exploration spec path:|The coverage statistics at |<[^>\n]+>: \d+:\d+|End of statistics(?:\.| \()|The[ \t]+depth[ \t]+of[ \t]+the[ \t]+complete[ \t]+state[ \t]+graph[ \t]+search[ \t]+is\b|(?:[^\s]+[ \t]+)?states[ \t]+generated|State [^\s:]+: )";
     LABEL = r"\AState ([^\s:]+): ";
     HEADING = r"\A[ \t]*State[ \t]+(?:[^\s:]+[ \t]*:.?|:(?:[ \t]|\z)|\d+(?:[^:]|\z))";
 }
@@ -281,6 +282,11 @@ fn blocks<'l>(
             let to = first(back);
             ending = Ending::Back { from: state, to };
         }
+    }
+    let damaged = |line: &&Line<'l>| EDGE.is_match(line.text) && !BACK.is_match(line.text);
+    if let Some(edge) = lines.iter().find(damaged) {
+        let edge = python::repr(&Value::String(edge.text.into()));
+        refuse! { Mismatch, name, "the violation's trace holds the back edge {edge}, not one of the form 'Back to state <state>'" }
     }
     let kept = printed.values();
     let rising = kept.clone().zip(kept.skip(1)).all(|(low, high)| low < high);

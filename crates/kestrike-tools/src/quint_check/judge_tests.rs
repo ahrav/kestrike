@@ -2102,3 +2102,45 @@ fn a_state_s_text_ends_at_the_long_footer_of_tlc_s_coverage_statistics() {
     assert_eq!(under("/\\ x = 1\n"), length(2));
     assert_eq!(under("  "), length(2));
 }
+
+#[test]
+fn a_back_edge_closes_a_lasso_only_as_a_whole_line() {
+    let row = recorded_row("a_lasso_is_one_loop", BACK_EDGE);
+    let log = text(get(row, "log"));
+    let lasso = |edge: &str| {
+        let facts = rejudged(row, &log.replace(BACK_EDGE, edge));
+        facts.map(|facts| facts.get("lasso").cloned())
+    };
+    let looped = [2u64, 3].map(|state| Value::Integer(Integer::from(state)));
+    let looped = Ok(Some(Value::Array(looped.into())));
+    for whole in [
+        "Back to state 2",
+        "Back to state 2.",
+        "Back to state 2: <retry>",
+    ] {
+        assert_eq!(lasso(&format!("{whole}\n")), looped, "{whole}");
+    }
+    for line in [
+        "Back to state 2oops",
+        "Back to state 2oops: <retry>",
+        "Back to state 2.5: <retry>",
+        "Back to state 2:<retry>",
+        "Back to state 2 ",
+        "Back to state bad",
+        "Back to state",
+    ] {
+        let damaged = format!(
+            "broken-progress: the violation's trace holds the back edge '{line}', not one of the \
+             form 'Back to state <state>'"
+        );
+        for edge in [format!("{line}\n"), format!("{BACK_EDGE}{line}\n")] {
+            assert_eq!(
+                lasso(&edge),
+                Err(Refused::Mismatch(damaged.clone())),
+                "{edge:?}"
+            );
+        }
+        let under = format!("{FIRST}State 2: <step>\n{line}\n{COUNTS}");
+        assert_eq!(traced(&stray(false), &under), empty(2), "{line}");
+    }
+}
