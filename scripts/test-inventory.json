@@ -105,7 +105,9 @@
         "native::hosted::lock::hosted_model::an_entry_is_used_again_only_once_returned_and_retired",
         "native::hosted::lock::hosted_model::negative_control_a_publish_that_signals_no_waiter_leaves_a_waiter_blocked",
         "native::hosted::lock::hosted_model::negative_control_a_stop_that_wakes_one_entry_leaves_the_other_waiter_blocked",
+        "native::hosted::lock::hosted_model::negative_control_a_wait_that_parks_uncounted_is_signalled_by_no_publish",
         "native::hosted::lock::hosted_model::negative_control_a_wait_with_no_deadline_never_returns_with_no_polling_side",
+        "native::hosted::lock::hosted_model::negative_control_an_idle_that_parks_unmarked_is_signalled_by_no_submit",
         "native::hosted::lock::hosted_model::one_reader_of_a_ticket_takes_its_terminal_and_every_other_reads_gone",
         "native::hosted::lock::hosted_model::with_no_polling_side_a_submit_returns_and_a_wait_expires_at_its_deadline"
       ]
@@ -324,9 +326,54 @@
     },
     "kestrike": {
       "required": {
+        "cell_unit": {
+          "modules": [
+            "storage::device::spdk::hardware_tests::batch",
+            "storage::device::spdk::hardware_tests::cell",
+            "storage::device::spdk::hardware_tests::gated"
+          ],
+          "tests": [
+            "storage::device::spdk::hardware_tests::cell::binding::forward_tests::a_clean_stop_whose_last_run_lands_in_the_pick_that_latches_the_loss_leaves_no_owner_file",
+            "storage::device::spdk::hardware_tests::cell::binding::forward_tests::the_capped_driver_and_its_table_read_the_loss_the_inner_driver_latches",
+            "storage::device::spdk::hardware_tests::cell::owner_tests::a_clean_stop_cut_inside_a_joined_run_leaves_no_owner_file_and_the_next_open_is_cold",
+            "storage::device::spdk::hardware_tests::cell::owner_tests::a_clean_stop_writes_ceil_units_over_the_run_and_the_warm_open_installs_the_same_entries",
+            "storage::device::spdk::hardware_tests::cell::shape_tests::a_record_s_optional_write_join_reaches_the_plan_and_the_attach_check_and_an_absent_one_reads_zero",
+            "storage::device::spdk::hardware_tests::gated::commands_tests::a_coverage_write_that_drops_the_first_of_two_invalidations_on_one_page_reads_check_2",
+            "storage::device::spdk::hardware_tests::gated::commands_tests::a_hit_s_bytes_take_the_issued_version_they_equal_and_bytes_of_none_read_check_1",
+            "storage::device::spdk::hardware_tests::gated::commands_tests::a_killed_owner_s_next_start_in_a_second_boot_opens_warm_and_the_checker_passes",
+            "storage::device::spdk::hardware_tests::gated::commands_tests::check_takes_the_named_checkpoint_from_the_gated_start_s_record_of_the_judged_ordinal",
+            "storage::device::spdk::hardware_tests::gated::commands_tests::the_arm_word_event_or_unset_keeps_the_event_s_rule_control_keeps_the_event_and_another_word_is_refused",
+            "storage::device::spdk::hardware_tests::gated::hold_tests::an_arming_that_ends_with_no_hold_leaves_its_line_and_no_trip_record",
+            "storage::device::spdk::hardware_tests::gated::hold_tests::each_state_holds_its_own_write_among_a_tenure_s_writes",
+            "storage::device::spdk::hardware_tests::gated::hold_tests::the_recording_wrapper_forwards_its_simulated_device_s_loss_and_word",
+            "storage::device::spdk::hardware_tests::gated::hold_tests::the_unwinding_double_keeps_the_default_loss_answers",
+            "storage::device::spdk::hardware_tests::gated::reading_tests::a_completed_write_under_a_write_with_no_seen_terminal_reads_back_whole_as_either_and_as_no_third",
+            "storage::device::spdk::hardware_tests::gated::reading_tests::a_longer_write_and_two_writes_with_no_seen_terminal_are_judged_at_each_settled_piece_alone",
+            "storage::device::spdk::hardware_tests::gated::reading_tests::a_node_that_is_not_the_volume_s_or_gives_no_read_leaves_the_reading_unread_and_owed",
+            "storage::device::spdk::hardware_tests::gated::reading_tests::a_piece_that_read_with_other_bytes_stays_failed_past_a_refused_read_and_past_the_wait_s_end",
+            "storage::device::spdk::hardware_tests::gated::reading_tests::a_planted_lost_completed_write_and_a_short_read_each_read_check_completed_write",
+            "storage::device::spdk::hardware_tests::gated::reading_tests::a_reading_that_is_missing_foreign_or_unreadable_reads_check_reading_and_never_passes",
+            "storage::device::spdk::hardware_tests::gated::reading_tests::a_refused_kernel_read_takes_the_road_through_the_driver_the_owner_attached",
+            "storage::device::spdk::hardware_tests::gated::reading_tests::a_report_passes_only_its_own_start_with_every_settled_piece_read_back",
+            "storage::device::spdk::hardware_tests::gated::reading_tests::a_report_stands_only_behind_its_file_s_sync_and_a_reading_that_cannot_sync_leaves_none",
+            "storage::device::spdk::hardware_tests::gated::reading_tests::a_skipped_hold_leaves_no_trip_record_and_reads_check_held_unit",
+            "storage::device::spdk::hardware_tests::gated::reading_tests::a_trip_record_is_taken_only_as_the_hold_the_writes_record_states_last",
+            "storage::device::spdk::hardware_tests::gated::reading_tests::a_unit_of_two_pieces_passes_only_where_each_piece_reads_as_its_hold_requires",
+            "storage::device::spdk::hardware_tests::gated::reading_tests::a_write_with_no_recorded_terminal_is_compared_whole_only_where_the_profile_qualifies_it",
+            "storage::device::spdk::hardware_tests::gated::reading_tests::behind_a_killed_tenure_the_next_start_reads_each_settled_piece_back_and_check_passes",
+            "storage::device::spdk::hardware_tests::gated::reading_tests::each_cycle_held_in_its_first_start_runs_through_its_second_start_and_the_check",
+            "storage::device::spdk::hardware_tests::gated::reading_tests::each_state_holds_its_write_behind_its_trip_record_and_reads_as_its_hold_requires",
+            "storage::device::spdk::hardware_tests::gated::reading_tests::the_check_judges_the_directory_and_the_start_it_held_ahead_of_the_cell_s_check",
+            "storage::device::spdk::hardware_tests::gated::reading_tests::the_replay_settles_a_piece_by_the_last_write_that_completed_whole_over_it",
+            "storage::device::spdk::hardware_tests::gated::relay_tests::a_relay_over_a_driver_whose_word_behind_the_fault_no_loss_sets_fails_the_loss_pairing",
+            "storage::device::spdk::hardware_tests::gated::relay_tests::the_relay_s_word_reads_the_loss_of_the_driver_it_samples",
+            "storage::device::spdk::hardware_tests::gated::relay_tests::the_sampling_wrapper_forwards_its_simulated_device_s_loss_and_word"
+          ]
+        },
         "failover_unit": {
           "modules": [
-            "failover"
+            "failover",
+            "host"
           ],
           "tests": [
             "failover::add_spare_tests::an_unused_volume_whose_record_names_another_shard_or_none_is_refused_foreign_with_no_shard_write",
@@ -801,6 +848,7 @@
             "failover::report::alarm_tests::emitters::a_force_detach_gives_the_retirement_request",
             "failover::report::alarm_tests::emitters::a_lapsed_deferral_gives_the_unverified_withdrawal_row",
             "failover::report::alarm_tests::emitters::a_running_takeover_reads_its_age",
+            "failover::report::alarm_tests::emitters::an_incarnation_s_exit_and_the_attach_s_outcome_give_the_owner_state_rows",
             "failover::report::alarm_tests::emitters::lost_write_replies_give_the_reconciler_unknown_rate",
             "failover::report::alarm_tests::emitters::lost_write_replies_give_the_unknown_rate",
             "failover::report::alarm_tests::emitters::the_backlog_the_detector_and_the_producer_count_give_their_rows",
@@ -818,8 +866,20 @@
             "failover::report::alarm_tests::emitters::the_status_builder_gives_the_status_rows",
             "failover::report::alarm_tests::emitters::the_status_builder_gives_the_wave_halted_row",
             "failover::report::alarm_tests::emitters::the_store_client_alarm_gives_the_watermark_rows",
+            "failover::report::alarm_tests::flat::a_boot_counter_s_run_holds_one_writer_boot",
+            "failover::report::alarm_tests::flat::a_change_of_tenure_starts_a_new_series",
+            "failover::report::alarm_tests::flat::a_flat_count_fires_at_its_window_and_not_one_report_before",
+            "failover::report::alarm_tests::flat::a_reading_below_the_run_s_highest_is_no_rise_and_lowers_no_baseline",
+            "failover::report::alarm_tests::flat::a_record_outside_the_filter_ends_the_run",
+            "failover::report::alarm_tests::flat::a_rise_inside_the_window_ends_the_run",
+            "failover::report::alarm_tests::flat::an_unavailable_count_follows_the_missing_policy",
+            "failover::report::alarm_tests::flat::the_validator_holds_a_flat_row_to_a_counter_and_a_window_in_reports",
             "failover::report::alarm_tests::interleaved_boots_and_tenures_keep_their_own_baselines",
             "failover::report::alarm_tests::no_row_with_an_assumed_number_is_evaluated_above_ticket",
+            "failover::report::alarm_tests::owner_states::each_owner_state_control_fires_its_row_alone_and_the_parked_twin_fires_the_request_row",
+            "failover::report::alarm_tests::owner_states::each_owner_state_row_fires_at_the_window_it_ships_with_and_names_its_basis",
+            "failover::report::alarm_tests::owner_states::each_owner_state_row_fires_on_the_values_it_ships_with_and_on_no_other",
+            "failover::report::alarm_tests::owner_states::each_owner_state_row_stays_silent_on_another_label_and_outside_its_phases",
             "failover::report::alarm_tests::the_counters_follow_each_contract_resets_table",
             "failover::report::alarm_tests::the_lsn_budget_row_holds_its_siblings_form",
             "failover::report::alarm_tests::the_paging_rows_are_the_listed_ones_and_none_pages_on_missing_data",
@@ -2439,6 +2499,7 @@
             "host::duties::status_tests::a_held_publication_at_a_chain_at_its_cap_gives_the_publication_stuck_row",
             "host::duties::status_tests::a_held_publication_at_a_full_delta_region_gives_the_publication_stuck_row",
             "host::duties::status_tests::a_restart_at_the_bound_with_no_capture_policy_reads_roll_due_unavailable_and_acknowledges_no_fill",
+            "host::duties::status_tests::a_serving_status_carries_the_entry_the_owner_builds_over_the_duties_values",
             "host::duties::status_tests::a_settled_publish_clears_the_owed_publication_before_the_next_step_samples",
             "host::duties::status_tests::an_owner_with_no_capture_policy_at_a_chain_at_its_cap_fires_chain_at_cap_alone",
             "host::duties::status_tests::rolling_duties_with_no_capture_policy_start_no_roll_at_their_bound_and_hold_their_standby_s_restart",
@@ -2652,6 +2713,7 @@
             "host::incarnation::tests::a_retired_role_hands_its_transport_to_the_stop_ahead_of_its_park",
             "host::incarnation::tests::a_role_read_that_unwinds_ends_the_incarnation_unwound_with_no_connect",
             "host::incarnation::tests::a_role_whose_recovery_reads_no_peers_asks_no_lookup_of_an_instance",
+            "host::incarnation::tests::a_serving_clock_whose_drop_unwinds_unused_ends_the_incarnation_unwound_as_a_refused_open",
             "host::incarnation::tests::a_started_lane_no_duties_were_built_over_ends_behind_the_stop",
             "host::incarnation::tests::a_starting_status_the_cell_refuses_at_its_first_tries_is_published_on_a_later_try",
             "host::incarnation::tests::a_starting_status_the_cell_refuses_ends_the_incarnation_with_no_store_read_and_no_connect",
@@ -2672,6 +2734,7 @@
             "host::incarnation::tests::an_end_with_no_held_status_reads_the_turn_clock_at_its_start_alone",
             "host::incarnation::tests::an_incarnation_publishes_starting_with_its_run_before_its_first_store_read_and_its_connect",
             "host::incarnation::tests::an_unnamed_role_publishes_starting_reads_its_role_and_returns_that_it_waits",
+            "host::incarnation::tests::an_unnamed_role_whose_unused_clock_s_drop_unwinds_ends_as_a_refused_open_and_waits_under_a_quiet_clock",
             "host::incarnation::tests::control_a_call_for_the_rest_of_the_open_line_fails_the_rule_of_one_offer",
             "host::incarnation::tests::control_a_held_bring_up_with_no_fall_back_fails_the_pairing_rule",
             "host::incarnation::tests::control_a_planted_second_print_of_the_open_line_fails_the_one_line_rule",
@@ -2684,6 +2747,34 @@
             "host::incarnation::tests::records_the_vetting_step_refuses_are_a_refused_open_and_a_role_with_no_sequence_is_not_vetted",
             "host::incarnation::tests::serving_periods_that_pass_the_window_of_the_inputs_bounds_start_no_incarnation",
             "host::incarnation::tests::settle_ends_unwound_where_the_last_driver_call_of_its_release_unwinds",
+            "host::incarnation::tests::standby::a_driver_that_unwinds_inside_the_table_s_build_still_reaches_the_caller_s_stop",
+            "host::incarnation::tests::standby::a_driver_whose_geometry_unwinds_in_the_ready_step_still_reaches_the_caller_s_stop",
+            "host::incarnation::tests::standby::a_named_standby_attached_with_no_pair_enrolls_through_the_branch_and_waits_on",
+            "host::incarnation::tests::standby::a_named_standby_attached_with_no_pair_enrolls_through_the_driver_by_the_caller_s_persist_step",
+            "host::incarnation::tests::standby::a_nomination_of_another_target_is_refused_and_the_standby_s_wait_goes_on_to_its_stop",
+            "host::incarnation::tests::standby::a_nomination_read_at_its_expiry_on_the_caller_s_witness_clock_starts_no_takeover",
+            "host::incarnation::tests::standby::a_park_that_ends_at_once_and_stores_the_stop_ends_a_standby_s_wait_at_its_first_view_period",
+            "host::incarnation::tests::standby::a_role_change_while_a_standby_waits_ends_its_begin_with_no_sequence_of_the_new_role",
+            "host::incarnation::tests::standby::a_role_change_while_a_standby_waits_through_the_driver_ends_with_its_transport_and_no_stop",
+            "host::incarnation::tests::standby::a_standby_s_begin_waits_out_its_view_periods_and_takes_over_at_a_nomination_of_its_target",
+            "host::incarnation::tests::standby::a_standby_s_takeover_through_the_driver_opens_warm_and_serves_to_the_stop",
+            "host::incarnation::tests::standby::a_standby_s_uncalled_vetting_step_whose_drop_unwinds_ends_its_tenure_at_the_caller_s_stop",
+            "host::incarnation::tests::standby::a_standby_s_uncalled_vetting_step_whose_drop_unwinds_keeps_the_cause_and_the_custody_of_its_wait_s_end",
+            "host::incarnation::tests::standby::a_standby_through_the_driver_waits_in_the_caller_s_park_and_ends_stopped_with_its_transport",
+            "host::incarnation::tests::standby::a_stop_while_a_standby_waits_ends_its_begin_stopped_with_no_device",
+            "host::incarnation::tests::standby::a_takeover_refused_behind_its_write_hands_its_driver_to_the_caller_s_stop",
+            "host::incarnation::tests::standby::a_takeover_that_ends_behind_its_write_hands_the_stop_what_its_fencer_released",
+            "host::incarnation::tests::standby::a_tenure_whose_parts_unwind_as_they_drop_behind_an_unwound_vetting_step_still_reaches_the_stop",
+            "host::incarnation::tests::standby::a_witness_delivered_inside_a_view_period_ends_the_period_and_starts_the_takeover",
+            "host::incarnation::tests::standby::an_unnamed_role_s_begin_returns_that_it_waits_with_no_view_period_and_no_connect",
+            "host::incarnation::tests::standby::an_unused_clock_whose_drop_unwinds_beside_a_ready_step_that_unwound_leaves_the_driver_for_the_stop",
+            "host::incarnation::tests::standby::an_unused_clock_whose_drop_unwinds_beside_a_refused_holder_leaves_the_driver_for_the_stop",
+            "host::incarnation::tests::standby::an_unused_clock_whose_drop_unwinds_beside_a_withheld_report_leaves_the_table_for_the_stop",
+            "host::incarnation::tests::standby::an_unwind_inside_a_standby_s_wait_leaves_as_it_is_beside_a_clock_whose_drop_always_unwinds",
+            "host::incarnation::tests::standby::an_unwind_inside_a_standby_s_wait_leaves_as_it_is_beside_a_vetting_step_whose_drop_unwinds",
+            "host::incarnation::tests::standby::an_unwind_of_the_caller_s_code_inside_a_standby_s_wait_leaves_through_the_driver_with_no_disk",
+            "host::incarnation::tests::standby::control_a_fencer_started_ahead_of_the_arm_ends_a_standby_s_begin_before_any_view_period",
+            "host::incarnation::tests::standby::control_a_park_that_ends_at_once_and_stores_no_stop_fails_the_one_view_period_rule",
             "host::incarnation::tests::the_capture_policy_s_side_list_is_charged_to_the_engine_budget",
             "host::incarnation::tests::the_duties_hold_each_of_the_four_builders_whose_inputs_the_caller_gave",
             "host::incarnation::tests::the_open_line_of_a_driven_open_names_its_run_s_incarnation_at_full_width",
@@ -2743,6 +2834,7 @@
             "host::recover_reach_tests::the_restart_behind_a_refused_raise_refuses_unjudged_ancestry_before_its_connect",
             "host::recover_reach_tests::the_single_reach_result_s_field_is_private_and_the_tenure_s_parts_stay_inside_host",
             "host::recover_tests::a_failed_step_of_the_lineage_arm_ends_held_at_the_bumped_target",
+            "host::recover_tests::a_fresh_acquisition_s_refusals_give_the_retirement_parked_fresh_and_fresh_refused_rows",
             "host::recover_tests::a_fresh_acquisition_that_acquires_its_tenure_reads_kind_fresh_completed",
             "host::recover_tests::a_recorded_holder_of_another_host_is_preempted_through_the_fencer",
             "host::recover_tests::a_refused_sequence_reads_refused_with_its_class_and_each_incarnation_counts_one_attempt",
@@ -2945,6 +3037,25 @@
             "host::supervise::table_tests::the_event_built_from_a_status_carries_its_incarnation_and_its_phase",
             "host::wait_tests::a_role_read_behind_a_write_returns_the_written_volume_record_from_one_more_decode",
             "host::wait_tests::two_role_reads_of_an_unchanged_volume_record_decode_it_once"
+          ]
+        },
+        "inspect_cli": {
+          "modules": [
+            "clock_probe"
+          ],
+          "tests": [
+            "clock_probe::absent_files_end_1_with_read_1_unreadable_and_the_cause_missing",
+            "clock_probe::a_whole_segment_with_an_equal_marker_written_before_the_start_ends_1_at_the_reader_s_floor",
+            "clock_probe::a_marker_that_differs_prints_read_2_mismatch",
+            "clock_probe::one_changed_byte_of_the_segment_s_body_ends_1_with_the_reader_s_cause",
+            "clock_probe::a_missing_word_ends_2_with_the_word_s_usage_and_no_report",
+            "clock_probe::a_reader_that_refuses_its_construction_ends_2",
+            "clock_probe::a_run_whose_wait_does_not_apply_takes_one_reading_however_long_the_wait",
+            "clock_probe::a_report_that_cannot_be_written_ends_2",
+            "clock_probe::a_report_at_the_file_size_limit_ends_2_and_not_by_the_limit_s_signal",
+            "clock_probe::a_run_needs_read_access_to_its_two_files_alone",
+            "clock_probe::clock_probe_behind_another_argument_is_the_image_scan_s_unknown_argument",
+            "clock_probe::no_run_changes_the_directory_s_listing_or_a_file_s_bytes"
           ]
         },
         "kestrike": {
@@ -3756,6 +3867,7 @@
             "net::takeover_history_tests::fleet::host_tests::a_takeover_s_next_incarnation_that_ends_at_a_rerun_exit_over_a_stalled_volume_keeps_the_shard",
             "net::takeover_history_tests::fleet::host_tests::a_takeover_that_holds_after_its_write_blocks_the_shard_and_every_running_host_reads_the_taken_record",
             "net::takeover_history_tests::fleet::host_tests::a_takeover_that_succeeds_with_a_kept_command_holds_and_its_rerun_serves_the_shard",
+            "net::takeover_history_tests::fleet::host_tests::a_takeover_that_unwinds_inside_the_standbys_view_period_fails_the_period",
             "net::takeover_history_tests::fleet::host_tests::a_takeover_whose_swap_reply_is_unknown_is_taken_again_on_the_next_witness_or_restarted",
             "net::takeover_history_tests::fleet::host_tests::a_tape_recorded_with_another_set_of_runnable_actors_is_refused_before_its_round_steps",
             "net::takeover_history_tests::fleet::host_tests::a_teardown_that_replaces_a_queued_rerun_fails_the_run_by_name",
@@ -4411,10 +4523,12 @@
             "storage::cache::coverage::ack_tests::resent_invalidate_idempotent",
             "storage::cache::coverage::crash_tests::a_page_reply_applies_only_to_the_request_its_fencing_awaits",
             "storage::cache::coverage::crash_tests::a_reread_below_the_tenures_fence_withdraws_as_a_regression",
+            "storage::cache::coverage::crash_tests::a_reread_of_a_saturated_page_that_holds_entries_withdraws_as_malformed",
             "storage::cache::coverage::crash_tests::fence_all_on_a_latched_withdrawal_returns_it_with_no_read_or_write_sent",
             "storage::cache::coverage::crash_tests::fence_control_marking_a_page_fenced_on_a_read_loses_an_acknowledgment",
             "storage::cache::coverage::crash_tests::fence_crash_with_some_pages_fenced_fences_again_under_the_next_session",
             "storage::cache::coverage::crash_tests::fence_earlier_write_held_across_the_successor_fence_is_refused",
+            "storage::cache::coverage::crash_tests::fence_refusing_a_saturated_page_that_holds_entries_writes_nothing",
             "storage::cache::coverage::crash_tests::fence_retried_coverage_after_a_committed_timeout_writes_one_entry",
             "storage::cache::coverage::crash_tests::fence_saturated_write_failing_its_condition_rereads",
             "storage::cache::coverage::crash_tests::fence_saturated_write_failing_its_condition_with_an_unavailable_reread_keeps_the_basis",
@@ -4764,7 +4878,6 @@
             "storage::device::spdk::disk_tests::commands_are_refused_until_the_canary_passes",
             "storage::device::spdk::disk_tests::drained_reads_true_only_for_a_healthy_poll_below_its_effective_budget_that_delivers_everything",
             "storage::device::spdk::disk_tests::the_scripted_driver_s_word_reads_the_loss_a_refused_submit_latches_behind_its_stop",
-            "storage::device::spdk::hardware_tests::cell::shape_tests::a_record_s_optional_write_join_reaches_the_plan_and_the_attach_check_and_an_absent_one_reads_zero",
             "storage::device::spdk::outstanding_tests::a_report_only_timeout_retains_every_command_and_bounds_admission",
             "storage::device::spdk::outstanding_tests::a_rewritten_status_reaches_the_failed_terminal_unchanged",
             "storage::device::spdk::reach_tests::a_fatal_status_or_a_set_failure_flag_beside_enable_and_ready_leaves_no_statement_no_fence_and_no_admission",
@@ -6202,6 +6315,7 @@
       "targets": [
         "bind_cli",
         "bind_kind",
+        "cell_unit",
         "client_cli",
         "doc:kestrike",
         "failover_unit",
@@ -6222,7 +6336,8 @@
         "kestrike",
         "net_unit",
         "failover_unit",
-        "storage_unit"
+        "storage_unit",
+        "cell_unit"
       ]
     },
     "kestrike-aws": {
@@ -6326,7 +6441,18 @@
         "doc:kestrike_tools",
         "kestrike_tools",
         "tools"
-      ]
+      ],
+      "required": {
+        "tools": {
+          "modules": [
+            "runbook_commands"
+          ],
+          "tests": [
+            "runbook_commands::every_command_word_of_a_failover_runbook_stands_in_its_program_s_source",
+            "runbook_commands::a_fixture_runbook_that_names_an_absent_word_is_refused_by_its_step"
+          ]
+        }
+      }
     },
     "kept-threads": {
       "targets": [
