@@ -26192,7 +26192,8 @@
         "failover::zone_loop::tests::replace::fence::an_unknown_detach_reply_waits_and_repeats_its_request_after_the_settle_time",
         "failover::zone_loop::tests::replace::fence::the_bound_alarms_fence_repeats_one_detach_a_period_and_a_force_detach_flips_behind_two_listings",
         "failover::zone_loop::tests::replace::fence::a_bound_instance_listed_again_drops_the_first_listing_and_is_detached_again",
-        "failover::zone_loop::tests::reclaim::a_later_detach_of_the_released_instance_restarts_the_release_settle"
+        "failover::zone_loop::tests::reclaim::a_later_detach_of_the_released_instance_restarts_the_release_settle",
+        "failover::zone_loop::tests::deposed::a_deposed_owner_is_named_standby_again_only_once_its_report_shows_its_tenure_withdrawn"
       ],
       "controls": [
         {

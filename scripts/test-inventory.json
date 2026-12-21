@@ -1740,6 +1740,7 @@
             "failover::zone_loop::tests::deploy::the_view_names_the_owner_s_hold_on_every_shard_in_its_one_pass_once_the_gate_s_rows_pass_a_sixty_fourth_of_its_shards",
             "failover::zone_loop::tests::deploy::the_view_names_the_owner_s_hold_on_the_watchable_shards_alone_while_the_gate_s_rows_are_at_most_a_sixty_fourth_of_its_shards",
             "failover::zone_loop::tests::deploy::the_zone_status_carries_no_gate_until_the_phase_opens",
+            "failover::zone_loop::tests::deposed::a_deposed_owner_is_named_standby_again_only_once_its_report_shows_its_tenure_withdrawn",
             "failover::zone_loop::tests::detach_guard::each_planted_detach_outside_the_gated_actuation_fails_the_rule",
             "failover::zone_loop::tests::detach_guard::only_the_gated_actuation_calls_attacher_detach",
             "failover::zone_loop::tests::directory::a_later_directory_rises_in_version_and_keeps_each_hosts_instance",
