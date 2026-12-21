@@ -2382,6 +2382,65 @@ fn a_role_that_runs_no_sequence_leaves_the_recovery_status_as_it_found_it() {
     }
 }
 
+/// HOLD-UNDER-NAMED-SHARD at the role read, over one volume that A, C and B attach. Where its record names another
+/// shard, the read returns `Retired` for the owner at `E = 0` and at `E > 0`, for the record's standby and for an
+/// attached host the record names in no role, so the host runs no sequence and its wait enrolls nothing on that
+/// volume. Where the record names no shard, as a shard's first volume has it, or its own shard, each host reads the
+/// role the shard record gives it. Each read is the volume read followed by the shard read. The holder of a fresh
+/// volume the shard record names in no place reads `Retired` the same way where that volume's record names another
+/// shard, and `Unnamed` where it names none or its own.
+#[test]
+fn a_volume_whose_record_names_another_shard_reads_retired_for_every_host() {
+    let another = crate::net::ownership::Shard::new(shard().get() + 1).unwrap();
+    let named = ShardRecord {
+        standby: Some(c_host()),
+        ..shard_record(4)
+    };
+    let standby = Role::Standby {
+        target: Target::of(&named),
+    };
+    let cases = [
+        (shard_record(0), owner_host(), Role::Fresh),
+        (shard_record(4), owner_host(), Role::Restart),
+        (named, c_host(), standby),
+        (named, b_host(), Role::Unnamed),
+    ];
+    for stamp in [None, Some(shard()), Some(another)] {
+        for (record, host, by_the_shard_record) in cases {
+            let held = VolumeRecord {
+                shard: stamp,
+                ..with_c_and_b()
+            };
+            let expected = match stamp == Some(another) {
+                true => Role::Retired,
+                false => by_the_shard_record,
+            };
+            let (read, calls) = traced_role(&store(record, held), &holder_of(host));
+            assert_eq!(read, Ok(expected), "naming {stamp:?}: {host:?} {record:?}");
+            assert_eq!(calls, two_reads(), "naming {stamp:?}: {host:?}");
+        }
+        let elsewhere = VolumeId::new("vol-0c").unwrap();
+        assert_ne!(elsewhere, named.active);
+        let held = VolumeRecord {
+            volume: elsewhere,
+            state: VolumeState::Fresh,
+            shard: stamp,
+            ..with_c_and_b()
+        };
+        let holder = Holder {
+            volume: elsewhere,
+            ..holder_of(b_host())
+        };
+        let expected = match stamp == Some(another) {
+            true => Role::Retired,
+            false => Role::Unnamed,
+        };
+        let (read, calls) = traced_role(&store(named, held), &holder);
+        assert_eq!(read, Ok(expected), "naming {stamp:?}: an unnamed volume");
+        assert_eq!(calls, reads_of(elsewhere), "naming {stamp:?}");
+    }
+}
+
 /// `retirement-parked-fresh` and `fresh-refused`: the fresh first acquisition gives each row's control pair. An
 /// acquisition whose first check refuses a volume of foreign creation, ahead of its bump, ends with a request to
 /// retire that names the record's `E = 0`, with the stored record still at `E = 0`; its label reads `retire`, and
