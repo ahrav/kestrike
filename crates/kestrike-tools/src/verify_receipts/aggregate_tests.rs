@@ -1,6 +1,6 @@
 //! Each case plants lane artifacts in a scratch directory and judges them with children that
 //! answer from the planted receipts, under a clock the case sets. The two cases of the Quint
-//! join's artifact, the case of the five states of its shard runs and the case of the lone
+//! join's artifact, the case of the six states of its shard runs and the case of the lone
 //! artifact, judge with children that run in the case's own process: they read an artifact
 //! with `ingest`, and where the aggregate reaches a second judgment they judge with `recredit`.
 
@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs;
 use std::os::unix::fs::symlink;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 use super::{AGGREGATE, Children, Verdict, aggregate};
@@ -1131,6 +1131,16 @@ const SHARD_RUNS: [&str; 2] = ["quint-shard-0-77-2", "quint-shard-1-77-2"];
 /// The name of the shard manifest in the Quint join's artifact.
 const SHARD_MANIFEST: &str = "quint-shards.json";
 
+/// The text of the shard manifest of a join whose two raw shard runs list `listed`, one text
+/// of cases a run: one line a run, the run's directory and the cases it lists.
+fn shard_manifest(listed: [&str; 2]) -> String {
+    let line = |(run, cases): (&&str, &str)| {
+        let cases: Vec<&str> = cases.lines().collect();
+        format!("{run} {}\n", cases.join(" "))
+    };
+    SHARD_RUNS.iter().zip(listed).map(line).collect()
+}
+
 /// The receipt of a Quint join that executed `names` once each, with the digest of `manifest`,
 /// the text of the artifact's shard manifest, bound among its `inputs`.
 fn join_receipt(names: &[&str], manifest: &str) -> String {
@@ -1140,21 +1150,22 @@ fn join_receipt(names: &[&str], manifest: &str) -> String {
 }
 
 /// Plants in `directory` of `lanes` the five files a passing Quint join saves: its shard
-/// manifest, its receipt for the names of `NAMES`, which binds that manifest, its pins, and a
-/// report and a credit that claim the pass with no refusal.
+/// manifest, which is the manifest of two runs that list one name of `NAMES` each, its receipt
+/// for the names of `NAMES`, which binds that manifest, its pins, and a report and a credit
+/// that claim the pass with no refusal.
 fn plant_join(lanes: &Path, directory: &str) {
     let report = r#"{"code": 0, "verdict": "credited", "credited": true}"#;
     let credit = r#"{"job": "quint", "module": null, "obligations": ["quint-one"], "executions": 2, "completion": "completed", "blocked": {}, "refusals": []}"#;
-    let manifest = "{}";
+    let manifest = shard_manifest([NAMES[0], NAMES[1]]);
     plant(
         lanes,
         directory,
         &[
             ("report.json", report),
-            ("receipt.json", &join_receipt(NAMES, manifest)),
+            ("receipt.json", &join_receipt(NAMES, &manifest)),
             ("credit.json", credit),
             ("pins.txt", "quint 0.0.0\n"),
-            (SHARD_MANIFEST, manifest),
+            (SHARD_MANIFEST, &manifest),
         ],
     );
 }
@@ -1173,15 +1184,16 @@ fn plant_shard_runs(lanes: &Path, shards: &str, cases: [&str; 2]) {
 }
 
 /// Judges that stand in for the Quint judge and for credit. `derive` reads the cases each of
-/// the two shard runs lists in its `cases.txt` and returns the receipt of both lists, which is
-/// the saved receipt only where the runs list the cases the join saved, and answers each time
-/// that the saved report is the derived one. It reads the artifact's saved shard manifest and
-/// binds that file's digest among the receipt's `inputs`, as the saved receipt does, so the
-/// saved and the derived binding agree by construction and no state of the case turns on the
-/// binding. Where it cannot read the list of one of the two runs, or the manifest, it derives
-/// no receipt and returns a crash. The crash for a missing run is this stand-in's choice: for
-/// a `shards/` that holds one of the two runs the Quint judge ends at exit 0 and derives a
-/// receipt of no execution whose completion is `exhausted`. `credit` refuses nothing.
+/// the two shard runs lists in its `cases.txt`, builds the shard manifest of those runs and
+/// returns the receipt of both lists with that manifest's digest bound among its `inputs`. It
+/// reads no saved manifest of the artifact, so the derived receipt is the saved one only where
+/// the runs list the cases the join saved and the saved receipt binds the manifest of those
+/// runs. It answers each time that the saved report is the derived one. Where it cannot read
+/// the list of one of the two runs it derives no receipt and returns a crash. The crash is
+/// this stand-in's choice: for a `shards/` that holds one of the two runs the Quint judge ends
+/// at exit 0 and derives a receipt of no execution whose completion is `exhausted`. `credit`
+/// refuses nothing, so no judge here holds the saved manifest's file to the digest a receipt
+/// binds for it.
 /// `derived` counts the calls of `derive`, and `completed` those of them that returned a
 /// receipt.
 struct ShardJudges {
@@ -1222,16 +1234,17 @@ impl LaneJudges for ShardJudges {
         );
         assert_eq!(*run, Run::new(OsStr::new("77"), OsStr::new("2")));
         self.derived.set(self.derived.get() + 1);
-        let read = |file: PathBuf| {
-            fs::read_to_string(&file)
-                .map_err(|error| Crash::new(Text::from(format!("{}: {error}", file.display()))))
-        };
         let mut listed = Vec::new();
         for shard in SHARD_RUNS {
-            listed.push(read(evidence.join("shards").join(shard).join("cases.txt"))?);
+            let cases = evidence.join("shards").join(shard).join("cases.txt");
+            let read = fs::read_to_string(&cases);
+            listed.push(read.map_err(|error| {
+                Crash::new(Text::from(format!("{}: {error}", cases.display())))
+            })?);
         }
         let names: Vec<&str> = listed.iter().flat_map(|cases| cases.lines()).collect();
-        let derived = join_receipt(&names, &read(evidence.join(SHARD_MANIFEST))?);
+        let manifest = shard_manifest([&listed[0], &listed[1]]);
+        let derived = join_receipt(&names, &manifest);
         self.completed.set(self.completed.get() + 1);
         Ok((json::parse(&derived).unwrap(), true))
     }
@@ -1290,22 +1303,25 @@ impl Children for InProcess<'_> {
 /// uploads its `shards` directory, both raw shard runs under `shards/`. The gate credits the
 /// lane from its own second judgment and from no saved claim: the saved report and the saved
 /// credit claim a pass in every state, and the stand-in judges agree with the saved report and
-/// refuse no credit. The stand-in judge reads the artifact's saved shard manifest and binds its
-/// digest in the receipt it derives, so the saved and the derived binding agree by
-/// construction: no state turns on the binding, and the five states turn on the shard runs.
-/// Without `shards/` the lane is incomplete under `saved-join-only` and no judge derives a
+/// refuse no credit. The stand-in judge builds the shard manifest from the runs it read, reads
+/// no saved manifest, and binds the built manifest's digest in the receipt it derives, so the
+/// six states turn on the shard runs and on the manifest the saved receipt binds. Without
+/// `shards/` the lane is incomplete under `saved-join-only` and no judge derives a
 /// receipt. The state of one shard run alone is the join's bundle planted with its second
 /// shard directory missing; a join that received one run alone holds that run's files directly
 /// under `shards/`, under no directory of the run's name. In that state the stand-in judge
 /// derives no receipt and returns a crash, its own choice where the Quint judge derives an
 /// exhausted receipt. With shard runs that derive another receipt than the saved one the two
 /// receipts differ. The lane is incomplete under `unbound-input` in both. With the shard runs
-/// the join judged, the derived receipt is the saved one and the lane is complete. In every
-/// state the saved receipt binds the join's shard manifest among its `inputs`, by the SHA-256
-/// of the manifest's two bytes, `{}`. The fifth state is the removal behind the credited join:
-/// with one raw shard run removed from the credited artifact, the receipt and the manifest it
-/// binds stay, the artifact is in the state of one shard run alone again, and the lane is
-/// incomplete under `unbound-input`.
+/// the join judged, the derived receipt is the saved one and the lane is complete. The saved
+/// receipt binds the manifest of those two runs among its `inputs`, by its SHA-256; the case
+/// holds the manifest's text and that digest, each written out. The fifth state is the removal
+/// behind the credited join: with one raw shard run removed from the credited artifact, the
+/// artifact is in the state of one shard run alone again, and the lane is incomplete under
+/// `unbound-input`. The sixth state holds a changed saved manifest to a refusal: both runs
+/// stand again as the join judged them, the saved manifest is another join's and the saved
+/// receipt binds it, and the lane is incomplete under `unbound-input` behind a completed
+/// derive, since the derived receipt binds the manifest of the runs.
 #[test]
 fn the_quint_lane_is_credited_only_where_the_shard_runs_its_artifact_carries_derive_the_saved_receipt()
  {
@@ -1313,6 +1329,10 @@ fn the_quint_lane_is_credited_only_where_the_shard_runs_its_artifact_carries_der
     let lanes = scratch.0.join("lanes");
     let artifact = "evidence-quint-77-2";
     plant_join(&lanes, artifact);
+    // The manifest of the join's two runs, one line a run, and its SHA-256, each written out.
+    let manifest = "quint-shard-0-77-2 a::one\nquint-shard-1-77-2 a::two\n";
+    let planted = fs::read_to_string(lanes.join(artifact).join(SHARD_MANIFEST)).unwrap();
+    assert_eq!(planted, manifest);
     let saved = fs::read_to_string(lanes.join(artifact).join("receipt.json")).unwrap();
     let Value::Object(saved) = json::parse(&saved).unwrap() else {
         panic!("the saved receipt is an object");
@@ -1323,7 +1343,7 @@ fn the_quint_lane_is_credited_only_where_the_shard_runs_its_artifact_carries_der
     assert_eq!(
         inputs.get("quint-shards.json"),
         Some(&Value::String(
-            "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a".into()
+            "1f85984d15291421f96ad83edbeead12f4a19b6c68f3c9867d366f58413da7d9".into()
         ))
     );
     let domains = domains(&[("quint", None, Some(NAMES), None)]);
@@ -1374,6 +1394,20 @@ fn the_quint_lane_is_credited_only_where_the_shard_runs_its_artifact_carries_der
         "credit refused: ['unbound-input']"
     );
     assert_eq!(judges.counted(), (4, 2));
+    // Both runs stand again as the join judged them, and the saved manifest is another join's,
+    // bound by the saved receipt: the judge derives a receipt that binds the manifest of the
+    // runs it read, so the saved receipt is not the derived one.
+    plant(&lanes, &second, &[("cases.txt", "a::two\n")]);
+    let other = "quint-shard-0-77-2 a::one\nquint-shard-1-77-2 a::other\n";
+    let rebound = join_receipt(NAMES, other);
+    let files = [("receipt.json", rebound.as_str()), (SHARD_MANIFEST, other)];
+    plant(&lanes, artifact, &files);
+    let verdict = judged(&lanes, &domains, &mut children).unwrap();
+    assert_eq!(
+        reason(&verdict, "quint"),
+        "credit refused: ['unbound-input']"
+    );
+    assert_eq!(judges.counted(), (5, 3));
 }
 
 /// Where one evidence artifact alone matches the attempt, the gate's download leaves its files
