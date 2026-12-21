@@ -2550,8 +2550,9 @@ fn a_bring_up_held_on_a_collided_or_metadata_failed_load_hands_over_its_decided_
 /// slot read panics, so the load ends before its stage records the account. The bring-up ends `Exit::Held` with
 /// the owner returned, the owner reports no load, the link's cell stays empty, the bring-up returns no status as
 /// not handed over, no report the agent seals afterwards holds an entry of the shard, and the host's health bit
-/// turns at the restart grace, as for every hold that hands over no final status. An owner that reported such a
-/// load without the test of its account would report one here, with no account in it.
+/// turns unhealthy at the restart grace, as it does in this order for a hold on a damaged block, which hands over
+/// no final status either. An owner that reported such a load without the test of its account would report one
+/// here, with no account in it.
 #[test]
 fn a_bring_up_held_on_a_metadata_failed_load_ahead_of_its_account_hands_over_nothing() {
     use crate::host::agent::RESTART_GRACE_US;
