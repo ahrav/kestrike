@@ -3758,12 +3758,17 @@ pub(crate) fn bound(held: &VolumeRecord, instance: InstanceId) -> bool {
 /// `mark_sheds` yields the indices of gone entries the takeover fence can shed when it marks `owner`'s entry. A
 /// yielded entry is removable ([`VolumeRecord::removable_gone`]) and records `own`, the owner's instance, or an
 /// instance that every listing of `listings` omits ([`omits`]).
+///
+/// Each element of `listings` is one listing the caller read, or [`UNREAD`] for a listing it could not read,
+/// which shows every instance present. Callers must supply at least one listing: an empty slice makes the `all`
+/// check succeed for every instance.
 pub(crate) fn mark_sheds<'a>(
     held: &'a VolumeRecord,
     owner: Host,
     own: Option<InstanceId>,
     listings: &'a [&'a [String]],
 ) -> impl Iterator<Item = usize> + 'a {
+    debug_assert!(!listings.is_empty(), "a shed is judged by a listing");
     let sheds = move |gone: InstanceId| {
         Some(gone) == own || (listings.iter()).all(|listing| omits(listing, Some(gone)))
     };
@@ -3772,7 +3777,8 @@ pub(crate) fn mark_sheds<'a>(
 
 /// `mark_room` checks whether `held` has room for the fence's mark of `owner`'s entry. The record needs a free
 /// sequence number, and either fewer than [`MAX_EVENTS`] events or a [`mark_sheds`] entry that records `own` or an
-/// instance for which [`admits`] of `held` and `peers` returns `false`.
+/// instance for which [`admits`] of `held` and `peers` returns `false`. `listings` must satisfy the input
+/// contract of [`mark_sheds`].
 pub(crate) fn mark_room(
     held: &VolumeRecord,
     owner: Host,
@@ -3780,6 +3786,7 @@ pub(crate) fn mark_room(
     peers: &[Peer],
     listings: &[&[String]],
 ) -> bool {
+    debug_assert!(!listings.is_empty(), "room is judged by a listing");
     let free = |at: usize| {
         (held.events[at].instance)
             .is_some_and(|gone| Some(gone) == own || !admits(held, peers, gone))
@@ -3788,7 +3795,8 @@ pub(crate) fn mark_room(
     numbered && (held.events.len() < MAX_EVENTS || mark_sheds(held, owner, own, listings).any(free))
 }
 
-/// `UNREAD` represents a listing read failure.
+/// `UNREAD` represents a failed listing read. Its single empty string makes [`omits`] return `false` for every
+/// instance ID, so the listing shows every instance present.
 pub(crate) const UNREAD: &[String] = &[String::new()];
 
 /// The fenced End ([`Reconciler::end_deposed`]) ends the owner's entry even when [`foreign_key`] identifies its key
