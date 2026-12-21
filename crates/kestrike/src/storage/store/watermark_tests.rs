@@ -409,7 +409,7 @@ fn a_log_s_sweep_removes_its_own_whole_staging_file_and_leaves_another_log_s() {
     use std::os::fd::AsFd;
 
     let directory = crate::scratch::own_dir(&std::env::temp_dir(), "watermark-swept", 0o700);
-    let whole = Watermark::default().encode();
+    let whole = Watermark::default().encode().unwrap();
     for name in ["mark.tmp", "watermark.tmp"] {
         std::fs::write(directory.join(name), &whole).unwrap();
     }
@@ -448,7 +448,10 @@ fn a_log_s_sweep_keeps_a_staged_watermark_with_marks_unless_the_log_beside_it_lo
         marked.observe(key, (Version::new(3).unwrap(), (7, 0))),
         Ok(true)
     );
-    let (marks, empty) = (marked.encode(), Watermark::default().encode());
+    let (marks, empty) = (
+        marked.encode().unwrap(),
+        Watermark::default().encode().unwrap(),
+    );
     let put = |path: &std::path::Path, bytes: &[u8]| {
         std::fs::OpenOptions::new()
             .write(true)
@@ -517,7 +520,7 @@ fn a_log_s_sweep_syncs_the_log_ahead_of_a_marked_stage_s_unlink_and_keeps_the_st
         marked.observe(key, (Version::new(3).unwrap(), (7, 0))),
         Ok(true)
     );
-    let marks = marked.encode();
+    let marks = marked.encode().unwrap();
     let put = |path: &std::path::Path, bytes: &[u8]| {
         std::fs::OpenOptions::new()
             .write(true)
@@ -595,7 +598,7 @@ fn a_fifo_at_the_log_s_name_takes_no_data_open_from_the_sweep_the_load_or_the_re
         marked.observe(key, (Version::new(3).unwrap(), (7, 0))),
         Ok(true)
     );
-    let marks = marked.encode();
+    let marks = marked.encode().unwrap();
     let directory = crate::scratch::own_dir(&std::env::temp_dir(), "watermark-fifo", 0o700);
     let (log_path, staging) = (directory.join("watermark"), directory.join("watermark.tmp"));
     std::fs::OpenOptions::new()
@@ -662,7 +665,7 @@ fn a_zero_slot_watermark_neither_proves_a_live_log_nor_reads_as_a_staged_empty_o
         marked.observe(key, (Version::new(3).unwrap(), (7, 0))),
         Ok(true)
     );
-    let marks = marked.encode();
+    let marks = marked.encode().unwrap();
     let put = |path: &std::path::Path, bytes: &[u8]| {
         std::fs::OpenOptions::new()
             .write(true)
@@ -711,7 +714,10 @@ fn a_log_s_sweep_keeps_a_staged_watermark_with_marks_beside_a_log_that_decodes_a
         marked.observe(key, (Version::new(3).unwrap(), (7, 0))),
         Ok(true)
     );
-    let (marks, empty) = (marked.encode(), Watermark::default().encode());
+    let (marks, empty) = (
+        marked.encode().unwrap(),
+        Watermark::default().encode().unwrap(),
+    );
     let put = |path: &std::path::Path, bytes: &[u8]| {
         std::fs::OpenOptions::new()
             .write(true)
