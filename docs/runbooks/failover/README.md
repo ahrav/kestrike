@@ -453,6 +453,50 @@ Several procedures change the fleet directory file `{directory_file}` (a host's
   succession refusal) or `Directory` (a failed check), and the journal names the
   check; restore the previous content at a version above both and stop.
 
+### Keys in the directory file
+
+The directory file holds the report key and the planned-request key of every
+host. A read of the whole file (`cat`, `jq .`), a `diff` of two versions and a
+key passed as a command's argument each put key digits on the terminal, in the
+session's record or in the host's process list. Read, compare and record the
+file through its key digests, and write a key from a file.
+
+A key's digest is the SHA-256 of its 64 digits with no newline after them. For
+a key that stands alone in a file, such as one `{key_custodian}` supplies:
+
+```sh
+tr -d '\n' < <key file> | sha256sum | cut -c1-64
+```
+
+The view of a directory file with each key as its digest, as a shell function:
+
+```sh
+keyless() {
+  local kind count i
+  for kind in report request; do
+    count=$(jq ".${kind}_keys | length" "$1") || return
+    for ((i = 0; i < count; i++)); do
+      printf '%s %s %s\n' "$kind" "$(jq ".${kind}_keys[$i].host" "$1")" \
+        "$(jq -j ".${kind}_keys[$i].key" "$1" | sha256sum | cut -c1-64)"
+    done
+  done
+  jq 'del(.report_keys, .request_keys)' "$1"
+}
+```
+
+- Read the file as `keyless {directory_file}`.
+- Compare a new file with the current one as
+  `diff <(keyless {directory_file}) <(keyless <new file>)`. The output shows
+  every changed, added and removed line, and a key that changed shows as a
+  digest that changed. This is the compare of the edit rule above and the
+  view `{approver}` checks.
+- Write a key into a new file from the file that holds it, with
+  `jq --rawfile <name> <key file>` and `($<name> | rtrimstr("\n"))` in the
+  program. `--arg`, a shell variable inside the program's text and `sed` carry
+  the key on a command line.
+- Record a key in `{evidence_store}` as its line of the view: `report` or
+  `request`, the host and the digest.
+
 ## Production reach on this tree
 
 The zone reconciler service (`crates/kestrike-reconciler`) observes and
