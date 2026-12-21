@@ -298,8 +298,26 @@ impl std::fmt::Display for Finding {
             write!(f, "{gap}{crc:08x}")?;
         }
         f.write_str("]")?;
+        // A crc of a failed check prints as the line's other crcs do, in eight hexadecimal digits, so the
+        // stored one reads equal to its entry of `chunk-crcs`.
         match self.verdict {
             Verdict::Valid => f.write_str(" valid"),
+            Verdict::Chunk {
+                index,
+                stored,
+                computed,
+            } => write!(
+                f,
+                " failed Chunk {{ index: {index}, stored: {stored:08x}, computed: {computed:08x} }}"
+            ),
+            Verdict::Header(HeaderMismatch::HeaderCrc { stored, computed }) => write!(
+                f,
+                " failed Header(HeaderCrc {{ stored: {stored:08x}, computed: {computed:08x} }})"
+            ),
+            Verdict::Header(HeaderMismatch::ContextCrc { stored, computed }) => write!(
+                f,
+                " failed Header(ContextCrc {{ stored: {stored:08x}, computed: {computed:08x} }})"
+            ),
             verdict => write!(f, " failed {verdict:?}"),
         }
     }

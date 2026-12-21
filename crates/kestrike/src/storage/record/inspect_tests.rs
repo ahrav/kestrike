@@ -186,6 +186,46 @@ fn the_scan_reports_each_golden_record_with_its_pinned_facts_and_preserves_the_i
     );
 }
 
+/// A failed check that names two crcs prints each in eight hexadecimal digits, as `header-crc` and
+/// `chunk-crcs` print theirs, so the stored crc of a failed chunk reads equal to its entry of the table
+/// ahead of it on the line. A decimal crc, and a hexadecimal one without its leading zeros, read otherwise.
+#[test]
+fn a_failed_check_prints_its_crcs_in_the_digits_of_the_line_s_other_crcs() {
+    let failed = |verdict| Finding {
+        offset: 4096,
+        verdict,
+        identity: None,
+        lengths: None,
+        record_len: None,
+        header_crc: None,
+        chunk_crcs: vec![0xAB],
+    };
+    let (stored, computed) = (0xAB, 0xF1AA_F908);
+    for (verdict, text) in [
+        (
+            Verdict::Chunk {
+                index: 0,
+                stored,
+                computed,
+            },
+            "Chunk { index: 0, stored: 000000ab, computed: f1aaf908 }",
+        ),
+        (
+            Verdict::Header(HeaderMismatch::HeaderCrc { stored, computed }),
+            "Header(HeaderCrc { stored: 000000ab, computed: f1aaf908 })",
+        ),
+        (
+            Verdict::Header(HeaderMismatch::ContextCrc { stored, computed }),
+            "Header(ContextCrc { stored: 000000ab, computed: f1aaf908 })",
+        ),
+    ] {
+        assert_eq!(
+            failed(verdict).to_string(),
+            format!("record at 4096 chunk-crcs [000000ab] failed {text}")
+        );
+    }
+}
+
 /// Reads `bytes` until the second read at or past `from`, which fails, so a
 /// scan finds the magic at `from` and fails inside that candidate.
 struct FailingFrom<'a> {
