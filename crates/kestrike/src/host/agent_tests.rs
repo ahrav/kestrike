@@ -5631,9 +5631,9 @@ fn a_collided_load_s_final_status_that_replaced_an_untaken_status_leaves_the_row
 /// The latch of a hold on a collided load keeps no row. Behind the `Starting` status and the final status, a lagging
 /// sync of a record older than the restart's read names another owner, so the records stop listing the role while
 /// the latch stands: the `Starting` row leaves once it is older than the restart grace, as it does with no latch.
-/// When the current record returns, the role starts an unreported run of a full grace, so the host reads healthy at
-/// that sync and unhealthy one grace later. An unloadable hold's latch keeps its row through the same syncs, and
-/// the host reads unhealthy when the record returns.
+/// When the current record returns, the role starts an unreported run of a full grace, so the host reads healthy
+/// through one grace behind that sync and unhealthy one microsecond later. An unloadable hold's latch keeps its row
+/// through the same syncs, and the host reads unhealthy when the record returns.
 #[test]
 fn a_collided_load_s_latch_keeps_no_row_past_the_grace_of_a_role_the_records_stop_listing() {
     let records = [record(1, OWN, Some(11))];
@@ -5685,7 +5685,7 @@ fn a_collided_load_s_latch_keeps_no_row_past_the_grace_of_a_role_the_records_sto
 /// entry of its volume, and the final status of a bring-up held on a collided load latches beside that row, which
 /// it does not replace. Each report the agent seals while the standby's status is fresh holds the final entry
 /// alone, where sealing the row's entry beside it would leave the turn with no report. The health bit dates the
-/// process from the standby's status: silent one grace behind it.
+/// process from the standby's status: silent once that status is more than one grace old.
 #[test]
 fn a_collided_load_s_latched_entry_is_its_volume_s_one_entry_beside_a_fresh_row() {
     let records = [record(2, OWN, Some(11))];
