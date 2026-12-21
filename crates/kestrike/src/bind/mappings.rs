@@ -352,8 +352,7 @@ impl KeptStaging {
         }
     }
 
-    #[cfg(any(test, kestrike_lab))]
-    pub(crate) fn failed(&self) -> bool {
+    pub fn failed(&self) -> bool {
         let step = |cause: &Keeping| {
             matches!(
                 cause,
