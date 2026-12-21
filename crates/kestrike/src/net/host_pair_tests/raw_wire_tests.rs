@@ -11,8 +11,8 @@ use super::{
     ACK, CLASSES, DATA, End, FILL, HELD, HIT, KIND, LOST_US, PART_ROWS, PATIENCE_US, PINGER_AT,
     PLACE, PLAN, Pinger, Plan, READY, RECEIPT, REPLY, Request, SCAN, SLOTS, STRIPE, Settled, Stamp,
     Stamped, Tape, WINDOW, admitted, concluded, created, datagrams, hexadecimal, identity, loaded,
-    named, observe, part, part_rows, pinger_word, placed, placed_below, reserved, room, run, stamp,
-    stamped, totals, unrecovered, vacant, verdict,
+    named, observe, part, part_rows, patch_sets, pinger_word, placed, placed_below, reserved, room,
+    run, stamp, stamped, totals, unrecovered, vacant, verdict,
 };
 use crate::native::OpsReport;
 use crate::net::datagram::{
@@ -92,11 +92,51 @@ fn row(offset_us: u64, key: u64, class: usize) -> Request {
 }
 
 /// The samples header of a run under the fixture tape's members and [`COMMIT`], with the DATA datagrams the
-/// fixture classes take and the two digests, byte for byte.
+/// fixture classes take and the two digests, byte for byte. Ahead of the plan's digest stand the two patch
+/// sets of the binding crate's library that this test build holds: the install's digest, or `null` where the
+/// install gave none, and the commit's.
 fn header(plan_sha256: &str, tape_sha256: &str) -> String {
+    let installed = match spdk_sys::INSTALL_PATCHES {
+        Some(digest) => format!("\"{digest}\""),
+        None => "null".to_owned(),
+    };
+    let committed = spdk_sys::COMMIT_PATCHES;
     format!(
-        "{{\"raw\":\"wire\",{MEMBERS},\"built_from\":\"{COMMIT}\",\"facts\":{{\"data_datagrams\":[2,2,30,1],\"plan_sha256\":\"{plan_sha256}\",\"tape_sha256\":\"{tape_sha256}\"}}}}"
+        "{{\"raw\":\"wire\",{MEMBERS},\"built_from\":\"{COMMIT}\",\"facts\":{{\"data_datagrams\":[2,2,30,1],\"install_patches\":{installed},\"commit_patches\":\"{committed}\",\"plan_sha256\":\"{plan_sha256}\",\"tape_sha256\":\"{tape_sha256}\"}}}}"
     )
+}
+
+/// The header states the install's patch set as its digest in quotes, and as `null` with no quotes where the
+/// install gave none, ahead of the commit's digest: the two members in the form the tool `measure-raw-pair`
+/// reads, so a file of an install that gave no patch set is refused for its `null` and for no other form.
+/// The writer hands those members the binding crate's two constants, the install's first: the code of its
+/// file defines the line once, calls it once with the two and names them nowhere else, so a header that
+/// stated the commit's digest as the install's, or `null` for every install, fails here on a build whose
+/// two digests are one.
+#[test]
+fn the_header_states_the_install_s_patch_set_or_null_ahead_of_the_commit_s() {
+    let (linked, built) = ("0f".repeat(32), "a5".repeat(32));
+    assert_eq!(
+        patch_sets(Some(&linked), &built),
+        format!(r#""install_patches":"{linked}","commit_patches":"{built}""#)
+    );
+    assert_eq!(
+        patch_sets(None, &built),
+        format!(r#""install_patches":null,"commit_patches":"{built}""#)
+    );
+    let named: Vec<&str> = include_str!("raw_wire.rs")
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.starts_with("//"))
+        .filter(|line| line.contains("patch_sets(") || line.contains("_PATCHES"))
+        .collect();
+    assert_eq!(
+        named,
+        [
+            "fn patch_sets(installed: Option<&str>, committed: &str) -> String {",
+            "patch_sets(spdk_sys::INSTALL_PATCHES, spdk_sys::COMMIT_PATCHES),",
+        ]
+    );
 }
 
 /// The plan's eight lines read into the wire's figures, and a plan with a line missing, misnamed, doubled or
@@ -2755,7 +2795,8 @@ use crate::storage::{Buffer, PoolKind};
 ";
     assert_eq!(crate_uses(text), crate_uses(named));
     // Among its `use` items the file names, outside the crate, the standard library and `sha2` alone, which
-    // digests the plan's text and the tape's; its code names `libc` by path.
+    // digests the plan's text and the tape's; its code names `libc` by path, and by path the binding crate's
+    // two constants of a patch set, which the header states.
     let outside = text.lines().filter(|line| {
         line.starts_with("use ")
             && !line.starts_with("use crate::")
