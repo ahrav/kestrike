@@ -22,6 +22,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 
 use kestrike::failover::loss::Phase;
+use kestrike::failover::report::WriterId;
 use kestrike::failover::report::status::{Class, SCHEMA, StoreAlarm};
 use kestrike::failover::zone_loop::Tick;
 use kestrike::failover::zone_loop::observe::Source;
@@ -36,6 +37,13 @@ pub const SEALED: &str = "status.sealed";
 
 pub fn schema_line() -> String {
     format!("status_schema={SCHEMA}")
+}
+
+pub fn writer_line(writer: WriterId) -> String {
+    let boot: String = (writer.boot.iter())
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    format!("status_writer={} status_boot={boot}", writer.host.get())
 }
 
 /// The store client's state as the status names it: admitted while its alarm is clear, withdrawn after.

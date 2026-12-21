@@ -661,6 +661,41 @@ mod runs {
         }
     }
 
+    #[test]
+    fn a_run_prints_the_writer_number_and_boot_of_its_sealed_statuses_once_after_the_schema_line() {
+        let scratch = Scratch::new("writer-line");
+        let mut child = spawn(&scratch, "steady");
+        await_pause(&scratch, &mut child);
+        child.signal(libc::SIGTERM);
+        assert_eq!(exit_code(&mut child), Some(0));
+        let stdout = fs::read_to_string(scratch.path().join("stdout")).unwrap();
+        let printed: Vec<&str> = (stdout.lines())
+            .filter_map(|line| line.split_once("status_writer="))
+            .map(|(_, fields)| fields)
+            .collect();
+        let [fields] = printed.as_slice() else {
+            panic!("one writer line: {stdout}");
+        };
+        let (number, boot) = fields.split_once(" status_boot=").expect("both fields");
+        let at = |mark: &str| stdout.find(mark).unwrap();
+        assert!(at("status_schema=") < at("status_writer="), "{stdout}");
+        assert!(at("status_writer=") < at("tick="), "{stdout}");
+        let state = scratch.path().join("state");
+        for sealed in [
+            scratch.path().join("sealed-1"),
+            scratch.path().join("sealed-2"),
+            state.join("status.sealed"),
+        ] {
+            let bytes = fs::read(&sealed).unwrap();
+            let writer = u64::from_be_bytes(bytes[6..14].try_into().unwrap());
+            assert_eq!(number, writer.to_string(), "{}", sealed.display());
+            let nonce: String = (bytes[14..30].iter())
+                .map(|byte| format!("{byte:02x}"))
+                .collect();
+            assert_eq!(boot, nonce, "{}", sealed.display());
+        }
+    }
+
     /// Each of the three ticks printed one status line and published a document and a sealed status that the
     /// status reader accepts in sequence, whose zone part counts the document's shards, classes, blockers, sources,
     /// census and warm-up hold. Each document's `overran` holds when its duration passes the 50 ms `tick_us`, and the

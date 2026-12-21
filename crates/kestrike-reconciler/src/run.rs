@@ -16,6 +16,9 @@
 //!
 //! SCHEMA-LINE: the run prints `status_schema=<n>` ([`status::schema_line`]) once, ahead of the status line of the
 //! first tick whose sealed status it published. `<n>` is the schema of that status.
+//!
+//! WRITER-LINE: the run prints `status_writer=<number> status_boot=<digits>` ([`status::writer_line`]) once, after
+//! `status_schema=<n>`.
 
 use std::fmt;
 use std::fs::File;
@@ -253,6 +256,7 @@ where
             Ok(()) => {
                 if sealed.is_ok() && !std::mem::replace(&mut announced, true) {
                     let _ = writeln!(std::io::stdout(), "{}", status::schema_line());
+                    let _ = writeln!(std::io::stdout(), "{}", status::writer_line(writer.id()));
                 }
                 let _ = writeln!(std::io::stdout(), "{}", status::line(status, &context));
             }

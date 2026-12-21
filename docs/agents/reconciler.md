@@ -45,7 +45,11 @@ kestrike-reconciler verdict --config /etc/kestrike-reconciler/config.json
   status line on standard output ([Status output](#status-output)). Ahead
   of the status line of the first tick whose sealed status it published,
   the run prints one line `status_schema=<n>`, the schema of that status
-  ([The sealed status's schema](#the-sealed-statuss-schema)).
+  ([The sealed status's schema](#the-sealed-statuss-schema)). After that
+  line it prints one line `status_writer=<number> status_boot=<digits>`:
+  the configured `writer` and the run's boot as 32 lowercase hexadecimal
+  digits, the two values in the header of each status the run seals
+  ([One service for a zone](#one-service-for-a-zone)).
   SIGTERM or SIGINT ends the run after the tick in progress with exit 0; a
   stop that arrives before a tick starts ends the run before that tick. A
   tick after which the store client reads withdrawn ends it with exit 3. A
@@ -760,6 +764,12 @@ run drew at its start in bytes 14 to 29 and the status's sequence in bytes
 od -An -tx1 -j6 -N8 <state>/status.sealed
 od -An -tx1 -j14 -N16 <state>/status.sealed
 ```
+
+Each run prints the same two values once, after its `status_schema=<n>`
+line, as `status_writer=<number> status_boot=<digits>`. Under the unit the
+line stands in the journal, so a reader of the journal learns the running
+service's boot without the state directory:
+`journalctl _SYSTEMD_INVOCATION_ID="$(systemctl show -p InvocationID --value kestrike-reconciler)" | grep status_writer=`.
 
 Each run is one boot, so two running services are two boots, under one
 `writer` or under two. A verifier that accepts statuses of two boots for

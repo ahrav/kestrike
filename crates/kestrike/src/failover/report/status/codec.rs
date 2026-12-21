@@ -448,6 +448,11 @@ impl StatusWriter {
         })
     }
 
+    /// Each status header from this writer contains the reconciler identity and the boot nonce.
+    pub fn id(&self) -> WriterId {
+        self.envelope.id
+    }
+
     /// Seals the next status of `zones`, given in ascending zone order, then advances the sequence and the next due
     /// time. `sealed_at_us` and `elapsed_us` stamp and pace the status as [`super::super::Writer::seal`] does.
     ///
