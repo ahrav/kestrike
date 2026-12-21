@@ -82,15 +82,16 @@ fn passed() {
     TALLY.with_borrow_mut(|tally| tally.calls += 1);
 }
 
-/// Counts one command of the kind `of` selects, and says whether the run may hand it to the library.
+/// Counts one command of the kind `of` selects, and says whether the run may hand it to the library. The counts
+/// saturate, so no number of calls wraps a kind's count back under its allowance.
 fn admitted(of: fn(&mut Counts) -> &mut u32) -> bool {
     TALLY.with_borrow_mut(|tally| {
-        tally.calls += 1;
+        tally.calls = tally.calls.saturating_add(1);
         let asked = of(&mut tally.asked);
-        *asked += 1;
+        *asked = asked.saturating_add(1);
         let asked = *asked;
         let admitted = asked <= *of(&mut tally.allowed);
-        tally.refused += u32::from(!admitted);
+        tally.refused = tally.refused.saturating_add(u32::from(!admitted));
         admitted
     })
 }
