@@ -2441,6 +2441,43 @@ fn plan() -> String {
     )
 }
 
+/// A plan file that does not read is refused ahead of the read of the samples file. Beside a
+/// samples path that names nothing, a plan path that names nothing is refused by the plan's
+/// path, at exit 1 with no line; with the plan as made in its place the same call is
+/// refused by the samples path.
+///
+/// The case rejects a command that reads the plan file behind the samples file, which
+/// answers both calls with the samples file.
+#[test]
+fn a_plan_file_that_does_not_read_is_refused_ahead_of_the_samples_file() {
+    let desk = Desk::new();
+    let call = |plan: &Path| {
+        let words: Vec<OsString> = vec![
+            "lines".into(),
+            "--workload".into(),
+            desk.path("workload.json").into(),
+            "--samples".into(),
+            desk.path("no-samples.jsonl").into(),
+            "--plan".into(),
+            plan.into(),
+        ];
+        ended(&words)
+    };
+    let unread = |path: &Path| {
+        [format!(
+            "measure-pair: {path:?}: No such file or directory (os error 2)"
+        )]
+    };
+    let absent = desk.path("no-plan.txt");
+    let refused = call(&absent);
+    assert_eq!((refused.code, refused.out.as_str()), (1, ""));
+    assert_eq!(refused.err, unread(&absent));
+    let made = desk.put("plan.txt", &plan());
+    let refused = call(&made);
+    assert_eq!((refused.code, refused.out.as_str()), (1, ""));
+    assert_eq!(refused.err, unread(&desk.path("no-samples.jsonl")));
+}
+
 /// The plan as made is held: with `--plan` the command gives the fixture's lines and notes,
 /// and its record is the record it writes without the word with one member more, the
 /// SHA-256 of the plan file's bytes as `plan_sha256`, behind `samples_sha256`. The record

@@ -188,7 +188,9 @@ so is a file that lacks a line, whose last line ends with no line feed or that h
 behind the seventh line, and a header's run for which the workload file yields no plan, a run
 that begins with two hyphens among them, which measure-drive plan takes as no value of --run.
 A plan
-file that the read refuses, one above 1 MiB among them, is refused for that ahead of every line.
+file that the read refuses, one above 1 MiB among them, is refused for that ahead of every line
+and ahead of the read of the samples file: the command reads the plan file with the workload
+file and the targets file, and holds it behind the samples file's schedule.
 A file
 refused for its plan prints no line and creates no record. The flag is optional, and beside the
 hit gate's file, whose cell runs no plan, it is refused. What the command holds is that FILE is
@@ -479,6 +481,11 @@ fn judged(asked: &Asked) -> Result<(Ended, Vec<String>), String> {
         }
         None => None,
     };
+    // The plan file is read with the other small files, ahead of the samples file, and held
+    // behind the schedule: a plan that does not read costs no judgement of the samples.
+    let handed = asked.plan.as_deref();
+    let handed = handed.map(|path| read(path, FILE_MAX_BYTES).map(|bytes| (path, bytes)));
+    let handed = handed.transpose()?;
     let refused = |reason: String| named(&asked.samples, reason);
     let bytes = read(&asked.samples, SAMPLES_MAX_BYTES)?;
     // The digest is of the bytes as read, and the comparison stands directly behind the read,
@@ -512,8 +519,7 @@ fn judged(asked: &Asked) -> Result<(Ended, Vec<String>), String> {
         drop(bytes);
         schedule::held(&workload, &driven).map_err(refused)?;
         // The plan is held behind the schedule, which holds the header to the workload file.
-        let plan = asked.plan.as_deref();
-        let plan = plan.map(|path| planned(path, &workload, &driven.name));
+        let plan = handed.map(|(path, handed)| planned(path, &handed, &workload, &driven.name));
         let plan = plan.transpose()?;
         (driven.run(workload.population_objects()), plan)
     } else if gated.iter().all(|key| holds(key).is_some()) {
@@ -567,7 +573,8 @@ fn judged(asked: &Asked) -> Result<(Ended, Vec<String>), String> {
     Ok((ended, observed))
 }
 
-/// Holds the plan file at `path` to the plan that the bytes of `workload` yield for `run`, the
+/// Holds the plan file at `path`, whose bytes are `handed`, to the plan that the bytes of
+/// `workload` yield for `run`, the
 /// name a driver's header states, and returns the SHA-256 of the file's bytes. The plan is
 /// built again from the workload reader's values and its digest of the file it read, the
 /// values `measure-drive plan` hands the plan's constructor, and its one text is compared
@@ -579,13 +586,12 @@ fn judged(asked: &Asked) -> Result<(Ended, Vec<String>), String> {
 ///
 /// # Errors
 ///
-/// The path with the cause: a file unread; a run for which the workload file yields no plan;
+/// The path with the cause: a run for which the workload file yields no plan;
 /// the first line that differs, by its name, with both texts of it or, for a line of the
 /// file longer than [`PLAN_LINE_MAX_BYTES`], with that in its text's place, or as absent or
 /// as ended with no line feed; or bytes behind the seventh line.
-fn planned(path: &Path, workload: &Workload, run: &str) -> Result<String, String> {
+fn planned(path: &Path, handed: &[u8], workload: &Workload, run: &str) -> Result<String, String> {
     let named = |reason: String| format!("{path:?}: {reason}");
-    let handed = input::file(path, FILE_MAX_BYTES).map_err(named)?;
     let unplanned =
         |reason| format!("the workload file yields no plan for the run {run:?}: {reason}");
     let word = ["--run", run].map(OsString::from);
@@ -626,7 +632,7 @@ fn planned(path: &Path, workload: &Workload, run: &str) -> Result<String, String
         )));
     }
     match lines.next() {
-        None => Ok(sha256::hex(&handed)),
+        None => Ok(sha256::hex(handed)),
         Some(_) => Err(named(
             "the plan holds bytes behind its seventh line".to_owned(),
         )),
