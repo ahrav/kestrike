@@ -215,9 +215,10 @@ impl Check {
     /// read `false` because they show a later tenure, so the next start's role read selects the sequence: a
     /// [`Check::Superseded`], whose Confirm reread showed the shard record naming another `(g, owner, E)` or another
     /// active volume, and a [`Check::Fence`] of a page whose newer fence is an activated session
-    /// ([`Session::is_activated`]), which only a later tenure writes. Every other coverage refusal, a newer fence
-    /// that is no activated session included, leaves the record as the bump wrote it and reads `true`. A
-    /// [`Check::Bump`] reads `false`. [`Refused::flip`] is `None` for [`Refusal::Unsent`] and for a
+    /// ([`Session::is_activated`]), which only a later tenure writes. Every other refusal of the coverage fence, a
+    /// newer fence that is no activated session included, leaves the record as the bump wrote it and reads `true`. A
+    /// [`Check::Bump`] reads `false`, and so does a [`Check::PageCap`], which the record checks refuse ahead of the
+    /// bump. [`Refused::flip`] is `None` for [`Refusal::Unsent`] and for a
     /// failed version condition. The phase marks the bump because the first device command is the next point of
     /// refusal after it.
     pub(crate) fn restarts(&self) -> bool {

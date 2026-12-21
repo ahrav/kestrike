@@ -2043,7 +2043,7 @@ fn a_restart_over_a_named_checkpoint_outside_the_volume_layout_refuses_before_it
         assert_eq!(check, SingleReachCheck::Named, "{at}");
         let shared = named(restart_fixture::shard_record(3), slot, units);
         let store = restart_fixture::store(shared, restart_fixture::volume_record());
-        let unwritten = restart_fixture::commits(&store);
+        let unwritten = restart_fixture::writes(&store);
         let mut card = restart_fixture::Card::new();
         let reserved = restart_fixture::restart().run(
             &mut client(&store),
@@ -2056,7 +2056,7 @@ fn a_restart_over_a_named_checkpoint_outside_the_volume_layout_refuses_before_it
             card.log
         );
         assert_eq!(
-            restart_fixture::commits(&store),
+            restart_fixture::writes(&store),
             unwritten,
             "{at}: no bump of the reservation restart"
         );

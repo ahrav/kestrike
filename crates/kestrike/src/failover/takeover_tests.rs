@@ -3313,7 +3313,7 @@ fn a_takeover_fences_the_coverage_pages_before_its_capability_and_a_fencing_refu
         ..shard_record()
     };
     let store = restart_tests::store(narrow, with_c());
-    let unwritten = restart_tests::commits(&store);
+    let unwritten = restart_tests::writes(&store);
     let mut card = Card::new(c_pair(), &a_holds_c_registered());
     let path = takeover_of(&store, c_host());
     let refused = path
@@ -3331,9 +3331,9 @@ fn a_takeover_fences_the_coverage_pages_before_its_capability_and_a_fencing_refu
     assert!(matches!(path.next(&refused), Next::Stop));
     assert!(card.log.is_empty(), "no device command: {:?}", card.log);
     assert_eq!(
-        restart_tests::commits(&store),
+        restart_tests::writes(&store),
         unwritten,
-        "no compare-and-swap and no page write"
+        "no compare-and-swap and no page write is sent"
     );
     // Certified suffixes with no checkpoint hold the retained set, so the takeover refuses before its CAS.
     let suffix_only = ShardRecord {
@@ -3367,15 +3367,15 @@ fn a_takeover_over_a_named_checkpoint_at_the_layouts_slot_count_refuses_before_i
         ..shard_record()
     };
     let store = restart_tests::store(outside, with_c());
-    let unwritten = restart_tests::commits(&store);
+    let unwritten = restart_tests::writes(&store);
     let mut card = Card::new(c_pair(), &a_holds_c_registered());
     let path = takeover_of(&store, c_host());
     let result = path.run(&mut client(&store), &stored_c(), &mut card);
     assert!(card.log.is_empty(), "no device command: {:?}", card.log);
     assert_eq!(
-        restart_tests::commits(&store),
+        restart_tests::writes(&store),
         unwritten,
-        "no compare-and-swap and no page write"
+        "no compare-and-swap and no page write is sent"
     );
     let refused = result.expect_err("the layout holds no slot of that number");
     assert_eq!(

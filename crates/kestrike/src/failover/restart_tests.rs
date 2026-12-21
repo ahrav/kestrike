@@ -37,7 +37,7 @@ pub(crate) enum Plant {
     ShardRereadBeforeVolume,
     /// Step 1 accepts a shard record that names another owner or another active volume.
     NoDeposition,
-    /// Step 1 skips its two last checks: of the named checkpoint against the layout and of the page cap.
+    /// Step 2 skips its two last checks: of the named checkpoint against the layout and of the page cap.
     NoPreflight,
 }
 
@@ -169,6 +169,12 @@ pub(crate) fn shard_now_of(store: &Shared, shard: Shard) -> ShardRecord {
 pub(crate) fn commits(store: &Shared) -> usize {
     let held = store.0.borrow();
     held.keys().map(|key| held.commit_count(key)).sum()
+}
+
+/// The write requests `store` has received over all its keys, a refused and a deferred one included: a count that
+/// is equal before and after a run shows the run sent no write.
+pub(crate) fn writes(store: &Shared) -> u64 {
+    store.0.borrow().received()
 }
 
 /// A page cap one byte below the encoded empty coverage page, the highest cap the fencing refuses.
@@ -3236,9 +3242,9 @@ fn report_two_is_judged_under_the_bumped_tenure() {
 /// A restart fences every coverage page under its new session before its capability returns, and carries the warm
 /// source its record names: a record naming a checkpoint yields the source under the volume record's layout, a record
 /// naming none yields no source and the tenure starts cold. A record whose page cap holds no page refuses `Coverage`
-/// at step 1 with no flip, no bump, no device command and no page write, and its recovery hint names the step-1
-/// tenure. A record naming certified suffixes and no checkpoint refuses `SuffixOnly` at step 1 with no flip, no bump
-/// and no device command.
+/// behind the local record's read with no flip, no bump, no device command and no page write, and its recovery hint
+/// names the step-1 tenure. A record naming certified suffixes and no checkpoint refuses `SuffixOnly` at step 1 with
+/// no flip, no bump and no device command.
 #[test]
 fn a_restart_fences_the_coverage_pages_and_carries_the_records_warm_source() {
     use crate::failover::records::NamedCheckpoint;
@@ -3275,7 +3281,7 @@ fn a_restart_fences_the_coverage_pages_and_carries_the_records_warm_source() {
             assert_eq!(*source.layout(), volume_record().layout);
         }
     }
-    a_page_cap_below_the_empty_page_refuses_at_step_1();
+    a_page_cap_below_the_empty_page_refuses_before_any_command();
     // A record whose certified suffix carries the retained set with no checkpoint refuses at step 1, so the cold path
     // never overwrites the suffix: no bump, no device command, no flip.
     let suffix_only = ShardRecord {
@@ -3301,16 +3307,16 @@ fn a_restart_fences_the_coverage_pages_and_carries_the_records_warm_source() {
     assert_eq!(shard_now(&held), suffix_only, "the record is unchanged");
 }
 
-/// The restart over a record whose page cap lies one byte below the encoded empty page refuses `Coverage` at step 1,
-/// by the judgment its fencing makes of the cap: no flip, the step-1 tenure as the recovery hint, no device command,
-/// no bump and no page write.
-fn a_page_cap_below_the_empty_page_refuses_at_step_1() {
+/// The restart over a record whose page cap lies one byte below the encoded empty page refuses `Coverage` behind
+/// its read of the local record, by the judgment its fencing makes of the cap: no flip, the step-1 tenure as the
+/// recovery hint, no device command, no bump and no page write.
+fn a_page_cap_below_the_empty_page_refuses_before_any_command() {
     let narrow = ShardRecord {
         page_cap: below_the_empty_page(),
         ..shard_record(2)
     };
     let store = store(narrow, volume_record());
-    let unwritten = commits(&store);
+    let unwritten = writes(&store);
     let mut card = Card::new();
     let refused = restart()
         .run(&mut client(&store), &sample(), &mut card)
@@ -3331,17 +3337,46 @@ fn a_page_cap_below_the_empty_page_refuses_at_step_1() {
         "the refusal holds at the step-1 tenure: no bump took an E"
     );
     assert!(card.log.is_empty(), "no device command: {:?}", card.log);
-    assert_eq!(commits(&store), unwritten, "no bump and no page write");
+    assert_eq!(
+        writes(&store),
+        unwritten,
+        "no bump and no page write is sent"
+    );
 }
 
 /// A restart over a shard record whose named checkpoint lies at the volume layout's slot count, a slot the layout
-/// does not hold, refuses `Named` at step 1: no bump, no device command and no page write, with no flip and no
-/// recovery hint. The same checkpoint at slot 1 is the warm source of
+/// does not hold, refuses `Named` behind its read of the local record: no bump, no device command and no page write,
+/// with no flip and no recovery hint. The same checkpoint at slot 1 is the warm source of
 /// `a_restart_fences_the_coverage_pages_and_carries_the_records_warm_source`.
 #[test]
 fn a_restart_over_a_named_checkpoint_at_the_layouts_slot_count_refuses_before_its_bump() {
+    let outside = named_at_the_slot_count();
+    let store = store(outside, volume_record());
+    let unwritten = writes(&store);
+    let mut card = Card::new();
+    let result = restart().run(&mut client(&store), &sample(), &mut card);
+    assert!(
+        card.log.is_empty(),
+        "no device command over a checkpoint outside the layout: {:?}",
+        card.log
+    );
+    assert_eq!(
+        writes(&store),
+        unwritten,
+        "no bump and no page write is sent"
+    );
+    let refused = result.expect_err("the layout holds no slot of that number");
+    assert_eq!(
+        (refused.check, refused.flip, refused.recovery),
+        (Check::Named, None, None)
+    );
+}
+
+/// The restart's record at `E = 2` with a named checkpoint at the volume layout's slot count, a slot the layout does
+/// not hold.
+fn named_at_the_slot_count() -> ShardRecord {
     let session = crate::net::ownership::session_of(shard_of().generation.get() as u32, 4);
-    let outside = ShardRecord {
+    ShardRecord {
         checkpoint: Some(crate::failover::records::NamedCheckpoint {
             slot: volume_record().layout.slots,
             session,
@@ -3350,22 +3385,41 @@ fn a_restart_over_a_named_checkpoint_at_the_layouts_slot_count_refuses_before_it
         }),
         cut: 5,
         ..shard_record(2)
+    }
+}
+
+/// A restart whose host-local record retains a refusal reissues that refusal's flip over a shard record that one of
+/// the two completion checks refuses, a named checkpoint at the layout's slot count or a page cap below the empty
+/// page: step 2 reads the marker ahead of the two checks, so the restart refuses `Local::Retained` with the flip of
+/// the read tenure, no device command and no write.
+#[test]
+fn a_restart_with_a_retained_refusal_reissues_its_flip_over_a_record_it_cannot_complete_on() {
+    let narrow = ShardRecord {
+        page_cap: below_the_empty_page(),
+        ..shard_record(2)
     };
-    let store = store(outside, volume_record());
-    let unwritten = commits(&store);
-    let mut card = Card::new();
-    let result = restart().run(&mut client(&store), &sample(), &mut card);
-    assert!(
-        card.log.is_empty(),
-        "no device command over a checkpoint outside the layout: {:?}",
-        card.log
-    );
-    assert_eq!(commits(&store), unwritten, "no bump and no page write");
-    let refused = result.expect_err("the layout holds no slot of that number");
-    assert_eq!(
-        (refused.check, refused.flip, refused.recovery),
-        (Check::Named, None, None)
-    );
+    for record in [named_at_the_slot_count(), narrow] {
+        let store = store(record, volume_record());
+        let unwritten = writes(&store);
+        let mut card = Card::new();
+        let refused = restart()
+            .run(
+                &mut client(&store),
+                &Stored(Err(Local::Retained)),
+                &mut card,
+            )
+            .unwrap_err();
+        assert_eq!(
+            (refused.check, refused.flip, refused.recovery),
+            (
+                Check::Local(Local::Retained),
+                Some(Target::of(&record)),
+                None
+            )
+        );
+        assert!(card.log.is_empty(), "no device command: {:?}", card.log);
+        assert_eq!(writes(&store), unwritten, "no write is sent");
+    }
 }
 
 /// `layout_holds` bounds a named checkpoint's slot by the layout's slots and its unit count by one slot's units.
@@ -3407,26 +3461,24 @@ fn the_layout_holds_a_named_checkpoint_by_its_own_slot_count_and_slot_units() {
     assert!(layout_holds(&shard_record(2), &layout));
 }
 
-/// Control of step 1's two last checks, for the page cap: a restart that skips them (`Plant::NoPreflight`) bumps and
+/// Control of step 2's two last checks, for the page cap: a restart that skips them (`Plant::NoPreflight`) bumps and
 /// runs every device step before its fencing refuses the cap, so the recovery hint names the bumped tenure and the
 /// case's assertion on the hint fails.
 #[test]
 #[should_panic(expected = "the refusal holds at the step-1 tenure: no bump took an E")]
-fn negative_control_a_restart_that_skips_its_step_1_preflights_bumps_before_it_refuses_the_page_cap()
- {
+fn negative_control_a_restart_that_skips_its_preflights_bumps_before_it_refuses_the_page_cap() {
     with_plant(
         Plant::NoPreflight,
-        a_page_cap_below_the_empty_page_refuses_at_step_1,
+        a_page_cap_below_the_empty_page_refuses_before_any_command,
     );
 }
 
-/// Control of step 1's two last checks, for the named checkpoint: a restart that skips them (`Plant::NoPreflight`)
+/// Control of step 2's two last checks, for the named checkpoint: a restart that skips them (`Plant::NoPreflight`)
 /// runs every device step over a checkpoint at the layout's slot count and reaches FB, so the case's assertion of
 /// the empty device log fails.
 #[test]
 #[should_panic(expected = "no device command over a checkpoint outside the layout")]
-fn negative_control_a_restart_that_skips_its_step_1_preflights_takes_a_checkpoint_outside_the_layout()
- {
+fn negative_control_a_restart_that_skips_its_preflights_takes_a_checkpoint_outside_the_layout() {
     with_plant(
         Plant::NoPreflight,
         a_restart_over_a_named_checkpoint_at_the_layouts_slot_count_refuses_before_its_bump,

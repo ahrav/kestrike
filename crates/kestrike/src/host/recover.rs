@@ -362,11 +362,13 @@ pub struct Ended<'a, D: Disk> {
     /// ready step refused behind an attach error that names no driver condition, and a fresh path whose host-ID
     /// step refused behind any attach error. `None` for the ends `refusal` reads `None` for.
     pub cause: Option<Cause>,
-    /// Whether a fresh first acquisition's refusal shows its bump acknowledged: the flip target the refusal
-    /// carries is past `E = 0`, or, for a refusal that carries no target, its check is one that follows the
-    /// acknowledged bump with the record as the bump wrote it (`fresh::Check::restarts`), as the fence's
-    /// refusals that park are. A bump of unknown reply and every refusal ahead of the bump read false, the page
-    /// cap that the record checks refuse and the host parks among them, as does
+    /// Whether a fresh first acquisition's refusal shows the record bumped, which selects the restart's role for the
+    /// park: the flip target the refusal carries is past `E = 0`, or, for a refusal that carries no target, its check
+    /// is one that follows the acknowledged bump with the record as the bump wrote it (`fresh::Check::restarts`), as
+    /// the fence's refusals that park are. A `fresh::Check::Restart` reads true as well: its record already stood
+    /// past `E = 0` when the attempt read it, and the attempt sent no bump of its own. A bump of unknown reply and
+    /// every other refusal ahead of the bump read false, the page cap that the record checks refuse and the host
+    /// parks among them, as does
     /// every end of another sequence. Behind an acknowledged bump the records name the host for a restart. The
     /// fresh arm of single reach reads the refusal's recovery target in its place, the record as that sequence
     /// observed it, which a refusal ahead of the bump can carry past `E = 0` as well; `incarnation::begin`

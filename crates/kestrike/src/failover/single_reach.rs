@@ -62,15 +62,15 @@
 //!   `tests::negative_control_a_restart_that_skips_the_check_of_its_committed_record_under_the_hold`).
 //! - PageCapAtStepOne: each sequence returns `SingleReachCheck::Coverage` with `FencingRefusal::PageCap` in its
 //!   record step when `ShardRecord::page_cap` is below the encoded length of an empty page, by the fencing's own
-//!   judgment (`Fencing::page_bytes`), which the first step of the takeover and of the shared-reach restart and fresh
-//!   sequences makes as well. Both sequences return the refusal before any write or device call
+//!   judgment (`Fencing::page_bytes`), which the takeover and the shared-reach restart and fresh sequences make as
+//!   well ahead of their first write. Both sequences return the refusal before any write or device call
 //!   (`tests::a_page_cap_below_the_empty_page_refuses_in_each_record_step_before_any_write_or_device_call`).
 //! - PossibleCheckpoint: the restart refuses `SingleReachCheck::Named` before its connect when the record names a
 //!   checkpoint on any of seven grounds. Three rest on the volume record's layout and stand in
-//!   `restart::layout_holds`, which the first step of the takeover and of the shared-reach restart calls as well: a
-//!   slot outside the layout, a unit count of zero or above the layout's slot units, and a byte range the layout
-//!   cannot address. Four rest on the capture and the session and stand here alone: a capture of zero, a session of
-//!   another generation, an odd epoch, and an epoch outside `2..=2E`
+//!   `restart::layout_holds`, which the takeover and the shared-reach restart call as well ahead of their first
+//!   write: a slot outside the layout, a unit count of zero or above the layout's slot units, and a byte range the
+//!   layout cannot address. Four rest on the capture and the session and stand here alone: a capture of zero, a
+//!   session of another generation, an odd epoch, and an epoch outside `2..=2E`
 //!   (`tests::a_restart_over_a_checkpoint_no_session_of_its_record_captured_refuses_before_its_connect`,
 //!   `tests::a_restart_over_a_named_checkpoint_of_zero_units_refuses_before_its_connect`).
 

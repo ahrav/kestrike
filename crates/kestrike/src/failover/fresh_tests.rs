@@ -1616,7 +1616,7 @@ fn refuses_at_each_check_with_no_later_command() {
         let mut monitor = Refusals::default();
         let mut local = records(&log);
         let mut traced = fresh_client(&store, &mut local);
-        let seeded = restart::tests::commits(&store);
+        let seeded = restart::tests::writes(&store);
         let refused = fresh()
             .run(
                 &mut traced,
@@ -1658,7 +1658,7 @@ fn refuses_at_each_check_with_no_later_command() {
         }
         if case.log.is_empty() {
             assert_eq!(
-                restart::tests::commits(&store),
+                restart::tests::writes(&store),
                 seeded,
                 "{}: no enrollment, no bump and no page write",
                 case.name
