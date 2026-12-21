@@ -627,11 +627,7 @@ impl Deposition {
     pub fn ended(&self) -> Option<DeposedInstance<'_>> {
         let mut own = self.entries.iter().rev();
         let latest = own.next()?;
-        let behind = own.next().filter(|entry| {
-            let closed = matches!(entry.kind, EventKind::Ended | EventKind::Gone);
-            closed && entry.instance.is_some()
-        });
-        let entry = match behind {
+        let entry = match own.next() {
             Some(entry) if latest.kind == EventKind::Detach && latest.instance.is_none() => entry,
             _ => latest,
         };

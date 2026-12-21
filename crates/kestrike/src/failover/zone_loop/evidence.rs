@@ -496,7 +496,7 @@ impl ReportMemory {
         let Some(current) = seen.current else {
             seen.current = Some(slot);
             seen.baseline_us = now_us;
-            seen.gap_us = None;
+            seen.unanswered_us = None;
             return true;
         };
         let promoted = match (admission, recorded) {
@@ -511,8 +511,8 @@ impl ReportMemory {
                 kept.rose = false;
             }
             let since = seen.advanced_us.unwrap_or(seen.baseline_us);
-            let blind = seen.unanswered_us.is_some_and(|at| at >= since);
-            seen.gap_us = (!blind).then(|| now_us.saturating_sub(since));
+            let blind = seen.unanswered_us.take().is_some_and(|at| at >= since);
+            seen.gap_us = (!blind).then(|| now_us.checked_sub(since)).flatten();
             seen.advanced_us = Some(now_us);
         } else {
             seen.boots[slot] = Some(Boot {
