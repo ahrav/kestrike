@@ -3104,7 +3104,7 @@ fn outrun(moved: &ShardRecord, evidence: &Evidence) -> Result<Supersession, Reco
 /// [`belongs`] refuses such a record because a retirement needs the name. `flip::volume_state` judges a holder's
 /// volume by this test as well (HOLD-UNDER-NAMED-SHARD in [`flip`](crate::failover::flip)), where a shard's first
 /// volume names none until the flip that displaces it.
-pub(super) fn foreign(held: &VolumeRecord, shard: Shard) -> bool {
+pub(crate) fn foreign(held: &VolumeRecord, shard: Shard) -> bool {
     held.shard.is_some_and(|named| named != shard)
 }
 

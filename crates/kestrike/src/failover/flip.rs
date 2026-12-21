@@ -37,12 +37,16 @@
 //! the restart's volume read ahead of its lineage preempt ask `reconcile::foreign` of the record they read. The
 //! steps of `reconcile` that end an attach entry, give the witness of its detach and mark it gone ask
 //! `reconcile::nameable` of it, as the zone loop's attach step does ahead of its request to the provider. Over a
-//! survey that shows the name the zone loop plans none of these steps and no step of the shard's enrollment.
+//! survey that shows the name the zone loop plans none of these steps and no step of the shard's enrollment. Beside
+//! a shard read that returned no value, the owner's view reads the own volume's record under such a name as it
+//! reads a retired one and the owner withdraws with no flip request; the owner's poll
+//! (`Volume::owner_poll` in `storage`) takes no pair of such a record into the pairs its authority holds recorded.
 //!
 //! The rule conditions no write and no device command. A sequence's compare-and-swap and its bump are conditioned
 //! on the shard record's version, and a Register and a preempt on no record, so a name that lands behind a
 //! sequence's last read of the volume record is read at that sequence's next read of it, and for a serving owner
-//! at its next poll that reads both records. A reader judges the record its read returned, so a store that returns
+//! at its next poll that reads both records or its view's next read of the own volume's record. A reader judges
+//! the record its read returned, so a store that returns
 //! an older record returns an older name. A record that names no shard passes: a shard's first volume names
 //! none until the flip that displaces it (SHARD-FROM-RECORDS in `reconcile`).
 

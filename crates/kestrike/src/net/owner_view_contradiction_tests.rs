@@ -24,7 +24,7 @@ use super::owner_tenure_tests::{
 use super::owner_tests::PRINCIPALS;
 use super::owner_view::tenure_of;
 use super::ownership::{OwnershipBody, Shard, Validity, VolumeState as WireState};
-use super::put_tests::{Scene, scene};
+use super::put_tests::{Scene, request, scene};
 use crate::failover::records::{ShardRecord, VolumeRecord, VolumeState};
 use crate::storage::Crc32c;
 
@@ -246,13 +246,18 @@ fn a_lone_confirming_shard_read_keeps_the_judgment() {
 }
 
 /// HOLD-UNDER-NAMED-SHARD at the owner's view: an own-volume read that returns the own volume's Active record naming
-/// another shard than the view's contradicts the view, beside a confirming shard read and beside a shard read that
-/// returned no value. The Holder reply then asserts no validity bit while the tenure stands and the own volume still
-/// reads Active, so the cleared bits are the judgment's. The same record with no shard named, as a shard's first
-/// volume has it, and with the view's own shard named keeps REPORT, SERVING and LIVE under the same two
-/// observations.
+/// another shard than the view's contradicts the view. Beside a confirming shard read the Holder reply asserts no
+/// validity bit while the tenure stands and the own volume still reads Active, so the cleared bits are the
+/// judgment's, and the owner's poll, which reads both records, retires the volume. Beside a shard read that
+/// returned no value the poll judges no pair of records, and the view reads the record as it reads a retired one:
+/// the owner withdraws `Flipped` with no flip request, its gate refuses, the reply names the own volume Retired
+/// with no validity bit, and a PUT BEGIN behind it is answered with no authority, so the owner admits no fill. The
+/// same record with no shard named, as a shard's first volume has it, and with the view's own shard named keeps
+/// REPORT, SERVING and LIVE under the same two observations, and a PUT BEGIN behind it is answered with its
+/// authority.
 #[test]
 fn an_own_volume_record_that_names_another_shard_clears_the_judgment() {
+    use crate::failover::serving::{Cause, State};
     for shard_read in [true, false] {
         judged(|mut scene| {
             let record = confirming(&scene);
@@ -272,11 +277,51 @@ fn an_own_volume_record_that_names_another_shard_clears_the_judgment() {
                 );
             }
             observation(&mut scene, beside, Some(named(Some(another))));
-            standing(&scene, "an own-volume record that names another shard");
+            if shard_read {
+                standing(&scene, "an own-volume record that names another shard");
+                assert_eq!(
+                    holder(&mut scene),
+                    Ok(unjudged(&scene)),
+                    "a volume of another shard is not this view's active volume"
+                );
+                return;
+            }
+            let report = scene.owner.authority_report();
             assert_eq!(
-                holder(&mut scene),
-                Ok(unjudged(&scene)),
-                "shard read {shard_read}: a volume of another shard is not this view's active volume"
+                (report.state, report.withdrawal, report.flip),
+                (State::Withdrawn, Some(Cause::Flipped), None),
+                "the name beside a lost shard read withdraws with no flip request"
+            );
+            assert!(report.refusal.is_some(), "the gate refuses: {report:?}");
+            let retired = Holder {
+                volume: Some((OWN.to_owned(), WireState::Retired)),
+                ..unjudged(&scene)
+            };
+            assert_eq!(holder(&mut scene), Ok(retired));
+        });
+    }
+    for foreign in [false, true] {
+        judged(|mut scene| {
+            let own = confirming(&scene).shard;
+            let named = match foreign {
+                true => Shard::new(own.get() + 1).unwrap(),
+                false => own,
+            };
+            let volume = VolumeRecord {
+                shard: Some(named),
+                ..volume_record(OWN, VolumeState::Active)
+            };
+            observation(&mut scene, None, Some(volume));
+            let begin = scene.frame(0, Kind::PutBegin, request(1, 1), 5, |_| {});
+            scene.inject(0, &begin);
+            scene.turns(4);
+            let authorities = (scene.replies(0).iter())
+                .filter(|reply| reply.kind == Kind::PutAuthority)
+                .count();
+            assert_eq!(
+                authorities,
+                usize::from(!foreign),
+                "another shard's name {foreign}: the PUT authorities one BEGIN is answered with"
             );
         });
     }

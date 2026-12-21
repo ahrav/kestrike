@@ -3,6 +3,7 @@
 //! and the time the named checkpoint was first read. Accepted shard reads move forward only: each one
 //! carries a store version and a `(g, E)` at or above the last accepted read's.
 use crate::failover::identity::Exhid;
+use crate::failover::reconcile::foreign;
 use crate::failover::records::{
     Host, Layout, NamedCheckpoint, ShardRecord, VolumeId, VolumeRecord, VolumeState,
 };
@@ -31,7 +32,8 @@ pub(super) struct OwnerView {
     /// grants it to no other tenure.
     fresh: Option<(ShardGeneration, u32, Host)>,
     /// `retired` becomes true when the own volume's record reaches `VolumeState::Retired` or a later shard record
-    /// names another active volume.
+    /// names another active volume, and when the own volume's record names another shard than the session's beside
+    /// a shard read that returned no value (HOLD-UNDER-NAMED-SHARD in `failover::flip`).
     retired: bool,
     /// The state of the own volume's last read record, and whether that record lists a pair of the local host.
     own_read: Option<(VolumeState, bool)>,
@@ -118,6 +120,10 @@ impl OwnerView {
         let volume_active = match volume.map(Read::value) {
             Some(record) if record.volume == *own => {
                 self.retired |= record.state >= VolumeState::Retired;
+                // HOLD-UNDER-NAMED-SHARD: beside a shard read that returned no value the owner's poll judges no
+                // pair of records, so the own volume's record that names another shard than the session's is read
+                // here as a retired one is. The view retires, and the owner withdraws with no flip request.
+                self.retired |= !shard_returned && foreign(record, session.shard());
                 let listed = record.records_pair_of(target.owner);
                 self.own_read = Some((record.state, listed));
                 self.layout = Some(record.layout);
