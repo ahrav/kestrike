@@ -1,5 +1,13 @@
 //! The ignored case `measure`: inputs, identity and bind, the tape, five phases, release, the judge and `RECORD`.
 
+#[cfg(test)]
+mod recovery_tests;
+
+#[cfg(test)]
+macro_rules! unit_test {
+    ($($test:tt)*) => { $crate::command_unit_test! { $($test)* } };
+}
+
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, PipeReader, PipeWriter, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
@@ -2154,6 +2162,7 @@ pub(crate) fn release(
     .map_err(ReleaseReadError::reason)
 }
 
+/// `sealed_by` publishes the run's record through `publish` and returns the end that the run reports. Where the publication fails, that end reads exit 1 with no measure, a null verdict and the error's kind under `unsynced`, and `sealed_by` publishes the amended record in the first one's place. It calls `retire` where the amended publication fails with an error that [`state::replaced`] reads false for, and behind a first publication that a staging conflict refused ([`state::foreign_staging`]), where it publishes no second time. Where the error of the first or of the amended publication reads [`state::replaced`], an entry that this publication did not write stands at the record's name: one that another writer renamed onto that name behind the seal's rename, or one that took the staging name behind the publication's check of it and that the seal's own rename installed, which can hold bytes its writer had not finished or synced, or be a hard link of this seal's first record, so that the name keeps a record that can read exit 0 while the returned end reads exit 1. The seal cannot tell these apart: `sealed_by` writes nothing over that entry and calls no `retire`, so the entry keeps its inode and its bytes. The rule reaches a replacement that the publication reports and no other: a publication whose directory sync fails returns that sync's error, also where another writer's entry took the record's name meanwhile, and behind that error the amended publication replaces the entry at the name, or `retire` removes it where the amended publication fails with an error that reads no replacement.
 pub(crate) fn sealed_by(
     mut ended: Ended,
     mut publish: impl FnMut(&[u8]) -> io::Result<()>,
@@ -2169,9 +2178,13 @@ pub(crate) fn sealed_by(
     ended.record["measures"] = 0.into();
     ended.record["verdict"] = serde_json::Value::Null;
     ended.record["unsynced"] = format!("{:?}", error.kind()).into();
+    if state::replaced(&error) {
+        return ended;
+    }
     let amended = format!("{}\n", ended.record);
-    let foreign = state::foreign_staging(&error) || state::replaced(&error);
-    if foreign || publish(amended.as_bytes()).is_err() {
+    if state::foreign_staging(&error)
+        || publish(amended.as_bytes()).is_err_and(|again| !state::replaced(&again))
+    {
         retire();
     }
     ended
@@ -3076,6 +3089,3 @@ pub(crate) fn built_at_the_shipped_tick() {
         "one install tick of a lane of {lane} entries: {installed} installed and {pending} pending"
     );
 }
-
-#[cfg(test)]
-mod recovery_tests;
