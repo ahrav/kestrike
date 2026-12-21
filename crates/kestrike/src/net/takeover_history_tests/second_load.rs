@@ -838,8 +838,8 @@ fn second_load(arm: Arm, ends: impl FnOnce(u8, Fetched, &[u8])) -> u8 {
         // feed, so that under a replay that drops one of them the arm fails at the assertion that names the record.
         // The INVALIDATE that C had acknowledged also stands in the coverage of the store's record, by which a load
         // omits an entry that its replay left in the cut and counts it omitted. The replay's exclusion takes the
-        // entry ahead of that, so the count of omitted entries tells the two apart where the entries and the
-        // allocator do not.
+        // entry ahead of that, so the count of omitted entries tells the two apart where the object's slot and its
+        // payload unit do not.
         if let Some((object, freed)) = excluded {
             let free = |unit: u32| units_free(serving.storage, (u64::from(unit) - PREFIX, 1));
             let filled = unit_of(serving, FILLED);
