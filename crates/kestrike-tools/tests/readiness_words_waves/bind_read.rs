@@ -17,6 +17,7 @@
 //! case that reads a tree of its own rewrites `/proc` and `/sys` in the text it runs.
 
 use std::fs::{self, DirBuilder, File, OpenOptions, Permissions};
+use std::ops::Range;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
@@ -27,6 +28,7 @@ use std::time::Duration;
 use kestrike_tools::host_stop::posix_seconds;
 use kestrike_tools::readiness::spans;
 use kestrike_tools::temp_dir::make_temp_dir;
+use kestrike_tools::tools::activation_records::step_span;
 
 use super::read;
 use crate::paths::tests::Scratch;
@@ -869,6 +871,26 @@ fn the_bind_runbook_s_step_2_routes_a_holder_s_line_by_each_mark_the_read_prints
 /// at the stop between the opening of its route of a confirmed line and these.
 const STOP: &str = "Stop that process by the procedure of the service it belongs to";
 
+/// The place in `page` of the first run of `mark`'s words that stands with white space between each
+/// two, a line's end among it: where a mark of a step's joined text stands on the page as it is
+/// written.
+fn written(page: &str, mark: &str) -> Option<Range<usize>> {
+    let mut words = mark.split(' ');
+    let first = words.next()?;
+    let rest: Vec<&str> = words.collect();
+    page.match_indices(first).find_map(|(start, _)| {
+        let mut end = start + first.len();
+        for word in &rest {
+            let behind = page[end..].trim_start();
+            if behind.len() == page.len() - end || !behind.starts_with(word) {
+                return None;
+            }
+            end = page.len() - behind.len() + word.len();
+        }
+        Some(start..end)
+    })
+}
+
 /// The words step 2 writes in a read at the stop in the place of a descriptor's entry, of a mapping's
 /// entry and, with the blank ahead of it, of the process's number. The case writes a line's own entry
 /// and number over them.
@@ -897,9 +919,11 @@ impl StopReads {
     /// Takes the four reads from the committed runbook. It fails the case where step 2 lacks the
     /// sentence that opens with [`STOP`] behind its route of a confirmed line, where the step
     /// states one of the reads no times or more than once between the two, and where a read it
-    /// takes does not stand on the page between backticks in the same bytes: the step's cut reads
+    /// takes does not stand between backticks in the same bytes in that passage as the page writes
+    /// it: the step's cut reads
     /// each run of white space as one blank, a line's end and a no-break space among them, and the
-    /// case runs the page's own bytes.
+    /// case runs the page's own bytes. A copy of a read elsewhere on the page does not stand in for
+    /// the passage's.
     fn stated() -> Self {
         let runbook = read(RUNBOOK);
         let step = super::step(&runbook, "2", RUNBOOK);
@@ -907,6 +931,11 @@ impl StopReads {
         let Some((stated, _)) = super::behind(&step, &route).split_once(STOP) else {
             panic!("{RUNBOOK}: step 2 has no {STOP:?} behind {route:?}");
         };
+        let page = step_span(&runbook, "2").map_or("", |step| &runbook[step]);
+        let passage = written(page, &route)
+            .map(|route| &page[route.end..])
+            .and_then(|behind| written(behind, STOP).map(|stop| &behind[..stop.start]))
+            .unwrap_or_else(|| panic!("{RUNBOOK}: step 2 writes no {STOP:?} behind {route:?}"));
         let literal = |opens: &str, ends: &str| {
             let found: Vec<&str> = spans(stated)
                 .into_iter()
@@ -921,8 +950,9 @@ impl StopReads {
                 );
             };
             assert!(
-                runbook.contains(&format!("`{one}`")),
-                "{RUNBOOK}: step 2's read `{one}` does not stand on the page in those bytes"
+                passage.contains(&format!("`{one}`")),
+                "{RUNBOOK}: ahead of the stop of a confirmed holder, step 2's read `{one}` does \
+                 not stand in those bytes"
             );
             one.to_owned()
         };
@@ -1099,12 +1129,13 @@ fn read_at_the_stop(
 /// on the last day of
 /// the year before, a day the month before it lacks. Under the named unit shown `active (running)`,
 /// with a start in the month before and with one two seconds before the saved time, the comparison
-/// records a stop by that unit's procedure, so the read can permit one. Four rows then read a saved
+/// records a stop by that unit's procedure, so the read can permit one. Six rows then read a saved
 /// time on a 12-hour clock, each expected act worked from the step's sentence on the two 12 o'clock
 /// hours: noon written `12:00:00 PM` permits the stop of a start two seconds before it and
 /// withholds it from a start one second before it, `01:00:00 PM` permits the stop of a start at
-/// 12:59:58, and midnight written `12:00:00 AM` withholds the stop from the start at 11:59:58 of
-/// that day that noon permits. Then the process, under the named unit and with a start in the
+/// 12:59:58, midnight written `12:00:00 AM` withholds the stop from the start at 11:59:58 of
+/// that day that noon permits, and a morning hour written `09:00:00 AM` permits the stop of a start
+/// two seconds before it and withholds it from a start later in that morning. Then the process, under the named unit and with a start in the
 /// month before, ends at the unit's read and its number passes to a successor that started behind
 /// the saved time: the unit's read answers with the named unit running, the start's read, made
 /// behind it, prints the successor's start, and the comparison records the process left, the bind
@@ -1217,6 +1248,16 @@ fn the_bind_runbook_s_read_at_the_stop_asks_no_stop_of_a_process_it_does_not_sho
             (
                 "Tue Dec  1 12:00:00 AM UTC 2026",
                 "Tue Dec  1 11:59:58 2026",
+                left(),
+            ),
+            (
+                "Tue Dec  1 09:00:00 AM UTC 2026",
+                "Tue Dec  1 08:59:58 2026",
+                stopped(),
+            ),
+            (
+                "Tue Dec  1 09:00:00 AM UTC 2026",
+                "Tue Dec  1 09:30:00 2026",
                 left(),
             ),
         ] {
