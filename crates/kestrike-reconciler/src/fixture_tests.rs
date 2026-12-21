@@ -16,8 +16,9 @@ const MARKER: &str = "marker";
 /// The counts the collision case covers. One test process takes fewer fixtures than this.
 const COUNTS: u32 = 256;
 
-/// The directories the collision case made, each with its marker. The drop removes each marker and then its
-/// directory by name, so it removes what the case made and no entry another party put beside the marker.
+/// The directories a case made at paths of its choosing, each with its marker. The drop removes each marker
+/// and then its directory by name, so it removes what the case made and no entry another party put beside the
+/// marker.
 struct Planted(Vec<PathBuf>);
 
 impl Drop for Planted {
@@ -29,11 +30,11 @@ impl Drop for Planted {
     }
 }
 
-/// A fixture takes a path no entry held and leaves the entries it passes over. The case makes a directory with
-/// a marker at every path that the fixture's name, the process id and a count below [`COUNTS`] form, then takes
-/// a fixture of that name: the fixture's directory is none of them and every marker stands. A fixture that
-/// formed its path from those three and cleared the path ahead of the creation takes one of the directories and
-/// removes its marker.
+/// A fixture takes none of the paths its name, the process id and a count form, and leaves an entry that stands
+/// at one. The case makes a directory with a marker at every such path for the counts below [`COUNTS`], then
+/// takes a fixture of that name: the fixture's directory is none of them and every marker stands. A fixture
+/// that formed its path from those three and cleared the path ahead of the creation takes one of the
+/// directories and removes its marker.
 ///
 /// The name ends in 64 random bits, so two processes of one process id that share the temporary directory make
 /// their directories at different paths.
@@ -83,14 +84,12 @@ fn a_drop_leaves_a_directory_that_replaced_the_acquired_one() {
     let path = scratch.path().to_owned();
     fs::rename(&path, aside.path().join("acquired")).unwrap();
     fs::create_dir(&path).unwrap();
+    let _replacement = Planted(vec![path.clone()]);
     let marker = path.join(MARKER);
     fs::write(&marker, b"").unwrap();
     drop(scratch);
-    let stands = marker.is_file();
-    let _ = fs::remove_file(&marker);
-    let _ = fs::remove_dir(&path);
     assert!(
-        stands,
+        marker.is_file(),
         "the drop removed {}, in a directory the fixture never acquired",
         marker.display()
     );
@@ -110,12 +109,12 @@ fn a_drop_removes_the_acquired_tree_and_follows_no_link_out_of_it() {
     fs::write(path.join("nested/below/file"), b"").unwrap();
     symlink(outside.path(), path.join("nested/link")).unwrap();
     drop(scratch);
-    assert!(
-        fs::symlink_metadata(&path).is_err(),
-        "{} stands behind the drop",
+    assert_eq!(
+        (fs::symlink_metadata(&path).is_ok(), marker.is_file()),
+        (false, true),
+        "left: whether {} stands behind the drop, and whether the marker outside it does",
         path.display()
     );
-    assert!(marker.is_file(), "the drop removed {}", marker.display());
 }
 
 /// The walk leaves a directory of another device number with all below it, as it leaves another file system

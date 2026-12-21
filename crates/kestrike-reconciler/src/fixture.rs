@@ -1,14 +1,10 @@
 //! Test fixtures: a scratch directory per test holding the committed fixture configuration, directory file and
 //! status key, with every `@DIR@` in them replaced by the scratch directory's path.
 //!
-//! A [`Scratch`] removes the directory its own call made and no other. `own_dir`, the main crate's allocator,
-//! makes the directory with one exclusive `mkdir` under a name of the process id and 64 random bits, so the
-//! fixture removes nothing ahead of the creation, and a name another entry holds is passed over with that entry
-//! left in place. The fixture reads the directory's device and inode numbers right behind the creation, and its
-//! drop removes the tree at the path only where the directory there has those numbers.
-//!
-//! The fixture holds no descriptor of the directory. A directory that takes the path and the inode number after
-//! the acquired one was removed therefore reads as the acquired one.
+//! A [`Scratch`] removes the directory its own call made and no other: `own_dir`, the main crate's allocator,
+//! makes it under a name no entry holds, and the drop removes the tree at the path only where the directory
+//! there is the one made. The fixture holds no descriptor of the directory, so a directory that takes the path
+//! and the inode number after the acquired one was removed reads as the acquired one.
 //!
 //! The file reads `crate::scratch`, so a target that includes it by path includes the main crate's
 //! `scratch.rs` and `bind/local_fs.rs` at its root.
@@ -24,9 +20,8 @@ pub(crate) const CONFIG: &str = include_str!("../tests/fixtures/config.json");
 pub(crate) const DIRECTORY: &str = include_str!("../tests/fixtures/directory.json");
 pub(crate) const STATUS_KEY: &str = include_str!("../tests/fixtures/status.key");
 
-/// A directory of this value's own under the system temporary directory, mode 0700 before the umask. The drop
-/// removes it with the tree below it where it still stands at its path, and removes nothing where another
-/// entry or none stands there.
+/// A directory of this value's own under the system temporary directory, mode 0700 before the umask, which
+/// the drop removes.
 /// This `Scratch` stays apart from the tools crate's checked helper: that helper is test-build
 /// code of the tools crate, and this crate has no dependency edge to it.
 pub(crate) struct Scratch {
@@ -97,9 +92,9 @@ impl Scratch {
 ///   nothing.
 impl Drop for Scratch {
     fn drop(&mut self) {
-        let acquired = fs::symlink_metadata(&self.path)
+        let stands = fs::symlink_metadata(&self.path)
             .is_ok_and(|found| found.is_dir() && (found.dev(), found.ino()) == self.acquired);
-        if acquired {
+        if stands {
             remove_tree(&self.path, self.acquired.0);
         }
     }
@@ -108,14 +103,15 @@ impl Drop for Scratch {
 /// Removes the entries below `directory` and then `directory` itself, and stays on the file system whose device
 /// number is `device`:
 ///
-/// - an entry that is no directory, a link among them, is unlinked, so the walk follows no link;
+/// - an entry that is no directory, a link among them, is unlinked;
 /// - a directory of device number `device` is removed the same way;
 /// - a directory of another device number, the root of another mounted file system, is left with all below it,
 ///   and each directory above it then stays, since it is not empty.
 ///
 /// A step that fails is passed over, and the walk goes on with the next entry. The walk names each entry by its
 /// path, so it is for a tree no other party writes meanwhile: an entry replaced between its read and its
-/// removal is removed in the replaced one's place.
+/// removal is removed in the replaced one's place, and a directory replaced by a link between its read and its
+/// walk is walked through the link, so the link's target loses its entries.
 pub(crate) fn remove_tree(directory: &Path, device: u64) {
     let Ok(entries) = fs::read_dir(directory) else {
         return;
