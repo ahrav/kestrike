@@ -39,11 +39,12 @@
 //! form the case wrote ahead of that member, is taken for its rows: each of its page members states one fixed
 //! reason in the failed form, the reader's `STATELESS`, no part of it holds `page_look`, and no page value
 //! and no look of the file stands in the record. The volume's member of such a file, and of no other, holds
-//! `page_lines` with the word `first-unit-form`, between its `header` and its `parts`. Behind a reading that
-//! did not return or came out of sequence,
-//! each later part also
-//! holds `page_look`: `at_us`, the case's clock behind its look ahead of the part's open reading, and
-//! `command`, `ended` or `not ended`, whether the unanswered page command had ended by then. A part that
+//! `page_lines` with the word `first-unit-form`, between its `header` and its `parts`. A part also holds
+//! `page_look` where the samples file holds a look ahead of that part's open reading, and nowhere else: the
+//! member is copied from the file's line, `at_us`, the case's clock behind the look, and `command`, `ended`
+//! or `not ended`, and the record derives nothing of it. The case's rule stands apart from the member: behind
+//! a reading that did not return or came out of sequence the case asks no page and looks, ahead of each later
+//! part's open reading, at whether the unanswered page command had ended by then. A part that
 //! began while that command stood unanswered may hold one command beside its rows that no row shows: the part
 //! whose open reading did not return or came out of sequence, and each part whose look reads `not ended`. The
 //! record holds the
