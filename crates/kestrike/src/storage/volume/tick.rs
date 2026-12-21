@@ -191,6 +191,12 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         self.lost
     }
 
+    /// Between ticks, an unwound tick or `close` counts as a volume loss.
+    pub(super) fn observe_unwound(&mut self) -> bool {
+        let armed = self.armed.get();
+        self.observe_loss(|_| armed)
+    }
+
     /// `lose` records a submit refused for the device's loss and withdraws the attempt.
     fn lose(&mut self) {
         self.lost = true;

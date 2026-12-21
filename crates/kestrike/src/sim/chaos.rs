@@ -286,7 +286,7 @@ const RETRIES: &str = "the failure branch retries and returns no outcome";
 /// `IncrementError::Contended` when its budget ends after a failed exchange,
 /// the outcome of the `exchange-lost` point.
 #[cfg(test)]
-pub(crate) const DECLINED: [Candidate; 42] = [
+pub(crate) const DECLINED: [Candidate; 43] = [
     Candidate {
         function: "TableImage::try_lock",
         file: "storage/tables.rs",
@@ -446,7 +446,7 @@ pub(crate) const DECLINED: [Candidate; 42] = [
         disposition: Disposition::Declined(NO_PROFILE),
     },
     Candidate {
-        function: "Locked::of",
+        function: "DirectoryLock::of",
         file: "soak/store.rs",
         kind: Attempt::TryLock,
         outcome: "`WouldBlock` with the directory's path while another store value holds \
@@ -525,6 +525,18 @@ pub(crate) const DECLINED: [Candidate; 42] = [
         outcome: "retries on the value it saw; `false` once that value names another \
                   incarnation or sets a reserved bit",
         disposition: Disposition::Declined(RETRIES),
+    },
+    Candidate {
+        function: "FailedWrites::record",
+        file: "storage/failed_writes.rs",
+        kind: Attempt::CompareExchange,
+        outcome: "tries the next entry; `false` once every entry is taken, and \
+                  `record_failed_write` drops the range",
+        disposition: Disposition::Declined(
+            "the exchange expects zero, so it fails only at an entry that holds a range; \
+             the documentation permits `false` only when every entry is taken, and a fire \
+             at an empty entry passes over a free one",
+        ),
     },
     Candidate {
         function: "Word::set_authority",
