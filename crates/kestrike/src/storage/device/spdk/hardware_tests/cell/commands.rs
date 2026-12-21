@@ -74,8 +74,8 @@ pub(crate) type Publish<'p> = &'p mut dyn FnMut(&Path, &str, &[u8], Put) -> std:
 
 /// The sixth argument of [`checked`]: the caller's publisher of the check report, or none, and for a caller
 /// that publishes a report behind its own judgment the place where `checked` leaves the ledger's hold. An
-/// `Option` of a [`Publish`] is a seam that keeps no hold, so a caller that hands `None` or `Some(publisher)`
-/// is served as before: the ledger's lock is let go as `checked` returns.
+/// `Option` of a [`Publish`] is a seam that keeps no hold: for a caller that hands `None` or
+/// `Some(publisher)` the ledger's lock is let go as `checked` returns.
 pub(crate) struct Seam<'p> {
     publisher: Option<Publish<'p>>,
     kept: Option<&'p mut Option<(Ledger, Book)>>,

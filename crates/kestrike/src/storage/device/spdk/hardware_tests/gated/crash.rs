@@ -1971,9 +1971,9 @@ fn judged(
 }
 
 /// `ledger_named` refuses a cycle whose ledger has left its name in `dir`: the crash's rules judge the ledger
-/// that the standing check held, and a cycle with no entry under the ledger's name is one they do not judge, as
-/// it was where they read the ledger by that name. `ledger_named` looks the name up once and opens nothing; an
-/// entry that took the name behind the standing check's read is not read.
+/// that the standing check held, and a cycle with no entry under the ledger's name is one they do not judge.
+/// `ledger_named` looks the name up once and opens nothing; an entry that took the name behind the standing
+/// check's read is not read.
 ///
 /// # Errors
 ///
