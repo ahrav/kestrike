@@ -873,6 +873,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             return Ok(Vec::new());
         };
         self.forget(view, now_us);
+        self.barriers.clear();
         let settle_us = self.bounds.config().detach_settle_us;
         let settling = |returned: u64| surveyed_us.saturating_sub(returned) < settle_us;
         (self.detached).retain(|_, sent| sent.returned_us.is_none_or(settling));
@@ -1013,7 +1014,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
         // `unplanned_barriers` handles SHARD-BARRIER for shards outside the tick's `Step::Replace` set, including
         // shards under a hold.
-        self.unplanned_barriers(gate, &tick, steps);
+        self.unplanned_barriers(gate, &tick);
         // After the steps, `ZoneLoop::leftovers` uses the remaining calls to detach a retired displaced volume's
         // attachments.
         self.leftovers(gate, &mut tick, &mut budget, effects);
