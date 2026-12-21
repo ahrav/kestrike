@@ -48,7 +48,8 @@ extern "C" {
 /*
  * A panic inside the call, which the library caught. From kestrike_start or
  * kestrike_stop it says that the polling thread may have ended with no
- * release run: the process is then held as behind a refused stage, below.
+ * release run: the process then stays alive until the host or the device is
+ * confirmed contained from outside.
  */
 #define KESTRIKE_PANICKED 2
 
@@ -71,15 +72,14 @@ extern "C" {
  * member the refusal is corrected at.
  *
  * The numbers KESTRIKE_START_STAGE_*: a stage of the start refused, behind
- * the release of what the start acquired. The number does not say whether
- * that release ran to its end. A release that is held keeps the memory of
- * the held stage and of every stage behind it for the life of the process,
- * and one held with the port's stop unproven leaves memory the device may
- * still reach. No member tells a caller the two apart, so behind a refused
- * stage other than KESTRIKE_START_STAGE_THREAD, which acquired nothing, a
- * process stays alive until the host or the device is confirmed contained
- * from outside. A later start in the process may return
- * KESTRIKE_START_STARTED.
+ * the release of what the start acquired. A stage's number that the start
+ * returns says that no device reaches memory that release kept. It does not
+ * say whether the release ran to its end: one that is held keeps the memory
+ * of the held stage and of every stage behind it for the life of the
+ * process. A release held behind the port's attach with the port's stop
+ * unproven leaves memory the device may still reach, and kestrike_start
+ * then returns no number: it does not return, as below. A later start in
+ * the process may return KESTRIKE_START_STARTED.
  */
 #define KESTRIKE_START_STARTED 3
 #define KESTRIKE_START_CONFIG_RECORD 100
@@ -475,10 +475,21 @@ uint32_t kestrike_version(void);
  * rule. A start that failed behind a native step, a stop that returned and a
  * containment each leave the rule standing.
  *
+ * The call does not return where a refused stage's release is held in the
+ * device's reach: the port's attach was attempted, the release is held, and
+ * it shows no proven stop of the port. The library then holds the calling
+ * thread for the life of the process, behind one line on the error stream,
+ * and writes nothing into `result`: the device may still reach the memory
+ * that release kept, so the process is to stay alive until the host or the
+ * device is confirmed contained from outside. The call also does not return
+ * where the port's stop itself stays unproven and the hosted client holds
+ * its polling thread, which binds the process the same way.
+ *
  * Returns KESTRIKE_REFUSED for a record that holds, beside a count or a
  * length above zero, a null list or path or a list off its element's
  * alignment, a slot's list of endpoints among the lists; a null `key`; a
- * count or a length above its cap; a node of
+ * count or a length above its cap, or the slots' counts of endpoints
+ * together above KESTRIKE_LIST_CAP; a node of
  * 1024 or more; a `batch` or an `engine_bytes` that fits no size; or a
  * number that is no member of its enumeration. Else a start error's number.
  */
