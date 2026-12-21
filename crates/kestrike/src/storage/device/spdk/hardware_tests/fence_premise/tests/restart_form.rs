@@ -1,22 +1,27 @@
 //! The restart's form without hardware: which of the earlier incarnation's writes count as in flight at its
-//! disable, and what its record's header states the form does not show. Each writing case's writer is of the
-//! restart's form, whose meeting is the disable: the writes the stop ended, which have no status, are what that
-//! meeting holds.
+//! disable, what its record's header states the form does not show, and how a finish at each end of the form
+//! ends where it outlasts its deadline. Each writing case's writer is of the restart's form, whose meeting is
+//! the disable: the writes the stop ended, which have no status, are what that meeting holds.
+
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use super::super::cases::ended;
+use super::super::cases::{ended, finish, last_stop};
 use super::super::reading::{Trial, Word};
 use super::super::reserve::Steps;
 use super::super::session::{Side, limits, pair, take};
 use super::super::stamp::Form;
 use super::{MS, PLAN, Rig, kept, status};
 use crate::failover::evidence::{PREEMPT_ABORTED, RESERVATION_CONFLICT};
+use crate::host::fencer::Release;
 use crate::native::{Environment, registration_tests};
+use crate::storage::device::identify_tests::SERIAL;
 use crate::storage::device::sim::{Fault, Stage};
-use crate::storage::device::spdk::disk_tests::SCRIPT;
+use crate::storage::device::spdk::attach_tests::{configure, script};
+use crate::storage::device::spdk::disk_tests::{SCRIPT, Scripted};
 use crate::storage::device::spdk::hardware_tests::{
-    StopFailure, arena_on, census, masks, script_disable, scripted, scripted_table,
+    AbortOnUnwind, StopFailure, arena_on, census, masks, script_disable, scripted, scripted_table,
     stop_outstanding, witness,
 };
 use crate::storage::owner_fixture::TestPlatform;
@@ -490,4 +495,91 @@ fn a_restarts_trial_that_would_count_over_a_table_that_read_a_loss_reads_failure
         read.push(json!([history, line["word"], line["fault"], clean, held]));
     }
     assert_eq!(Value::Array(read), expected);
+}
+
+/// The words that end the line the connect module's hold writes on standard error as it parks.
+const HELD: &str = "custody stays held until the host is contained";
+/// The time a child of the finish case has to report its park.
+const EXPIRY: Duration = Duration::from_secs(120);
+/// How long behind the last child's park the finish case reads whether each child still runs.
+const PARKED_FOR: Duration = Duration::from_secs(1);
+
+/// A finish of the restart's form that outlasts its deadline ends parked, at each end of the form: behind a
+/// successor's stop, behind the stop of a restart that failed, behind the unregistration of a fencer that
+/// never attached, and where no stop stands. A child for each end gives that end to the form's last stop,
+/// over the scripted driver where the end holds one, waits until the watchdog it got back has expired, and
+/// runs the cases' finish under that watchdog, as the form does, over the stand-in environment its
+/// registration stood on. The child's standard error is a pipe, which one of its threads reports by the
+/// line. Each child reports the line of the hold, which the watchdog's supervisor writes as it parks, and
+/// still runs a second behind the last such line: its finish waits on the park and does not reach the guard.
+/// A form that dropped its last stop's watchdog and armed one for the finish whose supervisor unwinds would
+/// report no such line at any end and end each child by the guard's abort.
+#[test]
+fn a_finish_of_the_restarts_form_that_outlasts_its_deadline_ends_parked_at_each_end() {
+    use crate::exact_child::{ExactChild, Outcome, entered, is_child, report};
+    const END: &str = "KESTRIKE_FENCE_RESTART_END";
+    const BDF: &str = "scripted:restart-last-stop";
+    let tests = "storage::device::spdk::hardware_tests::fence_premise::tests::restart_form";
+    let name = "a_finish_of_the_restarts_form_that_outlasts_its_deadline_ends_parked_at_each_end";
+    let id = format!("{tests}::{name}");
+    if is_child(&id) {
+        use std::io::BufRead;
+        use std::os::fd::AsRawFd;
+        report(&entered(&id));
+        let (env, arena) = (
+            Environment::detached(),
+            arena_on(TestPlatform::heap(4096), 16, 5),
+        );
+        let attached = || {
+            let mut registration = registration_tests::ready(&env, &arena);
+            script(BDF, SERIAL, 9);
+            let disk = configure(BDF, &mut registration).unwrap();
+            (disk, registration)
+        };
+        let watchdog = match std::env::var(END).as_deref() {
+            Ok("successor") => last_stop(Some(attached()), None),
+            Ok("failed") => {
+                let (disk, registration) = attached();
+                last_stop(None, Some((Release::Driver(disk), registration)))
+            }
+            Ok("unconnected") => {
+                let registration = registration_tests::registered(&env, &arena);
+                last_stop::<Scripted>(None, Some((Release::Unconnected, registration)))
+            }
+            Ok("none") => last_stop::<Scripted>(None, None),
+            other => panic!("the child names the end it runs: {other:?}"),
+        };
+        let (reader, writer) = std::io::pipe().unwrap();
+        // SAFETY: both descriptors are open, and `dup2` only repoints descriptor 2.
+        assert_eq!(unsafe { libc::dup2(writer.as_raw_fd(), 2) }, 2);
+        std::thread::spawn(move || {
+            let lines = std::io::BufReader::new(reader).lines();
+            lines.map_while(Result::ok).for_each(|line| report(&line));
+        });
+        while !watchdog.due() {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        finish(env, watchdog, AbortOnUnwind, true);
+        return;
+    }
+    let ends = ["successor", "failed", "unconnected", "none"];
+    let spawned = |end: &str| ExactChild::spawn(&id, &[(END, end)]).expect("the child starts");
+    let mut children = ends.map(spawned);
+    let until = Instant::now() + EXPIRY;
+    let parked = children.each_mut().map(|child| {
+        loop {
+            match child.next_report(until) {
+                Some(line) if line.ends_with(HELD) => break true,
+                Some(_) => {}
+                None => break false,
+            }
+        }
+    });
+    let until = Instant::now() + PARKED_FOR;
+    let ended = children.map(|child| child.finish(until));
+    let runs = |outcome: &Outcome| matches!(outcome, Outcome::Stalled { .. });
+    let read: Vec<(&str, bool, bool)> = (0..ends.len())
+        .map(|end| (ends[end], parked[end], runs(&ended[end])))
+        .collect();
+    assert_eq!(read, ends.map(|end| (end, true, true)), "{ended:?}");
 }

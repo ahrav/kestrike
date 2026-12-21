@@ -2,15 +2,14 @@
 //! disable, then its successor's same-host restart through the host's fencer, whose self Preempt-and-Abort is the
 //! trial's fence, and the scans through the driver the fencer released.
 
-use std::sync::Arc;
 use std::time::Instant;
 
 use super::super::super::super::connect;
 use super::super::super::super::disk::SpdkDisk;
 use super::super::super::super::native::Native;
 use super::super::super::{
-    AbortOnUnwind, PATIENCE, StopFailure, Unreachable, arena_on, bound, cell::tools::hex,
-    check_stopped, restart_through_the_fencer, stop_outstanding, stop_released,
+    AbortOnUnwind, PATIENCE, StopFailure, arena_on, bound, cell::tools::hex, check_stopped,
+    restart_through_the_fencer, stop_outstanding, stop_released,
 };
 use super::super::issue::{Fence, close, watch};
 use super::super::pace::Wall;
@@ -311,29 +310,48 @@ pub(in super::super) fn restart() {
     }
     let clean = side.end();
     let refused = side.record.refused().map(str::to_owned);
-    if let Some((disk, registration)) = successor {
-        drop(connect::stop(disk, registration, STOP).unwrap());
-    }
-    match failed {
-        // A fencer that never attached leased no device, so its registration ends with no stop to prove.
-        Some((Release::Unconnected, registration)) => {
-            let watchdog = Watchdog::arm(STOP, Arc::new(Unreachable)).unwrap();
-            assert!(registration.unregister(&watchdog).is_ok());
-        }
-        Some((released, registration)) => {
-            drop(stop_released(released, registration, STOP).unwrap());
-        }
-        None => {}
-    }
+    let watchdog = last_stop(successor, failed);
     say_refused(refused);
     // A failed step that left the arena registered or the controller attached: behind the record's end the
     // case ends by its abort, so the arena is never unmapped under a registration that may still stand.
     if let Some(fault) = retained {
         panic!("{fault}");
     }
-    // This form's end has no one stop whose watchdog could cover the finish: none where the last trial ended
-    // behind its earlier incarnation's own stop or at a successor's registration that failed and kept nothing,
-    // and else the successor's or the failed release's. The finish runs under one of its own.
-    let watchdog = Watchdog::arm(STOP, Arc::new(Unreachable)).unwrap();
+    // The finish runs under the watchdog `last_stop` returned: the form's last stop's, or a teardown watchdog
+    // armed where no stop stands at the form's end. So one deadline bounds that stop and the finish, and a
+    // finish that outlasts it ends the case parked, as the holder's and the issuer's does.
     finish(env, watchdog, guard, clean);
+}
+
+/// The last stop of the restart's form, and the watchdog the form's finish runs under. `successor` is the
+/// driver the last trial's restart released and `failed` the release of a restart that failed, each with its
+/// registration. The form's end holds one of the two at most: a trial takes the stop of the successor before
+/// it ahead of its own restart, and no trial follows a restart that failed. Either ends through the shared
+/// proven stop, which returns its teardown watchdog armed; given both, this stops the successor first and
+/// returns the watchdog of the later stop. A fencer that never attached leased no device, so its registration
+/// ends with no stop to prove, under a teardown watchdog of its own. With neither, where the last trial ended
+/// behind its earlier incarnation's own stop or at a successor's registration that failed and kept nothing,
+/// this arms a teardown watchdog for the finish alone. Each watchdog returned parks where it expires, so one
+/// deadline bounds the form's last stop and its finish.
+///
+/// # Panics
+///
+/// With the error of a stop or of the unregistration, or where a watchdog does not arm. The case calls this
+/// under its guard, which aborts.
+pub(in super::super) fn last_stop<N: Native>(
+    successor: Option<(SpdkDisk<'_, N>, ArenaRegistration<'_>)>,
+    failed: Option<(Release<'_, SpdkDisk<'_, N>>, ArenaRegistration<'_>)>,
+) -> Watchdog {
+    let stopped =
+        successor.map(|(disk, registration)| connect::stop(disk, registration, STOP).unwrap());
+    let released = failed.map(|(released, registration)| match released {
+        Release::Unconnected => {
+            let unregistered = connect::unregistered(registration, connect::teardown_watchdog);
+            unregistered.unwrap().0
+        }
+        released => stop_released(released, registration, STOP).unwrap(),
+    });
+    released
+        .or(stopped)
+        .unwrap_or_else(|| connect::teardown_watchdog().unwrap())
 }
