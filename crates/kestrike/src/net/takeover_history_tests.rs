@@ -1071,8 +1071,8 @@ impl World {
     ///
     /// # Panics
     ///
-    /// When the read does not start at the listed unit or is not one unit long, when a tenure other than the one
-    /// that took a lie takes another, when `claim_header` rejects the lied unit's header or the bytes on a
+    /// When a read that meets a listed unit does not start at that unit or is not one unit long, when a tenure other
+    /// than the one that took a lie takes another, when `claim_header` rejects the lied unit's header or the bytes on a
     /// misdirected read's copy unit pass the lied unit's chunk checksum, as the unit's own bytes put there behind
     /// the copy's preparation do, and when the device refuses the fault.
     fn arm_lies(&mut self, serving: &Serving<'_>) {
@@ -1082,24 +1082,13 @@ impl World {
         let ready = serving.control.ready(Stage::Execute);
         let candidates = serving.control.candidates(Stage::Execute);
         for (token, candidate) in ready.into_iter().zip(candidates) {
-            // A disk candidate holds its acceptance ordinal in bytes 2 to 9 and ends in its operation, 0 for a
-            // read, its length in 512-byte sectors and its first unit.
+            // A disk candidate holds its acceptance ordinal in bytes 2 to 9.
             let ordinal = u64::from_be_bytes(candidate.0[2..10].try_into().expect("eight bytes"));
-            let [.., op, long, short, high, mid, low] = candidate.0;
-            let first = u32::from_be_bytes([0, high, mid, low]);
-            let sectors = u32::from(u16::from_be_bytes([long, short]));
-            let per_unit = (IO_UNIT / 512) as u32;
-            let units = first..first + sectors.div_ceil(per_unit);
-            let listed = |(unit, _): &(u32, Lie)| op == 0 && units.contains(unit);
+            let listed = |(unit, _): &(u32, Lie)| reads_unit(&candidate, *unit);
             let Some(at) = self.lies.iter().position(listed) else {
                 continue;
             };
             let (unit, lie) = self.lies.remove(at);
-            assert_eq!(
-                (first, sectors),
-                (unit, per_unit),
-                "the lied read of unit {unit} starts at the unit and is one unit long"
-            );
             assert!(
                 self.lie_taken.is_none_or(|taken| taken == serving.tenure),
                 "a lie is listed for a history's last successor alone"
@@ -1682,6 +1671,29 @@ fn add_account(sum: &mut Preserved, account: Preserved) {
     sum.served_bytes += served_bytes;
     sum.excused.extend(excused);
     sum.dropped += dropped;
+}
+
+/// Whether disk candidate `candidate` is a read that meets device unit `unit`: the read of that one unit whole gives
+/// true, and a write or a read that meets no byte of the unit gives false. The candidate of a pending command, one of
+/// `Stage::Execute` or of `Stage::Post`, ends in its operation, 0 for a read, its length in 512-byte sectors and its
+/// first unit. That of a posted completion, of `Stage::Admit`, holds no range and gives false.
+///
+/// # Panics
+///
+/// When a read meets `unit` and is other than the read of that one unit whole: it starts at an earlier unit, or it is
+/// shorter or longer than one unit. A history faults the read of one whole unit.
+fn reads_unit(candidate: &crate::sim::choice::Candidate, unit: u32) -> bool {
+    let [.., op, long, short, high, mid, low] = candidate.0;
+    let first = u32::from_be_bytes([0, high, mid, low]);
+    let sectors = u32::from(u16::from_be_bytes([long, short]));
+    let per_unit = (IO_UNIT / 512) as u32;
+    let meets = op == 0 && (first..first + sectors.div_ceil(per_unit)).contains(&unit);
+    assert!(
+        !meets || (first, sectors) == (unit, per_unit),
+        "the faulted read of unit {unit} starts at the unit and is one unit long: it starts at unit {first} and \
+         is {sectors} sectors long"
+    );
+    meets
 }
 
 /// `checked_unit` returns the payload offset and the CRC32C of chunk 0 that the header records, using a one-unit chunk
