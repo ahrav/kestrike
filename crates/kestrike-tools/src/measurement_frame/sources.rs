@@ -1,11 +1,10 @@
-//! The module checks whether a producer or a campaign anchor resolves to a declaration of a Rust or a
-//! Python file inside the checkout, and whether a ticket or a hand-off source matches the format
-//! required for its source kind. Sources that name no Python command, as the built tool makes them,
-//! start no interpreter: an anchor whose path ends in `.py` is refused there with one fixed sentence.
+//! The module checks whether a producer or a campaign anchor resolves to a declaration of a Rust
+//! file inside the checkout, and whether a ticket or a hand-off source matches the format
+//! required for its source kind. It refuses an anchor whose path names a Python file with one fixed
+//! sentence: the tree holds no Python source, and the check starts no interpreter to read one.
 
 use std::path::PathBuf;
 
-use super::declarations::python_declarations;
 use super::gates::{Stopped, stopped_gates};
 use super::lister::rust_declarations;
 use super::patterns::{DECLARATION, OWNER, VARIANT};
@@ -47,7 +46,7 @@ pub enum Anchor {
     Unplaced(Text),
     /// The check could not judge the anchor: the source's read, its listing or the walk above it
     /// was refused, the anchor names no path and symbol, the path does not resolve below the
-    /// root, or the source is neither Rust nor Python.
+    /// root, or the source is no Rust file, a Python file among them.
     Refused(Text),
 }
 
@@ -61,11 +60,15 @@ impl Anchor {
 }
 
 /// `resolve` checks the `path` and `symbol` strings in `source`. It returns `Ok(Some(problem))` for
-/// an invalid anchor or `Ok(None)` where the path resolves to a Rust or a Python file below the root
-/// of `sources` that declares the symbol. With `producer` set, `resolve` rejects test files and
+/// an invalid anchor or `Ok(None)` where the path resolves to a Rust file below the root of
+/// `sources` that declares the symbol. An anchor whose path, as cited or as resolved, ends in `.py`
+/// is invalid, with the problem `source <path> is a Python file, and this check reads Rust sources
+/// alone`, whatever the file holds and whether or not it exists: `resolve` judges the cited path
+/// ahead of its resolution and the resolved one ahead of the root check and of any read of the
+/// file, and starts no interpreter. With `producer` set, `resolve` rejects test files and
 /// requires the Rust declaration to belong to the production build; a Rust producer is also test code
 /// where `spelled_gates` finds every line that declares its module gated out of a build without
-/// `test`. `resolve` prefixes a refusal of the lister, the Python child or `spelled_gates` with
+/// `test`. `resolve` prefixes a refusal of the lister or `spelled_gates` with
 /// `source <path>`. The root of `sources` is an absolute, resolved path, since `resolve` compares the
 /// target's components with it.
 ///
@@ -80,15 +83,11 @@ impl Anchor {
 /// `resolve` reads the file the text's bytes name and requires a regular file within the blob limit
 /// of `sources`; a text that encodes to no path is a problem of that read.
 ///
-/// Judging an anchor can start the Python command, the build of the lister and the lister through
+/// Judging an anchor can start the build of the lister and the lister through
 /// `output_within`, and Git's listing of the tracked files through `command_within`, each under the
 /// limit of `sources` and under the conditions `output_within` states: the call is each child's only
 /// waiter until the child is reaped, SIGCHLD stays at its default disposition or at a handler without
-/// `SA_NOCLDWAIT`, and SIGPIPE stays ignored until the call returns. Where `sources` names no Python
-/// command, as the sources of the built tool, `resolve` starts none: an anchor whose resolved path
-/// ends in `.py` is invalid there, with the problem
-/// `source <path> is a Python file, and this check reads Rust sources alone`, ahead of the root
-/// check and of any read of the file.
+/// `SA_NOCLDWAIT`, and SIGPIPE stays ignored until the call returns.
 ///
 /// # Errors
 ///
@@ -96,7 +95,7 @@ impl Anchor {
 /// the suffix pass, it returns a fault where the text of `target` names the root, lies outside the
 /// root's text or holds a `..` component below it. A given `target` is the text of an absolute,
 /// resolved path, since the root check compares the leading slashes and the components of the two
-/// texts. `resolve` also propagates faults of the read, the lister, the Python child and
+/// texts. `resolve` also propagates faults of the read, the lister and
 /// `spelled_gates`.
 pub fn resolve(
     sources: &mut Sources,
@@ -139,6 +138,22 @@ pub fn classed(
             " is no declaration or enum variant"
         )));
     }
+    let suffixed = |text: &Text, suffix: &str| {
+        components(text).last().is_some_and(|name| {
+            let name = name.as_bytes();
+            name.len() > suffix.len() && name.ends_with(suffix.as_bytes())
+        })
+    };
+    let python = || {
+        Anchor::Refused(text!(
+            "source ",
+            path,
+            " is a Python file, and this check reads Rust sources alone"
+        ))
+    };
+    if suffixed(path, ".py") {
+        return Ok(python());
+    }
     let (file, spelled) = match target {
         Some(target) => (target.to_os().map(PathBuf::from), target.clone()),
         None => match spelled_path(sources.root(), path) {
@@ -146,33 +161,17 @@ pub fn classed(
             Err(problem) => return Ok(Anchor::Refused(problem)),
         },
     };
-    let names: Vec<Text> = components(&spelled).collect();
-    let suffixed = |suffix: &str| {
-        names.last().is_some_and(|name| {
-            let name = name.as_bytes();
-            name.len() > suffix.len() && name.ends_with(suffix.as_bytes())
-        })
-    };
-    let python = if suffixed(".rs") {
-        false
-    } else if suffixed(".py") {
-        // The built tool's sources name no Python command, and it starts no interpreter. Only
-        // sources that a case gave a stand-in go on to the walker.
-        if sources.python().is_none() {
-            return Ok(Anchor::Refused(text!(
-                "source ",
-                path,
-                " is a Python file, and this check reads Rust sources alone"
-            )));
-        }
-        true
-    } else {
+    if suffixed(&spelled, ".py") {
+        return Ok(python());
+    }
+    if !suffixed(&spelled, ".rs") {
         return Ok(Anchor::Refused(text!(
             "source ",
             path,
             " is neither Rust nor Python, the sources this check reads"
         )));
-    };
+    }
+    let names: Vec<Text> = components(&spelled).collect();
     let root = Text::from_os(sources.root().as_os_str());
     let above: Vec<Text> = components(&root).collect();
     let rooted = |text: &Text| paths::root(text.as_bytes());
@@ -220,41 +219,32 @@ pub fn classed(
     let content = String::from_utf8_lossy(bytes);
     let named = |joint: &str, refusal: &Refusal| text!("source ", path, joint, refusal.sentence());
     let wrapped = |refusal: Refusal| match refusal.kind() {
-        Kind::Refused if python => Ok(Anchor::Refused(named(" ", &refusal))),
         Kind::Refused => Ok(Anchor::Refused(named(": ", &refusal))),
         _ => Err(refusal),
     };
-    let found = if python {
-        match python_declarations(sources, &content) {
-            Ok(declared) => declared.contains(symbol),
-            Err(refusal) => return wrapped(refusal),
-        }
-    } else {
-        let rows = match rust_declarations(sources, &content) {
-            Ok(rows) => rows,
-            Err(refusal) => return wrapped(refusal),
-        };
-        let declared = scoped(symbol.as_bytes());
-        let found = rows.iter().any(|row| {
-            (*row.kind() == "variant") == variant
-                && match declared {
-                    None => row.text() == symbol,
-                    Some(declared) => unscoped(row.text().as_bytes(), |_| true) == Some(declared),
-                }
-                && (*row.build() == "production" || !producer)
-        });
-        if producer {
-            match stopped_gates(sources, &spelled) {
-                Ok(true) => return Ok(Anchor::Excluded(tested())),
-                Ok(false) => {}
-                Err(Stopped::Absent(end)) => return Ok(Anchor::Unplaced(named(": ", &end))),
-                Err(Stopped::Undecoded(refusal) | Stopped::Other(refusal)) => {
-                    return wrapped(refusal);
-                }
+    let rows = match rust_declarations(sources, &content) {
+        Ok(rows) => rows,
+        Err(refusal) => return wrapped(refusal),
+    };
+    let declared = scoped(symbol.as_bytes());
+    let found = rows.iter().any(|row| {
+        (*row.kind() == "variant") == variant
+            && match declared {
+                None => row.text() == symbol,
+                Some(declared) => unscoped(row.text().as_bytes(), |_| true) == Some(declared),
+            }
+            && (*row.build() == "production" || !producer)
+    });
+    if producer {
+        match stopped_gates(sources, &spelled) {
+            Ok(true) => return Ok(Anchor::Excluded(tested())),
+            Ok(false) => {}
+            Err(Stopped::Absent(end)) => return Ok(Anchor::Unplaced(named(": ", &end))),
+            Err(Stopped::Undecoded(refusal) | Stopped::Other(refusal)) => {
+                return wrapped(refusal);
             }
         }
-        found
-    };
+    }
     if found {
         Ok(Anchor::Production)
     } else {

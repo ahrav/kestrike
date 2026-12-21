@@ -178,7 +178,7 @@ const STEPS: Steps<'static> = Steps {
 /// unresolved path, it passes empty bytes and `None` to [`resolve`]. For a resolved path, it passes
 /// the supplied bytes and the target's text, which [`below`] joins from the root of `sources` and
 /// `path`, and [`resolve`] reads parent module files to place a Rust source. Judging
-/// an anchor can start Git, Cargo, the lister and the Python command of `sources` on the conditions
+/// an anchor can start Git, Cargo and the lister of `sources` on the conditions
 /// [`resolve`] states. The caller gives `sources` an absolute, resolved root, which
 /// [`repository_path`] requires.
 ///
@@ -457,7 +457,7 @@ fn listed(sections: &Value) -> Option<Listed<'_>> {
 /// extent there as well, and the sections returned keep the whole README as their span. `sources`
 /// needs the root
 /// that [`anchored_source`] requires; the anchors and the citation scan of [`source_readings`] can
-/// start Git, Cargo, the lister and the Python command on the conditions [`resolve`] states.
+/// start Git, Cargo and the lister on the conditions [`resolve`] states.
 ///
 /// # Errors
 ///

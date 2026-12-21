@@ -242,9 +242,9 @@
 //! `check` builds the committed context with [`crate::acceptance::context`] over the committed
 //! acceptance record, hardware manifest, obligation catalog, measurement records, Quint manifest
 //! and sizing worksheet, and runs [`crate::acceptance::check`] over them. The context's measurement
-//! frame resolves source anchors: it builds its source lister with Cargo and starts it, starts the
-//! Python command to read the declarations of a Python source, and starts Git to list the tracked
-//! files, so `check` needs the Rust toolchain, Python and Git. `check` reads the always-pinned
+//! frame resolves source anchors: it builds its source lister with Cargo and starts it, refuses an
+//! anchor on a Python source, and starts Git to list the tracked
+//! files, so `check` needs the Rust toolchain and Git. `check` reads the always-pinned
 //! files before that context, judges the acceptance record and the hardware manifest from the bytes
 //! it compares with their pins and the Quint manifest from the bytes the acceptance context hashed,
 //! and refuses a repeated object key in the record, the acceptance record, the hardware manifest or
@@ -405,7 +405,7 @@
 //!
 //! `judge` reads the record and builds the committed context as `check` does, reads and parses an
 //! inputs file of the keys [`INPUT_KEYS`] and holds the checkout to its `revision`, then runs the
-//! rules of `check` before checking the inputs' fields. `judge` needs the Rust toolchain, Python and
+//! rules of `check` before checking the inputs' fields. `judge` needs the Rust toolchain and
 //! Git too:
 //!
 //! - `revision`, the 40-hex release revision that acceptance, lane, hit-gate, fault-injection and

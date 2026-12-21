@@ -1,8 +1,8 @@
 //! The cases hold [`read_index`], [`check_rehearsal`] and [`check_entry`] to the results that
 //! `entry_recorded.json` records for each arrangement. A row of [`check_entry`] runs over a scratch
 //! tree of the recorded sources, tracked with git, with the row's runbooks and README written beside
-//! them, and builds its `Sources` with stand-ins for Cargo, the lister and the Python command. A row
-//! whose `readme` is a list hands its texts to the README's reader in place of a README on disk.
+//! them, and builds its `Sources` with stand-ins for Cargo and the lister. A row whose `readme` is a
+//! list hands its texts to the README's reader in place of a README on disk.
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -17,7 +17,7 @@ use crate::measurement_frame::Sources;
 use crate::measurement_frame::tracked_tree::{self, starts};
 use crate::paths::tests::Scratch;
 use crate::readiness::documents_support::{self, text_of};
-use crate::readiness::sources::tests::{ModuleStandIns, built, module_stand_ins, python, stand_in};
+use crate::readiness::sources::tests::{ModuleStandIns, built, module_stand_ins, stand_in};
 use crate::readiness::{INPUT_LIMIT, Seen, check_sections, readme_text};
 use crate::text::Text;
 
@@ -254,7 +254,7 @@ struct Planted {
 }
 
 /// The stand-ins write these names to the start log.
-const STAND_INS: [&str; 4] = ["python", "cargo", "lister", "refusing-lister"];
+const STAND_INS: [&str; 3] = ["cargo", "lister", "refusing-lister"];
 
 /// `planted` writes the recorded sources under a fresh scratch directory, tracks them with git and
 /// writes two sets of stand-ins beside the tree. The second set's lister writes `the lister did not
@@ -266,17 +266,10 @@ fn planted() -> Planted {
         written(&root, path, content);
     }
     tracked_tree::tracked_tree(&root);
-    let Some(Value::Array(declared)) = tree().get("declared") else {
-        panic!("the tree declares a list");
-    };
-    let declared: Vec<&str> = declared
-        .iter()
-        .map(|line| word(Some(line), "a declaration"))
-        .collect();
-    let tools = module_stand_ins(&scratch.0, &declared);
+    let tools = module_stand_ins(&scratch.0);
     let refusing = scratch.0.join("refusing");
     fs::create_dir(&refusing).expect("the refusing lister's directory is made");
-    let failing = module_stand_ins(&refusing, &declared);
+    let failing = module_stand_ins(&refusing);
     stand_in(
         &refusing.join("lister"),
         "refusing-lister",
@@ -523,7 +516,6 @@ fn ran(row: &Row, planted: Option<&Planted>) -> Ran {
             } else {
                 &planted.tools.cargo
             };
-            assert_eq!(sources.python(), Some(planted.tools.python.as_os_str()));
             assert_eq!(sources.cargo(), cargo.as_os_str());
             let before = length(&planted.tools.log);
             let got = entries_ran(row, &planted.root, &mut sources);
@@ -731,7 +723,7 @@ fn case_rows(case: &str, count: usize) {
     checked(&held);
 }
 
-/// The separate logs distinguish two executables that both record `python`.
+/// The separate logs distinguish two executables that both record `cargo`.
 #[test]
 fn the_stand_ins_start_where_the_sources_name_the_commands() {
     let rows = rows();
@@ -739,11 +731,12 @@ fn the_stand_ins_start_where_the_sources_name_the_commands() {
     let planted = planted();
     laid(&planted.root, row);
     let mut sources = built(&planted.root, &planted.tools);
-    assert_eq!(sources.python(), Some(planted.tools.python.as_os_str()));
     assert_eq!(sources.cargo(), planted.tools.cargo.as_os_str());
     holds(row, &entries_ran(row, &planted.root, &mut sources));
     let logged = starts(&planted.tools.log);
-    assert!(logged.iter().any(|start| start == "python"), "{logged:?}");
+    for tool in ["cargo", "lister"] {
+        assert!(logged.iter().any(|start| start == tool), "{logged:?}");
+    }
     assert!(
         logged
             .iter()
@@ -752,12 +745,10 @@ fn the_stand_ins_start_where_the_sources_name_the_commands() {
     );
     let other = planted.scratch.0.join("other");
     fs::create_dir(&other).expect("the other stand-in's directory is made");
-    let other_log = other.join("starts.log");
-    python(&other.join("python"), &other_log, &["def check"]);
-    let mut elsewhere =
-        built(&planted.root, &planted.tools).with_python(other.join("python").into_os_string());
+    let others = module_stand_ins(&other);
+    let mut elsewhere = built(&planted.root, &others);
     holds(row, &entries_ran(row, &planted.root, &mut elsewhere));
-    assert_eq!(starts(&other_log), ["python"]);
+    assert_eq!(starts(&others.log), logged);
     assert_eq!(starts(&planted.tools.log), logged);
     let placed = named(&rows, "a tail two sources share is refused");
     laid(&planted.root, placed);

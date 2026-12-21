@@ -122,8 +122,7 @@ fn planted(tree: &'static Object) -> Planted {
 impl Planted {
     fn sources(&self, tree: &Object) -> Sources {
         let sources = Sources::new(self.root.clone(), self.root.clone(), environ())
-            .with_cargo(self.stand_ins.cargo.clone().into())
-            .with_python(self.stand_ins.python.clone().into());
+            .with_cargo(self.stand_ins.cargo.clone().into());
         match tree.get("limit") {
             Some(Value::Null) => sources,
             Some(Value::Integer(limit)) => {
@@ -539,15 +538,15 @@ fn a_campaign_target_outside_the_root_is_a_fault() {
 #[test]
 fn a_given_target_that_climbs_out_of_the_root_is_a_fault() {
     let (planted, mut sources) = given();
-    let outside = planted.scratch.0.join("outside.py");
-    let inside = planted.root.join("tool.py");
+    let outside = planted.scratch.0.join("outside.rs");
+    let inside = planted.root.join("src/lib.rs");
     let content = fs::read(&inside).expect("the source is read");
     fs::write(&outside, &content).expect("the file outside is written");
-    let source = anchor("tool.py", "def real");
+    let source = anchor("src/lib.rs", "pub fn real");
     for climbing in [
-        planted.root.join("..").join("outside.py"),
-        planted.root.join("src/../../outside.py"),
-        planted.root.join("src/../tool.py"),
+        planted.root.join("..").join("outside.rs"),
+        planted.root.join("src/../../outside.rs"),
+        planted.root.join("src/../src/lib.rs"),
     ] {
         let fault = resolve(
             &mut sources,
@@ -579,17 +578,13 @@ fn a_given_target_that_climbs_out_of_the_root_is_a_fault() {
 #[test]
 fn a_target_equal_to_the_root_is_a_fault() {
     let scratch = Scratch::new("sources");
-    let root = scratch.0.join("root.py");
+    let root = scratch.0.join("root.rs");
     fs::create_dir(&root).expect("the root is made");
-    let python = scratch.0.join("python");
-    crate::fixtures::tests::script(
-        &python,
-        "#!/bin/sh\n/usr/bin/cat > /dev/null\nprintf 'declared\\ndef real\\n'\n",
-    );
+    let stand_ins = replayed(&scratch.0);
     let mut sources =
-        Sources::new(root.clone(), root.clone(), environ()).with_python(python.into());
-    let content: &[u8] = b"def real():\n    pass\n";
-    let source = anchor("tool.py", "def real");
+        Sources::new(root.clone(), root.clone(), environ()).with_cargo(stand_ins.cargo.into());
+    let content: &[u8] = b"pub fn real() {}\n";
+    let source = anchor("lib.rs", "pub fn real");
     let fault = resolve(
         &mut sources,
         &source,
@@ -606,7 +601,7 @@ fn a_target_equal_to_the_root_is_a_fault() {
             Text::from_os(root.as_os_str()).repr()
         )
     );
-    let inside = root.join("tool.py");
+    let inside = root.join("lib.rs");
     let found = resolve(
         &mut sources,
         &source,
@@ -651,83 +646,6 @@ fn a_given_target_under_two_leading_slashes_is_a_fault() {
 }
 
 #[test]
-fn a_row_whose_name_starts_with_a_digit_is_the_child_s_fault_in_resolve() {
-    let (planted, sources) = given();
-    let source = anchor("tool.py", "def 9lives");
-    let replying = |name: &str, reply: &str| {
-        let python = planted.scratch.0.join(name);
-        crate::fixtures::tests::script(
-            &python,
-            &format!("#!/bin/sh\n/usr/bin/cat > /dev/null\nprintf '{reply}'\n"),
-        );
-        python
-    };
-    let digit = replying("digit", "declared\\ndef 9lives\\n");
-    let mut named = sources.with_python(digit.clone().into());
-    let fault = resolve(&mut named, &source, false, None, None).expect_err("the row faults");
-    assert_eq!(fault.kind(), Kind::Fault);
-    assert_eq!(
-        fault.sentence().to_string(),
-        format!(
-            "`{}` replied the row 'def 9lives', which names no def or class",
-            digit.display()
-        )
-    );
-    let mut plain = named.with_python(replying("plain", "declared\\ndef real\\n").into());
-    assert_eq!(
-        resolve(&mut plain, &source, false, None, None).expect("the anchor is judged"),
-        Some(Text::from(
-            "tool.py declares no 'def 9lives' outside docstrings and test items"
-        ))
-    );
-}
-
-#[test]
-fn a_fault_of_the_python_child_passes_through_resolve() {
-    let (planted, sources) = given();
-    let ended = planted.scratch.0.join("ended");
-    crate::fixtures::tests::script(
-        &ended,
-        "#!/bin/sh\n/usr/bin/cat > /dev/null\necho 'the child failed' >&2\nexit 3\n",
-    );
-    let mut faulted = sources.with_python(ended.clone().into());
-    let source = anchor("tool.py", "def real");
-    let fault = resolve(&mut faulted, &source, false, None, None).expect_err("the child faults");
-    assert_eq!(fault.kind(), Kind::Fault);
-    assert_eq!(
-        fault.sentence().to_string(),
-        format!("`{}` exited 3: the child failed", ended.display())
-    );
-    let refusing = planted.scratch.0.join("refusing");
-    crate::fixtures::tests::script(
-        &refusing,
-        "#!/bin/sh\n/usr/bin/cat > /dev/null\nprintf 'refused\\ninvalid syntax\\n'\n",
-    );
-    let mut refused = planted
-        .sources(members(
-            &case("given_content_is_judged_in_the_given_target")[0],
-        ))
-        .with_python(refusing.into());
-    assert_eq!(
-        resolve(&mut refused, &source, false, None, None).expect("a refusal is a problem"),
-        Some(Text::from(
-            "source tool.py does not parse as Python: invalid syntax"
-        ))
-    );
-}
-
-#[test]
-fn each_resolve_of_a_python_source_starts_its_own_child() {
-    let (planted, mut sources) = given();
-    let source = anchor("tool.py", "def real");
-    for started in 1..=2 {
-        let found = resolve(&mut sources, &source, false, None, None);
-        assert_eq!(found.expect("the source resolves"), None);
-        assert_eq!(starts(&planted.stand_ins.python_log).len(), started);
-    }
-}
-
-#[test]
 fn a_given_target_that_encodes_to_no_path_is_a_problem_of_the_read() {
     let (planted, mut sources) = given();
     let lone = Text::from_code_points([0xd800]).expect("a surrogate is a code point");
@@ -752,10 +670,10 @@ fn a_given_target_that_encodes_to_no_path_is_a_problem_of_the_read() {
     assert_eq!(found.expect("a target that encodes resolves"), None);
 }
 
-/// The built tool makes its sources with `checkout_sources`, which names no Python command. An
-/// anchor on a Python file is refused there with one fixed sentence, and the stand-in named
-/// `python3` that leads the given `PATH` is not started. A tool that still looked `python3` up
-/// on that `PATH` would start the stand-in, take its reply and find the anchor valid.
+/// The built tool makes its sources with `checkout_sources`. An anchor on a Python file is refused
+/// there with one fixed sentence, and the stand-in named `python3` that leads the given `PATH` is
+/// not started. A tool that looked `python3` up on that `PATH` would start the stand-in, take its
+/// reply and find the anchor valid.
 #[test]
 fn the_built_tool_s_sources_refuse_a_python_anchor_and_start_no_interpreter() {
     let scratch = Scratch::new("sources");
@@ -793,4 +711,47 @@ fn the_built_tool_s_sources_refuse_a_python_anchor_and_start_no_interpreter() {
         );
     }
     assert_eq!(starts(&log), Vec::<String>::new());
+}
+
+/// A producer and a campaign anchor on a path that ends in `.py` each get the one sentence, for a
+/// file the tree holds and for a path to no file. A check that read the source ahead of its suffix
+/// would give the read's refusal for the path to no file, and one that still parsed the file would
+/// find `def real` in `tool.py` and call both of its anchors valid.
+#[test]
+fn a_python_anchor_is_refused_for_a_producer_and_a_campaign_whether_or_not_its_file_exists() {
+    let scratch = Scratch::new("sources");
+    let root = scratch.0.join("root");
+    fs::create_dir(&root).expect("the root is made");
+    fs::write(root.join("tool.py"), "def real():\n    pass\n").expect("the source is written");
+    assert!(!root.join("gone.py").exists());
+    let mut sources = Sources::new(root.clone(), root, environ());
+    let source = |kind: &str, path: &str| {
+        let mut source = Object::new();
+        source.insert("kind", Value::String(Text::from(kind)));
+        if kind == "campaign" {
+            source.insert("computation", Value::String(Text::from("reads the file")));
+        }
+        source.insert("path", Value::String(Text::from(path)));
+        source.insert("symbol", Value::String(Text::from("def real")));
+        Value::Object(source)
+    };
+    for (path, sentence) in [
+        (
+            "tool.py",
+            "source tool.py is a Python file, and this check reads Rust sources alone",
+        ),
+        (
+            "gone.py",
+            "source gone.py is a Python file, and this check reads Rust sources alone",
+        ),
+    ] {
+        for kind in ["producer", "campaign"] {
+            let found = source_problem(&mut sources, &source(kind, path));
+            assert_eq!(
+                found.expect("the refusal is no fault"),
+                Some(Text::from(sentence)),
+                "{kind} {path}"
+            );
+        }
+    }
 }

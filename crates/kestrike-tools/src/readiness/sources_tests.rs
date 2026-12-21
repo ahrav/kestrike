@@ -1,6 +1,6 @@
 //! The cases hold [`source_text`], [`anchored_source`], [`check_action`], [`check_sections`] and
 //! [`bound_sources`] to the results that `sources_recorded.json` records for each arrangement, over
-//! scratch trees the cases build, with stand-ins for the Python command, Cargo and the lister.
+//! scratch trees the cases build, with stand-ins for Cargo and the lister.
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -14,7 +14,7 @@ use super::{
     Decoding, Sections, Seen, Steps, action_with, anchored, anchored_source, bound_sources,
     check_action, check_sections, read_limited, sections_with, source_text,
 };
-use crate::environ::{Environ, remove, set};
+use crate::environ::{remove, set};
 use crate::fixtures::tests::script;
 use crate::hit_gate::{Kind, Refusal};
 use crate::json::{self, Integer, Object, Value};
@@ -77,46 +77,20 @@ pub(crate) fn stand_in(path: &Path, name: &str, log: &Path, body: &str) {
     );
 }
 
-/// `python` writes at `path` a stand-in for the frame's Python command. It appends `python` to `log`
-/// as it starts, reads its standard input to the end, and prints `declared` and then each of
-/// `declared` on a line of its own, as the frame's child prints a source's declarations, then exits 0.
-/// [`side_file`] writes the reply to `python.reply` beside `path`, so the Python stand-ins of one
-/// directory give one reply.
-pub(crate) fn python(path: &Path, log: &Path, declared: &[&str]) {
-    let reply: String = declared.iter().map(|line| format!("{line}\n")).collect();
-    side_file(
-        path,
-        "python.reply",
-        format!("declared\n{reply}").as_bytes(),
-    );
-    stand_in(
-        path,
-        "python",
-        log,
-        "/usr/bin/cat > /dev/null\n/usr/bin/cat \"$here/python.reply\"\n",
-    );
-}
-
 pub(crate) struct ModuleStandIns {
     pub(crate) cargo: OsString,
-    pub(crate) python: OsString,
     pub(crate) log: PathBuf,
 }
 
-/// `module_stand_ins` writes the three stand-ins into `directory`, each appending its name to the log
+/// `module_stand_ins` writes the two stand-ins into `directory`, each appending its name to the log
 /// there as it starts. `cargo` prints a build artifact from `cargo.reply`, whose `executable` field
 /// holds `lister`'s path as a JSON string. `lister` prints a `module` row for each line matching
 /// `^mod <name>;$`, `production` for the plain line and `gated` for the same line prefixed with
 /// `#[cfg(test)] `, where `<name>` holds lowercase ASCII letters, underscores and bytes outside
 /// ASCII, and a production `item` row for each line's head matching `^pub [a-z]* [A-Za-z]*`. It
 /// unsets `POSIXLY_CORRECT` so `sed` interprets `\x80-\xff` as the byte range 0x80 through 0xff.
-/// [`python`] creates the Python stand-in with `declared`.
-pub(crate) fn module_stand_ins(directory: &Path, declared: &[&str]) -> ModuleStandIns {
-    let (cargo, lister, python_path) = (
-        directory.join("cargo"),
-        directory.join("lister"),
-        directory.join("python"),
-    );
+pub(crate) fn module_stand_ins(directory: &Path) -> ModuleStandIns {
+    let (cargo, lister) = (directory.join("cargo"), directory.join("lister"));
     let log = directory.join("starts.log");
     let mut target = Object::new();
     target.insert("name", text_value("source-anchors"));
@@ -144,28 +118,21 @@ pub(crate) fn module_stand_ins(directory: &Path, declared: &[&str]) -> ModuleSta
         &log,
         "unset POSIXLY_CORRECT\nLC_ALL=C /usr/bin/sed -n -e 's/^#\\[cfg(test)\\] mod \\([a-z_\\x80-\\xff]*\\);$/gated\\tmodule\\tmod \\1/p' -e 's/^mod \\([a-z_\\x80-\\xff]*\\);$/production\\tmodule\\tmod \\1/p' -e 's/^\\(pub [a-z]* [A-Za-z]*\\).*/production\\titem\\t\\1/p'\n",
     );
-    python(&python_path, &log, declared);
     ModuleStandIns {
         cargo: cargo.into_os_string(),
-        python: python_path.into_os_string(),
         log,
     }
 }
 
-/// `cleaned` builds the `Sources` of `root` under `environ` with the stand-ins' Cargo and Python, and
-/// removes `PYTHONEXECUTABLE` and `__PYVENV_LAUNCHER__` from `environ`, because the frame refuses to
-/// start Python when either variable is nonempty.
-fn cleaned(root: &Path, tools: &ModuleStandIns, mut environ: Environ) -> Sources {
-    for name in ["PYTHONEXECUTABLE", "__PYVENV_LAUNCHER__"] {
-        remove(&mut environ, name);
-    }
-    Sources::new(root.to_path_buf(), root.to_path_buf(), environ)
-        .with_cargo(tools.cargo.clone())
-        .with_python(tools.python.clone())
-}
-
+/// `built` gives the `Sources` of `root` with the stand-ins' Cargo, under the environment of
+/// [`tracked_tree::environ`].
 pub(crate) fn built(root: &Path, tools: &ModuleStandIns) -> Sources {
-    cleaned(root, tools, tracked_tree::environ())
+    Sources::new(
+        root.to_path_buf(),
+        root.to_path_buf(),
+        tracked_tree::environ(),
+    )
+    .with_cargo(tools.cargo.clone())
 }
 
 struct Row {
@@ -578,8 +545,6 @@ fn tree_files(row: &Row) -> BTreeMap<Text, &'static Value> {
 
 /// `planted_in` plants as [`planted`] does, in the directory `scratch`.
 fn planted_in(row: &Row, scratch: Scratch) -> Planted {
-    let trees = object(VALUES.get("trees"), "the trees");
-    let tree = object(trees.get(row.tree), row.tree);
     let files = tree_files(row);
     let root = scratch.0.join("tree");
     for (path, content) in files {
@@ -601,14 +566,7 @@ fn planted_in(row: &Row, scratch: Scratch) -> Planted {
         }
     }
     tracked_tree::tracked_tree(&root);
-    let Some(Value::Array(declared)) = tree.get("declared") else {
-        panic!("the tree {} declares a list", row.tree);
-    };
-    let declared: Vec<&str> = declared
-        .iter()
-        .map(|line| word(Some(line), row.tree))
-        .collect();
-    let tools = module_stand_ins(&scratch.0, &declared);
+    let tools = module_stand_ins(&scratch.0);
     Planted {
         scratch,
         root,
@@ -957,7 +915,7 @@ fn case_rows(case: &str, count: usize) {
     checked(&held);
 }
 
-/// The control uses separate logs to identify which Python executable `Sources` starts.
+/// The control uses separate logs to identify which Cargo executable `Sources` starts.
 #[test]
 fn the_stand_ins_start_where_the_sources_name_the_commands() {
     let rows = rows();
@@ -967,47 +925,44 @@ fn the_stand_ins_start_where_the_sources_name_the_commands() {
     );
     let planted = planted(row);
     let mut sources = built(&planted.root, &planted.tools);
-    assert_eq!(sources.python(), Some(planted.tools.python.as_os_str()));
     assert_eq!(sources.cargo(), planted.tools.cargo.as_os_str());
     let owner = Text::from("runbook demo");
-    let mut seen = Seen::default();
-    let python_anchor = (text_value("scripts/tool.py"), text_value("def check"));
-    let rust_anchor = (
+    let (path, symbol) = (
         text_value("crates/x/src/store.rs"),
         text_value("pub fn text"),
     );
-    for (path, symbol) in [&python_anchor, &rust_anchor] {
-        anchored_source(&owner, "action", path, symbol, &mut seen, &mut sources)
-            .expect("the anchor resolves");
-    }
+    anchored_source(
+        &owner,
+        "action",
+        &path,
+        &symbol,
+        &mut Seen::default(),
+        &mut sources,
+    )
+    .expect("the anchor resolves");
     let logged = starts(&planted.tools.log);
-    assert_eq!(logged.first().map(String::as_str), Some("python"));
-    assert_eq!(logged.iter().filter(|start| *start == "python").count(), 1);
-    assert!(logged.iter().any(|start| start == "cargo"), "{logged:?}");
+    assert_eq!(logged.first().map(String::as_str), Some("cargo"));
     assert!(logged.iter().any(|start| start == "lister"), "{logged:?}");
     assert!(
         logged
             .iter()
-            .all(|start| ["python", "cargo", "lister"].contains(&start.as_str())),
+            .all(|start| ["cargo", "lister"].contains(&start.as_str())),
         "{logged:?}"
     );
     let other = planted.scratch.0.join("other");
     fs::create_dir(&other).expect("the other stand-in's directory is made");
-    let other_log = other.join("starts.log");
-    python(&other.join("python"), &other_log, &["def check"]);
-    let mut elsewhere =
-        built(&planted.root, &planted.tools).with_python(other.join("python").into_os_string());
-    let (path, symbol) = &python_anchor;
+    let others = module_stand_ins(&other);
+    let mut elsewhere = built(&planted.root, &others);
     anchored_source(
         &owner,
         "action",
-        path,
-        symbol,
+        &path,
+        &symbol,
         &mut Seen::default(),
         &mut elsewhere,
     )
-    .expect("the anchor resolves under the other stand-in");
-    assert_eq!(starts(&other_log), ["python"]);
+    .expect("the anchor resolves under the other stand-ins");
+    assert_eq!(starts(&others.log), logged);
     assert_eq!(starts(&planted.tools.log), logged);
 }
 
@@ -1338,15 +1293,14 @@ fn an_action_anchor_in_test_code_reads_stale() {
     case_rows("an_action_anchor_in_test_code_reads_stale", 1);
 }
 
-/// The anchor held twice starts the Python stand-in once; its control, a second symbol of the same
-/// source, starts it twice. Both read the source once. With a fresh `Seen` for each call, the held
-/// anchor triggers one source read per call.
+/// The anchor held twice reads the source once, and so does its control, a second symbol of the same
+/// source. With a fresh `Seen` for each call, the held anchor triggers one source read per call.
 #[test]
-fn an_anchor_held_twice_is_read_once_and_resolved_once() {
+fn an_anchor_held_twice_is_read_once() {
     let rows = rows();
-    for (name, resolves) in [
-        ("an anchor held twice gives one read and one resolve", 1),
-        ("two anchors of one source judge one read", 2),
+    for name in [
+        "an anchor held twice gives one read and one resolve",
+        "two anchors of one source judge one read",
     ] {
         let row = named(&rows, name);
         let planted = planted(row);
@@ -1354,11 +1308,6 @@ fn an_anchor_held_twice_is_read_once_and_resolved_once() {
         let (got, reads) = evaluated(row, &planted.root, &mut sources);
         holds(row, &planted.root, &got);
         assert_eq!((row.reads, reads), (Some(1), 1), "{name}");
-        assert_eq!(
-            starts(&planted.tools.log),
-            vec!["python"; resolves],
-            "{name}"
-        );
     }
     let row = named(&rows, "an anchor held twice gives one read and one resolve");
     let planted = planted(row);
@@ -1366,8 +1315,8 @@ fn an_anchor_held_twice_is_read_once_and_resolved_once() {
     let seam = Seam::new(row.seam, &planted.root);
     let (owner, path, symbol) = (
         Text::from("runbook demo"),
-        text_value("scripts/tool.py"),
-        text_value("def check"),
+        text_value("crates/x/src/store.rs"),
+        text_value("pub fn text"),
     );
     seam.lend(|steps| {
         for _ in 0..2 {
@@ -1385,7 +1334,6 @@ fn an_anchor_held_twice_is_read_once_and_resolved_once() {
         }
     });
     assert_eq!(seam.reads.get(), 2);
-    assert_eq!(starts(&planted.tools.log), ["python", "python"]);
 }
 
 #[test]
@@ -1466,7 +1414,10 @@ fn base_planted() -> Planted {
 #[test]
 fn a_fault_of_the_read_passes_on_unchanged() {
     let planted = base_planted();
-    let (path, symbol) = (text_value("scripts/tool.py"), text_value("def check"));
+    let (path, symbol) = (
+        text_value("crates/x/src/store.rs"),
+        text_value("pub fn text"),
+    );
     let owner = Text::from("runbook demo");
     let faulted = |_: fs::File, _: &Path, _: &Text, _: u64| -> Result<Vec<u8>, Refusal> {
         Err(Refusal::fault(Text::from("the read fails")))
@@ -1501,31 +1452,42 @@ fn a_fault_of_the_read_passes_on_unchanged() {
     }
 }
 
+/// The Cargo stand-in of the second set names its lister in a build line whose `target` is no
+/// object, which is a fault of `rust_declarations` and so of `resolve`. `anchored_source` passes it
+/// on in the words `resolve` gives for the same anchor, bytes and target.
 #[test]
 fn a_fault_of_resolve_passes_on_unchanged() {
     let planted = base_planted();
-    let (path, symbol) = (text_value("scripts/tool.py"), text_value("def check"));
+    let (path, symbol) = (
+        text_value("crates/x/src/store.rs"),
+        text_value("pub fn text"),
+    );
     let owner = Text::from("runbook demo");
-    let absent = planted.scratch.0.join("absent");
-    let mut missing = built(&planted.root, &planted.tools).with_python(absent.into_os_string());
+    let faulty = planted.scratch.0.join("faulty");
+    fs::create_dir(&faulty).expect("the faulty stand-ins' directory is made");
+    let faulting = module_stand_ins(&faulty);
+    fs::write(
+        faulty.join("cargo.reply"),
+        "{\"reason\": \"compiler-artifact\", \"target\": 5, \"executable\": \"x\"}",
+    )
+    .expect("the faulty reply is written");
     let refusal = anchored_source(
         &owner,
         "action",
         &path,
         &symbol,
         &mut Seen::default(),
-        &mut missing,
+        &mut built(&planted.root, &faulting),
     )
-    .expect_err("an absent Python command is a fault");
+    .expect_err("a build line whose target is no object is a fault");
     assert_eq!(refusal.kind(), Kind::Fault, "{refusal:?}");
     let mut anchor = Object::new();
     anchor.insert("path", path.clone());
     anchor.insert("symbol", symbol.clone());
-    let data = fs::read(planted.root.join("scripts/tool.py")).expect("the source reads");
-    let target = Text::from_os(planted.root.join("scripts/tool.py").as_os_str());
+    let data = fs::read(planted.root.join("crates/x/src/store.rs")).expect("the source reads");
+    let target = Text::from_os(planted.root.join("crates/x/src/store.rs").as_os_str());
     let direct = crate::measurement_frame::resolve(
-        &mut built(&planted.root, &planted.tools)
-            .with_python(planted.scratch.0.join("absent").into_os_string()),
+        &mut built(&planted.root, &faulting),
         &Value::Object(anchor),
         true,
         Some(&data),
@@ -1556,25 +1518,11 @@ fn the_listing_s_refusal_passes_on_as_its_owner_words_it() {
     let untracked = Scratch::new("sources-untracked");
     let root = untracked.0.join("tree");
     fs::create_dir(&root).expect("the untracked tree is made");
-    for path in [
-        "scripts/hit-gate.py",
-        "crates/kestrike/src/storage/store/dynamo.rs",
-    ] {
-        let from = tracked.root.join(path);
-        let to = root.join(path);
-        fs::create_dir_all(to.parent().expect("a file has a directory"))
-            .expect("the directory is made");
-        fs::copy(&from, &to).expect("the source is copied");
-    }
-    let tools = module_stand_ins(&untracked.0, &["def read_open"]);
+    let tools = module_stand_ins(&untracked.0);
     let readme = readme_of(row.args.get("readme")).expect("the case's README is a text");
-    let sections = member(row.args, "sections");
-    let Value::Array(listed) = sections else {
-        panic!("the sections are a list");
-    };
-    let top = Value::Array(listed[..1].to_vec());
+    let none = Value::Array(Vec::new());
     let refusal = check_sections(
-        &top,
+        &none,
         Some(readme),
         &mut Seen::default(),
         &mut built(&root, &tools),
@@ -1582,7 +1530,7 @@ fn the_listing_s_refusal_passes_on_as_its_owner_words_it() {
     .expect_err("an untracked tree has no listing");
     let direct = crate::readiness::source_citations(
         readme,
-        &[Text::from("scripts/hit-gate.py")],
+        &[],
         "docs/runbooks/failover",
         &mut built(&root, &tools),
     )
@@ -1596,12 +1544,12 @@ fn the_listing_s_refusal_passes_on_as_its_owner_words_it() {
             .starts_with("the tracked files cannot be listed")
     );
     let listed = check_sections(
-        &top,
+        &none,
         Some(readme),
         &mut Seen::default(),
         &mut built(&tracked.root, &tracked.tools),
     )
-    .expect_err("the tracked tree's README cites the store source no section anchors");
+    .expect_err("the tracked tree's README cites sources that no section anchors");
     assert!(
         listed
             .sentence()
@@ -1980,59 +1928,6 @@ fn a_refused_size_reads_no_byte_and_a_missed_look_opens_no_leaf() {
     assert_eq!((got, trace, count), (Ok(()), names, Some(size)));
 }
 
-/// Each arm starts from an environment that holds neither launcher variable. The frame faults
-/// before the Python stand-in starts where one variable is nonempty. It starts the stand-in where
-/// neither is set, where one is empty, and where [`cleaned`] removes a nonempty one.
-#[test]
-fn the_cleaned_sources_start_python_under_a_set_launcher_variable() {
-    let planted = base_planted();
-    let (path, symbol) = (text_value("scripts/tool.py"), text_value("def check"));
-    let owner = Text::from("runbook demo");
-    let log = &planted.tools.log;
-    let launchers = ["PYTHONEXECUTABLE", "__PYVENV_LAUNCHER__"];
-    let mut bare = tracked_tree::environ();
-    for name in launchers {
-        remove(&mut bare, name);
-    }
-    let kept = |environ: Environ| {
-        Sources::new(planted.root.clone(), planted.root.clone(), environ)
-            .with_cargo(planted.tools.cargo.clone())
-            .with_python(planted.tools.python.clone())
-    };
-    let anchor = |mut sources: Sources| {
-        let seen = &mut Seen::default();
-        anchored_source(&owner, "action", &path, &symbol, seen, &mut sources)
-    };
-    let starts_python = |sources: Sources, arm: &str| {
-        let before = starts(log).len();
-        anchor(sources).unwrap_or_else(|refusal| panic!("{arm}: {refusal:?}"));
-        assert_eq!(starts(log)[before..], ["python"], "{arm}");
-    };
-    starts_python(kept(bare.clone()), "neither variable is set");
-    for name in launchers {
-        let mut environ = bare.clone();
-        set(&mut environ, name, OsString::from("/usr/bin/false"));
-        let before = starts(log).len();
-        let refusal = anchor(kept(environ.clone()))
-            .expect_err("the frame refuses a nonempty launcher variable");
-        assert_eq!(refusal.kind(), Kind::Fault, "{refusal:?}");
-        assert_eq!(
-            refusal.sentence(),
-            &crate::text::text!(
-                "`",
-                Text::from_os(&planted.tools.python),
-                "` did not run: the environment sets ",
-                name
-            )
-        );
-        assert_eq!(starts(log).len(), before, "{name}");
-        starts_python(cleaned(&planted.root, &planted.tools, environ), name);
-        let mut empty = bare.clone();
-        set(&mut empty, name, OsString::new());
-        starts_python(kept(empty), &format!("{name} is empty"));
-    }
-}
-
 /// The action and each section name one file by different symbols, so the section's anchor finds no
 /// resolved anchor in `Seen` and takes the file's bytes from the read `Seen` holds for the path. The
 /// second section's symbol is absent from the file, so its refusal shows that the held bytes are
@@ -2203,7 +2098,7 @@ fn the_stand_ins_start_below_a_directory_whose_name_holds_quote_signs() {
         let (got, _) = evaluated(row, &planted.root, &mut sources);
         holds(row, &planted.root, &got);
         let logged = starts(&planted.tools.log);
-        for stand_in in ["python", "cargo", "lister"] {
+        for stand_in in ["cargo", "lister"] {
             assert!(
                 logged.iter().any(|start| start == stand_in),
                 "{name}: {stand_in} among {logged:?}"
@@ -2226,7 +2121,8 @@ fn the_lister_stand_in_reads_a_name_outside_ascii_under_posixly_correct() {
         if let Some(value) = value {
             set(&mut environ, "POSIXLY_CORRECT", OsString::from(value));
         }
-        let mut sources = cleaned(&planted.root, &planted.tools, environ);
+        let mut sources = Sources::new(planted.root.clone(), planted.root.clone(), environ)
+            .with_cargo(planted.tools.cargo.clone());
         let (got, _) = evaluated(row, &planted.root, &mut sources);
         holds(row, &planted.root, &got);
     }
