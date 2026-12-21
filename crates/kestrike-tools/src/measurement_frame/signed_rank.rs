@@ -21,7 +21,7 @@
 use super::numbers::Room;
 use crate::hit_gate::Refusal;
 use crate::natural::Natural;
-use crate::text::Text;
+use crate::text::{Text, text};
 
 /// The largest count of contrasts [`signed_rank`] and [`signed_rank_bound`] take.
 pub const SIGNED_RANK_CELLS: u64 = 256;
@@ -40,30 +40,33 @@ fn refusal(sentence: &str) -> Refusal {
 /// integer's limbs exceed the memory the allocator grants.
 pub fn signed_rank(n: u64, tail: f64) -> Result<u64, Refusal> {
     if n > SIGNED_RANK_CELLS {
-        return Err(refusal("the signed-rank bound takes at most 256 contrasts"));
+        return Err(Refusal::fault(text!(
+            "the signed-rank bound takes at most ",
+            SIGNED_RANK_CELLS.to_string(),
+            " contrasts"
+        )));
     }
     let Some(room) = Room::of(tail)? else {
         return Ok(0);
     };
-    let n = usize::try_from(n).expect("a count of at most 256 fits a usize");
-    let top = n * (n + 1) / 2;
+    let ranks = usize::try_from(n).expect("a count within the limit fits a usize");
+    let top = ranks * (ranks + 1) / 2;
     // `sets[t]` counts the sets of the ranks taken so far whose sum is `t`. Rank `j` adds to each sum
     // the sets that reach it through `j`, from the largest sum down so that no set takes `j` twice.
     let mut sets: Vec<Natural> = Vec::new();
     sets.resize_with(top + 1, Natural::zero);
     sets[0] = Natural::from_u64(1)?;
-    for j in 1..=n {
+    for j in 1..=ranks {
         for t in (j..=j * (j + 1) / 2).rev() {
             let reached = sets[t].sum(&sets[t - j])?;
             sets[t] = reached;
         }
     }
-    let count = u64::try_from(n).expect("a count of at most 256 fits a u64");
     let mut below = Natural::zero();
     let mut k = 0;
     for at in &sets[..top] {
         let next = below.sum(at)?;
-        if !room.admits(&next, count)? {
+        if !room.admits(&next, n)? {
             break;
         }
         below = next;
