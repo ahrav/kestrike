@@ -265,7 +265,7 @@ tick it then runs one install tick of a warm load over the simulated device, whe
 entries, and asserts that the tick makes all of them resident, leaves none pending and moves the load to its
 publication stage; it names the three counts when it fails. The first block
 starts it by its exact name on each of its three executables, and a later build on its two test executables,
-with no build between an executable's build and
+with no build of that file between an executable's build and
 its probe: the block holds each ordinary executable's SHA-256 from its build to its probe and ends where a
 command between them rebuilt the file. It ends unless the two ordinary executables each read one case failed
 with `install_run found 16` and exit 101, and the first block's measure executable reads one case passed and
@@ -1141,7 +1141,7 @@ lane="$(CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only \
   cargo test --locked -p kestrike --lib --no-run 2>&1 | built)"
 held="$(sha256sum "$lane")"
 CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only \
-  cargo test --locked -p kestrike --lib -- storage::device::spdk::hardware_tests::cell::
+  cargo test --locked -p kestrike --test cell_unit -- storage::device::spdk::hardware_tests::cell::
 sha256sum --quiet -c <<<"$held"
 reads 101 "$lane" 'install_run found 16' 'test result: FAILED\. 0 passed; 1 failed; .*'
 
@@ -1149,7 +1149,7 @@ release="$(cargo test --locked -p kestrike --lib --release --no-run \
   2>&1 | built)"
 held="$(sha256sum "$release")"
 unarmed "$release"
-cargo test --locked -p kestrike --lib --release -- \
+cargo test --locked -p kestrike --test cell_unit --release -- \
   storage::device::spdk::hardware_tests::cell::
 sha256sum --quiet -c <<<"$held"
 reads 101 "$release" 'install_run found 16' 'test result: FAILED\. 0 passed; 1 failed; .*'
@@ -1938,8 +1938,9 @@ as no pair.
   must be equal between the builds of one kind, on one host and on two; a later tree's whole listing reads
   another digest where it holds a named line beyond the kind's listing.
 - Each `--no-run` build prints the path of its test executable, and the block reads the path from that output
-  and ends where it reads none or more than one. The executable built with the lane's values is the one whose
-  plain cases run with the checks on. The first block's measure build writes the path the `--release` build wrote, so when that
+  and ends where it reads none or more than one. In the start block the executable built with the lane's values
+  is the one whose plain cases run with the checks on; the later block runs the plain cases of `cell/` in
+  `cell_unit`, which Cargo builds with the same values. The first block's measure build writes the path the `--release` build wrote, so when that
   block ends the target directory's `--release` test executable is the measure build's, and a later ordinary
   `--release` build there compiles the crate again. A later build's measure build is the binary's, whose path
   `emitted` reads from the bin target's artifact record. The first block copies the measure executable into `$kind` under
@@ -2007,17 +2008,19 @@ as no pair.
   probe. A later build lists the first alone: its measure copy is the binary, which holds no case to list. At the release executable the order is: the block takes the file's SHA-256, `unarmed` lists the
   file, the cell's cases run through a Cargo command of their own, which selects its executable itself, and
   the digest check behind that pass shows that the path holds the bytes it held ahead of the listing.
+  The later block's command selects the release executable of `cell_unit`: that block's one `unarmed` call
+  lists the library's executable, and the digest check behind its pass reads the library's path.
   `unarmed` runs the file with `--list`, which names every case, the ignored ones included. It returns a
   failure, which ends the block, where the listing fails, where it holds no line of the measure's entry, an
   empty listing included, and where it names the test allocator's own refusal case or the cell's case of a
   refused key reservation. The head form compiles the refusal and both cases in a test build with debug
-  assertions on, and the release profile builds with them off, so the head form's two executables forward
-  every allocation call to the system allocator. A release profile with debug assertions on
-  (`CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true`, or a `debug-assertions` line of the workspace's release
-  profile) compiles the refusal and both cases into the head form's two executables, and a later build's
-  first call then ends its block ahead of the release pass. The start form lists neither case under either
-  setting: its binding file's `refusal_cases!` expands to nothing, and the start commit's allocator holds
-  no refusal.
+  assertions on, the allocator's case into the library's executable and the cell's case into `cell_unit`'s,
+  and the release profile builds with them off, so each release test executable of the head form forwards
+  every allocation call to the system allocator. A `debug-assertions` line of the workspace's release
+  profile compiles the refusal and the allocator's case into the file a later build lists, and that
+  build's `unarmed` call then ends its block ahead of the release pass. The start form lists neither case
+  under either setting: its binding file's `refusal_cases!` expands to nothing, and the start commit's
+  allocator holds no refusal.
 - Ahead of the first rename the block takes the three SHA-256 values it prints at its end, and ahead of each
   of its reads of the kind's two files it ends where `$kind/start-form.lock` or `$kind/closure.txt` is a link or no regular file,
   so a later build ends ahead of both renames where either is missing. It ends where a final name stands as
@@ -2157,5 +2160,10 @@ as no pair.
 - The `cell::` cases pass in both builds of the start checkout, and the listing of the ignored cases names
   eight: `commands::check`, `commands::fill`, `commands::owner`, `commands::start`, `commands::stop`,
   `measure::built_at_the_shipped_tick`, `measure::measure` and `merge::merge`. A later tree's ignored listing
-  may hold cases the start form lacks. The test files of `cell/` name the binding file's
+  may hold cases the start form lacks. This tree builds the commands
+  of `cell/` in the library's executable and every case of `cell/`, the commands among them, in `cell_unit`,
+  so the later block runs the `cell::` cases with `--test cell_unit` in both builds, and its `--lib` builds
+  give the executables it probes. The start tree has no such target and builds every case of
+  `cell/` in the library's executable, so the start block runs them with `--lib`.
+  The test files of `cell/` name the binding file's
   own items, so the same text runs over either form.
