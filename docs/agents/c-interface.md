@@ -84,6 +84,8 @@ Outcomes and wire statuses are two sets of numbers. The header states all thirte
 
 A null pointer beside a count or a length of zero is the empty list or path, which the hosted client's own checks then refuse by their field. The boundary judges no value of the configuration: it refuses with `KESTRIKE_REFUSED` only what no configuration can be formed from, and every bound is the hosted client's, returned as its field's number. The library reads the record, its lists, its paths and its credential inside the call and keeps no pointer of them.
 
+The header states four numbers of a client's fetch ladder: the least `fetch_retry_us` and `fetch_attempts` a start takes, `KESTRIKE_FETCH_RETRY_US_MIN` and `KESTRIKE_FETCH_ATTEMPTS_MIN`, and the two a product ships, `KESTRIKE_FETCH_RETRY_US_DEFAULT` and `KESTRIKE_FETCH_ATTEMPTS_DEFAULT`. The engine stays their owner: the crate's `header` target holds each equal to the engine's constant, and the first program writes the two shipped ones.
+
 Three rulings on the specification bind the record in words:
 
 - The credential: "The C interface's brief maps the credential to the same 32 bytes; its value and meaning do not change." It is no object key.

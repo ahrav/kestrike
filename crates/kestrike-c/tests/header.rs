@@ -12,6 +12,8 @@
 //! this crate's root: every exported item is one call of the boundary's
 //! guard around the boundary function of its own name with its own
 //! parameters, and the exported names are the ones the header declares. The
+//! ladder case holds the four numbers of the fetch ladder that the header
+//! states to the engine's own constants. The
 //! control case plants a defect for each check and shows that it then
 //! fails.
 //!
@@ -24,6 +26,8 @@ mod shipped;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+
+use kestrike::net::FetchConfig;
 
 /// The two languages the header is valid as: the host's compiler for each,
 /// and the words that select the language and its standard.
@@ -124,6 +128,33 @@ fn agreed(printed: &str, lines: &[&str]) -> Result<(), String> {
     }
 }
 
+/// The fetch ladder's four numbers as the header names them, each beside the
+/// engine's own constant, which stays its one owner.
+const LADDER: [(&str, u64); 4] = [
+    ("KESTRIKE_FETCH_RETRY_US_MIN", FetchConfig::MIN_RETRY_US),
+    (
+        "KESTRIKE_FETCH_RETRY_US_DEFAULT",
+        FetchConfig::DEFAULT_RETRY_US,
+    ),
+    (
+        "KESTRIKE_FETCH_ATTEMPTS_MIN",
+        FetchConfig::MIN_ATTEMPTS as u64,
+    ),
+    (
+        "KESTRIKE_FETCH_ATTEMPTS_DEFAULT",
+        FetchConfig::DEFAULT_ATTEMPTS as u64,
+    ),
+];
+
+/// The number `header` states for the constant `name`: what stands behind
+/// `#define <name> ` on the constant's own line. None where the header holds
+/// no such line or the line states no number.
+fn stated(header: &str, name: &str) -> Option<u64> {
+    let opening = format!("#define {name} ");
+    let line = header.lines().find(|line| line.starts_with(&opening))?;
+    line[opening.len()..].trim().parse().ok()
+}
+
 /// The calls `header` declares: each name that opens with `kestrike_` and
 /// stands ahead of a parenthesis, outside the header's comments, sorted.
 fn declared(header: &str) -> Vec<String> {
@@ -197,7 +228,8 @@ mod interface {
     use std::fs;
 
     use super::{
-        FIRST, LANGUAGES, LINES, agreed, compiled, declared, exported, include, probe, shipped,
+        FIRST, LADDER, LANGUAGES, LINES, agreed, compiled, declared, exported, include, probe,
+        shipped, stated,
     };
 
     /// The crate's root, as the build compiles it.
@@ -253,6 +285,18 @@ mod interface {
         assert_eq!(exported(ROOT), Ok(calls));
     }
 
+    /// The fetch ladder's four numbers in the header are the engine's own
+    /// constants: the least retry time and resend count a start takes, and
+    /// the two a product ships. A header that states another number than
+    /// the engine holds fails here, so the engine stays the numbers' owner.
+    #[test]
+    fn the_header_s_fetch_ladder_numbers_are_the_engine_s_own() {
+        let header = fs::read_to_string(include().join("kestrike.h")).expect("the header");
+        for (name, engine) in LADDER {
+            assert_eq!(stated(&header, name), Some(engine), "{name}");
+        }
+    }
+
     /// Each check fails on its planted defect. A header with a member named
     /// by a C++ keyword is refused as C++ and taken as C; one with a C++
     /// namespace is refused as C and taken as C++; one with an array of no
@@ -264,7 +308,9 @@ mod interface {
     /// is not `unsafe` calls unguarded, calls inside an `unsafe` block,
     /// calls a function of another name or passes its parameters in another
     /// order. A root with one export more than the header declares gives
-    /// another list of names.
+    /// another list of names. A header whose constant of the fetch ladder is
+    /// another number reads as that number, and one without the constant
+    /// reads as none.
     #[test]
     fn control_each_check_fails_on_its_planted_defect() {
         let header = fs::read_to_string(include().join("kestrike.h")).expect("the header");
@@ -339,5 +385,12 @@ mod interface {
         let exports = exported(&more).expect("the planted export is of the closed form");
         assert!(exports.contains(&"kestrike_planted".to_owned()));
         assert_ne!(exports, declared(&header));
+
+        let (name, engine) = LADDER[1];
+        let own = format!("#define {name} {engine}");
+        assert!(header.contains(&own), "the header states `{own}`");
+        let other = header.replacen(&own, &format!("#define {name} {}", engine + 1), 1);
+        assert_eq!(stated(&other, name), Some(engine + 1));
+        assert_eq!(stated(&header.replacen(&own, "", 1), name), None);
     }
 }

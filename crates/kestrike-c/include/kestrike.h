@@ -293,6 +293,21 @@ typedef struct kestrike_peer {
 } kestrike_peer;
 
 /*
+ * The fetch ladder of a client: a request with no answer is sent again
+ * behind `fetch_retry_us`, a wait that doubles up to three times, and ends
+ * behind `fetch_attempts` resends in a row with no answer. The four numbers
+ * below are the engine's own, stated here for a caller's record.
+ */
+/* The least `fetch_retry_us` a start takes, in microseconds. */
+#define KESTRIKE_FETCH_RETRY_US_MIN 1000
+/* The `fetch_retry_us` a product ships, in microseconds. */
+#define KESTRIKE_FETCH_RETRY_US_DEFAULT 3000
+/* The least `fetch_attempts` a start takes. */
+#define KESTRIKE_FETCH_ATTEMPTS_MIN 3
+/* The `fetch_attempts` a product ships. */
+#define KESTRIKE_FETCH_ATTEMPTS_DEFAULT 30
+
+/*
  * The engine's client configuration for one peer. `batch` is 1 through 64
  * and at most the configuration's `reserve`.
  */
