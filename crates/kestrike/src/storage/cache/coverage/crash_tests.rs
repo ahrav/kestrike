@@ -1117,7 +1117,8 @@ fn a_page_reply_applies_only_to_the_request_its_fencing_awaits() {
 
 /// A re-read of a fenced page that shows a fence below the tenure's session at a higher version is a store
 /// regression: on a client that holds no mark of the page, the step withdraws with a regression, adopts nothing and
-/// acknowledges nothing. The page planted here is valid in every other respect.
+/// acknowledges nothing. The page planted here is valid in every other respect. Behind a size rejection, on the
+/// re-read ahead of the saturated write, the same page answers the same regression.
 #[test]
 fn a_reread_below_the_tenures_fence_withdraws_as_a_regression() {
     let store = seeded();
@@ -1149,6 +1150,8 @@ fn a_reread_below_the_tenures_fence_withdraws_as_a_regression() {
     );
     assert_eq!(fencing.known(0), known.as_ref());
     assert!(fencing.coverage().is_none(), "the regression latches");
+    let limit = Some(page_len(0));
+    reread_of_a_planted_page_withdraws("rejected", &record(), limit, lower, regressed());
 }
 
 /// The re-read behind a coverage write that failed its condition refuses a page that reads saturated and holds
@@ -1185,7 +1188,8 @@ fn regressed() -> Withdraw {
 /// saturated write; with none the write fails its condition and re-reads. The write answers `Err(answer)`, whole. The
 /// page's known value, the stored page and both pages' commit counts are as they were, the fencing answers no
 /// coverage, its held coverage equals that of a fencing which holds the write's own entry alone, the client that read
-/// is not withdrawn, and a write on page 1 returns the same answer, latched.
+/// is not withdrawn, and a write on page 1 returns the same answer, latched. In the two calls the store receives two
+/// requests for page 0, the coverage write and its re-read, and none for page 1.
 fn reread_of_a_planted_page_withdraws(
     row: &str,
     record: &ShardRecord,
@@ -1211,7 +1215,9 @@ fn reread_of_a_planted_page_withdraws(
     if let Some(limit) = limit {
         store.0.borrow_mut().limit = limit;
     }
+    let requests = |at| store.0.borrow().requests(&Key::Page(shard(), at));
     let before = [commits(&store, 0), commits(&store, 1)];
+    let received = [requests(0), requests(1)];
     let covered = entry(0, 5, 9);
     let mut lane = process(&store, &MemLog::default());
     assert_eq!(
@@ -1240,6 +1246,11 @@ fn reread_of_a_planted_page_withdraws(
         before,
         "{row}: no page is written"
     );
+    assert_eq!(
+        [requests(0), requests(1)],
+        [received[0] + 2, received[1]],
+        "{row}: the store received the coverage write and its re-read alone"
+    );
 }
 
 /// A re-read of a fenced page one fence below the tenure's session is a store regression where the page's encoding
@@ -1263,13 +1274,17 @@ fn a_reread_of_an_oversized_page_below_the_fence_withdraws_as_a_regression() {
 }
 
 /// A re-read of a fenced page one fence below the tenure's session is a store regression where the page's entry
-/// bytes do not decode (row one) and where its one entry names a key of another page (row two): the fence is tested
-/// ahead of the form check.
+/// bytes do not decode (row one), where its one entry names a key of another page (row two) and where its one entry
+/// holds an interval whose low bound is above its high bound (row three): the fence is tested ahead of the form check.
 #[test]
 fn a_reread_of_an_undecodable_or_misplaced_page_below_the_fence_withdraws_as_a_regression() {
+    let mut inverted = super::encode_entries(&[entry(0, 1, 1)]);
+    inverted[32] = 2;
+    assert_eq!(decode_entries(&inverted), None);
     for (row, entries) in [
         ("undecodable", vec![0; 47]),
         ("misplaced", super::encode_entries(&[entry(1, 1, 1)])),
+        ("inverted", inverted),
     ] {
         let planted = CoveragePage {
             fence: below(),
