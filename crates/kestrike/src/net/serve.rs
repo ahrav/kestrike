@@ -13,7 +13,7 @@
 //! - Each poll stages one batch, and the caller reports its sent prefix. A data round visits the ready requests in table-slot order from its cursor and sends up to [`DATA_BURST`] frames of each visited request before it moves on. Visits throttled by the shaper or partly covered by the sent prefix keep their sent-frame count across polls, so the per-visit limit holds across polls. A visit the pacer stops before it stages a frame leaves the cursor where the visit found it. Unsent frames regain their pre-staging state, pacing tokens and shaper bytes. Reply and data rounds resume at their earliest unsent frames, and a round the shaper throttles resumes at the throttled source. A COMPLETE in the sent prefix ends its request.
 //! - An ACK that names another manifest, lowers the base or the grant, acknowledges an unsent fragment, or grants more than the window above its base changes nothing.
 //! - An ACK's receipt mask names the fragments the client holds above its base; the fragments below the highest held one that the mask leaves out are holes, and the core queues them for resending ahead of new fragments, at most once per guard interval per request, so one lost fragment costs about a round trip instead of a retry interval; the guard is [`HOLE_GUARD_US`] before a request's first round and before the first round after its receipt base advances, and doubles with each further round while the base stands, up to [`HOLE_GUARD_DOUBLINGS`] times, so a request whose holes lie on a flow that delivers nothing resends into that flow at lengthening intervals; a hole round never names an unsent fragment, and a mask that does is stale. Retries restart from the receipt base after a wait without progress that starts at `retry_us` and doubles with each retry since the request's last progress, up to [`RETRY_DOUBLINGS`](super::RETRY_DOUBLINGS) times, at most `attempts` times, and clear the queued holes; the deadline and attempt exhaustion end the request with one ERROR. A duplicate GET with the same fingerprint and session tightens the deadline and requeues the unacknowledged work of the live request and its one read, or replays the cached terminal; a duplicate from the same session with another fingerprint is refused `ConflictingRequest`, and one from another session is refused `SessionMismatch` while the request is live and dropped with no reply once it ended.
-//! - A request's frames carry its hop, the count of its resend rounds: a retry from the base, the round a duplicate GET starts and a hole round each add one, and receipt progress leaves it where it stands. The caller hands the hop to its transport with the frame, and a transport with several flows to a peer sends the frame that many flows past the one its header selects, so a round repeats nothing into the flow that carried the sends it repeats, and the frames behind a round stay on the flow the round moved to. A replay of a retained COMPLETE or ERROR carries the low byte of the session sequence of the GET or ACK that drew it, so the replays that a client's resends draw leave on changing flows, and every other reply carries none.
+//! - A request's DATA fragments carry its hop, the count of its resend rounds: a retry from the base, the round a duplicate GET starts and a hole round each add one, and receipt progress leaves it where it stands. Its START, COMPLETE and ERROR carry its control hop, which counts the retries and the duplicates' rounds made while no ACK had answered its START: once an ACK shows that the START arrived, the flow of those frames carries, and a later round moves the fragments alone. The caller hands the hop to its transport with the frame, and a transport with several flows to a peer sends the frame that many flows past the one its header selects, so a round repeats nothing into the flow that carried the sends it repeats, and the frames behind a round stay on the flow the round moved to. A replay of a retained COMPLETE or ERROR carries the low byte of the session sequence of the GET or ACK that drew it, so the replays that a client's resends draw leave on changing flows, and every other reply carries none.
 //! - A logical end stops every send except a queued ERROR at once and drops every retained chunk no device reads. The request keeps its table slot and peer share, draining, until three conditions hold together: its ERROR, if any, was sent or cleared by a matching CANCEL or the session's retirement; every device reference to its chunks returned; and the caller's drain predicate proves its read drained.
 //! - GET, ACK and CANCEL name a peer's wire ID, which the namespace resolves. [`GetOutcome::Read`] returns the namespace's table handle for subsequent read events and drain checks.
 //! - A PARKED answer is a reply-ring entry that names its GET frame's wire request, key and session and no record. [`ServeCore::queue_parked`] queues one when its caller took a GET frame for a request it holds parked, unless the peer's ring still queues that request's answer, which then answers the frame too: a ring queues one answer at most for a request. The core starts none on a timer. It stages as every reply does, under its peer's pacer and the egress shaper, and binds no manifest: sending it, dropping it at a full ring with the count, or emptying it at a matching CANCEL, at the request's end or wake or at the session's retirement changes no request.
@@ -176,7 +176,7 @@ pub struct GetRow {
 pub struct Out<'c, 'a> {
     pub peer: PeerId,
     pub epoch: u64,
-    /// The frame's hop, which the caller hands its transport with the datagram: its request's count of resend rounds, or its replay's draw, and zero for every other frame.
+    /// The frame's hop, which the caller hands its transport with the datagram: its request's hop for a DATA fragment, the request's control hop for its START, COMPLETE or ERROR, a replay's draw, and zero for every other frame.
     pub hop: u8,
     pub header: Header,
     pub payload: [Payload<'c, 'a>; MAX_PAYLOAD_SLICES],
@@ -336,8 +336,10 @@ pub struct Serve<C> {
     error_due: Option<Status>,
     progress_us: u64,
     attempts: u32,
-    /// Resend rounds the request has made: its retries from the base, the rounds its client's duplicate GETs started and its hole rounds. Every frame of the request leaves this many flows past the one its header selects, and the count wraps.
+    /// Resend rounds the request has made: its retries from the base, the rounds its client's duplicate GETs started and its hole rounds. Every DATA fragment of the request leaves this many flows past the one its header selects, and the count wraps.
     hop: u8,
+    /// Resend rounds the request made while no ACK had answered its START: its START, COMPLETE and ERROR leave this many flows past the one their header selects. A round behind an acknowledged START leaves it, since that ACK shows the flow of those frames carries, so a stripe's lost flow moves the fragments and leaves the COMPLETE where the START arrived.
+    control_hop: u8,
     ended: bool,
     /// The request is outside any wait on receipt and its due time bounds only its deadline, so the next wait it starts arms its retry.
     disarmed: bool,
@@ -994,6 +996,7 @@ impl ServeCore {
                 progress_us: now_us,
                 attempts: 0,
                 hop: 0,
+                control_hop: 0,
                 ended: false,
                 disarmed: false,
             })
@@ -1071,6 +1074,7 @@ impl ServeCore {
             serve.start_due |= !serve.start_acked && serve.manifest.is_some();
             serve.resend = serve.base;
             serve.hop = serve.hop.wrapping_add(1);
+            serve.control_hop = (serve.control_hop).wrapping_add(u8::from(!serve.start_acked));
             let deadline_us = serve.deadline_us;
             self.arm(table, deadline_us);
             self.mark(table);
@@ -1811,6 +1815,7 @@ impl ServeCore {
                 serve.resend = serve.base;
                 serve.holes = 0;
                 serve.hop = serve.hop.wrapping_add(1);
+                serve.control_hop = (serve.control_hop).wrapping_add(u8::from(!serve.start_acked));
                 self.report.retries += 1;
             }
             // A request waiting on nothing keeps its retry from its last progress in the due time until that passes, then disarms.
@@ -2728,15 +2733,15 @@ fn frame<'c, 'a, C: Retained<'a>, F>(
             .serve(id)
             .and_then(|serve| serve.manifest.map(|manifest| (serve, manifest)))
     };
-    // A request's frame leaves with its request's hop and a reply with its own.
+    // A request's fragment leaves with its request's hop, its START, COMPLETE or ERROR with the request's control hop, and a reply with its own.
     let hop = match staged.source {
         Source::Reply(at) => {
             (replies.get(at as usize).copied().flatten()).map_or(0, |reply| reply.hop)
         }
-        Source::Start(id)
-        | Source::Complete(id)
-        | Source::Error(id, _)
-        | Source::Data { id, .. } => requests.serve(id).map_or(0, |serve| serve.hop),
+        Source::Start(id) | Source::Complete(id) | Source::Error(id, _) => {
+            requests.serve(id).map_or(0, |serve| serve.control_hop)
+        }
+        Source::Data { id, .. } => requests.serve(id).map_or(0, |serve| serve.hop),
     };
     let (header, payload, body_crc, digest) = match staged.source {
         Source::Reply(at) => {

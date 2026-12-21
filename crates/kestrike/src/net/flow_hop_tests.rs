@@ -6,8 +6,9 @@
 //! reads it only where a case loses a flow ([`Net::lose_flow`]).
 //!
 //! - On the owner, a request's first frames carry no hop; a retry from the base, a duplicate GET of the live
-//!   request and a hole round each move every later frame of the request one hop further, and a replay of a
-//!   retained COMPLETE leaves with the low byte of the sequence of the frame that drew it.
+//!   request and a hole round each move the request's later fragments one hop further, and its START and COMPLETE
+//!   with them only while no ACK has answered the START; a replay of a retained COMPLETE leaves with the low byte
+//!   of the sequence of the frame that drew it.
 //! - On the client, a GET's first frame carries no hop and a retry behind a GET that led its datagram one more; a
 //!   GET that left packed behind another request's GET keeps its hop at its retry, since its datagram rode that
 //!   request's flow.
@@ -101,8 +102,9 @@ fn each_retry_of_an_owner_leaves_one_hop_further() {
     }
 }
 
-/// A duplicate GET of a live request starts a round from the base one hop further, and an ACK's progress leaves
-/// the hop where the round put it.
+/// A duplicate GET of a live request whose START no ACK has answered starts a round from the base one hop
+/// further, START and fragments alike, and the COMPLETE behind the round's ACK leaves where the round put the
+/// START.
 #[test]
 fn a_duplicate_get_moves_its_live_request_one_hop_further() {
     let (mut core, request, manifest) = serving();
@@ -124,7 +126,8 @@ fn a_duplicate_get_moves_its_live_request_one_hop_further() {
     );
 }
 
-/// A hole round moves its request one hop further: the hole's resend leaves with hop 1.
+/// A hole round moves its request's fragments one hop further: the hole's resend leaves with hop 1. The mask's
+/// ACK answered the START, so the COMPLETE keeps the flow the START arrived on.
 #[test]
 fn a_hole_round_moves_its_request_one_hop_further() {
     let (mut core, request, manifest) = serving();
@@ -139,6 +142,44 @@ fn a_hole_round_moves_its_request_one_hop_further() {
         owner_poll(&mut core, 600),
         [(Kind::Data, 0, 1)],
         "the hole round resends the base's fragment alone, one hop further"
+    );
+    core.ack(session(4), &ack(&request, &manifest, 4, 8), 700);
+    assert_eq!(
+        owner_poll(&mut core, 700),
+        [(Kind::Complete, 4, 0)],
+        "the COMPLETE leaves with no hop"
+    );
+}
+
+/// A retry behind an acknowledged START moves the fragments one hop further and leaves the COMPLETE with none:
+/// the ACK showed that the flow of the START carries, so a stripe's lost flow does not move the COMPLETE off it.
+#[test]
+fn a_retry_behind_an_acknowledged_start_moves_the_fragments_alone() {
+    let (mut core, request, manifest) = serving();
+    assert_eq!(owner_poll(&mut core, 0), FIRST, "the first sends");
+    // The client holds the START and no fragment: its ACK names the base it had and the grant it gave.
+    core.ack(session(4), &ack(&request, &manifest, 0, 4), 100);
+    assert_eq!(
+        owner_poll(&mut core, 100),
+        [],
+        "an ACK of the START alone draws no frame"
+    );
+    core.tick(100 + R);
+    assert_eq!(
+        owner_poll(&mut core, 100 + R),
+        [
+            (Kind::Data, 0, 1),
+            (Kind::Data, 1, 1),
+            (Kind::Data, 2, 1),
+            (Kind::Data, 3, 1)
+        ],
+        "the retry one interval behind the ACK resends the fragments one hop further and no START"
+    );
+    core.ack(session(4), &ack(&request, &manifest, 4, 8), 200 + R);
+    assert_eq!(
+        owner_poll(&mut core, 200 + R),
+        [(Kind::Complete, 4, 0)],
+        "the COMPLETE leaves with no hop"
     );
 }
 
