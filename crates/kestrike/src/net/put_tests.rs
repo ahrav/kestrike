@@ -11220,9 +11220,11 @@ fn a_kept_invalidated_outlives_each_drop_of_the_held_entries_and_leaves_with_its
                 let polls = scene.turn - start;
                 let early = invalidated(&mut scene).len() as u64;
                 assert!(
-                    early <= polls && polls < 6,
-                    "{cause}: answers were still kept"
+                    early <= polls,
+                    "{cause}: one INVALIDATED a poll at the most"
                 );
+                // Seven answers are kept, and each poll takes one at the most, the poll below among them.
+                assert!(polls + 1 < 7, "{cause}: answers were still kept");
                 scene.turns(1);
                 assert_eq!(scene.owner.kept_invalidated(), [], "{cause}");
                 scene.turns(3);
@@ -11287,34 +11289,54 @@ fn a_kept_invalidated_waits_on_its_own_peer_s_ring_and_leaves_with_its_own_peer_
     });
 }
 
-/// A pair still held when its asker's session is replaced leaves no kept answer. Two INVALIDATEs of peer 1 stand held at a reply ring of one while peer 1 opens a new session; the page write then acknowledges both. The ring takes the first INVALIDATED, which the send round discards by its ended epoch, and the owner keeps none for the second, which the full ring refuses: no answer of the ended session holds a place, and no INVALIDATED reaches the new session.
+/// A pair still held when its asker's session ends leaves no kept answer, at reply rings of one. Two INVALIDATEs of each peer stand held, peer 0's first, while peer 1's session is replaced, or while every session ends with no successor; one page write then acknowledges the four and no pair stays held. A ring takes each peer's first INVALIDATED, and the send round discards those of an ended session by their epoch. Of the two refused answers the owner keeps peer 0's alone where peer 0's session is active, and none where every session ended: no answer of an ended session holds a place, and no INVALIDATED reaches peer 1's new session.
 #[test]
-fn an_invalidated_of_a_session_replaced_while_its_pair_was_held_is_not_kept() {
-    use super::owner_drain_tests::{invalidated, wire_invalidate};
+fn an_invalidated_of_a_session_that_ended_while_its_pair_was_held_is_not_kept() {
+    use super::owner_drain_tests::invalidated;
     use crate::storage::page_coverage::page_of;
     use crate::storage::store_tests::record;
-    scene_with(RING_OF_ONE, &PRINCIPALS, |mut scene| {
-        let store = crate::storage::store_tests::seeded_under(scene.owner.tenure());
-        let (fencing, mut client) = fenced_coverage(&store, scene.owner.tenure());
-        scene.owner.install_coverage(fencing).unwrap();
-        let pages = record().pages;
-        let names = (1..=u8::MAX).filter(|&n| page_of(&key(n), pages) == 0);
-        for (slot, name) in (1..=2).zip(names) {
-            wire_invalidate(&mut scene, slot, name);
-        }
-        scene.reopen(1);
-        assert_eq!(scene.owner.held_invalidations(), 2, "held across it");
-        let mut acknowledged = Vec::new();
-        scene
-            .owner
-            .cover_pending(&mut client, &mut acknowledged, 0)
-            .unwrap();
-        assert_eq!(acknowledged.len(), 2, "one page write covers both");
-        assert_eq!(scene.owner.kept_invalidated(), [], "none is kept");
-        scene.turns(4);
-        let sent = invalidated(&mut scene);
-        assert_eq!(sent, Vec::<u64>::new(), "none reaches the new session");
-    });
+    for replaced in [true, false] {
+        scene_with(RING_OF_ONE, &PRINCIPALS, |mut scene| {
+            let store = crate::storage::store_tests::seeded_under(scene.owner.tenure());
+            let (fencing, mut client) = fenced_coverage(&store, scene.owner.tenure());
+            scene.owner.install_coverage(fencing).unwrap();
+            let pages = record().pages;
+            let names = (1..=u8::MAX).filter(|&n| page_of(&key(n), pages) == 0);
+            for (slot, name) in (1..=4).zip(names) {
+                let peer = usize::from(slot > 2);
+                let at = request(slot, 1);
+                let frame = scene.frame(peer, Kind::Invalidate, at, name, |header| {
+                    header.allocation = 3;
+                    header.offset = 5;
+                });
+                scene.inject(peer, &frame);
+                scene.turns(4);
+            }
+            if replaced {
+                scene.reopen(1);
+            } else {
+                scene.owner.end_sessions();
+            }
+            let mut acknowledged = Vec::new();
+            scene
+                .owner
+                .cover_pending(&mut client, &mut acknowledged, 0)
+                .unwrap();
+            assert_eq!(acknowledged.len(), 4, "one page write covers the four");
+            assert_eq!(scene.owner.held_invalidations(), 0, "replaced: {replaced}");
+            let kept = scene.owner.kept_invalidated().iter();
+            let kept: Vec<_> = kept.map(|(asker, _)| (asker.peer, asker.request)).collect();
+            let live: &[_] = if replaced {
+                &[(PeerId(0), request(2, 1))]
+            } else {
+                &[]
+            };
+            assert_eq!(kept, live, "replaced: {replaced}");
+            scene.turns(4);
+            let sent = invalidated(&mut scene);
+            assert_eq!(sent, Vec::<u64>::new(), "none reaches peer 1");
+        });
+    }
 }
 
 /// The planned exit's limit on an acknowledged INVALIDATE's answer. Sends toward peer 1 are blocked while the owner drains both stages, so its ring of one holds one INVALIDATED and the owner keeps two. A deadline's resume clears none of the three, and each is sent once sends resume. A planned withdrawal retires every peer: the kept answers leave with the one the ring took and had not sent, and none of the three is sent.

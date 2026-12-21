@@ -2691,7 +2691,7 @@
             "net::put_tests::an_invalidate_while_a_cold_bootstrap_loads_holds_its_entry_and_queues_its_pair",
             "net::put_tests::an_invalidate_while_a_warm_bootstrap_loads_refuses_contended_and_holds_nothing",
             "net::put_tests::an_invalidated_a_full_reply_ring_refuses_is_sent_behind_it_and_a_resend_is_acknowledged",
-            "net::put_tests::an_invalidated_of_a_session_replaced_while_its_pair_was_held_is_not_kept",
+            "net::put_tests::an_invalidated_of_a_session_that_ended_while_its_pair_was_held_is_not_kept",
             "net::put_tests::an_invalidation_during_writes_keeps_the_upload_unpublished",
             "net::put_tests::an_old_write_terminal_after_revocation_leaves_the_live_successor_intact",
             "net::put_tests::an_owner_answers_each_of_nine_invalidates_one_page_write_ends_at_a_ring_of_eight",
