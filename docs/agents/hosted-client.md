@@ -86,7 +86,7 @@ The stages the hosted start adds around the bring-up's own: `Thread`, where the 
 
 - A refused configuration's line opens with the field `field()` names and a colon, then states what the check refused and the bound it holds the field to.
 - A bound between two fields names both. `field()` names one, and the edit that corrects the refusal may be the other's: a batch above the reserve reads `clients.batch` and names `dataplane.reserve`; a ceiling below the opening time reads `backoff_ceiling_us` and names `clients.bootstrap_attempts` and `clients.bootstrap_retry_us`.
-- A bound that the engine, the request driver or the dataplane holds is stated with that module's own number.
+- Where a constant of the engine, the request driver or the dataplane states a bound's number, the line states that number. A bound that the native pool's or the port's own predicate holds, as a packet buffer's room, is named with no number.
 - The line holds the value the check read only where the refusal's kind carries it, as a fetch ladder's `found` and a budget's bytes. For every other kind the service's own configuration holds the value, and a service that builds its `Config` from several sources logs the value it passed beside the line.
 - A refused stage's line names the stage, its cause, and whether the release ran to its end or is held, with the stage it is held at.
 
@@ -253,7 +253,7 @@ A configuration meets `ring + batch <= reserve < receive count`. Here `ring` is 
 
 - **The right half** is refused as `Config` naming `dataplane.reserve`, ahead of any native step.
 - **The left half** is refused at the `Driver` stage, behind the reservation: the engine client reads the ring from the started port, and no field of `Config` states it. The native port asks for the largest power of two that is at most half the receive count, within the device's maximum, and the device may adjust the count.
-- **The refusal states the ring.** The engine client's refusal of its receive pool, `ClientError::Pool`, carries what its three bounds read: `data_cap` and `boxes`, `reserve`, `ring` and `batch`, and `data_room`. The start's line prints them behind the stage `Driver`, so a reserve below the ring plus the batch is corrected from the one refused start: the next start's `dataplane.reserve` is at least the `ring` and the `batch` it read, together.
+- **The refusal states the ring.** The engine client's refusal of its receive pool, `ClientError::Pool`, carries what its three bounds read: `data_cap` and `boxes`, `reserve`, `ring` and `batch`, and `data_room`. The start's line prints them behind the stage `Driver`, so a reserve below the ring plus the batch is corrected from the one refused start: the next start's `dataplane.reserve` is at least the `ring` and the `batch` it read, together. That holds while the receive pool's count stays as it was, since the port asks for its ring from that count; a start with another count reads its own ring.
 
 The request driver's cases run over a simulated link whose ring is the link's own. Of such a scene: "The link's default ring and the scene's poll schedule are inputs. Passing this scene establishes neither the reserve needed at a started native port nor how many polls fit before a reply on the pair."
 
