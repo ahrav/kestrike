@@ -199,7 +199,8 @@ fn a_line_whose_write_fails_is_dropped_and_counted_and_the_run_goes_on() {
 
 /// The console over standard error leaves SIGXFSZ blocked on the thread that ran it, so a write at the file-size
 /// limit fails as a write and is counted. The case runs the console on a thread of its own: the mask is that
-/// thread's alone and ends with it.
+/// thread's alone and ends with it. A thread starts with its creator's mask, and a runner may hand down one that
+/// blocks the signal, so the thread unblocks it ahead of its baseline.
 #[test]
 fn the_console_over_standard_error_leaves_the_file_size_signal_blocked_on_its_thread() {
     let blocked = || {
@@ -212,6 +213,12 @@ fn the_console_over_standard_error_leaves_the_file_size_signal_blocked_on_its_th
         }
     };
     let (before, ((), dropped), after) = std::thread::spawn(move || {
+        let signal = crate::net::serving::only(libc::SIGXFSZ);
+        // SAFETY: `signal` is an initialized set, a null old mask is valid, and the call changes the mask of this
+        // thread alone, which holds no pending signal.
+        let unblocked =
+            unsafe { libc::pthread_sigmask(libc::SIG_UNBLOCK, &signal, std::ptr::null_mut()) };
+        assert_eq!(unblocked, 0);
         let before = blocked();
         (before, on_stderr(&Started::now(), |_| {}), blocked())
     })
@@ -219,7 +226,7 @@ fn the_console_over_standard_error_leaves_the_file_size_signal_blocked_on_its_th
     .unwrap();
     assert!(
         !before,
-        "premise: a new thread starts with SIGXFSZ unblocked"
+        "premise: the thread unblocked SIGXFSZ ahead of the console"
     );
     assert!(after, "the console blocked SIGXFSZ on its thread");
     assert_eq!(dropped, 0, "a run that says nothing drops nothing");
