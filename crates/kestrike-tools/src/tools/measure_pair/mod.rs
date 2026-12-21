@@ -1,6 +1,7 @@
-//! `measure-pair lines --workload FILE --samples FILE [--samples-sha256 DIGEST] [--targets FILE]
-//! [--record FILE] [--member NAME=NUMBER]...` reads one samples file of the host pair into the
-//! `MEASURE` lines of its device kind, on standard output, with its notes on standard error.
+//! `measure-pair lines --workload FILE --samples FILE [--samples-sha256 DIGEST] [--plan FILE]
+//! [--targets FILE] [--record FILE] [--member NAME=NUMBER]...` reads one samples file of the
+//! host pair into the `MEASURE` lines of its device kind, on standard output, with its notes
+//! on standard error.
 //!
 //! The file's first line names its form. An object whose `form` is 2 is a measuring driver's
 //! file, which `driven` reads and `schedule` holds to the tape of the workload file and the
@@ -13,10 +14,19 @@
 //! weight has no request that its phase started or more than one in a thousand of one record
 //! size's ended otherwise; `rows` states both bounds. A throughput row also gives a note in
 //! its line's place where its phase's mean count of requests in flight is under 0.95 of the
-//! workload file's `concurrency`, and a driver's file whose header states `debug_assertions`
-//! as `true` gives one note and no line, beside a targets file as well; `rows` states both.
+//! workload file's `concurrency` or where the requests of its phase that ended otherwise held
+//! more than a twentieth of the phase's slot time, and a driver's file whose header states
+//! `debug_assertions` as `true` gives one note and no line, beside a targets file as well;
+//! `rows` states all three.
 //! A first line of any
 //! other shape is refused. The tool takes no word for the class of a run.
+//!
+//! Behind the notes of a driver's file that it takes, where the header states no debug build,
+//! the command prints on standard error the reading of `arrivals`, each line opened
+//! `measure-pair: observed: `: for each body size how its steady hits arrived, beside a
+//! request in flight, behind a short gap, idle or first, and how long its steady fills were
+//! first tried behind their misses' ends. The reading is an observation: no line, no note, no
+//! exit status and no record reads it.
 //!
 //! A latency is a sample's end less its intended send, a quantile the nearest rank
 //! `ceil(q * n)` of `measure::bounds` with the two ranks of its 95 percent interval as `low` and
@@ -31,14 +41,23 @@
 //! whose bytes have another SHA-256 is refused directly behind the read of the file, ahead of
 //! every refusal of its content, and creates no record. The digest is `measure::sha256`'s, the
 //! measuring programs' own, which gives the workload file's digest as well.
+//! With `--plan FILE` beside a driver's file the command builds the driver's plan again from the
+//! workload file's bytes and the header's `run` and refuses a plan file that differs from it,
+//! with the first line that differs named; the record then names the plan file's SHA-256 as
+//! `plan_sha256`, and a record without that member held no plan.
 //! With `--record FILE` the command creates one JSON object of the run's counts at `FILE`, which
 //! no line reads, and refuses an entry that stands there; `record` states its members, the
-//! SHA-256 of the samples file's bytes among them.
+//! SHA-256 of the samples file's bytes among them. The command's two functions that publish the
+//! record name constants and two calls of the crate `libc` by their paths, for the open of the
+//! record's directory, for the open of a file with no name in it and for the link of that
+//! file at the record's name there: they place the record's bytes and compute none of them.
 //!
 //! The tool runs on Linux, where the hit gate's module is built.
 
 pub const NAME: &str = "measure-pair";
 
+#[cfg(target_os = "linux")]
+mod arrivals;
 #[cfg(target_os = "linux")]
 mod command;
 #[cfg(target_os = "linux")]
