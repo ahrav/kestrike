@@ -266,7 +266,7 @@ three decimals rounded up; and for each part of the volume, under page_open and 
 readings of the statistics page as the file's page lines state them, the stamps, the sequence number, the
 counters and the bins of one that returned a page and failed with the reason in words of one that gave
 none, which a file that holds no page line states of every reading, and under page_look the case's look
-where the part holds one. The record holds the readings as the case took them: no difference of two, no
+where the part holds one. The record holds the page's readings as the case took them: no difference of two, no
 queue length and no age of a page. For each rate part of the wire the record holds the readings the
 regime's rule reads, the
 parts hit-1 and fill-1 as hit and fill: under counters the two snapshots as the file holds them, begin and

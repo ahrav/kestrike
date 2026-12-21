@@ -293,10 +293,11 @@ impl Sample {
     }
 }
 
-/// The allowance counters a port's read gives, and their names in the port's order: the counts of packets
-/// the host's network allowances queued or dropped, inbound and outbound bandwidth first. A raw wire case
-/// writes a port's counts in this order.
+/// The allowance counters a port's read gives: the counts of packets the host's network allowances queued
+/// or dropped.
 pub const COUNTERS: usize = 5;
+/// The counters' names in the port's order, inbound and outbound bandwidth first. A raw wire case writes a
+/// port's counts in this order.
 pub const COUNTER_NAMES: [&str; COUNTERS] = [
     "bw_in_allowance_exceeded",
     "bw_out_allowance_exceeded",

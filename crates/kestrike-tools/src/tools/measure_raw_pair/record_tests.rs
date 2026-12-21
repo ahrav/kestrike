@@ -576,7 +576,7 @@ fn readings(
 /// `hit`, the slower of the two hit parts, are the low and the high of the line `hit-throughput`. The caps are
 /// the hits' and the fills', and no part names a regime: the controls for their depth, and `hit` and `fill`
 /// for a count that did not rise and tenths that differ by more than a twentieth of their rate. The member
-/// `allowance` ends with the four values as given and each direction's cap, peak's term and threshold,
+/// `allowance` holds the four values as given and each direction's cap, peak's term and threshold,
 /// rounded down. The member `reference`, with the fixture's commit and patch set, follows `allowance` and
 /// closes the record.
 #[test]

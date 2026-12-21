@@ -40,7 +40,7 @@
 //! `command`, `ended` or `not ended`, whether the unanswered page command had ended by then. A part that
 //! began while that command stood unanswered may hold one command beside its rows that no row shows: the part
 //! whose open reading did not return or came out of sequence, and each part whose look reads `not ended`. The
-//! record holds the
+//! record holds the page's
 //! readings as the case took them and no difference of two: a pair stands around its part with the part's
 //! drain and not around a span of `saturation_s`, the page's queue length stands in no member, and a return's
 //! stamp is no age of the page. No part of the wire holds these members.
