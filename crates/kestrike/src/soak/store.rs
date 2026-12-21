@@ -83,7 +83,9 @@ use std::sync::Arc;
 use sha2::{Digest, Sha256};
 
 #[cfg(any(test, kestrike_lab))]
-use crate::bind::{AUTHORITY_NAME, REFUSAL_PREFIX, UNCONFIRMED_PREFIX, staged_record};
+use crate::bind::{
+    AUTHORITY_NAME, REFUSAL_PREFIX, STAGING_SUFFIX, UNCONFIRMED_PREFIX, staged_record,
+};
 use crate::bind::{
     Family, KeptStaging, Mappings, NvmeBinding, OwnerLock, Place, Unconfirmed, Unsynced,
     canonical_number, sweep_at,
@@ -92,6 +94,8 @@ use crate::failover::records::{Ancestry, Host, Namespace, Reach, ShardRecord, Vo
 use crate::failover::single_reach::SingleReachCheck;
 use crate::net::ownership::{Shard, ShardGeneration};
 use crate::storage::device::{Exclusion, Unattached, exclusion, unattached};
+#[cfg(any(test, kestrike_lab))]
+use crate::storage::store::LOAD_LIMIT;
 use crate::storage::store::{
     Client, FileLog, ITEM_LIMIT, Item, Key, Linked, Outcome, Refusal, Store, StoreError,
     Unavailable, Version, Watermark, WatermarkLog, Write,
@@ -1498,8 +1502,9 @@ fn local_record(name: &std::ffi::OsStr) -> bool {
 /// it did before the reset, and so is one that does not load; either stands until the reset's end. One that
 /// loads and holds no mark keeps no refusal of its own: the next open takes such a store for a first run,
 /// before the reset and behind a cut of it alike, where it refused the store for no other entry. A refusal
-/// that rests on another entry, a second name of the watermark's file or a first coverage page the create
-/// of the shard refuses, is none this order keeps, since it removes that entry ahead of the watermark: over
+/// that rests on another entry, a second name of the watermark's file, a staging entry of the watermark's
+/// that the open's sweep keeps or a first coverage page the create of the shard refuses, is none this order
+/// keeps, since it removes that entry ahead of the watermark: over
 /// such a store [`emptied`] refuses the plan ahead of its first removal ([`unguarded`]). Where
 /// neither name resolves, no entry guards anything and the entries keep the order they were listed in. Every
 /// other entry goes between the first and the last, a file under another ASCII case of either name among
@@ -1562,10 +1567,12 @@ fn reset_order(
 /// The refusal of a reset's plan over a store with no shard record, ahead of its first removal. With no
 /// shard record the store's last entry is the watermark, which stands until the local records are gone and
 /// so keeps every refusal of the next open that rests on the watermark's own file: one that holds the
-/// absent shard's mark, and one that does not load. Two refusals of the next open rest on another entry,
+/// absent shard's mark, and one that does not load. Three refusals of the next open rest on another entry,
 /// which the plan removes ahead of the local records or among them: a second name of the watermark's file,
 /// in the store directory or under a local record's name, for which the client refuses to open over the
-/// watermark; and a first coverage page that the session's create of the shard refuses, which is one the
+/// watermark; a staging entry of the watermark's that the sweep of that open keeps ([`staging_kept`]), for
+/// which the open refuses ahead of its load of the log; and a first coverage page that the session's create
+/// of the shard refuses, which is one the
 /// store does not load, its owner, its mode and its link count among what the load reads, or one that is
 /// not empty at its first version. A reset that stopped behind the removal of such an entry would leave a
 /// store that the next open takes for a first run, beside the local records the reset had not reached. So
@@ -1575,10 +1582,18 @@ fn reset_order(
 ///   an entry of `stored`, the store directory's listed names with the device and inode of each, other than
 ///   the one under the watermark's exact name, or one of `recorded`, the local records with theirs;
 /// - or the watermark keeps no refusal of its own, since none stands or the one that stands has no name
-///   beside its own, loads and holds no mark of the shard, and the first coverage page is one the create
+///   beside its own and holds no mark of the shard where it loads, and an entry of `stored` is a staging
+///   entry of the watermark's that the open's sweep keeps, or the first coverage page is one the create
 ///   refuses.
 ///
-/// The look reads and writes nothing: it seeds no watermark, runs no open of a client and creates or bumps
+/// The watermark is read by the log's own load, which sweeps no staging entry: the look unlinks nothing,
+/// and a refusal of a staging entry is none of the watermark's file. A watermark does not load, as a refusal
+/// of its own file, where that load returns `InvalidData`, the kind that states what the file is and holds;
+/// the lookup of the user the log runs as returns no such kind. Any other error of the load states nothing
+/// that lasts of the file, so it keeps no plan, and the look goes on as over a watermark that keeps no
+/// refusal of its own.
+///
+/// The look writes nothing: it seeds no watermark, runs no open of a client and creates or bumps
 /// no record. The page is judged as the store's load and the client's check of a page it finds judge it,
 /// through `store`; `watermark` is the device and inode the watermark's name resolved to.
 ///
@@ -1611,19 +1626,27 @@ fn unguarded(
         ));
     }
     let shard = Shard::new(SHARD).expect("nonzero shard");
+    // What the log's own load makes of the watermark's file, with no sweep of the staging entries beside it.
+    let loaded =
+        watermark.map(|_| FileLog::new(store.dir.at("watermark")).and_then(|log| log.load()));
     // Whether the watermark's own file keeps a refusal to the reset's end: a name of it outside what the
-    // plan removes, a file that does not load, or the absent shard's mark.
-    let kept = watermark.is_some_and(|_| {
+    // plan removes, the absent shard's mark, or a file the load refuses for what it is and holds.
+    let kept = loaded.as_ref().is_some_and(|loaded| {
         let linked = std::fs::symlink_metadata(store.dir.at("watermark"));
-        let loaded = HeldLog::in_dir(&store.dir).and_then(|log| log.load());
         linked.is_ok_and(|watermark| watermark.nlink() > 1)
             || match loaded {
                 Ok(mark) => mark.shard_mark(shard).is_some(),
-                Err(error) => error.kind() != io::ErrorKind::NotFound,
+                Err(error) => error.kind() == io::ErrorKind::InvalidData,
             }
     });
     if kept {
         return Ok(());
+    }
+    let loads = matches!(loaded, Some(Ok(_)));
+    if let Some(name) = (stored.0.iter()).find(|name| staging_kept(store, name, loads)) {
+        return Err(format!(
+            "soak store: with no shard record the next open refuses this store for the staging entry {name:?} of its watermark, which the sweep of that open keeps; {stopped}: remove that entry, with no owner started over the store meanwhile, and run the reset again"
+        ));
     }
     let path = store.path(&Key::Page(shard, 0));
     let refused = match store.load(&path) {
@@ -1642,6 +1665,36 @@ fn unguarded(
     Err(format!(
         "soak store: with no shard record the next open refuses this store for its first coverage page {name:?}, which the create of the shard does not take ({refused}); {stopped}: remove that page, with no owner started over the store meanwhile, and run the reset again"
     ))
+}
+
+/// Whether `name`, an entry of the store directory, is a staging entry of the watermark's that the sweep of
+/// the next open keeps ([`FileLog::swept`]), for which that open refuses the store ahead of its load of the
+/// log ([`HeldLog::in_dir`]). `loads` is whether the log's load returned a watermark at this look. The look
+/// opens the entry for reading alone: it unlinks nothing and syncs nothing.
+///
+/// The sweep removes the entry under the log's exact staging name that is a file of the sweep's user with
+/// one link, no longer than the longest log file, and that is empty, a watermark with no mark, or a
+/// watermark with marks beside a log that loads. It keeps every other entry whose name reads as a staging
+/// name of the log's, another spelling of it among them. The look holds the entry's user to the user of the
+/// store's records and counts an entry it cannot read as kept, so where it differs from the sweep it refuses
+/// a plan and passes none the sweep's rule refuses.
+#[cfg(any(test, kestrike_lab))]
+fn staging_kept(store: &LocalStore, name: &str, loads: bool) -> bool {
+    let log = |record: &[u8]| record.eq_ignore_ascii_case(b"watermark");
+    if !staged_record(name.as_bytes()).is_some_and(log) {
+        return false;
+    }
+    if name.strip_suffix(STAGING_SUFFIX) != Some("watermark") {
+        return true;
+    }
+    let own = |entry: &std::fs::Metadata| entry.nlink() == 1 && entry.uid() == store.owner;
+    let read = crate::bind::HeldDirectory::regular_at(&store.dir.at(name), false)
+        .and_then(|file| Mappings::read_opened(&file, LOAD_LIMIT, own));
+    let Ok(bytes) = read else { return true };
+    match Watermark::decode(&bytes) {
+        Ok(staged) => staged != Watermark::default() && !loads,
+        Err(_) => !bytes.is_empty(),
+    }
 }
 
 /// Empties the volume's records under the locked state directory, for the start of a lab cycle. In order,
@@ -1664,7 +1717,8 @@ fn unguarded(
 /// behind every cut. One that loads and holds no mark, or a store with no watermark, keeps no refusal of
 /// its own: the next open takes such a store for a first run, before the reset and behind a cut of it alike,
 /// where it refused the store for no other entry. Where it refused the store for another entry, a second
-/// name of the watermark's file in the store directory or among the local records, or a first coverage
+/// name of the watermark's file in the store directory or among the local records, a staging entry of the
+/// watermark's that the open's sweep keeps, or a first coverage
 /// page that the create of the shard refuses, the reset's order would remove that entry ahead of the
 /// local records or among them, and a reset that stopped behind it would leave a store the open takes for
 /// a first run beside the local records it had not reached: over such a store the reset reads, ahead of its

@@ -1086,7 +1086,7 @@ fn private(meta: &std::fs::Metadata, owner: u32) -> bool {
 #[cfg(test)]
 thread_local! {
     /// The errno a case scripts for the next lookup of the user the log runs as, which fails with it.
-    static OWNER_ERRNO: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
+    pub(crate) static OWNER_ERRNO: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
 }
 
 /// The user the log runs as, the owner of `/proc/self`, which [`private`] holds a log file's owner to.

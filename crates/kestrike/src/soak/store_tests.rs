@@ -4093,6 +4093,157 @@ fn a_reset_over_a_first_run_s_empty_page_and_no_shard_record_goes_on_and_the_ope
     remove(&state);
 }
 
+/// An unmarked format 3 watermark of sixty-four slots, the fewest a file holds, as the decision on the format
+/// states its bytes: the 128-byte header, format 2's with version 3 and 64 zero bytes behind it, and free
+/// slots of 128 bytes, each the marker, zeros to byte 116 and the leading 12 bytes of the SHA-256 of its index
+/// and those 116 bytes.
+fn unmarked_format_3() -> Vec<u8> {
+    let mut file = b"WMRK".to_vec();
+    file.extend(3u16.to_be_bytes());
+    file.extend(64u32.to_be_bytes());
+    file.resize(32, 0);
+    let digest = Sha256::digest(&file);
+    file.extend(digest);
+    file.resize(128, 0);
+    for index in 0u32..64 {
+        let mut slot = [0; 128];
+        slot[0] = 0xff;
+        let digest = Sha256::new()
+            .chain_update(index.to_be_bytes())
+            .chain_update(&slot[..116])
+            .finalize();
+        slot[116..].copy_from_slice(&digest[..12]);
+        file.extend(slot);
+    }
+    file
+}
+
+/// The image a stop between the link and the rename of a conversion leaves ahead of the first shard's create:
+/// an unmarked format 3 watermark and, under its staging name, the whole format 2 file of its slot count that
+/// the conversion staged. The next open sweeps the staged file and takes the store for a first run, so no
+/// refusal rests on either entry. One reset over that image, beside a local record, reads the log with no
+/// sweep: it reaches one unlink for each of the three entries, the staged file still stands at the first of
+/// them, every unlink passes, and the next run is a first run.
+#[test]
+fn a_reset_over_a_whole_staged_watermark_beside_an_unmarked_format_3_log_unlinks_each_entry_once() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    let image = |name: &str| {
+        let state = state(name);
+        let lock = lock(&state);
+        drop(store_dir(&lock).unwrap());
+        let store = state.join(STORE_DIR);
+        staged(&store.join("watermark"), &unmarked_format_3());
+        let whole = Watermark::default().encode().unwrap();
+        staged(&store.join("watermark.tmp"), &whole);
+        (state, lock, store)
+    };
+    let (state, mut lock, store) = image("reset-staged-open");
+    let first = volume_session(&mut lock, "vol-0a").unwrap();
+    assert_eq!(first.epoch().get(), 2, "the open takes the image");
+    assert_eq!(names(&store), ["page-1-0", "shard-1", "watermark"]);
+    drop(lock);
+    remove(&state);
+
+    let (state, mut lock, store) = image("reset-staged");
+    fs::write(state.join("authority"), b"a local record").unwrap();
+    // The store directory's entries as each unlink finds them.
+    let found = Rc::new(RefCell::new(Vec::new()));
+    let (seen, listed) = (Rc::clone(&found), store.clone());
+    let observe = move |step| {
+        if step == RecordStep::Unlink {
+            seen.borrow_mut().push(names(&listed));
+        }
+    };
+    let (ended, _) = scripted_run(&[], observe, || emptied(&mut lock, &[]));
+    assert_eq!(
+        ended,
+        Ok(3),
+        "the staged file, the local record and the log"
+    );
+    assert_eq!(
+        *found.borrow(),
+        [
+            vec!["watermark", "watermark.tmp"],
+            vec!["watermark"],
+            vec!["watermark"]
+        ],
+        "the store directory at each unlink: the staged file's, the local record's and the log's"
+    );
+    assert_eq!(names(&store), [""; 0]);
+    assert_eq!(names(&state), ["bind.lock", STORE_DIR]);
+    let first = volume_session(&mut lock, "vol-0a").unwrap();
+    assert_eq!(first.epoch().get(), 2, "a first run behind the reset");
+    drop(lock);
+    remove(&state);
+}
+
+/// A staging entry of the watermark's that the sweep of the next open keeps, for which both opens refuse the
+/// store ahead of their load of the log: one whose bytes decode as no watermark, as a write cut inside the
+/// staged file leaves them, and a whole staged watermark under another spelling of the staging name. The
+/// watermark beside it loads and holds no mark, so no refusal rests on the watermark's own file, and the
+/// reset's order removes the staging entry first. The reset refuses the plan with nothing removed.
+#[test]
+fn a_reset_over_a_store_with_no_shard_record_refuses_a_plan_that_removes_a_staging_entry_the_open_refuses_for()
+ {
+    let cut = |state: &Path, store: &Path| {
+        fs::write(state.join("authority"), b"a local record").unwrap();
+        let staging = store.join("watermark.tmp");
+        staged(&staging, b"a cut watermark");
+        staging
+    };
+    plan_refused(
+        "reset-plan-staged",
+        cut,
+        "the staging entry \"watermark.tmp\" of its watermark",
+        ("kept the staging entry \"watermark.tmp\"", true),
+    );
+    let respelled = |state: &Path, store: &Path| {
+        fs::write(state.join("authority"), b"a local record").unwrap();
+        let staging = store.join("watermark.TMP");
+        staged(&staging, &Watermark::default().encode().unwrap());
+        staging
+    };
+    plan_refused(
+        "reset-plan-respelled",
+        respelled,
+        "the staging entry \"watermark.TMP\" of its watermark",
+        ("kept the staging entry \"watermark.TMP\"", true),
+    );
+}
+
+/// A lookup of the user the log runs as that fails inside the reset's look states nothing of the watermark's
+/// file, so it keeps no plan. Over a store with no shard record, an unmarked watermark and a first coverage
+/// page the create of the shard refuses, beside a local record, the reset whose look meets the failed lookup
+/// refuses the plan for the page, as it does where the lookup passes: it reaches no removal, every entry
+/// stands, and the next open refuses the store for the page as before.
+#[test]
+fn a_failed_lookup_of_the_log_s_user_in_a_reset_s_look_is_no_guard_of_the_plan() {
+    use crate::storage::store::OWNER_ERRNO;
+
+    let (state, mut lock) = shardless("reset-plan-lookup");
+    let store = state.join(STORE_DIR);
+    fs::write(state.join("authority"), b"a local record").unwrap();
+    plant_first_page(&store, &[0xff; 64], 0o600);
+    let stood = [names(&store), names(&state)];
+    OWNER_ERRNO.set(Some(libc::ENOENT));
+    let (ended, removal) = reset_stopped_behind_its_first_removal(&mut lock);
+    assert_eq!(OWNER_ERRNO.take(), None, "the look's load ran the lookup");
+    let ended = ended.unwrap_err();
+    assert!(
+        ended.contains("its first coverage page \"page-1-0\"")
+            && ended.contains("so nothing is removed"),
+        "{ended}"
+    );
+    assert!(!removal, "the refused plan reached no removal");
+    assert_eq!([names(&store), names(&state)], stood, "every entry stands");
+    let refused = volume_session(&mut lock, "vol-0a").unwrap_err();
+    assert!(refused.contains("soak store: Refused(Unsent)"), "{refused}");
+    drop(lock);
+    remove(&state);
+}
+
 /// The reset looks the store's two names up ahead of its first removal, and a look that does not tell the
 /// entry ends it with every entry as it stood: a look at the shard record's name or at the watermark's that
 /// fails otherwise than by finding nothing, and a name that resolves to an entry the listing did not hold,
