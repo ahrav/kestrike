@@ -2540,6 +2540,126 @@ fn an_unwound_submit_in_the_flush_ahead_of_a_longer_segment_loses_the_volume_and
     }
 }
 
+fn offered_behind_a_caught_unwind(longer: bool) {
+    let storage = joined_storage(2 * UNIT);
+    let arena = arena_with(4, 8);
+    let (mut volume, control) = attach(&storage, &arena, TICK);
+    let units = if longer { 3 } else { 1 };
+    let sets = adjacent(&storage, &mut volume, &[1, 1, units]);
+    for (index, (_, set)) in sets.iter().enumerate().take(2) {
+        assert_eq!(segment(&mut volume, &arena, *set, index, 1), Ok(()));
+    }
+    assert_eq!(volume.open_runs.len(), 1, "premise: the two members join");
+    control.clear_capture();
+    control.refuse_next(super::volume_tests::queue_full());
+    control.unwind_next(Some(Unwind::LossQuery));
+    let mut out = Vec::with_capacity(8);
+    let unwound = catch_unwind(AssertUnwindSafe(|| {
+        volume.poll_storage(0, &mut out);
+    }));
+    assert!(
+        unwound.is_err() && control.scripted_unwind().0.is_none(),
+        "premise: the loss query behind the refused submit unwinds"
+    );
+    assert!(
+        volume.armed.get() && !volume.lost && !volume.table.recorded_loss(),
+        "premise: the caught unwind leaves the volume armed, its loss flag clear and the table's record live"
+    );
+    assert!(volume.is_lost(), "premise: the armed volume reads as lost");
+    assert_eq!(
+        (volume.open_runs.len(), volume.write_held),
+        (1, 1),
+        "premise: the run waits first in line"
+    );
+    let (calls, queries) = (control.driver_calls(), control.loss_queries());
+    let refused = volume.report().writes_refused;
+    assert_eq!(
+        segment(&mut volume, &arena, sets[2].1, 2, units),
+        Err(Refusal::DeviceLost),
+        "a write behind the caught unwind is refused as lost"
+    );
+    assert_eq!(
+        (
+            control.driver_calls() - calls,
+            control.loss_queries() - queries
+        ),
+        (0, 0),
+        "the refused write makes no driver call and no loss query"
+    );
+    assert_eq!(accepted_writes(&control), [], "no command is submitted");
+    assert_eq!(
+        volume.report().writes_refused,
+        refused,
+        "the write takes no submit attempt"
+    );
+    assert_eq!(
+        (
+            volume.write_outstanding(sets[2].1),
+            slot_refs(&storage, &sets[2].0)
+        ),
+        (Some(0), 0),
+        "the refused write's set counts no command and installs no right"
+    );
+    if longer {
+        assert_eq!(
+            volume.open_runs.len(),
+            0,
+            "the flush ahead of the longer segment ends the waiting run"
+        );
+        every_member_failed(&storage, &volume, &sets[..2], "the flush behind the unwind");
+        for (index, (_, set)) in sets.iter().enumerate().take(2) {
+            assert_eq!(
+                (
+                    volume.write_refusal(*set),
+                    volume.write_terminal_failed(*set)
+                ),
+                (Some(Refusal::DeviceLost), Some(true)),
+                "set {index} ends as a device failure"
+            );
+        }
+    } else {
+        assert_eq!(
+            (volume.open_runs.len(), volume.write_held),
+            (1, 1),
+            "the refused write opens no run beside the one that waits"
+        );
+        held_matches_census(&volume, "the refused write");
+    }
+    control.set_quiesce(super::super::device::sim::QuiesceMode::Reset);
+    let mut progress = volume.close();
+    every_member_failed(&storage, &volume, &sets[..2], "the close");
+    for _ in 0..4 {
+        poll(&mut volume, &mut out);
+        held_matches_census(&volume, "a poll behind the close");
+        progress = volume.close();
+    }
+    assert!(
+        matches!(progress, super::super::device::QuiesceProgress::Quiesced(_)),
+        "{progress:?}"
+    );
+    poll(&mut volume, &mut out);
+    every_member_failed(&storage, &volume, &sets[..2], "the proven stop");
+    for (_, set) in &sets[..2] {
+        assert_eq!(volume.write_terminal_failed(*set), Some(true));
+    }
+    assert!(
+        volume.release_driver().is_ok(),
+        "release finds no write set outstanding"
+    );
+}
+
+#[test]
+fn a_segment_short_enough_to_join_offered_behind_a_caught_unwind_is_refused_lost_and_opens_no_run()
+{
+    offered_behind_a_caught_unwind(false);
+}
+
+#[test]
+fn a_segment_longer_than_the_join_offered_behind_a_caught_unwind_is_refused_lost_and_ends_the_waiting_run()
+ {
+    offered_behind_a_caught_unwind(true);
+}
+
 const RANGE_REFUSED: SubmitRefusal = SubmitRefusal {
     reason: RefusalReason::InvalidRange,
     code: None,
