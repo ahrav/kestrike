@@ -115,9 +115,10 @@ fn the_bound_of_nine_paired_differences_is_the_printed_interval() {
 }
 
 /// A censored contrast is unbounded on its worse side, so every pairwise mean it enters is unbounded
-/// there: the high side stands only while the rank counts fewer means than the censored contrast
-/// enters, and the low side is unchanged. An infinity of the other sign on the same side makes the
-/// pair's mean unbounded as well, where their plain sum is no number.
+/// there. One censored contrast of three enters three means: the high side is none up to rank 3 and
+/// stands from rank 4, where 5 of the 8 sets have a sum below 4 and the fourth largest mean of the
+/// high ends 1, 2 and infinity is 2. The low side is unchanged. An infinity of the other sign on the
+/// same side makes the pair's mean unbounded as well, where their plain sum is no number.
 #[test]
 fn a_side_that_an_unbounded_pairwise_mean_reaches_is_none() {
     let censored = [(1.0, 1.0), (2.0, 2.0), (4.0, f64::INFINITY)];
@@ -128,6 +129,10 @@ fn a_side_that_an_unbounded_pairwise_mean_reaches_is_none() {
     assert_eq!(
         signed_rank_bound(&censored, 0.375).unwrap(),
         [Some(2.0), None]
+    );
+    assert_eq!(
+        signed_rank_bound(&censored, 0.625).unwrap(),
+        [Some(2.5), Some(2.0)]
     );
     let open_low = [(f64::NEG_INFINITY, 0.5), (1.0, 1.0), (2.0, 2.0)];
     assert_eq!(
@@ -142,6 +147,20 @@ fn a_side_that_an_unbounded_pairwise_mean_reaches_is_none() {
     assert_eq!(signed_rank_bound(&crossed, 0.375).unwrap(), [None, None]);
 }
 
+/// One contrast is its own only pairwise mean, and half the sets of one rank have a sum below 1, so
+/// at a tail of one half the bound is the contrast on both sides. A halved sum is infinite at the
+/// largest double, and a sum of halves is zero at the smallest.
+#[test]
+fn a_contrast_paired_with_itself_gives_itself_at_the_ends_of_the_doubles() {
+    for value in [f64::MAX, -f64::MAX, 5e-324, -5e-324] {
+        assert_eq!(
+            signed_rank_bound(&[(value, value)], 0.5).unwrap(),
+            [Some(value), Some(value)],
+            "{value:e}"
+        );
+    }
+}
+
 #[test]
 fn a_count_above_the_limit_a_tail_that_is_no_number_and_a_nan_interval_are_faults() {
     let over = "the signed-rank bound takes at most 256 contrasts";
@@ -153,9 +172,9 @@ fn a_count_above_the_limit_a_tail_that_is_no_number_and_a_nan_interval_are_fault
         assert_eq!(fault(signed_rank(3, tail)), unbounded, "{tail}");
     }
     let holed = [(0.0, f64::NAN), (1.0, 1.0), (2.0, 2.0)];
-    assert_eq!(
-        fault(signed_rank_bound(&holed, 0.125)),
-        "an interval of the signed-rank bound holds a NaN"
-    );
+    let nan = "an interval of the signed-rank bound holds a NaN";
+    assert_eq!(fault(signed_rank_bound(&holed, 0.125)), nan);
     assert_eq!(signed_rank_bound(&holed, 0.1).unwrap(), [None, None]);
+    let low = [(f64::NAN, 0.0), (1.0, 1.0), (2.0, 2.0)];
+    assert_eq!(fault(signed_rank_bound(&low, 0.125)), nan);
 }

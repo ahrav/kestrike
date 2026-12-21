@@ -76,12 +76,13 @@ pub fn signed_rank(n: u64, tail: f64) -> Result<u64, Refusal> {
 }
 
 /// The mean of a pair on one side of the bound. A value at `open`, the infinity that leaves the side
-/// unbounded, makes the mean `open` whatever the other value is.
+/// unbounded, makes the mean `open` whatever the other value is. The midpoint neither overflows at
+/// large values nor loses a small value's last bit, so a value paired with itself gives itself.
 fn pair_mean(a: f64, b: f64, open: f64) -> f64 {
     if a == open || b == open {
         open
     } else {
-        a / 2.0 + b / 2.0
+        a.midpoint(b)
     }
 }
 
