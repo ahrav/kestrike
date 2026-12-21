@@ -394,7 +394,7 @@ fn parked() {
 /// run ends there, ahead of every lock and native call, until a bind records a mark. The registration leaves
 /// this host's pair registered, holding nothing: the driver binds no command that ends a registration.
 #[test]
-#[ignore = "needs a disposable Multi-Attach io2 volume attached to this host beside its holder's, which scripts/bind-holders.sh showed no process of this host holds and kestrike-bind then bound under /var/lib, named by KESTRIKE_MAPPINGS, with KESTRIKE_PAIR_RUN naming the run"]
+#[ignore = "needs a cell: root, a bound Multi-Attach io2 volume shared with the holder's host, and KESTRIKE_MAPPINGS and KESTRIKE_PAIR_RUN of the module documentation"]
 fn the_non_holder_hands_the_library_no_command_its_run_does_not_name() {
     use super::super::super::native::Spdk;
     use super::super::{AbortOnUnwind, CONFIG, arena_on, bound, mapped, recorded};

@@ -695,7 +695,7 @@ pub(super) fn hold<N: Native>(
 /// `/run`. The run overwrites the volume's first 32 KiB and leaves its pair registered and holding the type-2
 /// reservation: the driver binds no command that releases either.
 #[test]
-#[ignore = "needs a disposable Multi-Attach io2 volume that scripts/bind-holders.sh showed no process holds and kestrike-bind then bound under /var/lib, named by KESTRIKE_MAPPINGS, with KESTRIKE_PAIR_HOLDER_SECONDS giving the run's bound"]
+#[ignore = "needs a cell: root, a bound Multi-Attach io2 volume shared with the non-holder's host, whose first 32 KiB the run overwrites, and KESTRIKE_MAPPINGS and KESTRIKE_PAIR_HOLDER_SECONDS of the module documentation"]
 fn the_holder_keeps_checked_reads_and_writes_in_flight_and_prints_its_reservation_each_second() {
     use super::super::super::native::Spdk;
     use super::super::{AbortOnUnwind, CONFIG, Unreachable, arena_on, bound, recorded};
