@@ -1129,6 +1129,31 @@ fn the_default_names_each_unit_test_target_of_the_inventory() {
     );
 }
 
+/// libtest matches `--skip` filters by substring. A filter that ends with `::` matches a module's path, so
+/// the default skips the tests of the modules it names.
+#[test]
+fn each_default_skip_names_a_module() {
+    let after = fixture::DEFAULT_TESTS
+        .iter()
+        .position(|word| *word == "--")
+        .expect("the default holds `--`");
+    let skipped: Vec<&str> = fixture::DEFAULT_TESTS[after + 1..]
+        .chunks(2)
+        .map(|pair| match pair {
+            ["--skip", word] => *word,
+            other => panic!("the default's filters are pairs of --skip and a word: {other:?}"),
+        })
+        .collect();
+    assert_eq!(skipped, ["bind::", "native::", "soak::", "soak_tests::"]);
+    for word in skipped {
+        let module = word.strip_suffix("::").unwrap_or("");
+        assert!(
+            !module.is_empty() && module.chars().all(|c| c.is_ascii_lowercase() || c == '_'),
+            "{word:?} names one module and ends with `::`"
+        );
+    }
+}
+
 #[test]
 fn an_inherited_cargo_build_jobs_reaches_the_listing_and_the_run() {
     let fx = Fixture::new("build-jobs");
@@ -1583,9 +1608,6 @@ fn a_relative_path_entry_names_the_same_program_in_the_worktree() {
     std::os::unix::fs::symlink("real/sub", fx.repo.join("link")).expect("the link is made");
     crate::restart::executable(&fx.repo.join("real/tools/cargo"), standins::CARGO);
     fx.plan(&Plan::caught(&one_mutant("2:1: m")));
-    // The tool and the stand-in name the invoking directory by its resolved path, which differs from
-    // the fixture's own where a symbolic link stands on the way to the scratch directory.
-    let repo = fs::canonicalize(&fx.repo).expect("the repository resolves");
     let path = fx
         .env
         .iter()
@@ -1606,7 +1628,7 @@ fn a_relative_path_entry_names_the_same_program_in_the_worktree() {
         let elsewhere: Vec<bool> = fx
             .calls()
             .iter()
-            .map(|call| std::path::Path::new(&call.cwd) != repo)
+            .map(|call| std::path::Path::new(&call.cwd) != fx.repo)
             .collect();
         assert_eq!(
             elsewhere,
@@ -1635,8 +1657,13 @@ fn a_relative_path_entry_names_the_same_program_in_the_worktree() {
         })
         .collect();
     let expected = (
-        Some(repo.join("home").to_string_lossy().into_owned()),
-        Some(repo.join("link/../rustup").to_string_lossy().into_owned()),
+        Some(fx.repo.join("home").to_string_lossy().into_owned()),
+        Some(
+            fx.repo
+                .join("link/../rustup")
+                .to_string_lossy()
+                .into_owned(),
+        ),
     );
     assert_eq!(homes, [expected.clone(), expected]);
 }
