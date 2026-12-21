@@ -6132,6 +6132,9 @@ enum Lands {
     /// Another shard's name on the volume's record in the vetting step, and then another active volume on the
     /// shard's record in the caller's stop, between the refusal and the park's first role read.
     NameThenMoved,
+    /// Another shard's name on the volume's record in the vetting step, and then another owner on the shard's
+    /// record in the caller's stop, between the refusal and the park's first role read.
+    NameThenOwned,
     /// Another shard's name on the volume's record in the caller's stop, behind a refusal of the reach check,
     /// which stands ahead of the vetting step and of the sequence: the row's shard record is one of single reach.
     NameBehindReach,
@@ -6152,7 +6155,10 @@ enum Lands {
 /// `Starting` status, so the host reads unhealthy past the grace. A retired state under this shard's own name is
 /// no name of another shard, and parks as the control does. And where the shard record names another active
 /// volume by the park's first read, written in the caller's stop behind a refusal that met the name, the park
-/// reads no volume this host still owns as active under that name, and publishes nothing either.
+/// reads no volume this host still owns as active under that name, and publishes nothing either. Nor does it
+/// where the shard record names another host owner by that read, written the same way: the name stands on a
+/// volume this host no longer owns, and the process of a shard another host owns is none whose silence the
+/// host's agent counts, so the host reads healthy.
 ///
 /// The last row is a restart that the reach check refuses ahead of its vetting step and of its sequence, over a
 /// shard record of single reach. The name lands in the caller's stop, the park's first role read returns it, and
@@ -6178,6 +6184,7 @@ fn a_restart_that_meets_another_shard_s_name_behind_its_role_read_parks_on_a_par
         (Lands::Retired, serving, None, silent_at_last),
         (Lands::OwnRetired, serving, None, silent_at_last),
         (Lands::NameThenMoved, serving, None, silent_at_last),
+        (Lands::NameThenOwned, serving, None, healthy),
         (Lands::NameBehindReach, serving, refused, healthy),
     ];
     for (at, (lands, sends, publishes, healthy)) in rows.into_iter().enumerate() {
@@ -6196,8 +6203,14 @@ fn a_restart_that_meets_another_shard_s_name_behind_its_role_read_parks_on_a_par
             active: VolumeId::new("vol-0c").unwrap(),
             ..record
         };
+        // A peer of the agent's placement as the owner, so the agent takes the sync of the record that names it.
+        let owned = ShardRecord {
+            owner: host(21),
+            ..record
+        };
         let synced = match lands {
             Lands::NameThenMoved => moved,
+            Lands::NameThenOwned => owned,
             _ => record,
         };
         let link = Link::default();
@@ -6223,7 +6236,7 @@ fn a_restart_that_meets_another_shard_s_name_behind_its_role_read_parks_on_a_par
             seen.borrow_mut()
                 .push((role, volume.state, volume.shard == Some(another)));
             match lands {
-                Lands::Name | Lands::NameThenMoved => named(&store),
+                Lands::Name | Lands::NameThenMoved | Lands::NameThenOwned => named(&store),
                 Lands::Retired => retired(&store, None),
                 Lands::OwnRetired => retired(&store, Some(shard)),
                 Lands::NameBehindReach => {}
@@ -6233,6 +6246,7 @@ fn a_restart_that_meets_another_shard_s_name_behind_its_role_read_parks_on_a_par
         let behind = world.store.clone();
         let stopping: Box<dyn FnMut()> = Box::new(move || match lands {
             Lands::NameThenMoved => rewrite(&behind, |_| moved),
+            Lands::NameThenOwned => rewrite(&behind, |_| owned),
             Lands::NameBehindReach => named(&behind),
             Lands::Name | Lands::Retired | Lands::OwnRetired => {}
         });
