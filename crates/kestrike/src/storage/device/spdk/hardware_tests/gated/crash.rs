@@ -69,6 +69,8 @@
 //!   judged start names; where an interrupted session holds rows and left no record, or its rows
 //!   cannot be placed against its record's acknowledged acts; where the ledger cannot be reopened; and where
 //!   the two counts of missed fills differ.
+//!   The cycle also yields no result if a start that stopped cleanly before the latest interruption
+//!   shares its session with another accepted open of the cycle: every row of that session binds the recovery.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
@@ -87,11 +89,11 @@ use super::super::cell::commands::{
 };
 use super::super::cell::device::no_iommu_allowed;
 use super::super::cell::exercise::{
-    Exercise, clean, end_status, in_host_time, last_start, opening as opened, ordinals,
+    Exercise, USAGE, clean, end_status, in_host_time, last_start, opening as opened, ordinals,
     record_name, reserved,
 };
 use super::super::cell::inputs::{Base, Reader};
-use super::super::cell::ledger::{Book, Ledger, Line};
+use super::super::cell::ledger::{BOUNDS, Book, LEDGER, Ledger, Line, refusal};
 use super::super::cell::measure::{clock_us, inside, marked, tagged};
 use super::super::cell::ops::{Op, Request};
 use super::super::cell::owner::{FORM, Opened};
@@ -2293,10 +2295,9 @@ impl Held<'_> {
 /// [`admitted`] where the latest of them admits `reused` no more, and the rule that
 /// [`withheld`] names for those starts, behind the recovery's ordinal, where one withholds a result
 /// there: a miss that the recovery's own `check` could not have judged is judged by no later one. It returns
-/// an error too where a start that stopped clean below the latest of those interruptions, each of whose rows
-/// [`binding`] takes, opened under the session of another accepted open of `opens`, a later one's among
-/// them: a row of that other start, such as a later refill, would bind as the clean start's, so the carried
-/// judgment is refused and the miss is neither passed nor failed.
+/// the error from [`withheld`]'s final rule if a start stopped cleanly before the most recent interruption and
+/// shares a session with another accepted `opens` entry: [`binding`] can attribute the other start's rows to
+/// the clean start, so `unserved` leaves the miss unjudged.
 fn unserved(
     held: &Held<'_>,
     pattern: &Pattern,
@@ -2366,26 +2367,6 @@ fn unserved(
         ));
     }
     let flight = in_flight(pattern, ledger, &interrupted)?;
-    // Every row of a clean start's session binds. Where another accepted open names that session, a later
-    // one's among them, a row of that start cannot be told from the clean start's, and its refill would bind
-    // as a fill that the recovery owes.
-    let stopped = |ordinal: u64| {
-        ordinal < latest.ordinal && interrupted.iter().all(|start| start.ordinal != ordinal)
-    };
-    let shared = opens.iter().find_map(|&(ordinal, session)| {
-        let twin = |&&(other, held): &&(u64, u64)| other != ordinal && held == session;
-        let &(twin, _) = opens.iter().find(twin).filter(|_| stopped(ordinal))?;
-        let (first, second) = (twin.min(ordinal), twin.max(ordinal));
-        Some(format!(
-            "starts {first} and {second} opened under one session {session}, and start {ordinal} stopped \
-             clean ahead of the interruption of start {}, so each row of that session binds the recovery \
-             of start {recovery} and the rows of the two starts cannot be told apart",
-            latest.ordinal
-        ))
-    });
-    if let Some(why) = shared {
-        return Err(why);
-    }
     let missed = reused.missed.iter().copied().collect();
     let (failing, _) = misses(ledger, &binding(&interrupted, opens), &missed, flight);
     Ok(failing)
@@ -2412,6 +2393,17 @@ fn unended(pattern: &Pattern, ledger: &Ledger, session: u64) -> Option<String> {
             act.key
         )
     })
+}
+
+/// `scanned` opens a separate descriptor so it can read the ledger while a [`Book`] holds the lock. The scan
+/// preserves any unterminated ledger tail.
+fn scanned(exercise: &Exercise) -> Result<Ledger, String> {
+    let unread = |error: std::io::Error| format!("the ledger: {:?}", error.kind());
+    let file = state::unfollowed(&exercise.base.state, LEDGER).map_err(unread)?;
+    let rows = std::io::BufReader::new(file.ok_or("the cycle holds no ledger")?);
+    let header = exercise.header();
+    let read = super::super::cell::ledger::streamed(rows, Some(&header), BOUNDS, &mut Vec::new());
+    read.map(|read| read.ledger).map_err(refusal)
 }
 
 /// `unplaced` refuses a cycle in which a hold's record counts an acknowledged act that no record places. It
@@ -2731,6 +2723,9 @@ fn judged(
 /// whose rows cannot be placed against its record's acknowledged acts. The doc of [`ruled`] states each rule.
 /// [`ruled`] holds the judged start to them, and [`unserved`] holds an earlier recovery to them ahead of its
 /// judgment of the misses that recovery's reuse recorded. It names none for an empty `interrupted`.
+///
+/// The final rule selects a cleanly stopped start below the latest interrupted start if it opened under the
+/// same session as another start in `opens`. [`binding`] takes every row of that session.
 fn withheld(
     (interrupted, opens): (&[Interrupted], &[(u64, u64)]),
     reused: Option<&Reused>,
@@ -2808,11 +2803,28 @@ fn withheld(
             }
         })
     };
+    let shared = || {
+        let stopped = |ordinal: u64| {
+            ordinal < latest.ordinal && interrupted.iter().all(|start| start.ordinal != ordinal)
+        };
+        opens.iter().find_map(|&(ordinal, session)| {
+            let twin = |&&(other, held): &&(u64, u64)| other != ordinal && held == session;
+            let &(twin, _) = opens.iter().find(twin).filter(|_| stopped(ordinal))?;
+            let (first, second) = (twin.min(ordinal), twin.max(ordinal));
+            Some(format!(
+                "starts {first} and {second} opened under one session {session}, and start {ordinal} \
+                 stopped clean ahead of the interruption of start {}, so each row of that session binds \
+                 the recovery behind that interruption and the rows of the two starts cannot be told apart",
+                latest.ordinal
+            ))
+        })
+    };
     doubled
         .or_else(|| unbound(ledger, opens))
         .or_else(|| unreached(latest, reused, stream, ledger))
         .or_else(unrecorded)
         .or_else(short)
+        .or_else(shared)
 }
 
 /// `stood` names the standing failure that stands ahead of every rule and every refusal that withholds a
@@ -2862,6 +2874,8 @@ fn stood(result: &Value) -> Option<&'static str> {
 /// of `opens` below the latest interrupted one that is no interrupted start, whose tenure ended in a clean stop
 /// that settled each act its owner acknowledged. A fill of a tenure that stopped clean so stays owed behind each
 /// later interruption, unless a later row that binds invalidates its key.
+/// The cycle yields no result when such a clean start shares its session with another start of `opens`: a
+/// refill of that other start would bind as a fill of the clean start.
 ///
 /// Two judgments stand ahead of every rule that withholds a result: a hit with other bytes, and a standing
 /// failure of rule 2. Where the admitted reuse record names a hit with other bytes, or the standing verdict
@@ -3035,11 +3049,13 @@ pub(crate) fn check_command(var: Var<'_>) -> i32 {
 /// and for the start that [`read_start`] names: the one the standing check judged. Where [`judged`] refuses the
 /// cycle with an outer error, `checking` voids the report of that start and of no other; where the start that
 /// the standing check judged is unknown, it voids none. It exits 2 for a state directory it cannot hold, for an
-/// input that lies inside it and for a start history it cannot read ahead of the standing check, and, ahead of
-/// the standing check and its connection, where the session of the last start's open wrote an act of the
-/// pattern and the ledger lacks an act of the pattern, as [`unended`] reads the rows: `check` is refused there
-/// as a sender, since the standing check refills a key that missed ahead of the append of its row. It exits as
-/// the standing check where that exits above 0 and its lines are written, and passes those lines through. It
+/// input inside that directory, or for a start history it cannot read before the standing check. The standing
+/// check requests its connection while its [`Book`] holds the ledger's lock. For a warm or cold open,
+/// `checking` reads the ledger with [`scanned`]. When [`unended`] returns a refusal reason, the standing check
+/// reports the reason and the usage text, and `checking` exits 2. The standing check sends a refill before
+/// appending its row. If the standing check refuses before requesting a connection, `checking` returns the
+/// standing check's exit code, and `checking` exits 1 before connecting if [`scanned`] fails. `checking` exits
+/// as the standing check where that exits above 0 and its lines are written, and passes those lines through. It
 /// exits 1 and prints no `RESULT` for a cycle that is no result. It exits 1 too where a line cannot be written,
 /// and lines written ahead of that failure, `RESULT` among them, can stand on the output. Else it exits 0
 /// behind `RESULT` and `CLOCK`, also behind a standing failure of rule 1 or of rule 2, or a hit with other bytes
@@ -3078,26 +3094,16 @@ pub(crate) fn checking<C: Call>(
         Ok(start) => start,
         Err(error) => return usage(&format!("the state directory: {:?}", error.kind())),
     };
-    // The standing check refills a key that missed ahead of the append of its row, so a `check` is refused
-    // ahead of it in the tenure of a fill that did not end whole, as a `reuse` is. A read that fails here is
-    // the standing check's to refuse.
-    let refilling = || -> Result<Option<String>, String> {
-        let workload = exercise.snapshot()?;
-        let (pattern, _) = exercise.shaped(&workload, None)?;
-        let (_, opening) = last_open(&exercise, &workload)?;
-        let session = match (opening.open, opening.session) {
-            (Opened::Warm | Opened::Cold, Some(session)) => session,
-            _ => return Ok(None),
-        };
-        let ledger = Book::open(&exercise.base.state, &exercise.header())?;
-        Ok(ledger.and_then(|(ledger, _)| unended(&pattern, &ledger, session)))
-    };
-    if let Ok(Some(why)) = refilling() {
-        return usage(&why);
-    }
     let reads = RefCell::new(Reads::default());
+    let unended_fill = Cell::new(false);
     let tapped = |exercise: &Exercise, pattern: &Pattern, opening: &Opening| {
         reads.borrow_mut().adopted = opening.open == Opened::Refused;
+        if let (Opened::Warm | Opened::Cold, Some(session)) = (opening.open, opening.session)
+            && let Some(why) = unended(pattern, &scanned(exercise)?, session)
+        {
+            unended_fill.set(true);
+            return Err(format!("{why}\n{USAGE}"));
+        }
         connect(exercise, pattern, opening).map(|call| Tap {
             call,
             reads: &reads,
@@ -3106,6 +3112,9 @@ pub(crate) fn checking<C: Call>(
     let mut printed = Vec::new();
     let seams = (listening, tapped);
     let standing = commands::checked(&exercise, seen, seams, clock, &mut printed);
+    if unended_fill.get() {
+        return 2;
+    }
     let printed = String::from_utf8_lossy(&printed);
     let verdict = match standing {
         0 => {
