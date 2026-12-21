@@ -336,13 +336,8 @@ fn marked(log: &str, marker: &str) -> bool {
     lines(log).any(|line| line.text.starts_with(marker))
 }
 
-/// `summary` returns the counts of the search's state-count summary. The summary is the last line of `log`
-/// that opens as one: spaces or tabs or none, characters other than white space or none, and
-/// one or more spaces or tabs before `states generated`. `summary` accepts counts only if the whole line matches `<count> states generated, <count>
-/// distinct states found, <count> states left on queue`, with or without a final period. A line that
-/// holds those words behind other words, as `note: 9 states generated` does, opens as no summary: it
-/// names no counts, and the line behind it names no depth. `summary` returns `Ok(None)` where no line
-/// opens as a summary.
+/// `summary` returns the search's state counts.
+/// `summary` uses the last line of `log` that starts with the summary prefix.
 ///
 /// # Errors
 ///
