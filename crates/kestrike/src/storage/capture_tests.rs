@@ -23,12 +23,16 @@ fn a_start_straddling_a_replacement_refuses_unavailable() {
 
 /// When `CaptureBusy` fires, `capture_membership_lock` returns
 /// `GateError::Contended` and leaves the mutex free: `capture_lock` then
-/// takes it, and `capture_membership_lock` takes it after `disarm`.
+/// takes it, and `capture_membership_lock` takes it after `disarm`. The
+/// point is counted: a taker reads a fired point as a lost try, so each
+/// fired point raises the pool's count of lost tries by one, as the try
+/// that finds the mutex held does.
 #[test]
 fn a_fired_capture_busy_point_leaves_the_mutex_free() {
     use crate::sim::chaos::{acting, arm, sites};
     use std::{cell::RefCell, rc::Rc};
     let s = storage(4, &index_config(&[4], (1, 1), 2));
+    let lost = || s.pool_report().expect("a live pool").capture_lost;
     let chooser = Rc::new(RefCell::new(crate::sim::choice::Chooser::record(
         7,
         &sites(1),
@@ -43,6 +47,11 @@ fn a_fired_capture_busy_point_leaves_the_mutex_free() {
     assert_eq!(armed.disarm(), None);
     assert_eq!(chooser.borrow().decisions(), 1);
     drop(acting(|| s.pool().capture_membership_lock()).expect("a free mutex"));
+    assert_eq!(
+        lost(),
+        1,
+        "the fired point over a free mutex is one lost try"
+    );
 
     let held = s.pool().capture_lock().expect("a free mutex");
     let armed = arm(&chooser, (1, incarnation), [0, 1, 0]);
@@ -62,6 +71,11 @@ fn a_fired_capture_busy_point_leaves_the_mutex_free() {
     );
     assert_eq!(chooser.borrow().decisions(), 2);
     drop(held);
+    assert_eq!(
+        lost(),
+        3,
+        "the fired point over a held mutex and the try that found it held are one lost try each"
+    );
 }
 
 /// Batches of five slots emit the entries a one-slot-per-call pass emits, in slot order, and no batch visits more than five slots.

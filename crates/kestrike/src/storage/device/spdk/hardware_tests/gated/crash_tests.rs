@@ -6303,6 +6303,13 @@ fn held_record(word: &str, (payload, metadata): (u64, u64), ranges: &[[u64; 2]])
             "payload_writes": payload, "metadata_commands": metadata, "table_commands": 7,
         },
         "journal": {"certified": 0, "persisted": 4, "head": 5},
+        "tries": {
+            "pool_gate": 0, "shard_gates": 0, "capture_owner": 0,
+            "capture_lane": {
+                "sample": 0, "continuation": 0, "certification": 0, "extension": 0, "placement": 0,
+                "open": 0,
+            },
+        },
         "acked": 4, "owed": 4, "in_flight": null, "ranges": ranges, "unlisted_rise": 0,
         "reuse": null,
     });

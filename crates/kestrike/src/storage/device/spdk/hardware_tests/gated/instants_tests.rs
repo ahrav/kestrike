@@ -23,6 +23,7 @@ use super::ops::{Counts, Link, PLANT, Plant};
 use super::owner::Tenured;
 use super::owner_tests::{Doubled, Run, rig, shape, tenured_by};
 use crate::bind::authority_tests::{Setup, owner_setup};
+use crate::storage::checkpoint::LostTries;
 use crate::storage::device::sim::Stage;
 use crate::storage::lenses::HeldExtent;
 use crate::storage::owner_fixture::TestPlatform;
@@ -1494,6 +1495,7 @@ impl Handed<'_> {
             acts,
             report,
             table_commands: 0,
+            capture_lost: (LostTries::default(), 0),
             storage: self.storage,
             session: self.of.1,
             ending: false,
@@ -1765,6 +1767,7 @@ fn an_armed_hold_reads_the_tenure_s_stop_once_on_the_turn_that_parks_and_on_no_t
             acts,
             report,
             table_commands: 0,
+            capture_lost: (LostTries::default(), 0),
             storage: &storage,
             session: (7 << 32) + 1,
             ending: false,
@@ -2291,6 +2294,7 @@ fn a_hold_and_an_answer_count_as_owed_an_act_whose_acknowledgment_s_own_try_foun
                 ..VolumeReport::default()
             },
             table_commands: 0,
+            capture_lost: (LostTries::default(), 0),
             storage: &storage,
             session: (7 << 32) + 1,
             ending: false,
@@ -2324,4 +2328,66 @@ fn a_hold_and_an_answer_count_as_owed_an_act_whose_acknowledgment_s_own_try_foun
             "the record counts both acts, whose journal block is written, as owed: {record:?}"
         );
     }
+}
+
+/// An answer states the tries that found a lock of the storage held as the tenure's counters read them at its
+/// turn: the pool gate's failed tries and the sum of the shard gates', read from the storage's reports, and the
+/// capture mutex's lost tries of both ends as the turn hands them from the owner's report, the owner thread's
+/// and the store lane's by kind.
+#[test]
+fn an_answer_states_the_gates_failed_tries_and_the_capture_mutex_s_lost_tries_of_both_ends() {
+    use super::instants::{LaneTries, Tries};
+    use crate::storage::attempt_tests::shard_control;
+    let setup = owner_setup();
+    let (dir, base) = (setup.state.clone(), based(&setup.state));
+    let storage = crate::storage::owner_fixture::storage(8);
+    assert_eq!(storage.with_suffix(opened), Ok(true), "the journal is open");
+    // The two gates' counts are written where they stand, since no case makes this many failed tries.
+    let pool = storage.pool().telemetry();
+    pool.failed_tries.store(3, Ordering::Relaxed);
+    (shard_control(&storage).failed_tries).store(5, Ordering::Relaxed);
+    let mut watch = Watch::of(&dir, &base, (1, 2), None, Box::new(|| ())).unwrap();
+    let publish = |name: &str, bytes: &[u8]| super::super::cell::state::publish(&dir, name, bytes);
+    let lane = LostTries {
+        sample: 1,
+        continuation: 2,
+        certification: 3,
+        extension: 4,
+        placement: 5,
+        open: 6,
+    };
+    let turn = Turn {
+        now_us: ASK_PERIOD_US,
+        acts: Counts {
+            taken: 0,
+            acked: 0,
+            flight: None,
+        },
+        report: VolumeReport::default(),
+        table_commands: 0,
+        capture_lost: (lane, 7),
+        storage: &storage,
+        session: (7 << 32) + 1,
+        ending: false,
+        stopped: &|| false,
+        dir: &dir,
+        publish: &publish,
+    };
+    assert_eq!(ask(&dir, &base, 1), Ok(1));
+    watch.asked(&turn);
+    let record = Record::read(&dir, &base, 1).unwrap().expect("the answer");
+    let stated = Tries {
+        pool_gate: Some(3),
+        shard_gates: 5,
+        capture_owner: 7,
+        capture_lane: LaneTries {
+            sample: 1,
+            continuation: 2,
+            certification: 3,
+            extension: 4,
+            placement: 5,
+            open: 6,
+        },
+    };
+    assert_eq!(record.tries, stated, "{record:?}");
 }

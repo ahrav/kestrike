@@ -980,3 +980,25 @@ fn the_first_failed_check_names_the_reason_and_each_group_fragment_counts_once()
         assert_eq!(accounted(&after), None);
     });
 }
+
+/// The owner's report reads the pool's count of the capture mutex's lost tries on the owner thread at the report:
+/// 0 over a storage whose every try landed, and the pool's own count once a capture pass's call found the mutex
+/// held.
+#[test]
+fn the_owner_report_reads_the_pool_s_count_of_lost_capture_tries() {
+    use crate::storage::CaptureError;
+    let storage = storage(8);
+    let buffers = arena(8);
+    let receive = pool();
+    let device = Device::new(&storage, &buffers);
+    let owner = maintaining(&storage, device, &receive);
+    let before = owner.report().capture_lost;
+    let refused = storage.with_suffix(|_| storage.capture_side_len(1));
+    assert_eq!(refused, Ok(Err(CaptureError::Unavailable)));
+    let pool = storage.pool_report().expect("a live pool").capture_lost;
+    assert_eq!(
+        (before, owner.report().capture_lost, pool),
+        (0, 1, 1),
+        "the report's count before and behind the lost try, and the pool's"
+    );
+}

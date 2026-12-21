@@ -257,6 +257,135 @@ fn production_fill_spends_its_tries_on_a_held_capture_mutex() {
     drop(held);
 }
 
+/// The pool's count of the capture mutex's lost tries on the owner thread, as the pool's report reads it.
+fn capture_lost(s: &Storage<TestPlatform>) -> usize {
+    s.pool_report().expect("a live pool").capture_lost
+}
+
+/// A fill whose publication finds the capture mutex held raises the pool's count by its busy tries: by one for a
+/// publication of one try and by three for one of three. Each is refused `Contended` as before. A fill published
+/// once the mutex is free adds nothing.
+#[test]
+fn a_fill_refused_on_a_held_capture_mutex_raises_the_pool_s_count_by_its_busy_tries() {
+    use super::super::publication::FillPublishError;
+    use super::super::publication_tests::{DEADLINE, filled, ready_with};
+    use super::super::volume_fixture::{Device, arena};
+    let s = ready_with(3, 16, 8);
+    let buffers = arena();
+    let mut device = Device::new(&s, &buffers);
+    let mut published = |key, tries| {
+        let fill = filled(&s, &mut device, &key, &[7; 20]);
+        let published = fill.publish(&mut device.volume, DEADLINE, tries, &mut budget());
+        (published.err(), capture_lost(&s))
+    };
+    let held = s.pool().capture_lock().unwrap();
+    let one = published(key(1), 1);
+    let three = published(key(2), 3);
+    drop(held);
+    let free = published(key(3), 3);
+    let refused = Some(FillPublishError::Contended);
+    assert_eq!(
+        (one, three),
+        ((refused, 1), (refused, 4)),
+        "each busy try of a refused fill is one lost try in the pool's count"
+    );
+    assert_eq!(free, (None, 4), "a fill over a free mutex adds nothing");
+}
+
+/// A removal and a retirement of a member that find the capture mutex held raise the pool's count by one each,
+/// and each ends as it did with no count: the removal refused `Contended`, the retirement parked.
+#[test]
+fn a_removal_and_a_retirement_on_a_held_capture_mutex_raise_the_pool_s_count_by_one_each() {
+    let s = storage(4, &index_config(&[4], (1, 1), 2));
+    let old = completed(&s, key(1)).publish(TRIES, &mut budget()).unwrap();
+    let bound = completed(&s, key(2));
+    let id = bound.id();
+    let (resident, lease) = bound.handoff(&mut budget()).ok().unwrap();
+    drop(lease);
+    {
+        let capture = s.pool().capture_lock().unwrap();
+        s.pool().capture_insert(&capture, id.slot_index());
+    }
+    assert_eq!(capture_lost(&s), 0, "premise: no try was lost yet");
+    let held = s.pool().capture_lock().unwrap();
+    let removed = s.remove(&key(1), old, TRIES, &mut budget());
+    let behind_removal = capture_lost(&s);
+    let retired = resident.retire();
+    let behind_retirement = capture_lost(&s);
+    drop(held);
+    assert_eq!(
+        (removed, behind_removal),
+        (Err(super::super::remove::RemoveError::Contended), 1),
+        "the removal's one try"
+    );
+    assert_eq!(
+        (retired, behind_retirement),
+        (super::super::RetireOutcome::Parked, 2),
+        "the retirement's one try"
+    );
+}
+
+/// What a run of tries that land leaves in the pool's count: four fills published and one removed over a free
+/// capture mutex, then eight takes of the membership lock.
+fn count_behind_landed_tries() -> usize {
+    let s = storage(8, &index_config(&[8], (1, 1), 2));
+    for n in 1..=4 {
+        completed(&s, key(n)).publish(TRIES, &mut budget()).unwrap();
+    }
+    s.invalidate(&key(1), TRIES, &mut budget()).unwrap();
+    for _ in 0..8 {
+        drop(s.pool().capture_membership_lock().expect("a free mutex"));
+    }
+    capture_lost(&s)
+}
+
+/// A try that lands stores nothing in the pool's count: publications, a removal and takes of the membership lock
+/// over a free capture mutex leave it at 0.
+#[test]
+fn tries_of_the_capture_mutex_that_land_leave_the_pool_s_count_at_zero() {
+    assert_eq!(
+        count_behind_landed_tries(),
+        0,
+        "a landed try raised the count"
+    );
+}
+
+/// Each call of the storage that an owner-thread taker makes over the lock the lane shares raises the pool's count
+/// by one where it finds the capture mutex held: the capture pass's start, visit, side length, saved list, unit
+/// submission, proof and finish, and the owner's read of the suffix backlog. The lane's call of the suffix entry
+/// finds the same held mutex and raises nothing.
+#[test]
+fn each_owner_side_call_on_a_held_capture_mutex_raises_the_count_and_the_lane_s_entry_raises_none()
+{
+    let s = storage(4, &index_config(&[4], (1, 1), 2));
+    let tenure = (crate::net::ownership::Shard::new(1).unwrap(), 2);
+    let mut policy = CapturePolicy::new(config(), 0, &mut engine()).unwrap();
+    let held = s.pool().capture_lock().unwrap();
+    // The pool's count behind a call that found the mutex held.
+    let behind = |refusal: Option<CaptureError>| {
+        let busy = Some(CaptureError::Unavailable);
+        assert_eq!(refusal, busy, "premise: the call finds the mutex held");
+        capture_lost(&s)
+    };
+    let owner_side = [
+        behind(s.start_capture(4, true, 4).err()),
+        behind(s.capture_visit(1, 1, |_| ()).err()),
+        behind(s.capture_side_len(1).err()),
+        behind(s.capture_saved(1).err()),
+        behind(s.submit_capture_unit(1, || ()).err()),
+        behind(s.cut_intact(tenure, 1).err()),
+        behind(s.finish_capture(&mut policy, 1).err()),
+        behind(
+            s.suffix_backlog()
+                .map_or(Some(CaptureError::Unavailable), |_| None),
+        ),
+    ];
+    let lane = behind(s.with_suffix(|_| ()).err());
+    drop(held);
+    assert_eq!(owner_side, [1, 2, 3, 4, 5, 6, 7, 8], "one lost try a call");
+    assert_eq!(lane, 8, "the lane's entry raises nothing");
+}
+
 #[test]
 fn production_capture_preserves_nonzero_publication_metadata() {
     use super::super::portable::scripted::ScriptedClock;

@@ -89,6 +89,10 @@ pub struct PoolReport {
     pub ledger: Option<PoolLedger>,
     /// Nonblocking gate attempts that found it busy or poisoned.
     pub failed_tries: usize,
+    /// Tries of the capture mutex that takers on the owner thread found held: a fill's publication, a removal, a
+    /// retirement, the delta writer's stage, the capture pass's calls, the warm install and the owner's own calls
+    /// of the suffix entry. The store lane's lost tries stand in its completions and are no part of this count.
+    pub capture_lost: usize,
     /// Dropped owners whose ledger transition still awaits the gate.
     pub pending_marks: usize,
     /// The escrow `U`: units promised to builders and not yet placed, a
@@ -129,6 +133,9 @@ pub(super) struct Pool {
     pub(super) suffix_due: std::sync::atomic::AtomicU64,
     /// The [`CaptureEpoch`](super::recovery::CaptureEpoch): the count of wholesale membership replacements.
     pub(super) capture_epoch: std::sync::atomic::AtomicU64,
+    /// Tries of the capture mutex that takers on the owner thread found held ([`PoolReport::capture_lost`]). A
+    /// try that lands stores nothing here, and the count authorizes nothing.
+    pub(super) capture_lost: AtomicUsize,
     pub(super) control: Mapping,
     pub(super) image: PoolImage,
     /// The expiry sweep's deadline bound as the gate holder last published
@@ -472,6 +479,12 @@ impl<P: Platform> Storage<P> {
         &self.pool
     }
 
+    /// The pool's count of tries of the capture mutex that takers on the owner thread found held
+    /// ([`PoolReport::capture_lost`]), read with no lock.
+    pub fn capture_lost(&self) -> usize {
+        self.pool.capture_lost.load(Ordering::Relaxed)
+    }
+
     /// Returns `None` once the owner is drained. The `ledger` field locks
     /// the pool's `Gate`; callers must not hold that `Gate` when calling
     /// `pool_report`. A poisoned `Gate` yields a report whose `ledger` is
@@ -486,6 +499,7 @@ impl<P: Platform> Storage<P> {
             control_extent: pool.control.len(),
             ledger: pool.ledger(),
             failed_tries: pool.failed_tries(),
+            capture_lost: pool.capture_lost.load(Ordering::Relaxed),
             pending_marks: pool
                 .telemetry()
                 .pending_marks

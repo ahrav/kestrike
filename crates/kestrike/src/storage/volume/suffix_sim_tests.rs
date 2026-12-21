@@ -3206,6 +3206,49 @@ fn a_delta_terminal_parked_behind_a_held_capture_mutex_is_applied_once_the_mutex
     assert_eq!(prefix(), lsn + 1);
 }
 
+/// A stage of the delta writer that finds the capture mutex held raises the pool's count by one. With a block's
+/// terminal parked behind a held mutex, one tick's stage is one lost try, and the stages behind the mutex's release
+/// add nothing.
+#[test]
+fn a_delta_stage_on_a_held_capture_mutex_raises_the_pool_s_count_by_one() {
+    let storage = storage(1);
+    let buffers = arena_with(4, 9);
+    let mut dev = tenure(&storage, &buffers, 16);
+    drop(publish(&storage, &mut dev, &key(1), &[1; 40]).unwrap());
+    let lsn = storage.with_suffix(|log| log.head()).unwrap();
+    storage.with_suffix(SuffixLog::seal_cut).unwrap();
+    let staged = |dev: &Device<'_, '_>| {
+        (dev.volume.metadata.commands[JOURNAL].as_ref()).map(|command| command.target)
+    };
+    for _ in 0..8 {
+        if staged(&dev) == Some(Target::Delta(lsn)) {
+            break;
+        }
+        tick(&mut dev.volume, &dev.control);
+    }
+    assert_eq!(staged(&dev), Some(Target::Delta(lsn)));
+    let lost = || storage.pool_report().expect("a live pool").capture_lost;
+    let held = storage.pool().capture_lock().unwrap();
+    for _ in 0..4 {
+        if dev.volume.metadata.delta.is_some() {
+            break;
+        }
+        tick(&mut dev.volume, &dev.control);
+    }
+    let parked = (dev.volume.metadata.delta, lost());
+    tick(&mut dev.volume, &dev.control);
+    let behind = lost();
+    drop(held);
+    settle(&storage, &mut dev.volume, &dev.control);
+    assert_eq!(
+        parked.0,
+        Some((lsn, true)),
+        "premise: the terminal is parked"
+    );
+    assert_eq!(behind, parked.1 + 1, "the stage's one try");
+    assert_eq!(lost(), behind, "a stage over a free mutex adds nothing");
+}
+
 #[test]
 fn a_delta_terminal_that_lands_under_a_later_tenure_fails_the_metadata_and_moves_no_prefix() {
     for written in [true, false] {
