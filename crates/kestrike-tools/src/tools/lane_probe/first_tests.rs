@@ -1,8 +1,8 @@
-use super::{First, Found};
+use super::{First, Found, Wanted};
 
 /// `found` feeds `pieces` to a reader of `prefix` and `line` and closes the stream.
 fn found(prefix: &str, line: &str, pieces: &[&str]) -> Found {
-    let mut first = First::new(prefix.as_bytes(), line.as_bytes());
+    let mut first = First::new(prefix.as_bytes(), Wanted::Line(line.as_bytes()));
     for piece in pieces {
         first.take(piece.as_bytes());
     }
@@ -134,7 +134,7 @@ fn the_first_line_that_starts_with_the_prefix_is_compared_whole_and_by_its_bytes
 
 #[test]
 fn the_reader_keeps_one_byte_more_than_the_longer_of_the_prefix_and_the_line() {
-    let mut first = First::new(b"error", b"error: x");
+    let mut first = First::new(b"error", Wanted::Line(b"error: x"));
     first.take(&[b'a'; 1 << 20]);
     assert_eq!(first.head.len(), 9);
     assert!(first.head.capacity() <= 64, "{}", first.head.capacity());
