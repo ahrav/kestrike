@@ -5,7 +5,7 @@
 use std::cell::{Cell, RefCell};
 
 use super::super::super::disk_tests::{
-    Call, SCRIPT, Script, Scripted, calls, facts, script_accepted,
+    Call, SCRIPT, Script, Scripted, advertise_notices, calls, facts, script_accepted,
 };
 use super::super::super::limits::NamespaceFacts;
 use super::{
@@ -1166,7 +1166,8 @@ const PAGE_BINS: [&str; 2] = [
 /// A scripted volume of `sectors` blocks of 512 bytes whose queue holds `queue` commands, with the arena of
 /// as many buffers. It answers each page command with [`fixture_page`]. The script's cache states the
 /// namespace as the driver accepted it: behind each poll of a page command the driver reads that cache again
-/// and turns gone where it holds another namespace.
+/// and turns gone where it holds another namespace. Its controller advertises namespace notices
+/// ([`advertised`]), so the driver reads the Changed Namespace List behind each page command that ended.
 fn scripted_queued(
     case: &str,
     max_transfer: u32,
@@ -1194,11 +1195,30 @@ fn scripted_queued(
         ..limits
     };
     SCRIPT.with_borrow_mut(|script| script.facts = Some(kept));
+    advertised(&mut disk);
     let probe = arena.acquire(PoolKind::ReadResponse).unwrap();
     disk.mark_verified(probe.range(4096).unwrap());
     drop(probe);
     assert_eq!(disk.geometry().queue_depth, queue);
     (arena, disk)
+}
+
+/// Makes the scripted volume's controller one that advertises namespace notices, as an attach to such a
+/// controller leaves the driver and SPDK's cache: [`advertise_notices`] sets the bit in the script's Identify
+/// Controller data, through the binding's own field, and the driver's facts take the bit in the page they
+/// hold, OAES bit 8, which is bit 0 of the byte behind the field's first. The driver reads the Changed
+/// Namespace List only behind a page of such a controller, and its read of the cache behind each poll of a
+/// page command holds the cache's bit to the one its facts hold.
+fn advertised(disk: &mut ScriptedDisk) {
+    advertise_notices();
+    let facts = disk.attach_facts().cloned();
+    let facts = facts.expect("the scripted driver holds the facts of its attach");
+    let raw = facts.identify.raw();
+    let mut controller = Box::new(*raw.controller());
+    controller[std::mem::offset_of!(spdk_sys::spdk_nvme_ctrlr_data, oaes) + 1] |= 1;
+    let raw = IdentifyRaw::from_parts(raw.record().nsid, controller, Box::new(*raw.namespace()));
+    let identify = IdentifySnapshot::new(raw, facts.identify.transfer());
+    disk.set_facts(AttachFacts { identify, ..facts });
 }
 
 /// A scratch directory of the case's own, of mode 0700 and with `prefix` in its name, below `base`, where the

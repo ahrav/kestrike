@@ -86,9 +86,11 @@
 //!   with a command outstanding, a row's or the held read, and nothing is asked or looked at inside a part: the
 //!   page command is submitted, polled and answered between the parts, so the prefill stands outside every pair
 //!   of readings and no row's span holds a page command. The driver's own read of the Changed Namespace List,
-//!   which it submits behind each page command that ended, stands outstanding across the part that follows
+//!   which it submits behind each page command that ended on a controller that advertises namespace notices,
+//!   stands outstanding across the part that follows
 //!   and is polled at the next reading's first service call: the case makes no service call inside a part,
-//!   so nothing is submitted to the admin queue and nothing is polled there. A pair's two readings stand
+//!   so nothing is submitted to the admin queue and nothing is polled there. Behind a page of a controller
+//!   that advertises no such notices the driver reads no list. A pair's two readings stand
 //!   around the part with its
 //!   drain, from ahead of its begin to behind the last completion it picked, and name no narrower span. A
 //!   reading that fails is written with its reason and ends nothing, but for one that finds the driver's
@@ -1430,12 +1432,15 @@ impl<D: Disk> Rig<'_, '_, D> {
     }
 
     /// PAGE: takes one reading of the statistics page between two parts, `at` a part's `open` or its `close`,
-    /// and returns the reading's lines for the samples file. Behind each page command that ended the driver
+    /// and returns the reading's lines for the samples file. Behind each page command that ended on a
+    /// controller that advertises namespace notices the driver
     /// submits a read of the Changed Namespace List by a request of its own, which stands outstanding from
-    /// that reading's return to the next reading's first service call. So the driver submits the first
+    /// that reading's return to the next reading's first service call. So on such a controller the driver
+    /// submits the first
     /// reading's page command at the first service call behind the request and a later reading's at the
     /// second, behind the call that polls the list read, and publishes the reading at the service call that
-    /// finds the page command answered;
+    /// finds the page command answered. Behind a page of a controller that advertises no such notices the
+    /// driver reads no list, and it submits each reading's page command at the first service call. In both,
     /// the clock is read ahead of the request and behind each service call, and the reading returned at the
     /// read behind the call that published it.
     ///
