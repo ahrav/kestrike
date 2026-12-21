@@ -150,7 +150,9 @@ counts as holding between two of its commands. None in flight says that no sampl
 part, was in flight, and the first sentence says so. The held read of a run that held one is no row and
 stands in
 no form: for such a file the first sentence says that each form is of the rows alone and that none says the
-volume was idle. A volume's file whose failed page lines hold no state is read for its rows and no reading
+volume was idle. The first sentence says the same of a page command of the case where the open part began
+behind a page reading that is unanswered or out-of-sequence: that command may have stood unanswered beside
+the part's rows. A volume's file whose failed page lines hold no state is read for its rows and no reading
 is read from it, also where its run's opening reading did not return: for such a file the first sentence
 says that those lines were not read and that a page command may have stood unanswered beside the part's
 rows. For each form the sentence gives the count of the reads that
@@ -236,7 +238,12 @@ asks no further page, and
 one line ahead of each later part's open reading states its look at whether the unanswered page command had
 ended. lines holds these lines to their form, their stamps to the case's order, by which a reading that
 returned a page stands outside every part's span and returned less than a second behind its request, the
-case's bound of a reading, and the readings and the looks to the case's latch,
+case's bound of a reading, and the first stamp behind an unanswered reading, its part's begin behind an open
+reading or the next part's look behind a close reading, stands at least a second behind the stamp ahead of
+that reading, since the case writes that state only that long behind the reading's request, so that an
+unanswered close reading's part ends a second or more below the last microsecond a stamp holds; each stamp
+is held as its line is read, so a stamp out of its order is refused at the line that holds it; and the
+readings and the looks to the case's latch,
 which it tells by the state and by no word of a reason: behind a reading that is unanswered or
 out-of-sequence each reading is unasked and each later part holds its look, no look reads not ended behind
 one that read ended, and no reading is lost: the case ends its run at a reading that finds the device lost
