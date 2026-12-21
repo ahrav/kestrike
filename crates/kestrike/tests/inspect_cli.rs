@@ -237,6 +237,64 @@ fn a_writerless_fifo_is_refused_without_blocking() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// The image scan reads one image under one chunk length over one range. A second `--image`, `--chunk-len` or
+/// `--range` ends 2 with a sentence that names the word, and no scan runs. In each command line here the last
+/// value alone gives a scan that ends 0 and the first value alone gives a run that does not, so a program that
+/// keeps either value fails the status, the sentence or the empty report.
+#[test]
+fn a_word_of_the_image_scan_given_twice_is_refused() {
+    let dir = scratch("twice");
+    let image = dir.join("golden.img");
+    fs::write(&image, golden()).unwrap();
+    let missing = dir.join("missing.img");
+    let (image, missing) = (image.as_os_str(), missing.as_os_str());
+    let image_and = |words: &[&'static str]| {
+        let mut args = vec![OsStr::new("--image"), image];
+        args.extend(words.iter().map(|word| OsStr::new(*word)));
+        args
+    };
+    for (args, word) in [
+        (
+            [
+                &[OsStr::new("--image"), missing][..],
+                &image_and(&["--chunk-len", "4096"]),
+            ]
+            .concat(),
+            "--image",
+        ),
+        (
+            image_and(&["--chunk-len", "8192", "--chunk-len", "4096"]),
+            "--chunk-len",
+        ),
+        (
+            image_and(&[
+                "--chunk-len",
+                "4096",
+                "--range",
+                "0:1024",
+                "--range",
+                "0:4096",
+            ]),
+            "--range",
+        ),
+    ] {
+        let output = inspect(&args);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(status(&output), Some(2), "{args:?}: {stderr}");
+        assert!(
+            stderr.starts_with(&format!(
+                "kestrike-inspect: {word} is given twice; give --image "
+            )),
+            "{args:?}: {stderr}"
+        );
+        assert_eq!(
+            output.stdout, b"",
+            "{args:?}: a refused command line scans nothing"
+        );
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// The byte offset of a header's chunk length, a little-endian `u32`, as the header's layout states it.
 const HEADER_CHUNK_LEN: usize = 80;
 

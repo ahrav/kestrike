@@ -19,6 +19,7 @@
 //! offsets with `start <= end <=` the image length.
 //! Messages quote the path with its non-UTF-8 bytes escaped, so they name it
 //! exactly. The image is only read.
+//! Each word of the image scan is given once, and a second one is refused.
 //!
 //! The image scan writes each line out when it has it: the image's line ahead of the first read, each
 //! candidate's line ahead of the read of the next unit, and the report behind the last unit, so a scan that a
@@ -144,7 +145,7 @@ mod clock_probe {
     }
 
     /// Puts `value` into `slot`, or names a word given twice.
-    fn set<T>(slot: &mut Option<T>, name: &str, value: T) -> Result<(), String> {
+    pub(super) fn set<T>(slot: &mut Option<T>, name: &str, value: T) -> Result<(), String> {
         match slot.replace(value) {
             None => Ok(()),
             Some(_) => Err(format!("{name} is given twice")),
@@ -673,16 +674,13 @@ fn scan(mut args: impl Iterator<Item = OsString>) -> ExitCode {
                 .to_str()
                 .ok_or_else(|| usage(&format!("{name} needs UTF-8")))
         };
+        // A word given twice is refused, as the clock probe refuses it: the scan reads one image and one range,
+        // and a second value would replace the first without a line that says so.
+        let twice = |message: String| usage(&message);
         let parsed = match name {
-            "--image" => {
-                image = Some(PathBuf::from(&value));
-                Ok(())
-            }
+            "--image" => clock_probe::set(&mut image, name, PathBuf::from(&value)).map_err(twice),
             "--chunk-len" => text().and_then(|text| match text.parse::<u32>() {
-                Ok(len) => {
-                    chunk_len = Some(len);
-                    Ok(())
-                }
+                Ok(len) => clock_probe::set(&mut chunk_len, name, len).map_err(twice),
                 Err(_) => Err(usage("--chunk-len needs a byte count")),
             }),
             "--range" => text().and_then(|text| {
@@ -690,10 +688,7 @@ fn scan(mut args: impl Iterator<Item = OsString>) -> ExitCode {
                     .split_once(':')
                     .and_then(|(a, b)| Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?)))
                 {
-                    Some(bounds) => {
-                        range = Some(bounds);
-                        Ok(())
-                    }
+                    Some(bounds) => clock_probe::set(&mut range, name, bounds).map_err(twice),
                     None => Err(usage("--range needs <start>:<end> byte offsets")),
                 }
             }),
