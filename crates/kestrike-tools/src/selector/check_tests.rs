@@ -7998,7 +7998,8 @@ fn the_reader_takes_a_cargo_test_command_by_its_own_words() {
 
 /// A command that the reader does not take explains no name, and the name is read as a placement
 /// in the library's target: no package, two packages, a package that is no plain name, a package
-/// beside `--workspace`, an expansion among the command's words and a second `--`, behind which
+/// beside `--workspace`, an expansion among the command's words, a redirection behind them and a
+/// second `--`, behind which
 /// the test executable takes `--skip` and the name as filters. A test of `host` is then refused
 /// as one the library's target does not build, though its command names `failover_unit`, and a
 /// keeper's test, which that target builds, is refused because nothing shows that its command
@@ -8033,6 +8034,10 @@ fn a_command_that_the_reader_does_not_take_explains_no_name() {
             vec![placed.clone()],
         ),
         (
+            format!("-p kestrike --test failover_unit -- --exact {HOST_CASE} > run.txt"),
+            vec![placed.clone()],
+        ),
+        (
             format!("-p kestrike --lib -- -- --skip {HOST_CASE}"),
             vec![placed],
         ),
@@ -8060,7 +8065,10 @@ fn a_command_that_the_reader_does_not_take_explains_no_name() {
 ///   of `storage_unit`'s module is refused.
 /// - An entry of the litmus list, on a line of its own inside the list, and the driver's replay
 ///   constant run in the library's target under `--exact`: the root filter of `storage`, which
-///   that target would take as a filter, is no test's whole name and is refused.
+///   that target would take as a filter, is no test's whole name and is refused. A Cargo test
+///   command written into the constant's string is read as no command: its name keeps the
+///   constant's reach and is refused, though the written command selects the target that builds
+///   it.
 /// - The litmus list ends at its closing parenthesis, the list of filters at its own, and the
 ///   frame's declaration with its word: a name behind each stands in no declaration and is
 ///   refused as one no command explains.
@@ -8147,6 +8155,12 @@ fn a_declared_name_is_held_to_the_targets_of_the_command_that_runs_it() {
             "\"storage::keyops_replay_tests::generated_keyops_traces_replay\"".to_owned(),
             "\"storage::\"".to_owned(),
             moved("storage::"),
+        ),
+        (
+            DRIVER,
+            "\"storage::keyops_replay_tests::generated_keyops_traces_replay\"".to_owned(),
+            format!("\"cargo test -p kestrike --test storage_unit -- --exact {MOVED_CASE}\""),
+            moved(MOVED_CASE),
         ),
     ];
     let (mut found, mut expected) = (Vec::new(), Vec::new());
