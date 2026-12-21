@@ -16,24 +16,39 @@ use crate::pre_push_checks::push::fresh;
 use crate::scratch_support::scratch_root;
 
 /// The option that holds rustfmt to the files it is handed.
-const OPTION: &str = "skip_children=true";
+const OPTION: [&str; 2] = ["--config", "skip_children=true"];
 
-/// A file that declares one module and is formatted as it stands.
-const PARENT: &str = "mod child;\n";
+/// The files of a case's tree, each with its text as rustfmt leaves it and with the same text
+/// unformatted: a file that declares a module, the module it declares, and a file that no `mod`
+/// line names.
+const FILES: [(&str, &str, &str); 3] = [
+    (
+        "parent.rs",
+        "mod child;\nfn parent() {}\n",
+        "mod child;\nfn  parent( ){}\n",
+    ),
+    ("child.rs", "fn child() {}\n", "fn  child( ){}\n"),
+    ("lone.rs", "fn lone() {}\n", "fn  lone( ){}\n"),
+];
 
-/// The declared module as a case writes it, and as rustfmt formats it.
-const CHILD: (&str, &str) = ("fn  child( ){}\n", "fn child() {}\n");
-
-/// A directory of the case's own that holds `parent.rs` and an unformatted `child.rs`; drop
-/// removes it.
+/// A directory of the case's own that holds [`FILES`], each formatted; drop removes it.
 struct Tree(PathBuf);
 
 impl Tree {
     fn new() -> Self {
         let tree = Self(fresh(scratch_root(), "format-step-"));
-        fs::write(tree.0.join("parent.rs"), PARENT).expect("the parent is written");
-        fs::write(tree.0.join("child.rs"), CHILD.0).expect("the child is written");
+        for (name, formatted, _) in FILES {
+            tree.write(name, formatted);
+        }
         tree
+    }
+
+    fn write(&self, name: &str, text: &str) {
+        fs::write(self.0.join(name), text).expect("the file is written");
+    }
+
+    fn read(&self, name: &str) -> String {
+        fs::read_to_string(self.0.join(name)).expect("the file reads")
     }
 
     /// `rustfmt` runs the host's rustfmt in the tree with `args` and returns its exit code and
@@ -50,10 +65,6 @@ impl Tree {
             String::from_utf8_lossy(&output.stdout).into_owned(),
         )
     }
-
-    fn child(&self) -> String {
-        fs::read_to_string(self.0.join("child.rs")).expect("the child reads")
-    }
 }
 
 impl Drop for Tree {
@@ -62,37 +73,78 @@ impl Drop for Tree {
     }
 }
 
+/// `names` holds where `printed` names the file `name` of [`FILES`] and no other.
+fn names(printed: &str, name: &str) -> bool {
+    FILES
+        .iter()
+        .all(|(file, _, _)| printed.contains(file) == (*file == name))
+}
+
 /// The first check is the control: without the option rustfmt reaches the child through its
 /// parent and reports it, so a rustfmt that ignored the option would fail the checks behind it.
 #[test]
 fn rustfmt_under_the_option_formats_the_file_it_is_handed_and_no_module_the_file_declares() {
     let tree = Tree::new();
+    let (child, formatted, unformatted) = FILES[1];
+    tree.write(child, unformatted);
     let (code, printed) = tree.rustfmt(&["--check", "parent.rs"]);
     assert_eq!(code, Some(1), "{printed}");
-    assert!(printed.contains("child.rs"), "{printed}");
-
-    let option = ["--config", OPTION];
-    assert_eq!(
-        tree.rustfmt(&[&option[..], &["--check", "parent.rs"]].concat()),
-        (Some(0), String::new())
-    );
-    assert_eq!(
-        tree.rustfmt(&[&option[..], &["parent.rs"]].concat()),
-        (Some(0), String::new())
-    );
-    assert_eq!(tree.child(), CHILD.0);
+    assert!(names(&printed, child), "{printed}");
 
     assert_eq!(
-        tree.rustfmt(&[&option[..], &["child.rs"]].concat()),
+        tree.rustfmt(&[&OPTION[..], &["--check", "parent.rs"]].concat()),
         (Some(0), String::new())
     );
-    assert_eq!(tree.child(), CHILD.1);
+    assert_eq!(
+        tree.rustfmt(&[&OPTION[..], &["parent.rs"]].concat()),
+        (Some(0), String::new())
+    );
+    assert_eq!(tree.read(child), unformatted);
+
+    assert_eq!(
+        tree.rustfmt(&[&OPTION[..], &[child]].concat()),
+        (Some(0), String::new())
+    );
+    assert_eq!(tree.read(child), formatted);
+}
+
+/// The step hands rustfmt every file, so the option changes no verdict: with one file unformatted
+/// at a time, rustfmt names that file alone with the option and without it, and with the option it
+/// names the file once and formats it.
+#[test]
+fn rustfmt_over_the_whole_list_gives_one_verdict_with_the_option_and_without_it() {
+    let tree = Tree::new();
+    let list = FILES.map(|(name, _, _)| name);
+    let without = [&["--check"][..], &list[..]].concat();
+    let with = [&OPTION[..], &without].concat();
+    assert_eq!(tree.rustfmt(&without), (Some(0), String::new()));
+    assert_eq!(tree.rustfmt(&with), (Some(0), String::new()));
+
+    for (name, _, unformatted) in FILES {
+        tree.write(name, unformatted);
+        let (code, printed) = tree.rustfmt(&without);
+        assert_eq!(code, Some(1), "{name}: {printed}");
+        assert!(names(&printed, name), "{name}: {printed}");
+        let (code, printed) = tree.rustfmt(&with);
+        assert_eq!(code, Some(1), "{name}: {printed}");
+        assert!(names(&printed, name), "{name}: {printed}");
+        assert_eq!(printed.matches("Diff in ").count(), 1, "{name}: {printed}");
+
+        assert_eq!(
+            tree.rustfmt(&[&OPTION[..], &list[..]].concat()),
+            (Some(0), String::new())
+        );
+        for (file, formatted, _) in FILES {
+            assert_eq!(tree.read(file), formatted, "{name}: {file}");
+        }
+    }
 }
 
 /// A command splits the list where it gives `xargs` a count of processes with `-P`.
 #[test]
 fn each_format_command_that_splits_the_list_over_processes_keeps_the_option() {
     let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let option = OPTION.join(" ");
     for guide in ["AGENTS.md", "REVIEW.md"] {
         let text = fs::read_to_string(top.join(guide)).expect("the guide reads");
         let split: Vec<&str> = text
@@ -101,8 +153,8 @@ fn each_format_command_that_splits_the_list_over_processes_keeps_the_option() {
             .collect();
         assert_eq!(split.len(), 1, "{guide} writes one such command: {split:?}");
         assert!(
-            split[0].contains(&format!("rustfmt --config {OPTION}"))
-                || split[0].contains(&format!("rustfmt --check --config {OPTION}")),
+            split[0].contains(&format!("rustfmt {option}"))
+                || split[0].contains(&format!("rustfmt --check {option}")),
             "{guide}: {}",
             split[0]
         );
