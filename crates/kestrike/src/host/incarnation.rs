@@ -76,8 +76,8 @@
 //!   ([`Composition::opens`], which states the line's form), directly ahead of the call that tells the caller's
 //!   `opened`, and no other code of the crate writes one. An incarnation that returns [`Incarnated::Waits`]
 //!   opened nothing, and its writer was offered no line. An unnamed role returns that result, except where
-//!   its uncalled vetting step unwinds as the driver drops it, or its unused serving clock as [`recover`] drops
-//!   it: the incarnation then ends [`Incarnated::Ended`]
+//!   its uncalled vetting step unwinds as the driver drops it, or its unused serving clock or the connect that
+//!   was never called as [`recover`] drops it: the incarnation then ends [`Incarnated::Ended`]
 //!   on a refused open and offers that open's line, as [`incarnate`] states. A standby's wait that ends ahead
 //!   of a tenure, at a stop request with no takeover begun among its ends, is a refused open, and the
 //!   incarnation offers that open's line.
@@ -1259,8 +1259,8 @@ pub enum Incarnated<S, L, Z, T> {
     /// run no recovery from it. No connect ran; the transport comes back unstopped, and its device, as a
     /// controller the caller's stage attached, is the
     /// caller's to stop. An unnamed role whose vetting step unwound as the driver dropped it uncalled, or whose
-    /// unused serving clock unwound as [`recover`] dropped it, ends [`Incarnated::Ended`] with
-    /// [`Rerun::Unwound`] in this variant's place.
+    /// unused serving clock or whose connect, never called, unwound as [`recover`] dropped it, ends
+    /// [`Incarnated::Ended`] with [`Rerun::Unwound`] in this variant's place.
     Waits {
         role: Role,
         client: Client<S, L>,
