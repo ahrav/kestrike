@@ -32,4 +32,5 @@ pub(crate) use watermark::FORMAT as WATERMARK_FORMAT;
 #[cfg(test)]
 pub(crate) use watermark::LOAD_LIMIT;
 pub(crate) use watermark::Linked;
+pub(crate) use watermark::READS as WATERMARK_READS;
 pub use watermark::{FileLog, Regression, Watermark, WatermarkLog};

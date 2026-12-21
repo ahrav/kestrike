@@ -43,8 +43,9 @@ use super::registration_tests::{Call, Fake, Recorder, new_arena, register};
 use super::watchdog::{Supervisor, Watchdog};
 use super::watchdog_tests::{self, scripted};
 use super::wire::{Station, Wire, WireError};
-use crate::bind::{Host, Mappings};
+use crate::bind::{Host, Mappings, NvmeBinding};
 use crate::net::{MAX_PEERS, PacketPool, PacketPoolError};
+use crate::storage::device::DeviceClaim;
 use crate::storage::test_platform::{Fail, Log, Op, TestPlatform};
 use crate::storage::{
     ArenaFailure, BufferArena, BufferConfig, BufferConfigError, EngineBudget, EngineBudgetExceeded,
@@ -194,6 +195,9 @@ pub(super) struct Script {
     kept: RefCell<Option<String>>,
     /// The scripted clock of the teardown watchdog under [`Plant::Expire`], [`Plant::ExpireInFinish`], [`Plant::Cross`] and [`Plant::Late`].
     deadline: RefCell<Option<watchdog_tests::Scripted>>,
+    /// Whether the inventory the start is given records the volume's controller, whose address the environment's
+    /// stage is then given beside the ENI's.
+    volume: Cell<bool>,
 }
 
 impl Script {
@@ -414,7 +418,8 @@ impl Stages<TestPlatform> for Scripted {
     ) -> Result<Environment, EnvError> {
         assert_eq!(config.core, CORE, "the environment's core is the caller's");
         assert_eq!(config.hugepage_dir, self::config().hugepage_dir);
-        assert_eq!(config.allowed, allowed_devices(&mappings(false)));
+        let inventory = mappings(self.script.volume.get());
+        assert_eq!(config.allowed, allowed_devices(&inventory));
         let refused = self.script.up(Stage::Environment);
         // The stage keeps the scripted native log for its start, whatever its outcome.
         *self.script.kept.borrow_mut() = self.script.probe.get().map(str::to_owned);
@@ -826,10 +831,22 @@ struct Caller {
     spare: Option<DeviceLease>,
     /// A stop proof a body handed the stage: its stop returns this one and keeps its own lease.
     handed: Option<DeviceStopped>,
+    /// The controller entry the stage claims ahead of the environment, with the host it reads, where a case gives
+    /// it one.
+    claiming: Option<(Host, NvmeBinding)>,
+    /// The claim the stage took at its claim and keeps for its attach.
+    claimed: Option<DeviceClaim>,
 }
 
 impl CallerStage<TestPlatform> for Caller {
     type Error = Refused;
+
+    fn claim(&mut self) -> Result<(), Refused> {
+        if let Some((host, nvme)) = &self.claiming {
+            self.claimed = Some(DeviceClaim::acquire(host, nvme).map_err(|_| Refused)?);
+        }
+        Ok(())
+    }
 
     fn attach(&mut self, registration: &mut ArenaRegistration<'_>) -> Result<(), Refused> {
         if self.script.up(Stage::CallerAttach) {
@@ -990,6 +1007,8 @@ impl Process {
                 lease: None,
                 spare: None,
                 handed: None,
+                claiming: None,
+                claimed: None,
             },
             supervisor: Arc::new(Recorder::new()),
             inventory: mappings(false),
@@ -1495,6 +1514,79 @@ fn a_stale_inventory_refuses_the_start_ahead_of_every_stage() {
     assert_eq!(ended.release, Ok(super::ReleaseReport::default()));
     assert_eq!(log, []);
     assert!(!process.latched(), "the start reserved nothing");
+}
+
+/// A caller's stage that claims its controller, as an owner's stage does, over an inventory that records the
+/// volume. Another device took the recorded address: the PCI pair the host reads there is not the recorded one.
+/// The claim refuses under the device lock, and the start ends with the claim's error ahead of every stage: no
+/// call of the script ran, so the environment's stage, whose initialization is given the inventory's addresses,
+/// did not; nothing was reserved and nothing mapped, and the device lock is free again. A start whose refusal
+/// came only at its attach would have run the environment's stage over that address first. With the recorded
+/// pair at the address the same start runs its stages, the environment's among them, and the stage holds its
+/// claim, and so the device lock, from ahead of the environment through its attach.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_caller_s_claim_that_reads_another_pci_pair_ends_the_start_ahead_of_the_environment() {
+    use crate::storage::{IdentityPart, SpdkAttachError};
+    let mut process = Process::new();
+    let inventory = mappings(true);
+    let nvme = inventory
+        .nvme
+        .clone()
+        .expect("the inventory records the volume");
+    // The stage reads its controller on a host of its own, which shows a function at the recorded address.
+    let owner = crate::bind::authority_tests::Setup::new();
+    let host = owner.host().clone();
+    let function = host.pci(&nvme.bdf);
+    let stamp = |pair: (u16, u16)| {
+        std::fs::write(function.join("vendor"), format!("{:#06x}\n", pair.0)).unwrap();
+        std::fs::write(function.join("device"), format!("{:#06x}\n", pair.1)).unwrap();
+    };
+    let other = (nvme.pci.0, nvme.pci.1 ^ 0x0100);
+    stamp(other);
+    process.script.volume.set(true);
+    process.inventory = inventory;
+    process.caller.claiming = Some((host.clone(), nvme.clone()));
+    let (ended, log) = process.served(None, None);
+    let refused = StartError::CallerClaim(Refused);
+    assert_eq!(refused.stage(), None);
+    assert_eq!(ended.body, Err(refused));
+    assert_eq!(ended.release, Ok(super::ReleaseReport::default()));
+    assert_eq!(
+        log,
+        [],
+        "no acquisition ran: the environment's stage was given no address"
+    );
+    let memory = process.memory.as_ref().expect("the start ran");
+    assert!(memory.all().is_empty(), "nothing was mapped");
+    assert!(!process.latched(), "the start reserved nothing");
+    assert!(process.caller.claimed.is_none(), "the stage holds no claim");
+    let pair = IdentityPart::Pci { read: Some(other) };
+    assert_eq!(
+        DeviceClaim::acquire(&host, &nvme).err(),
+        Some(SpdkAttachError::Identity(pair)),
+        "the refusal is the claim's read of the pair, and the device lock is free behind it"
+    );
+    stamp(nvme.pci);
+    let (current, log) = process.served(None, None);
+    current.body.expect("the recorded pair starts");
+    assert_eq!(
+        ups(&log),
+        UP,
+        "every stage ran, the environment's behind the claim"
+    );
+    assert!(
+        matches!(
+            DeviceClaim::acquire(&host, &nvme),
+            Err(SpdkAttachError::DeviceLock(_))
+        ),
+        "the stage holds its claim's device lock"
+    );
+    assert!(process.caller.claimed.is_some());
+    released(current.release);
 }
 
 /// A start that cannot begin calls no stage: an unreadable core and an
