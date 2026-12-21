@@ -119,6 +119,8 @@ alone, and a shipped composition that meets `other-device` or `blank-device` end
   If a fresh acquisition or a bring-up short of `Live` parks on that exit, it offers a parked status
   labelled `retire` with no entry. If the restart sequence itself parks on that exit, it publishes
   nothing after `Starting`. Read the shard record ([reading a store record](README.md#reading-a-store-record)).
+  If neither an entry nor the incarnation's exit text gives the request's target, take the unconfirmed-request
+  Deviation with the record and any entry.
 - **Expected invariant:** the record still holds the request's `(g, owner, E)`, or `E + 1` for a recovering
   request.
 - **Timeout:** none.
