@@ -43,11 +43,12 @@ const LANDED: &[Row] = &[
     ("Probe", (1, 1), (1, 1)),
     ("AttachmentEra", (2, u32::MAX), (2, 2)),
     ("TakeoverFence", (2, u32::MAX), (2, 2)),
-    ("WaveGrade", (1, u32::MAX), (1, 1)),
+    ("WaveGrade", (2, u32::MAX), (2, 2)),
+    ("GenerationWait", (1, 1), (1, 1)),
 ];
 
 /// `ENTERED` records the initial row for each family introduced in this build.
-const ENTERED: &[Row] = &[("GenerationWait", (1, 1), (1, 1))];
+const ENTERED: &[Row] = &[];
 
 /// `TABLE` is this build's `FormatSet::current()` written as rows, one for each family.
 const TABLE: &[Row] = &[
@@ -61,7 +62,7 @@ const TABLE: &[Row] = &[
     ("RecordHeader", (3, 3), (3, 3)),
     ("RecoveryBlock", (32772, 32773), (32772, 32773)),
     ("CheckpointUnit", (0, 2), (2, 2)),
-    ("Watermark", (2, 3), (2, 2)),
+    ("Watermark", (2, 3), (3, 3)),
     ("Assignment", (3, 3), (3, 3)),
     ("Frame", (4, 4), (4, 4)),
     ("ClockContract", (2, 2), (2, 2)),
@@ -954,14 +955,15 @@ fn a_rule_number_that_moved_with_no_recorded_break_is_reported() {
         ["WaveGrade 3 to 2 is refused with no break that holds its two rows"]
     );
     let landed = (LANDED.iter()).find(|row| row.0 == "WaveGrade");
-    assert_eq!(landed.map(versions), Some(rule(1)), "the landed grade");
+    assert_eq!(landed.map(versions), Some(rule(2)), "the landed grade");
     let without: Vec<Break> = (BREAKS.into_iter())
         .filter(|each| each.family != "WaveGrade")
         .collect();
     assert_eq!(
-        unrecorded(LANDED, &without),
+        unrecorded(&moved("WaveGrade", 1), &without),
         ["WaveGrade 1 to 2 is refused with no break that holds its two rows"]
     );
+    assert_eq!(unrecorded(&moved("WaveGrade", 1), &BREAKS), [""; 0]);
     for (name, version) in [("TakeoverFence", 2), ("WaveGrade", 2)] {
         assert_eq!(
             unrecorded(&moved(name, version), &BREAKS),

@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 196 |
+| Revision | 197 |
 | Status | DRAFT |
 | Outcome | The operator knows which check holds the shard, the hold ends by the event the code names for it, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume retained. For a host that serves below the record's tenure, the stale process stops serving or the procedure ends at its blocked stop; for a host that suspects itself, the reach of the suspicion is read and the network repair is escalated. For a tenure withdrawn on an unverified registrant, the poll's judgment is watched to one of its three ends, or the wait is escalated at its timeout. For a tenure withdrawn with no flip request and no hold, the operator knows how the tenure ended: a retirement request, a later tenure, the next incarnation's restart, or a stop, which only a planned transfer brings: its commit, or a stop request that finds it outstanding. For a lost owner whose standby cannot gather a quorum, the operator knows the premise the loop read, and the return of the standby's probers is escalated. For a held owner whose volume's stored format this build refuses, the refusal and its reach are read; a volume another build formatted (`foreign-format`) on a shard of shared reach is retired to the spare through [RB-retirement](RB-retirement.md) exit B, unless [step M1](#step-m1-recognise-the-refusal) holds its request, which is then escalated; every other refusal is escalated, with the volume retained and unchanged. For a single-reach open that ends parked `other-device` or `blank-device`, or held `format-mismatch`, the operator retains both root slots (on an atomic area the whole root area, the device's first 32,768 bytes) and the shard record and escalates to `{escalation_owner}` with the owner entry and the shard record item, and for `format-mismatch` also with the device's persistence unit where read and the last serving build's `build.digest`. The record's label prints in the `label:` line of `kestrike-record 'shard#<shard>'` ([reading a store record](README.md#reading-a-store-record)), by its state and its format ID in hexadecimal; reading a root's format ID from the device waits for its command (`TBD - BLOCKS EXECUTION`), as [the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one) states. |
 | Applies to / excludes | A restart or takeover that refused and holds or parks, a tenure withdrawn on an unverified registrant, a lost owner whose standby cannot gather a quorum, a tenure withdrawn with no flip request and no hold under a foreign registrant label or under an attachment listing that reads `foreign` or `duplicate`, a shard the reconciler reads blocked, a single-reach shard whose owner's host does not answer, a stopped takeover, a held owner on a live host, a held owner whose volume's stored format this build refuses, an owner that stalls while its health bit reads true, a host that serves below the record's tenure and a host that suspects itself. Excludes a device hold or an impaired volume ([RB-hold-device](RB-hold-device.md)), a retirement request ([RB-retirement](RB-retirement.md)) and a write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). It also applies to a parked owner over a single-reach device whose entry reads `entries.metadata` `other-device` or `blank-device` ([the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one)). No alarm row reads the label; at `E > 0` a held or parked owner entry at the record's tenure on a fresh owner report classes its shard blocked where the shard's state fixes no class and the loop does not read the owner lost (step 1's Action states the order), so `shard-blocked` can ticket it through step 1. One such entry is the exception: the entry of a restart held on a bump that was not sent ([A restart held on a store error](#a-restart-held-on-a-store-error)) gives its shard no class, so the shard reads `silent` unless its state, a lost owner or a successor's entry fixes another class, and `hold-store` is its page. |
@@ -1286,8 +1286,13 @@ generation below `2^32 - 1` and a nonzero even epoch `2E`) and the record's `E` 
 record that names no checkpoint there is a `Checkpoint` regression. A client whose last observed record named a
 checkpoint of that generation holds a later record that names none to that checkpoint's clear as well, and to its
 version: every commit raises the version by one and `E` by at most one, and the drop keeps `E`, so a clear whose
-version rose over the client's mark by no more than its `E` did is a `Checkpoint` regression. The client keeps
-that last observed checkpoint in its process alone (`Watermark::check_presence`).
+version rose over the client's mark by no more than its `E` did is a `Checkpoint` regression. The client's
+watermark log holds that last observed checkpoint with the mark, so a client that reopens on its log holds a
+record to the same rule (`Watermark::check_presence`). A build that reads format 3 and writes format 2 records
+the log without that observation at its open, and a build that reads format 2 alone refuses the log whole: the
+floor of a rollback behind a build that writes watermark format 3 is an artifact whose declared row for the
+watermark log reads format 3, and [RB-rollback](RB-rollback.md) states when a build that writes format 2 is below
+it as well.
 
 What an operator reads: the fallback's verdict is taken in the bring-up, ahead of the held load's final status
 (DECIDE-BEFORE-HAND-OVER in `host/serve.rs`). A refusal the fallback covers hands over no held final status where
@@ -4166,10 +4171,13 @@ escalate to `{escalation_owner}` with the entry, the shard record, and the volum
 layout. A rewrite of the name that keeps its session and capture under another slot or unit count is refused by
 the parked process's own store client, which holds the checkpoint it last read (`Regression::Checkpoint` in
 `storage/store/watermark.rs`): that role read fails, the client withdraws, and the park ends `Rerun::Records`
-and not `Rerun::RoleChanged`. The next incarnation opens its client from the host's durable watermark, which
-holds no last-read checkpoint, so its restart reads the rewritten record. Only where that watermark adopted the
-same session and capture under the other slot or unit count, by a write of this host's own, does every read
-refuse the rewrite; the repair then names a later capture, one that the medium holds, at the slot that holds
+and not `Rerun::RoleChanged`. The next incarnation opens its client from the host's durable watermark. A
+watermark that a build that writes format 3 wrote holds the last-read checkpoint, so that incarnation's restart
+refuses the rewrite at its record read and ends `Rerun::Records` with no bump, as every later incarnation of the
+host does. A watermark that holds no last-read checkpoint, as a build that writes format 2 leaves it, lets the
+next incarnation's restart read the rewritten record, unless that watermark adopted the
+same session and capture under the other slot or unit count, by a write of this host's own. Where every read
+refuses the rewrite, the repair names a later capture, one that the medium holds, at the slot that holds
 it. A rewrite that names a later capture, or that changes `page_cap` alone, is read by the parked client and
 ends the park `Rerun::RoleChanged`. Whichever rewrite is chosen, the name is a capture that the medium holds, at
 the slot that holds it, and no earlier than the one this host last read or adopted: the two checks read no
@@ -4178,7 +4186,8 @@ medium.
 The repair ends the park, at the record's owner and `E` as they stand; the park compares no attempt count, so a
 rewrite of `page_cap` that also raises `E` under the same owner ends it as well. One write that changes the name
 and raises `E` is refused by the parked client, as a rewrite that keeps the capture is: the park ends
-`Rerun::Records`, and the next incarnation restarts. The park rereads its role once a view period,
+`Rerun::Records`, and the next incarnation restarts only over a watermark that holds no last-read checkpoint. The
+park rereads its role once a view period,
 whose length its caller sets and this runbook states no value for. Its first read that returns the restart
 role, with this host still the record's owner past `E = 0` and the volume active, over a shard record that
 passes the checks of `completable` ends the park `Rerun::RoleChanged` (`host/exit.rs`), and the next incarnation

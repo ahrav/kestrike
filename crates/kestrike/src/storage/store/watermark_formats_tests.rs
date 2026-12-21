@@ -1,17 +1,20 @@
-//! The watermark file's two formats in the build that reads both and writes format 2: the decoder's refusals of a
-//! format 3 file, the marks both formats load, and the reload that records a format 3 file whole in format 2.
+//! The watermark file's two formats in the build that reads both and writes format 3: the decoder's refusals of a
+//! format 3 file, the presence each tag holds through the encoder and the decoder, the marks both formats load, and
+//! the reload that records a format 2 file whole in format 3 with each presence not observed.
 //!
-//! The cases build format 3 files with [`format3`], which states the format's layout apart from the decoder's
-//! constants; the committed file `fixtures/watermark-v3.marks` holds [`format3`] to bytes that stand in the tree.
+//! The cases build format 3 files with [`format3`] and format 2 files with [`format2`], which state the formats'
+//! layouts apart from the codec's constants; the committed file `fixtures/watermark-v3.marks` holds [`format3`]
+//! and the encoder to bytes that stand in the tree.
 
 use std::io::Write;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
+use std::sync::LazyLock;
 
 use sha2::{Digest, Sha256};
 
 use super::{
-    ATTEMPTS_MAX, ENTRY, Entry, FORMAT, FREE, FileLog, LOAD_LIMIT, MIN_SLOTS, Mark, Presence, SLOT,
+    ATTEMPTS_MAX, ENTRY, Entry, FORMAT, FREE, FileLog, LOAD_LIMIT, MIN_SLOTS, Mark, Presence, Seen,
     Watermark, sealed, slot,
 };
 use crate::bind::fixture::temp_base;
@@ -19,6 +22,8 @@ use crate::failover::records::{CodecError, NamedCheckpoint};
 use crate::net::ownership::{Shard, ShardGeneration};
 use crate::storage::store::{Key, Version, WatermarkLog};
 
+/// The bytes of format 2's header and of each of its slots.
+const SLOT: usize = 64;
 /// The bytes of format 3's header and of each of its slots.
 const WIDE: usize = 128;
 /// A format 3 slot's bytes ahead of its 12-byte digest.
@@ -45,7 +50,7 @@ enum Observed {
 /// its generation, and its attempts or its checkpoint's slot, session, capture and units.
 fn body(entry: Entry, mark: &Mark, observed: Observed) -> [u8; BODY] {
     let mut out = [0; BODY];
-    out[..ENTRY].copy_from_slice(&slot(0, entry, mark)[..ENTRY]);
+    out[..ENTRY].copy_from_slice(&entry_of(entry, mark));
     match observed {
         Observed::No => {}
         Observed::Unnamed(generation, attempts) => {
@@ -106,6 +111,46 @@ fn format3(bodies: impl IntoIterator<Item = [u8; BODY]>, slots: usize) -> Vec<u8
     out
 }
 
+/// The format 2 slot at `index` holding `entry`, at most an entry's 52 bytes, zero-padded to them: the entry, then
+/// the leading 12 bytes of the SHA-256 of the index and the entry.
+fn narrow(index: usize, entry: &[u8]) -> [u8; SLOT] {
+    let mut out = [0; SLOT];
+    out[..entry.len()].copy_from_slice(entry);
+    let digest = Sha256::new()
+        .chain_update((index as u32).to_be_bytes())
+        .chain_update(&out[..ENTRY])
+        .finalize();
+    out[ENTRY..].copy_from_slice(&digest[..SLOT - ENTRY]);
+    out
+}
+
+/// A format 2 file of `slots` slots: the header, `entries` in slot order, then free slots.
+fn format2(entries: impl IntoIterator<Item = [u8; ENTRY]>, slots: usize) -> Vec<u8> {
+    let mut out = header(2, slots);
+    out.reserve(SLOT * slots);
+    let mut entries = entries.into_iter();
+    for index in 0..slots {
+        match entries.next() {
+            Some(entry) => out.extend(narrow(index, &entry)),
+            None => out.extend(narrow(index, &[FREE])),
+        }
+    }
+    assert!(entries.next().is_none(), "the slots hold every entry");
+    out
+}
+
+/// The 52 entry bytes of `mark` under `entry`, which a slot of either format opens with.
+fn entry_of(entry: Entry, mark: &Mark) -> [u8; ENTRY] {
+    slot(0, entry, mark)[..ENTRY].try_into().unwrap()
+}
+
+/// The format 2 file of `marks` in a table of `slots` slots. Format 2 has no place for a presence, so the file
+/// holds none of `marks`' third members.
+fn encoded2(marks: &[(Entry, Mark, Observed)], slots: usize) -> Vec<u8> {
+    let entries = marks.iter().map(|(entry, mark, _)| entry_of(*entry, mark));
+    format2(entries, slots)
+}
+
 fn shard(number: u32) -> Shard {
     Shard::new(number).unwrap()
 }
@@ -119,12 +164,44 @@ fn mark(version: u64, value: (u64, u32), adopted: Option<(u64, NamedCheckpoint)>
     }
 }
 
-/// The watermark that holds `marks`.
+/// The presence `observed` as a mark holds it.
+fn seen(observed: Observed) -> Presence {
+    let at = |generation: u32| ShardGeneration::new(generation.into()).unwrap();
+    Presence(match observed {
+        Observed::No => None,
+        Observed::Unnamed(generation, attempts) => Some(Seen::Unnamed(at(generation), attempts)),
+        Observed::Named(generation, named) => Some(Seen::Named(at(generation), named)),
+    })
+}
+
+/// The watermark that holds `marks`, each with its presence: what a format 3 file of them loads.
 fn watermark(marks: &[(Entry, Mark, Observed)]) -> Watermark {
     let mut out = Watermark::default();
-    let held = marks.iter().map(|(entry, mark, _)| (*entry, mark.clone()));
+    let held = marks.iter().map(|(entry, mark, observed)| {
+        let seen = seen(*observed);
+        (
+            *entry,
+            Mark {
+                seen,
+                ..mark.clone()
+            },
+        )
+    });
     out.marks.extend(held);
     out
+}
+
+/// `marks`, each not observed.
+fn bare(marks: &[(Entry, Mark, Observed)]) -> Vec<(Entry, Mark, Observed)> {
+    let unobserved =
+        |(entry, mark, _): &(Entry, Mark, Observed)| (*entry, mark.clone(), Observed::No);
+    marks.iter().map(unobserved).collect()
+}
+
+/// The watermark that holds `marks` with no presence: what a format 2 file of them loads, and what a reload
+/// records from it.
+fn unobserved(marks: &[(Entry, Mark, Observed)]) -> Watermark {
+    watermark(&bare(marks))
 }
 
 /// The marks of the two committed files in key order, each with the presence the format 3 file holds for it: a
@@ -172,38 +249,43 @@ fn encoded3(marks: &[(Entry, Mark, Observed)], slots: usize) -> Vec<u8> {
     format3(bodies, slots)
 }
 
-/// The committed files: this build's format 2 encoding of [`committed`], and the format 3 file of the same marks
-/// with their presences in a table of 64 slots, whose bytes the build that writes format 3 is to encode.
+/// The committed files: the format 2 file of [`committed`], which holds no presence, and the format 3 file of the
+/// same marks with their presences in a table of 64 slots, whose bytes this build's encoder gives.
 const V2: &[u8] = include_bytes!("fixtures/watermark-v2.marks");
 const V3: &[u8] = include_bytes!("fixtures/watermark-v3.marks");
 
-/// The committed format 2 file is the encoding this build gives the marks of [`committed`] and decodes to them.
-/// The case names nothing of format 3, so it holds over the code of the build that wrote format 2 alone.
-#[test]
-fn the_committed_format_2_file_is_this_build_s_encoding_of_its_marks() {
-    let expected = watermark(&committed());
-    assert_eq!(Watermark::decode(V2).as_ref(), Ok(&expected));
-    assert_eq!(expected.encode().as_deref(), Ok(V2));
+/// The format 3 file a reload records from the committed format 2 file: its marks in the source's 64 slots, each
+/// presence not observed.
+fn converted() -> &'static [u8] {
+    static CONVERTED: LazyLock<Vec<u8>> = LazyLock::new(|| encoded3(&bare(&committed()), 64));
+    &CONVERTED
 }
 
-/// The committed format 3 file decodes to the marks of [`committed`], the marks the committed format 2 file
-/// decodes to, each with no presence, and its bytes are the format's: version 3 in format 2's header, 64 zero
+/// The committed format 2 file holds format 2's bytes of the marks of [`committed`] and decodes to them with no
+/// presence. This build writes no byte of it: the cases' own layout of format 2 gives its bytes.
+#[test]
+fn the_committed_format_2_file_decodes_to_its_marks_with_no_presence() {
+    let marks = committed();
+    assert_eq!(Watermark::decode(V2).as_ref(), Ok(&unobserved(&marks)));
+    assert_eq!(encoded2(&marks, 64), V2, "the cases' format 2 files");
+}
+
+/// The encoder gives the committed format 3 file's bytes for the marks of [`committed`] with their presences, and
+/// the file decodes to them. The committed format 2 file decodes to the same marks with no presence. The file's
+/// bytes are the format's: version 3 in format 2's header, 64 zero
 /// bytes behind it, and in each slot format 2's 52 entry bytes, the tag, the generation, the attempts or the
 /// checkpoint, and zeros.
 #[test]
-fn the_committed_files_of_both_formats_decode_to_equal_marks() {
+fn the_encoder_gives_the_committed_format_3_file_s_bytes() {
     let marks = committed();
     let expected = watermark(&marks);
-    let decoded = Watermark::decode(V3).unwrap();
-    assert_eq!(decoded, expected, "format 3");
-    // Equal watermarks compare the marks alone, so the presence is read apart.
-    let kept = decoded.marks.values().filter(|mark| mark.seen.0.is_some());
-    assert_eq!(
-        kept.count(),
-        0,
-        "this build keeps no presence of a format 3 file"
-    );
-    assert_eq!(Watermark::decode(V2).as_ref(), Ok(&expected), "format 2");
+    assert_eq!(expected.encode().as_deref(), Ok(V3), "the encoder");
+    assert_eq!(Watermark::decode(V3).as_ref(), Ok(&expected), "format 3");
+    let kept = expected.marks.values().filter(|mark| mark.seen.0.is_some());
+    assert_eq!(kept.count(), 2, "the file's two observed marks");
+    let unobserved = unobserved(&marks);
+    assert_ne!(unobserved, expected, "a presence is part of a watermark");
+    assert_eq!(Watermark::decode(V2).as_ref(), Ok(&unobserved), "format 2");
     assert_eq!(encoded3(&marks, 64), V3, "the cases' format 3 files");
     assert_eq!((V2.len(), V3.len()), (64 * 65, 128 * 65));
     assert_eq!((&V2[..4], V2[4..6].to_vec()), (&V3[..4], vec![0, 2]));
@@ -231,6 +313,68 @@ fn the_committed_files_of_both_formats_decode_to_equal_marks() {
     for index in 2..64 {
         assert_eq!(presence(index), [0; 64], "slot {index}: not observed");
     }
+}
+
+/// Each tag round-trips. For marks that hold an unnamed presence, a named one and none in turn, the encoder gives
+/// the bytes of the cases' own layout of format 3, and the file decodes to those marks with their presences. The
+/// log keeps them through a record, and a raise of two held marks whose presence alone changed, one from none to
+/// named and one from unnamed to named, writes those two slots in place and nothing else.
+#[test]
+fn each_tag_round_trips_through_a_slot() {
+    let marks: Vec<_> = (1..=9).map(numbered).collect();
+    let held = watermark(&marks);
+    let encoded = held.encode().unwrap();
+    assert_eq!(encoded, encoded3(&marks, 64), "the encoder's bytes");
+    assert_eq!(Watermark::decode(&encoded).as_ref(), Ok(&held));
+    let tags = |file: &[u8]| -> Vec<u8> {
+        let slots = file[WIDE..].chunks(WIDE).take(9);
+        slots.map(|slot| slot[TAG]).collect()
+    };
+    assert_eq!(
+        tags(&encoded),
+        [1, 2, 0, 1, 2, 0, 1, 2, 0],
+        "each mark's tag"
+    );
+
+    let directory = crate::scratch::own_dir(&std::env::temp_dir(), "watermark-tags", 0o700);
+    let path = directory.join("mark");
+    let kind = |error: std::io::Error| error.kind();
+    let mut log = FileLog::new(path.clone()).unwrap();
+    assert_eq!(log.record(&held).map_err(kind), Ok(()), "a record");
+    assert!(
+        std::fs::read(&path).unwrap() == encoded,
+        "the recorded file"
+    );
+    assert_eq!(log.load().map_err(kind).as_ref(), Ok(&held), "a load");
+    let written = inode(&path);
+
+    // Shard 3 was not observed and shard 1 was observed unnamed: each is now observed to name a checkpoint, at its
+    // version and value as they stood.
+    let named = NamedCheckpoint {
+        slot: 7,
+        session: (9 << 32) | 6,
+        capture: 5,
+        units: 3,
+    };
+    let mut changed = marks.clone();
+    for index in [0, 2] {
+        changed[index].2 = Observed::Named(9, named);
+    }
+    let raised = watermark(&changed);
+    let keys = [Key::Shard(shard(1)), Key::Shard(shard(3))];
+    assert_eq!(log.raise(&raised, &keys).map_err(kind), Ok(()), "a raise");
+    let file = std::fs::read(&path).unwrap();
+    assert!(file == encoded3(&changed, 64), "the raised file's bytes");
+    assert_eq!(tags(&file), [2, 2, 2, 1, 2, 0, 1, 2, 0], "the raised tags");
+    assert_eq!(inode(&path), written, "the raise wrote in place");
+    assert_eq!(log.load().map_err(kind).as_ref(), Ok(&raised), "a load");
+    let reloaded = FileLog::new(path.clone()).unwrap().reload().map_err(kind);
+    assert_eq!(
+        reloaded.as_ref(),
+        Ok(&raised),
+        "a reload keeps each presence"
+    );
+    std::fs::remove_dir_all(&directory).unwrap();
 }
 
 /// `file` with its format 3 slot at `index` holding `body` under a digest of that index and those bytes.
@@ -282,11 +426,9 @@ fn a_nonzero_byte_behind_the_presence_is_refused_with_flag() {
 
 /// A field the slot's tag does not use is refused with `Flag` at each of its bytes: the generation, the attempts
 /// and the checkpoint where nothing was observed, the checkpoint where the record was unnamed, and the attempts
-/// where it was named. A change of a field the tag uses decodes, to the same marks, since this build keeps no
-/// presence.
+/// where it was named. A change of a field the tag uses decodes to the presence the changed bytes state.
 #[test]
 fn a_field_its_tag_does_not_use_is_refused_with_flag() {
-    let expected = watermark(&committed());
     let unused = [
         (2, GENERATION..UNUSED),
         (3, GENERATION..UNUSED),
@@ -299,14 +441,46 @@ fn a_field_its_tag_does_not_use_is_refused_with_flag() {
             assert_eq!(refused, Err(CodecError::Flag), "slot {index} byte {at}");
         }
     }
-    for (index, used) in [(1, ATTEMPTS), (0, CHECKPOINT), (0, UNUSED - 1)] {
+    // The committed presences: slot 0 named at generation 6, slot 1 unnamed at generation 3 and 5 attempts.
+    let Observed::Named(_, named) = committed()[0].2 else {
+        panic!("the committed file's first mark is observed and named");
+    };
+    let presence = |index: usize, observed| {
+        let mut marks = committed();
+        marks[index].2 = observed;
+        watermark(&marks)
+    };
+    // A flipped bit `0x40` in the first byte of the attempts and of the checkpoint's slot, and in the last byte
+    // of its units.
+    let slotted = NamedCheckpoint {
+        slot: 0x4000_0002,
+        ..named
+    };
+    let united = NamedCheckpoint {
+        units: 0x48,
+        ..named
+    };
+    for (index, used, observed) in [
+        (1, ATTEMPTS, Observed::Unnamed(3, 0x4000_0005)),
+        (0, CHECKPOINT, Observed::Named(6, slotted)),
+        (0, UNUSED - 1, Observed::Named(6, united)),
+    ] {
         let decoded = changed(index, |body| body[used] ^= 0x40);
+        let expected = presence(index, observed);
         assert_eq!(decoded.as_ref(), Ok(&expected), "slot {index} byte {used}");
     }
     // A field its tag uses decodes at zero as well: no attempts under an unnamed observation, as a shard created
     // at no attempt is observed, and an all-zero checkpoint under a named one. The generation alone must be set.
-    for (index, used) in [(1, ATTEMPTS..CHECKPOINT), (0, CHECKPOINT..UNUSED)] {
+    for (index, used, observed) in [
+        (1, ATTEMPTS..CHECKPOINT, Observed::Unnamed(3, 0)),
+        (
+            0,
+            CHECKPOINT..UNUSED,
+            Observed::Named(6, NamedCheckpoint::default()),
+        ),
+    ] {
         let decoded = changed(index, |body| body[used].fill(0));
+        let expected = presence(index, observed);
         assert_eq!(decoded.as_ref(), Ok(&expected), "slot {index} at zero");
     }
 }
@@ -373,16 +547,18 @@ fn format_2_s_refusals_of_an_entry_hold_in_a_format_3_slot() {
 }
 /// An observation, named or unnamed, is refused with `Flag` in a page's slot and in a free slot, and so is each
 /// single nonzero byte behind a free slot's marker; the same observations decode in the slot of the shard record
-/// that was not observed.
+/// that was not observed, as that record's presence.
 #[test]
 fn an_observation_in_a_page_s_or_a_free_slot_is_refused_with_flag() {
     let expected = watermark(&committed());
     for from in [0, 1] {
         let seen = &V3[WIDE * (1 + from) + TAG..WIDE * (1 + from) + BODY];
         let placed = |index| changed(index, |body| body[TAG..].copy_from_slice(seen));
+        let mut marks = committed();
+        marks[2].2 = marks[from].2;
         assert_eq!(
             placed(2).as_ref(),
-            Ok(&expected),
+            Ok(&watermark(&marks)),
             "in the shard record's slot"
         );
         assert_eq!(placed(3), Err(CodecError::Flag), "in the page's slot");
@@ -396,15 +572,22 @@ fn an_observation_in_a_page_s_or_a_free_slot_is_refused_with_flag() {
 }
 
 /// An observed presence, named or unnamed, at generation zero is refused with `Field`; at another generation than
-/// the file's it decodes.
+/// the file's it decodes to a presence of that generation.
 #[test]
 fn an_observed_presence_at_generation_zero_is_refused_with_field() {
-    let expected = watermark(&committed());
     for index in [0, 1] {
         let zero = changed(index, |body| body[GENERATION..ATTEMPTS].fill(0));
         assert_eq!(zero, Err(CodecError::Field), "slot {index}");
         let other = changed(index, |body| body[GENERATION] = 1);
-        assert_eq!(other.as_ref(), Ok(&expected), "slot {index}");
+        let mut marks = committed();
+        marks[index].2 = match marks[index].2 {
+            Observed::Named(generation, named) => Observed::Named(generation | 1 << 24, named),
+            Observed::Unnamed(generation, attempts) => {
+                Observed::Unnamed(generation | 1 << 24, attempts)
+            }
+            Observed::No => panic!("the committed file's first two marks are observed"),
+        };
+        assert_eq!(other.as_ref(), Ok(&watermark(&marks)), "slot {index}");
     }
 }
 
@@ -554,17 +737,18 @@ fn numbered(n: u32) -> (Entry, Mark, Observed) {
     (Entry::Shard(shard(n)), held, seen[n as usize % 3])
 }
 
-/// A load reads a format 3 file and writes nothing. A reload records its marks whole in format 2, in a table of
-/// the source's slot count, and keeps the written file with the slot of each mark for in-place raises. The source
-/// holds forty marks in seventy slots, against key order: a table an in-place raise filled past half, which a
-/// whole record of forty marks would spread over eighty slots.
+/// A load reads a format 2 file and writes nothing. A reload records its marks whole in format 3, each presence
+/// not observed, in a table of the source's slot count, and keeps the written file with the slot of each mark for
+/// in-place raises. The source holds forty marks in seventy slots, against key order: a table an in-place raise
+/// filled past half, which a whole record of forty marks would spread over eighty slots.
 #[test]
-fn the_reload_of_a_format_3_file_leaves_a_whole_format_2_file_of_the_source_s_slot_count() {
-    let directory = crate::scratch::own_dir(&temp_base(), "watermark-bridge", 0o700);
+fn the_reload_of_a_format_2_file_leaves_a_whole_format_3_file_of_the_source_s_slot_count_with_no_presence()
+ {
+    let directory = crate::scratch::own_dir(&temp_base(), "watermark-writer", 0o700);
     let path = directory.join("mark");
     let marks: Vec<_> = (1..=40).rev().map(numbered).collect();
-    let expected = watermark(&marks);
-    let source = encoded3(&marks, 70);
+    let expected = unobserved(&marks);
+    let source = encoded2(&marks, 70);
     let source_bytes = source.len() as u64;
     put(&path, &source);
     let past = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(86_400);
@@ -587,30 +771,31 @@ fn the_reload_of_a_format_3_file_leaves_a_whole_format_2_file_of_the_source_s_sl
 
     let reloaded = log.reload().map_err(kind);
     assert_eq!(reloaded.as_ref(), Ok(&expected), "a reload");
-    // Equal watermarks compare the marks alone, so the presence is read apart, on the value the reload returned.
     let marks = reloaded.iter().flat_map(|mark| mark.marks.values());
     let kept = marks.filter(|mark| mark.seen.0.is_some()).count();
-    assert_eq!(kept, 0, "the reload keeps no presence of a format 3 file");
-    // The handle opened ahead of the reload still holds the format 3 file, which the record's publication left
-    // with
-    // no name: the reload wrote nothing into it.
+    assert_eq!(
+        kept, 0,
+        "the reload observes no presence in a format 2 file"
+    );
     let held = file.metadata().unwrap();
     let untouched = (held.modified().unwrap() == past, held.len());
     assert_eq!(
         untouched,
         (true, source_bytes),
-        "the reload writes no byte of format 3"
+        "the reload writes no byte of format 2"
     );
     let converted = std::fs::read(&path).unwrap();
-    assert_eq!(converted.len(), SLOT * (1 + 70), "the source's slot count");
-    assert_eq!(converted[..SLOT], header(2, 70)[..], "a format 2 header");
-    for (index, narrow) in converted[SLOT..].chunks(SLOT).enumerate() {
-        // The record lays the marks out in key order, the reverse of the source's slots.
-        let entry = match index < 40 {
-            true => &source[WIDE * (40 - index)..][..ENTRY],
-            false => &body_of_free()[..ENTRY],
-        };
-        assert_eq!(narrow, sealed(index, entry), "slot {index}");
+    assert_eq!(converted.len(), WIDE * (1 + 70), "the source's slot count");
+    assert_eq!(converted[..WIDE], header(3, 70)[..], "a format 3 header");
+    for (index, wrote) in converted[WIDE..].chunks(WIDE).enumerate() {
+        // The record lays the marks out in key order, the reverse of the source's slots, each entry as the
+        // source held it and behind it the tag of no observation and zeros.
+        let mut body = body_of_free();
+        if index < 40 {
+            body.fill(0);
+            body[..ENTRY].copy_from_slice(&source[SLOT * (40 - index)..][..ENTRY]);
+        }
+        assert_eq!(wrote, wide(index, &body), "slot {index}");
     }
     let written = inode(&path);
     let staged = directory.join("mark.tmp").exists();
@@ -626,11 +811,23 @@ fn the_reload_of_a_format_3_file_leaves_a_whole_format_2_file_of_the_source_s_sl
     }
     assert_eq!(log.raise(&raised, &keys).map_err(kind), Ok(()));
     assert_eq!(inode(&path), written, "a raise in place, in the kept file");
+    let raise = std::fs::read(&path).unwrap();
+    let changed: Vec<usize> = (0..70)
+        .filter(|index| {
+            raise[WIDE * (1 + index)..][..WIDE] != converted[WIDE * (1 + index)..][..WIDE]
+        })
+        .collect();
+    assert_eq!(
+        changed,
+        [0, 40],
+        "the raise's two slots, each at its own offset"
+    );
+    assert_eq!(raise[..WIDE], converted[..WIDE], "the header stands");
     assert_eq!(log.load().map_err(kind).as_ref(), Ok(&raised));
     let again = FileLog::new(path.clone()).unwrap().reload().map_err(kind);
-    assert_eq!(again.as_ref(), Ok(&raised), "a reload of the format 2 file");
+    assert_eq!(again.as_ref(), Ok(&raised), "a reload of the format 3 file");
     let lengths = (std::fs::read(&path).unwrap().len(), inode(&path) == written);
-    assert_eq!(lengths, (SLOT * 71, false), "a copy in the file's place");
+    assert_eq!(lengths, (WIDE * 71, false), "a copy in the file's place");
     std::fs::remove_dir_all(&directory).unwrap();
 }
 
@@ -740,7 +937,7 @@ fn a_flip_s_record_over_a_mark_adopted_above_its_generation_is_refused_at_each_s
 /// leaves a file at the path that the next load admits.
 /// The case runs in a child of its own, since a umask is the whole process's.
 #[test]
-fn the_reload_of_a_format_3_file_leaves_a_private_file_under_a_umask_that_narrows_a_create() {
+fn the_reload_of_a_format_2_file_leaves_a_private_file_under_a_umask_that_narrows_a_create() {
     use std::cell::RefCell;
     use std::rc::Rc;
 
@@ -748,12 +945,12 @@ fn the_reload_of_a_format_3_file_leaves_a_private_file_under_a_umask_that_narrow
 
     crate::exact_child::run(
         "storage::store::watermark::formats_tests::\
-         the_reload_of_a_format_3_file_leaves_a_private_file_under_a_umask_that_narrows_a_create",
+         the_reload_of_a_format_2_file_leaves_a_private_file_under_a_umask_that_narrows_a_create",
         std::time::Duration::from_secs(120),
         || {
             let directory = crate::scratch::own_dir(&temp_base(), "watermark-umask", 0o700);
             let (path, staged) = (directory.join("mark"), directory.join("mark.tmp"));
-            put(&path, V3);
+            put(&path, V2);
             let source = std::fs::metadata(&path).unwrap().mode() & 0o7777;
             assert_eq!(source, 0o600, "the format 3 file's mode");
             // The mask narrows a create in this directory: its default ACL is gone, and a file created under the
@@ -772,13 +969,17 @@ fn the_reload_of_a_format_3_file_leaves_a_private_file_under_a_umask_that_narrow
                     }
                 }),
             }));
-            let expected = watermark(&committed());
+            let expected = unobserved(&committed());
             let kind = |error: std::io::Error| error.kind();
             let mode = || std::fs::metadata(&path).unwrap().mode() & 0o7777;
             let reloaded = FileLog::new(path.clone()).unwrap().reload().map_err(kind);
             assert_eq!(reloaded.as_ref(), Ok(&expected), "the reload");
             assert_eq!(mode(), 0o600, "the converted file's mode");
-            assert_eq!(std::fs::read(&path).unwrap(), V2, "the converted file");
+            assert_eq!(
+                std::fs::read(&path).unwrap(),
+                converted(),
+                "the converted file"
+            );
             let mut next = FileLog::new(path.clone()).unwrap();
             assert_eq!(next.load().map_err(kind).as_ref(), Ok(&expected), "a load");
             assert_eq!(
@@ -803,23 +1004,23 @@ fn the_reload_of_a_format_3_file_leaves_a_private_file_under_a_umask_that_narrow
 /// The record of a converting reload reads its staging file's mode back on the unnamed descriptor, ahead of the
 /// link. Under a umask that takes the owner's write bit from the mode a create asks for, with the record's
 /// change of mode returning success and changing nothing, the reload returns `PermissionDenied` with no cause of
-/// the writer's: the format 3 file stands with its bytes and its inode, and nothing is staged. The next reload,
+/// the writer's: the format 2 file stands with its bytes and its inode, and nothing is staged. The next reload,
 /// whose change of mode takes, converts the file. The control under the same umask and without the seam is
-/// `the_reload_of_a_format_3_file_leaves_a_private_file_under_a_umask_that_narrows_a_create`.
+/// `the_reload_of_a_format_2_file_leaves_a_private_file_under_a_umask_that_narrows_a_create`.
 /// The case runs in a child of its own, since a umask is the whole process's.
 #[test]
-fn a_converting_reload_whose_record_s_change_of_mode_does_not_take_is_refused_with_the_format_3_file_in_place()
+fn a_converting_reload_whose_record_s_change_of_mode_does_not_take_is_refused_with_the_format_2_file_in_place()
  {
     crate::exact_child::run(
         "storage::store::watermark::formats_tests::\
-         a_converting_reload_whose_record_s_change_of_mode_does_not_take_is_refused_with_the_format_3_file_in_place",
+         a_converting_reload_whose_record_s_change_of_mode_does_not_take_is_refused_with_the_format_2_file_in_place",
         std::time::Duration::from_secs(120),
         || {
             use crate::bind::{MODE_KEPT, Unconfirmed};
 
             let directory = crate::scratch::own_dir(&temp_base(), "watermark-mode-kept", 0o700);
             let (path, staged) = (directory.join("mark"), directory.join("mark.tmp"));
-            put(&path, V3);
+            put(&path, V2);
             let read = inode(&path);
             // The mask narrows a create in this directory, as in the control.
             crate::bind::mappings_tests::narrowing_mask(&directory);
@@ -833,20 +1034,20 @@ fn a_converting_reload_whose_record_s_change_of_mode_does_not_take_is_refused_wi
             let denied = (std::io::ErrorKind::PermissionDenied, None);
             assert_eq!(refused, Err(denied), "the reload");
             let left = (
-                std::fs::read(&path).unwrap() == V3,
+                std::fs::read(&path).unwrap() == V2,
                 inode(&path) == read,
                 staged.exists(),
             );
             assert_eq!(
                 left,
                 (true, true, false),
-                "the format 3 file's bytes, its inode, and whether a staged sibling stands"
+                "the format 2 file's bytes, its inode, and whether a staged sibling stands"
             );
-            let expected = watermark(&committed());
+            let expected = unobserved(&committed());
             let next = log.reload().map_err(|error| error.kind());
             assert_eq!(next.as_ref(), Ok(&expected), "the next reload");
             let mode = std::fs::metadata(&path).unwrap().mode() & 0o7777;
-            let converted = (std::fs::read(&path).unwrap() == V2, mode);
+            let converted = (std::fs::read(&path).unwrap() == converted(), mode);
             assert_eq!(converted, (true, 0o600), "the converted file");
             std::fs::remove_dir_all(&directory).unwrap();
         },
@@ -869,18 +1070,18 @@ fn a_recorded_file_with_a_second_name_or_another_mode_at_written_s_look_is_refus
 
     let directory = crate::scratch::own_dir(&temp_base(), "watermark-looked", 0o700);
     let [path, staged, aside] = ["mark", "mark.tmp", "aside"].map(|name| directory.join(name));
-    let expected = watermark(&committed());
+    let expected = unobserved(&committed());
     let kind = |error: std::io::Error| error.kind();
-    // What the path names: its bytes against the format 2 file's, its link count and its mode.
+    // What the path names: its bytes against the format 3 file's, its link count and its mode.
     let named = || {
         let meta = std::fs::metadata(&path).unwrap();
-        let bytes = std::fs::read(&path).unwrap() == V2;
+        let bytes = std::fs::read(&path).unwrap() == converted();
         (bytes, meta.nlink(), meta.mode() & 0o7777)
     };
     for call in ["record", "reload"] {
         for change in ["a second name", "another mode"] {
             if call == "reload" {
-                put(&path, V3);
+                put(&path, V2);
             }
             let (sibling, second) = (staged.clone(), aside.clone());
             LINKED.set(Some(Box::new(move || match change {
@@ -928,7 +1129,7 @@ fn a_recorded_file_with_a_second_name_or_another_mode_at_written_s_look_is_refus
             }
         }
     }
-    put(&path, V3);
+    put(&path, V2);
     std::fs::hard_link(&path, &aside).unwrap();
     let mut log = FileLog::new(path.clone()).unwrap();
     assert_eq!(
@@ -938,7 +1139,7 @@ fn a_recorded_file_with_a_second_name_or_another_mode_at_written_s_look_is_refus
     );
     assert_eq!(named(), (true, 1, 0o600), "the recorded file");
     let other = std::fs::metadata(&aside).unwrap();
-    let kept = (std::fs::read(&aside).unwrap() == V3, other.nlink());
+    let kept = (std::fs::read(&aside).unwrap() == V2, other.nlink());
     assert_eq!(kept, (true, 1), "the replaced file under its second name");
     std::fs::remove_dir_all(&directory).unwrap();
 }
@@ -958,10 +1159,10 @@ fn a_recorded_file_of_another_owner_than_the_one_handed_to_written_is_refused_wi
     let directory = crate::scratch::own_dir(&temp_base(), "watermark-owned", 0o700);
     let [path, staged, displaced] =
         ["mark", "mark.tmp", "mark.displaced"].map(|name| directory.join(name));
-    let (marks, _, slots, _) = Watermark::decode_slots(V3).unwrap();
+    let (marks, _, slots, _) = Watermark::decode_slots(V2).unwrap();
     for call in ["record", "reload"] {
         for own in [false, true] {
-            put(&path, V3);
+            put(&path, V2);
             let read = std::fs::File::options()
                 .read(true)
                 .write(true)
@@ -991,7 +1192,7 @@ fn a_recorded_file_of_another_owner_than_the_one_handed_to_written_is_refused_wi
             );
             let meta = std::fs::metadata(&path).unwrap();
             let left = (
-                std::fs::read(&path).unwrap() == V2,
+                std::fs::read(&path).unwrap() == converted(),
                 (meta.nlink(), meta.mode() & 0o7777, meta.uid() == user),
                 staged.exists(),
                 displaced.exists(),
@@ -1040,7 +1241,7 @@ fn a_converting_reload_displaced_behind_a_failed_cleanup_names_it_and_the_opener
         ("replaced", "look"),
         ("replaced", "unlink"),
     ] {
-        put(&path, V3);
+        put(&path, V2);
         let (from, to) = match case {
             "renamed aside" => (path.clone(), aside.clone()),
             _ => {
@@ -1088,7 +1289,7 @@ fn a_converting_reload_displaced_behind_a_failed_cleanup_names_it_and_the_opener
         let named = std::fs::read(&path).ok();
         match case {
             "renamed aside" => {
-                let read = std::fs::read(&aside).unwrap() == V3;
+                let read = std::fs::read(&aside).unwrap() == V2;
                 assert_eq!((named, read), (None, true), "{case}, {seam}: the path");
             }
             _ => {
@@ -1098,7 +1299,7 @@ fn a_converting_reload_displaced_behind_a_failed_cleanup_names_it_and_the_opener
             }
         }
         assert!(
-            std::fs::read(&staged).unwrap() == V2,
+            std::fs::read(&staged).unwrap() == converted(),
             "{case}, {seam}: the staged file"
         );
         let held = std::fs::File::open(&directory).unwrap();
@@ -1117,7 +1318,7 @@ fn a_converting_reload_displaced_behind_a_failed_cleanup_names_it_and_the_opener
                     "{case}, {seam}: {kept:?}"
                 );
                 assert!(
-                    std::fs::read(&staged).unwrap() == V2,
+                    std::fs::read(&staged).unwrap() == converted(),
                     "{case}, {seam}: the kept stage"
                 );
             }
@@ -1138,7 +1339,7 @@ fn a_converting_reload_displaced_behind_a_failed_cleanup_names_it_and_the_opener
 fn held(path: &Path, theirs: &[u8]) -> &'static str {
     match std::fs::read(path) {
         Err(_) => "nothing",
-        Ok(bytes) if bytes == V3 => "format 3",
+        Ok(bytes) if bytes == converted() => "format 3",
         Ok(bytes) if bytes == V2 => "format 2",
         Ok(bytes) if bytes == theirs => "theirs",
         Ok(_) => "other bytes",
@@ -1174,7 +1375,7 @@ fn a_file_another_party_publishes_at_the_path_during_the_record_s_publication_is
         (RecordStep::Probe, None),
         (RecordStep::Unlink, Some(Unconfirmed::Installed)),
     ] {
-        put(&path, V3);
+        put(&path, V2);
         FileLog::new(other.clone())
             .unwrap()
             .record(&theirs)
@@ -1209,7 +1410,7 @@ fn a_file_another_party_publishes_at_the_path_during_the_record_s_publication_is
             (
                 match cause {
                     Some(_) => ["theirs", "nothing"],
-                    None => ["format 3", "theirs"],
+                    None => ["format 2", "theirs"],
                 },
                 true,
                 false
@@ -1218,7 +1419,7 @@ fn a_file_another_party_publishes_at_the_path_during_the_record_s_publication_is
              inode, the staging name"
         );
         let loaded = log.load().map_err(|error| error.kind());
-        let ours = watermark(&committed());
+        let ours = unobserved(&committed());
         let marks = match cause {
             Some(_) => &theirs,
             None => &ours,
@@ -1250,7 +1451,7 @@ fn two_files_published_at_the_path_inside_one_converting_reload_refuse_it_as_not
         ["mark", "first", "second", "mark.tmp", "mark.displaced"].map(|name| directory.join(name));
     let (theirs, bytes) = another_log();
     let later = Watermark::default().encode().unwrap();
-    put(&path, V3);
+    put(&path, V2);
     FileLog::new(first.clone())
         .unwrap()
         .record(&theirs)
@@ -1322,7 +1523,7 @@ fn a_converting_reload_whose_exchange_is_refused_leaves_the_file_read_and_falls_
     let directory = crate::scratch::own_dir(&temp_base(), "watermark-refused", 0o700);
     let [path, other, staged, displaced] =
         ["mark", "other", "mark.tmp", "mark.displaced"].map(|name| directory.join(name));
-    let expected = watermark(&committed());
+    let expected = unobserved(&committed());
     let (theirs, bytes) = another_log();
     let kind = |errno| std::io::Error::from_raw_os_error(errno).kind();
     let behind_the_link = |reached: &[(RecordStep, Option<Scripted>)]| -> Vec<RecordStep> {
@@ -1333,7 +1534,7 @@ fn a_converting_reload_whose_exchange_is_refused_leaves_the_file_read_and_falls_
             .collect()
     };
 
-    put(&path, V3);
+    put(&path, V2);
     let read = inode(&path);
     EXCHANGE_ERRNO.set(Some(libc::EINVAL));
     SCRIPT.set(Some(Script {
@@ -1360,7 +1561,7 @@ fn a_converting_reload_whose_exchange_is_refused_leaves_the_file_read_and_falls_
         staged.exists(),
         displaced.exists(),
     );
-    assert_eq!(left, (true, "format 3", false, false), "no exchange");
+    assert_eq!(left, (true, "format 2", false, false), "no exchange");
     assert_eq!(
         behind_the_link(&reached),
         [RecordStep::Rename, RecordStep::Exchange],
@@ -1368,10 +1569,10 @@ fn a_converting_reload_whose_exchange_is_refused_leaves_the_file_read_and_falls_
     );
     let next = log.reload().map_err(|error| error.kind());
     assert_eq!(next.as_ref(), Ok(&expected), "the next reload");
-    assert_eq!(held(&path, &bytes), "format 2", "the converted file");
+    assert_eq!(held(&path, &bytes), "format 3", "the converted file");
     std::fs::remove_file(&path).unwrap();
 
-    put(&path, V3);
+    put(&path, V2);
     let (gone, mut done) = (path.clone(), false);
     SCRIPT.set(Some(Script {
         outcomes: Vec::new(),
@@ -1393,7 +1594,7 @@ fn a_converting_reload_whose_exchange_is_refused_leaves_the_file_read_and_falls_
     let entries = std::fs::read_dir(&directory).unwrap().count();
     assert_eq!(entries, 0, "the path stays absent and nothing is left");
 
-    put(&path, V3);
+    put(&path, V2);
     FileLog::new(other.clone())
         .unwrap()
         .record(&theirs)
@@ -1426,7 +1627,7 @@ fn a_converting_reload_whose_exchange_is_refused_leaves_the_file_read_and_falls_
         staged.exists(),
         held(&displaced, &bytes),
     );
-    assert_eq!(left, ("format 2", false, "theirs"), "a failed swap back");
+    assert_eq!(left, ("format 3", false, "theirs"), "a failed swap back");
     std::fs::remove_dir_all(&directory).unwrap();
 }
 
@@ -1451,17 +1652,17 @@ fn a_crash_at_each_step_of_the_converting_record_leaves_the_image_the_writer_nam
     let names = ["mark", "mark.tmp", "mark.displaced"].map(|name| directory.join(name));
     let [path, _, displaced] = names.clone();
     let other = directory.join("other");
-    let expected = watermark(&committed());
+    let expected = unobserved(&committed());
     let (theirs, bytes) = another_log();
     let image = {
         let (names, bytes) = (names.clone(), bytes.clone());
         move || names.each_ref().map(|name| held(name, &bytes))
     };
-    let (v3, v2, none) = ("format 3", "format 2", "nothing");
+    let (old, new, none) = ("format 2", "format 3", "nothing");
 
     let seen = Rc::new(RefCell::new(Vec::new()));
     let (images, read) = (Rc::clone(&seen), image.clone());
-    put(&path, V3);
+    put(&path, V2);
     SCRIPT.set(Some(Script {
         outcomes: Vec::new(),
         reached: Vec::new(),
@@ -1482,22 +1683,22 @@ fn a_crash_at_each_step_of_the_converting_record_leaves_the_image_the_writer_nam
     assert_eq!(
         *seen.borrow(),
         [
-            (RecordStep::DirectoryOpen, [v3, none, none]),
-            (RecordStep::DirectorySync, [v3, none, none]),
-            (RecordStep::Link, [v3, none, none]),
-            (RecordStep::Rename, [v3, v2, none]),
-            (RecordStep::Exchange, [v3, none, v2]),
-            (RecordStep::Probe, [v2, none, v3]),
-            (RecordStep::Unlink, [v2, none, v3]),
-            (RecordStep::DirectoryOpen, [v2, none, none]),
-            (RecordStep::DirectorySync, [v2, none, none]),
+            (RecordStep::DirectoryOpen, [old, none, none]),
+            (RecordStep::DirectorySync, [old, none, none]),
+            (RecordStep::Link, [old, none, none]),
+            (RecordStep::Rename, [old, new, none]),
+            (RecordStep::Exchange, [old, none, new]),
+            (RecordStep::Probe, [new, none, old]),
+            (RecordStep::Unlink, [new, none, old]),
+            (RecordStep::DirectoryOpen, [new, none, none]),
+            (RecordStep::DirectorySync, [new, none, none]),
         ],
         "a record that publishes: the path, the staging name and the displaced name ahead of each step"
     );
-    assert_eq!(image(), [v2, none, none], "behind the directory sync");
+    assert_eq!(image(), [new, none, none], "behind the directory sync");
     std::fs::remove_file(&path).unwrap();
 
-    put(&path, V3);
+    put(&path, V2);
     FileLog::new(other.clone())
         .unwrap()
         .record(&theirs)
@@ -1535,13 +1736,13 @@ fn a_crash_at_each_step_of_the_converting_record_leaves_the_image_the_writer_nam
     assert_eq!(
         *seen.borrow(),
         [
-            (RecordStep::Exchange, ["theirs", none, v2]),
-            (RecordStep::Probe, [v2, none, "theirs"]),
-            (RecordStep::Exchange, [v2, none, "theirs"]),
+            (RecordStep::Exchange, ["theirs", none, new]),
+            (RecordStep::Probe, [new, none, "theirs"]),
+            (RecordStep::Exchange, [new, none, "theirs"]),
         ],
         "a record that displaces another party's file: the three names ahead of each step"
     );
-    let swapped = ["theirs", none, v2];
+    let swapped = ["theirs", none, new];
     assert_eq!(
         image(),
         swapped,
@@ -1551,60 +1752,57 @@ fn a_crash_at_each_step_of_the_converting_record_leaves_the_image_the_writer_nam
         std::fs::remove_file(name).ok();
     }
 
-    // Each image with the bytes it lays under the three names, the answer of the next open's reload, and what
-    // the names hold behind that open. The last but one is the image behind the swap back where the other
-    // party's file is of format 3, which the open converts.
     type Laid<'a> = [Option<&'a [u8]>; 3];
     type Answer<'a> = Result<&'a Watermark, &'a std::io::ErrorKind>;
-    let foreign = encoded3(&[numbered(7)], 64);
+    let foreign = encoded2(&[numbered(7)], 64);
     let rows: [(&str, Laid<'_>, Answer<'_>, [&str; 3]); 8] = [
         (
             "ahead of the link",
-            [Some(V3), None, None],
+            [Some(V2), None, None],
             Ok(&expected),
-            [v2, none, none],
+            [new, none, none],
         ),
         (
             "behind the link, ahead of the move",
-            [Some(V3), Some(V2), None],
+            [Some(V2), Some(converted()), None],
             Ok(&expected),
-            [v2, none, none],
+            [new, none, none],
         ),
         (
             "behind the move, ahead of the exchange",
-            [Some(V3), None, Some(V2)],
+            [Some(V2), None, Some(converted())],
             Ok(&expected),
-            [v2, none, none],
+            [new, none, none],
         ),
         (
             "behind the exchange, ahead of the unlink",
-            [Some(V2), None, Some(V3)],
+            [Some(converted()), None, Some(V2)],
             Ok(&expected),
-            [v2, none, none],
+            [new, none, none],
         ),
         (
             "behind the look at another file, ahead of the swap back",
-            [Some(V2), None, Some(&bytes)],
+            [Some(converted()), None, Some(&bytes)],
             Err(&AlreadyExists),
-            [v2, none, "theirs"],
+            [new, none, "theirs"],
         ),
         (
             "behind the swap back, ahead of the record's own unlink",
-            [Some(&bytes), None, Some(V2)],
+            [Some(&bytes), None, Some(converted())],
             Err(&AlreadyExists),
-            ["theirs", none, v2],
+            ["theirs", none, new],
         ),
         (
-            "behind the swap back, over a format 3 file",
-            [Some(&foreign), None, Some(V2)],
+            "behind the swap back, over a format 2 file",
+            [Some(&foreign), None, Some(converted())],
             Err(&AlreadyExists),
-            ["other bytes", none, v2],
+            ["other bytes", none, new],
         ),
         (
             "behind the unlink",
-            [Some(V2), None, None],
+            [Some(converted()), None, None],
             Ok(&expected),
-            [v2, none, none],
+            [new, none, none],
         ),
     ];
     for (what, files, answer, left) in rows {
@@ -1641,7 +1839,7 @@ fn a_crash_at_each_step_of_the_converting_record_leaves_the_image_the_writer_nam
         }
         if reloaded.is_ok() {
             log.record(&expected).unwrap();
-            assert_eq!(image(), [v2, none, none], "{what}: behind a record");
+            assert_eq!(image(), [new, none, none], "{what}: behind a record");
         } else {
             let stands = files[2].map(|_| inode(&displaced));
             assert_eq!(stands, stood, "{what}: the displaced name's file");
@@ -1705,7 +1903,7 @@ fn a_path_unlinked_behind_the_record_s_publication_is_a_lost_log_and_a_failed_sy
             None,
             true,
             (Other, None, false),
-            "format 3",
+            "format 2",
         ),
         (
             "the directory's open finds no entry",
@@ -1713,7 +1911,7 @@ fn a_path_unlinked_behind_the_record_s_publication_is_a_lost_log_and_a_failed_sy
             Some((RecordStep::DirectoryOpen, libc::ENOENT)),
             false,
             (Other, None, true),
-            "format 2",
+            "format 3",
         ),
         (
             "the path unlinked and the directory's sync fails",
@@ -1725,7 +1923,7 @@ fn a_path_unlinked_behind_the_record_s_publication_is_a_lost_log_and_a_failed_sy
         ),
     ];
     for (row, act, fails, unstaged, answer, left) in rows {
-        put(&path, V3);
+        put(&path, V2);
         FileLog::new(other.clone())
             .unwrap()
             .record(&theirs)
@@ -1851,7 +2049,7 @@ fn the_sweep_of_a_log_s_open_leaves_a_whole_file_at_the_log_s_displaced_name_and
 /// before it writes and leaves the file. The encoding of those marks, and of as many marks as a file has slots,
 /// holds a table of the most slots and decodes to them; one mark more is refused with `Length`.
 #[test]
-fn the_reload_of_the_largest_format_3_file_that_loads_keeps_every_mark_in_a_table_of_its_slots() {
+fn the_reload_of_the_largest_format_2_file_that_loads_keeps_every_mark_in_a_table_of_its_slots() {
     const MARKS: u32 = 524_288;
     let scratch = Removed(crate::scratch::own_dir(
         &temp_base(),
@@ -1859,13 +2057,13 @@ fn the_reload_of_the_largest_format_3_file_that_loads_keeps_every_mark_in_a_tabl
         0o700,
     ));
     let path = scratch.0.join("mark");
-    let bodies = (1..=MARKS).map(|n| {
-        let (entry, mark, seen) = numbered(n);
-        body(entry, &mark, seen)
+    let entries = (1..=MARKS).map(|n| {
+        let (entry, mark, _) = numbered(n);
+        entry_of(entry, &mark)
     });
-    let source = format3(bodies, MOST);
+    let source = format2(entries, MOST);
     let source_bytes = source.len();
-    assert_eq!((source.len() as u64, LOAD_LIMIT), (128 << 20, 128 << 20));
+    assert_eq!((source.len(), LOAD_LIMIT), (64 << 20, 128 << 20));
     put(&path, &source);
     drop(source);
     let mut expected = Watermark::default();
@@ -1889,30 +2087,40 @@ fn the_reload_of_the_largest_format_3_file_that_loads_keeps_every_mark_in_a_tabl
         "a load holds the file: {load_most}"
     );
 
-    // The reload decodes the same file and then lays out the 64 MiB it records. It holds the file's bytes no
-    // longer than the decode, so its most stands near the load's and not a record's encoding above it.
+    // The reload decodes the same file and then lays out the 128 MiB it records. It holds the source's bytes no
+    // longer than the decode, so its most stands one source's length above the load's, the encoding in the
+    // source's place, and not two.
     let live = crate::instrument::live_bytes();
     crate::instrument::reset_peak();
     let reloaded = log.reload().map_err(|error| error.kind());
     let reload_most = crate::instrument::peak_bytes().wrapping_sub(live);
     assert!(reloaded.as_ref() == Ok(&expected), "{:?}", reloaded.err());
     assert!(
-        reload_most < load_most + (16 << 20),
+        reload_most < load_most + source_bytes + (32 << 20),
         "a load held {load_most} bytes at its most and the reload {reload_most}"
     );
     let converted = std::fs::read(&path).unwrap();
-    assert_eq!(converted.len(), 64 << 20, "the source's slot count");
-    assert_eq!(converted[..SLOT], header(2, MOST)[..]);
+    assert_eq!(converted.len(), 128 << 20, "the source's slot count");
+    assert_eq!(converted[..WIDE], header(3, MOST)[..]);
     assert!(Watermark::decode(&converted).as_ref() == Ok(&expected));
     drop(converted);
     assert!(log.load().ok().as_ref() == Some(&expected));
-
-    // A refused record writes nothing, and a record that ran would put a new file at the path.
     let standing = || (inode(&path), std::fs::metadata(&path).unwrap().len());
     let stood = standing();
+    let again = FileLog::new(path.clone()).unwrap().reload();
+    assert!(again.ok().as_ref() == Some(&expected));
+    let copied = standing();
+    assert_eq!(
+        (copied.0 != stood.0, copied.1),
+        (true, stood.1),
+        "a copy in the file's place"
+    );
+    let stood = copied;
+
+    // A refused record writes nothing, and a record that ran would put a new file at the path.
     let recorded = log.record(&expected).map_err(|error| error.kind());
     assert_eq!(recorded, Err(std::io::ErrorKind::InvalidInput));
-    assert_eq!((standing(), stood.1), (stood, 64 << 20), "the file stands");
+    assert_eq!((standing(), stood.1), (stood, 128 << 20), "the file stands");
     drop(scratch);
 
     // The marks a file holds decode from their encoding, which holds its table to the most slots: the marks of
@@ -1924,7 +2132,7 @@ fn the_reload_of_the_largest_format_3_file_that_loads_keeps_every_mark_in_a_tabl
             expected.marks.extend(rest);
         }
         let encoded = expected.encode().unwrap();
-        assert_eq!(encoded.len(), 64 << 20, "a table of the most slots");
+        assert_eq!(encoded.len(), 128 << 20, "a table of the most slots");
         assert!(Watermark::decode(&encoded).as_ref() == Ok(&expected));
     }
     let (entry, over, _) = numbered(MOST as u32 + 1);
@@ -1944,7 +2152,7 @@ fn the_reload_of_the_largest_format_3_file_that_loads_keeps_every_mark_in_a_tabl
 fn the_sweep_holds_a_marked_staged_watermark_no_longer_than_its_decode() {
     use std::os::fd::AsFd;
 
-    const SLOTS: usize = (8 << 20) / SLOT - 1;
+    const SLOTS: usize = (8 << 20) / WIDE - 1;
     let scratch = Removed(crate::scratch::own_dir(
         &temp_base(),
         "watermark-sweep-peak",
@@ -1987,13 +2195,13 @@ fn a_new_mark_behind_the_reload_of_a_full_format_3_table_replaces_the_file_whole
     let directory = crate::scratch::own_dir(&temp_base(), "watermark-full", 0o700);
     let path = directory.join("mark");
     let marks: Vec<_> = (1..=64).map(numbered).collect();
-    put(&path, &encoded3(&marks, 64));
+    put(&path, &encoded2(&marks, 64));
     let kind = |error: std::io::Error| error.kind();
     let mut log = FileLog::new(path.clone()).unwrap();
-    let mut raised = watermark(&marks);
+    let mut raised = unobserved(&marks);
     assert_eq!(log.reload().map_err(kind).as_ref(), Ok(&raised));
     let converted = (inode(&path), std::fs::read(&path).unwrap().len());
-    assert_eq!(converted.1, SLOT * 65, "the source's sixty-four slots");
+    assert_eq!(converted.1, WIDE * 65, "the source's sixty-four slots");
     let key = Key::Shard(shard(65));
     let first = (Version::new(1).unwrap(), (1, 1));
     assert_eq!(raised.observe(key, first), Ok(true));
@@ -2004,7 +2212,7 @@ fn a_new_mark_behind_the_reload_of_a_full_format_3_table_replaces_the_file_whole
     );
     assert_eq!(
         replaced,
-        (true, SLOT * 131),
+        (true, WIDE * 131),
         "a whole record of sixty-five marks"
     );
     assert_eq!(log.load().map_err(kind).as_ref(), Ok(&raised));
@@ -2034,9 +2242,12 @@ fn a_table_of_one_slot_past_the_most_is_refused_in_either_format() {
     ));
     let path = scratch.0.join("mark");
     let invalid = Err(std::io::ErrorKind::InvalidData);
-    let mut free: Vec<u8> = (0..=MOST).flat_map(|index| sealed(index, [FREE])).collect();
-    let held = watermark(&[numbered(1)]);
-    free[..SLOT].copy_from_slice(&held.encoded(MIN_SLOTS)[SLOT..2 * SLOT]);
+    let mut free: Vec<u8> = (0..=MOST)
+        .flat_map(|index| narrow(index, &[FREE]))
+        .collect();
+    let (entry, first, _) = numbered(1);
+    let held = unobserved(&[numbered(1)]);
+    free[..SLOT].copy_from_slice(&narrow(0, &entry_of(entry, &first)));
     for (what, slots, expected) in [
         ("the most", MOST, Ok(true)),
         ("one more", MOST + 1, invalid),
@@ -2086,7 +2297,7 @@ fn a_table_of_one_slot_past_the_most_is_refused_in_either_format() {
 /// sweep of an open takes the staged
 /// file away and the reload then leaves the format 2 file and no staged sibling. Beside a staged file that does
 /// not decode, the sweep keeps it, the reload is refused `AlreadyExists` with both files as they stand, and the
-/// format 3 file still loads the marks. Both openers of a log, the soak store's and the reconciler's state
+/// format 2 file still loads the marks. Both openers of a log, the soak store's and the reconciler's state
 /// directory's, sweep ahead of any reload and refuse the open on an entry the sweep keeps, so neither reaches
 /// that refused reload. A record that fails at a step ahead of the end of its publication returns that step's
 /// error with the
@@ -2113,9 +2324,9 @@ fn a_crash_or_a_failure_inside_the_reload_s_record_leaves_a_whole_file_that_load
 
     let directory = crate::scratch::own_dir(&temp_base(), "watermark-crash", 0o700);
     let (path, staged) = (directory.join("mark"), directory.join("mark.tmp"));
-    let expected = watermark(&committed());
+    let expected = unobserved(&committed());
     let kind = |error: std::io::Error| error.kind();
-    put(&path, V3);
+    put(&path, V2);
     let images = Rc::new(RefCell::new(Vec::new()));
     let (seen, named, sibling) = (Rc::clone(&images), path.clone(), staged.clone());
     SCRIPT.set(Some(Script {
@@ -2131,9 +2342,15 @@ fn a_crash_or_a_failure_inside_the_reload_s_record_leaves_a_whole_file_that_load
     let reloaded = FileLog::new(path.clone()).unwrap().reload().map_err(kind);
     SCRIPT.set(None);
     assert_eq!(reloaded.as_ref(), Ok(&expected), "the reload");
-    let source = (RecordStep::DirectoryOpen, (Some(V3.to_vec()), None));
-    let before = (RecordStep::Rename, (Some(V3.to_vec()), Some(V2.to_vec())));
-    let behind = (RecordStep::DirectoryOpen, (Some(V2.to_vec()), None));
+    let source = (RecordStep::DirectoryOpen, (Some(V2.to_vec()), None));
+    let before = (
+        RecordStep::Rename,
+        (Some(V2.to_vec()), Some(converted().to_vec())),
+    );
+    let behind = (
+        RecordStep::DirectoryOpen,
+        (Some(converted().to_vec()), None),
+    );
     assert_eq!(
         *images.borrow(),
         [source, before, behind],
@@ -2159,12 +2376,18 @@ fn a_crash_or_a_failure_inside_the_reload_s_record_leaves_a_whole_file_that_load
     let unmarked = Watermark::default().encode().unwrap();
     let held = std::fs::File::open(&directory).unwrap();
     for (what, file, sibling, removed, synced) in [
-        ("before", V3, Some(V2), true, true),
-        ("a cut sibling", V3, Some(&V2[..SLOT + 1]), false, false),
-        ("an empty sibling", V3, Some(&V2[..0]), true, false),
-        ("a sibling of no mark", V3, Some(&unmarked[..]), true, false),
-        ("another log's sibling", V3, Some(&foreign[..]), true, true),
-        ("behind", V2, None, true, false),
+        ("before", V2, Some(converted()), true, true),
+        (
+            "a cut sibling",
+            V2,
+            Some(&converted()[..WIDE + 1]),
+            false,
+            false,
+        ),
+        ("an empty sibling", V2, Some(&converted()[..0]), true, false),
+        ("a sibling of no mark", V2, Some(&unmarked[..]), true, false),
+        ("another log's sibling", V2, Some(&foreign[..]), true, true),
+        ("behind", converted(), None, true, false),
     ] {
         std::fs::remove_file(&path).unwrap();
         put(&path, file);
@@ -2201,12 +2424,15 @@ fn a_crash_or_a_failure_inside_the_reload_s_record_leaves_a_whole_file_that_load
         if removed {
             assert_eq!(kept, 0, "{what}: the entries the sweep kept");
             assert_eq!(log.reload().map_err(kind).as_ref(), Ok(&expected), "{what}");
-            let left = (std::fs::read(&path).unwrap() == V2, staged.exists());
+            let left = (
+                std::fs::read(&path).unwrap() == converted(),
+                staged.exists(),
+            );
             assert_eq!(left, (true, false), "{what}: the file behind the reload");
             continue;
         }
         // The sweep keeps the staged file byte for byte, and the reload's record takes away no entry at the
-        // staging name that it did not write: it is refused, both files stand, and the format 3 file still
+        // staging name that it did not write: it is refused, both files stand, and the format 2 file still
         // loads the marks.
         assert_eq!(kept, 1, "{what}: the entries the sweep kept");
         assert_eq!(stands(), (true, true), "{what}: the files behind the sweep");
@@ -2244,7 +2470,7 @@ fn a_crash_or_a_failure_inside_the_reload_s_record_leaves_a_whole_file_that_load
     ];
     for (step, passed, renamed) in steps {
         std::fs::remove_file(&path).unwrap();
-        put(&path, V3);
+        put(&path, V2);
         let mut outcomes = vec![(step, Scripted::Pass); passed];
         outcomes.push((step, Scripted::Errno(libc::EIO)));
         SCRIPT.set(Some(Script {
@@ -2263,7 +2489,7 @@ fn a_crash_or_a_failure_inside_the_reload_s_record_leaves_a_whole_file_that_load
         let error = (renamed, (!renamed).then_some(libc::EIO));
         let case = format!("{step:?} behind {passed} of its kind");
         assert_eq!(failed, Err(error), "{case}");
-        let file = if renamed { V2 } else { V3 };
+        let file = if renamed { converted() } else { V2 };
         let left = (
             std::fs::read(&path).unwrap() == file,
             staged.exists(),
@@ -2278,7 +2504,7 @@ fn a_crash_or_a_failure_inside_the_reload_s_record_leaves_a_whole_file_that_load
     // that took effect. The reload returns the unlink's error with the writer's text; the format 2 file stands
     // at the path and the file read at the displaced name, and the next reload returns the marks beside it.
     std::fs::remove_file(&path).unwrap();
-    put(&path, V3);
+    put(&path, V2);
     SCRIPT.set(Some(Script {
         outcomes: vec![(RecordStep::Unlink, Scripted::Errno(libc::EIO))],
         reached: Vec::new(),
@@ -2297,15 +2523,15 @@ fn a_crash_or_a_failure_inside_the_reload_s_record_leaves_a_whole_file_that_load
     let displaced = directory.join("mark.displaced");
     let stands = || {
         (
-            std::fs::read(&path).unwrap() == V2,
+            std::fs::read(&path).unwrap() == converted(),
             staged.exists(),
-            std::fs::read(&displaced).ok().as_deref() == Some(V3),
+            std::fs::read(&displaced).ok().as_deref() == Some(V2),
         )
     };
     assert_eq!(
         stands(),
         (true, false, true),
-        "Unlink: the format 2 file at the path, nothing staged, the file read at the displaced name"
+        "Unlink: the format 3 file at the path, nothing staged, the file read at the displaced name"
     );
     let next = FileLog::new(path.clone()).unwrap().reload().map_err(kind);
     assert_eq!(next.as_ref(), Ok(&expected), "Unlink: the next reload");
@@ -2318,7 +2544,7 @@ fn a_crash_or_a_failure_inside_the_reload_s_record_leaves_a_whole_file_that_load
 }
 
 #[test]
-fn a_sync_of_the_source_refused_with_enoent_returns_as_kind_other_and_leaves_the_format_3_file() {
+fn a_sync_of_the_source_refused_with_enoent_returns_as_kind_other_and_leaves_the_format_2_file() {
     use crate::bind::record_step::{RecordStep, SCRIPT, Script, Scripted};
 
     let directory = crate::scratch::own_dir(&temp_base(), "watermark-source-sync", 0o700);
@@ -2329,7 +2555,7 @@ fn a_sync_of_the_source_refused_with_enoent_returns_as_kind_other_and_leaves_the
         RecordStep::DirectorySync,
     ];
     let seen = steps.map(|step| {
-        put(&path, V3);
+        put(&path, V2);
         SCRIPT.set(Some(Script {
             outcomes: vec![(step, Scripted::Errno(libc::ENOENT))],
             reached: Vec::new(),
@@ -2343,7 +2569,7 @@ fn a_sync_of_the_source_refused_with_enoent_returns_as_kind_other_and_leaves_the
             (error.kind(), system.and_then(std::io::Error::raw_os_error))
         });
         let created = (reached.iter()).any(|(step, _)| *step == RecordStep::Create);
-        let left = (std::fs::read(&path).unwrap() == V3, staged.exists());
+        let left = (std::fs::read(&path).unwrap() == V2, staged.exists());
         std::fs::remove_file(&path).unwrap();
         (step, failed, created, left)
     });
@@ -2353,7 +2579,7 @@ fn a_sync_of_the_source_refused_with_enoent_returns_as_kind_other_and_leaves_the
         seen,
         steps.map(|step| (step, refused, false, (true, false))),
         "each step of the source's sync: the reload's error with its cause's errno, whether the record created \
-         its file, and (the format 3 file stands, a staged sibling stands)"
+         its file, and (the format 2 file stands, a staged sibling stands)"
     );
 }
 
@@ -2374,7 +2600,7 @@ fn a_refusal_of_the_reload_s_record_over_its_staging_entry_is_told_from_a_refusa
     let directory = crate::scratch::own_dir(&temp_base(), "watermark-staging", 0o700);
     let [path, staged, other, aside] =
         ["mark", "mark.tmp", "other", "mark.displaced"].map(|name| directory.join(name));
-    let expected = watermark(&committed());
+    let expected = unobserved(&committed());
     let mut theirs = Watermark::default();
     let page = Key::Page(shard(9), 0);
     assert_eq!(
@@ -2390,18 +2616,18 @@ fn a_refusal_of_the_reload_s_record_over_its_staging_entry_is_told_from_a_refusa
             "replaced",
             None,
             (Other, Some(Unconfirmed::Staging), None),
-            V3,
+            V2,
         ),
-        ("removed", None, (Other, None, Some(libc::ENOENT)), V3),
+        ("removed", None, (Other, None, Some(libc::ENOENT)), V2),
         (
             "swapped",
             Some(RecordStep::Rename),
             (NotFound, None, None),
-            V3,
+            V2,
         ),
     ];
     for (case, at, error, named) in cases {
-        put(&path, V3);
+        put(&path, V2);
         put(&other, &theirs);
         let (sibling, foreign) = (staged.clone(), other.clone());
         let change = move || match case {
@@ -2447,7 +2673,7 @@ fn a_refusal_of_the_reload_s_record_over_its_staging_entry_is_told_from_a_refusa
         let swapped = (case == "swapped").then_some(&theirs);
         assert!(displaced.as_ref() == swapped, "{case}: the displaced name");
         std::fs::remove_file(&aside).ok();
-        if named == V3 {
+        if named == V2 {
             // The writer leaves an entry at the staging name that is not its file; the opener's sweep takes it
             // away ahead of the reload, as at each open of the log.
             let held = std::fs::File::open(&directory).unwrap();
@@ -2457,7 +2683,10 @@ fn a_refusal_of_the_reload_s_record_over_its_staging_entry_is_told_from_a_refusa
             let next = next.reload();
             let next = next.map_err(|error| error.kind());
             assert_eq!(next.as_ref(), Ok(&expected), "{case}: the next reload");
-            let converted = (std::fs::read(&path).unwrap() == V2, staged.exists());
+            let converted = (
+                std::fs::read(&path).unwrap() == converted(),
+                staged.exists(),
+            );
             assert_eq!(converted, (true, false), "{case}: the converted file");
         }
         for name in [&path, &other] {
@@ -2769,14 +2998,14 @@ fn a_file_that_loses_its_tail_between_the_reload_s_look_at_its_length_and_its_re
 /// A whole record replaces whatever file its path names at its rename: the look at the record's name that a
 /// converting reload asks of the writer is that reload's alone. A record over a path that another writer's file
 /// took while the record staged its own, and one over a path renamed aside in the same window, return `Ok` and
-/// leave the recorded marks at the path, where the reload of a format 3 file refuses both.
+/// leave the recorded marks at the path, where the reload of a format 2 file refuses both.
 #[test]
 fn a_record_replaces_whatever_file_its_path_names_at_its_rename() {
     use crate::bind::record_step::{RecordStep, SCRIPT, Script};
 
     let directory = crate::scratch::own_dir(&temp_base(), "watermark-record", 0o700);
     let [path, aside, other] = ["mark", "aside", "other"].map(|name| directory.join(name));
-    let marks = watermark(&committed());
+    let marks = unobserved(&committed());
     for case in ["replaced", "aside"] {
         let mut log = FileLog::new(path.clone()).unwrap();
         log.record(&Watermark::default()).unwrap();
@@ -2799,7 +3028,10 @@ fn a_record_replaces_whatever_file_its_path_names_at_its_rename() {
         let recorded = log.record(&marks).map_err(|error| error.kind());
         SCRIPT.set(None);
         assert_eq!(recorded, Ok(()), "{case}");
-        assert!(std::fs::read(&path).unwrap() == V2, "{case}: the path");
+        assert!(
+            std::fs::read(&path).unwrap() == converted(),
+            "{case}: the path"
+        );
         for name in [&path, &aside, &other] {
             std::fs::remove_file(name).ok();
         }
@@ -2830,7 +3062,7 @@ fn a_converting_reload_s_record_is_refused_in_a_directory_whose_entry_is_not_the
         for directory in [&held, &theirs] {
             std::fs::create_dir(directory).unwrap();
         }
-        put(&path, V3);
+        put(&path, V2);
         if named {
             put(&theirs.join("mark"), &other);
         }
@@ -2840,7 +3072,7 @@ fn a_converting_reload_s_record_is_refused_in_a_directory_whose_entry_is_not_the
             .write(true)
             .open(&path)
             .unwrap();
-        let (marks, _, slots, _) = Watermark::decode_slots(V3).unwrap();
+        let (marks, _, slots, _) = Watermark::decode_slots(V2).unwrap();
         if replaced {
             std::fs::rename(&held, &moved).unwrap();
             std::fs::rename(&theirs, &held).unwrap();
@@ -2873,16 +3105,16 @@ fn a_converting_reload_s_record_is_refused_in_a_directory_whose_entry_is_not_the
                     let file = (std::fs::read(&path).unwrap() == other, Some(inode(&path)));
                     assert_eq!(file, (true, stood), "{case}: the other log's file");
                 }
-                let source = std::fs::read(moved.join("mark")).unwrap() == V3;
+                let source = std::fs::read(moved.join("mark")).unwrap() == V2;
                 let staged = moved.join("mark.tmp").exists();
                 assert_eq!((source, staged), (true, false), "{case}: the file read");
             }
             false => {
                 assert_eq!(recorded, Ok(()), "{case}");
                 assert_eq!(entries, [std::ffi::OsString::from("mark")], "{case}");
-                let converted = std::fs::read(&path).unwrap();
-                assert!(converted == V2, "{case}: the path");
-                assert_eq!(Watermark::decode(&converted), Ok(marks), "{case}");
+                let wrote = std::fs::read(&path).unwrap();
+                assert!(wrote == converted(), "{case}: the path");
+                assert_eq!(Watermark::decode(&wrote), Ok(marks), "{case}");
             }
         }
         for directory in [&held, &moved, &theirs] {
@@ -2892,7 +3124,7 @@ fn a_converting_reload_s_record_is_refused_in_a_directory_whose_entry_is_not_the
     std::fs::remove_dir_all(&root).unwrap();
 }
 
-/// Each refusal the reload makes of a format 2 file it makes of a format 3 file, ahead of its record: the file's
+/// Each refusal the reload makes of a format 3 file it makes of a format 2 file, ahead of its record: the file's
 /// mode and kind, a link at the path, its size, its decode, a second name, and a path that names the file no
 /// longer behind the read. Each leaves the file's bytes under the name that holds them and stages nothing. A path
 /// that stops naming the file the reload read while the record stages its file refuses the reload `NotFound`
@@ -2906,7 +3138,7 @@ fn a_converting_reload_s_record_is_refused_in_a_directory_whose_entry_is_not_the
 /// contents. A file renamed over the path behind the
 /// writer's look at the name it published at
 /// refuses the reload `NotFound` as well, since a later load of the path reads that file. The control reloads
-/// and leaves the format 2 file.
+/// and leaves the format 3 file.
 ///
 /// One row holds the window between the writer's look at the record's name and its publication. Another
 /// log's file renamed over the path there, at the writer's rename step, is not replaced: the writer exchanges
@@ -2914,7 +3146,7 @@ fn a_converting_reload_s_record_is_refused_in_a_directory_whose_entry_is_not_the
 /// reload read, and swaps the two names back. The reload refuses `NotFound`, the other file stands at the path
 /// and nothing is staged.
 #[test]
-fn each_refusal_of_the_reload_stands_ahead_of_the_record_of_a_format_3_file() {
+fn each_refusal_of_the_reload_stands_ahead_of_the_record_of_a_format_2_file() {
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::FileTypeExt;
 
@@ -2925,31 +3157,31 @@ fn each_refusal_of_the_reload_stands_ahead_of_the_record_of_a_format_3_file() {
     let directory = crate::scratch::own_dir(&temp_base(), "watermark-refused", 0o700);
     let [path, aside, other, staged] =
         ["mark", "aside", "other", "mark.tmp"].map(|name| directory.join(name));
-    let expected = watermark(&committed());
+    let expected = unobserved(&committed());
     let mut theirs = Watermark::default();
     let page = Key::Page(shard(9), 0);
     assert_eq!(
         theirs.observe(page, (Version::new(5).unwrap(), (7, 0))),
         Ok(true)
     );
-    let mut torn = V3.to_vec();
-    torn[WIDE + TAG] ^= 1;
+    let mut torn = V2.to_vec();
+    torn[SLOT + ENTRY - 1] ^= 1;
     // Each case with the bytes it writes at the path.
     let cases = [
-        ("mode", V3),
-        ("fifo", V3),
-        ("link", V3),
-        ("size", V3),
+        ("mode", V2),
+        ("fifo", V2),
+        ("link", V2),
+        ("size", V2),
         ("decode", &torn[..]),
-        ("second name", V3),
-        ("renamed aside", V3),
-        ("aside ahead", V3),
-        ("replaced ahead", V3),
-        ("aside at the sync", V3),
-        ("replaced at the sync", V3),
-        ("replaced at the rename", V3),
-        ("renamed over", V3),
-        ("control", V3),
+        ("second name", V2),
+        ("renamed aside", V2),
+        ("aside ahead", V2),
+        ("replaced ahead", V2),
+        ("aside at the sync", V2),
+        ("replaced at the sync", V2),
+        ("replaced at the rename", V2),
+        ("renamed over", V2),
+        ("control", V2),
     ];
     let mut seen = Vec::new();
     for (case, wrote) in cases {
@@ -3015,7 +3247,8 @@ fn each_refusal_of_the_reload_stands_ahead_of_the_record_of_a_format_3_file() {
                     observe: Box::new(move |step| {
                         staging |= step == RecordStep::Create;
                         if staging && step == at && !done {
-                            let converted = std::fs::read(&to).is_ok_and(|bytes| bytes == V2);
+                            let converted =
+                                std::fs::read(&to).is_ok_and(|bytes| bytes == converted());
                             assert_eq!(converted, published, "the path holds the converted file");
                             std::fs::rename(&from, &to).unwrap();
                             done = true;
@@ -3064,7 +3297,7 @@ fn each_refusal_of_the_reload_stands_ahead_of_the_record_of_a_format_3_file() {
             Ok(meta) if meta.file_type().is_fifo() => "a fifo",
             Ok(meta) if meta.file_type().is_symlink() => "a link",
             Ok(_) => match std::fs::read(&path).unwrap() {
-                bytes if bytes == V2 => "format 2",
+                bytes if bytes == converted() => "format 3",
                 bytes if Ok(&bytes) == theirs.encode().as_ref() => "theirs",
                 bytes if as_written(&bytes) => "as written",
                 _ => "other bytes",
@@ -3112,7 +3345,7 @@ fn each_refusal_of_the_reload_stands_ahead_of_the_record_of_a_format_3_file() {
                 "theirs"
             ),
             ("renamed over", refused(NotFound), true, false, "theirs"),
-            ("control", Ok(true), true, false, "format 2"),
+            ("control", Ok(true), true, false, "format 3"),
         ],
         "each case: the reload, with its error's kind, none for a link at the path, and whether it names a \
          second hard link; whether the file the case wrote keeps its bytes; whether a staged sibling stands; \
@@ -3137,8 +3370,8 @@ fn a_stop_inside_the_reload_s_record_of_a_table_filled_past_half_leaves_a_siblin
     let directory = crate::scratch::own_dir(&temp_base(), "watermark-stop", 0o700);
     let (path, staged) = (directory.join("mark"), directory.join("mark.tmp"));
     let marks: Vec<_> = (1..=40).rev().map(numbered).collect();
-    let expected = watermark(&marks);
-    let source = encoded3(&marks, 70);
+    let expected = unobserved(&marks);
+    let source = encoded2(&marks, 70);
     let kind = |error: std::io::Error| error.kind();
     put(&path, &source);
     let sibling = Rc::new(RefCell::new(None));
@@ -3160,7 +3393,7 @@ fn a_stop_inside_the_reload_s_record_of_a_table_filled_past_half_leaves_a_siblin
     let whole = expected.encode().unwrap();
     assert_eq!(
         (sibling.len(), whole.len()),
-        (SLOT * (1 + 70), SLOT * (1 + 80)),
+        (WIDE * (1 + 70), WIDE * (1 + 80)),
         "premise: the sibling keeps the source's slot count, which no whole record gives forty marks"
     );
 
@@ -3196,8 +3429,8 @@ fn the_table_a_reload_converts_at_an_odd_slot_count_or_under_half_full_decodes_a
         let directory = crate::scratch::own_dir(&temp_base(), "watermark-odd", 0o700);
         let path = directory.join("mark");
         let marks: Vec<_> = (1..=held).rev().map(numbered).collect();
-        let expected = watermark(&marks);
-        put(&path, &encoded3(&marks, slots));
+        let expected = unobserved(&marks);
+        put(&path, &encoded2(&marks, slots));
         let mut log = FileLog::new(path.clone()).unwrap();
         let reloaded = log.reload().map_err(kind);
         let converted = std::fs::read(&path).unwrap();
@@ -3208,9 +3441,9 @@ fn the_table_a_reload_converts_at_an_odd_slot_count_or_under_half_full_decodes_a
         let case = format!("{held} marks in {slots} slots");
         assert_eq!(reloaded.as_ref(), Ok(&expected), "the reload: {case}");
         assert_eq!(
-            (converted.len(), &converted[..SLOT]),
-            (SLOT * (1 + slots), &header(2, slots)[..]),
-            "a format 2 file of the source's slot count: {case}"
+            (converted.len(), &converted[..WIDE]),
+            (WIDE * (1 + slots), &header(3, slots)[..]),
+            "a format 3 file of the source's slot count: {case}"
         );
         assert_eq!(decoded.as_ref(), Ok(&expected), "the decoder: {case}");
         assert_eq!(loaded.as_ref(), Ok(&expected), "a load: {case}");
@@ -3228,10 +3461,10 @@ fn a_table_of_no_mark_decodes_at_the_count_a_record_writes_and_at_no_other_in_ei
     ));
     let path = directory.0.join("mark");
     let free2 = |slots: usize| -> Vec<u8> {
-        let table = (0..slots).flat_map(|index| sealed(index, [FREE]));
+        let table = (0..slots).flat_map(|index| narrow(index, &[FREE]));
         header(2, slots).into_iter().chain(table).collect()
     };
-    let least = free2(MIN_SLOTS);
+    let least = format3([], MIN_SLOTS);
     let mut log = FileLog::new(path.clone()).unwrap();
     log.record(&Watermark::default()).unwrap();
     assert_eq!(std::fs::read(&path).unwrap(), least, "a record of no mark");
@@ -3250,7 +3483,7 @@ fn a_table_of_no_mark_decodes_at_the_count_a_record_writes_and_at_no_other_in_ei
         "a raise over the table of no mark keeps its count and fills a slot"
     );
     std::fs::remove_file(&path).unwrap();
-    put(&path, &format3([], MIN_SLOTS));
+    put(&path, &free2(MIN_SLOTS));
     let converted = FileLog::new(path.clone()).unwrap().reload().map_err(kind);
     assert_eq!(converted, Ok(Watermark::default()), "the conversion");
     assert_eq!(
@@ -3272,7 +3505,7 @@ fn a_table_of_no_mark_decodes_at_the_count_a_record_writes_and_at_no_other_in_ei
         );
     }
     std::fs::remove_file(&path).unwrap();
-    let over = format3([], MIN_SLOTS + 1);
+    let over = free2(MIN_SLOTS + 1);
     put(&path, &over);
     let unconverted = FileLog::new(path.clone()).unwrap().reload().map_err(kind);
     assert_eq!(unconverted, Err(std::io::ErrorKind::InvalidData));
@@ -3291,15 +3524,15 @@ fn the_sweep_keeps_a_stage_in_a_converted_table_s_layout_beside_a_log_of_other_m
     use std::os::fd::AsFd;
 
     let marks: Vec<_> = (1..=40).map(numbered).collect();
-    let stage = watermark(&marks).encoded(70);
+    let stage = unobserved(&marks).encoded(70);
     let mut raised = marks.clone();
     raised[7].1.version = Version::new(900).unwrap();
     let rows = [
-        ("the same marks in format 3", encoded3(&marks, 70), true),
-        ("the same marks in format 2", stage.clone(), true),
-        ("one mark fewer", encoded3(&marks[..39], 70), false),
-        ("one mark at a later version", encoded3(&raised, 70), false),
-        ("two slots more", encoded3(&marks, 72), false),
+        ("the same marks in format 2", encoded2(&marks, 70), true),
+        ("the same marks in format 3", stage.clone(), true),
+        ("one mark fewer", encoded2(&marks[..39], 70), false),
+        ("one mark at a later version", encoded2(&raised, 70), false),
+        ("two slots more", encoded2(&marks, 72), false),
     ];
     for (case, beside, removed) in rows {
         let directory = crate::scratch::own_dir(&temp_base(), "watermark-beside", 0o700);
@@ -3379,8 +3612,10 @@ fn the_sweep_removes_a_format_3_stage_in_a_layout_its_writer_stages_and_keeps_an
         let loaded = FileLog::new(directory.join("mark")).unwrap().load();
         std::fs::remove_dir_all(&directory).unwrap();
         assert_eq!(
-            loaded.map_err(|error| error.to_string()),
-            Ok(watermark(&marks)),
+            loaded
+                .map(|mark| mark.unobserved())
+                .map_err(|error| error.to_string()),
+            Ok(watermark(&unobserved)),
             "premise: as a live log, the table of {what} loads the forty marks"
         );
     }
@@ -3403,79 +3638,79 @@ fn the_sweep_removes_a_format_3_stage_in_a_layout_its_writer_stages_and_keeps_an
         (
             "a stopped record's table beside a format 2 log of earlier marks",
             recorded,
-            watermark(earlier).encode().unwrap(),
+            encoded2(earlier, 76),
             true,
         ),
         (
             "a stopped conversion's seventy slots beside the format 2 log of these marks in seventy slots",
             converted.clone(),
-            watermark(&marks).encoded(70),
+            encoded2(&marks, 70),
             true,
         ),
         (
             "seventy slots that hold observations beside the format 2 log of these marks in seventy slots",
             observed,
-            watermark(&marks).encoded(70),
+            encoded2(&marks, 70),
             false,
         ),
         (
             "seventy slots whose observations are all named beside the format 2 log of these marks",
             named_alone,
-            watermark(&marks).encoded(70),
+            encoded2(&marks, 70),
             false,
         ),
         (
             "seventy slots whose observations are all unnamed beside the format 2 log of these marks",
             unnamed_alone,
-            watermark(&marks).encoded(70),
+            encoded2(&marks, 70),
             false,
         ),
         (
             "seventy slots beside a format 2 log of these marks with one adopted checkpoint gone",
             converted.clone(),
-            watermark(&unadopted).encoded(70),
+            encoded2(&unadopted, 70),
             false,
         ),
         (
             "seventy slots beside a format 2 log of other marks in seventy slots",
             converted.clone(),
-            watermark(earlier).encoded(70),
+            encoded2(earlier, 70),
             false,
         ),
         (
             "seventy slots beside the format 2 log of these marks in seventy-two slots",
             converted,
-            watermark(&marks).encoded(72),
+            encoded2(&marks, 72),
             false,
         ),
         (
             "a record's table whose observation holds the most attempts a shard record can",
             most,
-            watermark(earlier).encode().unwrap(),
+            encoded2(earlier, 76),
             true,
         ),
         (
             "a record's table whose observation holds one attempt more than a shard record can",
             excess,
-            watermark(earlier).encode().unwrap(),
+            encoded2(earlier, 76),
             false,
         ),
         (
             "a record's table with its marks against key order",
             encoded3(&reversed, 80),
-            watermark(earlier).encode().unwrap(),
+            encoded2(earlier, 76),
             false,
         ),
         (
             "a record's table with one changed byte in its first slot",
             torn,
-            watermark(earlier).encode().unwrap(),
+            encoded2(earlier, 76),
             false,
         ),
         (
             "a record's table under a header of version 4",
             later,
-            watermark(earlier).encode().unwrap(),
+            encoded2(earlier, 76),
             false,
         ),
     ];

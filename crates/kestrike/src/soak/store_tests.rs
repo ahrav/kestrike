@@ -207,19 +207,18 @@ fn a_watermark_lost_or_refused_at_the_reload_ends_in_the_restore_step() {
     }
 }
 
-/// Each format 3 slot preserves its mark and uses tag 0 for an empty observation.
-fn format_3_of(log: &[u8]) -> Vec<u8> {
-    let mut file = under_version(&log[..64], 3);
-    file.resize(128, 0);
-    for (index, slot) in (0u32..).zip(log[64..].as_chunks::<64>().0) {
-        let mut wide = [0; 128];
-        wide[..52].copy_from_slice(&slot[..52]);
+/// Each format 2 slot stores the mark's 52 entry bytes from format 3 followed by a 12-byte digest.
+fn format_2_of(log: &[u8]) -> Vec<u8> {
+    let mut file = under_version(&log[..64], 2);
+    for (index, slot) in (0u32..).zip(log[128..].as_chunks::<128>().0) {
+        let mut narrow = [0; 64];
+        narrow[..52].copy_from_slice(&slot[..52]);
         let digest = Sha256::new()
             .chain_update(index.to_be_bytes())
-            .chain_update(&wide[..116])
+            .chain_update(&narrow[..52])
             .finalize();
-        wide[116..].copy_from_slice(&digest[..12]);
-        file.extend(wide);
+        narrow[52..].copy_from_slice(&digest[..12]);
+        file.extend(narrow);
     }
     file
 }
@@ -232,22 +231,22 @@ pub(in crate::soak) fn under_version(log: &[u8], version: u16) -> Vec<u8> {
     file
 }
 
-/// The reload preserves every mark when it rewrites a tag-0 format 3 watermark in format 2. Both runs advance
+/// The reload preserves every mark when it rewrites a format 2 watermark in format 3. Both runs advance
 /// from epoch 2 to epoch 4 and produce byte-identical `watermark`, `shard-1`, and `page-1-0` files.
 #[test]
-fn a_run_over_the_store_s_own_log_in_format_3_leaves_the_files_of_a_run_over_format_2() {
-    let run = |name: &str, wide: bool| {
+fn a_run_over_the_store_s_own_log_in_format_2_leaves_the_files_of_a_run_over_format_3() {
+    let run = |name: &str, narrow: bool| {
         let state = state(name);
         let mut lock = lock(&state);
         let first = volume_session(&mut lock, "vol-0a").unwrap();
         let store = state.join("soak-store");
-        if wide {
+        if narrow {
             let log = fs::read(store.join("watermark")).unwrap();
-            let laid_out = format_3_of(&log);
+            let laid_out = format_2_of(&log);
             assert_eq!(
-                laid_out.len(),
-                2 * log.len(),
-                "control: format 3 doubles each slot"
+                2 * laid_out.len(),
+                log.len(),
+                "control: format 2 halves each slot"
             );
             fs::write(store.join("watermark"), laid_out).unwrap();
         }
@@ -258,16 +257,16 @@ fn a_run_over_the_store_s_own_log_in_format_3_leaves_the_files_of_a_run_over_for
         remove(&state);
         (first.epoch().get(), second.epoch().get(), files)
     };
-    let (over_wide, over_narrow) = (run("own-format-3", true), run("own-format-2", false));
-    assert_eq!((over_wide.0, over_wide.1), (2, 4));
+    let (over_narrow, over_wide) = (run("own-format-2", true), run("own-format-3", false));
+    assert_eq!((over_narrow.0, over_narrow.1), (2, 4));
     assert!(
-        over_wide == over_narrow,
-        "the run over format 3 leaves other sessions or other bytes than the run over format 2"
+        over_narrow == over_wide,
+        "the run over format 2 leaves other sessions or other bytes than the run over format 3"
     );
     assert_eq!(
-        over_wide.2[0][4..6],
-        2u16.to_be_bytes(),
-        "the log stands in format 2"
+        over_narrow.2[0][4..6],
+        3u16.to_be_bytes(),
+        "the log stands in format 3"
     );
 }
 
@@ -303,11 +302,7 @@ fn a_whole_watermark_of_an_unread_version_names_the_version_and_its_writer_and_a
             |_| under_version(COMMITTED, 4),
             Some(4),
         ),
-        (
-            "unread-4-own",
-            |own| under_version(&format_3_of(own), 4),
-            Some(4),
-        ),
+        ("unread-4-own", |own| under_version(own, 4), Some(4)),
         ("unread-1-own", |own| under_version(own, 1), Some(1)),
     ];
     for (case, planted, found) in rows {
@@ -3900,7 +3895,7 @@ fn a_refused_record_of_a_converting_reload_is_no_refusal_of_the_store_s_records(
 
     use crate::bind::LINKED;
 
-    const CONVERTED: &[u8] = include_bytes!("../storage/store/fixtures/watermark-v3.marks");
+    const CONVERTED: &[u8] = include_bytes!("../storage/store/fixtures/watermark-v2.marks");
     let directory = crate::scratch::own_dir(&std::env::temp_dir(), "soak-converting", 0o700);
     let (path, staged) = (directory.join("watermark"), directory.join("watermark.tmp"));
     let put = |bytes: &[u8]| {
@@ -4395,7 +4390,14 @@ fn a_run_behind_a_shard_publication_whose_directory_sync_failed_publishes_the_re
     }));
     let next = volume_session(&mut lock, "vol-0a").map(|session| session.get());
     drop(SCRIPT.take());
-    let published = seen.borrow().last_chunk::<3>().cloned();
+    let published = {
+        let seen = seen.borrow();
+        let unmarked: Vec<_> = (seen.iter())
+            .filter(|(_, _, marked)| *marked == Ok(false))
+            .cloned()
+            .collect();
+        unmarked.last_chunk::<3>().cloned()
+    };
     let after = (entries(&store).into_keys().collect::<Vec<_>>(), marked());
     drop(lock);
     remove(&state);
@@ -4415,8 +4417,8 @@ fn a_run_behind_a_shard_publication_whose_directory_sync_failed_publishes_the_re
             (RecordStep::DirectoryOpen, true, Ok(false)),
             (RecordStep::DirectorySync, true, Ok(false)),
         ]),
-        "the next run's last record steps, each with whether the shard record stands and whether the \
-         watermark marks it: the publication's rename and directory sync precede the mark"
+        "the next run's last record steps ahead of the mark, each with whether the shard record stands and \
+         whether the watermark marks it: the publication's rename and directory sync precede the mark"
     );
     assert!(next.is_ok(), "the next run opens: {next:?}");
     assert_eq!(
@@ -8245,10 +8247,10 @@ fn a_reset_s_look_behind_a_watermark_of_an_unread_version_refuses_a_plan_over_a_
             b"",
             None,
         ),
-        ("reset-read-stage", 2, 0o600, false, EXACT, &unmarked, None),
+        ("reset-read-stage", 3, 0o600, false, EXACT, &unmarked, None),
         (
             "reset-read-own-stage",
-            2,
+            3,
             0o600,
             false,
             EXACT,
@@ -8257,7 +8259,7 @@ fn a_reset_s_look_behind_a_watermark_of_an_unread_version_refuses_a_plan_over_a_
         ),
         (
             "reset-read-respelled-stage",
-            2,
+            3,
             0o600,
             false,
             "WATERMARK.tmp",

@@ -16,6 +16,8 @@ mod sim_tests;
 pub(crate) mod tally_tests;
 mod watermark;
 #[cfg(test)]
+mod watermark_presence_tests;
+#[cfg(test)]
 mod watermark_tests;
 
 pub(crate) use client::Naming;
