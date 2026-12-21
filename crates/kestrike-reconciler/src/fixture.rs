@@ -86,45 +86,19 @@ impl Scratch {
 
 /// The drop reads the entry at the fixture's path again and acts by what it finds there:
 ///
-/// - the directory `new` made, by its device and inode numbers: [`remove_tree`] removes it with the tree below
-///   it, less any directory of another device number;
+/// - the directory `new` made, by its device and inode numbers: the standard library's removal removes it with
+///   the tree below it, and removes a link as a link;
 /// - another entry, a directory that replaced the acquired one among them, or no entry: the drop removes
 ///   nothing.
+///
+/// The drop makes no refusal of another file system mounted inside the tree, since no case of the crate mounts
+/// one. A removal that fails is ignored, and what it did not remove stays.
 impl Drop for Scratch {
     fn drop(&mut self) {
         let stands = fs::symlink_metadata(&self.path)
             .is_ok_and(|found| found.is_dir() && (found.dev(), found.ino()) == self.acquired);
         if stands {
-            remove_tree(&self.path, self.acquired.0);
+            let _ = fs::remove_dir_all(&self.path);
         }
     }
-}
-
-/// Removes the entries below `directory` and then `directory` itself, and stays on the file system whose device
-/// number is `device`:
-///
-/// - an entry that is no directory, a link among them, is unlinked;
-/// - a directory of device number `device` is removed the same way;
-/// - a directory of another device number, the root of another mounted file system, is left with all below it,
-///   and each directory above it then stays, since it is not empty.
-///
-/// A step that fails is passed over, and the walk goes on with the next entry. The walk names each entry by its
-/// path, so it is for a tree no other party writes meanwhile: an entry replaced between its read and its
-/// removal is removed in the replaced one's place, and a directory replaced by a link between its read and its
-/// walk is walked through the link, so the link's target loses its entries.
-pub(crate) fn remove_tree(directory: &Path, device: u64) {
-    let Ok(entries) = fs::read_dir(directory) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        match entry.metadata() {
-            Ok(found) if !found.is_dir() => {
-                let _ = fs::remove_file(&path);
-            }
-            Ok(found) if found.dev() == device => remove_tree(&path, device),
-            _ => {}
-        }
-    }
-    let _ = fs::remove_dir(directory);
 }

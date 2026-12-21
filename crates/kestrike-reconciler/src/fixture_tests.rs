@@ -1,19 +1,20 @@
 //! The fixture's own cases: which directory a [`Scratch`] takes, and what its drop removes and leaves in place.
 //!
-//! The cases stand at the library's root and not below `fixture`, whose file the `service` target includes by
-//! path: a module of that file would compile into both targets.
+//! The cases stand at the library's root, so they compile into the library's test target alone: the `service`
+//! target includes `fixture`'s file by path, and with it every module that file declares.
 
 use std::fs::{self, File};
 use std::io::Read;
-use std::os::unix::fs::{MetadataExt, symlink};
+use std::os::unix::fs::symlink;
 use std::path::PathBuf;
 
-use crate::fixture::{Scratch, remove_tree};
+use crate::fixture::Scratch;
 
 /// The file each case writes into a directory the fixture must leave.
 const MARKER: &str = "marker";
 
-/// The counts the collision case covers. One test process takes fewer fixtures than this.
+/// The counts the collision case covers. The case reaches the path of a fixture that counts while one test
+/// process takes fewer fixtures than this.
 const COUNTS: u32 = 256;
 
 /// The directories a case made at paths of its choosing, each with its marker. The drop removes each marker
@@ -97,7 +98,7 @@ fn a_drop_leaves_a_directory_that_replaced_the_acquired_one() {
 
 /// A drop removes the acquired directory with the files, directories and links below it, and removes a link as
 /// a link: the directory outside the fixture that the link names keeps its marker. A drop that removes nothing
-/// leaves the fixture's directory, and a walk that follows the link removes the outside marker.
+/// leaves the fixture's directory, and a removal that follows the link removes the outside marker.
 #[test]
 fn a_drop_removes_the_acquired_tree_and_follows_no_link_out_of_it() {
     let outside = Scratch::new("dropped-outside");
@@ -115,22 +116,4 @@ fn a_drop_removes_the_acquired_tree_and_follows_no_link_out_of_it() {
         "left: whether {} stands behind the drop, and whether the marker outside it does",
         path.display()
     );
-}
-
-/// The walk leaves a directory of another device number with all below it, as it leaves another file system
-/// mounted below the fixture. No case mounts a file system, so the case hands the walk a device number the
-/// fixture's tree does not have: the nested directory keeps its marker, and the file beside it, which is no
-/// directory, is unlinked. A walk that enters each directory whatever its device number removes the marker.
-#[test]
-fn the_walk_leaves_a_directory_of_another_device_number_with_all_below_it() {
-    let scratch = Scratch::new("other-device");
-    let nested = scratch.path().join("nested");
-    fs::create_dir(&nested).unwrap();
-    fs::write(nested.join(MARKER), b"").unwrap();
-    let file = scratch.path().join("file");
-    fs::write(&file, b"").unwrap();
-    let device = fs::symlink_metadata(scratch.path()).unwrap().dev();
-    remove_tree(scratch.path(), device.wrapping_add(1));
-    assert!(nested.join(MARKER).is_file());
-    assert!(fs::symlink_metadata(&file).is_err());
 }
