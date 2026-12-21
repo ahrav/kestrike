@@ -17,6 +17,7 @@
 //!   an unknown reply included. A listing that holds an unreadable identifier and omits the instance gives
 //!   `Wait(Unlisted)`. Both witnesses read the directory's peers, and a live or paired host whose directory rows
 //!   name the instance blocks both witnesses regardless of ownership.
+//!   A tick that exhausts its budget skips the marked owner's `Detach` step.
 //! - RELEASE-SETTLED: `release_attach` keeps the first whole survey listing that omits the instance and is taken at
 //!   least `detach_settle_us` after this loop's last attach or detach request for the entry returned, and calls
 //!   `Reconciler::release_attach` with it and a second such listing at least `detach_settle_us` after the first.
@@ -389,19 +390,20 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let now_us = tick.now_us;
         let settling = |instance| self.detach_settling(&(volume, instance), now_us);
         let marked = owner && records.active.deposed(host).is_some();
+        let contradicted = move |verdict: Verdict| match (marked, verdict) {
+            (true, Verdict::Wait(_)) => Verdict::Alarm(Reason::Fence),
+            (_, verdict) => verdict,
+        };
         if event.instance.is_some_and(settling) {
             let verdict = self.fencing(tick, owner, (volume, seq, shard), Reason::Settling);
-            return match marked {
-                true => (Verdict::Alarm(Reason::Fence), None),
-                false => (verdict, None),
-            };
+            return (contradicted(verdict), None);
         }
         let surveyed = |at: u32, bound: InstanceId| at == seq && Some(bound) == event.instance;
         let peers = tick.view.directory.peers();
         let deposed = match owner {
             true => match self.deposed(gate, &record, &peers) {
                 Ok(witness) => Some(witness),
-                Err(verdict) => return (verdict, None),
+                Err(verdict) => return (contradicted(verdict), None),
             },
             false => None,
         };
@@ -428,7 +430,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             (Some(witness), ..) => Witness::Ended(witness),
             (_, Some(witness), _) => Witness::Relisted(witness),
             (.., Some(bound)) if surveyed(bound.seq(), bound.instance()) => Witness::Deposed(bound),
-            _ => return (Verdict::Wait(Reason::Moved), None),
+            _ => return (contradicted(Verdict::Wait(Reason::Moved)), None),
         };
         let instance = witness.instance();
         let listed = effects.attachments(&volume);
@@ -437,10 +439,18 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
         let entry = (volume, seq, shard);
         match listed {
-            Err(Unlisted) => return (self.fencing(tick, owner, entry, Reason::Unlisted), None),
+            Err(Unlisted) => {
+                return (
+                    contradicted(self.fencing(tick, owner, entry, Reason::Unlisted)),
+                    None,
+                );
+            }
             Ok(ids) if ids.iter().any(|id| id == instance.as_str()) => {}
             Ok(ids) if ids.iter().any(|id| InstanceId::new(id).is_none()) => {
-                return (self.fencing(tick, owner, entry, Reason::Unlisted), None);
+                return (
+                    contradicted(self.fencing(tick, owner, entry, Reason::Unlisted)),
+                    None,
+                );
             }
             Ok(_) => return (Verdict::Advance, None),
         }
@@ -451,7 +461,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             return (Verdict::Alarm(Reason::Foreign), None);
         }
         if !budget.spend_shared_call() {
-            return (self.fencing(tick, owner, entry, Reason::Budget), None);
+            return (
+                contradicted(self.fencing(tick, owner, entry, Reason::Budget)),
+                None,
+            );
         }
         let reply = effects.detach(witness);
         let sent = Sent {

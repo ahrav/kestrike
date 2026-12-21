@@ -833,6 +833,30 @@ fn an_instance_that_lists_behind_a_standing_mark_is_detached_again_under_the_fen
     );
     assert_eq!(detach_calls(&cell, owner), 2, "the repeat detach settles");
     assert!(marked(&cell.volume(1), owner), "the mark stands");
+    cell.fixture.world.faults.unlisted.insert(active);
+    let settle = cell.bounds.config().detach_settle_us;
+    let unread = cell.now_us + 2 * settle;
+    while cell.now_us < unread {
+        let (survey, outcomes) = cell.tick();
+        let detach = Step::Detach {
+            shard: cell.shard(1).shard,
+            host: owner,
+        };
+        assert!(survey.plan().steps.contains(&detach), "{:?}", survey.plan());
+        let of = |outcome: &&Outcome| outcome.step == detach;
+        let verdicts: Vec<Verdict> = outcomes.iter().filter(of).map(|o| o.verdict).collect();
+        assert_eq!(
+            verdicts,
+            [Verdict::Alarm(Reason::Fence)],
+            "a failed point read at {}",
+            cell.now_us
+        );
+    }
+    assert_eq!(
+        detach_calls(&cell, owner),
+        2,
+        "no detach behind a failed read"
+    );
     cell.clean();
 }
 
@@ -1538,6 +1562,18 @@ fn a_marked_predecessor_that_lists_after_the_takeover_alarms_fence_on_the_next_s
         "no detach without a witness of the entry"
     );
     assert!(marked(&cell.volume(1), owner));
+    let active = cell.shard(1).active;
+    cell.fixture.world.faults.unlisted.insert(active);
+    let (_, unread) = cell.tick();
+    assert!(
+        unread.iter().any(sighted),
+        "a failed point read: {unread:?}"
+    );
+    let spent = cell.bounds.clone().spent();
+    (cell.bounds, cell.zone.bounds) = (spent.clone(), spent);
+    let (_, budgeted) = cell.tick();
+    assert!(budgeted.iter().any(sighted), "a spent budget: {budgeted:?}");
+    assert_eq!(detach_calls(&cell, owner), 1);
     cell.clean();
 }
 
