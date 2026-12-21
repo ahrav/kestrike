@@ -882,7 +882,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         };
         self.forget(view, now_us);
         self.barriers.clear();
-        self.unread_now.clear();
         let settle_us = self.bounds.config().detach_settle_us;
         let settling = |returned: u64| surveyed_us.saturating_sub(returned) < settle_us;
         (self.detached).retain(|_, sent| sent.returned_us.is_none_or(settling));

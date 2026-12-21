@@ -247,13 +247,22 @@ enum Unanswered {
     Own,
     Survey,
     Relisted,
+    Omitted,
+    Elsewhere,
 }
 
 /// An `Unlisted` fence listing invalidates the first clean listing even when the survey row is clean. A failed
 /// survey listing with no sighting invalidates the first clean listing, even if both reads miss a relisting.
 #[test]
 fn an_unlisted_answer_between_the_two_clean_listings_restarts_the_flip_s_pair() {
-    for unanswered in [Unanswered::Own, Unanswered::Survey, Unanswered::Relisted] {
+    let unanswered = [
+        Unanswered::Own,
+        Unanswered::Survey,
+        Unanswered::Relisted,
+        Unanswered::Omitted,
+        Unanswered::Elsewhere,
+    ];
+    for unanswered in unanswered {
         let Fenced { mut cell, lost, .. } = fenced_zone();
         let at = kept(&mut cell);
         while cell.now_us < at + SETTLE_US / 3 {
@@ -273,6 +282,14 @@ fn an_unlisted_answer_between_the_two_clean_listings_restarts_the_flip_s_pair() 
                 world.faults.volumes = true;
                 world.attach(lost.active, owner);
             }
+            Unanswered::Omitted => {
+                let rows = world.omitting(lost.active);
+                world.faults.surveys.push_back(rows);
+            }
+            Unanswered::Elsewhere => {
+                let rows = world.elsewhere();
+                world.faults.surveys.push_back(rows);
+            }
         }
         let unread = turn(&mut cell);
         assert!(!flipped(&cell, &lost), "{unanswered:?}");
@@ -291,6 +308,33 @@ fn an_unlisted_answer_between_the_two_clean_listings_restarts_the_flip_s_pair() 
         );
         generation_once(&cell, &lost);
     }
+}
+
+/// The fence counts a whole listing as clean when the displaced volume's row has empty `attachments`.
+#[test]
+fn a_whole_listing_that_holds_the_volume_with_no_attachment_keeps_the_first_listing_and_flips() {
+    let Fenced { mut cell, lost, .. } = fenced_zone();
+    let at = kept(&mut cell);
+    while cell.now_us < at + SETTLE_US / 3 {
+        turn(&mut cell);
+    }
+    let world = &mut cell.fixture.world;
+    let rows = world.volumes.clone();
+    let row = rows.iter().find(|row| row.volume == lost.active);
+    assert!(row.is_some_and(|row| row.attachments.is_empty()), "{row:?}");
+    world.faults.surveys.push_back(rows);
+    let standing = turn(&mut cell);
+    assert_eq!(cell.zone.fence_kept(shard(1)), Some(at));
+    let turns = turns_to_flip(&mut cell, &lost);
+    let flip_at = turns.last().unwrap().at;
+    assert_eq!(
+        flip_at,
+        at + SETTLE_US,
+        "the standing listing at {}",
+        standing.at
+    );
+    assert!(flip_at < standing.at + TICK_US + SETTLE_US);
+    generation_once(&cell, &lost);
 }
 
 /// On the tick that would write the flip, the writing step's own listing of the displaced volume alone shows the
@@ -3486,4 +3530,76 @@ fn with_the_mark_s_writer_held_the_fence_stores_a_receipt_of_format_one() {
     assert_eq!(held.fence, None, "the held writer stores no mark");
     assert_eq!(stored.value.len(), crate::failover::loss::RECEIPT_LEN);
     assert!(!flipped(&cell, &lost));
+}
+
+/// The flip's fence over a call in which another step of the shard reads the displaced volume first, with that
+/// read answered `answer`: the scene of `fenced_zone` up to the survey that keeps the fence's first listing in
+/// `fenced_zone`'s own run, where shard 1's record gains an ended entry of a host with no role, whose instance no
+/// listing shows, so the call's `ReleaseAttach` of that host reads the volume ahead of the `Replace` step. Returns
+/// the cell, the survey time of that call, that call's release outcome and the time of the flip.
+fn fenced_behind_release(
+    answer: Result<Vec<String>, crate::failover::attachments::Unlisted>,
+) -> (Cell, u64, Option<Outcome>, u64) {
+    let first = {
+        let Fenced { mut cell, .. } = fenced_zone();
+        kept(&mut cell)
+    };
+    let Fenced { mut cell, lost, .. } = fenced_zone();
+    while cell.now_us < first {
+        turn(&mut cell);
+    }
+    assert_eq!(cell.zone.fence_kept(shard(1)), None);
+    let held = cell.shard(1);
+    let spare_host = held.spare.map(|(_, host)| host);
+    let free = (1..=cell.fixture.hosts).map(crate::failover::sim::host);
+    let mut free = free.filter(|&host| {
+        host != held.owner && Some(host) != held.standby && Some(host) != spare_host
+    });
+    let released = free.next().unwrap();
+    plant_record(&cell, lost.active, |record| {
+        let era = crate::failover::records::ERA;
+        let seq = record.push(EventKind::Attach, released, era).unwrap();
+        let entry = record.events.iter_mut().find(|entry| entry.seq == seq);
+        let entry = entry.unwrap();
+        entry.instance = Some(instance(released.get()));
+        entry.kind = EventKind::Ended;
+    });
+    let answers = std::collections::VecDeque::from([answer]);
+    cell.fixture
+        .world
+        .faults
+        .answers
+        .insert(lost.active, answers);
+    let at = cell.now_us;
+    let (_, outcomes) = cell.tick();
+    assert!(cell.fixture.world.faults.answers[&lost.active].is_empty());
+    let release = outcomes.iter().find(|outcome| {
+        matches!(outcome.step, crate::failover::zone_loop::plan::Step::ReleaseAttach { host, .. } if host == released)
+    });
+    let turns = turns_to_flip(&mut cell, &lost);
+    let flip_at = turns.last().unwrap().at;
+    generation_once(&cell, &lost);
+    (cell, at, release.copied(), flip_at)
+}
+
+/// FLIP-FENCE: a fence step behind an unread answer for the displaced volume earlier in the same call waits
+/// `Unlisted` and keeps no first listing, though its own listing and the survey's row read clean, so the flip follows
+/// two clean listings a settle time apart behind that answer. In the control the earlier step's answer reads clean,
+/// the fence keeps its first listing at that call and the flip follows a settle time later.
+#[test]
+fn a_fence_step_behind_an_unread_answer_earlier_in_the_call_keeps_no_first_listing() {
+    let unlisted = Err(crate::failover::attachments::Unlisted);
+    let (_, at, release, flip_at) = fenced_behind_release(unlisted);
+    let release = release.map(|outcome| outcome.verdict);
+    assert_eq!(release, Some(Verdict::Wait(Reason::Unlisted)));
+    assert!(
+        flip_at >= at + TICK_US + SETTLE_US,
+        "flip {flip_at}, the unread answer at {at}"
+    );
+    let (_, at, release, flip_at) = fenced_behind_release(Ok(Vec::new()));
+    assert!(release.is_some());
+    assert!(
+        flip_at < at + TICK_US + SETTLE_US,
+        "control: flip {flip_at}, the clean answer at {at}"
+    );
 }

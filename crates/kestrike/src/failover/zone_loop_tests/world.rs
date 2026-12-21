@@ -64,6 +64,12 @@ pub(crate) struct Faults {
     /// Listings return `Err(Unlisted)` when `attachments` is true or `unlisted` contains the volume. Otherwise, each
     /// listing consumes the volume's next queued reply or looks up the row if the queue is empty.
     pub(crate) listings: BTreeMap<VolumeId, VecDeque<Vec<String>>>,
+    /// When the volume's `answers` queue is nonempty, an attachment listing consumes its oldest entry before checking
+    /// other attachment faults.
+    pub(crate) answers: BTreeMap<VolumeId, VecDeque<Result<Vec<String>, Unlisted>>>,
+    /// When `volumes` is false and `surveys` is nonempty, a zone volume listing consumes the oldest `surveys` entry and
+    /// returns it in place of `World::volumes`.
+    pub(crate) surveys: VecDeque<Vec<ListedVolume>>,
     /// A callback the double runs once, behind its next attachment listing of the hook's volume.
     pub(crate) listed: Option<ListingHook>,
     pub(crate) detached: Option<ListingHook>,
@@ -190,6 +196,10 @@ impl World {
 
     fn listed_now(&mut self, volume: VolumeId) -> Result<Vec<String>, Unlisted> {
         self.record(Event::Attachments(volume));
+        let queued = self.faults.answers.get_mut(&volume);
+        if let Some(answer) = queued.and_then(VecDeque::pop_front) {
+            return answer;
+        }
         let answer = self.next_listing(volume);
         if answer.is_ok()
             && let Some(scripted) = self.faults.listings.get_mut(&volume)
@@ -202,6 +212,10 @@ impl World {
     /// `next_listing` previews the result of `listing(volume)`, preserving the event log and the scripted reply
     /// queue.
     pub(crate) fn next_listing(&self, volume: VolumeId) -> Result<Vec<String>, Unlisted> {
+        let queued = self.faults.answers.get(&volume).and_then(VecDeque::front);
+        if let Some(answer) = queued {
+            return answer.clone();
+        }
         if self.faults.attachments || self.faults.unlisted.contains(&volume) {
             return Err(Unlisted);
         }
@@ -276,6 +290,26 @@ impl World {
             .retain(|attached| attached != instance.as_str());
         follow(listed);
     }
+
+    pub(crate) fn omitting(&self, volume: VolumeId) -> Vec<ListedVolume> {
+        let rows = self.volumes.iter().filter(|listed| listed.volume != volume);
+        rows.cloned().collect()
+    }
+
+    /// Another zone's listing holds one available, unattached volume per row of this zone.
+    pub(crate) fn elsewhere(&self) -> Vec<ListedVolume> {
+        use crate::failover::zone_loop::evidence::{ListedVolumeState, VolumeStatus};
+        let row = |(at, listed): (usize, &ListedVolume)| ListedVolume {
+            volume: VolumeId::new(&format!("vol-e{at:03x}")).unwrap(),
+            condition: VolumeCondition {
+                state: ListedVolumeState::Available,
+                status: VolumeStatus::Ok,
+            },
+            attachments: Vec::new(),
+            ..listed.clone()
+        };
+        self.volumes.iter().enumerate().map(row).collect()
+    }
 }
 
 /// `follow` derives `Available` or `InUse` from the attachment list only for volumes already in one of those states.
@@ -316,7 +350,7 @@ impl VolumeSource for World {
         assert_eq!(zone, self.zone);
         match self.faults.volumes {
             true => Err(Unlisted),
-            false => Ok(self.volumes.clone()),
+            false => Ok((self.faults.surveys.pop_front()).unwrap_or_else(|| self.volumes.clone())),
         }
     }
 
