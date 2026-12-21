@@ -4538,7 +4538,11 @@ A change to that helper alone does not select the TLC hook row. The workspace te
 runs those cases when its workflow is enabled.
 TLC recordings that remain in the tree
 are historical inputs. To regenerate a historical recording, find the runner blob and command in
-its `recorded` header and run that command from the revision that holds the named inputs. At the
+its `recorded` header and run that command from the revision that holds the named inputs. The
+judge's replay document, `crates/kestrike-tools/src/judge_tlc/replay_recorded.json`, is the
+exception: its header names a recorder case that the tree no longer holds, and no code records
+the document again, so a row of it that must change takes an expectation worked by hand, and
+that change states the difference. At the
 current revision, the Rust tests replay the retained rows and use made inputs for the live runner.
 A case of
 `crates/kestrike-tools/tests/pre_push_checks/functions.rs` checks that

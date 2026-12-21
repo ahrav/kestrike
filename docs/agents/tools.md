@@ -1923,11 +1923,13 @@ one list it reads is the rule's own source file in the tree it judges. A tree fa
   `python3.12 -m venv`, `python3.13t`, `env python3` and `${PYTHON:-python3}` each hold one, and `setup-python`, `python_lines` and `python.org` hold none;
 - for each line of a regular file whose name ends in `.rs` that names a Python interpreter as a
   program to start, in one of three forms. The first is the one argument of a `Command::new`, behind
-  any `&`: a string literal that spells the name, alone or as the last part of a path, or a constant
-  or static of the same file whose value is such a literal. The second is the value of a constant or
+  any `&` and with or without a comma behind it: a string literal that spells the name, alone or as
+  the last part of a path, or a constant or static of the same file whose value is such a literal,
+  named alone or as the last word of a path; `<Command>::new` and a generic list behind `new` or in
+  the constant's path are read as the plain form. The second is the value of a constant or
   static: a string literal that spells an absolute path whose last part is the name. The third is a
   string literal that spells a script's text, its first line opening with `#!` and a word, in which
-  the word behind an `exec` is such an absolute path. The name is `python`, alone or followed by
+  the word behind an `exec`, which ends at white space and at a shell operator, is such an absolute path. The name is `python`, alone or followed by
   digits and dots, which one `t` may follow behind a digit, and nothing more: `python3`,
   `/usr/bin/python3.12` and `venv/bin/python` each name it, and `python3-config` and `python3 -c`
   do not. A comment and a char literal hold no form. No row of the port list passes such a line.
@@ -1935,9 +1937,10 @@ one list it reads is the rule's own source file in the tree it judges. A tree fa
 The rule reads a Rust source by a reader of its own in `rule.rs`, which finds the comments, the char
 literals and the string literals of the text: the build script compiles the rule with the standard
 library alone, as [Where the rule runs](#where-the-rule-runs) states, so the crate's reader of Rust
-text is out of its reach. A Rust source is read no further where it spells the name in no place a
-form holds it: directly behind a `/`, or directly behind a literal's quote in a source that names
-`Command`.
+text is out of its reach. The rule cuts a Rust source into its pieces only where the source's bytes,
+its comments among them, spell the name directly behind a `/`, or directly behind a `"` in a source
+that holds the word `Command`, in each case with or without a backslash at a line's end between the
+two; every other source is held whole and read no further.
 
 The rule reads text, and these pass it. Each stays the reviewer's, as
 [the review policy](../../REVIEW.md) states:
@@ -1949,8 +1952,13 @@ The rule reads text, and these pass it. Each stays the reviewer's, as
 - a start of Python in a Rust source in a form the rule does not read: a name the source spells in
   pieces or builds at run time, a constant of another file, a program that a function looks up on
   the `PATH`, a start behind another program or through a function other than `Command::new`, an
-  `exec` of the bare name in a script's text, which the `PATH` resolves, and a script's text with no
-  `#!` line. The tool `measurement-frame` holds one such start: `python_declarations` of
+  `exec` of the bare name in a script's text, which the `PATH` resolves, a script's text with no
+  `#!` line, a line of a script's text that the shell itself joins with the next, the code of a
+  doctest, which stands in a comment, a start by `Command::new` with its literal in parentheses, and
+  a start through an alias of `Command`. Two texts are refused though they start nothing: an `exec`
+  of such a path in a comment of a script's text, and a path to a constant of another module under
+  the name of a constant of the same source that holds the interpreter's name, since a path counts
+  by its last word. The tool `measurement-frame` holds one such start: `python_declarations` of
   `crates/kestrike-tools/src/measurement_frame/declarations.rs` starts the path a lookup gives for the
   name `Sources` holds, for an anchor whose path ends in `.py`. The built tool ends that start at
   once: the `Sources` it makes name no Python command, and it refuses such an anchor with
