@@ -2,7 +2,8 @@
 //!
 //! A tree is the index of a checkout or the tree of one commit. One Git child lists its entries
 //! and one `git cat-file --batch` gives each regular file's bytes. Line checks and the port
-//! list require the whole file, a Rust source's among them. For other files, the rule reads the
+//! list require the whole file, a Rust source's outside the rule's own two directories among
+//! them. For other files, the rule reads the
 //! first line if the file
 //! starts with `#!` and the first two bytes otherwise. [`WHOLE`] bounds the bytes held of one
 //! file. The port list is read from the tree being judged, the file at [`LEFT_PATH`], so a

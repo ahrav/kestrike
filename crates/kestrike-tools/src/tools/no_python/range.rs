@@ -7,7 +7,8 @@
 //! commit therefore preserves or reduces each row's count, or lists a line the parent already
 //! holds. `ranged` also reports each shell path the
 //! commit adds relative to its first parent. A commit that has no parent gets the tree check
-//! alone.
+//! alone, and so does the head of a range that holds no commit, where the base reaches the
+//! head: no comparison with a first parent is made for it.
 
 use std::collections::{BTreeMap, BTreeSet};
 

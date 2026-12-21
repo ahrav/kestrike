@@ -2003,10 +2003,11 @@ The list is a constant of the rule's source: no option, other file of the tree o
 so a new starting line needs an edit of the rule itself, which
 [the review policy](../../REVIEW.md) has a reviewer report. A change that adds a starting line
 together with its row passes the hooks and the build script, which read one tree. The hosted step
-fails it: a row enters the port list of a commit it reads only for a line that the tree of the
-commit's first parent, read by the same tool, already holds as a starting line at that path, once for
-each occurrence. The six rows entered so, with the reading of a Rust source, for lines the tree held
-before it.
+fails it: a row enters the port list of a commit of the range it reads only for a line that the tree
+of the commit's first parent, read by the same tool, already holds as a starting line at that path,
+once for each occurrence. The six rows entered so, with the reading of a Rust source, for lines the
+tree held before it. Where the base already reaches the commit, the range holds no commit and the
+step reads the commit's tree by its own list alone, with no comparison.
 
 Each entry reads the list from the tree it judges, the file's text in the index or in the commit, so
 a tree is held to its own list whatever checkout built the tool: a change that stages a new line
