@@ -800,6 +800,48 @@ fn an_end_behind_a_standby_whose_attach_ended_after_the_deposition_ends_nothing(
     assert!(after.live(owner).is_some());
 }
 
+/// `mark_room` at the cap counts a gone entry on the owner's own instance as room while a listing shows that
+/// instance and the owner's live entry binds it; a record whose next sequence number is `u32::MAX` has no room;
+/// below `MAX_EVENTS`, an unused event slot provides room when `next` is less than `u32::MAX`.
+#[test]
+fn the_mark_s_room_reads_the_owner_s_own_gone_entry_the_sequence_limit_and_the_cap() {
+    use crate::failover::reconcile::mark_room;
+    use crate::failover::records::MAX_EVENTS;
+    let owner = shard_record().owner;
+    let own = instance_of(owner);
+    let below = with_c();
+    let mut own_gone = below.clone();
+    let at = own_gone.live(owner).unwrap();
+    let entry = own_gone.events.iter_mut().find(|entry| entry.seq == at);
+    let entry = entry.unwrap();
+    (entry.kind, entry.instance) = (EventKind::Gone, Some(own));
+    let again = own_gone.push(EventKind::Attach, owner, ERA).unwrap();
+    let entry = own_gone.events.iter_mut().find(|entry| entry.seq == again);
+    entry.unwrap().instance = Some(own);
+    while own_gone.events.len() < MAX_EVENTS {
+        own_gone.push(EventKind::Detach, d_host(), ERA).unwrap();
+    }
+    let exhausted = VolumeRecord {
+        next: u32::MAX,
+        ..below.clone()
+    };
+    let shows = [own.as_str().to_owned()];
+    let rows = [
+        (
+            "the owner's own listed gone entry at the cap",
+            &own_gone,
+            true,
+        ),
+        ("the sequence limit", &exhausted, false),
+        ("below the cap", &below, true),
+    ];
+    for (row, held, room) in rows {
+        assert!(held.events.len() < MAX_EVENTS || held == &own_gone, "{row}");
+        let found = mark_room(held, owner, Some(own), &[], &[&shows]);
+        assert_eq!(found, room, "{row}");
+    }
+}
+
 fn first_witness() -> (Shared, Steps, Deposition) {
     let store = world();
     let mut steps = steps(&store);

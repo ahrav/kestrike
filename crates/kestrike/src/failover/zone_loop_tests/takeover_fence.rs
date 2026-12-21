@@ -1143,6 +1143,111 @@ fn a_gone_entry_on_the_instance_the_directory_binds_to_the_standby_gives_the_fen
     }
 }
 
+/// The `Ended` entry's `instance` field protects the only gone entry from removal even when the survey listing
+/// omits that instance: the owner stays live whether the record was full at planning or filled after it, and an
+/// outcome of that actuation or the next tick reports `Reason::EntryCap` for the owner.
+#[test]
+fn a_gone_entry_whose_instance_an_ended_entry_binds_gives_the_fence_no_room_while_unlisted() {
+    use crate::failover::records::{ERA, MAX_EVENTS};
+    for behind in [true, false] {
+        let (mut cell, owner) = fenced_cell();
+        let standby = cell.shard(1).standby.unwrap();
+        let third = bystander(&cell);
+        let filler = free_host(&cell, &[third]);
+        let bound = instance(third.get());
+        let seq = cell.volume(1).live(owner).unwrap();
+        plant_volume(&cell, 1, |held| {
+            plant_gone(held, third, bound);
+            let at = held.push(EventKind::Attach, third, ERA).unwrap();
+            let entry = held.events.iter_mut().find(|entry| entry.seq == at);
+            let entry = entry.unwrap();
+            (entry.kind, entry.instance) = (EventKind::Ended, Some(bound));
+        });
+        let row = format!("filled behind the survey {behind}");
+        assert!(!listed(&cell, third), "{row}");
+        let before = match behind {
+            true => MAX_EVENTS - 1,
+            false => MAX_EVENTS,
+        };
+        fill_to(&cell, filler, before);
+        let entry = nomination(&cell, FRESH_US);
+        let survey = cell.survey_of(|number| match number == standby.get() {
+            true => vec![entry],
+            false => Vec::new(),
+        });
+        assert_eq!(plans_end(&survey, owner), behind, "{row}");
+        fill(&cell, filler);
+        let outcomes = cell.actuate(&survey);
+        cell.after_actuate();
+        assert!(
+            !outcomes.iter().any(advanced_end(owner)),
+            "{row}: {outcomes:?}"
+        );
+        assert_eq!(cell.volume(1).live(owner), Some(seq), "{row}: an End");
+        assert_eq!(detach_calls(&cell, owner), 0, "{row}");
+        let (_, next) = nominated_tick(&mut cell, standby, FRESH_US);
+        let mut seen = outcomes.iter().chain(&next);
+        let capped = seen.any(alarmed(owner, Reason::EntryCap));
+        assert!(capped, "{row}: {outcomes:?} {next:?}");
+        assert_eq!(cell.volume(1).live(owner), Some(seq), "{row}");
+        assert_eq!(detach_calls(&cell, owner), 0, "{row}");
+        cell.clean();
+    }
+}
+
+/// The survey treats the volume's attachment listing as unread when a row lacks an instance ID, and the record
+/// then keeps an unlisted, unbound gone entry at the cap: a full record blocks the survey from planning the End,
+/// and if the record fills after planning, the owner stays live. Once the listing reads again, the End proceeds
+/// and the fence reaches its mark.
+#[test]
+fn an_unread_survey_listing_gives_the_fence_no_room_at_the_cap_until_it_reads_again() {
+    use crate::failover::records::MAX_EVENTS;
+    const UNREADABLE: &str = "a row with no instance ID";
+    for behind in [true, false] {
+        let (mut cell, owner) = fenced_cell();
+        let standby = cell.shard(1).standby.unwrap();
+        let third = bystander(&cell);
+        let filler = free_host(&cell, &[third]);
+        let seq = cell.volume(1).live(owner).unwrap();
+        plant_volume(&cell, 1, |held| {
+            plant_gone(held, third, instance(third.get()))
+        });
+        let row = format!("filled behind the survey {behind}");
+        let before = match behind {
+            true => MAX_EVENTS - 1,
+            false => MAX_EVENTS,
+        };
+        fill_to(&cell, filler, before);
+        attachments(&mut cell).push(UNREADABLE.to_owned());
+        let entry = nomination(&cell, FRESH_US);
+        let survey = cell.survey_of(|number| match number == standby.get() {
+            true => vec![entry],
+            false => Vec::new(),
+        });
+        assert_eq!(plans_end(&survey, owner), behind, "{row}");
+        fill(&cell, filler);
+        let outcomes = cell.actuate(&survey);
+        cell.after_actuate();
+        assert!(
+            !outcomes.iter().any(advanced_end(owner)),
+            "{row}: {outcomes:?}"
+        );
+        assert_eq!(cell.volume(1).live(owner), Some(seq), "{row}: an End");
+        assert_eq!(detach_calls(&cell, owner), 0, "{row}");
+        attachments(&mut cell).retain(|id| id != UNREADABLE);
+        let seen = run(&mut cell, Some(standby), TICKS, |cell| {
+            marked(&cell.volume(1), owner)
+        });
+        let ended = seen.iter().flat_map(|(_, outcomes)| outcomes);
+        assert!(ended.clone().any(advanced_end(owner)), "{row}: no End");
+        assert!(
+            marked(&cell.volume(1), owner),
+            "{row}: no mark within {TICKS} ticks"
+        );
+        cell.clean();
+    }
+}
+
 #[test]
 fn a_full_record_whose_only_gone_entry_binds_another_attach_caps_the_end_and_an_unbound_one_marks()
 {
