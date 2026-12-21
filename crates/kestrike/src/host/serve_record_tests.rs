@@ -2994,6 +2994,44 @@ fn a_naming_read_of_shared_reach_extends_no_window_a_single_reach_read_opened() 
     }
 }
 
+#[test]
+fn outside_probe_from_live_a_store_outage_of_fifty_windows_keeps_the_tenure_and_refuses_every_turn()
+{
+    live_with_duties(|world, owner, duties, control, _| {
+        let (_, exit) = next_view(owner, duties, control, world);
+        assert_eq!(exit, None);
+        assert_eq!(owner.authority_report().refusal, None, "premise");
+        world.timed.outage.set((world.now(), u64::MAX));
+        let (first, exit) = next_view(owner, duties, control, world);
+        assert_eq!(exit, None, "a failed view keeps the tenure");
+        assert_eq!(owner.authority_report().refusal, expired());
+        let (mut views, mut turns, mut refused) = (1_u64, 0_u64, 0_u64);
+        while world.serving() < first + 50 * DELTA {
+            let sent = world.timed.reads.borrow().len();
+            let exit = serve_turn(owner, duties, control, world);
+            assert_eq!(exit, None, "the tenure stays at {}", world.serving());
+            turns += 1;
+            refused += u64::from(owner.authority_report().refusal == expired());
+            views += u64::from(world.timed.reads.borrow().len() > sent);
+        }
+        assert_eq!(owner.authority_state(), State::Serving);
+        assert_eq!(refused, turns, "no turn of the outage admits a read");
+        world.timed.outage.set((0, 0));
+        let (resumed, exit) = next_view(owner, duties, control, world);
+        assert_eq!(exit, None);
+        assert_eq!(owner.authority_report().refusal, None, "admission resumes");
+        assert_eq!(
+            owner.serving_window().0,
+            Some(resumed),
+            "the first answered view reopens the window at its own send sample"
+        );
+        println!(
+            "ROW host-record-basis outage_windows=50 turns={turns} refused_turns={refused} failed_views={views} \
+             first_failed_sent={first} resumed_sent={resumed}"
+        );
+    });
+}
+
 #[path = "serve_label_tests.rs"]
 mod label_tests;
 
