@@ -531,7 +531,8 @@ pub(crate) type Sighted = BTreeMap<(VolumeId, u32), (Shard, u64, bool)>;
 /// one that does not wait for its first attach request, so the two cannot differ on a record.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Unrequestable {
-    /// The record accepts no census reservation (`reconcile::reservable`).
+    /// The record accepts no census reservation of the shard: `reconcile::reservable` refuses it, or it names
+    /// another shard (`reconcile::nameable`), as `Reconciler::reserve` refuses it.
     Unreservable,
     /// The record holds no live entry of the host.
     Unattached,
@@ -558,15 +559,17 @@ impl Unrequestable {
 }
 
 /// The attach step's preconditions for a request, as far as the volume record `held` decides them: the record
-/// accepts census reservations, `host` holds a live, unenrolled entry bound to `instance`, the instance the
-/// directory lists for the host, and BIND-AT-ATTACH holds of the whole record. Returns the entry's sequence
-/// number, or the first refusal in the order of [`Unrequestable`].
+/// accepts census reservations of `shard`, the shard the step acts for, so it names no other shard
+/// (HOLD-UNDER-NAMED-SHARD in `failover::flip`), `host` holds a live, unenrolled entry bound to `instance`, the
+/// instance the directory lists for the host, and BIND-AT-ATTACH holds of the whole record. Returns the entry's
+/// sequence number, or the first refusal in the order of [`Unrequestable`].
 pub(super) fn requestable(
     held: &VolumeRecord,
+    shard: Shard,
     host: Host,
     instance: InstanceId,
 ) -> Result<u32, Unrequestable> {
-    if !reservable(held) {
+    if !reservable(held) || nameable(held, shard).is_err() {
         return Err(Unrequestable::Unreservable);
     }
     let seq = held.live(host).ok_or(Unrequestable::Unattached)?;
@@ -1265,8 +1268,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let due = steps.iter().filter_map(due).min();
         let alarms = |shard: Shard, host: Host| {
             let read = records(view, shard).zip(view.directory.host(host));
-            let refused = read
-                .and_then(|(held, entry)| requestable(&held.active, host, entry.instance).err());
+            let refused = read.and_then(|(held, entry)| {
+                requestable(&held.active, shard, host, entry.instance).err()
+            });
             refused.is_some_and(|refused| matches!(refused.verdict(), Verdict::Alarm(_)))
         };
         let mut calls: Vec<usize> = (0..steps.len())
@@ -1394,8 +1398,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     });
                     let requested = || {
                         let listed = view.directory.host(host);
-                        listed
-                            .is_some_and(|entry| requestable(volume, host, entry.instance).is_ok())
+                        listed.is_some_and(|entry| {
+                            requestable(volume, held.shard, host, entry.instance).is_ok()
+                        })
                     };
                     let waits = !withheld && own && requested();
                     // An entry that does not wait gets no request as the survey finds things, so its sighting
@@ -1881,7 +1886,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             Ok(read) => read,
             Err(error) => return (self.failed(error.into()), None),
         };
-        let seq = match requestable(read.value(), host, instance) {
+        let seq = match requestable(read.value(), shard, host, instance) {
             Ok(seq) => seq,
             Err(refused) => return (refused.verdict(), None),
         };

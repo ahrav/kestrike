@@ -1402,7 +1402,7 @@ fn every_refusal_of_the_attach_step_is_a_state_in_which_no_entry_waits_for_its_f
     // beside `requestable` sends no request on a record the function passes, and fails here.
     let (mut cell, candidate, entry, _) = unrequestable_slot_host(|_, _| ());
     let own = instance(candidate.get());
-    assert!(requestable(&cell.volume(1), candidate, own).is_ok());
+    assert!(requestable(&cell.volume(1), shard(1), candidate, own).is_ok());
     cell.tick();
     assert!(!cell.zone.sighted.contains_key(&entry));
     assert_eq!(cell.attach_calls(), [(volume(1), own)]);
@@ -1411,7 +1411,7 @@ fn every_refusal_of_the_attach_step_is_a_state_in_which_no_entry_waits_for_its_f
     let mut cases = 0;
     while let Some(refused) = refusal {
         let (mut cell, candidate, entry, _) = unrequestable_slot_host(|_, _| ());
-        assert!(requestable(&cell.volume(1), candidate, own).is_ok());
+        assert!(requestable(&cell.volume(1), shard(1), candidate, own).is_ok());
         // Whether the survey still finds the entry live and unenrolled under the refusal.
         let tracked = match refused {
             Unrequestable::Unreservable => {
@@ -1450,7 +1450,10 @@ fn every_refusal_of_the_attach_step_is_a_state_in_which_no_entry_waits_for_its_f
                 true
             }
         };
-        assert_eq!(requestable(&cell.volume(1), candidate, own), Err(refused));
+        assert_eq!(
+            requestable(&cell.volume(1), shard(1), candidate, own),
+            Err(refused)
+        );
         let (survey, _) = cell.tick();
         let view = survey.observation().zone.as_ref().unwrap();
         let listed = view.listing(volume(1)).expect("a readable listing");
@@ -1462,6 +1465,57 @@ fn every_refusal_of_the_attach_step_is_a_state_in_which_no_entry_waits_for_its_f
         refusal = behind(refusal);
     }
     assert_eq!(cases, 6);
+}
+
+/// HOLD-UNDER-NAMED-SHARD at the attach step's last volume read. A slot host holds a recorded, bound, unenrolled
+/// entry that waits for its first attach request, and the survey plans its `Attach`. Another shard's name then
+/// lands on the volume record, behind the survey: the step reads the record, refuses it as `Unreservable` with
+/// `Wait(Moved)` and sends the provider no attach request, and the volume record stays as the name's write left
+/// it. With no name on the record, as a shard's first volume has it, and with the shard's own, the same step
+/// sends the request for the entry's instance.
+#[test]
+fn a_recorded_bound_entry_takes_no_attach_request_behind_another_shard_s_name_on_the_volume_record()
+{
+    use crate::failover::zone_loop::actuate::{Unrequestable, requestable};
+    for (named, requests) in [
+        (None, true),
+        (Some(shard(1)), true),
+        (Some(shard(2)), false),
+    ] {
+        let (mut cell, candidate, _, _) = unrequestable_slot_host(|_, _| ());
+        let own = instance(candidate.get());
+        let survey = cell.survey();
+        let attach = Step::Attach {
+            shard: shard(1),
+            host: candidate,
+            target: Target::of(&cell.shard(1)),
+        };
+        assert!(survey.plan().steps.contains(&attach), "naming {named:?}");
+        plant_volume(&cell, 1, |held| held.shard = named);
+        let held = cell.volume(1);
+        assert_eq!(
+            requestable(&held, shard(1), candidate, own).err(),
+            (!requests).then_some(Unrequestable::Unreservable),
+            "naming {named:?}"
+        );
+        let outcomes = cell.actuate(&survey);
+        let verdict = (outcomes.iter())
+            .find(|outcome| outcome.step == attach)
+            .map(|outcome| outcome.verdict);
+        let calls = cell.attach_calls();
+        match requests {
+            true => assert_eq!(calls, [(volume(1), own)], "naming {named:?}"),
+            false => {
+                assert_eq!(
+                    verdict,
+                    Some(Verdict::Wait(Reason::Moved)),
+                    "naming {named:?}"
+                );
+                assert!(calls.is_empty(), "naming {named:?}: {calls:?}");
+                assert_eq!(cell.volume(1), held, "naming {named:?}: no volume write");
+            }
+        }
+    }
 }
 
 /// The end of the two tests above: the entry of [`unrequestable_slot_host`] is ended `attach_stuck_us` after its
@@ -1565,7 +1619,7 @@ fn a_slot_entry_that_can_take_no_request_is_sighted_on_its_own_slot() {
     for refused in refusals {
         let (mut cell, candidate, entry) = recorded_slot_host();
         let own = instance(candidate.get());
-        assert!(requestable(&cell.volume(1), candidate, own).is_ok());
+        assert!(requestable(&cell.volume(1), shard(1), candidate, own).is_ok());
         match refused {
             // The record holds no live, unenrolled entry of the host under these two: no entry to sight.
             Unrequestable::Unattached | Unrequestable::Enrolled => continue,
@@ -1574,7 +1628,10 @@ fn a_slot_entry_that_can_take_no_request_is_sighted_on_its_own_slot() {
             Unrequestable::Unbound => rebind(&cell, candidate, None),
             Unrequestable::Bindings => unbind_owner(&cell),
         }
-        assert_eq!(requestable(&cell.volume(1), candidate, own), Err(refused));
+        assert_eq!(
+            requestable(&cell.volume(1), shard(1), candidate, own),
+            Err(refused)
+        );
         let refused_us = cell.now_us;
         let stuck_us = cell.bounds.config().attach_stuck_us;
         cell.tick();
