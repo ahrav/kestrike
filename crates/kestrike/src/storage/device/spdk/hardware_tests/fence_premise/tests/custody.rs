@@ -277,8 +277,9 @@ fn a_side_whose_output_takes_no_line_latches_the_refusal_within_the_bound_and_re
 
 /// The outstanding-stop witness returns where standard error refuses its line, and the stop behind it is
 /// proven. Over the scripted driver with the schedule's eight commands dispatched, standard error is a device
-/// that refuses every write: the witness gives its refused line up and returns its count of eight, and the
-/// stop that follows, which writes no line behind the refused one, certifies the disable and ends each command
+/// that refuses every write: the witness returns its count of eight with its line kept for the first stop
+/// call, and the stop that follows gives that refused line up, writes no line behind it, certifies the disable
+/// and ends each command
 /// once. An unwind there would end the process with the commands outstanding.
 /// The case runs in a child of its own, whose standard error it repoints.
 #[test]
@@ -401,7 +402,8 @@ fn the_witness_writes_no_line_ahead_of_the_first_stop_call_which_prints_it_first
 /// one bound together, and the stop is proven. Over the scripted driver the disable reads unproven eight times
 /// ahead of its proving read, so twelve lines are due: the witness's, the first stop call's, one of the
 /// registers for each of the nine reads, and the stop's returns. Standard error is a pipe at its capacity with
-/// its reading end open and unread, where a write neither returns nor fails. The witness's line is given up at
+/// its reading end open and unread, where a write neither returns nor fails. The witness's line, which the
+/// first stop call writes, is given up at
 /// its bound, and behind it the thread writes none: the witness returns its count, the stop is proven within
 /// three bounds, where a bound for each line would be twelve, each command ends once, and the pipe holds no
 /// byte of a diagnostic. A line written with no bound, the witness's or one of the stop's, would hold the case
