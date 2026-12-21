@@ -1241,6 +1241,22 @@ fn a_fill_of_several_extents_beside_two_gets_is_written_as_one_run_of_its_extent
     );
 }
 
+#[test]
+fn under_the_wait_the_armed_disk_reads_a_tape_of_gets_as_the_player_replays_it() {
+    let form = Terms {
+        linger_us: 25.0,
+        skip: 65_536.0,
+        segments: 1,
+        ..Terms::fitted()
+    };
+    for group in [1, 2, 8] {
+        let read = small((262_144, 8, 0), form, group);
+        assert!(read.most <= 1 && agrees(&read), "{read:?}");
+    }
+    let pieces = small((16_384, 8, 0), form, 2);
+    assert!(pieces.most <= 2 && agrees(&pieces), "{pieces:?}");
+}
+
 mod beside_tests;
 mod follow_tests;
 mod journal_tests;
