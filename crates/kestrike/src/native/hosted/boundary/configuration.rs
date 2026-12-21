@@ -4,6 +4,7 @@
 //!
 //! - ONE BUILD: [`build`] is the one place that forms a hosted [`Config`], by a literal that names every field of it and of the values it holds, so a later field of the handle's configuration stops the build here until the record holds its member.
 //! - CALLED, NOT COPIED: the build refuses only what it cannot form, a pointer, a count, a length, a node or an enumerator the record's own types rule out, and judges no value of the configuration: the handle's checks refuse those, each by its field.
+//! - BOUNDED AHEAD OF THE COPIES: each list and each path is read under its cap, and the slots' lists of endpoints, which the build copies, are held together under the lists' cap ahead of the first read through a slot's pointer, so the bytes one start copies are bounded by the caps and not by their product.
 
 use std::ffi::OsStr;
 use std::net::Ipv4Addr;
@@ -29,7 +30,7 @@ unsafe fn path(pointer: *const u8, len: u32) -> Option<PathBuf> {
     Some(PathBuf::from(OsStr::from_bytes(bytes)))
 }
 
-/// The handle's configuration that `record` states, or `None` where the record holds what no configuration can be formed from: a null pointer beside a count or a length that is not zero, a list pointer off its element's alignment beside such a count, a null credential, a count above [`LIST_CAP`], a length above [`PATH_CAP`], a node the mask cannot hold, a number that fits no `usize`, or an enumerator that numbers nothing.
+/// The handle's configuration that `record` states, or `None` where the record holds what no configuration can be formed from: a null pointer beside a count or a length that is not zero, a list pointer off its element's alignment beside such a count, a null credential, a count above [`LIST_CAP`], the slots' counts of endpoints together above [`LIST_CAP`], a length above [`PATH_CAP`], a node the mask cannot hold, a number that fits no `usize`, or an enumerator that numbers nothing.
 ///
 /// # Safety
 ///
@@ -47,6 +48,13 @@ pub(super) unsafe fn build(record: &abi::Config) -> Option<Config> {
             path(record.mappings, record.mappings_len)?,
         )
     };
+    // BOUNDED AHEAD OF THE COPIES: the sum is read from the borrowed slots, ahead of the first read through a slot's pointer. The request driver's own rule holds it equal to the count of clients, which stands under the same cap, so no record the handle takes is refused here.
+    let listed: u64 = (slots.iter())
+        .map(|slot| u64::from(slot.endpoints_count))
+        .sum();
+    if listed > u64::from(LIST_CAP) {
+        return None;
+    }
     let slot = |slot: &abi::Slot| {
         // SAFETY: the caller's contract, for this slot's endpoints.
         let endpoints = unsafe { list(slot.endpoints, slot.endpoints_count, LIST_CAP) }?;
