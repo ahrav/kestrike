@@ -1745,8 +1745,13 @@ fn unguarded(
     if kept {
         return Ok(());
     }
-    let staged = (stored.0.iter())
-        .find(|name| staged_record(name.as_bytes()) == Some(b"watermark".as_slice()));
+    let staging = |record: &str| {
+        (stored.0.iter()).find(|name| {
+            staged_record(name.as_bytes())
+                .is_some_and(|stem| stem.eq_ignore_ascii_case(record.as_bytes()))
+        })
+    };
+    let staged = staging("watermark");
     if let Some(staged) = staged {
         return Err(format!(
             "soak store: with no shard record the next open refuses this store for the staging entry {staged:?} where its sweep keeps it, and the watermark keeps no refusal of its own; {stopped}: move that entry aside, as RB-bind-volume step 3 states, and run the reset again"

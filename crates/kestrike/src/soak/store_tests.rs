@@ -4232,6 +4232,18 @@ fn a_reset_over_a_store_with_no_shard_record_refuses_a_plan_that_removes_a_stage
         "the staging entry \"watermark.tmp\"",
         kept,
     );
+    let spelled = |state: &Path, store: &Path| {
+        fs::write(state.join("authority"), b"a local record").unwrap();
+        let stage = store.join("WATERMARK.tmp");
+        staged(&stage, b"a cut watermark");
+        stage
+    };
+    plan_refused(
+        "reset-plan-staged-case",
+        spelled,
+        "the staging entry \"WATERMARK.tmp\"",
+        ("kept the staging entry \"WATERMARK.tmp\"", false),
+    );
 }
 
 #[test]
