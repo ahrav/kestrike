@@ -163,7 +163,8 @@ pub use bringup::{
     ReleaseStage, Returned, Stage, StartError, bring_up,
 };
 pub use burst::{
-    Burst, BurstError, BurstRefusal, BurstReport, Health, Link, Port, Prepared, TxBurst, Unproven,
+    Burst, BurstError, BurstRefusal, BurstReport, Health, Link, Port, PortCounts, Prepared,
+    TxBurst, Unproven,
 };
 pub use containment::{ControllerSupervisor, EndpointError, FRAME};
 pub(crate) use dataplane::pci_address;

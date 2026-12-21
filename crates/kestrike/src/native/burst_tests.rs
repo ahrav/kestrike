@@ -1327,6 +1327,44 @@ fn byte_refusals_between_accepted_frames_leave_the_leases_contiguous() {
     assert_eq!(f.arena.report(PoolKind::PacketReceive).free, COUNT);
 }
 
+/// A receive that is offered more slots than the burst's batch takes one batch and no more. Over a burst whose batch is two, with three frames at the port and four slots offered, the first call leases the first two frames in arrival order and leaves the third with the port; the next call leases the third; and once the leases drop every receive buffer is back on its free stack. The burst's own receive array holds one batch, so a receive that asked the port for as many frames as its caller offered slots would index past that array.
+#[test]
+fn a_receive_offered_more_slots_than_its_batch_takes_one_batch_and_leaves_the_rest() {
+    let wire = Wire::new(LOCAL, &PEERS, &mut EngineBudget::unlimited()).unwrap();
+    let (translate, recheck) = (Box::new(iova), Box::new(|| true));
+    let watch = mock::watch();
+    let mut f = fixture_built(mock::arena(), wire, translate, recheck, watch, 8, 2);
+    let payloads: [&[u8]; 3] = [b"first", b"second", b"third"];
+    let arriving = payloads.map(|payload| {
+        let (frame, meta) = mock::inbound(&LOCAL, &PEER, payload);
+        arrive(&f, &frame, meta, std::ptr::null_mut())
+    });
+    f.burst.port_mut().arriving = arriving.to_vec();
+    let mut leases: [Option<PacketLease<'_>>; 4] = std::array::from_fn(|_| None);
+    let mut meta = [Received::default(); 4];
+    assert_eq!(
+        f.burst.receive(f.receive, &mut leases, &mut meta),
+        Ok(2),
+        "four slots offered to a batch of two"
+    );
+    let leased = |leases: &[Option<PacketLease<'_>>]| -> Vec<Vec<u8>> {
+        let leased = leases.iter().flatten();
+        leased.map(|lease| lease.bytes().to_vec()).collect()
+    };
+    assert_eq!(leased(&leases), payloads[..2]);
+    assert_eq!(
+        f.burst.port_mut().arriving,
+        arriving[2..],
+        "the third frame stays with the port"
+    );
+    leases = std::array::from_fn(|_| None);
+    assert_eq!(f.burst.receive(f.receive, &mut leases, &mut meta), Ok(1));
+    assert_eq!(leased(&leases), payloads[2..]);
+    drop(leases);
+    assert_eq!(f.burst.report().received, 3);
+    assert_eq!(f.arena.report(PoolKind::PacketReceive).free, COUNT);
+}
+
 /// Six received frames produce one read hint per cache line of each frame's wire and frame headers, plus one for the head's last byte, during the receive that validates them.
 #[test]
 fn every_received_frame_head_is_hinted_line_by_line() {

@@ -723,7 +723,7 @@ The client's own port recovers in place on the polling thread, at the end of a t
 
 ## Counters
 
-`Handle::counters()` returns an owned snapshot. The table's part is read at the call; the engine's part is as the last finished turn of the polling thread left it. The counters stay readable behind a stop.
+`Handle::counters()` returns an owned snapshot. The table's part is read at the call; the engine's part is as the last finished turn of the polling thread left it; the port's part, six counts and the instant of their read, is as the last read of the client's port gave it ([the client port's counts](#the-client-ports-counts)). The counters stay readable behind a stop.
 
 | Field | What it counts |
 | --- | --- |
@@ -732,11 +732,44 @@ The client's own port recovers in place on the polling thread, at the end of a t
 | `entries_in_use: u64` | Entries that are not free at this call: lent, or holding a request, its unread completion, a taken completion not yet dropped, or what a request left to return. Behind a stop it can stay above zero for the life of the handle, so it is no condition of a drain ([`start`, `stop` and the drop](#start-stop-and-the-drop)) |
 | `busy: u64` | Calls refused `Busy` |
 | `late_results: u64` | Results that came too late for their ticket, where a reply of the owner decided it: a result the polling thread published behind a caller's expiry, a cancel or the stop, and the driver's own count as of the last finished turn. A cancelled put's conclusive answer counts when it arrives, which is no fault; an `Unknown` put and a get the engine failed with no deciding endpoint do not |
+| `bw_in_allowance_exceeded: Option<u64>` | The client port's count of inbound packets the host's bandwidth allowance queued or dropped |
+| `bw_out_allowance_exceeded: Option<u64>` | The client port's count of outbound packets the host's bandwidth allowance queued or dropped |
+| `pps_allowance_exceeded: Option<u64>` | The client port's count of packets the host's allowance of packets a second queued or dropped |
+| `conntrack_allowance_exceeded: Option<u64>` | The client port's count of packets dropped because the host's allowance of tracked connections was spent |
+| `linklocal_allowance_exceeded: Option<u64>` | The client port's count of packets to link-local services that the host's allowance for them dropped |
+| `rx_missed: Option<u64>` | The frames the client's port missed for want of a receive buffer: `rte_eth_stats::imissed` as the port's own call of `rte_eth_stats_get` returned it |
+| `port_read_us: Option<u64>` | The instant of the port read that the six counts above are of, in microseconds on the runtime's clock |
 
 - "The snapshot sums the engine's reports over all clients. Each admission-refusal field counts refused offers of a get for that cause, repeat offers of one waiting get among them; it counts neither requests nor callers, nor `Busy` calls that got no ticket, lost packets or the peer's refusals." This runtime runs one client, so the sum is that client's report.
 - The figure counts answers that came too late for their ticket, the table's and the driver's, and no ending that no reply decided: a dropped result that reads `Expired`, `Cancelled`, `NotStarted` or `OwnerUnavailable` is never counted, since it carries no result of the owner. A cancelled put's answer counts when it arrives, which is no fault. The count says of no request whether it took effect.
 - A cancelled put's `Published` or `Failed` answer that arrives later counts as a late result; its `Unknown` does not. There is no final take behind a discard: a service that needs the answer keeps the ticket. The sum of the table's count and the driver's saturates at the largest value.
-- The snapshot holds no row for a peer, no report of the native transport, no key epoch and no count of decided rekeys.
+- The snapshot holds no row for a peer, no key epoch and no count of decided rekeys. Of the native transport it holds the client port's six counts and nothing of the transport's own report.
+- The snapshot does not tell a failed send or receive of the client's own port from an owner that stays silent: it carries neither the request driver's count of failed polls nor the port's counts of resets and recoveries.
+
+### The client port's counts
+
+The seven members behind `late_results` are the client port's: five allowance counts, the port's count of missed frames, and the instant of the read they are of. The contract's words on them stand here in quotation marks.
+
+**Each count by itself.** "An unsupported or failed count is `None`; it neither hides its neighbors nor keeps its older number. Only a measured zero is `Some(0)`. An allowance name not found on this port stays missing for the runtime's life." The port looks each allowance name up once, at its first read, and reads by ID from then on.
+
+**When the port is read.** "A call returns the owned snapshot without waiting for a port read. It leaves a note but wakes no thread. The next finished turn takes the note. On a valid port the hosted shell reads if there has been no read yet or at least one interval has passed since the last read began. Otherwise it drops the note; no timer keeps it for later. All callers share the limit of at most one read per interval. Its working value is 1 second; adoption of an operating value requires a later comment." The interval is `PORT_READ_INTERVAL_US`, a constant of the shell; no field of `Config` sets it.
+
+**The instant.** `port_read_us` is "taken in microseconds on the runtime's one monotonic clock as the read's first device call begins. It dates that read even if a count is missing. A service sees the six and their instant together, unchanged across calls and finished turns between reads unless invalidated as described below. After stop it sees the seven as last written." One write of a turn's report carries all seven, so no snapshot holds counts of two reads.
+
+**What a note does not promise.** "On an idle runtime the turn that takes the note comes within `idle_sleep_us`. If that idle period is at least the interval, the turn can read the port an interval or more after the caller's last call. There is no maximum age for the counts and no deadline for a fresh read. A service needing counts read at or past a bound can take the bound from `Handle::now_us()` and call again until a present `port_read_us` reaches it, limiting the wait by its own clock."
+
+**What a call costs.** "A service that never calls the counters causes no such read. A call can cost the polling thread a port read on the next turn; steady calls can put one such read per interval inside what the service times. Reading the five allowance counts costs commands on the device's admin queue on that thread." A caller that times a phase reads the counters at the phase's bounds and not inside it.
+
+**When all seven are missing.** "Until the first port read, all seven are `None`. From the end of the first turn whose report shows a recovery of the port started, all seven are `None` for the rest of this runtime's life, even if recovery leaves `link` `up`. A turn that reports `down` or `lost` has the same lasting effect. This overrides a read in that turn, with or without a note and regardless of the interval. The shell makes no counters read while `link` is not `up` and none after invalidation. There is no delta across the break." Over the simulated link and over the transport that no datagram crosses "there is no port read and all seven are always `None`."
+
+**Where the read stands.** The polling thread lends the driver its transport through a wrapper, and the read is that wrapper's second word: behind each reclaim it looks at the port, and where the turn took a note that asks a read it reads the port there, on the polling thread, with neither the table's lock nor the report's held. The transport's trait `Datagrams`, the request driver and its counters take no part in it. No C form of the seven exists.
+
+**What the driver's source shows.** The lines are of the DPDK commit that `crates/spdk-sys/native/install.sh` pins as `DPDK_COMMIT`, in `drivers/net/ena/ena_ethdev.c` unless another file is named; the install's patch of that file adds six lines above each of them.
+
+- The cost of the statistics call. `ena_stats_get` (line 1230) sends the device one admin-queue command under the adapter's admin lock (lines 1242 to 1245) and returns that command's error (lines 1246 to 1249). The read of the five allowances is one call of `rte_eth_xstats_get_by_id`, whose driver function fetches the device's metrics once in a call, by one admin-queue command (lines 3630 to 3640). One port read is therefore two admin-queue commands. The port attaches with no control-path poll interval, so the admin queue completes by interrupt (lines 2451 to 2455): the polling thread waits on each command's completion event (`drivers/net/ena/base/ena_com.c`, lines 780 to 787) until the interrupt thread's handler marks it. How long one read holds the polling thread on the client's port is not measured here.
+- What a reset does to the counts. `ena_stats_restart` (lines 1220 to 1228), which `ena_start` calls at each start of the port (line 1345), zeroes the driver's own counts, the missed-frame count among them; the next keep-alive writes that count again from the device's totals. The five allowance counts are the device's and are fetched at each read; the driver keeps no copy of them, and its source does not say what a reset of the function does to them. The snapshot depends on neither: a recovery ends the port's counts.
+- The driver's write of the sixth member. `ena_stats_get` writes `imissed` from the driver's `rx_drops` (line 1262), which the keep-alive handler `ena_keep_alive` writes as the sum of the device's `rx_drops` and `rx_overruns` (lines 4067 to 4075), under the comment "Depending on its acceleration support, the device updates a different statistic when Rx packet is dropped because there are no available buffers to accommodate it." The install's header states the member as "Total of Rx packets dropped by the HW, because there are no available buffer (i.e. Rx queues are full)." (`rte_ethdev.h`, lines 267 to 271). So `rx_missed` counts frames the device dropped for want of a receive buffer, as of the last keep-alive the driver handled and not as of the read's instant.
+- A failed fetch of the allowances is not reported. `ena_copy_customer_metrics` returns nothing (lines 3310 to 3352), and `ena_xstats_get_by_id` counts each metric ID as read whether or not the fetch succeeded (lines 3635 to 3644). Where that admin-queue command fails, the five allowance counts read as numbers the driver did not get from the device, and the port cannot tell. `rx_missed` reads absent where its own command fails.
 
 ### What the native transport's report counts
 

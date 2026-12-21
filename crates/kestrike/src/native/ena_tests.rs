@@ -8,13 +8,13 @@ use std::time::Duration;
 
 use spdk_sys as sys;
 
-use super::burst::Port;
+use super::burst::{Port, PortCounts};
 use super::dataplane::{StopFailure, stop_port_watched};
 use super::dma::DmaPolicy;
 use super::ena::{
     CAUSE_TURNS, Cadence, EnaConfig, EnaPort, Llq, MTU, PortClaim, PortError, RESET_CAUSES,
-    Written, errno_of, holds_frame, llq, on_reset, qualify, received, reset_due, rx_ring_for,
-    uncertain,
+    Written, each_found, errno_of, holds_frame, llq, on_reset, qualify, received, reset_due,
+    rx_ring_for, uncertain,
 };
 use super::env::Environment;
 use super::mempool::{PacketMempool, Role};
@@ -995,4 +995,56 @@ fn a_receive_room_holds_a_frame_at_the_port_s_mtu_behind_the_headroom_and_not_a_
     assert!(!holds_frame(least - 1), "one byte short of the frame");
     assert!(holds_frame(u16::MAX));
     assert!(!holds_frame(0), "a room below the headroom holds nothing");
+}
+
+/// Each count is read by itself. With every name found, each count is its own ID's number. With one name not found, for each of the five in turn, that count is absent and the other four are their own numbers, and the one call the read makes names only IDs that were found, the one not found among none of them. A read that fails leaves every count absent, and where no name was found no read is made. A read that gave a name not found its stand-in's number, or shifted the numbers by one place, fails here.
+#[test]
+fn each_count_found_reads_its_own_number_and_a_name_not_found_stays_absent() {
+    const IDS: [u64; 5] = [13, 14, 15, 16, 17];
+    let numbers = |ids: &[u64; 5]| Some(ids.map(|id| 100 + id));
+    assert_eq!(
+        each_found(&IDS.map(Some), numbers),
+        [Some(113), Some(114), Some(115), Some(116), Some(117)]
+    );
+    for absent in 0..IDS.len() {
+        let mut ids = IDS.map(Some);
+        ids[absent] = None;
+        let mut asked = None;
+        let counts = each_found(&ids, |ids| {
+            asked = Some(*ids);
+            numbers(ids)
+        });
+        for (at, count) in counts.iter().enumerate() {
+            let expected = (at != absent).then_some(100 + IDS[at]);
+            assert_eq!(*count, expected, "count {at} with name {absent} not found");
+        }
+        let asked = asked.expect("one call reads the names that were found");
+        assert!(
+            asked
+                .iter()
+                .all(|id| *id != IDS[absent] && IDS.contains(id)),
+            "the call names {asked:?}, with name {absent} not found"
+        );
+    }
+    let some = [Some(13), None, Some(15), None, Some(17)];
+    assert_eq!(each_found(&some, |_| None), [None; 5], "a read that fails");
+    let none = each_found(&[None; 5], |_| unreachable!("no name was found to read"));
+    assert_eq!(none, [None; 5]);
+}
+
+/// A port whose ID names no device reads each of the six counts absent, and none as a zero: the name lookups and the statistics call each refuse the detached port's ID, as `rte_eth_tx_done_cleanup` does above. The read of all five allowances or none, which stands over the same read, gives none.
+#[test]
+fn a_port_whose_id_names_no_device_reads_every_count_absent() {
+    let (env, arena) = (Environment::detached(), new_arena());
+    let registration = register(&env, &arena, &Fake::iommu(), IOMMU).unwrap();
+    let dir = Dir::new(0x0402, None);
+    let port = EnaPort::detached(
+        Function::open(&dir.0).unwrap(),
+        None,
+        registration.id(),
+        true,
+        Arc::new(Quiet),
+    );
+    assert_eq!(port.counts(), PortCounts::default());
+    assert_eq!(port.allowances(), None);
 }

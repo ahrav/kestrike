@@ -37,6 +37,8 @@ use crate::net::{
 };
 use crate::storage::{CpuSet, EngineBudget, EngineBudgetExceeded, PoolKind, PoolSpec};
 
+mod port_counts;
+
 const KEY: [u8; 32] = [9; 32];
 
 /// A deadline no case reaches: one minute, in microseconds.

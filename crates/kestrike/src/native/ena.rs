@@ -62,6 +62,7 @@
 //!   the port that holds the claim alone starts, stops and reconfigures the
 //!   driver's queues at that address.
 
+use std::cell::OnceCell;
 use std::collections::BTreeSet;
 use std::ffi::{CStr, CString, c_int, c_void};
 use std::fmt;
@@ -74,7 +75,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use spdk_sys as sys;
 
-use super::burst::{Health, Port, Prepared, TxBurst, Unproven};
+use super::burst::{Health, Port, PortCounts, Prepared, TxBurst, Unproven};
 use super::env::{Environment, capture, echo};
 use super::mempool::PacketMempool;
 use super::pci::Function;
@@ -307,6 +308,8 @@ pub struct EnaPort<'e> {
     reset: &'static AtomicBool,
     causes: [u64; RESET_CAUSES.len()],
     seen: [u64; RESET_CAUSES.len()],
+    /// The IDs of [`ALLOWANCES`], each looked up by name once, at the first read of the allowances: a name the driver does not list stays absent for the port's life.
+    allowance_ids: OnceCell<[Option<u64>; ALLOWANCES.len()]>,
     /// Whether a transmit burst or cleanup ran since the last counter read.
     transmitted: bool,
     cadence: Cadence,
@@ -433,6 +436,18 @@ fn xstats<const N: usize>(id: u16, ids: &[u64; N]) -> Option<[u64; N]> {
     (usize::try_from(n) == Ok(N)).then_some(values)
 }
 
+/// The values of the statistics `ids`, each by itself: absent where its ID was not found, and every one absent where `read` fails. `read` is given one whole array, in which an ID not found stands as the first ID found, so one call reads every ID found; it is not called where none was found.
+pub(crate) fn each_found<const N: usize>(
+    ids: &[Option<u64>; N],
+    read: impl FnOnce(&[u64; N]) -> Option<[u64; N]>,
+) -> [Option<u64>; N] {
+    let Some(first) = ids.iter().flatten().next() else {
+        return [None; N];
+    };
+    let values = read(&ids.map(|id| id.unwrap_or(*first)));
+    std::array::from_fn(|at| ids[at].and(values.map(|values| values[at])))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Written {
     pub(crate) count: usize,
@@ -527,6 +542,7 @@ impl<'e> EnaPort<'e> {
             reset: Box::leak(Box::new(AtomicBool::new(false))),
             causes: [0; RESET_CAUSES.len()],
             seen: [0; RESET_CAUSES.len()],
+            allowance_ids: OnceCell::new(),
             transmitted: false,
             cadence: Cadence::START,
             receive: None,
@@ -705,7 +721,23 @@ impl<'e> EnaPort<'e> {
     /// The ENI's allowance-exceeded counters, in [`ALLOWANCES`]' order,
     /// where the driver exposes them; each read uses the admin queue.
     pub fn allowances(&self) -> Option<[u64; ALLOWANCES.len()]> {
-        xstats(self.id, &xstat_ids(self.id, ALLOWANCES)?)
+        let counts = self.allowance_counts();
+        (counts.iter().all(Option::is_some)).then(|| counts.map(Option::unwrap_or_default))
+    }
+
+    /// The allowance-exceeded counters, in [`ALLOWANCES`]' order, each by itself, as [`each_found`] reads them. Each name is looked up once in the port's life and read by its ID from then on; one call reads every ID found, which costs the device one admin-queue command whatever their number.
+    fn allowance_counts(&self) -> [Option<u64>; ALLOWANCES.len()] {
+        let ids = self
+            .allowance_ids
+            .get_or_init(|| ALLOWANCES.map(|name| xstat_ids(self.id, [name]).map(|[id]| id)));
+        each_found(ids, |ids| xstats(self.id, ids))
+    }
+
+    /// The frames the device missed for want of a receive buffer: the device statistics' member `imissed`, which the driver writes from the drop counts of the device's last keep-alive. Absent where the statistics call fails. The call costs the device one admin-queue command.
+    fn missed(&self) -> Option<u64> {
+        let mut stats = sys::rte_eth_stats::default();
+        // SAFETY: `stats` is a valid output the call fills; an ID that names no port is refused by the call.
+        (unsafe { sys::rte_eth_stats_get(self.id, &mut stats) } == 0).then_some(stats.imissed)
     }
 
     /// Why the last restart failed.
@@ -847,6 +879,13 @@ unsafe impl Port for EnaPort<'_> {
 
     fn egress_exceeded(&self) -> Option<u64> {
         xstats(self.id, &xstat_ids(self.id, [ALLOWANCES[1]])?).map(|[count]| count)
+    }
+
+    fn counts(&self) -> PortCounts {
+        PortCounts {
+            allowances: self.allowance_counts(),
+            rx_missed: self.missed(),
+        }
     }
 
     #[inline(always)]
@@ -1026,6 +1065,7 @@ impl EnaPort<'_> {
             reset: Box::leak(Box::new(AtomicBool::new(false))),
             causes: [0; RESET_CAUSES.len()],
             seen: [0; RESET_CAUSES.len()],
+            allowance_ids: OnceCell::new(),
             transmitted: false,
             cadence: Cadence::START,
             receive,

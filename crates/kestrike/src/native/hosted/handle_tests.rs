@@ -560,7 +560,7 @@ fn the_counters_join_the_table_s_with_the_engine_s_last_report() {
         failed_polls: 0,
         last_failure: None,
     };
-    shell.report(engine, 0);
+    shell.report(engine, 0, None);
     assert_eq!(shell.refused_reports(), 0);
     late_result(&shell, &handle);
     let counters = handle.counters();
@@ -610,7 +610,7 @@ fn the_late_count_saturates_where_the_table_s_and_the_driver_s_sum_would_pass_th
         failed_polls: 0,
         last_failure: None,
     };
-    shell.report(largest, 0);
+    shell.report(largest, 0, None);
     assert_eq!(
         handle.counters().late_results,
         u64::MAX,
@@ -721,7 +721,7 @@ fn a_last_finished_turn_snapshot_stays_the_same_until_another_turn_finishes() {
         failed_polls: 0,
         last_failure: None,
     };
-    shell.report(finished(4), 0);
+    shell.report(finished(4), 0, None);
     let first = handle.counters();
     assert_eq!((first.entries_in_use, first.busy), (0, 0));
     assert_eq!(first.refusals, Some(finished(4).refusals));
@@ -734,7 +734,7 @@ fn a_last_finished_turn_snapshot_stays_the_same_until_another_turn_finishes() {
         (first.fetch, first.refusals, first.late_results),
         "no turn finished between the two reads"
     );
-    shell.report(finished(9), 0);
+    shell.report(finished(9), 0, None);
     let third = handle.counters();
     assert_eq!(third.refusals, Some(finished(9).refusals));
     assert_eq!((third.entries_in_use, third.busy), (1, 1));
