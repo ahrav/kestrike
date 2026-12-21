@@ -991,7 +991,8 @@ fn instant(words: &[&str]) -> Option<i64> {
 /// prints no row, and a time laid out otherwise, a saved time with an AM or PM hour among them, gives
 /// no difference. Where either fails, the acts are to leave the process, to keep the bind blocked and
 /// to repeat the step. Where both hold, the unit is read: where the first line of that read names
-/// [`UNIT`] and a later line shows it `active (running)`, the acts are a stop by that unit's procedure
+/// [`UNIT`] and the first `Active:` line behind it shows
+/// it `active (running)`, the acts are a stop by that unit's procedure
 /// and a repeat, and otherwise to leave the process, to keep the bind blocked and to escalate. The
 /// read's exit status decides nothing.
 fn read_at_the_stop(
@@ -1041,10 +1042,9 @@ fn read_at_the_stop(
         let mut lines = status.lines();
         let first = lines.next().unwrap_or_default();
         first.split_whitespace().nth(1) == Some(UNIT)
-            && lines.any(|line| {
-                let state = line.trim_start().strip_prefix("Active: ");
-                state.is_some_and(|state| state.starts_with(RUNNING))
-            })
+            && lines
+                .find_map(|line| line.trim_start().strip_prefix("Active: "))
+                .is_some_and(|state| state.starts_with(RUNNING))
     };
     let acts = if printed != pair || !predates {
         vec![Act::Leave, Act::Block, Act::Repeat]
@@ -1062,8 +1062,10 @@ fn read_at_the_stop(
 /// confirmed line, and the time saved ahead of the scan is a value of the case. With the entry as the
 /// scan read it and an old start, the comparison records an escalation and no stop under a unit the
 /// operator file does not name, whose status reads `active (running)` and holds the named unit's
-/// name behind its own, and under the named unit where its status reads `deactivating`,
-/// `activating` or `active (exited)`; each of these reads exits 0. The first of these starts stands
+/// name behind its own, under a service the operator file does not name, shown `active (running)`,
+/// and under the named unit where its status reads `deactivating`,
+/// `activating` or `active (exited)`, and where it reads `deactivating` and a line of the
+/// unit's log below holds the words of a running unit; each of these reads exits 0. The first of these starts stands
 /// on the last day of
 /// the year before, a day the month before it lacks. Under the named unit shown `active (running)`,
 /// with a start in the month before and with one two seconds before the saved time, the comparison
@@ -1116,9 +1118,14 @@ fn the_bind_runbook_s_read_at_the_stop_asks_no_stop_of_a_process_it_does_not_sho
         assert_eq!(ran.lines(), printed, "{holder:?}");
         let at_the_stop = |saved: &str| read_at_the_stop(&reads, &proc, &held[0], saved, &table);
 
-        let other = "session-7.scope - beside fill-daemon.service";
+        let other = format!("session-7.scope - beside {UNIT}");
+        let logged = format!(
+            "deactivating (stop-sigterm)\n\nDec 01 11:00:00 host fill-daemon[200]: status\n     \
+             Active: {RUNNING}"
+        );
         for (started, unit, state) in [
-            ("Wed Dec 31 23:59:59 2025", other, RUNNING),
+            ("Wed Dec 31 23:59:59 2025", other.as_str(), RUNNING),
+            ("Mon Nov 30 23:59:59 2026", "backup.service", RUNNING),
             (
                 "Mon Nov 30 23:59:59 2026",
                 UNIT,
@@ -1126,6 +1133,7 @@ fn the_bind_runbook_s_read_at_the_stop_asks_no_stop_of_a_process_it_does_not_sho
             ),
             ("Mon Nov 30 23:59:59 2026", UNIT, "activating (start)"),
             ("Mon Nov 30 23:59:59 2026", UNIT, "active (exited)"),
+            ("Mon Nov 30 23:59:59 2026", UNIT, logged.as_str()),
         ] {
             answers(started, unit, state);
             let escalated = vec![Act::Leave, Act::Block, Act::Escalate];
