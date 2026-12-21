@@ -1993,7 +1993,7 @@ fn expected_ebs_open_requests(restart: bool) -> Vec<(bool, crate::storage::store
 }
 
 /// What ends the warm load of a held bring-up: the suffix block of its volume, which holds bytes that fail their
-/// check or fails its read, or, over an intact block, a plant of the load's marks.
+/// check or fails its read, or, over an intact block, a plant of the load's marks or of its read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Block {
     Damaged,
@@ -2002,6 +2002,8 @@ enum Block {
     Collides,
     /// The first worker of the marks does not start (`SPAWN_REFUSED`).
     Unspawned,
+    /// A destination job of the slot read panics (`RECOVERY_PANIC`), so the load ends ahead of its stage.
+    Unstaged,
 }
 
 /// A same-host restart whose bring-up held on a refused warm load, as the incarnation's caller drives it beside the
@@ -2058,6 +2060,7 @@ fn held_load(block: Block, taken: bool) -> HeldLoad {
     use crate::host::agent::{Agent, Inputs, RESTART_GRACE_US, STALE_US, Synced};
     use crate::host::link::tests::run;
     use crate::host::link::{Link, Status};
+    use crate::storage::RECOVERY_PANIC;
     use crate::storage::device::DeviceStatus;
     use crate::storage::device::sim::{Captured, Fault};
     use crate::storage::store_tests::shard;
@@ -2177,6 +2180,7 @@ fn held_load(block: Block, taken: bool) -> HeldLoad {
     let plant = match block {
         Block::Collides => Some(&COLLIDED),
         Block::Unspawned => Some(&SPAWN_REFUSED),
+        Block::Unstaged => Some(&RECOVERY_PANIC),
         Block::Damaged | Block::Unreadable => None,
     };
     let arm = |on: bool| {
@@ -2539,6 +2543,37 @@ fn a_bring_up_held_on_a_collided_or_metadata_failed_load_hands_over_its_decided_
             "{block:?}: the onset of a hold that hands over no final status"
         );
     }
+}
+
+/// The other side of HELD-LOAD for a load that ends with no refusal: a warm load that ends `MetadataFailed` ahead
+/// of its stage has no decided account, and the bring-up held on it hands over nothing. A destination job of the
+/// slot read panics, so the load ends before its stage records the account. The bring-up ends `Exit::Held` with
+/// the owner returned, the owner reports no load, the link's cell stays empty, the bring-up returns no status as
+/// not handed over, no report the agent seals afterwards holds an entry of the shard, and the host's health bit
+/// turns at the restart grace, as for every hold that hands over no final status. An owner that reported such a
+/// load without the test of its account would report one here, with no account in it.
+#[test]
+fn a_bring_up_held_on_a_metadata_failed_load_ahead_of_its_account_hands_over_nothing() {
+    use crate::host::agent::RESTART_GRACE_US;
+    let held = held_load(Block::Unstaged, false);
+    assert_eq!(
+        held.exit,
+        Exit::Held {
+            recovery: held.renewed
+        }
+    );
+    assert_eq!(
+        held.ending,
+        (MetadataOutcome::MetadataFailed, false),
+        "the load's own ending, ahead of a decided account"
+    );
+    assert_eq!(held.load, None, "the owner reports no load");
+    assert_eq!((held.last, held.unpublished), (None, None));
+    assert!(!held.reports.is_empty());
+    for (since, entries, _) in &held.reports {
+        assert!(entries.is_empty(), "{since} us after: {entries:?}");
+    }
+    assert_eq!(held.unhealthy_from, Some(RESTART_GRACE_US));
 }
 
 /// A hand-over that fails on every try comes back with the bring-up. The agent's caller holds the link's cell for a
