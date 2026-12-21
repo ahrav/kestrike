@@ -632,20 +632,22 @@ const TIGHT: usize = 120 << 20;
 /// address space the tool holds when it asks for the blob and `A` what the C library reserves
 /// beside it, the case rests on three inequalities:
 ///
-/// - `B <= WHOLE`: 125,829,122 bytes at most against 134,217,728, with 8,388,606 to spare, so
-///   the blob passes the reader's bound.
-/// - `S + B > L`: the blob does not fit, since `B` alone exceeds the 125,829,120 bytes of `L`
-///   by one byte or two.
-/// - `S + A + margin <= L`: the tool reaches its judgment. `MALLOC_ARENA_MAX=1` makes `A`
-///   zero. A dev-profile build for aarch64 then holds at most 59,428 KiB at that ask, a margin
-///   of 63,452 KiB, and a build with the workspace lane's profile values holds at most
-///   37,352 KiB.
+/// - `B <= WHOLE`: 125,829,122 <= 134,217,728 bytes for the longer blob, on any host, so the
+///   blob passes the reader's bound.
+/// - `S + B > L`: `B` alone exceeds `L`, 125,829,121 > 125,829,120 bytes for the shorter blob,
+///   so the blob does not fit whatever the tool holds.
+/// - `S + A + margin <= L`: the tool reaches its judgment. `MALLOC_ARENA_MAX=1` makes `A` zero,
+///   and `S` is the larger figure of the two kinds of host the lanes use. In KiB, a
+///   dev-profile build holds at most 70,752 on x86-64 and 59,428 on aarch64: 70,752 + 0 +
+///   52,128 = 122,880. A build with the workspace lane's profile values holds at most 42,628
+///   on x86-64 and 37,352 on aarch64: 42,628 + 0 + 80,252 = 122,880.
 ///
 /// Without that variable glibc gives each thread that allocates an arena of its own. It asks
 /// for 128 MiB with no access, which `L` refuses, and then for 64 MiB, which `L` grants while
 /// the tool holds 57,344 KiB or less. glibc unmaps those 64 MiB again unless they start at a
-/// multiple of 64 MiB. While they stand in a dev-profile build, the kernel refuses the stack of
-/// the tool's next thread, and the tool ends with another sentence before it reads the blob.
+/// multiple of 64 MiB. A dev-profile build for aarch64 holds 57,328 KiB when they are granted,
+/// so 16 KiB remain while they stand: the kernel refuses the stack of the tool's next thread,
+/// and the tool ends with another sentence before it reads the blob.
 #[test]
 fn a_file_within_the_bound_that_fits_no_memory_has_no_verdict_in_one_line() {
     assert!(u64::try_from(TIGHT).is_ok_and(|tight| tight < WHOLE));
