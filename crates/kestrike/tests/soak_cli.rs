@@ -89,6 +89,81 @@ fn a_zero_second_run_is_a_usage_error_before_the_receipt_exists() {
 }
 
 #[test]
+fn each_invalid_input_exits_2_on_a_line_that_names_its_bound_ahead_of_the_owner_lock() {
+    let dir = scratch("bounds");
+    let mappings = dir.join("mappings");
+    let reservation = "kestrike-soak: reservation inputs: invalid";
+    let serving = "kestrike-soak: serving inputs: invalid";
+    let rows = [
+        (
+            "KESTRIKE_N_REG",
+            "32767",
+            format!(
+                "{reservation} KESTRIKE_N_REG: a count of 1 to 32766 registrants, whose Extended Report of 64 + 64 * (KESTRIKE_N_REG + 1) bytes fits one 2 MiB page, and at least 8 for a conclusive Report"
+            ),
+        ),
+        (
+            "KESTRIKE_N_RESV",
+            "3",
+            format!("{reservation} KESTRIKE_N_RESV: a count of exactly 2 reservation commands"),
+        ),
+        (
+            "KESTRIKE_T_REPORT",
+            "0",
+            format!("{reservation} KESTRIKE_T_REPORT: at least 1 microsecond of the boot clock"),
+        ),
+        (
+            "KESTRIKE_T_PA",
+            "0",
+            format!("{reservation} KESTRIKE_T_PA: at least 1 microsecond of the boot clock"),
+        ),
+        (
+            "KESTRIKE_N_RETRY",
+            "0",
+            format!("{serving} KESTRIKE_N_RETRY: a count of at least 1"),
+        ),
+        (
+            "KESTRIKE_SERVING_WINDOW_US",
+            "110",
+            format!(
+                "{serving} KESTRIKE_SERVING_WINDOW_US: microseconds of the boot clock above KESTRIKE_REPORT_PERIOD_US + KESTRIKE_T_REPORT + KESTRIKE_CLOCK_ERROR_US"
+            ),
+        ),
+        (
+            "KESTRIKE_REPORT_PERIOD_US",
+            "0",
+            format!(
+                "{serving} KESTRIKE_REPORT_PERIOD_US: at least 1 microsecond of the boot clock"
+            ),
+        ),
+        (
+            "KESTRIKE_CLOCK_ERROR_US",
+            "-1",
+            format!("{serving} KESTRIKE_CLOCK_ERROR_US: 0 or more microseconds of the boot clock"),
+        ),
+    ];
+    for (name, value, line) in rows {
+        let output = soak_command(&mappings, &dir.join("receipt"), "1")
+            .env(name, value)
+            .output()
+            .unwrap();
+        assert_eq!(
+            (
+                output.status.code(),
+                String::from_utf8_lossy(&output.stderr)
+            ),
+            (Some(2), format!("{line}\n").into()),
+            "{name}={value}"
+        );
+        assert!(
+            entries(&dir).is_empty(),
+            "{name}={value}: {:?}",
+            entries(&dir)
+        );
+    }
+}
+
+#[test]
 fn a_receipt_that_aliases_the_mappings_record_is_refused_before_truncation() {
     let dir = scratch("alias");
     let mappings = dir.join("mappings");
@@ -174,7 +249,10 @@ fn a_numeric_override_that_is_not_utf_8_is_a_usage_error() {
         .unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(2), "{stderr}");
-    assert!(stderr.contains("give numbers"), "{stderr}");
+    assert!(
+        stderr.contains("[KESTRIKE_SOAK_SEED=<number; 1>]"),
+        "{stderr}"
+    );
 }
 
 #[test]
@@ -690,7 +768,17 @@ fn the_soak_run_exits_2_on_its_usage_mappings_and_error_lines_when_standard_erro
     let lines = [
         (
             usage,
-            "kestrike-soak: set KESTRIKE_MAPPINGS and KESTRIKE_SOAK_RECEIPT, and give numbers, KESTRIKE_SOAK_SECONDS above zero\n",
+            concat!(
+                "kestrike-soak: usage: KESTRIKE_MAPPINGS=<state dir>/mappings KESTRIKE_SOAK_RECEIPT=<path> ",
+                "KESTRIKE_N_REG=<registrants, 1 to 32766> KESTRIKE_N_RESV=2 KESTRIKE_T_REPORT=<microseconds, 1 or more> ",
+                "KESTRIKE_T_PA=<microseconds, 1 or more> KESTRIKE_N_RETRY=<count, 1 or more> ",
+                "KESTRIKE_SERVING_WINDOW_US=<microseconds above KESTRIKE_REPORT_PERIOD_US + KESTRIKE_T_REPORT + ",
+                "KESTRIKE_CLOCK_ERROR_US> KESTRIKE_REPORT_PERIOD_US=<microseconds, 1 or more> ",
+                "KESTRIKE_CLOCK_ERROR_US=<microseconds, 0 or more> [KESTRIKE_SOAK_SECONDS=<seconds, 1 or more; 60>] ",
+                "[KESTRIKE_SOAK_SEED=<number; 1>] [KESTRIKE_ALLOW_NO_IOMMU=1] kestrike-soak, or ",
+                "KESTRIKE_DEVICE_ACCEPTANCE=1 KESTRIKE_MAPPINGS=<state dir>/mappings [KESTRIKE_ALLOW_NO_IOMMU=1] ",
+                "kestrike-soak\n"
+            ),
         ),
         (
             mappings,

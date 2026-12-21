@@ -5,7 +5,7 @@ use crate::bind::authority_tests::Setup;
 use crate::bind::{DeviceKind, NvmeBinding};
 use crate::failover::records::Reach;
 use crate::failover::single_reach::SingleReachCheck;
-use crate::soak::bound::{OperatorInputError, operator_reservations};
+use crate::soak::bound::{Input, OperatorInputError, operator_reservations};
 use crate::soak::bound_tests::{store_files, store_opened};
 use crate::storage::OpenReason;
 
@@ -169,7 +169,7 @@ fn the_reservation_inputs_stay_mandatory_whatever_the_mappings_record() {
         };
         assert_eq!(
             reservation_inputs(three),
-            Err(OperatorInputError::Invalid("KESTRIKE_N_RESV")),
+            Err(OperatorInputError::Invalid(Input::Commands)),
             "{kind}"
         );
     }

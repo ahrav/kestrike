@@ -57,13 +57,77 @@ pub struct BoundConfig {
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum OperatorInputError {
     Missing(&'static str),
-    Invalid(&'static str),
+    /// Numeric parsing fails, or the value falls outside the range [`Input::bound`] states.
+    Invalid(Input),
+    /// `KESTRIKE_REPORT_PERIOD_US + KESTRIKE_T_REPORT + KESTRIKE_CLOCK_ERROR_US` passes `u64::MAX`.
+    Sum,
 }
 impl std::fmt::Display for OperatorInputError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Missing(name) => write!(f, "missing {name}"),
-            Self::Invalid(name) => write!(f, "invalid {name}"),
+            Self::Invalid(input) => write!(f, "invalid {}: {}", input.name(), input.bound()),
+            Self::Sum => f.write_str(
+                "invalid KESTRIKE_REPORT_PERIOD_US, KESTRIKE_T_REPORT or KESTRIKE_CLOCK_ERROR_US: their sum stays at or below 18446744073709551615",
+            ),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Input {
+    Registrants,
+    Commands,
+    ReportDeadline,
+    PreemptDeadline,
+    Retries,
+    Window,
+    ReportPeriod,
+    ClockError,
+}
+
+impl Input {
+    #[cfg(test)]
+    pub(super) const ALL: [Self; 8] = [
+        Self::Registrants,
+        Self::Commands,
+        Self::ReportDeadline,
+        Self::PreemptDeadline,
+        Self::Retries,
+        Self::Window,
+        Self::ReportPeriod,
+        Self::ClockError,
+    ];
+
+    pub(super) const fn name(self) -> &'static str {
+        match self {
+            Self::Registrants => "KESTRIKE_N_REG",
+            Self::Commands => "KESTRIKE_N_RESV",
+            Self::ReportDeadline => "KESTRIKE_T_REPORT",
+            Self::PreemptDeadline => "KESTRIKE_T_PA",
+            Self::Retries => "KESTRIKE_N_RETRY",
+            Self::Window => "KESTRIKE_SERVING_WINDOW_US",
+            Self::ReportPeriod => "KESTRIKE_REPORT_PERIOD_US",
+            Self::ClockError => "KESTRIKE_CLOCK_ERROR_US",
+        }
+    }
+
+    /// A Report is conclusive for a volume record's pairs under a `KESTRIKE_N_REG` of 8 or more
+    /// ([`MAX_REGISTRANTS`](crate::failover::bounds::MAX_REGISTRANTS)); the run admits every count from 1 to 32766.
+    pub(super) const fn bound(self) -> &'static str {
+        match self {
+            Self::Registrants => {
+                "a count of 1 to 32766 registrants, whose Extended Report of 64 + 64 * (KESTRIKE_N_REG + 1) bytes fits one 2 MiB page, and at least 8 for a conclusive Report"
+            }
+            Self::Commands => "a count of exactly 2 reservation commands",
+            Self::ReportDeadline | Self::PreemptDeadline | Self::ReportPeriod => {
+                "at least 1 microsecond of the boot clock"
+            }
+            Self::Retries => "a count of at least 1",
+            Self::Window => {
+                "microseconds of the boot clock above KESTRIKE_REPORT_PERIOD_US + KESTRIKE_T_REPORT + KESTRIKE_CLOCK_ERROR_US"
+            }
+            Self::ClockError => "0 or more microseconds of the boot clock",
         }
     }
 }
@@ -74,40 +138,44 @@ pub(super) const HUGEPAGE: HugepageSize = HugepageSize::TwoMiB;
 
 pub(super) type Read<'r> = &'r dyn Fn(&'static str) -> Result<String, OperatorInputError>;
 
-pub(super) fn number(read: Read<'_>, name: &'static str) -> Result<u64, OperatorInputError> {
-    read(name)?
+pub(super) fn number(read: Read<'_>, input: Input) -> Result<u64, OperatorInputError> {
+    read(input.name())?
         .parse::<u64>()
-        .map_err(|_| OperatorInputError::Invalid(name))
+        .map_err(|_| OperatorInputError::Invalid(input))
 }
 
-pub(super) fn count(read: Read<'_>, name: &'static str) -> Result<u32, OperatorInputError> {
-    u32::try_from(number(read, name)?).map_err(|_| OperatorInputError::Invalid(name))
+pub(super) fn count(read: Read<'_>, input: Input) -> Result<u32, OperatorInputError> {
+    u32::try_from(number(read, input)?).map_err(|_| OperatorInputError::Invalid(input))
 }
 
 pub(super) fn operator_reservations(
     read: impl Fn(&'static str) -> Result<String, OperatorInputError>,
 ) -> Result<ReservationLimits, OperatorInputError> {
     let read: Read<'_> = &read;
+    let registrants = count(read, Input::Registrants)?;
+    let commands = count(read, Input::Commands)?;
+    let report = number(read, Input::ReportDeadline)?;
     let limits = ReservationLimits::new(
-        count(read, "KESTRIKE_N_REG")?,
-        count(read, "KESTRIKE_N_RESV")?,
-        number(read, "KESTRIKE_T_REPORT")?,
-        number(read, "KESTRIKE_T_PA")?,
+        registrants,
+        commands,
+        report,
+        number(read, Input::PreemptDeadline)?,
     )
     .map_err(|error| {
         OperatorInputError::Invalid(match error {
-            crate::storage::ReservationLimitsError::Registrants => "KESTRIKE_N_REG",
-            crate::storage::ReservationLimitsError::Commands => "KESTRIKE_N_RESV",
-            crate::storage::ReservationLimitsError::Deadline => {
-                "KESTRIKE_T_REPORT or KESTRIKE_T_PA"
+            crate::storage::ReservationLimitsError::Registrants => Input::Registrants,
+            crate::storage::ReservationLimitsError::Commands => Input::Commands,
+            crate::storage::ReservationLimitsError::Deadline if report == 0 => {
+                Input::ReportDeadline
             }
+            crate::storage::ReservationLimitsError::Deadline => Input::PreemptDeadline,
         })
     })?;
     if limits.commands() != COMMANDS {
-        return Err(OperatorInputError::Invalid("KESTRIKE_N_RESV"));
+        return Err(OperatorInputError::Invalid(Input::Commands));
     }
     if limits.report_bytes() as usize > HUGEPAGE.bytes() {
-        return Err(OperatorInputError::Invalid("KESTRIKE_N_REG"));
+        return Err(OperatorInputError::Invalid(Input::Registrants));
     }
     Ok(limits)
 }
@@ -121,29 +189,31 @@ fn operator_serving(
     read: impl Fn(&'static str) -> Result<String, OperatorInputError>,
 ) -> Result<Bounds, OperatorInputError> {
     let read: Read<'_> = &read;
-    let registrants = count(read, "KESTRIKE_N_REG")?;
-    let retry = count(read, "KESTRIKE_N_RETRY")?;
+    let registrants = count(read, Input::Registrants)?;
+    let retry = count(read, Input::Retries)?;
     Bounds::new(
         registrants,
         retry,
-        number(read, "KESTRIKE_SERVING_WINDOW_US")?,
-        number(read, "KESTRIKE_T_REPORT")?,
-        number(read, "KESTRIKE_REPORT_PERIOD_US")?,
-        number(read, "KESTRIKE_CLOCK_ERROR_US")?,
+        number(read, Input::Window)?,
+        number(read, Input::ReportDeadline)?,
+        number(read, Input::ReportPeriod)?,
+        number(read, Input::ClockError)?,
     )
-    .map_err(|error| {
-        OperatorInputError::Invalid(match error {
-            BoundsError::Zero(Parameter::RegistrantMax) => "KESTRIKE_N_REG",
-            BoundsError::Zero(Parameter::RetryMax) => "KESTRIKE_N_RETRY",
-            BoundsError::Zero(Parameter::Window) | BoundsError::WindowTooShort { .. } => {
-                "KESTRIKE_SERVING_WINDOW_US"
-            }
-            BoundsError::Zero(Parameter::ReportDeadline) => "KESTRIKE_T_REPORT",
-            BoundsError::Zero(Parameter::ReportPeriod) => "KESTRIKE_REPORT_PERIOD_US",
-            BoundsError::Overflow => {
-                "KESTRIKE_REPORT_PERIOD_US, KESTRIKE_T_REPORT or KESTRIKE_CLOCK_ERROR_US"
-            }
-        })
+    .map_err(|error| match error {
+        BoundsError::Zero(Parameter::RegistrantMax) => {
+            OperatorInputError::Invalid(Input::Registrants)
+        }
+        BoundsError::Zero(Parameter::RetryMax) => OperatorInputError::Invalid(Input::Retries),
+        BoundsError::Zero(Parameter::Window) | BoundsError::WindowTooShort { .. } => {
+            OperatorInputError::Invalid(Input::Window)
+        }
+        BoundsError::Zero(Parameter::ReportDeadline) => {
+            OperatorInputError::Invalid(Input::ReportDeadline)
+        }
+        BoundsError::Zero(Parameter::ReportPeriod) => {
+            OperatorInputError::Invalid(Input::ReportPeriod)
+        }
+        BoundsError::Overflow => OperatorInputError::Sum,
     })
 }
 
@@ -1066,7 +1136,7 @@ pub(super) fn drain<P: Platform>(storage: &mut Storage<P>) -> Result<(), String>
 
 #[cfg(test)]
 mod operator_input_tests {
-    use super::{OperatorInputError, operator_reservations, operator_serving};
+    use super::{Input, OperatorInputError, operator_reservations, operator_serving};
 
     fn fixture(name: &'static str) -> Result<String, OperatorInputError> {
         Ok(match name {
@@ -1115,23 +1185,86 @@ mod operator_input_tests {
         }
         // A window at `P_report + T_report + tau` (100 + 10 + 0) leaves no
         // belief past the next Report's deadline.
-        for (name, value) in [
-            ("KESTRIKE_N_RETRY", "0"),
-            ("KESTRIKE_SERVING_WINDOW_US", "0"),
-            ("KESTRIKE_SERVING_WINDOW_US", "110"),
-            ("KESTRIKE_REPORT_PERIOD_US", "0"),
-            ("KESTRIKE_CLOCK_ERROR_US", "-1"),
+        for (input, value) in [
+            (Input::Retries, "0"),
+            (Input::Window, "0"),
+            (Input::Window, "110"),
+            (Input::ReportPeriod, "0"),
+            (Input::ClockError, "-1"),
         ] {
+            let name = input.name();
             assert_eq!(
                 operator_serving(|field| if field == name {
                     Ok(value.to_owned())
                 } else {
                     fixture(field)
                 }),
-                Err(OperatorInputError::Invalid(name)),
+                Err(OperatorInputError::Invalid(input)),
                 "{name}={value}"
             );
         }
+        let sum = operator_serving(|field| match field {
+            "KESTRIKE_REPORT_PERIOD_US" | "KESTRIKE_SERVING_WINDOW_US" => Ok(u64::MAX.to_string()),
+            field => fixture(field),
+        });
+        assert_eq!(sum, Err(OperatorInputError::Sum));
+    }
+
+    /// Each error names the rejected input and the bound it violated.
+    #[test]
+    fn each_invalid_input_names_its_bound() {
+        let bounds = [
+            (
+                Input::Registrants,
+                "invalid KESTRIKE_N_REG: a count of 1 to 32766 registrants, whose Extended Report of 64 + 64 * (KESTRIKE_N_REG + 1) bytes fits one 2 MiB page, and at least 8 for a conclusive Report",
+            ),
+            (
+                Input::Commands,
+                "invalid KESTRIKE_N_RESV: a count of exactly 2 reservation commands",
+            ),
+            (
+                Input::ReportDeadline,
+                "invalid KESTRIKE_T_REPORT: at least 1 microsecond of the boot clock",
+            ),
+            (
+                Input::PreemptDeadline,
+                "invalid KESTRIKE_T_PA: at least 1 microsecond of the boot clock",
+            ),
+            (
+                Input::Retries,
+                "invalid KESTRIKE_N_RETRY: a count of at least 1",
+            ),
+            (
+                Input::Window,
+                "invalid KESTRIKE_SERVING_WINDOW_US: microseconds of the boot clock above KESTRIKE_REPORT_PERIOD_US + KESTRIKE_T_REPORT + KESTRIKE_CLOCK_ERROR_US",
+            ),
+            (
+                Input::ReportPeriod,
+                "invalid KESTRIKE_REPORT_PERIOD_US: at least 1 microsecond of the boot clock",
+            ),
+            (
+                Input::ClockError,
+                "invalid KESTRIKE_CLOCK_ERROR_US: 0 or more microseconds of the boot clock",
+            ),
+        ];
+        assert_eq!(bounds.map(|(input, _)| input), Input::ALL);
+        for (input, line) in bounds {
+            assert_eq!(OperatorInputError::Invalid(input).to_string(), line);
+        }
+        let registrants = |value: &'static str| {
+            operator_reservations(move |field| match field {
+                "KESTRIKE_N_REG" => Ok(value.to_owned()),
+                field => fixture(field),
+            })
+        };
+        assert_eq!(
+            registrants("32766").map(|limits| limits.report_bytes()),
+            Ok(2 << 20)
+        );
+        assert_eq!(
+            registrants("32767"),
+            Err(OperatorInputError::Invalid(Input::Registrants))
+        );
     }
 
     #[test]
@@ -1161,29 +1294,25 @@ mod operator_input_tests {
                 Err(OperatorInputError::Missing(missing))
             );
         }
-        for (name, value) in [
-            ("KESTRIKE_N_REG", "0"),
-            ("KESTRIKE_N_REG", "32768"),
-            ("KESTRIKE_N_REG", "65536"),
-            ("KESTRIKE_N_RESV", "1"),
-            ("KESTRIKE_N_RESV", "3"),
-            ("KESTRIKE_N_RESV", "4294967295"),
-            ("KESTRIKE_T_REPORT", "0"),
-            ("KESTRIKE_T_PA", "0"),
+        for (input, value) in [
+            (Input::Registrants, "0"),
+            (Input::Registrants, "32768"),
+            (Input::Registrants, "65536"),
+            (Input::Commands, "1"),
+            (Input::Commands, "3"),
+            (Input::Commands, "4294967295"),
+            (Input::ReportDeadline, "0"),
+            (Input::PreemptDeadline, "0"),
         ] {
+            let name = input.name();
             assert_eq!(
                 operator_reservations(|field| if field == name {
                     Ok(value.to_owned())
                 } else {
                     fixture(field)
                 }),
-                Err(OperatorInputError::Invalid(
-                    if name.starts_with("KESTRIKE_T_") {
-                        "KESTRIKE_T_REPORT or KESTRIKE_T_PA"
-                    } else {
-                        name
-                    }
-                ))
+                Err(OperatorInputError::Invalid(input)),
+                "{name}={value}"
             );
         }
     }
