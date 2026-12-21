@@ -2116,6 +2116,8 @@ fn a_loss_s_sample_gives_an_acknowledgment_with_no_end_yet_the_journal_s_end_of_
 #[test]
 fn a_turn_whose_serving_turn_failed_parks_no_owner_and_answers_no_ask_and_still_samples_a_loss() {
     use super::instants::{Lost, exited, stopped};
+    use crate::storage::recovery::delta::Record as Change;
+    use crate::storage::recovery::delta_tests::wide;
     let setup = owner_setup();
     let (dir, base) = (setup.state.clone(), based(&setup.state));
     let storage = crate::storage::owner_fixture::storage(8);
@@ -2164,6 +2166,19 @@ fn a_turn_whose_serving_turn_failed_parks_no_owner_and_answers_no_ask_and_still_
         (1, 0),
         "a turn whose serving turn failed answers no ask"
     );
+    // Behind the failed turn the journal takes a record in its open block, so its end stands above the
+    // persisted prefix. A watch that took the failed turn's counts gave its acknowledgments the end of that
+    // turn, 0, and counts each as owed.
+    let appended = storage.with_suffix(|log| {
+        let opened = opened(log);
+        log.append(1, &Change::Insert(wide(0, 0, 1))).unwrap();
+        (opened, log.head(), log.durable())
+    });
+    assert_eq!(
+        appended.ok(),
+        Some((true, 0, 0)),
+        "premise: the record lies in the open block, above the persisted prefix"
+    );
     turned(|| shown(false));
     drop(asked);
     let answers: Vec<_> = published.borrow_mut().drain(..).collect();
@@ -2175,6 +2190,12 @@ fn a_turn_whose_serving_turn_failed_parks_no_owner_and_answers_no_ask_and_still_
         (name.as_str(), answer.ask, answer.instant.as_str()),
         ("cell-instant.1", Some(1), ASKED),
         "control: the next turn that served answers the ask that stood over the failed one"
+    );
+    assert_eq!(
+        (answer.acked, answer.owed),
+        (KEYS / 2, 0),
+        "a watch that was given no word takes nothing of the failed turn: its acknowledgments are first \
+         counted on the turn that served, at that turn's journal end, and none is owed"
     );
 
     let losing = watch(Some(Instant::Loss));

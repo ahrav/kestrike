@@ -9570,7 +9570,8 @@ fn loss() -> Given {
 /// A fill that is given `loss` relays no record: it sends the pattern, waits as a fill with no instant does
 /// until the owner's answer counts every acknowledged act as owed, prints no line and exits 0, and its owner
 /// holds at nothing. A fill that took the word for an instant it relays would end on the refusal that the owner
-/// stated no record of the instant, and one that settled nothing would leave no answer.
+/// stated no record of the instant, and one that settled nothing would leave no answer. It starts no watcher
+/// either: the case's spawner gives no thread, so a fill that asked for one would exit 1 ahead of its pattern.
 #[test]
 fn a_fill_given_loss_relays_no_record_and_ends_as_a_fill_with_no_instant_does() {
     let given = loss();
@@ -9583,7 +9584,18 @@ fn a_fill_given_loss_relays_no_record_and_ends_as_a_fill_with_no_instant_does() 
     let (first, ((exit, out), refused), parks) =
         tenure(&cycle, (&mut rig, &mut doubled), (1, &given), |_| {
             let refused = fill(exercise, &unarmed).0;
-            (fill(exercise, &given), refused)
+            let mut out = Vec::new();
+            let timing: Timing<'_> = (&mut clock_us, &mut |pace| std::thread::sleep(pace));
+            let exit = filling_with(
+                exercise,
+                own_euid(),
+                &given,
+                commands::remote,
+                timing,
+                &mut out,
+                |_, _| Err(std::io::ErrorKind::WouldBlock.into()),
+            );
+            ((exit, String::from_utf8(out).unwrap()), refused)
         });
     assert_eq!(
         refused, 2,
@@ -9592,7 +9604,7 @@ fn a_fill_given_loss_relays_no_record_and_ends_as_a_fill_with_no_instant_does() 
     assert_eq!(
         (exit, out.as_str(), parks),
         (0, "", 0),
-        "the fill relays nothing and the owner holds at nothing: {first:?}"
+        "the fill relays nothing, asks for no watcher's thread and the owner holds at nothing: {first:?}"
     );
     assert_eq!(
         (first.open, &first.stopped),
@@ -10245,6 +10257,21 @@ impl std::io::Write for Lines {
     }
 }
 
+/// An output that calls its hook ahead of each write it takes.
+struct Probed<F>(Vec<u8>, F);
+
+impl<F: FnMut()> std::io::Write for Probed<F> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        (self.1)();
+        self.0.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 /// The cycle's units as a `loss` meets them: the closure answers each listing with the units that are live, and
 /// is handed the listing's limit. Each was launched over the state directory the command holds, and none is
 /// stopped: a `loss` waits for a unit's end.
@@ -10271,21 +10298,35 @@ impl<F: FnMut(u64) -> Result<Vec<String>, String>> Units for Listed<F> {
 
 /// `lost` runs `loss` over the units that `listed` lists, with a watch of `limit_s` seconds on `clock`, a release
 /// that leaves its line and refuses, as the release behind a standing mark does, and an output that refuses
-/// the write behind `refused` whole lines. It returns the exit and the lines.
+/// the write behind `refused` whole lines. It returns the exit and the lines. The host's boot reads as the
+/// first boot.
 fn lost(
     base: &Base,
     listed: impl FnMut(u64) -> Result<Vec<String>, String>,
     watch: (&mut dyn FnMut() -> Option<u64>, u64),
     refused: Option<usize>,
 ) -> (i32, Vec<String>) {
-    let (held, launched) = opened(&base.state);
+    let (_, launched) = opened(&base.state);
+    let custody = (Some(FIRST_BOOT), false);
+    lost_in(base, Listed(listed, launched), watch, refused, custody)
+}
+
+/// `lost_in` is [`lost`] over `units` on a host of `custody`: the boot id as the host reads it, and whether the
+/// host takes custody ahead of its bind.
+fn lost_in(
+    base: &Base,
+    units: impl Units,
+    watch: (&mut dyn FnMut() -> Option<u64>, u64),
+    refused: Option<usize>,
+    custody: (Option<&str>, bool),
+) -> (i32, Vec<String>) {
+    let (held, _) = opened(&base.state);
     let release = |_: &str, _: u64, line: &mut Vec<u8>| {
         let left = json!({"kernel_read": "Unopened"}).to_string();
         super::super::cell::measure::tagged(line, "RELEASE", &left).unwrap();
         (false, None)
     };
-    let (custody, mut out) = ((Some(FIRST_BOOT), false), Lines(Vec::new(), refused));
-    let units = Listed(listed, launched);
+    let mut out = Lines(Vec::new(), refused);
     let exit = loss_run(base, &held, units, watch, || Ok(release), custody, &mut out);
     let written = String::from_utf8(out.0).unwrap();
     let lines = written.lines().filter(|line| !line.is_empty());
@@ -10675,6 +10716,55 @@ fn loss_exits_0_behind_a_record_and_an_ended_unit_and_1_with_no_line_at_its_limi
         (0, whole.clone()),
         "a record read inside the limit and an ended unit, with no mark standing and a release that failed"
     );
+    // A boot id that does not read is a standing mark only on a host that takes custody ahead of its bind.
+    let unread = format!(
+        "MARK {}",
+        json!({"mark": "the host's boot id is unreadable"})
+    );
+    let (_, here) = opened(dir);
+    for (early, mark) in [(true, &unread), (false, &unmarked)] {
+        let units = Listed(ended, here.clone());
+        assert_eq!(
+            lost_in(base, units, (&mut clock_us, 60), None, (None, early)),
+            (0, vec![relayed.clone(), mark.clone(), left.clone()]),
+            "no mark stands and the host's boot id does not read; the host takes custody early: {early}"
+        );
+    }
+    // A clock that reads nothing behind the read that found the record ends the watch, as its limit does.
+    let mut reads = 0;
+    let mut stalled = || {
+        reads += 1;
+        (reads == 1).then_some(0)
+    };
+    assert_eq!(
+        lost(base, ended, (&mut stalled, 60), None),
+        (1, none.clone()),
+        "a record that is read where the clock then reads nothing is no record of this loss: no line"
+    );
+    // A clock that reads nothing from one reading on, behind the two of the watch: the lock's three readings,
+    // the wait's window and its reading behind the listing, and the release's window. Behind seven readings the
+    // wait has succeeded and the stop ends ahead of its release.
+    let cut_behind = |good: u32| {
+        let mut reads = 0;
+        let mut failing = || {
+            reads += 1;
+            (reads <= good).then(clock_us).flatten()
+        };
+        lost(base, ended, (&mut failing, 60), None)
+    };
+    for good in 2..=7 {
+        assert_eq!(
+            cut_behind(good),
+            (1, vec![relayed.clone()]),
+            "a clock that reads nothing behind {good} readings: exit 1 behind the LOSS line alone, with no \
+             MARK and no release"
+        );
+    }
+    assert_eq!(
+        cut_behind(8),
+        (0, whole.clone()),
+        "control: the eighth reading is the release's window, behind which the release runs"
+    );
     // A start record or an armed record that is refused is refused ahead of the watch.
     for kind in ["start", "armed"] {
         let stood = std::fs::read(dir.join(record_name(kind, 1))).unwrap();
@@ -10713,6 +10803,24 @@ fn loss_exits_0_behind_a_record_and_an_ended_unit_and_1_with_no_line_at_its_limi
         (1, whole.clone()),
         "a unit that stays live behind the record"
     );
+    // A unit that a start launched over another state directory is no unit of this cycle: the wait reads its
+    // launch, leaves the unit, and fails at its next listing with no wait for the unit's end.
+    let (other, listings) = (Cycle::new(), Cell::new(0));
+    let (_, elsewhere) = opened(other.dir());
+    let foreign = |_: u64| {
+        listings.set(listings.get() + 1);
+        Ok(vec![unit.clone()])
+    };
+    let units = Listed(foreign, elsewhere);
+    let custody = (Some(FIRST_BOOT), false);
+    assert_eq!(
+        (
+            lost_in(base, units, (&mut stepped, 60), None, custody),
+            listings.get()
+        ),
+        ((1, whole.clone()), 2),
+        "a live unit of another state directory is left and not awaited: two listings, and a wait that failed"
+    );
     let mut refused = line(record).replace("\"instant\":\"loss\"", "\"instant\":\"streaming\"");
     for _ in 0..2 {
         assert_ne!(refused, line(record), "premise: the record's text changed");
@@ -10738,6 +10846,58 @@ fn loss_exits_0_behind_a_record_and_an_ended_unit_and_1_with_no_line_at_its_limi
         (2, relayed.as_str()),
         "no wait, no mark and no release behind a kind that is refused"
     );
+    // Each write of `loss` finds the stop's lifecycle lock free: its `LOSS` line stands ahead of the lock, and
+    // its other lines behind it. The release runs under the lock, where the same try finds the lock held.
+    let free = || commands::lifecycle(dir).is_ok();
+    let (writes, under) = (RefCell::new(Vec::new()), Cell::new(None));
+    let release = |_: &str, _: u64, _: &mut Vec<u8>| {
+        under.set(Some(free()));
+        (false, None)
+    };
+    let mut probed = Probed(Vec::new(), || writes.borrow_mut().push(free()));
+    let watch: (&mut dyn FnMut() -> Option<u64>, u64) = (&mut clock_us, 60);
+    let units = Listed(ended, here.clone());
+    let exit = loss_run(
+        base,
+        &held,
+        units,
+        watch,
+        || Ok(release),
+        custody,
+        &mut probed,
+    );
+    assert_eq!(
+        (exit, under.get(), writes.borrow().as_slice()),
+        (0, Some(false), &[true, true][..]),
+        "the LOSS line is written ahead of the stop's lock and the MARK line behind it; control: the \
+         release's try, under the lock, finds it held: {}",
+        String::from_utf8_lossy(&probed.0)
+    );
+    // The base's state path names another directory, which holds no record of this cycle: `loss` reads the
+    // records and the mark of the directory it holds.
+    let moved = Base {
+        state: other.dir().to_path_buf(),
+        ..base.clone()
+    };
+    let mut out = Lines(Vec::new(), None);
+    let watch: (&mut dyn FnMut() -> Option<u64>, u64) = (&mut clock_us, 60);
+    let units = Listed(ended, here.clone());
+    let release = |_: &str, _: u64, _: &mut Vec<u8>| (false, None);
+    let exit = loss_run(
+        &moved,
+        &held,
+        units,
+        watch,
+        || Ok(release),
+        custody,
+        &mut out,
+    );
+    assert_eq!(
+        (exit, String::from_utf8(out.0).unwrap().trim()),
+        (0, format!("{relayed}\n\n{unmarked}").as_str()),
+        "loss reads the start history, the armed record, the loss record and the open through the directory \
+         it holds, whatever its state path names"
+    );
     let identity = super::super::cell::record::IDENTITY;
     let kept = std::fs::read(dir.join(identity)).unwrap();
     // `loss` over a stop that cannot name the device runs the stop's wait, prints no `MARK` and calls no release.
@@ -10748,6 +10908,15 @@ fn loss_exits_0_behind_a_record_and_an_ended_unit_and_1_with_no_line_at_its_limi
         assert_eq!(ran, (exit, vec![relayed.clone()]), "{why}");
     };
     unidentified(2, "no identity record: the standing stop's exit 2");
+    // The stop's wait runs there too: a unit that stays live to the wait's limit fails it.
+    remove(identity);
+    let waited = lost(base, lingering, (&mut stepped, 60), None);
+    publish(identity, &kept);
+    assert_eq!(
+        waited,
+        (1, vec![relayed.clone()]),
+        "no identity record and a unit that stays live: the wait failed, exit 1 behind the LOSS line alone"
+    );
     let mut live = 2;
     let leaving = |_: u64| match live {
         0 => Ok(Vec::new()),
@@ -10765,6 +10934,17 @@ fn loss_exits_0_behind_a_record_and_an_ended_unit_and_1_with_no_line_at_its_limi
         (0, vec![relayed.clone(), marking, left.clone()]),
         "a unit that is live at the record and ends by itself, with the mark its owner wrote as it ended"
     );
+    assert_eq!(
+        lost_in(
+            base,
+            Listed(ended, here.clone()),
+            (&mut clock_us, 60),
+            None,
+            (Some(SECOND_BOOT), false)
+        ),
+        (0, whole.clone()),
+        "behind a reboot the mark that stands is another boot's: the MARK line states none"
+    );
     unidentified(1, "no identity record under a standing mark: exit 1");
     let later = start_record(base, 2, FIRST_BOOT, (2_000_000, None, None), true);
     let readings = Cell::new(0);
@@ -10781,5 +10961,26 @@ fn loss_exits_0_behind_a_record_and_an_ended_unit_and_1_with_no_line_at_its_limi
         lost(base, unlisted, (&mut advancing, 60), None),
         (1, vec![relayed.clone()]),
         "a start that stands behind the one whose record is printed gets no wait, no mark and no release"
+    );
+    // What no case can run or see is held by the source's text. `loss_command` runs on a cell alone: it hands
+    // its run the limit that its variable states as the watch's seconds, and the host's boot id with whether
+    // the host takes custody early. In `loss_run` the mark is read ahead of the statement that frees the lock.
+    let source = include_str!("crash.rs");
+    let command = &source[source.find("\npub(crate) fn loss_command(").unwrap()..];
+    let (command, run) = command.split_once("\npub(crate) fn loss_run<").unwrap();
+    for wired in [
+        "Ok((base, held, instants::loss_limit_s(var)?))",
+        "let (base, held, limit_s) = match read {",
+        "let boot = host.instance_and_boot().map(|(_, boot)| boot);",
+        "let custody = (boot.as_deref(), no_iommu_allowed());",
+        "= (&mut clock_us, limit_s);",
+        "loss_run(&base, &held, units, watch, own, custody, &mut Printed)",
+    ] {
+        assert_eq!(command.matches(wired).count(), 1, "{wired}: {command}");
+    }
+    let read = run.find("let mark = ran.get().then(|| standing_mark(base, custody));");
+    assert!(
+        read.is_some() && read < run.find("drop(cycle);"),
+        "the custody mark is read under the stop's lock"
     );
 }
