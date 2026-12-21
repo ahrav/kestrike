@@ -22,7 +22,7 @@ use super::config::{Charged, Config, ConfigError, PrincipalKey};
 use super::config_tests::{self, config};
 use super::handle::{Completion, Handle, LeftBehind, Refusal, Shell, Taken, Ticket};
 use super::runtime::{
-    Failure, OnLoan, PLANT, Parts, Plant, Polling, Runtime, Silent, Stage, StageRefusal,
+    Failure, Held, OnLoan, PLANT, Parts, Plant, Polling, Runtime, Silent, Stage, StageRefusal,
     StartError, StopReport, Wire, native, placed, returned, serve, source_slots, spawn,
 };
 use super::trust::client_inventory;
@@ -962,10 +962,10 @@ fn a_budget_that_holds_the_buffers_and_not_the_backing_is_refused_at_the_arena_s
     assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
 }
 
-/// THE POLLING SIDE'S STORAGE IS CHARGED, at tables of one, six and 64 entries: the bytes the polling side debits are the bytes its three allocations hold, a budget of exactly those bytes passes with its use at its limit, and a budget one byte short is refused as the budget's own refusal with its use unchanged.
+/// THE POLLING SIDE'S STORAGE IS CHARGED, at tables of one, six, 64 and 65 entries: the bytes the polling side debits are the bytes its four allocations hold, a budget of exactly those bytes passes with its use at its limit, and a budget one byte short is refused as the budget's own refusal with its use unchanged.
 #[test]
 fn the_polling_side_debits_the_bytes_its_records_and_its_two_vectors_hold() {
-    for entries in [1, 6, 64] {
+    for entries in [1, 6, 64, 65] {
         let bytes = Polling::bytes(entries).expect("a count that forms");
         let mut exact = EngineBudget::new(bytes);
         let polling = Polling::new(entries, 0, &mut exact);
@@ -982,6 +982,35 @@ fn the_polling_side_debits_the_bytes_its_records_and_its_two_vectors_hold() {
         assert_eq!(refused, Err(exceeded), "{entries} entries");
         assert_eq!(short.used(), 0, "a refused debit charges nothing");
     }
+}
+
+#[test]
+fn the_held_entries_read_back_in_ascending_order_across_words() {
+    let walk = |held: &Held| {
+        let mut found = Vec::new();
+        let mut from = 0;
+        while let Some(at) = held.next(from) {
+            found.push(at);
+            from = at + 1;
+        }
+        found
+    };
+    let mut held = Held::new(130);
+    assert_eq!((held.count(), held.next(0)), (0, None));
+    for at in [129, 64, 0, 63, 127, 128, 64] {
+        held.mark(at);
+    }
+    assert_eq!(held.count(), 6);
+    assert_eq!(walk(&held), [0, 63, 64, 127, 128, 129]);
+    assert_eq!(held.next(65), Some(127));
+    for at in [64, 64, 129, 1] {
+        held.clear(at);
+    }
+    assert_eq!(held.count(), 4);
+    assert_eq!(walk(&held), [0, 63, 127, 128]);
+    assert_eq!([held.next(129), held.next(130), held.next(192)], [None; 3]);
+    let bytes = [0, 1, 64, 65].map(Held::bytes);
+    assert_eq!(bytes, [Some(0), Some(8), Some(8), Some(16)]);
 }
 
 /// The runtime's body debits the polling side's storage first of its charges. Over a link, a budget one byte short of that storage refuses the body at its memory stage with the budget's own refusal, uncharged and with nothing lent; a budget of exactly those bytes passes that debit, and the body then refuses at its next charge, the source slots'.

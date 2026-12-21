@@ -1019,25 +1019,83 @@ struct Driven {
     kept: Option<Box<[u8]>>,
 }
 
+/// `Held` sets bit `i` of `words` exactly while entry `i` is marked; `count` is the number of set bits.
+pub(crate) struct Held {
+    words: Box<[u64]>,
+    count: u32,
+}
+
+impl Held {
+    pub(crate) fn bytes(entries: usize) -> Option<usize> {
+        entries.div_ceil(64).checked_mul(size_of::<u64>())
+    }
+
+    pub(crate) fn new(entries: usize) -> Self {
+        Self {
+            words: (0..entries.div_ceil(64)).map(|_| 0).collect(),
+            count: 0,
+        }
+    }
+
+    pub(crate) fn count(&self) -> u32 {
+        self.count
+    }
+
+    pub(crate) fn mark(&mut self, at: usize) {
+        let bit = 1u64 << (at % 64);
+        if self.words[at / 64] & bit == 0 {
+            self.words[at / 64] |= bit;
+            self.count += 1;
+        }
+    }
+
+    pub(crate) fn clear(&mut self, at: usize) {
+        let bit = 1u64 << (at % 64);
+        if self.words[at / 64] & bit != 0 {
+            self.words[at / 64] &= !bit;
+            self.count -= 1;
+        }
+    }
+
+    /// `next` returns `Some(i)` for the lowest marked index `i` at or above `from`, or `None` if none qualifies.
+    pub(crate) fn next(&self, from: usize) -> Option<usize> {
+        let mut at = from / 64;
+        let mut word = *self.words.get(at)? & (u64::MAX << (from % 64));
+        loop {
+            if word != 0 {
+                return Some(at * 64 + word.trailing_zeros() as usize);
+            }
+            at += 1;
+            word = *self.words.get(at)?;
+        }
+    }
+}
+
 /// The polling side of one runtime: the operations the driver holds for the table's entries, and the turn that moves requests in and terminals out.
 pub(crate) struct Polling {
     driven: Box<[Option<Driven>]>,
+    /// Entry `i` is marked exactly when `driven[i]` is `Some`.
+    held: Held,
     work: Vec<Work>,
     reports: Vec<Report>,
     idle_sleep_us: u64,
 }
 
 impl Polling {
-    /// The bytes the allocator is asked for the polling side of a table of `entries`: one record of a driven request for each entry, and the room of the two vectors a turn fills, its work at twice the entries and its reports at three times. `None` where the count cannot be formed.
+    /// `Polling::bytes` returns the polling side's storage for a table of `entries` in bytes, or `None` if the size calculation overflows `usize`.
     pub(crate) fn bytes(entries: u32) -> Option<usize> {
         let entries = entries as usize;
         let driven = entries.checked_mul(size_of::<Option<Driven>>())?;
         let work = (entries.checked_mul(2))?.checked_mul(size_of::<Work>())?;
         let reports = (entries.checked_mul(3))?.checked_mul(size_of::<Report>())?;
-        driven.checked_add(work)?.checked_add(reports)
+        let held = Held::bytes(entries)?;
+        driven
+            .checked_add(work)?
+            .checked_add(reports)?
+            .checked_add(held)
     }
 
-    /// A polling side for a table of `entries`, with room for a turn's work and reports, so no turn allocates for them. THE POLLING SIDE'S STORAGE IS CHARGED: [`bytes`](Self::bytes) of `entries` are debited to `budget` once, ahead of the three allocations, which ask the allocator for exactly those bytes.
+    /// A polling side for a table of `entries`, with room for a turn's work and reports, so no turn allocates for them. THE POLLING SIDE'S STORAGE IS CHARGED: [`bytes`](Self::bytes) of `entries` are debited to `budget` once, ahead of the allocations, which ask the allocator for exactly those bytes.
     ///
     /// # Errors
     ///
@@ -1058,18 +1116,20 @@ impl Polling {
         let entries = entries as usize;
         Ok(Self {
             driven: (0..entries).map(|_| None).collect(),
+            held: Held::new(entries),
             work: Vec::with_capacity(2 * entries),
             reports: Vec::with_capacity(3 * entries),
             idle_sleep_us,
         })
     }
 
-    /// The bytes this side's three allocations hold, by their own lengths and capacities.
+    /// The byte count uses the lengths of `driven` and `held` and the capacities of the work and report vectors.
     #[cfg(test)]
     pub(crate) fn allocated(&self) -> usize {
         self.driven.len() * size_of::<Option<Driven>>()
             + self.work.capacity() * size_of::<Work>()
             + self.reports.capacity() * size_of::<Report>()
+            + self.held.words.len() * size_of::<u64>()
     }
 
     /// One turn: takes the table's work under the lock, submits each started request to `driver` and passes each cancel on, turns the driver at the turn's time with the lock released, records the driver's counters as the turn left them, publishes under the lock what the turn decided, each admission, each terminal and each retirement under its start's key, and then adds the count of the reports the table refused. Returns the time the thread waits to at the latest, or `None` once admission is closed.
@@ -1124,7 +1184,9 @@ impl Polling {
                             continue;
                         }
                     };
-                    self.driven[started.entry as usize] = Some(Driven {
+                    let at = started.entry as usize;
+                    self.held.mark(at);
+                    self.driven[at] = Some(Driven {
                         started,
                         id,
                         admitted: false,
@@ -1149,7 +1211,15 @@ impl Polling {
         }
         let due_us = driver.turn(now_us);
         let mut outstanding = false;
-        for slot in &mut self.driven {
+        let mut left = self.held.count();
+        let mut from = 0;
+        while left > 0 {
+            let Some(at) = self.held.next(from) else {
+                break;
+            };
+            left -= 1;
+            from = at + 1;
+            let slot = &mut self.driven[at];
             let Some(driven) = slot else { continue };
             let started = driven.started;
             #[cfg(test)]
@@ -1174,6 +1244,7 @@ impl Polling {
             if driven.ended && driver.retired(driven.id) {
                 self.reports.push(Report::Retired { started });
                 *slot = None;
+                self.held.clear(at);
             } else {
                 outstanding = true;
             }
