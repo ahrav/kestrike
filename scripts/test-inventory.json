@@ -6459,6 +6459,7 @@
           "modules": [
             "config::tests",
             "file::tests",
+            "fixture_tests",
             "state::tests",
             "status::tests",
             "verdict::tests"

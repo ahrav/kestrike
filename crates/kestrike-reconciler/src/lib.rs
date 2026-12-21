@@ -40,3 +40,5 @@ pub mod verdict;
 
 #[cfg(test)]
 mod fixture;
+#[cfg(test)]
+mod fixture_tests;
