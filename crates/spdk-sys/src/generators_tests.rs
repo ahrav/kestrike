@@ -26,8 +26,9 @@ fn crate_dir() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
 }
 
-/// `scratch` returns a new directory of mode 0700 for `case` below the resolved `OUT_DIR`. The
-/// process's first call passes `OUT_DIR` to [`judgment`] and keeps the result, and every call
+/// `scratch` returns a new directory of mode 0700 for `case` below the resolved `OUT_DIR`: it is
+/// one call of [`scratch_under`] with the process's cell and `OUT_DIR`. The process's first call
+/// passes `OUT_DIR` to [`judgment`] and the cell keeps the result, and every call
 /// panics with a refusal that result holds, so no case makes a directory below a root that the
 /// rule refuses. The output directory is judged once a process: a directory whose owner or mode
 /// changes while the process runs is not judged again. `case` is one fragment of a file's name:
@@ -42,16 +43,15 @@ fn crate_dir() -> &'static Path {
 /// the lanes' cache directories, and not by this helper.
 pub(crate) fn scratch(case: &str) -> PathBuf {
     static JUDGED: OnceLock<Result<PathBuf, String>> = OnceLock::new();
-    made(
-        JUDGED.get_or_init(|| judgment(Path::new(env!("OUT_DIR")))),
-        case,
-    )
+    scratch_under(&JUDGED, Path::new(env!("OUT_DIR")), case)
 }
 
-/// `scratch_under` is [`scratch`] with `root` in the place of `OUT_DIR` and a judgment of its own
-/// on each call, so a case can hand it a stand-in lineage.
-fn scratch_under(root: &Path, case: &str) -> PathBuf {
-    made(&judgment(root), case)
+/// `scratch_under` is the helper on the cell `judged` and the root `root`. The first call on a
+/// cell passes `root` to [`judgment`] and the cell keeps the result, a refusal as well as a
+/// resolved root. Every call hands [`made`] what the cell holds, so a later call on the same cell
+/// reads no root again. A case passes a cell of its own with a stand-in lineage.
+fn scratch_under(judged: &OnceLock<Result<PathBuf, String>>, root: &Path, case: &str) -> PathBuf {
+    made(judged.get_or_init(|| judgment(root)), case)
 }
 
 /// `made` requests mode 0700 for a new directory `generators-{case}-{pid}-{count}` in the root
@@ -96,7 +96,7 @@ fn a_scratch_label_that_holds_a_separator_is_refused_with_nothing_made() {
     let root = scratch("label");
     let over = root.join("generators-over");
     fs::create_dir(&over).unwrap();
-    let refusal = std::panic::catch_unwind(|| scratch_under(&root, "over/under"))
+    let refusal = std::panic::catch_unwind(|| scratch_under(&OnceLock::new(), &root, "over/under"))
         .expect_err("the helper made a directory for the label over/under");
     assert_eq!(
         refusal.downcast_ref::<String>(),
@@ -186,11 +186,13 @@ fn judgment(root: &Path) -> Result<PathBuf, String> {
 }
 
 /// The helper takes each root through a link beside the root's holder, so the link's spelling
-/// names neither. A holder that its group can write is refused by its physical path, ahead of a
-/// root of the same mode below it and with no entry made in the root. A sticky holder of mode
-/// 1777, which the install tool's scratch rule admits, is refused the same way, and so is a root
-/// that its group can write below a holder of mode 0700. Below a holder of mode 0700 a root of
-/// mode 0700 is taken: the helper returns a directory in the resolved root.
+/// names neither, and each row hands it a cell of its own. A holder that its group can write is
+/// refused by its physical path, ahead of a root of the same mode below it and with no entry made
+/// in the root. A sticky holder of mode 1777, which the install tool's scratch rule admits, is
+/// refused the same way, and so is a root that its group can write below a holder of mode 0700.
+/// A cell keeps its refusal: with the holder and the root narrowed to mode 0700 behind it, a
+/// second call on the row's cell panics with the same text and makes nothing. Below a holder of
+/// mode 0700 a root of mode 0700 is taken: the helper returns a directory in the resolved root.
 #[test]
 fn a_scratch_root_below_a_directory_that_its_group_can_write_is_refused_ahead_of_any_directory() {
     let tree = scratch("judged-root");
@@ -208,22 +210,40 @@ fn a_scratch_root_below_a_directory_that_its_group_can_write_is_refused_ahead_of
         }
         let link = tree.join(format!("{name}-link"));
         symlink(&root, &link).unwrap();
-        let taken = std::panic::catch_unwind(|| scratch_under(&link, "judged"));
+        let judged = OnceLock::new();
+        let taken = std::panic::catch_unwind(|| scratch_under(&judged, &link, "judged"));
         let entries = fs::read_dir(&root).unwrap().count();
         if let Some(refused) = refused {
             let Err(refusal) = taken else {
                 panic!("the helper made {taken:?} in the row {name}");
             };
+            let text = format!(
+                "another user owns or can write {:?}; build under a target directory of your own",
+                [tree.join(refused)]
+            );
             assert_eq!(
                 refusal.downcast_ref::<String>(),
-                Some(&format!(
-                    "another user owns or can write {:?}; build under a target directory of your \
-                     own",
-                    [tree.join(refused)]
-                )),
+                Some(&text),
                 "the row {name}"
             );
             assert_eq!(entries, 0, "the refused root holds an entry");
+            for directory in [&root, &holder] {
+                fs::set_permissions(directory, fs::Permissions::from_mode(0o700)).unwrap();
+            }
+            let again = std::panic::catch_unwind(|| scratch_under(&judged, &link, "judged"));
+            let Err(kept) = again else {
+                panic!("the helper made {again:?} behind the refusal of the row {name}");
+            };
+            assert_eq!(
+                kept.downcast_ref::<String>(),
+                Some(&text),
+                "the row {name}, kept"
+            );
+            assert_eq!(
+                fs::read_dir(&root).unwrap().count(),
+                0,
+                "the root of a kept refusal holds an entry"
+            );
         } else {
             let directory = taken.expect("the private lineage is taken");
             assert_eq!(directory.parent(), Some(root.as_path()));
