@@ -1440,6 +1440,58 @@ fn a_failed_lookup_of_the_log_s_user_is_told_from_a_lost_log_and_leaves_the_file
     std::fs::remove_dir_all(&directory).unwrap();
 }
 
+/// A reload reads its file as a load does: a read that returns fewer bytes than the length looked at ahead of
+/// it refuses the file `InvalidData`. The file here holds a whole format 3 table and one byte more, which no
+/// decode takes, and loses that byte behind the reload's look at its length, so the bytes the read returns are
+/// a whole table. The reload refuses them and writes nothing: the file keeps the table's bytes and its inode,
+/// and no staged sibling stands. A load of the file as it then stands returns the marks, and so does the next
+/// reload.
+#[test]
+fn a_file_that_loses_its_tail_between_the_reload_s_look_at_its_length_and_its_read_is_refused_and_left()
+ {
+    let directory =
+        crate::scratch::own_dir(&crate::bind::fixture::temp_base(), "watermark-short", 0o700);
+    let path = directory.join("mark");
+    let mut long = V3.to_vec();
+    long.push(0);
+    put(&path, &long);
+    let read = inode(&path);
+    let tail = std::fs::File::options().write(true).open(&path).unwrap();
+    super::SIZED.set(Some(Box::new(move || {
+        tail.set_len(V3.len() as u64).unwrap();
+    })));
+    let mut log = FileLog::new(path.clone()).unwrap();
+    let kind = |error: std::io::Error| error.kind();
+    let reloaded = log.reload().map_err(kind);
+    assert!(
+        super::SIZED.take().is_none(),
+        "the reload looked at the file's length"
+    );
+    assert_eq!(reloaded, Err(std::io::ErrorKind::InvalidData), "the reload");
+    let left = (
+        std::fs::read(&path).unwrap() == V3,
+        inode(&path) == read,
+        directory.join("mark.tmp").exists(),
+    );
+    assert_eq!(
+        left,
+        (true, true, false),
+        "the table's bytes, the file's inode, and whether a staged sibling stands"
+    );
+    let expected = watermark(&committed());
+    assert_eq!(
+        log.load().map_err(kind).as_ref(),
+        Ok(&expected),
+        "a load of the file as it stands"
+    );
+    assert_eq!(
+        log.reload().map_err(kind).as_ref(),
+        Ok(&expected),
+        "the next reload"
+    );
+    std::fs::remove_dir_all(&directory).unwrap();
+}
+
 /// A whole record replaces whatever file its path names at its rename: the look at the record's name that a
 /// converting reload asks of the writer is that reload's alone. A record over a path that another writer's file
 /// took while the record staged its own, and one over a path renamed aside in the same window, return `Ok` and

@@ -35,7 +35,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
-use std::io::{self, Read};
+use std::io;
 use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::{Path, PathBuf};
 
@@ -910,7 +910,8 @@ impl WatermarkLog for FileLog {
     }
 
     /// Returns `InvalidData` for a file it opens for reading and writing that [`load`](Self::load) refuses on its
-    /// metadata or decoding, and for a file with more than one hard link, before any write. Returns `NotFound`
+    /// metadata or decoding, for one whose read returns fewer bytes than the length looked at ahead of it, as a
+    /// load refuses it, and for a file with more than one hard link, before any write. Returns `NotFound`
     /// when the path no longer names the file it read once the directory is
     /// synced, as after another writer renamed a file over it: a later load of the path reads another watermark. A path it cannot open for reading and writing, such as a directory or a file without
     /// owner write permission, returns the open error, and later I/O errors propagate. Writing the bytes back before the sync
@@ -954,12 +955,14 @@ impl WatermarkLog for FileLog {
         self.table = None;
         let owner = owner()?;
         let file = crate::bind::HeldDirectory::regular_at(&self.path, true)?;
-        let meta = file.metadata()?;
-        if !meta.is_file() || !private(&meta, owner) || meta.len() > LOAD_LIMIT {
-            return Err(io::ErrorKind::InvalidData.into());
-        }
-        let mut bytes = Vec::with_capacity(usize::try_from(meta.len()).unwrap_or(0));
-        (&file).take(LOAD_LIMIT + 1).read_to_end(&mut bytes)?;
+        // The read is the load's, made on the descriptor the reload writes through.
+        let bytes = crate::bind::Mappings::read_opened(&file, LOAD_LIMIT, |meta| {
+            #[cfg(test)]
+            if let Some(change) = SIZED.take() {
+                change();
+            }
+            private(meta, owner)
+        })?;
         let (mark, slots, capacity, version) =
             Watermark::decode_slots(&bytes).map_err(|_| io::ErrorKind::InvalidData)?;
         #[cfg(test)]
@@ -1124,6 +1127,8 @@ fn unshared(path: &Path, file: &File) -> io::Result<()> {
 #[cfg(test)]
 thread_local! {
     pub(super) static DECODED: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+    /// A change a case makes behind the reload's look at its file's metadata and ahead of its read.
+    pub(super) static SIZED: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
 }
 
 /// `Linked::of` distinguishes a watermark file's hard-link refusal from other `InvalidData` errors.
