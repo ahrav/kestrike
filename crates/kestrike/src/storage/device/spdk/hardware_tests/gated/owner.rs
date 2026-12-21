@@ -137,6 +137,8 @@ thread_local! {
     pub(super) static UNBROUGHT: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
     /// A tenure runs the hook after `prepared` returns `Ok`.
     pub(super) static PREPARED: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
+    /// A tenure runs the hook at each call of its park, ahead of the park's store of the halt flag.
+    pub(super) static PARKING: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
     /// `HANDED` holds the final status the gated owner last took from its link's cell behind a completed hand-over on
     /// this thread.
     pub(super) static HANDED: Cell<Option<crate::host::link::Status>> = const { Cell::new(None) };
@@ -183,6 +185,10 @@ pub(crate) trait Inside<'a, R: CellRig<'a>> {
     fn wrap(&mut self, capped: R::Disk, pair: Pair) -> Capped<Self::Inner>;
 
     fn unwrap(&mut self, disk: Capped<Self::Inner>) -> R::Disk;
+
+    /// `laid` tells the adapter the layout of the volume record that the tenure's sizing read, once,
+    /// ahead of the tenure's first driver. The device adapter takes nothing from it.
+    fn laid(&mut self, _layout: &Layout) {}
 }
 
 /// The device rig's adapter hands the rig's capped driver to the cache unchanged.
@@ -1252,6 +1258,7 @@ where
         storage,
         sized_on,
     } = prepared(&gated, scope, &sized, (bounds, limits, arena))?;
+    inside.laid(&sized_on.1);
     PREPARED.with(|hook| {
         if let Some(hook) = hook.borrow_mut().as_mut() {
             hook();
@@ -1444,6 +1451,12 @@ where
             status_us: None,
         },
         stop: &halt,
+        // A standby's wait here ends at its first view period, since the park stores `halt`: no detector window
+        // and no enrollment. A boot clock that cannot be read reads behind every expiry, so no witness starts a
+        // takeover.
+        witness_us: &mut || boot_ticks().map_or(u64::MAX, |ticks| ticks / 1_000),
+        window_us: 0,
+        persist: &mut |_| Err(AdmissionError::AttemptConsumed),
         record: &mut recovery,
         sink: &mut discarded,
         opens: &mut unprinted,
@@ -1738,12 +1751,16 @@ where
                 hooked
             },
             release,
-            // A park of the gated owner ends at once: `release` and a refused open store `halt` ahead of it. The
-            // caller's stop request is copied here too, so a park that neither store ended ends on that request.
+            // A park of the gated owner ends at once and stores `halt` at every call. `release` and a refused open
+            // store it ahead of a park; a standby's wait, whose view period this is, ends `Stopped` at its first
+            // call with no role read of its own.
             |_| {
-                if gated.stop.load(Ordering::Acquire) {
-                    halt.store(true, Ordering::Release);
-                }
+                PARKING.with(|hook| {
+                    if let Some(hook) = hook.borrow_mut().as_mut() {
+                        hook();
+                    }
+                });
+                halt.store(true, Ordering::Release);
                 true
             },
         );

@@ -8,9 +8,9 @@ use std::io::{self, BufRead, BufReader, Read};
 use std::path::Path;
 
 use super::{
-    COMMAND_MAX_BYTES, COMMANDS_MAX, DATA_BYTES, Flight, Grounded, LINE_MAX_BYTES, LOST_US, Opened,
-    Part, QUEUE, QUEUE_PER_OBJECT, ROWS_PER_SECOND, Raw, Refused, SLOTS, SPAN_GIB_MAX, SPAN_MAX_US,
-    STRIPE_DATAGRAMS, Sample, UNIT_BYTES, Which, queue, storage,
+    COMMAND_MAX_BYTES, COMMANDS_MAX, DATA_BYTES, Flight, Grounded, HeldRead, LINE_MAX_BYTES,
+    LOST_US, Opened, Part, QUEUE, QUEUE_PER_OBJECT, ROWS_PER_SECOND, Raw, Refused, SLOTS,
+    SPAN_GIB_MAX, SPAN_MAX_US, STRIPE_DATAGRAMS, Sample, UNIT_BYTES, Which, queue, storage,
 };
 use crate::heap::{asked, limited};
 use crate::measure::bounds::COUNT_MAX;
@@ -28,7 +28,23 @@ use crate::tools::measure_raw_pair::schedule::Schedule;
 /// 2,211 reads (472, 577, 690 and 472 by class) and 789 writes, so each p99 row counts 368 rows or more.
 pub(crate) const WORKLOAD: &str = r#"{"kind":"io2","inputs":[],"sizes":{"object_bytes":[8192,15743,241011,8076],"metadata_bytes":[48,48,48,0],"weights":[1,1,1,1],"large_object_bytes":241011,"volume_gib":1,"population_objects":64,"keys":"uniform"},"rates":{"concurrency":4,"requests_per_second":500,"miss_share":0.25,"raw_flush":false},"durations":{"steady_s":6,"saturation_s":1,"restart_span_s":2,"refill_cap_s":1},"seeds":[3,5]}"#;
 pub(crate) const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
+/// The patch set of the fixture headers: a file states one digest as its install's and as its commit's.
+pub(crate) const PATCHES: &str = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
+/// The two patch sets as a fixture header's `facts` hold them, ahead of the plan's digest.
+pub(crate) const PATCHED: &str = r#""install_patches":"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08","commit_patches":"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08""#;
 pub(crate) const BEGIN_US: u64 = 1000;
+
+/// The refusal of a header of `which` whose `facts` are not its form's members in their order, where the
+/// header states the fixture's two patch sets.
+fn other_facts(which: Which) -> String {
+    let form = match which {
+        Which::Volume => "the volume's three, those of its arm",
+        Which::Wire => "the wire's datagram counts",
+    };
+    format!(
+        "holds other facts than {form}, install_patches, commit_patches and the digests of its plan and its tape; it states install_patches \"{PATCHES}\" and commit_patches \"{PATCHES}\""
+    )
+}
 
 pub(crate) fn workload() -> Workload {
     workload_for(1)
@@ -220,7 +236,7 @@ pub(crate) fn samples_at(
     };
     let planned = sha256::hex(plan_text(concurrency, saturation_s).as_bytes());
     let mut text = format!(
-        "{{\"raw\":\"{half}\",\"kind\":\"io2\",\"seed\":{seed},\"workload_sha256\":\"{}\",\"built_from\":\"{COMMIT}\",\"facts\":{{{facts},\"plan_sha256\":\"{planned}\",\"tape_sha256\":\"{taped_by}\"}}}}\n",
+        "{{\"raw\":\"{half}\",\"kind\":\"io2\",\"seed\":{seed},\"workload_sha256\":\"{}\",\"built_from\":\"{COMMIT}\",\"facts\":{{{facts},{PATCHED},\"plan_sha256\":\"{planned}\",\"tape_sha256\":\"{taped_by}\"}}}}\n",
         workload.sha256()
     );
     let slot_of = |above: bool, class: usize| if above { 4 } else { class };
@@ -624,6 +640,7 @@ fn a_file_of_another_workload_or_form_is_refused() {
             &changed(&volume, 1, |line| Some(line.replacen(from, to, 1))),
         )
     };
+    let other = other_facts(Which::Volume);
     let reasons = [
         (
             header("\"raw\":\"volume\"", "\"raw\":\"wire\""),
@@ -685,20 +702,17 @@ fn a_file_of_another_workload_or_form_is_refused() {
             header("\"large_commands\":1", "\"large_commands\":2"),
             "states 2 commands for the longest object, and the derivation gives 1",
         ),
-        (
-            header(",\"large_commands\":1", ""),
-            "holds other facts than the volume's three and the digests of its plan and its tape",
-        ),
+        (header(",\"large_commands\":1", ""), other.as_str()),
         (
             header("\"large_commands\":1", "\"large_commands\":\"1\""),
-            "holds other facts than the volume's three and the digests of its plan and its tape",
+            other.as_str(),
         ),
         (
             header(
                 "\"sector_bytes\":512,\"transfer_bytes\":262144",
                 "\"transfer_bytes\":262144,\"sector_bytes\":512",
             ),
-            "holds other facts than the volume's three and the digests of its plan and its tape",
+            other.as_str(),
         ),
         (
             header(",\"facts\"", ",\"run\":1,\"facts\""),
@@ -728,8 +742,7 @@ fn a_file_of_another_workload_or_form_is_refused() {
     let worded = changed(&wire, 1, |line| {
         Some(line.replace("[2,2,30,1]", "[2,2,\"30\",1]"))
     });
-    let reason = "holds other facts than the wire's datagram counts and the digests of its plan and its tape";
-    assert_eq!(refusal(Which::Wire, &worded), (1, reason.to_owned()));
+    assert_eq!(refusal(Which::Wire, &worded), (1, other_facts(Which::Wire)));
     assert_eq!(
         refusal(Which::Wire, &volume).1,
         "is no header of the wire's samples"
@@ -1213,7 +1226,7 @@ fn sized_at(which: Which, concurrency: u64, body: u64, facts: &str) -> Result<()
         Which::Wire => "wire",
     };
     let header = format!(
-        "{{\"raw\":\"{half}\",\"kind\":\"io2\",\"seed\":3,\"workload_sha256\":\"{}\",\"built_from\":\"{COMMIT}\",\"facts\":{{{facts},\"plan_sha256\":\"{}\",\"tape_sha256\":\"{}\"}}}}\n",
+        "{{\"raw\":\"{half}\",\"kind\":\"io2\",\"seed\":3,\"workload_sha256\":\"{}\",\"built_from\":\"{COMMIT}\",\"facts\":{{{facts},{PATCHED},\"plan_sha256\":\"{}\",\"tape_sha256\":\"{}\"}}}}\n",
         workload.sha256(),
         sha256::hex(plan.as_bytes()),
         tape_sha256(&workload, 3)
@@ -1582,7 +1595,8 @@ fn a_row_s_latency_holds_its_wait_ahead_of_a_late_start() {
 fn a_part_keeps_the_longest_wait_of_a_row_for_its_start() {
     let waits = |text: &str, which: Which| {
         let raw = read(which, text).unwrap();
-        raw.parts().each_ref().map(Part::start_lag_us)
+        let waits = raw.parts().iter().map(Part::start_lag_us);
+        waits.collect::<Vec<u64>>()
     };
     let open = taped(3).open;
     // The first open row of each operation that the next follows seven microseconds or more behind: it can
@@ -1910,7 +1924,8 @@ fn a_row_of_the_wire_is_ok_inside_its_second_and_lost_from_it_on() {
 }
 
 /// The reader opens the headers the two raw cases' own fixtures hold for the small workload and its seed 1,
-/// literal for literal: the volume's at a transfer that takes the large object whole and at half of it, and
+/// literal for literal but for the two patch sets, which a raw case's fixture takes from its build and this
+/// case from [`PATCHED`]: the volume's at a transfer that takes the large object whole and at half of it, and
 /// the wire's. It refuses each of them where the digest is that of the small plan with its objects at a
 /// payload's edge, 16,336, 8,145, 241,011 and 8,192 bytes, which give the same datagrams and commands: the
 /// header a case writes where it ran by that plan under the small workload's tape.
@@ -1943,11 +1958,11 @@ raw_flush false
     assert_eq!(Schedule::of(&small, 1).unwrap().tape_sha256(), written);
     let volume = |transfer: u64, large: u64| {
         format!(
-            "{{\"raw\":\"volume\",{members},\"built_from\":\"{COMMIT}\",\"facts\":{{\"sector_bytes\":512,\"transfer_bytes\":{transfer},\"large_commands\":{large},{planned},{taped}}}}}\n"
+            "{{\"raw\":\"volume\",{members},\"built_from\":\"{COMMIT}\",\"facts\":{{\"sector_bytes\":512,\"transfer_bytes\":{transfer},\"large_commands\":{large},{PATCHED},{planned},{taped}}}}}\n"
         )
     };
     let wire = format!(
-        "{{\"raw\":\"wire\",{members},\"built_from\":\"{COMMIT}\",\"facts\":{{\"data_datagrams\":[2,2,30,1],{planned},{taped}}}}}\n"
+        "{{\"raw\":\"wire\",{members},\"built_from\":\"{COMMIT}\",\"facts\":{{\"data_datagrams\":[2,2,30,1],{PATCHED},{planned},{taped}}}}}\n"
     );
     for (which, header) in [
         (Which::Volume, volume(262_144, 1)),
@@ -1981,7 +1996,9 @@ const GEOMETRY: &str = include_str!("../../../../kestrike/src/net/geometry.rs");
 /// in, and `PLAN` of both cases holds the names of [`NAMES`] in their order. So a limit that changes in a case
 /// alone, or in the reader alone, fails here and not as a file refused behind a run on the pair. The suffix
 /// under which `lines` refuses a samples path, [`PENDING`], is held the same way: each case declares it once,
-/// as the suffix of its samples file's second name.
+/// as the suffix of its samples file's second name. So are the two patch sets of a header: each case formats
+/// them by one line under the names and in the order of the fixture headers' [`PATCHED`], so a member renamed
+/// or moved in a case alone fails here.
 #[test]
 fn the_reader_s_limits_are_the_raw_cases_declared_limits() {
     let views = [code(RAW_VOLUME), code(RAW_WIRE), code(GEOMETRY)];
@@ -2100,8 +2117,19 @@ fn the_reader_s_limits_are_the_raw_cases_declared_limits() {
         .collect();
     let plan = format!("const PLAN: [&str; {}] = [\n{names}];\n", NAMES.len());
     let suffix = format!("\nconst PENDING: &str = \"{PENDING}\";\n");
+    // The two patch sets of a header: each case formats them by one line, under the names and in the order
+    // of the fixture headers.
+    let members =
+        r#"format!("\"install_patches\":{installed},\"commit_patches\":\"{committed}\"")"#;
+    let fixture = format!("\"install_patches\":\"{PATCHES}\",\"commit_patches\":\"{PATCHES}\"");
+    assert_eq!(PATCHED, fixture, "the fixture headers' two members");
     for (file, source) in [(volume.0, RAW_VOLUME), (wire.0, RAW_WIRE)] {
         let kept = code_text(source, Path::new(file)).expect("each comment closes");
+        assert_eq!(
+            kept.matches(members).count(),
+            1,
+            "{file} holds `{members}` once"
+        );
         assert_eq!(
             kept.matches(&plan).count(),
             1,
@@ -2304,16 +2332,8 @@ fn a_file_that_was_run_by_another_plan_is_refused_at_its_header() {
     );
     let wider = sha256::hex(plan.replace("volume_gib 1", "volume_gib 2").as_bytes());
     let other = "was run by another plan than the workload's";
-    for (which, facts) in [
-        (
-            Which::Volume,
-            "holds other facts than the volume's three and the digests of its plan and its tape",
-        ),
-        (
-            Which::Wire,
-            "holds other facts than the wire's datagram counts and the digests of its plan and its tape",
-        ),
-    ] {
+    for which in [Which::Volume, Which::Wire] {
+        let facts = other_facts(which);
         let text = samples(which, 3);
         let member = format!("\"plan_sha256\":\"{printed}\"");
         assert!(
@@ -2342,12 +2362,12 @@ fn a_file_that_was_run_by_another_plan_is_refused_at_its_header() {
             let refused = with(&member, &named);
             assert_eq!(refused, (1, formless.to_owned()), "{stated}");
         }
-        assert_eq!(with(&format!(",{member}"), ""), (1, facts.to_owned()));
+        assert_eq!(with(&format!(",{member}"), ""), (1, facts.clone()));
         let first = changed(&text, 1, |line| {
             let line = line.replacen(&format!(",{member}"), "", 1);
             Some(line.replacen("\"facts\":{", &format!("\"facts\":{{{member},"), 1))
         });
-        assert_eq!(refusal(which, &first), (1, facts.to_owned()));
+        assert_eq!(refusal(which, &first), (1, facts));
     }
 }
 
@@ -2393,16 +2413,8 @@ fn a_file_that_was_run_by_another_tape_is_refused_at_its_header() {
     assert_ne!(stale, digest);
     let ran = "was run by another tape than the one of its workload and seed";
     let formless = "names no tape digest of 64 lowercase hexadecimal digits";
-    for (which, facts) in [
-        (
-            Which::Volume,
-            "holds other facts than the volume's three and the digests of its plan and its tape",
-        ),
-        (
-            Which::Wire,
-            "holds other facts than the wire's datagram counts and the digests of its plan and its tape",
-        ),
-    ] {
+    for which in [Which::Volume, Which::Wire] {
+        let facts = other_facts(which);
         let text = samples(which, 3);
         let member = format!("\"tape_sha256\":\"{digest}\"");
         assert!(
@@ -2428,13 +2440,13 @@ fn a_file_that_was_run_by_another_tape_is_refused_at_its_header() {
             let refused = with(&member, &named);
             assert_eq!(refused, (1, formless.to_owned()), "{stated}");
         }
-        assert_eq!(with(&format!(",{member}"), ""), (1, facts.to_owned()));
+        assert_eq!(with(&format!(",{member}"), ""), (1, facts.clone()));
         let ahead = changed(&text, 1, |line| {
             let line = line.replacen(&format!(",{member}"), "", 1);
             let planned = ",\"plan_sha256\"";
             Some(line.replacen(planned, &format!(",{member}{planned}"), 1))
         });
-        assert_eq!(refusal(which, &ahead), (1, facts.to_owned()));
+        assert_eq!(refusal(which, &ahead), (1, facts));
     }
 }
 
@@ -2508,4 +2520,219 @@ fn a_source_of_bytes_that_do_not_read_is_refused_at_their_line() {
         (unread.line, unread.reason.as_str()),
         (2, "is not read: the source fails")
     );
+}
+
+/// The volume's fixture file of seed 3 as a run of an arm of the raw volume case writes it. With `held`, the
+/// facts state the held read at the end of the fixture's span of 1 GiB, and the line of its counts, `held`'s
+/// `ok` and `error`, stands behind the open part's closing line. With `reads_only` the facts state the member,
+/// the open part holds its reads alone, and the file ends behind the part `read`.
+pub(crate) fn armed(held: Option<(u64, u64)>, reads_only: bool) -> String {
+    let mut facts = String::from("\"large_commands\":1,");
+    if held.is_some() {
+        facts.push_str("\"held_read_offset_bytes\":1073741824,");
+    }
+    if reads_only {
+        facts.push_str("\"reads_only\":true,");
+    }
+    let text = samples(Which::Volume, 3).replacen("\"large_commands\":1,", &facts, 1);
+    let mut out = String::new();
+    for line in text.lines() {
+        if reads_only && line.starts_with("{\"part\":\"write-1\"") {
+            break;
+        }
+        // Ahead of the write parts a write is a row of the open part.
+        if reads_only && line.contains(",\"write\",") {
+            continue;
+        }
+        out.push_str(&format!("{line}\n"));
+        if let (Some((ok, failed)), true) =
+            (held, line.starts_with("{\"part\":\"open\",\"end_us\""))
+        {
+            out.push_str(&format!(
+                "{{\"held_read\":{{\"ok\":{ok},\"error\":{failed}}}}}\n"
+            ));
+        }
+    }
+    out
+}
+
+/// The reader takes a volume's file of each arm of the raw volume case. A run that held a read: the five parts
+/// of the default run's file, row for row, and the held reads by outcome from the line behind the open part,
+/// which are no rows. A run that wrote nothing: the parts `open`, `read-1` and `read` alone, the open part with
+/// the tape's 2,211 reads of its 3,000 rows in the tape's order, and the read parts as the default run's. A run
+/// of both arms holds both. The header stands as written, with the arm's members ahead of the plan's digest.
+#[test]
+fn the_reader_takes_a_volume_s_file_of_each_arm() {
+    let default = read(Which::Volume, &samples(Which::Volume, 3)).unwrap();
+    assert_eq!(
+        (
+            default.parts().len(),
+            default.held_read(),
+            default.reads_only()
+        ),
+        (5, None, false)
+    );
+    let held = read(Which::Volume, &armed(Some((7, 2)), false)).unwrap();
+    assert_eq!(held.held_read(), Some(HeldRead { ok: 7, failed: 2 }));
+    assert_eq!((held.parts(), held.reads_only()), (default.parts(), false));
+    let stated = r#""large_commands":1,"held_read_offset_bytes":1073741824,"install_patches":""#;
+    assert!(held.header().contains(stated), "{}", held.header());
+    let reads: Vec<Sample> = default.open().samples().to_vec();
+    let reads: Vec<Sample> = reads.into_iter().filter(|row| !row.above()).collect();
+    assert_eq!(reads.len(), 2211);
+    for (counts, facts) in [
+        (
+            None,
+            r#""large_commands":1,"reads_only":true,"install_patches":""#,
+        ),
+        (
+            Some((1, 0)),
+            r#""large_commands":1,"held_read_offset_bytes":1073741824,"reads_only":true,"install_patches":""#,
+        ),
+    ] {
+        let raw = read(Which::Volume, &armed(counts, true)).unwrap();
+        assert!(raw.header().contains(facts), "{}", raw.header());
+        let counted = counts.map(|(ok, failed)| HeldRead { ok, failed });
+        assert_eq!((raw.held_read(), raw.reads_only()), (counted, true));
+        let named: Vec<_> = raw.parts().iter().map(Part::name).collect();
+        assert_eq!(named, ["open", "read-1", "read"]);
+        assert_eq!(raw.open().samples(), reads);
+        assert_eq!(raw.parts()[1..], default.parts()[1..3]);
+        assert_eq!(raw.rate(false), default.rate(false));
+    }
+}
+
+/// The reader holds a volume's file to the arm its header states, and to no other. The line of a held read's
+/// counts is refused under a header that states none, and is owed, in its form and with one held read or more,
+/// under a header that states one. A held read stands at the end of the workload's span and nowhere else,
+/// `reads_only` is `true` or absent, and the arm's members stand in the case's order. A file of the default
+/// run's parts is refused under a header that states a run that wrote nothing, at its open part's first write,
+/// which stands where the tape's next read is owed, and behind its part `read`; a file of the reads alone is
+/// refused under the default run's header at the read that stands in that write's place. Under the header of
+/// a run that wrote nothing the open part
+/// holds each of the tape's reads and no row more. The wire's header takes no member of an arm.
+#[test]
+fn a_volume_s_file_is_held_to_the_arm_its_header_states() {
+    let refused = |text: &str| refusal(Which::Volume, text);
+    let (default, held) = (samples(Which::Volume, 3), armed(Some((7, 2)), false));
+    let counted = "{\"held_read\":{\"ok\":7,\"error\":2}}\n";
+    let unheld = held.replacen("\"held_read_offset_bytes\":1073741824,", "", 1);
+    assert_eq!(
+        refused(&unheld),
+        (3004, "does not open the part read-1".to_owned())
+    );
+    let owed = "is no line of a held read's counts, which stands behind the open part of a run that held a read";
+    assert_eq!(
+        refused(&held.replacen(counted, "", 1)),
+        (3004, owed.to_owned())
+    );
+    for other in [
+        "{\"held_read\":{\"error\":2,\"ok\":7}}\n",
+        "{\"held_read\":{\"ok\":7}}\n",
+        "{\"held_read\":{\"ok\":7,\"error\":\"2\"}}\n",
+        "{\"held_read\":{\"ok\":7,\"error\":2},\"part\":\"open\"}\n",
+    ] {
+        assert_eq!(
+            refused(&held.replacen(counted, other, 1)),
+            (3004, owed.to_owned()),
+            "{other}"
+        );
+    }
+    let none =
+        "counts no held read, and the raw volume case counts one or more in a run that held a read";
+    let empty = held.replacen(counted, "{\"held_read\":{\"ok\":0,\"error\":0}}\n", 1);
+    assert_eq!(refused(&empty), (3004, none.to_owned()));
+    let failed = held.replacen(counted, "{\"held_read\":{\"ok\":0,\"error\":1}}\n", 1);
+    let failed = read(Which::Volume, &failed).unwrap().held_read();
+    assert_eq!(failed, Some(HeldRead { ok: 0, failed: 1 }));
+    let other = other_facts(Which::Volume);
+    let other = other.as_str();
+    let both = armed(Some((7, 2)), true);
+    let (at, only) = (
+        "\"held_read_offset_bytes\":1073741824,",
+        "\"reads_only\":true,",
+    );
+    for (text, reason) in [
+        (
+            held.replacen(at, "\"held_read_offset_bytes\":1073741312,", 1),
+            "states a held read at byte 1073741312, and the raw volume case holds the block at the end of the span, byte 1073741824",
+        ),
+        (
+            held.replacen(at, "\"held_read_offset_bytes\":\"1073741824\",", 1),
+            other,
+        ),
+        (
+            both.replacen(only, "\"reads_only\":false,", 1),
+            "states reads_only as another value than true, which the raw volume case states of a run that wrote nothing and of no other",
+        ),
+        (
+            both.replacen(&format!("{at}{only}"), &format!("{only}{at}"), 1),
+            other,
+        ),
+        // A member of the arm behind the tape's digest, the facts' last member.
+        (
+            default.replacen("\"}}", "\",\"reads_only\":true}}", 1),
+            other,
+        ),
+    ] {
+        assert_eq!(refused(&text), (1, reason.to_owned()));
+    }
+    // The open part's first write and the first read behind it, with the sends the tape intends them at.
+    let open = taped(3).open;
+    let first = open.iter().position(|row| row.1).unwrap();
+    let next = first + open[first..].iter().position(|row| !row.1).unwrap();
+    let (write_us, read_us) = (BEGIN_US + open[first].0, BEGIN_US + open[next].0);
+    let wrote = default.replacen(
+        "\"large_commands\":1,",
+        "\"large_commands\":1,\"reads_only\":true,",
+        1,
+    );
+    let reason = format!("is intended at {write_us}, and the tape gives {read_us}");
+    assert_eq!(refused(&wrote), (3 + first, reason));
+    let reads = armed(None, true);
+    let reason = format!("is intended at {read_us}, and the tape gives {write_us}");
+    assert_eq!(refused(&reads.replacen(only, "", 1)), (3 + first, reason));
+    let (_, parts) = default.split_once("{\"part\":\"write-1\"").unwrap();
+    let five = format!("{reads}{{\"part\":\"write-1\"{parts}");
+    assert_eq!(
+        refused(&five),
+        (
+            reads.lines().count() + 1,
+            "stands behind the last part".to_owned()
+        )
+    );
+    // The open part of the reads alone closes at line 2,214, behind its 2,211 rows.
+    let short = changed(&reads, 2213, |_| None);
+    let count = "the part open holds another count of rows than the reads of the open section's steady span";
+    assert_eq!(refused(&short), (2213, count.to_owned()));
+    let long = changed(&reads, 2213, |line| Some(format!("{line}\n{line}")));
+    let behind = "stands behind the last row of the open section's steady span";
+    assert_eq!(refused(&long), (2214, behind.to_owned()));
+    let wire = samples(Which::Wire, 3).replacen(
+        "\"install_patches\"",
+        "\"reads_only\":true,\"install_patches\"",
+        1,
+    );
+    assert_eq!(refusal(Which::Wire, &wire), (1, other_facts(Which::Wire)));
+}
+
+impl Raw {
+    /// The cases' accessor of a rate part, for files that hold five parts: [`Raw::rate_part`] of a part the
+    /// file holds.
+    pub(crate) fn rate(&self, above: bool) -> &Part {
+        let held = self.rate_part(above);
+        held.expect("a file of five parts holds each rate part")
+    }
+}
+
+/// The rate part of an operation is a value for every file the reader accepts. A file of a run that wrote
+/// nothing holds no write part, so its write's rate part is `None` and its read's the part `read`; the default
+/// run's file holds both.
+#[test]
+fn the_write_s_rate_part_of_a_file_of_three_parts_is_none() {
+    let reads = read(Which::Volume, &armed(None, true)).unwrap();
+    assert_eq!((reads.parts().len(), reads.rate_part(true)), (3, None));
+    assert_eq!(reads.rate_part(false).map(Part::name), Some("read"));
+    let default = read(Which::Volume, &samples(Which::Volume, 3)).unwrap();
+    assert_eq!(default.rate_part(true).map(Part::name), Some("write"));
 }

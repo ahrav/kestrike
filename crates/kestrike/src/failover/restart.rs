@@ -49,7 +49,11 @@
 //! Invariants:
 //!
 //! - RecordsBeforeDevice: the sequence issues no device command before steps 1 and 2 pass, so a host that no longer
-//!   owns the volume, or a volume the records retire, receives nothing from it.
+//!   owns the volume, or a volume the records retire, receives nothing from it. The one device work a caller may
+//!   do ahead of the two steps is the withheld attach of its own stage (the WITHHELD invariant of
+//!   `storage::device::spdk::withheld`), which resets and connects this host's own controller, with no host
+//!   identifier, no reservation command and no read or write: where a caller made one, this host's own
+//!   controller may have been reset and connected ahead of a refusal.
 //! - INSTANCE-BOUND: step 2 and the volume record read after each Report refuse `Local::Binding` with no flip when the
 //!   entry of this host's live attach binds an instance other than the holder's, so a process on an instance other
 //!   than the one the reconciler recorded for the attach takes no tenure from it. An entry that binds none, an
@@ -564,7 +568,9 @@ impl Restart<'_> {
         device: &mut D,
     ) -> Result<Restarted, Refused> {
         #[cfg(test)]
-        let early = tests::planted(tests::Plant::StartBeforeRecords).then(|| device.start());
+        if tests::planted(tests::Plant::StartBeforeRecords) {
+            let _ = device.start();
+        }
         let (shard, mut volume) = self.records(client).map_err(|check| Refused {
             check,
             flip: None,
@@ -580,11 +586,8 @@ impl Restart<'_> {
         let own = own.map_err(|local| refuse(Check::Local(local)))?;
         // The attach entry step 1's record enrolls the own pair for, which every later volume read judges.
         let pin = (own, volume.pinned_attach(self.holder.host, own));
-        #[cfg(not(test))]
+        // RecordsBeforeDevice: the sequence's first call on its device, made only after steps 1 and 2 passed.
         let started = device.start();
-        // Under `Plant::StartBeforeRecords` the start ran before step 1's reads.
-        #[cfg(test)]
-        let started = early.unwrap_or_else(|| device.start());
         started.map_err(|driver| refuse(Check::Driver(driver)))?;
         device
             .ready()

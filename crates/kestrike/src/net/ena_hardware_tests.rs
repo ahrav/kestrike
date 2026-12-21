@@ -20,11 +20,31 @@
 //! The single-host tests prove the port's stop and the teardown order: one
 //! from an idle port, one with accepted source-backed PUT DATA and the
 //! receive ring posted at the stop, which records the stop certificate and
-//! the custody it ends. The recovery test resets the device and runs only
-//! with `KESTRIKE_ALLOW_RESET=1`, under separate approval.
+//! the custody it ends. Three more single-host tests fail a start on the
+//! device and require what the failed start leaves. A start whose view
+//! refuses ends with its typed error and a complete release, which stops
+//! the port and closes it ahead of the case's pass line. A start whose
+//! port's attach refuses ends with its typed error and a complete release
+//! that holds no port's stop and no port's close, so the driver closes the
+//! function the environment probed at the process's exit. A start whose
+//! caller's check unwinds runs no release and leaves the port unclosed,
+//! which the driver closes at the exit as well. Neither of those two
+//! processes stops a port ahead of its exit, and the view case's release
+//! stops one only where the port attached: where the port's attach
+//! refuses there, against that case's design, the release holds no port
+//! and the process ends with the function probed and never stopped. In
+//! no-IOMMU mode a process's exit is no proof that a function's DMA
+//! stopped, so all three failed-start cases start only on a host whose
+//! kernel lists an IOMMU unit. On a host whose kernel lists none, or whose
+//! class cannot be read, each fails ahead of its record's read and of the
+//! environment's start, with no function probed. Each test process must
+//! then exit with status 0. The recovery test resets the device and runs
+//! only with `KESTRIKE_ALLOW_RESET=1`, under separate approval.
 
 use std::cell::RefCell;
+use std::ffi::{CStr, CString};
 use std::net::Ipv4Addr;
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -44,7 +64,7 @@ use super::owner_tests::{
     OWNER, PRINCIPALS, TestOwner, client, client_config, drive, entries, key, payload,
     pool as owner_pool, start,
 };
-use super::packet::PacketPool;
+use super::packet::{PacketPool, PacketPoolError};
 use super::requests::{RequestId, RequestTable};
 use super::serving::Serving;
 use super::upload::{UploadCore, UploadOutcome};
@@ -54,9 +74,9 @@ use crate::native::mock::{self, Forged, MockPort, iova};
 use crate::native::registration_tests::Recorder;
 use crate::native::{
     ArenaRegistration, BUS_MASTER, Burst, CAUSE_TURNS, CallerStage, Dataplane, DataplaneConfig,
-    DeviceStopped, DmaPolicy, EnaPort, Ended, Link, OpsReport, Port, RecoveryStage, RecoveryWatch,
-    Returned, Role, StartupReport, Station, StopFailure, Supervisor, Unregistered, Watchdog, Wire,
-    bring_up, watched,
+    DataplaneError, DeviceStopped, DmaPolicy, EnaPort, Ended, Link, OpsReport, Port, PortError,
+    RecoveryStage, RecoveryWatch, ReleaseStage, Returned, Role, StartError, StartupReport, Station,
+    StopFailure, Supervisor, Unregistered, Watchdog, Wire, bring_up, watched,
 };
 use crate::storage::owner_fixture::{
     Device, SimControl, TestPlatform, arena_on, heap_storage_on, publish,
@@ -148,8 +168,9 @@ fn object(n: usize) -> Vec<u8> {
 /// `KESTRIKE_MAPPINGS` names, with that directory's lock. Only root or the
 /// running user may write the state directory and each of its ancestors,
 /// the rule the binder holds the directory to before it writes the record,
-/// so no other user can replace the record or the lock's entry. The check
-/// rules out other writers; it proves nothing of the record's contents.
+/// so no other user can replace the record's entry or the lock's. The file
+/// itself is read through [`locked`], which admits it by its owner and its
+/// mode. Neither check proves anything of the record's contents.
 pub(super) fn mappings() -> (Mappings, &'static mut OwnerLock) {
     let path =
         std::env::var("KESTRIKE_MAPPINGS").expect("set KESTRIKE_MAPPINGS; see the module docs");
@@ -188,6 +209,13 @@ pub(super) fn private_parent(path: &Path) -> Result<(), std::path::PathBuf> {
 /// state path with either the stand-in directory or a symlink to it. The
 /// process retains the directory lock only after a successful read.
 ///
+/// The read admits the file it opened only where root or the running user
+/// owns it and it holds no write bit for its group or for others, the rule
+/// the hosted start holds the same file to, since the record chooses the
+/// functions the environment probes as root. This is an admission by owner
+/// and mode at the read: it rules out neither root, nor the file's owner,
+/// nor a writer that opened the file while its mode still let it.
+///
 /// The lock is the process's from here on. A case that unwinds, or whose
 /// release held, leaves the device with this process, and the bring-up has
 /// its caller keep the lock for the life of the process then; a hardware
@@ -199,7 +227,10 @@ fn locked(path: &Path, ahead_of_the_read: impl FnOnce()) -> (Mappings, &'static 
     );
     let lock = OwnerLock::acquire(path.parent().unwrap()).unwrap();
     ahead_of_the_read();
-    let mappings = lock.mappings().unwrap();
+    let trusted = crate::bind::Trusted::read(crate::bind::fixture::euid()).unwrap();
+    let mappings = lock
+        .mappings_where(|entry| trusted.admits(entry.uid()) && entry.mode() & 0o022 == 0)
+        .unwrap();
     (mappings, Box::leak(Box::new(lock)))
 }
 
@@ -292,6 +323,46 @@ fn the_fixture_leaves_the_lock_with_no_holder_behind_a_failed_read() {
         Ok(()),
         "the directory's lock has no holder behind the failed read"
     );
+}
+
+/// The fixture admits the `mappings` file it opened by that file's mode:
+/// in a private leaf directory below the crate's checked scratch base, a
+/// file with a write bit for its group or for others is refused and leaves
+/// the directory's lock with no holder, and a file of mode 600 with the
+/// same record reads back with the lock kept. The case calls [`locked`]
+/// and not [`private_parent`], which holds the state directory's rule, and
+/// the running user owns each file it makes: it shows neither the
+/// directory's rule nor the owner half of the file's rule. A fixture that
+/// read the file under no rule of mode would return the record in both
+/// refused rows and keep their locks.
+#[test]
+fn the_fixture_refuses_a_mappings_file_another_user_can_write() {
+    use crate::bind::mappings_tests::sample;
+    use std::io::ErrorKind::WouldBlock;
+    use std::os::unix::fs::PermissionsExt;
+    let record = sample(None);
+    let base = crate::bind::fixture::temp_base();
+    let live = crate::bind::fixture::Live::enter();
+    for (bits, admitted) in [(0o620, false), (0o602, false), (0o600, true)] {
+        let state = crate::scratch::own_dir(&base, "ena-fixture", 0o700);
+        let file = state.join("mappings");
+        record.write(&file).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(bits)).unwrap();
+        let read = std::panic::catch_unwind(|| locked(&file, || {}).0).ok();
+        let second = OwnerLock::acquire(&state).map(drop);
+        std::fs::remove_dir_all(&state).unwrap();
+        let expected = if admitted {
+            (Some(&record), Err(WouldBlock))
+        } else {
+            (None, Ok(()))
+        };
+        assert_eq!(
+            (read.as_ref(), second.map_err(|error| error.kind())),
+            expected,
+            "a `mappings` file of mode {bits:o}: the record read, and a second take of the lock"
+        );
+    }
+    drop(live);
 }
 
 /// Three distinct valid `mappings` records tell the fixture's read apart.
@@ -686,6 +757,439 @@ fn the_port_stops_with_proof_and_tears_down_in_order() {
         }
         port
     });
+}
+
+/// The stages a release of a client's start runs where the start failed
+/// behind the port's attach and ahead of the view: the caller's stop, the
+/// port's stop, the undo, the port's close, the caller's detach, the
+/// environment's finish and the arena's release.
+const FAILED_BEHIND_ATTACH: [ReleaseStage; 7] = [
+    ReleaseStage::CallerStop,
+    ReleaseStage::PortStop,
+    ReleaseStage::Undo,
+    ReleaseStage::PortClose,
+    ReleaseStage::CallerDetach,
+    ReleaseStage::EnvironmentFinish,
+    ReleaseStage::ArenaRelease,
+];
+
+/// A client's start of `config` over `mappings` whose body hands the
+/// transport back, under a supervisor that panics on containment.
+fn started<C: CallerStage<TestPlatform>>(
+    config: &DataplaneConfig<'_>,
+    mappings: &Mappings,
+    lock: &OwnerLock,
+    caller: &mut C,
+) -> Ended<(), C::Error> {
+    bring_up(
+        config,
+        mappings,
+        lock,
+        Arc::new(Unexpected),
+        TestPlatform::linux(),
+        &mut EngineBudget::unlimited(),
+        caller,
+        |dataplane, _| (Returned::Transport(dataplane.transport), ()),
+    )
+}
+
+/// A start that fails between the port's attach and its start, on the
+/// device: the view's stage refuses a reserve that takes every receive
+/// buffer. The start ends with the view's typed error and a release that
+/// ran to the arena's, with the port's close in it, and the test process
+/// then exits. The port's close runs over queues that were configured and
+/// never set up, which the pinned driver's two queue-release functions read
+/// without a null test: on a native install without the patch that guards
+/// them, this case faults inside the close. The release's report names the
+/// port's close as a stage that ran. The port's close hands on no status of
+/// the driver's own close, so the case shows that this close neither
+/// faulted nor held the release, and not what the driver returned.
+/// The release stops the port only where the port attached. Where the
+/// port's attach refuses, against this case's design, the release holds
+/// no port to stop: the function stays as the environment's probe left it
+/// until the driver closes it at the exit, and in no-IOMMU mode a
+/// process's exit is no proof that a function's DMA stopped. The case
+/// therefore starts through [`view_start`], and so only on a host with an
+/// IOMMU. On a host whose kernel lists none, or whose class cannot be
+/// read, it fails ahead of its record's read and of the environment's
+/// start, with nothing probed, and shows nothing of the release.
+#[test]
+#[ignore = "needs a dataplane ENI bound by kestrike-bind, named by KESTRIKE_MAPPINGS"]
+fn a_start_whose_view_refuses_releases_everything_and_exits_clean() {
+    let listed = crate::bind::Host::system().guest_iommu();
+    let Ended { body, release } = view_start(listed, |refused| {
+        let (mappings, lock) = mappings();
+        started(refused, &mappings, lock, &mut ())
+    });
+    let error = body.expect_err("the view refuses a reserve of every receive buffer");
+    assert_eq!(error, StartError::View(PacketPoolError::Reserve));
+    let report = release.unwrap_or_else(|held| panic!("the release held: {held:?}"));
+    assert_eq!(report.stages, FAILED_BEHIND_ATTACH);
+    eprintln!("observe: failed-start view release {:?}", report.stages);
+}
+
+/// A client's stage that reads, behind the registration and ahead of the
+/// port's attach, what the driver's probe holds at the function `bdf`: the
+/// port's driver and its MAC, or nothing where no port stands there or a
+/// read fails. The environment has started by then, so the probe has run,
+/// and the port's attach makes the same three reads next.
+struct Probed<'m> {
+    bdf: &'m str,
+    seen: Option<(CString, [u8; 6])>,
+}
+
+impl CallerStage<TestPlatform> for Probed<'_> {
+    type Error = std::convert::Infallible;
+
+    fn attach(&mut self, _: &mut ArenaRegistration<'_>) -> Result<(), Self::Error> {
+        let name = CString::new(self.bdf).expect("a PCI address holds no NUL byte");
+        let mut id = 0;
+        // SAFETY: `name` is a C string and `id` a valid output.
+        if unsafe { spdk_sys::rte_eth_dev_get_port_by_name(name.as_ptr(), &mut id) } != 0 {
+            return Ok(());
+        }
+        let mut info = spdk_sys::rte_eth_dev_info::default();
+        let mut mac = spdk_sys::rte_ether_addr::default();
+        // SAFETY: `id` names a port, and `info` and `mac` are writable.
+        let read = unsafe {
+            spdk_sys::rte_eth_dev_info_get(id, &mut info) == 0
+                && spdk_sys::rte_eth_macaddr_get(id, &mut mac) == 0
+        };
+        if read {
+            // SAFETY: a successful info call points the driver name at a static string.
+            let driver = unsafe { CStr::from_ptr(info.driver_name) };
+            self.seen = Some((driver.to_owned(), mac.addr_bytes));
+        }
+        Ok(())
+    }
+
+    fn check(
+        &mut self,
+        _: &ArenaRegistration<'_>,
+        _: &BufferArena<TestPlatform>,
+    ) -> Result<(), Self::Error> {
+        Ok(())
+    }
+
+    fn stop(&mut self) -> Result<Option<DeviceStopped>, Self::Error> {
+        Ok(None)
+    }
+
+    fn detach(&mut self, _: &Unregistered<'_>) -> Result<(), Self::Error> {
+        Ok(())
+    }
+}
+
+/// A start whose port's attach refuses, on the device: the inventory names
+/// a MAC that is not the device's, so the port's qualification refuses it.
+/// The case saves the MAC the inventory recorded, changes one bit of it in
+/// a copy of the record and starts from the copy. The port gives one error
+/// for every identity it refuses, a function with no port and another
+/// driver's port among them, so the case also holds a premise: its stage
+/// reads, ahead of the port's attach and in this process, the driver and
+/// the MAC of the port at the recorded function, and once the start has
+/// returned the case requires an ENA port with the saved MAC before it
+/// accepts the refusal. So the case shows an ENA port with the saved MAC
+/// at the function ahead of the attach and the port's identity error
+/// behind it; it does not observe the reads the port makes behind the
+/// stage's, and so not which of them the port refused.
+/// The start gets the altered record with the lock it was read under: the
+/// case writes it into a private directory below the crate's checked
+/// scratch base, reads it back through that directory's lock, and removes
+/// the directory once the release has reported, so the lock's entry stands
+/// for as long as the start holds the lock. The host's own record is not
+/// rewritten, and its lock stays with the process.
+/// The start ends with the port's typed error and a complete release, and
+/// the test process then exits. The refusal stands ahead of the driver's
+/// configure, so the device holds no configured queue: the case passes with
+/// the driver's null guards and without them.
+/// The release stops no port, since none attached, and the port's stop is
+/// the one step of a release that clears the function's bus mastering: the
+/// function stays as the environment's probe left it until the driver
+/// closes it at the exit, and in no-IOMMU mode a process's exit is no
+/// proof that a function's DMA stopped. The case therefore starts through
+/// [`port_attach_start`], and so only on a host with an IOMMU. On a host
+/// whose kernel lists none, or whose class cannot be read, it fails ahead
+/// of its record's read and of the environment's start, with nothing
+/// probed, and shows nothing of the release.
+#[test]
+#[ignore = "needs a dataplane ENI bound by kestrike-bind, named by KESTRIKE_MAPPINGS"]
+fn a_start_whose_port_attach_refuses_releases_everything_and_exits_clean() {
+    let listed = crate::bind::Host::system().guest_iommu();
+    port_attach_start(listed, |config| {
+        let (mut altered, _) = mappings();
+        let eni = altered.eni.as_mut().expect("the inventory records an ENI");
+        let (bdf, recorded) = (eni.eni.bdf.clone(), eni.eni.mac);
+        eni.eni.mac[5] ^= 1;
+        let base = crate::bind::fixture::temp_base();
+        let fixture = crate::scratch::own_dir(&base, "ena-fixture", 0o700);
+        altered.write(&fixture.join("mappings")).unwrap();
+        let (mappings, lock) = locked(&fixture.join("mappings"), || {});
+        assert_eq!(mappings, altered, "the altered record reads back");
+        let mut caller = Probed {
+            bdf: &bdf,
+            seen: None,
+        };
+        let Ended { body, release } = started(config, &mappings, lock, &mut caller);
+        assert_eq!(
+            caller.seen,
+            Some((c"net_ena".to_owned(), recorded)),
+            "ahead of the port's attach, {bdf} is an ENA port with the inventory's MAC; the \
+             start ended {body:?}"
+        );
+        eprintln!(
+            "observe: failed-start port-attach premise held: an ENA port with the recorded MAC"
+        );
+        let error = body.expect_err("the port refuses a MAC that is not its own");
+        assert_eq!(
+            error,
+            StartError::PortAttach(DataplaneError::Port(PortError::Identity))
+        );
+        let report = release.unwrap_or_else(|held| panic!("the release held: {held:?}"));
+        let stages = [
+            ReleaseStage::CallerStop,
+            ReleaseStage::Undo,
+            ReleaseStage::CallerDetach,
+            ReleaseStage::EnvironmentFinish,
+            ReleaseStage::ArenaRelease,
+        ];
+        assert_eq!(report.stages, stages);
+        std::fs::remove_dir_all(&fixture).unwrap();
+        eprintln!(
+            "observe: failed-start port-attach release {:?}",
+            report.stages
+        );
+    });
+}
+
+/// A client's stage whose check unwinds, and which counts the calls of its
+/// stop and of its detach: a release asks the stage for its stop first and
+/// for its detach behind the port's close, so both counts at zero show that
+/// no release began.
+#[derive(Default)]
+struct Unwinds {
+    stops: u32,
+    detaches: u32,
+}
+
+impl CallerStage<TestPlatform> for Unwinds {
+    type Error = std::convert::Infallible;
+
+    fn attach(&mut self, _: &mut ArenaRegistration<'_>) -> Result<(), Self::Error> {
+        Ok(())
+    }
+
+    fn check(
+        &mut self,
+        _: &ArenaRegistration<'_>,
+        _: &BufferArena<TestPlatform>,
+    ) -> Result<(), Self::Error> {
+        panic!("the caller's check unwinds");
+    }
+
+    fn stop(&mut self) -> Result<Option<DeviceStopped>, Self::Error> {
+        self.stops += 1;
+        Ok(None)
+    }
+
+    fn detach(&mut self, _: &Unregistered<'_>) -> Result<(), Self::Error> {
+        self.detaches += 1;
+        Ok(())
+    }
+}
+
+/// The start of the three failed-start cases, none of whose processes is
+/// certain to stop a port ahead of its exit: the case whose caller's check
+/// unwinds runs no release, the release of the case whose port's attach
+/// refuses holds no port to stop, and the release of the case whose view
+/// refuses stops its port only where the port attached, so a port's
+/// attach that refuses there, against that case's design, leaves it none.
+/// `start` runs with every role's configuration under which a host with no
+/// IOMMU is refused, and only where `listed`, the host's reading of its
+/// kernel's IOMMU class, is a unit. The first case's process ends with its
+/// function configured and never stopped, and the second's, as the third's
+/// behind such an attach, with its function probed and never stopped, and
+/// in no-IOMMU mode a process's exit is no proof that the function's DMA
+/// stopped. So where the class lists no unit or cannot be read, nothing
+/// starts: no environment, and so no probe of the function. The
+/// configuration holds the same rule at the arena's registration, which
+/// also reads the VFIO mode and stands ahead of the port's attach; the
+/// arena of the warm cycle's process-kill rig registers only under an
+/// IOMMU for the same reason.
+fn under_an_iommu<R>(
+    listed: Option<bool>,
+    start: impl FnOnce(&DataplaneConfig<'_>) -> R,
+) -> Option<R> {
+    let config = DataplaneConfig {
+        dma: DmaPolicy {
+            allow_no_iommu: false,
+        },
+        ..config(CLIENT_PORT, &[])
+    };
+    (listed == Some(true)).then(|| start(&config))
+}
+
+/// The unwind case starts nothing where the kernel lists no IOMMU unit or
+/// the class is unreadable: the gate returns nothing and its start does
+/// not run. Where the kernel lists one the start runs once, with a
+/// configuration that refuses a host with no IOMMU. A gate that ran its
+/// start on a refused host and dropped the result would return nothing
+/// there too, so each row counts the start's runs. The port-attach case
+/// and the view case start through the same gate, so all three
+/// failed-start cases start only on a host whose kernel lists an IOMMU
+/// unit: none of their processes is certain to stop a port ahead of its
+/// exit, and in no-IOMMU mode an exit is no proof that a function's DMA
+/// stopped. The refusal is the gate's own: every role's configuration,
+/// which the file's other cases start from, admits a host with no IOMMU.
+#[test]
+fn the_unwind_case_starts_only_under_an_iommu() {
+    for listed in [Some(false), None] {
+        let mut runs = 0;
+        let started = under_an_iommu(listed, |_| runs += 1);
+        assert_eq!((started, runs), (None, 0), "{listed:?}: nothing starts");
+    }
+    let mut runs = 0;
+    let admits = under_an_iommu(Some(true), |config| {
+        runs += 1;
+        config.dma.allow_no_iommu
+    });
+    assert_eq!(
+        (admits, runs),
+        (Some(false), 1),
+        "the start runs once, under a configuration that refuses a host with no IOMMU"
+    );
+    assert!(
+        config(CLIENT_PORT, &[]).dma.allow_no_iommu,
+        "every role's configuration admits a host with no IOMMU, so the refusal is the gate's, \
+         which all three failed-start cases start through"
+    );
+}
+
+/// The start of the case whose port's attach refuses, on a host whose
+/// reading of its kernel's IOMMU class is `listed`: `start` runs through
+/// [`under_an_iommu`], and where that gate starts nothing the case fails
+/// here, with `start` not run.
+fn port_attach_start<R>(listed: Option<bool>, start: impl FnOnce(&DataplaneConfig<'_>) -> R) -> R {
+    under_an_iommu(listed, start)
+        .expect("the port-attach case starts only on a host whose kernel lists an IOMMU unit")
+}
+
+/// The port-attach case's start runs once where the kernel lists an IOMMU
+/// unit, with a configuration that refuses a host with no IOMMU. Where the
+/// kernel lists none, or the class is unreadable, the case fails at its
+/// gate and its start does not run. A port-attach case that started from
+/// every role's configuration, which admits such a host, or that started
+/// on any host, fails here.
+#[test]
+fn the_port_attach_case_starts_only_under_an_iommu() {
+    let mut runs = 0;
+    let admits = port_attach_start(Some(true), |config| {
+        runs += 1;
+        config.dma.allow_no_iommu
+    });
+    assert_eq!(
+        (admits, runs),
+        (false, 1),
+        "the start runs once, under a configuration that refuses a host with no IOMMU"
+    );
+    for listed in [Some(false), None] {
+        let mut runs = 0;
+        let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            port_attach_start(listed, |_| runs += 1);
+        }));
+        assert!(failed.is_err(), "{listed:?}: the case fails at its gate");
+        assert_eq!(runs, 0, "{listed:?}: nothing starts");
+    }
+}
+
+/// The start of the case whose view refuses, on a host whose reading of
+/// its kernel's IOMMU class is `listed`: `start` runs through
+/// [`under_an_iommu`], with the gate's configuration and, on it, a reserve
+/// of every receive buffer, which the view's stage refuses. Where that
+/// gate starts nothing the case fails here, with `start` not run.
+fn view_start<R>(listed: Option<bool>, start: impl FnOnce(&DataplaneConfig<'_>) -> R) -> R {
+    under_an_iommu(listed, |config| {
+        start(&DataplaneConfig {
+            reserve: RECEIVE,
+            ..*config
+        })
+    })
+    .expect("the view case starts only on a host whose kernel lists an IOMMU unit")
+}
+
+/// The view case's start runs once where the kernel lists an IOMMU unit,
+/// with a configuration that refuses a host with no IOMMU and reserves
+/// every receive buffer. Where the kernel lists none, or the class is
+/// unreadable, the case fails at its gate and its start does not run. A
+/// view case that started from every role's configuration with its
+/// reserve raised, which admits such a host, or that started on any host,
+/// fails here.
+#[test]
+fn the_view_case_starts_only_under_an_iommu() {
+    let mut runs = 0;
+    let configured = view_start(Some(true), |config| {
+        runs += 1;
+        (config.dma.allow_no_iommu, config.reserve)
+    });
+    assert_eq!(
+        (configured, runs),
+        ((false, RECEIVE), 1),
+        "the start runs once, under a configuration that refuses a host with no IOMMU and \
+         reserves every receive buffer"
+    );
+    for listed in [Some(false), None] {
+        let mut runs = 0;
+        let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            view_start(listed, |_| runs += 1);
+        }));
+        assert!(failed.is_err(), "{listed:?}: the case fails at its gate");
+        assert_eq!(runs, 0, "{listed:?}: nothing starts");
+    }
+}
+
+/// A start whose caller's check unwinds, on the device: the bring-up runs
+/// no release stage, so the port is dropped unclosed with its queues
+/// configured and never set up, and the test process then exits with its
+/// environment started. The case requires that its stage got neither its
+/// stop nor its detach. The storage environment's exit handler closes every
+/// bound device through the driver's close, which reads each configured
+/// queue's slot. This is the case that reaches the driver's two null guards
+/// at the exit: on a native install without them the process faults there,
+/// behind this case's own pass line, so the pass line alone is no verdict.
+/// The hardware lane and its judge credit the case only where its process
+/// ends with status 0, beside one passed test, no other member of its
+/// process group left running and the witnesses that the case's entry in
+/// the hardware manifest declares.
+/// The case starts through [`under_an_iommu`], so it runs to that exit only
+/// on a host with an IOMMU. On a host whose kernel lists none it fails
+/// ahead of the environment's start, with nothing probed, and shows nothing
+/// of the exit.
+#[test]
+#[ignore = "needs a dataplane ENI bound by kestrike-bind, named by KESTRIKE_MAPPINGS"]
+fn a_start_whose_callers_check_unwinds_leaves_a_process_that_exits_clean() {
+    let listed = crate::bind::Host::system().guest_iommu();
+    let mut caller = Unwinds::default();
+    let (unwound, _mappings) = under_an_iommu(listed, |config| {
+        let (mappings, lock) = mappings();
+        let lock = &*lock;
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            started(config, &mappings, lock, &mut caller)
+        }));
+        (unwound, mappings)
+    })
+    .expect("the unwind case starts only on a host whose kernel lists an IOMMU unit");
+    let panic = unwound.expect_err(
+        "the check's panic leaves the call; a start that returns, as one refused at its \
+         registration, shows nothing of the exit",
+    );
+    let text = panic.downcast_ref::<&str>().copied();
+    assert_eq!(text, Some("the caller's check unwinds"));
+    assert_eq!(
+        (caller.stops, caller.detaches),
+        (0, 0),
+        "an unwound check gets neither the stage's stop nor its detach"
+    );
+    eprintln!("observe: failed-start caller-check unwound, no release stage ran");
 }
 
 /// A client upload core in Ready over two registered source slots of `arena`,

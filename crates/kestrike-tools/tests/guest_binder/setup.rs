@@ -5,7 +5,7 @@ use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
-use crate::genmc_declaration::Scratch;
+use crate::genmc_declaration::Stage;
 use crate::genmc_declaration::{array, member, string};
 use crate::process_support::marker;
 use crate::restart::bounded;
@@ -24,7 +24,7 @@ fn guest(root: &Path, mode: &str) -> Command {
 
 #[test]
 fn an_empty_state_directory_uses_the_working_directory() {
-    let scratch = Scratch::new("empty-state");
+    let scratch = Stage::new("empty-state");
     scratch.write("-", b"backing");
     let mut guard = Command::new("/bin/bash");
     guard.env_clear().args(["-c", "[[ ! -w / ]] || exit 77; for f in /argv.txt /backing.txt /backing-bytes.txt; do [[ ! -e $f && ! -L $f ]] || exit 77; done"]);
@@ -53,7 +53,7 @@ fn an_empty_state_directory_uses_the_working_directory() {
 
 #[test]
 fn an_inherited_backing_name_does_not_supply_a_missing_drive() {
-    let scratch = Scratch::new("missing-drive");
+    let scratch = Stage::new("missing-drive");
     scratch.write("drive", b"bytes");
     let mut cmd = guest(scratch.path(), "closed");
     cmd.env("backing", "drive").arg("--name");
@@ -104,7 +104,7 @@ fn a_flood_rejects_repeat_overflow_and_accepts_the_signed_minimum() {
             ("-9223372036854775808", 0, Some("")),
             (" +0_2 ", 0, Some("xx")),
         ] {
-            let scratch = Scratch::new("repeat");
+            let scratch = Stage::new("repeat");
             scratch.write("drive", b"");
             let mut cmd = Command::new("/bin/bash");
             cmd.current_dir(scratch.path())
@@ -131,7 +131,7 @@ fn a_flood_rejects_repeat_overflow_and_accepts_the_signed_minimum() {
 
 #[test]
 fn state_output_requires_a_regular_destination() {
-    let scratch = Scratch::new("guest-state-entry");
+    let scratch = Stage::new("guest-state-entry");
     scratch.write("drive", b"data");
     let path = scratch.path().join("backing.txt");
     for kind in ["link", "directory", "fifo", "regular"] {

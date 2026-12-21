@@ -1,3 +1,7 @@
+macro_rules! unit_test {
+    ($($test:tt)*) => { $crate::command_unit_test! { $($test)* } };
+}
+
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
@@ -90,9 +94,11 @@ const NO_ROOT_SLOT_LANDED: &str = "root-slot-landed is no point of the network-d
 /// refusal more. Under the event arm the check judges the reading of a cycle that holds a state of the write
 /// path. A word of a crash's instant names no such state, and a start and an owner route it to the crash's
 /// reader; a check that read it as no instant would hold nothing, read no reading and let the cell's pass
-/// stand as the verdict of an event check. So the check refuses the word under the event arm. A crash
-/// exercise's check runs with the instant's word unset, or under the control arm, where the case reads no
-/// instant's word and prints the cell's verdict.
+/// stand as the verdict of an event check. So the check refuses the word under the event arm; under the
+/// control arm the case reads no instant's word and prints the cell's verdict. That rule of the word is
+/// `gated::commands::check`'s alone. A crash exercise's cycle is judged by `gated::crash::check`, which
+/// reads no instant's word and takes each interrupted start's instant from its `cell-armed.<ordinal>`
+/// record under either arm.
 ///
 /// # Errors
 ///
@@ -106,10 +112,11 @@ pub(super) fn judging(var: Var<'_>) -> Result<Option<Instant>, String> {
     }
 }
 
-/// The rule a gated check refuses a crash's instant by under the event arm.
-pub(super) const CRASH_AT_CHECK: &str = "a crash's instant names no state of the write path, and a check \
-    under the event arm judges a state's reading: it takes no pass on such a word; unset the word for a \
-    crash exercise's check, or run it under control";
+/// The rule `gated::commands::check` refuses a crash's instant by under the event arm.
+pub(super) const CRASH_AT_CHECK: &str = "a crash's instant names no state of the write path, and this \
+    check under the event arm judges a state's reading: it takes no pass on such a word; a crash \
+    exercise's cycle is judged by gated::crash::check, which reads no instant's word and takes each \
+    interrupted start's instant from its cell-armed.<ordinal> record under either arm";
 
 /// `arms` reads what the words of `var` arm beside the writes record of `dir`, for a command of `(run, cycle)`
 /// on the network-disk kind.
@@ -860,6 +867,33 @@ pub(super) fn recorded(base: &Base, ordinal: u64, armed: hold::Armed) -> Result<
         })
 }
 
+/// `holding` arms the hold of a tenure that begins the writes record: the first write the record's instant
+/// names, by the regions of the layout the owner sizes for `shape` and `pattern`. That layout is the
+/// tenure's where the cycle began at a wipe, which removes the store: the cycle's first tenure then seeds
+/// the layout it sized. Over a store that stands with another layout the arming is void: the gated owner
+/// tells its adapter the layout of the volume record its sizing read, and the hold then takes no write
+/// ([`Writes::laid`]). `park` runs once the hold stands: the owner's command passes the unit's, which
+/// returns only with the process's end. Where the record armed a hold, it then states the regions that
+/// hold was armed by, in a line of its own behind its header ([`Writes::regioned`]). Every other arming, and a
+/// record over a shape that does not size, pass as they are: the owner's own sizing refuses that tenure.
+pub(super) fn holding(
+    mut arming: Arming,
+    shape: &Shape,
+    pattern: Pattern,
+    park: Box<dyn FnMut()>,
+) -> Arming {
+    if let Arming::Recorded(writes) = &mut arming
+        && let Ok(sized) = sizing::sized(shape, pattern, &BOUNDS)
+        && writes.arm(&sized.layout, park).is_some()
+    {
+        // The record states the regions its hold was armed by, ahead of the tenure's first driver: a
+        // replay holds the hold to the write its state names by them. A line that does not sync has
+        // latched the record, and the tenure then passes no write on.
+        let _latched_where_unsynced = writes.regioned();
+    }
+    arming
+}
+
 fn tenure(
     exercise: &Exercise,
     (ordinal, lock): (u64, OwnerLock),
@@ -915,8 +949,11 @@ fn tenure(
         return false;
     }
     // A refusal behind the arena's placement carries the arena, so the arm below releases it with the environment.
-    let begun =
-        |limits| recorded(base, ordinal, armed).map(|arming| (Direct::new(limits), limits, arming));
+    let begun = |limits| {
+        let held = |arming| holding(arming, shape, pattern, instants::parked());
+        let arming = recorded(base, ordinal, armed).map(held);
+        arming.map(|arming| (Direct::new(limits), limits, arming))
+    };
     let placed = match arena(shape, TestPlatform::linux()) {
         Ok(arena) => match limits().and_then(begun) {
             Ok(begun) => Ok((arena, begun)),
@@ -1029,7 +1066,11 @@ fn tenure(
         None => {}
     }
     if latched {
-        told(format_args!("{WRITES} latched: the record lacks a line"));
+        told(format_args!(
+            "{WRITES} latched with no hold standing: the record lacks a line, its hold's trip record \
+             did not publish or was withdrawn behind a mark that did not come away, or a token was \
+             submitted again over a write whose submit unwound"
+        ));
     }
     parted && served && !latched
 }

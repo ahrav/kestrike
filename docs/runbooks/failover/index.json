@@ -220,6 +220,11 @@
      "path": "crates/kestrike/src/storage/volume/metadata.rs",
      "symbol": "fn rooted",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/bin/kestrike-inspect.rs",
+     "symbol": "pub(crate) fn run",
+     "sha256": null
     }
    ],
    "alarms": [],
@@ -775,6 +780,16 @@
     {
      "path": "crates/kestrike/src/failover/zone_loop/mod.rs",
      "symbol": "pub fn tick",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike-reconciler/src/verdict.rs",
+     "symbol": "pub fn report",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike-reconciler/src/process.rs",
+     "symbol": "pub fn verdict",
      "sha256": null
     }
    ],
@@ -2151,6 +2166,7 @@
    "alarms": [
     "budget-attempts",
     "budget-generation",
+    "budget-lsn",
     "enumeration-foreign",
     "registrant-foreign",
     "stale-serving",
@@ -2242,6 +2258,11 @@
     {
      "path": "crates/kestrike/src/storage/volume/warm.rs",
      "symbol": "pub(super) fn stage_warm",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/bin/kestrike-inspect.rs",
+     "symbol": "pub(crate) fn run",
      "sha256": null
     }
    ],

@@ -15,13 +15,28 @@ block device.
   `cargo test -p kestrike --lib -- storage::` and then
   `cargo test -p kestrike --test storage_unit -- storage::` for a change under
   `crates/kestrike/src/storage/` (a change under `net/` or `failover/` runs
-  `--test net_unit` or `--test failover_unit` beside `--lib`), and add the tests of any module whose
+  `--test net_unit` or `--test failover_unit` beside `--lib`, and a change
+  under `host/` runs `--test failover_unit`, since the library's target builds no test of `host`; an edit of
+  `host/gate.rs` or `host/mod.rs` adds `--lib -- gates_closed_tests::`; both commands hold their cases on
+  64-bit Linux alone, so a writer on another host runs them on a Linux host on the same tree; an edit under
+  `host/` that changes text a case of another target asserts runs that case too, as
+  `gates_closed_tests` reads each source of the crate for a gate's construction and the lab cfg's name, the
+  owner cases of the gated hardware tests, which build in `cell_unit`, include `host/incarnation.rs`, a case of
+  `bind::authority_tests` reads `host/fencer.rs` and the simulation's source guard
+  `sim::chaos_guard_tests` reads each source of the crate for a `chaos!` call and for a nonblocking
+  attempt, of which its table of declined attempts names one in `host/link.rs` and one in
+  `host/lane.rs`; and a change under the trees `batch`, `cell` or `gated` of
+  `storage/device/spdk/hardware_tests/` runs `--test cell_unit` beside `--lib`), and add the tests of any module whose
   callers the change reaches. Run `cargo test --workspace` only when a change
   crosses crate boundaries, edits a trait, type or config that every module
   consumes, or alters the test harness itself, and state that reason before
   running it. Every other change, a merge that touches many files included,
   runs the selected modules' tests and leaves the full run to CI. For
-  multi-file changes, run `cargo check --workspace` after each file edit.
+  multi-file changes, run `cargo check -p <crate>` on the package you are
+  editing while you work, and run `cargo check --workspace` at each coherent
+  checkpoint: before you ask for review, before integration, and immediately
+  after a change to an interface, a type, a config, a build script or a
+  dependency that other crates or modules consume.
 - Prefix the `cargo check`, `cargo clippy` and `cargo test` commands of the
   rule above with
   `CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only`,
@@ -61,14 +76,26 @@ block device.
   repair, lay no part of the file out by hand.
   Run `check` as well before pushing a change
   to a case `id` or a package's `case` of `scripts/hardware-profiles.json`,
-  or to a module of `storage`, `failover` or `net` that defines its own
+  or to a module of `storage`, `failover`, `host` or `net` that defines its own
   `unit_test!`, or to a `mod` item, an inner attribute or a `#[path]` of a
-  file between the `mod.rs` of one of those three and such a module. `check` holds each such case under `storage::` to the
-  library's test target, holds the modules of `storage` and of `failover`
-  that define their own `unit_test!` to its lists of them, and requires in
-  the inventory's entries of `storage_unit`, `failover_unit` and `net_unit`
+  file between the `mod.rs` of one of those four and such a module, or to
+  a line of `scripts/rust-lane.sh` or a string of
+  `crates/kestrike-tools/src/quint_check/keyops.rs` that names a test of
+  `storage` or a path of `host`. `check` holds each such case under `storage::` to the
+  library's test target, holds the modules of `storage`, of `failover`, of `host` and of the
+  three trees of `cell_unit` below `storage/device/spdk/hardware_tests/`
+  that define their own `unit_test!` to its lists of them, holds `host` to
+  `failover_unit` by the one `unit_test!` of its `mod.rs`, with no module
+  that defines its own, refuses a name of `storage` that `storage_unit` or
+  `cell_unit` builds and each path of `host` in a line of the lane script outside its
+  comment (a documentation case's filter behind `--doc` and a counted entry of
+  the lane's list of documentation cases are read as none) and in a string of
+  the keyops driver, and requires in
+  the inventory's entries of `storage_unit`, `failover_unit`, `net_unit` and `cell_unit`
   each test of that target a `workspace` record cites; the pre-push hook
-  starts it for neither change.
+  starts it for a change at or under
+  `crates/kestrike-tools/src/quint_check/`, the keyops driver's directory,
+  and for none of the other changes.
   `check` and `admit` run on Linux alone: from another host,
   run them on a Linux host before the push. `check` runs the selector's rules and none of
   its library's cases, which compare the inventory with the sources: after a
@@ -150,7 +177,9 @@ block device.
   validator's where its `intent.ref` does not name the catalog and its `check`
   has no lane's form; one that does either is refused. A verification ledger
   is read with the `project.yaml` beside
-  it, whose `frozen_paths` both of the list's readers must give alike, and
+  it, whose `frozen_paths` both of the list's readers must give alike (a
+  line of the list that holds white space other than a space, and an item
+  that is a dash alone, are among the forms refused), and
   with each project file that a row's judge names with `--project`, whatever
   the row's status: a named file whose list the rule cannot read is refused
   as `ledger-project`, by the file's name. The
@@ -160,7 +189,15 @@ block device.
   name one on a row of another strength than `sampled`, or
   are no list of texts, is refused by name, and under a standing credit a
   `credited` row keeps each record its `assumptions` name as the base has
-  it. The
+  it. A row whose judge holds an absolute path among its words, as the id
+  of a record or of a row that opens with `/` or holds a `/` behind a `:`,
+  is refused by name, and so is a row of exact tests of a `lib` for whose
+  package `scripts/test-inventory.json` lists no target of its own:
+  the command `row` gives no verdict on either. The rule holds no row to
+  that command's checks of its statement and its mutant: a row with no
+  statement path, or whose mutant lacks a member, holds an old or a new text
+  of two lines or states its expected text as no text, passes the
+  admission, and `row` ends on it at exit 2 with no receipt. The
   hosted admission step runs `admit` with a base and no
   `--ledger` on every pull request of this repository and every push to
   `main`, so it reads the listed ledgers. The pre-push hook starts the
@@ -170,46 +207,109 @@ block device.
   `bash scripts/tool.sh verify-receipts row`, the tree's one row judge, and
   add no second one: a further lane is one arm of that command. Its words
   are the row's own `judge`: `--ledger <path> [--project <path>] --row <id>
-  --job <lane>` and a selection, `--record <record id>` or, for the
+  --job <lane>`, then `--module <module>` for the jobs `loom`, `genmc`,
+  `kani` and `tlc`, whose records and receipts a module keys, and for no
+  other job, and a selection, `--record <record id>` or, for the
   `workspace` lane, `--package <package> --target <target>` with
-  `--test <test id>` once or more. It reads the lane run whose evidence
+  `--test <test id>` once or more. The module's word amends the clause of
+  the verification contract's specification by which a judge string keeps
+  its form: the judge of a keyed job names its record's own module, and the
+  judge of any other job names none. `row` refuses a keyed job with no
+  module or an empty one, another job with a module and a second `--module`
+  at exit 2 with no receipt, and hands the module to the read-only path of
+  `credit`; `admit` refuses a row whose judge's module misfits its job or
+  is not its record's own. No arm of `row` serves a keyed job, so `row`
+  ends on a row of one at exit 2, and `admit` reads no link of a row to a
+  record of one. `row` reads the lane run whose evidence
   directory `EVIDENCE` names, with the receipt the lane's receipt step saved
   there, through the read-only path of `credit`; with no `EVIDENCE` it runs
   the lane's own recipe in a clean scratch copy of `HEAD`, which takes the
   lane's whole time. A scratch copy stands under `TMPDIR`, which names a
   directory that the caller alone controls: one that another user owns or
-  can write, a plain `/tmp` among them, is exit 2. The recipe takes the
+  can write, a plain `/tmp` among them, is exit 2. Every run, one on a stored
+  lane run among them, stages the files of the admission's census under
+  `TMPDIR`, or `/tmp` where it names none: a `TMPDIR` inside the tree, its
+  Git directories or the evidence, or one at or under a directory that
+  a user other than the caller and root owns, or that its group or others
+  can write with no sticky bit, is exit 2. The recipe takes the
   lane's pins that are values from the judged commit's workflow, over what
   the caller's environment holds under their names: the toolchains `STABLE`
   and `NIGHTLY`, and `SPDK_VERSION`, `DPDK_VERSION`, `SPDK_COMMIT` and
   `DPDK_COMMIT` of the native install; a workflow that states one of them in
-  no form the reader takes is exit 2. The pins that are places of a host stay
+  no form the reader takes is exit 2, and so is one whose top-level `env`
+  block holds a line that is neither blank, a comment nor an entry at two
+  spaces of a name and one value (bare with no `#`, in single quotes, or in
+  double quotes with no backslash), one that states a value bare where YAML
+  reads a number, a boolean, a null, a block, an alias, an anchor or a tag,
+  and one in which a line behind `jobs:` names one of them, another
+  toolchain pin or `RUSTUP_TOOLCHAIN` as a key; the one line
+  `RUSTUP_TOOLCHAIN: ${{ env.STABLE }}` passes by its exact text. The pins
+  that are places of a host stay
   the caller's: `SPDK_PKG_CONFIG_PATH`, `RUSTUP_HOME` and `CARGO_HOME`. It exits 0 for a credited row, 1 for a mismatch, 3 for
-  an incomplete run and 2 for a tool failure. `--receipt FILE` names the one
+  an incomplete run and 2 for a tool failure. Every run records a signal
+  that reaches the command behind the admission and its reading of the
+  project file: a run that a signal interrupts there is an incomplete one,
+  but for a signal that
+  ends a Git child of a scratch copy, which is exit 2; where its closing
+  comparison of the checkout then
+  fails, as under a signal that also ends that comparison's Git, it is exit
+  3 still and writes no receipt. Ahead of that point a signal ends the
+  command as it ends
+  any process. `--receipt FILE` names the one
   file it writes, outside the tree and in a directory that the caller alone
   controls, by the rule of `TMPDIR`: a receipt in or below a directory that
-  another user owns or can write is exit 2. `--mutant` first judges the same
+  another user owns or can write is exit 2, and so is a receipt whose
+  directory, at the run's end, no longer stands where the run checked it: a
+  directory that was moved, with a link left at its old name, takes no
+  receipt. `--mutant` first judges the same
   evidence live, then applies the row's
   one-line mutant in a scratch copy and reruns the selection's tests through
   `reproduce-test`: exit 1 is then the row's own check rejecting the mutant
-  with the row's expected text, and exit 0 a surviving mutant. The head, the
+  with the row's expected text, and exit 0 a surviving mutant. A rejection's
+  detail, which its receipt's key holds, is `<test id> FAILED: <mutant.expect>`,
+  the row's expected text as the ledger states it; the line of the failed
+  test's output that holds the text stands in the run's report, as `said`, and
+  on standard error, and in no receipt, so cite that line from the report. A rerun builds
+  its target over the workspace's packages, as the lane's
+  `cargo test --locked --workspace` does, so its test executable holds each
+  package with the features that the workspace's members ask of it, and it
+  runs the test executable of the test's own package and target: a build
+  that names no one such executable is exit 2. A rerun holds
+  `KESTRIKE_REQUIRE_BODY=1`, under which a case whose body cannot run on
+  the host fails, so such a case gives no verdict. The head, the
   evidence and each scratch copy name one commit, the checkout holds no
   tracked change, and the ledger, the project file and the row's two files
-  are read as that commit holds them. An exact test is held to an `ok`
+  are read as that commit holds them. The judged commit holds the root
+  manifest, the lock file, the census's declaration and the lane's declared
+  inputs as regular files. The admission runs on the checkout and reads the
+  sources of each package there, so a checkout that holds an entry Git does
+  not track, an ignored one among them, under `crates/<name>/src`, or at
+  that directory's name, at the package's or at `crates`, is exit 2: commit
+  the entry or take it out of the checkout. An untracked entry elsewhere
+  refuses nothing. A judged commit that lists a link whose target is
+  absolute, passes above the top or names no regular file or directory of
+  that commit is exit 2 as well: a copy holds a link by its text and not by
+  what it leads to. An exact test is held to an `ok`
   outcome in the lane's receipt and under the judge's own target in the
   lane's run, which the command reads of the judged commit from Cargo's
   metadata: `lib` is the package's library, whatever its name, and every
   other word the package's target of that literal name. A name that passed
   in another target credits no row, and a target that the judged commit's
   package does not hold, or whose test executable's name a second tested
-  target of the package bears, or that `scripts/test-inventory.json` does
+  target of the package bears, or a tested target of another package of the
+  judged commit's workspace, or that `scripts/test-inventory.json` does
   not list for the package, or lists for another as well, is exit 2. A run
   of exact tests, stored or live, reads those targets in a scratch copy of
   `HEAD`, so it needs `cargo` on the search path and a `TMPDIR` as a run
   from a clean tree does. The mutant
   run takes a test by its package and target, the library as `lib` or an
   integration test of the package: a target of another kind, a binary's
-  among them, is exit 2 ahead of the lane's judgment. A run removes its
+  among them, is exit 2 ahead of the lane's judgment. A record's test is
+  rerun in the one tested target of its package whose test executable bears
+  the name that the inventory lists the test under, which the mutant run
+  reads from Cargo's metadata as well: a name that no tested target of the
+  package bears, or more than one, is exit 2 ahead of the lane's judgment.
+  A run removes its
   scratch copies; a run the
   system kills leaves `verify-receipts-row-*` under `TMPDIR`, which
   `git worktree remove --force --force <directory>/tree` and the directory's
@@ -386,7 +486,7 @@ Apply these rules to every commit and PR.
 - Commit only production code and tests that stay. Exploratory code, comparison arms and research plans run on a branch or in a temporary campaign outside
   the repo, and benchmarks, profiling output, research notes and experiment logs stay outside it with them; `docs/DECISIONS.md`, under "What is committed", names the
   records that are none of these. A benchmark enters only as an end-to-end measure that a decision there names with the reason the project cannot do without it,
-  with its harness and baseline. No microbenchmark is committed. A PR lands the selected implementation and its tests, not the candidates or the measurements that chose it.
+  with its harness and the baseline it needs. No microbenchmark is committed. A PR lands the selected implementation and its tests, not the candidates or the measurements that chose it.
   The pre-push hook runs the research-artifact scan ([its classes](docs/agents/tools.md#the-research-artifact-scan)) on each commit a pushed tip reaches that
   neither the old tip the destination reports for that ref nor, in a clone whose `origin` is this repository, `origin/main` reaches (in any other clone the
   destination's remote-tracking refs, which can be stale, bound the range in `origin/main`'s place), and refuses a push whose range it cannot bound or that
@@ -406,7 +506,7 @@ Apply these rules to every commit and PR.
 - Before committing, check the diff for a benchmark, feature flag, or code
   path that exists only to compare or measure alternatives. Remove it, or
   keep it with the reason recorded in `docs/DECISIONS.md`; a benchmark is kept only as an end-to-end measure that a decision there names.
-- Write every new script, helper and tool in Rust, as a tool of `crates/kestrike-tools` run through `scripts/tool.sh` or a test of its crate: [the no-Python rule](docs/agents/tools.md#the-no-python-rule) fails a tree for each tracked `.py`, `.pyi`, `.pyw` or `.ipynb` file, for each file whose first line names a Python interpreter, and for each line that starts one in a shell file, a workflow, a Makefile or an entry of `scripts/`, outside the lines its own source lists as left to port. The pre-commit hook runs it on the index, the pre-push hook on each pushed tip, every build of the workspace on the index through the build script of `crates/no-python`, and the hosted job on the head of each pull request of this repository and of each push to `main`, with each commit the change adds to the first-parent chain below that head.
+- Write every new script, helper and tool in Rust, as a tool of `crates/kestrike-tools` run through `scripts/tool.sh` or a test of its crate: [the no-Python rule](docs/agents/tools.md#the-no-python-rule) fails a tree for each tracked `.py`, `.pyi`, `.pyw` or `.ipynb` file, for each file whose first line names a Python interpreter, and for each line that starts one in a shell file, a workflow, a Makefile or an entry of `scripts/`, outside the lines its own source lists as left to port. The pre-commit hook runs it on the index, the pre-push hook on each pushed tip, every build of the workspace on the index through the build script of `crates/no-python`, and the hosted job on the head of each pull request of this repository and of each push to `main`, with each commit the change adds to the first-parent chain below that head. A performance contract that the `campaign` binary reads, as `campaign-perf/` is, holds its benchmark driver and its correctness check as std-only Rust packages under its `bench/` directory, each with its own `[workspace]` and lock; the entry of 2026-12-15 on `campaign-perf/` under "What is committed" in `docs/DECISIONS.md` gives the reason.
 
 ## Documentation
 
@@ -456,6 +556,10 @@ names, read `docs/agents/tools.md`.
 
 Before you read, change or validate a file under `chaos/`, or report what a
 chaos campaign on the simulated Kestrike shows, read `docs/agents/chaos.md`.
+
+Before you link the hosted client into a service, or change a file under
+`crates/kestrike/src/native/hosted/` or `crates/kestrike/src/net/driver/`,
+read `docs/agents/hosted-client.md`.
 
 ## Agent skills
 
