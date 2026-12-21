@@ -94,9 +94,10 @@ block device.
   and a name that the library's target keeps where its command does not select
   that target: it takes the package and the targets of that command from a
   `cargo test` command written out on the line or from its table of the
-  script's declarations, reads a command that names no target as one of the
-  library's target alone, passes a name on a command of another package, and
-  refuses a path that neither form explains, and requires in
+  script's declarations and the driver's replay constant, reads a command that
+  names no target as one of the library's target alone, passes a name on a
+  command of another package, and refuses a path that neither form explains,
+  and requires in
   the inventory's entries of `storage_unit`, `failover_unit`, `net_unit` and `cell_unit`
   each test of that target a `workspace` record cites; the pre-push hook
   starts it for a change at or under

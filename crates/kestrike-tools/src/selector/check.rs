@@ -2564,8 +2564,8 @@ fn listed_path(file: &str) -> String {
 }
 
 /// `TestPrefixes` answers which target builds a test of a split's module, from the split's lists alone:
-/// the one statement of that rule, which [`Split::routing`], [`failover_unit_cited`] and
-/// [`plant_targets`] ask.
+/// the one statement of that rule, which [`Split::routing`], [`Split::built`],
+/// [`failover_unit_cited`] and [`plant_targets`] ask.
 struct TestPrefixes {
     /// The module's name followed by `::`.
     module: Text,
@@ -3231,20 +3231,28 @@ impl Split {
     /// it; a keeper that the Loom build alone compiles builds in no target of such a lane. The
     /// tree's own target builds each test of a tree of commands and, of any other tree, each test
     /// that no keeper keeps. For a filter, the target of each inner tree below it builds a test as
-    /// well.
+    /// well. A filter that is a keeper's module whole, without the closing `::`, is judged for
+    /// the tree's own target as that module's filter. Any other filter that ends inside a
+    /// module's name is judged by its text: the lists name no module that a target builds, so the
+    /// tree's own target counts as building a test below it.
     fn built(&self, name: &Text, exact: bool) -> Built {
         let holds = |tree: &&&Split| name.starts_with(&tree.prefixes().module);
         if let Some(tree) = self.inner.iter().find(holds) {
             return tree.built(name, exact);
         }
-        let mut ordinary = self.prefixes();
+        let every = self.prefixes();
         let compiled = |(file, _): &&(&str, &str)| self.counted(file) == Build::Ordinary;
         let keepers = self.library.iter().filter(compiled);
-        ordinary.library = keepers.map(|(_, prefix)| Text::from(*prefix)).collect();
+        let ordinary = TestPrefixes {
+            library: keepers.map(|(_, prefix)| Text::from(*prefix)).collect(),
+            ..self.prefixes()
+        };
         let kept = ordinary.kept(name);
         let above = |keeper: &Text| !exact && keeper.starts_with(name);
+        let module = text!(name, "::");
+        let whole = !exact && every.library.contains(&module);
         let mut targets = Vec::new();
-        if self.commands || self.prefixes().builds(name) {
+        if self.commands || every.builds(if whole { &module } else { name }) {
             targets.push(self.target);
         }
         if !exact {
@@ -3406,10 +3414,10 @@ impl Split {
             }
             if counted == Build::Loom {
                 let prefix = Text::from(*prefix);
-                let alone = |test: &&Text| {
+                let refused = |test: &&Text| {
                     test.starts_with(&prefix) && (!loom.contains(*test) || outside.contains(*test))
                 };
-                for test in named.iter().filter(alone) {
+                for test in named.iter().filter(refused) {
                     problems.push(text!(
                         "the test ",
                         test,
@@ -4345,7 +4353,10 @@ struct CargoTest {
 /// written out on the line, and returns `None` for any other line. The command starts at the
 /// first word `cargo`, and the reader takes no word ahead of it. Every word from there on is text
 /// alone, the first one that opens with neither `-` nor `+` is `test`, and one `-p` or
-/// `--package` names a package by a plain name. The command selects the library's target by
+/// `--package` names a package by a plain name. A command with `--workspace` or `--all` tests
+/// every package whatever `-p` names, and behind a second `--` the test executable takes each
+/// word as a filter, an option's name among them: the reader takes neither command. The command
+/// selects the library's target by
 /// `--lib`, by `--tests`, by `--all-targets` or by naming no target, and a test target by a
 /// `--test` of its own. The reader lists no default targets of a package: on a command that names
 /// no target, a name that another unit-test target alone builds is refused, though Cargo would
@@ -4382,6 +4393,7 @@ fn cargo_test(words: &[Word]) -> Option<CargoTest> {
                 }
             }
             "--lib" | "--tests" | "--all-targets" => library = true,
+            "--workspace" | "--all" => return None,
             "--doc" | "--bins" | "--bin" | "--examples" | "--example" | "--benches" | "--bench" => {
                 others = true
             }
@@ -4393,6 +4405,9 @@ fn cargo_test(words: &[Word]) -> Option<CargoTest> {
     };
     let plain = |character: char| character.is_ascii_alphanumeric() || "-_".contains(character);
     if package.is_empty() || !package.chars().all(plain) {
+        return None;
+    }
+    if words[names..].iter().any(|word| word.text == "--") {
         return None;
     }
     let reach = if package == "kestrike" {
@@ -4597,7 +4612,7 @@ struct Placed {
 /// where the target builds one, nothing shows that the line's command selects the target, and the
 /// name is a problem of `shapes`.
 fn place(script: ScriptName, outside: &mut BTreeSet<Text>, shapes: &mut Vec<Text>) {
-    let (library, tests, read) = match script.reach {
+    let (selected, tests, read) = match script.reach {
         Reach::Elsewhere => return,
         Reach::Kernel { library, tests } => (library, tests, true),
         Reach::Unread => (true, Vec::new(), false),
@@ -4609,20 +4624,23 @@ fn place(script: ScriptName, outside: &mut BTreeSet<Text>, shapes: &mut Vec<Text
         &STORAGE
     };
     let held = tree.built(&name, script.exact);
-    let placed = library && held.library;
-    let elsewhere = tests
+    let dedicated = tests
         .iter()
         .any(|test| held.targets.contains(&test.as_str()));
-    if placed && !read {
-        shapes.push(text!(
-            script.file,
-            " names ",
-            name,
-            " outside a Cargo test command and a declaration that this check reads"
-        ));
-    } else if (placed && held.kept) || (library && !placed && !elsewhere) {
+    if selected && held.library {
+        if !read {
+            shapes.push(text!(
+                script.file,
+                " names ",
+                name,
+                " outside a Cargo test command and a declaration that this check reads"
+            ));
+        } else if held.kept {
+            outside.insert(name);
+        }
+    } else if selected && !dedicated {
         outside.insert(name);
-    } else if !placed && !elsewhere {
+    } else if !dedicated {
         let mut builders = Vec::from_iter(held.library.then_some("the library's target"));
         builders.extend(held.targets);
         let or = |listed: &[&str], none: &str| match listed {
