@@ -719,7 +719,7 @@ impl<'s> PortBoard<'s> {
         }
     }
 
-    /// A turn's beginning at `now_us`. THE PORT IS READ ON A NOTE, AT MOST ONCE AN INTERVAL: the turn takes the note and asks a read where no read was made yet or the interval has passed since the last one began; a note that asks none is dropped here.
+    /// A turn's beginning at `now_us`. THE PORT IS READ ON A NOTE, AT MOST ONCE AN INTERVAL: the turn takes the note and asks a read where the board holds no read's instant or the interval has passed since the last read began; a note that asks none is dropped here.
     fn begin(&self, now_us: u64) {
         if self.shell.take_note() {
             let due = (self.seen.get().read_us)
@@ -736,7 +736,7 @@ impl<'s> PortBoard<'s> {
         }
     }
 
-    /// A look's write of the seven for its turn's report: the read of a valid port that a turn asked, dated ahead of its first device call, or the end of the counts of a port that is not valid. It stands out of line, so each look that writes nothing, which is all but one a second, makes no call and keeps no register.
+    /// A look's write of the seven for its turn's report: the read of a valid port that a turn asked, dated ahead of its first device call, or the end of the counts of a port that is not valid. `look` tests two flags and calls this only for a look that writes: at most one in [`PORT_READ_INTERVAL_US`], and the one that ends the counts. It is marked cold and never inlined, which asks the compiler to keep the clock read, the port's read and the copy of the seven out of `look`'s body.
     #[cold]
     #[inline(never)]
     fn write(&self, valid: bool, read: impl FnOnce() -> PortCounts) {
