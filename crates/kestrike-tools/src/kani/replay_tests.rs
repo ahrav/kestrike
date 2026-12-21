@@ -28,6 +28,7 @@ use std::sync::LazyLock;
 use std::time::Duration;
 
 use crate::json::{self, Object, Value};
+use crate::kani::INCLUDED;
 use crate::kani::command::command;
 use crate::kani::judge::judge_sources;
 use crate::kani::run::Clock;
@@ -563,6 +564,20 @@ impl Case {
             fs::write(&path, text(content).expect("a text")).expect("the file is written");
             fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).expect("the mode is set");
         }
+        // The head's `top` holds no file from outside the two packages, and the listing the judge
+        // reads is whole only with the one a build of them includes: the case commits the
+        // checkout's own.
+        let crate_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        for included in INCLUDED {
+            let path = Path::new(&top).join(included);
+            DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(path.parent().expect("a file has a parent"))
+                .expect("the parents are made");
+            fs::copy(crate_root.join(included), &path).expect("the included file is copied");
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).expect("the mode is set");
+        }
         git(&top, &["init", "-q", "-b", "fixture"]);
         git(&top, &["add", "--", "."]);
         git(
@@ -577,7 +592,6 @@ impl Case {
             ],
         );
         let revision = git(&top, &["rev-parse", "HEAD"]).trim().to_owned();
-        let crate_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         for source in judge_sources() {
             let path = Path::new(&top).join(&source);
             DirBuilder::new()
@@ -1157,6 +1171,7 @@ fn stated(
             .find("\n    \"crates/kestrike/")
             .ok_or("the recorded receipt binds no file of the compiled package")?;
         let mut sources = judge_sources();
+        sources.extend(INCLUDED.map(String::from));
         sources.sort_unstable();
         let mut lines = String::new();
         for source in sources {
