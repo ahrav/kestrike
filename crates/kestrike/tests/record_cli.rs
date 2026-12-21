@@ -966,11 +966,11 @@ fn a_write_past_the_file_size_limit_exits_2_and_a_capped_standard_error_keeps_ea
     }
 }
 
+/// The first line of the help's example, which opens its subshell.
+const OPENING: &str = "  (";
+
 fn example_text() -> String {
-    let lines: Vec<&str> = HELP
-        .lines()
-        .skip_while(|line| *line != "  IFS= read -r pk")
-        .collect();
+    let lines: Vec<&str> = HELP.lines().skip_while(|line| *line != OPENING).collect();
     let end = lines.iter().position(|line| *line == "  )").unwrap();
     lines[..=end]
         .iter()
@@ -1018,7 +1018,25 @@ const VALID: &str =
 const STAND_IN: &str = "#!/bin/bash\nprintf 'arg %s\\n' \"$@\" >&2\n\
      [ \"$AWS_IGNORE_CONFIGURED_ENDPOINT_URLS\" = true ] || exit 99\neval \"$REPLY_TEXT\"\n";
 
-fn run_example(dir: &Path, prefix: &str, pk: &str, reply: &str) -> Output {
+fn example_dir(name: &str) -> Scratch {
+    let dir = scratch(name);
+    fs::write(dir.join("record"), shard_record().encode()).unwrap();
+    fs::create_dir(dir.join("tmp")).unwrap();
+    fs::create_dir(dir.join("bin")).unwrap();
+    let mut stand_in = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o700)
+        .open(dir.join("bin").join("aws"))
+        .unwrap();
+    stand_in.write_all(STAND_IN.as_bytes()).unwrap();
+    dir
+}
+
+/// Runs the help's example under bash with `entered` as the bytes of its standard input, behind `prefix` and
+/// shell definitions that shadow `aws`. The stand-in `aws` of `dir` writes each argument it is given to standard
+/// error and prints what `reply` evaluates to.
+fn run_entered(dir: &Path, prefix: &str, entered: &[u8], reply: &str) -> Output {
     let shadows = "aws() { echo shadowed >&2; exit 98; }\nalias aws='echo aliased >&2; false'";
     let decoder = "kestrike-record() { echo decode >> \"$TRACE\"; \"$DECODER\" \"$@\"; }";
     let script = format!(
@@ -1047,26 +1065,35 @@ fn run_example(dir: &Path, prefix: &str, pk: &str, reply: &str) -> Output {
         .spawn()
         .unwrap();
     let mut input = child.stdin.take().unwrap();
-    input.write_all(format!("{pk}\n").as_bytes()).unwrap();
+    input.write_all(entered).unwrap();
     drop(input);
     child.wait_with_output().unwrap()
 }
 
+fn run_example(dir: &Path, prefix: &str, pk: &str, reply: &str) -> Output {
+    run_entered(dir, prefix, format!("{pk}\n").as_bytes(), reply)
+}
+
+/// The arguments the stand-in `aws` wrote to `stderr`, one `arg` line each.
+fn asked(stderr: &str) -> String {
+    stderr
+        .lines()
+        .filter(|line| line.starts_with("arg "))
+        .map(|line| format!("{line}\n"))
+        .collect()
+}
+
+/// The count of decoder runs the example traced in `dir`. The trace is removed behind the count.
+fn decodes(dir: &Path) -> usize {
+    let traced = fs::read_to_string(dir.join("trace")).unwrap_or_default();
+    let _ = fs::remove_file(dir.join("trace"));
+    traced.lines().filter(|line| *line == "decode").count()
+}
+
 #[test]
 fn the_help_s_example_decodes_a_reply_and_stops_on_each_unread_one() {
-    let dir = scratch("example");
+    let dir = example_dir("example");
     let record = shard_record().encode();
-    fs::write(dir.join("record"), &record).unwrap();
-    fs::create_dir(dir.join("tmp")).unwrap();
-    fs::create_dir(dir.join("bin")).unwrap();
-    let mut stand_in = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o700)
-        .open(dir.join("bin").join("aws"))
-        .unwrap();
-    stand_in.write_all(STAND_IN.as_bytes()).unwrap();
-    drop(stand_in);
     let fields = text(&decode(&["shard#7"], &record).stdout);
     let decoded = |ver: &str| format!("ver: {ver}\n{fields}");
     let row = |ver: &str| format!("printf '{ver}\\t'; base64 -w0 < \"$RECORD\"; printf '{WID}\\n'");
@@ -1116,14 +1143,14 @@ fn the_help_s_example_decodes_a_reply_and_stops_on_each_unread_one() {
             "shard#7",
             "echo None".to_owned(),
             2,
-            "no item\n".to_owned(),
+            "no item: shard#7\n".to_owned(),
         ),
         (
             "",
             "replacement#7",
             "echo None".to_owned(),
             2,
-            "no item\n".to_owned(),
+            "no item: replacement#7\n".to_owned(),
         ),
         (
             "",
@@ -1232,31 +1259,63 @@ fn the_help_s_example_decodes_a_reply_and_stops_on_each_unread_one() {
         2,
         "item unreadable\n".to_owned(),
     ));
-    for (prefix, pk, reply, status, printed) in cases {
+    for (prefix, pk, reply, status, outcome) in cases {
         let output = run_example(&dir, prefix, pk, &reply);
         let case = format!("{prefix} {pk} {reply}");
         let stderr = text(&output.stderr);
         assert_eq!(output.status.code(), Some(status), "{case}: {stderr}");
+        let unasked = matches!(outcome.as_str(), "key refused\n" | "no decoder\n");
+        let (printed, read) = match unasked {
+            true => (outcome, String::new()),
+            false => (format!("pk: {pk}\n{outcome}"), request(pk)),
+        };
         assert_eq!(text(&output.stdout), printed, "{case}");
         assert!(!stderr.contains("pasted"), "{case}: {stderr}");
-        let asked: String = stderr
-            .lines()
-            .filter(|line| line.starts_with("arg "))
-            .map(|line| format!("{line}\n"))
-            .collect();
-        let read = match printed.as_str() {
-            "key refused\n" | "no decoder\n" => String::new(),
-            _ => request(pk),
-        };
-        assert_eq!(asked, read, "{case}");
-        let traced = fs::read_to_string(dir.join("trace")).unwrap_or_default();
-        let decodes = traced.lines().filter(|line| *line == "decode").count();
-        let _ = fs::remove_file(dir.join("trace"));
+        assert_eq!(asked(&stderr), read, "{case}");
         let _ = fs::remove_file(dir.join("trace.b64"));
         let probes = usize::from(prefix != "set -r");
-        assert_eq!(decodes, probes + usize::from(status < 2), "{case}");
+        assert_eq!(decodes(&dir), probes + usize::from(status < 2), "{case}");
         let left = fs::read_dir(dir.join("tmp")).unwrap().count();
         assert_eq!(left, 0, "{case}");
+    }
+}
+
+/// The store is asked for the key the example read from its own standard input, whatever value or attribute the
+/// shell holds under the example's names. No request is made where the key line did not read whole, where a name
+/// of the example is read-only, or where the decoder refuses the key as entered. Each case names the count of
+/// decoder runs: 2 for a decoded reply, 1 for a key the decoder's check refused and 0 for a key that was not read.
+#[test]
+fn the_help_s_example_asks_the_store_for_the_key_entered_and_for_none_it_did_not_read() {
+    let dir = example_dir("entered");
+    let fields = text(&decode(&["shard#7"], &shard_record().encode()).stdout);
+    let decoded = format!("pk: shard#7\nver: 5\n{fields}");
+    let aliased = "declare -n pk=other; readonly other='shard#9'";
+    for (prefix, entered, runs) in [
+        ("readonly pk='shard#9'", "shard#7\n", 0),
+        ("pk='shard#9'", "shard#7", 0),
+        ("pk='shard#9'", "", 0),
+        (aliased, "shard#7\n", 0),
+        ("readonly val=AAAA", "shard#7\n", 0),
+        ("declare -l pk", "volume#vol-0A\n", 1),
+        ("pk='shard#9'", "shard#7\n", 2),
+        ("declare -l pk", "shard#7\n", 2),
+        ("declare -u pk", "shard#7\n", 2),
+        ("declare -i pk=9", "shard#7\n", 2),
+        ("pk=('shard#9' 'shard#8')", "shard#7\n", 2),
+        ("declare -u val; declare -i ver=9", "shard#7\n", 2),
+        ("", "shard#7\nshard#9\n", 2),
+    ] {
+        let output = run_entered(&dir, prefix, entered.as_bytes(), VALID);
+        let case = format!("{prefix} {entered:?}");
+        let stderr = text(&output.stderr);
+        let (status, printed, read) = match runs {
+            2 => (0, decoded.as_str(), request("shard#7")),
+            _ => (2, "key refused\n", String::new()),
+        };
+        assert_eq!(output.status.code(), Some(status), "{case}: {stderr}");
+        assert_eq!(text(&output.stdout), printed, "{case}");
+        assert_eq!(asked(&stderr), read, "{case}");
+        assert_eq!(decodes(&dir), runs, "{case}");
     }
 }
 
