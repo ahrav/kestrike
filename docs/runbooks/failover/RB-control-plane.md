@@ -423,7 +423,9 @@
   of step R1 still holds it, and a unit that such a record still holds stays held. The
   unit's own fields show neither the hold nor its end: a clean stop exits 0 and leaves a `status.json` whose
   `client` reads `Admitted`, and a unit stopped between two runs or found stopped keeps the exit status of its
-  last run. Read step R1's evidence again immediately ahead of each repair and of each start that a responder
+  last run. Read step R1's evidence again immediately ahead of each repair, among which the rules for making,
+  acting on and recording this read count each removal of a second name of the watermark file, and of each start
+  that a responder
   issues in this step, by whatever road the responder reached the step: each repair that this step gives, the
   start for exit 1 or a stop, each start behind a repair, the start of a retry and the `Log` start of exit 3 are
   among them. Where a record of step R1 holds the unit at that read, start
