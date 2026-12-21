@@ -2051,6 +2051,197 @@ fn a_first_publish_that_commits_with_a_lost_reply_still_opens_the_suffix() {
     });
 }
 
+/// What placed the start of the capture pass in flight, read on the turn the pass left `Idle`. A pass that serves a
+/// due publication was placed by it: by a suffix step's signal where a step sampled one, and by the tenure's open
+/// otherwise. Any other pass was placed by the policy's time ceiling where `ceiling` holds, the policy's reading of
+/// that turn's time, and by a roll's ask where it does not.
+fn placed_by(duties: &CaptureDuties<'_>, ceiling: bool) -> &'static str {
+    let serving_due = duties.capture.as_ref().unwrap().serving_due;
+    let sampled = duties.suffix_due().is_some_and(|due| due.publication);
+    match (serving_due, sampled, ceiling) {
+        (true, true, _) => "a suffix step's signal",
+        (true, false, _) => "the open",
+        (false, _, true) => "the time ceiling",
+        (false, _, false) => "a roll's ask",
+    }
+}
+
+/// A cold tenure, whose opened record names no checkpoint, owes its first publication from its open: its first
+/// capture pass starts on the turn the open settles, ahead of every FILL. The tenure FILLs from that turn on. Its
+/// first FILL commits unrecorded and releases the pass. The retry, one view period behind the released pass's end,
+/// holds the log required and closed over what the tenure stored by then, and the log refuses each FILL `History`
+/// until the retry's Publish opens it: nine FILLs, the first 3,300 and the last 4,900 microseconds behind the open.
+/// The policy's time ceiling lies behind that whole history, so a first pass that waits for it starts over more
+/// entries than one checkpoint unit holds.
+#[test]
+fn a_cold_tenure_under_fills_starts_its_first_pass_when_its_open_settles() {
+    use super::step_tests::{fill, tick_fills};
+    staged_fresh(fresh_store(), |mut stage| {
+        let mut duties = capture_duties_under(&stage, policy_every(5_000_000));
+        let storage = stage.storage;
+        let mut filling: Filling<'_> = None;
+        let mut n = 9;
+        let (mut opened_at, mut first) = (None, None);
+        let mut refused = Vec::new();
+        let recorded = Cell::new(false);
+        let (served, _) = stage.serve_until(
+            |_, _, stop| {
+                if recorded.get() {
+                    stop.store(true, Ordering::Release);
+                }
+            },
+            |owner, now| {
+                let ceiling = duties.capture_due(now) == Some(true);
+                let exit = duties.turn(owner, now);
+                if opened_at.is_none() && duties.open != Open::Opened {
+                    return exit;
+                }
+                let behind = now - *opened_at.get_or_insert(now);
+                let idle = matches!(duties.capture.as_ref().unwrap().pass, Pass::Idle);
+                if !idle && first.is_none() {
+                    first = Some((placed_by(&duties, ceiling), behind));
+                }
+                tick_fills(storage, now);
+                match fill(owner, storage, &mut filling, (n, &content(n, n))) {
+                    Some(Err(FillPublishError::History)) => refused.push(behind),
+                    Some(Ok(())) => recorded.set(log_open(storage)),
+                    Some(Err(other)) => panic!("the FILL of object {n}: {other:?}"),
+                    None => return exit,
+                }
+                n += 1;
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        let span = refused.first().zip(refused.last());
+        let (placed, behind) = first.expect("a capture pass started");
+        assert_eq!(
+            (placed, behind),
+            ("the open", 0),
+            "the first pass starts when the open settles: {placed} placed it {behind} microseconds behind the \
+             open, and the log refused {} FILLs `History`, the first and the last {span:?} microseconds behind it",
+            refused.len()
+        );
+        assert_eq!(
+            (refused.len(), span),
+            (9, Some((&3_300, &4_900))),
+            "the FILLs the retry's hold refused `History`, the first and the last in microseconds behind the open"
+        );
+    });
+}
+
+/// A warm tenure's open sets no publication due: the record its open writes names the checkpoint the tenure loaded.
+/// Through two view periods behind the open, under a policy whose time ceiling no turn reaches, the capture's flag
+/// stays clear and no pass starts, and the entry reads no publication owed once a step sampled the log.
+#[test]
+fn a_warm_tenure_s_open_sets_no_publication_due() {
+    staged_over(warm_volume_certified(0), |mut stage| {
+        let mut duties = capture_duties_under(&stage, policy_every(super::step_tests::NEVER));
+        let (mut opened_at, mut owed) = (None, false);
+        let done = Cell::new(false);
+        let (served, _) = stage.serve_until(
+            |_, _, stop| {
+                if done.get() {
+                    stop.store(true, Ordering::Release);
+                }
+            },
+            |owner, now| {
+                let exit = duties.turn(owner, now);
+                if duties.open == Open::Opened {
+                    let capture = duties.capture.as_ref().unwrap();
+                    owed |= capture.publish_due || !matches!(capture.pass, Pass::Idle);
+                    done.set(now >= *opened_at.get_or_insert(now) + 2 * VIEW_US);
+                }
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        assert!(
+            !owed,
+            "the open of a record that names a checkpoint owes no publication"
+        );
+        assert_eq!(duties.observed().publication_due, Some(false));
+    });
+}
+
+/// Duties with no capture policy hold no flag, so a cold open changes nothing for them: the entry reads the owed
+/// publication and the roll flag unavailable, the roll is not due, and a FILL commits unrecorded over the closed
+/// log, which nothing requires.
+#[test]
+fn a_cold_open_with_no_capture_policy_owes_no_publication_and_sets_no_roll_due() {
+    staged_fresh(fresh_store(), |mut stage| {
+        let mut duties = super::step_tests::step_duties(&stage, None);
+        let storage = stage.storage;
+        let mut filling: Filling<'_> = None;
+        let filled = Cell::new(None);
+        let (served, _) = stage.serve_until(
+            |_, _, stop| {
+                if filled.get().is_some() {
+                    stop.store(true, Ordering::Release);
+                }
+            },
+            |owner, now| {
+                let exit = duties.turn(owner, now);
+                if duties.open == Open::Opened && filled.get().is_none() {
+                    filled.set(fill_step(owner, storage, &mut filling, 9));
+                }
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        assert_eq!(
+            (filled.get(), log_open(storage)),
+            (Some(Ok(())), false),
+            "the FILL commits unrecorded"
+        );
+        let observed = duties.observed();
+        assert_eq!((observed.publication_due, observed.roll_due), (None, None));
+        assert!(!duties.roll_due());
+    });
+}
+
+/// The settle that runs again behind a cold tenure's committed first Publish sets no publication due: the record it
+/// writes names that Publish's checkpoint. Through two view periods behind that settle, with the policy's next time
+/// ceiling behind them, the capture's flag stays clear, no second pass starts and the entry reads no publication
+/// owed.
+#[test]
+fn a_settle_behind_a_committed_first_publish_sets_no_publication_due() {
+    staged_fresh(fresh_store(), |mut stage| {
+        let mut duties = capture_duties_under(&stage, policy_every(10_000_000));
+        let storage = stage.storage;
+        let idle = |duties: &CaptureDuties<'_>| {
+            matches!(duties.capture.as_ref().unwrap().pass, Pass::Idle)
+        };
+        let (mut reopened_at, mut starts, mut owed) = (None, 0, false);
+        let done = Cell::new(false);
+        let (served, _) = stage.serve_until(
+            |_, _, stop| {
+                if done.get() {
+                    stop.store(true, Ordering::Release);
+                }
+            },
+            |owner, now| {
+                let was_idle = idle(&duties);
+                let exit = duties.turn(owner, now);
+                starts += u32::from(was_idle && !idle(&duties));
+                if published(&duties) == 1 && duties.open == Open::Opened {
+                    owed |= duties.capture.as_ref().unwrap().publish_due;
+                    done.set(now >= *reopened_at.get_or_insert(now) + 2 * VIEW_US);
+                }
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        assert!(log_open(storage), "the open ran again behind the Publish");
+        assert_eq!(
+            (starts, owed),
+            (1, false),
+            "the passes started, and whether the capture held a publication due behind the second settle"
+        );
+        assert_eq!(duties.observed().publication_due, Some(false));
+    });
+}
+
 /// A volume record whose layout maps another metadata prefix than the attached volume's stops the open before the
 /// set is built: no pass starts, no unit is written and the record names no checkpoint.
 #[test]
