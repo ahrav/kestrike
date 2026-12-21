@@ -3587,6 +3587,16 @@ fn an_empty_object_and_a_late_read_end_complete_in_order() {
     assert_eq!(kinds(&poll(&mut core, 0)), [(Kind::Complete, 1)]);
 }
 
+/// A copy of a core keeps its count of live GET records, so a twin history the copy runs is admitted against the same count. With one GET live the copy reads a count of one and passes the index check, which holds the count to the table's GET records.
+#[test]
+fn a_copy_of_a_core_with_a_live_get_keeps_its_count_of_live_gets() {
+    let mut core = core();
+    started(&mut core, &get(2, 4, 2), 2);
+    let copy = core.clone();
+    assert_eq!(copy.serve.live_gets(), 1);
+    copy.check_indexes();
+}
+
 /// A new GET at the last generation is refused CounterExhausted; a lower generation after a higher one was admitted drops.
 #[test]
 fn generations_end_in_counter_exhaustion_and_older_ones_drop() {
