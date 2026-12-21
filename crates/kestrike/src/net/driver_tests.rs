@@ -10,7 +10,7 @@ use std::sync::Arc;
 use crate::sim::round::{Act, Actor, afresh, round};
 use crate::storage::owner_fixture::{
     Device, Shape, SimControl, TestPlatform, arena, publish, sequence_storage_for_puts,
-    sequence_storage_with_body, set_clock, write_tokens,
+    sequence_storage_with_body, set_clock,
 };
 use crate::storage::seeded::SplitMix64;
 use crate::storage::store::Client as StoreClient;
@@ -3265,15 +3265,25 @@ const WIDE: Sizes = Sizes {
     ..SIZES
 };
 
+/// The writes the owner's device holds pending, read from the device's own commands: a write stays in reach however many events the device's bounded log has dropped since its submission. A completion that is posted and waits for its pick is no longer pending and is left out.
+fn pending_writes(scene: &Scene<'_, '_>) -> Vec<crate::storage::CommandToken> {
+    (scene.control.held().into_iter())
+        .filter(|command| {
+            !command.posted && matches!(command.operation, crate::storage::Operation::Write)
+        })
+        .map(|command| command.token)
+        .collect()
+}
+
 /// Holds every write the owner's device has pending, so no fill of the scene lands its bytes and no PUT publishes until [`release_writes`]. A write the device already delivered is no longer pending and takes no hold.
 fn hold_writes(scene: &Scene<'_, '_>) {
-    for token in write_tokens(&scene.control) {
+    for token in pending_writes(scene) {
         let _ = scene.control.try_hold(token);
     }
 }
 
 fn release_writes(scene: &Scene<'_, '_>) {
-    for token in write_tokens(&scene.control) {
+    for token in pending_writes(scene) {
         scene.control.release(token);
     }
 }
