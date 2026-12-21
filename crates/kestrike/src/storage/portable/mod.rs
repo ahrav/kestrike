@@ -14,6 +14,8 @@ mod contract_provider_tests;
 mod expiry;
 #[cfg(test)]
 mod expiry_tests;
+#[cfg(test)]
+pub(crate) mod outside_reader_tests;
 mod pair;
 #[cfg(test)]
 pub(crate) mod plant;

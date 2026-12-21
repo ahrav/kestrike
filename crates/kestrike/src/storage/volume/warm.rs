@@ -439,6 +439,9 @@ impl Converted {
 
 #[cfg(test)]
 thread_local! {
+    /// While the closure returns `true`, `read_step` keeps a finished read's load unstaged.
+    pub(super) static DEFER: std::cell::RefCell<Option<Box<dyn FnMut() -> bool>>> =
+        const { std::cell::RefCell::new(None) };
     /// Conversions this thread dispatches panic, for the containment tests.
     pub(super) static PANIC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Each `spread` this thread calls returns `None` for its first share, the result of a worker the OS refused to
@@ -1470,6 +1473,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             self.metadata.staged += 1;
         }
         if !reading.reader.done() {
+            return;
+        }
+        #[cfg(test)]
+        if DEFER.with(|defer| defer.borrow_mut().as_mut().is_some_and(|defers| defers())) {
             return;
         }
         let Some(reading) = self.metadata.reading.take() else {
