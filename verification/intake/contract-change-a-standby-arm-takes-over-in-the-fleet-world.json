@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-a-standby-arm-takes-over-in-the-fleet-world",
+  "kind": "contract-change",
+  "changed": "One clause of the invariant of a-standby-arm-takes-over-in-the-fleet-world. A standby's wait that ends on a stop request or on a role read that names the host owner still ends through one exit that parks nowhere, and the clause that it ends with no device connected now reads with no device connected by its fencer. The owner binary's stage attaches the volume's controller with its medium withheld ahead of the role read, and the contract decided for the joined binary is that across a standby's wait that controller stays attached and withheld and is sent no command, and that a takeover's connect installs its authority on it behind the takeover's acknowledged write. The wider reading of the old words, that the waiting process holds no attached controller, is not what the joined tree does; the narrower one, that the wait's fencer connected nothing, is what the record's cases hold, and it stands unchanged: the early-fencer control and the fault of a waiting role whose fencer had connected stay as they were. The staged controller's state across the wait is the invariant of a-staged-controller-stays-attached-and-uncommanded-across-a-standby-s-wait, which lands in the same change. Every other clause of the invariant and the record's tests and controls stand as they were.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "a-standby-arm-takes-over-in-the-fleet-world",
+    "reason": "The words no device connected could be read of the process, and the joined binary keeps a controller attached through the wait. The clause now names the party it was always tested against: each case of the record reads the connect of the fencer the branch built, and none stages a controller. The record's cases pass unchanged with the clause changed, and the staged controller's rule has its own cases and its own control, which fails where a command reaches the staged controller ahead of the takeover's acknowledged write."
+  }
+}

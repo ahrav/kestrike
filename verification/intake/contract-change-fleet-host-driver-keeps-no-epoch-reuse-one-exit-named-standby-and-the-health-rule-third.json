@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-fleet-host-driver-keeps-no-epoch-reuse-one-exit-named-standby-and-the-health-rule-third",
+  "kind": "contract-change",
+  "changed": "One clause of FP-HOST-04 in the invariant of fleet-host-driver-keeps-no-epoch-reuse-one-exit-named-standby-and-the-health-rule: every view period of a standby's wait ends Exit::Stopped with no device connected by its fencer, where it read with no device connected. The fleet's standby periods run over fencers whose connect has not run and over no staged controller, so what the fleet's cases hold is the fencer's side, and the clause says so. The rest of FP-HOST-04 stands: a wait whose fencer already holds a device ends Exit::Fault before its first period and fails the waiting-phase rule, under the plant WaitDevice (41). The contract decided for the joined owner binary is that the controller its stage attached stays attached with its medium withheld across a standby's wait and is sent no command; that state is the invariant of a-staged-controller-stays-attached-and-uncommanded-across-a-standby-s-wait, which lands in the same change. Every other clause and the record's tests and controls stand as they were.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "fleet-host-driver-keeps-no-epoch-reuse-one-exit-named-standby-and-the-health-rule",
+    "reason": "The words no device connected could be read of the process, and the joined binary keeps a controller attached through the wait. The clause now names the party the fleet's periods test: the fencer of each period, whose connect has not run. The plant WaitDevice (41) still fails the waiting-phase rule. The fleet histories pass with the clause changed as before it: 909 passed, 0 failed and 14 ignored of net::takeover_history_tests::fleet at the base, and 909 passed, 0 failed and 14 ignored at the change."
+  }
+}

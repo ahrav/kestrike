@@ -825,7 +825,8 @@ fn control_an_install_ahead_of_the_takeover_s_write_fails_the_staged_controller_
         &link,
         &mut |_, _, _| panic!("a wait the arm refused runs no view period"),
     );
-    assert_eq!(waited.rule(), Err(EARLY_COMMAND));
+    let violation = "a command reached the staged controller between the stage's check and the takeover's acknowledged write";
+    assert_eq!(waited.rule(), Err(violation));
     let connect = waited.connect.expect("the planted connect");
     let predecessor = (takeover_tests::c_host(), E, Some(restart_tests::host()));
     assert_eq!((waited.write(), connect.record), (None, predecessor));
