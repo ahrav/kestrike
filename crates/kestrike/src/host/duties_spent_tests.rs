@@ -852,6 +852,12 @@ struct Behind {
     /// the stop.
     fill: Option<Result<(), FillPublishError>>,
     invalidate: Option<Result<(), InvalidateError>>,
+    /// The INVALIDATE of object 9, an absent key that the mutation latch alone refuses, tried beside that of object
+    /// 1.
+    absent: Option<Result<(), InvalidateError>>,
+    /// The INVALIDATE of object 9 on the turn that resumed the tenure, ahead of every later adoption, which sets the
+    /// latch again; `None` for a tenure that never resumed.
+    absent_at_resume: Option<Result<(), InvalidateError>>,
     /// The GETs of objects 1 and 2, sent after those mutations.
     served: Vec<(u8, Fetched, Vec<u8>)>,
     /// Whether the capture's starts stood open, none refused for the rest of the tenure, on the turn that found the
@@ -870,9 +876,10 @@ const SETTLED: u64 = 4;
 
 /// One tenure over [`spent_volume`] under a capture policy with the time ceiling `time_ceiling_ns`, a roll cap and a
 /// request intake. On the turn that finds the open stopped it delivers the request `asked` names, sealed for the
-/// tenure the record names. [`SETTLED`] view periods later it reads the reason of the last resume, tries a FILL and
-/// an INVALIDATE and then GETs objects 1 and 2. It ends once those GETs ended and twelve view periods passed behind
-/// the stop.
+/// tenure the record names. On the turn that resumes the tenure it tries an INVALIDATE of object 9, an absent key
+/// that the mutation latch alone refuses. [`SETTLED`] view periods later it reads the reason of the last resume,
+/// tries a FILL, an INVALIDATE of object 1 and one of object 9, and then GETs objects 1 and 2. It ends once those
+/// GETs ended and twelve view periods passed behind the stop.
 fn behind_the_stop(time_ceiling_ns: u64, asked: Option<Asked>) -> Behind {
     use super::capture::{Pass, nanos};
     use super::transfer_tests::{bindings, key, sealed};
@@ -888,6 +895,7 @@ fn behind_the_stop(time_ceiling_ns: u64, asked: Option<Asked>) -> Behind {
         let (mutated, got, ended) = (Cell::new(false), Cell::new(false), Cell::new(false));
         let mut filling: Filling<'_> = None;
         let (mut fill, mut invalidate, mut at_stop) = (None, None, None);
+        let (mut absent, mut absent_at_resume) = (None, None);
         let mut resumed_ahead = None;
         let (mut drained, mut status, mut entry_spent) = (false, None, None);
         let (mut starts_open, mut due, mut passes) = (false, false, 0);
@@ -902,6 +910,11 @@ fn behind_the_stop(time_ceiling_ns: u64, asked: Option<Asked>) -> Behind {
             },
             |owner, now| {
                 let exit = duties.turn(owner, now);
+                if absent_at_resume.is_none() && super::roll_tests::resumed_reason().is_some() {
+                    let mut budget = WorkBudget::new(1 << 20);
+                    let refused = owner.invalidate(&object_key(9), 4, &mut budget);
+                    absent_at_resume = Some(refused.map(drop));
+                }
                 drained |= owner.draining().is_some();
                 if duties.open == Open::Stopped && stopped.get().is_none() {
                     stopped.set(Some((now, commits(&store))));
@@ -932,6 +945,8 @@ fn behind_the_stop(time_ceiling_ns: u64, asked: Option<Asked>) -> Behind {
                     let mut budget = WorkBudget::new(1 << 20);
                     let refused = owner.invalidate(&object_key(1), 4, &mut budget);
                     invalidate = Some(refused.map(drop));
+                    let refused = owner.invalidate(&object_key(9), 4, &mut budget);
+                    absent = Some(refused.map(drop));
                     mutated.set(true);
                 }
                 ended.set(got.get() && now >= at + 12 * VIEW_US);
@@ -953,6 +968,8 @@ fn behind_the_stop(time_ceiling_ns: u64, asked: Option<Asked>) -> Behind {
             writes: commits(&store) - commits_at_stop,
             fill,
             invalidate,
+            absent,
+            absent_at_resume,
             served: gets.into_inner().done,
             starts_open,
             due,
@@ -983,6 +1000,11 @@ fn assert_stands_stopped(behind: &Behind, case: &str) {
         Some(Err(InvalidateError::History)),
         "{case}"
     );
+    assert_eq!(
+        behind.absent,
+        Some(Err(InvalidateError::History)),
+        "{case}: the latch refuses the absent key's INVALIDATE"
+    );
     let hits = [
         (1, Fetched::Complete, replaced(1)),
         (2, Fetched::Complete, replaced(2)),
@@ -994,7 +1016,9 @@ fn assert_stands_stopped(behind: &Behind, case: &str) {
 /// Runs the planned request `asked` names behind a `Spent` stop and asserts that the ledger accepts it and that it
 /// resumes `cut` with no drain stage, ahead of the mutations: the record keeps its owner, its standby and `E`, the
 /// open ran once, and the tenure goes on serving hits and refusing mutations behind the resume. The capture's time
-/// trigger never falls due and its starts stay open, so the request resumes on the stopped open alone.
+/// trigger never falls due and its starts stay open, so the request resumes on the stopped open alone. The latch
+/// stands through the resume: the absent key's INVALIDATE on the resume's own turn refuses `History`, ahead of the
+/// next adopted completion, which sets the latch again.
 fn assert_resumes_cut(asked: Asked, case: &str) {
     use crate::failover::planned::Binding;
     use crate::failover::report::{ExitStatus, Resume};
@@ -1015,6 +1039,11 @@ fn assert_resumes_cut(asked: Asked, case: &str) {
         behind.resumed_ahead,
         Some(Resume::Cut),
         "{case}: resumed ahead of the mutations"
+    );
+    assert_eq!(
+        behind.absent_at_resume,
+        Some(Err(InvalidateError::History)),
+        "{case}: the latch stands through the resume"
     );
     assert_stands_stopped(&behind, case);
 }
