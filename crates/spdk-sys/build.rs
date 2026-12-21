@@ -42,9 +42,10 @@
 //! prefix and each linked archive to a file under it, as does each archive
 //! in that directory of a library the link takes by a bare name. The link
 //! searches that directory at every link, and the script reads it at its
-//! run alone: with the variable unset the build names the directory as a
-//! rerun input, so an entry made, removed or exchanged there reruns the
-//! script at the next build. The prefix
+//! run alone: with the variable unset the build names the install's prefix
+//! as a rerun input, so an entry made, removed or exchanged in that
+//! directory, in `share` or in the prefix itself reruns the script at the
+//! next build. The prefix
 //! is resolved once, ahead of the record's read: the record's file is
 //! resolved under it, with each link followed, and read only where the
 //! resolved file stands under the resolved prefix, the archives are staged
@@ -195,7 +196,8 @@ fn main() {
     // the record's directory and, since a directory the build's user may search and not list shows
     // Cargo its own time alone, the record in it; or, where the install holds no such directory,
     // `share` above it, so that a record created there later reruns the script. Cargo scans a named
-    // directory, with all it holds, at each build. The script names no directory above `share`: the
+    // directory, with all it holds, at each build. With the lane's measure stated the script names no
+    // directory above `share`: the
     // prefix holds the archives' directory, and a change of that directory would rerun the checks of
     // a warm build for an archive replaced by an older file. A record that keeps an older time is
     // read at the script's next rerun: one written in place and set back to its old time, and one
@@ -292,16 +294,22 @@ fn main() {
     let measured = env::var_os("SPDK_SYS_ARCHIVES");
     // Where the lane states no measure, no changed value reruns the script for a change of the
     // library directory, which the link searches at every link and the check above reads at this run
-    // alone. So the directory is named to Cargo there: its own time moves when an entry in it is made,
-    // removed or exchanged, whatever the entry's time, and the next build reruns the script. Where the
-    // lane states its measure the directory is not named, and an archive replaced by an older file
-    // reruns no check of a warm build until the measure changes.
+    // alone, nor for `share` or the record's directory switched to a tree of older files. So the
+    // prefix is named to Cargo there, which scans it whole, or the library directory for an install
+    // of another layout: a directory's own time moves when an entry in it is made, removed or
+    // exchanged, whatever the entry's time, and the next build reruns the script. Where the lane
+    // states its measure neither is named, and an archive replaced by an older file reruns no check
+    // of a warm build until the measure changes.
     if measured
         .as_ref()
         .and_then(|stated| stated.to_str())
         .is_none()
     {
-        println!("cargo::rerun-if-changed={}", libdir.display());
+        let prefix = record
+            .as_deref()
+            .and_then(|held| Path::new(held).ancestors().nth(2));
+        let whole = prefix.unwrap_or(libdir.as_path());
+        println!("cargo::rerun-if-changed={}", whole.display());
     }
     let installed = recorded.filter(|_| own).and_then(|recorded| {
         let archives = recorded.archives.as_bytes();
