@@ -416,9 +416,9 @@ pub struct Sources<'r, S: Store, L: WatermarkLog, R, K> {
 /// driver or table otherwise. A role or refusal that reaches no device step drops the connect closure uncalled.
 /// `clock` goes into the authority of the sequence's tenure, taken inside the sequence's unwind boundary on its
 /// success. An end whose sequence took no clock drops it inside an unwind boundary, behind the sequence's mapping
-/// of its refusal and ahead of the fencer's release. Two ends release first. A fencer that had connected at
-/// entry, which a waiting role and a single-reach sequence refuse, releases its device ahead of the clock's
-/// drop. And a success that takes no tenure, since its fencer kept a command or a closure the caller lent
+/// of its refusal and ahead of the fencer's release; the end of a fencer that had connected at entry, which a
+/// waiting role and a single-reach sequence refuse, is one of them. One end releases first: a success that
+/// takes no tenure, since its fencer kept a command or a closure the caller lent
 /// unwound as it dropped, releases first and drops the clock inside the authority it discards, behind the end
 /// that holds what the fencer released. Each
 /// release takes the closures the caller lent the fencer out of it and drops each once, with no call of it,
@@ -467,11 +467,11 @@ where
         plane,
         refusals,
     } = sources;
-    if matches!(role, Role::Restart | Role::Fresh) && reached.single().is_some() {
-        fencer = match deviceless(fencer, "a single-reach sequence") {
-            Ok(fencer) => fencer,
-            Err(ended) => return Recovery::Ended(discarded(clock, ended)),
-        };
+    if matches!(role, Role::Restart | Role::Fresh)
+        && reached.single().is_some()
+        && fencer.holds_device()
+    {
+        return Recovery::Ended(connected(fencer, clock, "a single-reach sequence"));
     }
     match role {
         Role::Restart => recovery.start(RecoveryKind::Restart, now_us),
@@ -558,26 +558,23 @@ where
         }),
         (Role::Retired, _) => Ok(Err((Exit::Retired, None))),
         (Role::Standby { .. } | Role::Unnamed, _) => {
-            return match deviceless(fencer, "a waiting role") {
-                Ok(fencer) => {
-                    // A waiting role ends through no exit. Where the clock it never used or the connector that
-                    // was never called unwinds as it drops, that unwind is the role's end, with nothing
-                    // connected. The clock drops ahead of the fencer's release, and the connector inside a
-                    // boundary of its own.
-                    let sour = soured(clock);
-                    let (device, burst) = released(fencer);
-                    match sour || burst {
-                        false => Recovery::Waits,
-                        true => Recovery::Ended(Box::new(Ended {
-                            exit: Exit::Rerun(Rerun::Unwound),
-                            device,
-                            refusal: None,
-                            cause: None,
-                            bumped: false,
-                        })),
-                    }
-                }
-                Err(ended) => Recovery::Ended(discarded(clock, ended)),
+            if fencer.holds_device() {
+                return Recovery::Ended(connected(fencer, clock, "a waiting role"));
+            }
+            // A waiting role ends through no exit. Where the clock it never used or the connector that was
+            // never called unwinds as it drops, that unwind is the role's end, with nothing connected. The
+            // clock drops ahead of the fencer's release, and the connector inside a boundary of its own.
+            let sour = soured(clock);
+            let (device, burst) = released(fencer);
+            return match sour || burst {
+                false => Recovery::Waits,
+                true => Recovery::Ended(Box::new(Ended {
+                    exit: Exit::Rerun(Rerun::Unwound),
+                    device,
+                    refusal: None,
+                    cause: None,
+                    bumped: false,
+                })),
             };
         }
     };
@@ -779,22 +776,22 @@ fn unwound<'a, D: Disk>(ended: Ended<'a, D>) -> Box<Ended<'a, D>> {
     })
 }
 
-/// A waiting role requires a deviceless fencer. If the fencer holds a device, `deviceless` returns the released
-/// device with [`Exit::Fault`], behind the guarded drop of the admission closure a single-reach fencer still
-/// holds (`released`): a drop that unwinds changes that exit to [`Rerun::Unwound`] and keeps the fault as the
-/// end's cause, and the device stands.
-fn deviceless<'a, P, D, C>(
+/// The end of a role that takes no connected fencer and was given one, a waiting role or a single-reach
+/// sequence: [`Exit::Fault`] with the device the fencer released. `unused`, the serving clock no sequence took,
+/// drops first inside its unwind boundary, and then the admission closure a single-reach fencer still holds
+/// (`released`), in the order of every end whose sequence took no clock. A drop of either that unwinds changes
+/// the exit to [`Rerun::Unwound`] and keeps the fault as the end's cause, and the device stands.
+fn connected<'a, P, D, C, U>(
     fencer: Fencer<'a, P, D, C>,
+    unused: U,
     taker: &str,
-) -> Result<Fencer<'a, P, D, C>, Box<Ended<'a, D>>>
+) -> Box<Ended<'a, D>>
 where
     P: Platform,
     D: Disk,
     C: Connect<D>,
 {
-    if !fencer.holds_device() {
-        return Ok(fencer);
-    }
+    let sour = soured(unused);
     let (device, burst) = released(fencer);
     let ended = Ended {
         exit: Exit::Fault(format!("{taker} took a fencer that had connected")),
@@ -803,10 +800,10 @@ where
         cause: None,
         bumped: false,
     };
-    Err(match burst {
+    match sour || burst {
         true => unwound(ended),
         false => Box::new(ended),
-    })
+    }
 }
 
 /// What a waiting host is told: the stop flag, the view period, the nominations its host agent sends and the time
@@ -922,8 +919,8 @@ pub struct Signals<'w, W, N, T> {
 /// period.
 ///
 /// `clock` goes into the authority of a takeover's tenure. A return with no tenure whose takeover took no clock
-/// drops it inside an unwind boundary ahead of the fencer's release. Two returns release first, as [`recover`]
-/// states for its ends: a fencer that held a device at entry releases it ahead of the clock's drop, and a
+/// drops it inside an unwind boundary ahead of the fencer's release, the return of a fencer that held a device
+/// at entry among them. One return releases first, as [`recover`] states for its ends: a
 /// takeover that succeeded and takes no tenure releases first and drops the clock inside the authority it
 /// discards. The closures the caller lent the fencer drop as [`recover`] states, each inside a boundary of its
 /// own: a drop of any of them that unwinds changes the exit of the end that holds what the fencer released to
@@ -947,7 +944,7 @@ pub fn stand_by<'a, P, D, C, S, L, R, W, N, T>(
     client: &mut Client<S, L>,
     local: &R,
     mut persist: impl FnMut(ReservationKey) -> Result<LocalRecord, AdmissionError>,
-    fencer: Fencer<'a, P, D, C>,
+    mut fencer: Fencer<'a, P, D, C>,
     clock: Box<dyn ServingClock>,
     signals: Signals<'_, W, N, T>,
 ) -> Result<Box<Tenure<'a, P, D>>, Box<Ended<'a, D>>>
@@ -962,12 +959,11 @@ where
     N: FnMut() -> Option<Revalidated>,
     T: FnMut() -> u64,
 {
-    // The fault's end holds the driver or the table the fencer released, so the clock no wait will use drops
-    // inside an unwind boundary ahead of the return.
-    let mut fencer = match deviceless(fencer, "a waiting role") {
-        Ok(fencer) => fencer,
-        Err(ended) => return Err(discarded(clock, ended)),
-    };
+    // A waiting role takes no connected fencer. The fault's end holds the driver or the table the fencer
+    // released, so the clock no wait will use drops inside an unwind boundary ahead of that release.
+    if fencer.holds_device() {
+        return Err(connected(fencer, clock, "a waiting role"));
+    }
     let Signals {
         stop,
         mut period,

@@ -2758,8 +2758,9 @@ fn lent_recovery(
 ///   read the parked refusal;
 /// - a restart that refuses its statement behind its connect, which consumed the connector, drops the clock and
 ///   then the admission, and its end keeps the class, the cause and the driver;
-/// - a restart given a fencer an earlier sequence connected drops the admission as its fencer releases the
-///   driver, ahead of the clock, and its end keeps the driver and takes the fault it read as its cause;
+/// - a restart given a fencer an earlier sequence connected drops the clock and then the admission, each ahead
+///   of its fencer's release of the driver, and its end keeps the driver and takes the fault it read as its
+///   cause;
 /// - a restart that reaches the boundary takes its tenure where the admission drops in quiet. Where that drop
 ///   unwinds it takes none: the end reads `Rerun(Unwound)` with the driver for the caller's stop, and the clock
 ///   drops with the authority the sequence built, behind the admission.
@@ -2788,7 +2789,7 @@ fn each_release_of_a_single_reach_fencer_keeps_its_end_beside_an_admission_whose
         ),
         (
             Releasing::Connected,
-            &[connector, admission, clock][..],
+            &[connector, clock, admission][..],
             (1, 0),
         ),
     ];
