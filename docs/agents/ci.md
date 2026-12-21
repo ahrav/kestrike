@@ -122,11 +122,13 @@ Pull requests and pushes to `main` run, in dependency order:
    tree: the library's; `net_unit`, which holds the tests of `net` but
    those of the test modules `crates/kestrike/src/net/mod.rs` declares
    above its `unit_test!` and those of `client` and `owner`, which define
-   their own; and `failover_unit`, which holds the tests of `host` and the
+   their own; and `failover_unit`, which holds the
    tests of `failover` but
    those of the seven test modules that define their own `unit_test!`, the
    Quint replays and the two modules of the `isa-aarch64` lane's tests,
-   which those lanes run in the library's target by name; and
+   which those lanes run in the library's target by name, and the tests of
+   `host`, whose `mod.rs` hands them to that target with no module that
+   defines its own; and
    `storage_unit`, which holds the tests of `storage` but those of the 35
    modules that define their own `unit_test!`: the SPDK hardware tests with
    the measurement cell and `warm_cycle`, which the hardware lane runs, and
@@ -165,8 +167,17 @@ Pull requests and pushes to `main` run, in dependency order:
    three trees and their lists, `CELL_UNIT` of
    `crates/kestrike-tools/src/selector/check.rs`, to the sources, to
    the registry's rows and to the names that
-   reach a test of them in the library's target, and holds the tree
-   `host` to `failover_unit`.
+   reach a test of them in the library's target. It holds `host` to
+   `failover_unit` by the rule it holds `failover` to it, with no keeper:
+   `crates/kestrike/src/host/mod.rs` hands its tests to that target by one
+   `unit_test!` ahead of its module declarations, no file of `host` defines
+   one of its own, and a test of `host` that a lane, a registry row, a
+   hardware profile or the inventory places in the library's target is
+   refused; a path of `host` at any depth, a filter among them, on a line
+   of `scripts/rust-lane.sh` outside the line's comment or in a string of
+   the keyops driver counts as one a lane places there; on such a line of
+   the script a documentation case's filter behind `--doc` and a counted
+   entry of the lane's list of documentation cases are read as none.
    `crates/kestrike/src/lib.rs` states how, and the case
    `rust_lane_text::each_unit_test_of_the_kestrike_builds_in_exactly_one_target`
    of `crates/kestrike-tools/tests/rust_lane_text.rs` refuses a group of
@@ -5906,8 +5917,10 @@ one at a time, each in
 a build step of its own, and on two Cargo workers it holds each step's
 largest process to `COMPILER_PEAK_MIB` of `scripts/rust-lane.sh`, 11 GiB,
 one gibibyte under the maximum: a step above the bound fails the lane with
-its figure while its compiler still fits a runner, and the lane's summary
-states each step's figure in every run. In a run of the lane on 2026-12-03 on
+its figure while its compiler still fits a runner. The lane's summary
+states the steps' figures in the lane's order; on two Cargo workers it ends
+at the first figure above the bound, in a red line, and states no figure of
+a step behind that one. In a run of the lane on 2026-12-03 on
 an aarch64 host (Neoverse V2, 16 CPUs), on two workers from an empty target
 directory, in a cgroup with a 12 GiB memory maximum, no swap and a four-CPU
 quota, the three steps the lane then had read 5.05 GiB for the worker's
