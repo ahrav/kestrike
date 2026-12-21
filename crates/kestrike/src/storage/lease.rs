@@ -1574,6 +1574,13 @@ pub(super) fn mark_write_failed<P: Platform>(storage: &Storage<P>, id: Allocatio
     word::fail_write(slot_word);
 }
 
+pub(super) fn write_failed<P: Platform>(storage: &Storage<P>, id: AllocationId) -> bool {
+    let word = storage.pool().records()[id.slot().0]
+        .ident
+        .load(Ordering::Relaxed);
+    word & word::WRITE_FAILED != 0
+}
+
 /// One right on `id` that a registered lookup reserved under [`Credit::Read`],
 /// owned until a volume read's record takes it over. Dropping the guard
 /// releases the right with [`release_right`], so a read refused after its
