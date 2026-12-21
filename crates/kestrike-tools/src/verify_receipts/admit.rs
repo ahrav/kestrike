@@ -12,6 +12,7 @@ use regex::Regex;
 
 use super::catalog::{Catalog, WorkflowJob, workflow_jobs};
 use super::census::census_judgment;
+use super::checker::QUINT_DECLARATION;
 use super::contract::contract_command;
 use super::evidence;
 use super::fault::Fault;
@@ -19,7 +20,7 @@ use super::histories::history_names;
 use super::intake::{Lookups, intake_judgment};
 use super::models::Models;
 use super::quint_cases::Runner;
-use super::quint_declaration::{QUINT_DECLARATION, QuintDeclaration};
+use super::quint_declaration::QuintDeclaration;
 use super::ratchet::ratchet_judgment;
 use super::records::records_of;
 use super::register::strict_json;
@@ -298,20 +299,21 @@ pub(crate) fn quint_gates(declared: &Value) -> Result<Object, Fault> {
 ///
 /// # Errors
 ///
-/// `quint_blocks` returns the crash of an unreadable declaration and the faults of [`blocks`].
+/// `quint_blocks` returns the crash of an unreadable declaration and the faults of
+/// [`record_gates`].
 pub(crate) fn quint_blocks(top: &Path, catalog: &Value) -> Result<Object, Fault> {
-    blocks(&read_json(&path(top, QUINT_DECLARATION))?, catalog)
+    record_gates(&read_json(&path(top, QUINT_DECLARATION))?, catalog)
 }
 
-/// `blocks` is the mapping of [`quint_blocks`] over the Quint declaration `declared`.
+/// `record_gates` is the mapping of [`quint_blocks`] over the Quint declaration `declared`.
 ///
 /// # Errors
 ///
-/// `blocks` returns the fault of [`quint_gates`]. It returns a `KeyError` fault for a catalog,
-/// a record or a control of a Quint record that lacks a member it reads, and a `TypeError`
-/// fault for one that is no object, and for `records`, or the `tests` or `controls` of a Quint
-/// record, that are neither a list, an empty object nor the empty text.
-fn blocks(declared: &Value, catalog: &Value) -> Result<Object, Fault> {
+/// `record_gates` returns the fault of [`quint_gates`]. It returns a `KeyError` fault for a
+/// catalog, a record or a control of a Quint record that lacks a member it reads, and a
+/// `TypeError` fault for one that is no object, and for `records`, or the `tests` or `controls`
+/// of a Quint record, that are neither a list, an empty object nor the empty text.
+fn record_gates(declared: &Value, catalog: &Value) -> Result<Object, Fault> {
     let blocked = quint_gates(declared)?;
     let mut result = Object::new();
     for record in super::values::items(member(catalog, "records")?, "records")? {
@@ -463,9 +465,9 @@ fn action_trims(here: char) -> bool {
 /// gate withholds while [`quint_shards_uploaded`] answers false for the workflow's
 /// `evidence-quint` upload, and no id once it answers true. Under either answer it holds the
 /// `blocked` mapping of `declaration`, the parse that the catalog's lookup also takes, to
-/// [`quint_gates`]: through [`blocks`] where the upload answers false, and over a declaration
-/// the checkout holds where it answers true, so a checkout with no declaration names no id
-/// under an upload that lists the directory.
+/// [`quint_gates`]: through [`record_gates`] where the upload answers false, and over a
+/// declaration the checkout holds where it answers true, so a checkout with no declaration
+/// names no id under an upload that lists the directory.
 ///
 /// # Errors
 ///
@@ -474,7 +476,7 @@ fn action_trims(here: char) -> bool {
 /// whose open fails with another error than an absent file's or that gives no value once
 /// opened, and the fault of [`quint_gates`]. Where the upload answers false, it propagates the
 /// fault of [`records_of`], the crash of [`QuintDeclaration::value`], that of an absent
-/// declaration among them, and the faults of [`blocks`].
+/// declaration among them, and the faults of [`record_gates`].
 pub(super) fn saved_join_only(
     top: &Path,
     declaration: &QuintDeclaration<'_>,
@@ -495,7 +497,7 @@ pub(super) fn saved_join_only(
         .collect();
     let mut only = Object::new();
     only.insert("records", Value::Array(records.clone()));
-    let blocked = blocks(declaration.value()?, &Value::Object(only))?;
+    let blocked = record_gates(declaration.value()?, &Value::Object(only))?;
     let mut ids: Vec<Text> = records
         .iter()
         .map(|record| super::values::said(member(record, "id").unwrap_or(&Value::Null)))

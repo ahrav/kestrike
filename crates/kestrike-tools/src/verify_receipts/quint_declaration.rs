@@ -3,19 +3,33 @@
 //! every later call takes that parse or that failure. So the catalog's lookup of the names a
 //! Quint record may cite and the admission's check of the `blocked` mapping judge one version
 //! of the file, whatever stands at its path by the time of the second. The parse is the Quint
-//! judge's, which refuses an object that repeats a member.
+//! judge's, which refuses an object that repeats a member. The pointer rule and
+//! [`super::admit::quint_blocks`] read the file themselves, apart from this parse.
 
 use std::cell::OnceCell;
 use std::fs::File;
 use std::path::Path;
 
+use super::checker::QUINT_DECLARATION;
 use super::fault::Fault;
 use super::shared::{Crash, NUMBER_BYTES, READ_LIMIT, read_opened, spelled, unopened};
-use crate::json::{self, Value};
+use crate::json::{self, UniqueError, Value};
 use crate::ownership::ignored;
 
-/// The declaration's path below a checkout's top.
-pub(super) const QUINT_DECLARATION: &str = "verification/quint/expected.json";
+/// `refused` is the parser's refusal on one line: each control character of its text stands
+/// as its escape. The name of a repeated member is the file's own text and can hold a line
+/// feed, and the crash that names it is one line of a command's standard error.
+fn refused(refusal: UniqueError) -> String {
+    let mut line = String::new();
+    for here in refusal.to_string().chars() {
+        if here.is_control() {
+            line.extend(here.escape_default());
+        } else {
+            line.push(here);
+        }
+    }
+    line
+}
 
 /// A read that gave no declaration: the crash that says why, and whether the open found no
 /// file at the path.
@@ -40,9 +54,9 @@ impl<'a> QuintDeclaration<'a> {
 
     /// `read` is the one read of the file: the first call opens the path with its links
     /// followed, reads it under the limits of [`super::shared::read_json`] and parses it with
-    /// [`json::try_parse_unique`], the parser the Quint judge reads the declaration with. A
-    /// path that is absent by [`ignored`], the errors for which a status of the path finds no
-    /// file, is an absent declaration.
+    /// [`json::try_parse_unique`], the parser the Quint judge reads the declaration with, whose
+    /// refusal [`refused`] writes. A path that is absent by [`ignored`], the errors for which a
+    /// status of the path finds no file, is an absent declaration.
     fn read(&self) -> &Result<Value, Unparsed> {
         self.read.get_or_init(|| {
             let path = spelled(&self.top.join(QUINT_DECLARATION));
@@ -50,7 +64,7 @@ impl<'a> QuintDeclaration<'a> {
                 crash: unopened(&path, &error),
                 absent: ignored(&error),
             })?;
-            let parse = json::try_parse_unique;
+            let parse = |text: &str| json::try_parse_unique(text).map(|read| read.map_err(refused));
             read_opened(file, &path, READ_LIMIT, NUMBER_BYTES, parse).map_err(|crash| Unparsed {
                 crash,
                 absent: false,
@@ -64,7 +78,8 @@ impl<'a> QuintDeclaration<'a> {
     ///
     /// `value` returns each crash of [`super::shared::read_json`], `unreadable <path>:
     /// <reason>`, that of a failed open of an absent file among them, with the reason
-    /// `repeated member <name>` for an object that repeats a member.
+    /// `repeated member <name>` for an object that repeats a member, the name's control
+    /// characters as their escapes.
     pub(super) fn value(&self) -> Result<&Value, Fault> {
         let read = self.read().as_ref();
         read.map_err(|unparsed| unparsed.crash.clone().into())
