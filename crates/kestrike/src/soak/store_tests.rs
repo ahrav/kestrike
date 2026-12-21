@@ -4311,8 +4311,9 @@ fn a_reset_over_a_store_with_no_shard_record_refuses_a_plan_that_removes_a_stagi
 /// `Unknown`, so the open refuses the store. The watermark beside the entry loads and holds no mark, and the
 /// reset's order removes the entry ahead of the local records. The reset refuses the plan with nothing
 /// removed. The open over the shard record's entry creates the first page ahead of its refused create of
-/// the shard, so that page stands beside the entry when the reset looks. An empty staging entry of the shard
-/// record is one the sweep removes: it guards nothing, and a reset over it completes.
+/// the shard, so that page stands beside the entry when the reset looks. A staging entry the sweep removes
+/// guards nothing: over an empty one of the shard record and a whole staged first page, with no page
+/// standing, the reset completes.
 #[test]
 fn a_reset_refuses_a_plan_that_removes_a_kept_staging_entry_of_a_record_the_first_run_creates() {
     let rows = [
@@ -4333,8 +4334,13 @@ fn a_reset_refuses_a_plan_that_removes_a_kept_staging_entry_of_a_record_the_firs
     let store = state.join(STORE_DIR);
     fs::write(state.join("authority"), b"a local record").unwrap();
     staged(&store.join("shard-1.tmp"), b"");
+    staged(&store.join("page-1-0.tmp"), &empty_first_page());
     let ended = emptied(&mut lock, &[]);
-    assert_eq!(ended, Ok(3), "the reset goes on over an empty entry");
+    assert_eq!(
+        ended,
+        Ok(4),
+        "the reset goes on over entries the sweep removes"
+    );
     assert_eq!(names(&store), [""; 0]);
     drop(lock);
     remove(&state);
@@ -4489,12 +4495,17 @@ fn the_reset_s_look_judges_a_staging_entry_of_the_watermark_as_the_sweep_of_an_o
 /// entry under a spelling with the Kelvin sign and, as the look is reached, links the exact staging name to
 /// that entry's file, so the name resolves to a listed file that the listing holds under the other spelling
 /// alone. The reset reaches no removal and every entry stands. Where the staging name links nothing the entry
-/// under the other spelling guards nothing, and the reset completes.
+/// under the other spelling guards nothing, and the reset completes. The watermark is an unmarked one of
+/// format 3, whose next open converts it through the staging name. No open is run: on this directory the
+/// open finds no entry under the staging name, so the case holds the look and not the open's refusal.
 #[test]
 fn a_reset_refuses_a_plan_where_the_watermark_s_staging_name_resolves_to_no_entry_listed_under_it()
 {
-    let (state, mut lock) = shardless("reset-plan-alias");
+    let state = state("reset-plan-alias");
+    let mut lock = lock(&state);
+    drop(store_dir(&lock).unwrap());
     let store = state.join(STORE_DIR);
+    staged(&store.join("watermark"), &unmarked_format_3());
     fs::write(state.join("authority"), b"a local record").unwrap();
     let alias = "watermar\u{212a}.tmp";
     staged(&store.join(alias), b"a cut watermark");

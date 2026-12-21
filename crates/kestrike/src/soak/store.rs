@@ -1791,7 +1791,9 @@ fn unguarded(
             }
             "it is no empty page at its first version".to_owned()
         }
-        Err(error) => format!("the store does not load it: {error}"),
+        Err(error) => {
+            format!("the store does not open it for writing or does not load it: {error}")
+        }
     };
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     Err(format!(
