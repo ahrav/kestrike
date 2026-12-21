@@ -30,8 +30,9 @@
 //! - STOPS-BEFORE-IT-JUDGES: each run stops and detaches its controller and only then gives its verdict. A stop
 //!   that stays unproven says so, and the run then waits as a kill run waits, with the controller and the
 //!   registration it holds: the controller may still write the arena, so the process keeps both until it is
-//!   ended from outside. Only where that wait returns, as a scripted one does, does the run hand both back to
-//!   its caller.
+//!   ended from outside. On a host with no IOMMU nothing bounds that controller's writes once the process has
+//!   ended, so there the waiting process is not killed: the host is contained first, and the `held` line says so.
+//!   Only where that wait returns, as a scripted one does, does the run hand both back to its caller.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -254,11 +255,13 @@ pub(super) fn withheld<'a, 'l, N: Native>(
             ));
             counted(console);
             // The controller may still write the arena, so the process keeps what it holds and waits: its end
-            // here would give that memory back under a controller whose stop is unproven.
+            // here would give that memory back under a controller whose stop is unproven. A stop run registers
+            // its arena on a host with no IOMMU as well, where the process's end bounds no write of the
+            // controller, so the line names the host's containment ahead of any kill.
             let (at, pid) = (console.ms(), std::process::id());
             console.say(format!(
                 "non-holder held: at-ms {at} pid {pid} the stop stayed unproven; this process keeps the controller \
-                 and its memory and waits"
+                 and its memory and waits; on a host with no IOMMU do not kill it: contain the host first"
             ));
             park();
             return Err(Box::new(Unstopped { held, registration }));
@@ -494,7 +497,7 @@ fn parked() {
 /// which the case writes where they are absent and refuses where they are another entry's. Every line goes to
 /// standard error as it is formed, and the case judges behind the detach, where a line whose write failed fails
 /// it as well. A stop that stays unproven gives no verdict: the case then waits with its controller, as a kill
-/// run waits.
+/// run waits, and on a host with no IOMMU that process is not killed before the host is contained.
 ///
 /// The volume is the holder's Multi-Attach io2 volume, attached to this host as well and bound as a disposable
 /// test binding; `register` needs the binding's state directory outside `/run`. A withheld run writes nothing to
@@ -574,11 +577,12 @@ fn the_non_holder_hands_the_library_no_command_its_run_does_not_name() {
         arena.release(),
         Ok(crate::storage::Released::Complete)
     ));
+    // The verdict first: where lines were dropped, its panic is the one place that says why the run failed.
+    if let Err(why) = judged {
+        panic!("{why}");
+    }
     assert_eq!(
         dropped, 0,
         "lines of the run were not written to standard error"
     );
-    if let Err(why) = judged {
-        panic!("{why}");
-    }
 }

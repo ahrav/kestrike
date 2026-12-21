@@ -670,9 +670,10 @@ fn identity<N: Native>(
 }
 
 /// The holder's run over `station`: the production attach under the state directory's records, which `metadata`
-/// confirms, the gate, `bound` of checked reads and writes with the lines of each second, the last Report, and
-/// then the driver's proven stop, the registration's undo and the detach. The summary comes back behind the
-/// detach, so the caller judges with no controller attached.
+/// confirms, with the device entry of the lock's mappings as the binding it expects (`SpdkDisk::attach_mapped`),
+/// so it admits that entry and no other; then the gate, `bound` of checked reads and writes with the lines of
+/// each second, the last Report, and then the driver's proven stop, the registration's undo and the detach. The
+/// summary comes back behind the detach, so the caller judges with no controller attached.
 ///
 /// # Panics
 ///
@@ -869,11 +870,12 @@ fn the_holder_keeps_checked_reads_and_writes_in_flight_and_prints_its_reservatio
         arena.release(),
         Ok(crate::storage::Released::Complete)
     ));
+    // The judgement first: where lines were dropped, its panic is the one place that says why the run failed.
+    if let Err(why) = summary.judged() {
+        panic!("{why}");
+    }
     assert_eq!(
         dropped, 0,
         "lines of the run were not written to standard error"
     );
-    if let Err(why) = summary.judged() {
-        panic!("{why}");
-    }
 }

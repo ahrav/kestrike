@@ -454,9 +454,10 @@ fn a_barred_command_is_refused_at_the_seam_and_fails_the_run_behind_its_detach()
 }
 
 /// STOPS-BEFORE-IT-JUDGES: a stop that stays unproven says so with its cause and gives no verdict. It then says
-/// that the process keeps the controller and its memory, and waits with both: at the wait the controller is
-/// attached and nothing was detached. Only where the wait returns, as a scripted one does, does the run hand
-/// back what it held with the registration, which still counts the controller's lease.
+/// that the process keeps the controller and its memory, and that on a host with no IOMMU the process is not
+/// killed before the host is contained, and waits with both: at the wait the controller is attached and nothing
+/// was detached. Only where the wait returns, as a scripted one does, does the run hand back what it held with
+/// the registration, which still counts the controller's lease.
 #[test]
 fn a_stop_that_stays_unproven_says_its_cause_and_waits_with_its_custody() {
     let bdf = "0000:d1:17.0";
@@ -504,7 +505,7 @@ fn a_stop_that_stays_unproven_says_its_cause_and_waits_with_its_custody() {
             &zero_counts(500, 11),
             &format!(
                 "non-holder held: at-ms 600 pid {} the stop stayed unproven; this process keeps the controller \
-                 and its memory and waits",
+                 and its memory and waits; on a host with no IOMMU do not kill it: contain the host first",
                 std::process::id()
             ),
         ]
