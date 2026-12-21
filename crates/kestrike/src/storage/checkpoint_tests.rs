@@ -5009,6 +5009,122 @@ fn a_slot_reread_is_issued_while_a_suffix_reread_ahead_of_it_waits_for_a_window(
     assert_eq!(suffix_first, slot_first);
 }
 
+#[test]
+fn a_second_read_of_a_suffix_taken_one_block_a_read_confirms_its_hole_and_no_third_read_follows() {
+    let count = 41 * 4;
+    let entries = entries(count);
+    let mut limits = load_limits(count);
+    limits.slot_count = 2 * count + 1200;
+    (limits.payload_end, limits.n_max) = (8 * limits.slot_count as u64, limits.slot_count);
+    let fresh = (1000..1080).map(|serial| suffix_entry(serial, count, 5, 0, &limits));
+    let levels = vec![fresh.map(Record::Insert).collect::<Vec<_>>()];
+    let (_, _, whole, _) = suffix_image(&entries, &levels, (&[], true));
+    let hole = whole[0].end - 1;
+    let (layout, ck, ancestry, bytes) = suffix_image(&entries, &levels, (&[hole], true));
+    let delta = (layout.units - crate::storage::recovery::delta::blocks(&layout)) * IO_UNIT as u64;
+    let read = |range: DeviceRange| bytes[range.start() as usize..range.end() as usize].to_vec();
+    let mut reader = suffix_reader(&layout, (ck, &ancestry), limits, routing(4));
+    let (mut seen, mut second, mut singles) = (Vec::new(), None, 0);
+    loop {
+        let reads: Vec<DeviceRange> = std::iter::from_fn(|| reader.next_read()).collect();
+        let jobs: Vec<_> = std::iter::from_fn(|| reader.decode().work()).collect();
+        if reads.is_empty() && jobs.is_empty() {
+            break;
+        }
+        for range in reads {
+            let again = range.start() >= delta && seen.contains(&range);
+            seen.push(range);
+            if again {
+                assert_eq!(second, None, "a third read of the suffix: {range:?}");
+                assert!(reader.split(range), "the second read spans several blocks");
+                second = Some(range);
+                continue;
+            }
+            singles += usize::from(reader.split_issue(range));
+            if let Some(job) = reader.completed(range, read(range)) {
+                reader.decode().landed(run(job));
+            }
+        }
+        for job in jobs {
+            reader.decode().landed(run(job));
+        }
+    }
+    let second = second.expect("the replay requests the read that held the hole again");
+    let at = delta + hole * IO_UNIT as u64;
+    assert!(
+        second.start() < at && at < second.end(),
+        "the hole stands behind its read's first block"
+    );
+    assert_eq!(
+        singles,
+        second.byte_len() as usize / IO_UNIT,
+        "one read a block"
+    );
+    assert!(
+        reader.done(),
+        "the one-block reads confirm the hole as the read they replace"
+    );
+    let load = reader.finish().expect("no helper failed");
+    let tails: Vec<u64> = load.suffix.tails.iter().map(|tail| tail.lsn).collect();
+    assert_eq!(
+        (&tails[..], &load.suffix.unread[..]),
+        (&[hole][..], &[][..])
+    );
+    assert!(load.suffix.installable() && load.damage.is_none());
+}
+
+#[test]
+fn a_second_read_of_a_slot_window_taken_one_unit_a_read_confirms_its_failed_unit_and_no_third_read_follows()
+ {
+    let (entries, mut bytes, mut reader, issued) = four_window_reader();
+    let window = issued[1];
+    let place = 3;
+    let unit = (window.start() - issued[0].start()) as usize / IO_UNIT + place;
+    bytes[window.start() as usize + (place + 1) * IO_UNIT - 1] ^= 1;
+    let (mut seen, mut second, mut singles) = (Vec::new(), None, 0);
+    let mut outstanding: std::collections::VecDeque<DeviceRange> = issued.iter().copied().collect();
+    loop {
+        outstanding.extend(std::iter::from_fn(|| reader.next_read()));
+        let Some(range) = outstanding.pop_front() else {
+            break;
+        };
+        let again = seen.contains(&range);
+        seen.push(range);
+        if again {
+            assert_eq!(second, None, "a third read of the slot: {range:?}");
+            assert!(reader.split(range), "the second read spans several units");
+            second = Some(range);
+            continue;
+        }
+        singles += usize::from(reader.split_issue(range));
+        let at = range.start() as usize;
+        reader.complete(range, &bytes[at..at + range.byte_len() as usize]);
+    }
+    assert_eq!(
+        second,
+        Some(window),
+        "the decode requests the window's read again"
+    );
+    assert_eq!(
+        singles,
+        window.byte_len() as usize / IO_UNIT,
+        "one read a unit"
+    );
+    assert!(
+        reader.done(),
+        "the one-unit reads confirm the unit as the read they replace"
+    );
+    let (damage, load) = damaged(reader.load());
+    assert_eq!(
+        (&damage.failed[..], &damage.unread[..]),
+        (&[unit as u32][..], &[][..])
+    );
+    assert_eq!(
+        canon(load),
+        GuardedLoad::Warm(canonical(outside(&entries, unit)))
+    );
+}
+
 /// A matching capture number identifies a pass only within its shard and session.
 #[test]
 fn a_publish_under_the_same_counters_proof_of_another_tenure_refuses() {
