@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 29 |
+| Revision | 30 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host, a hardware lane's host included. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). Excludes a bind of kind `nvme` or `hdd`, which takes those options, the ENI's own conditions, which the tool's help text states, and a release. |
@@ -464,8 +464,30 @@ echo "controller: $ctrl namespace: $ns address: $bdf driver: $(readlink /sys/bus
   stop is asked of a confirmed
   holder alone. A
   line that starts `device confirmed: ` shows a process that holds a device of the namespace, by its device
-  number. Stop that process by the procedure of the service it belongs
-  to, or wait for it to end, then run this step again from its start. A holder that looks idle is no exception:
+  number. That is the holder when the script read the entry.
+  For a line routed from the complete capture above, read the time printed by `date -u` on its first line.
+  The ordinary command below records no start time. For an ordinary run, record the output of `date -u`
+  separately with this step's evidence immediately before running the command.
+  Use the time from the run that printed the line. Without a readable time from before that scan,
+  leave the process alone and the bind blocked: for a confirmed `maps` line follow "Where it cannot" below; otherwise repeat this step with a pre-scan time and use the new headings and lines.
+  Immediately before acting, as root in the same shell, re-read the entry on the `device confirmed: ` line:
+  `LC_ALL=C stat -L -c '%F %t:%T' /proc/PID/task/TID/fd/N` for a descriptor, or
+  `LC_ALL=C stat -L -c '%F %t:%T' /proc/PID/map_files/<range>` for a mapping.
+  Use the numbers from the printed entry. Require the same type and number as on the line, together in the second heading.
+  For a `maps` line confirmed by the mapping read below, re-read that `map_files` entry against the type
+  and number from its confirming read, not the pathname in `maps`. If this read does not give a listed pair,
+  follow "Where it cannot" below instead of the retry here.
+  Read `TZ=UTC0 ps -o pid,user,lstart,args -p PID` for the PID immediately after `/proc/`.
+  Compare the start in that PID's row with this run's `date -u` in UTC.
+  Require a process start strictly before the recorded pre-scan time.
+  If the entry or that PID's row is missing, either read fails, the type or number differs,
+  the times are equal or their clocks or precision do not establish the order, or the process started later,
+  leave the process alone and keep the bind blocked: for a confirmed `maps` line follow "Where it cannot" below; otherwise repeat this step from its start.
+  If the matching holder's service cannot be identified, leave the process running, keep the bind blocked
+  and escalate to `{escalation_owner}` with the line and the reads.
+  The PID alone is not authority to signal a process. Stop that process by the procedure of the service it belongs to
+  only where the entry matches, the process predates this scan and you can identify its service, or wait for it to end;
+  then run this step again from its start. A holder that looks idle is no exception:
   what a miss costs falls on writes the holder has already made. A holder that cannot be stopped: escalate to
   `{escalation_owner}`. A `kestrike-client` process is stopped by no part of this step: a hosted client
   is read by the client branch of step 3's Deviation.
