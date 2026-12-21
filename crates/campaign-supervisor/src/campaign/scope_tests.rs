@@ -29,3 +29,27 @@ fn a_scoped_command_ends_in_the_class_of_its_run() {
         assert_eq!(ended("sweep", status).unwrap_err().exit(), Supervisor::Held);
     }
 }
+
+/// A scoped run's exit 1 is held with the two ways to name a cgroup root
+/// beside its status, since `systemd-run` exits 1 where it starts no
+/// scope and prints the service manager's reason alone. Another held end
+/// keeps the plain text. A message of the status alone, as the exit 4
+/// has, fails here.
+#[test]
+fn an_exit_1_of_a_scoped_run_names_the_ways_to_give_a_cgroup_root() {
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::ExitStatus;
+
+    let held = |code: i32| {
+        ended("sweep", ExitStatus::from_raw(code << 8))
+            .unwrap_err()
+            .to_string()
+    };
+    let unscoped = held(1);
+    for word in ["exit status: 1", "--cgroup-root", "CAMPAIGN_CGROUP_ROOT"] {
+        assert!(unscoped.contains(word), "{unscoped}");
+    }
+    let other = held(4);
+    assert!(other.contains("exit status: 4"), "{other}");
+    assert!(!other.contains("--cgroup-root"), "{other}");
+}
