@@ -935,6 +935,32 @@ fn a_start_names_the_constant_of_the_scope_its_path_names() {
                  {}\n\nimpl Runner {\n    fn other() {\n        const NAME: &str = \"git\";\n    }\n}\n\nfn \
                  run() {\n    Command::new(Runner::NAME);\n}\n";
     assert_eq!(launched(named), ["    Command::new(Runner::NAME);"]);
+    // Only a member that the reader has established takes a finding away. A block of another
+    // type of the same name, a value that is another constant's, and a module that a `self`
+    // in a `use` brings under the name of a module of the source: each start is the
+    // interpreter's.
+    let spelled = "trait Tool {\n    const NAME: &'static str = \"python3\";\n}\n\nmod other {\n    impl \
+                   Runner {\n        const NAME: &str = \"git\";\n    }\n}\n\nimpl Tool for Runner {\n    fn \
+                   run() {\n        Command::new(Self::NAME);\n    }\n}\n";
+    assert_eq!(launched(spelled), ["        Command::new(Self::NAME);"]);
+    let unread = "mod fixture {\n    pub const PROGRAM: &str = \"python3\";\n}\n\nmod vcs {\n    pub \
+                  const PROGRAM: &str = super::fixture::PROGRAM;\n}\n\nfn run() {\n    \
+                  Command::new(vcs::PROGRAM);\n}\n";
+    assert_eq!(launched(unread), ["    Command::new(vcs::PROGRAM);"]);
+    let grouped = "mod fixture {\n    pub mod tool {\n        pub const PROGRAM: &str = \
+                   \"python3\";\n    }\n}\n\nmod tool {\n    pub const PROGRAM: &str = \"git\";\n}\n\nfn run() \
+                   {\n    use crate::fixture::tool::{self};\n    Command::new(tool::PROGRAM);\n}\n";
+    assert_eq!(launched(grouped), ["    Command::new(tool::PROGRAM);"]);
+    // A bare name means a constant of a block around the start. The constant of another
+    // function's body and the constant of the `impl` block itself are none, so the argument of
+    // `second` and of `run` has no place.
+    let another = "mod fixture {\n    pub const NAME: &str = \"python3\";\n}\n\nfn first() {\n    const \
+                   NAME: &str = \"git\";\n}\n\nfn second(NAME: &str) {\n    Command::new(NAME);\n}\n";
+    assert_eq!(launched(another), ["    Command::new(NAME);"]);
+    let associated = "mod fixture {\n    pub const NAME: &str = \"python3\";\n}\n\nimpl Runner {\n    \
+                      const NAME: &'static str = \"git\";\n\n    fn run(NAME: &str) {\n        \
+                      Command::new(NAME);\n    }\n}\n";
+    assert_eq!(launched(associated), ["        Command::new(NAME);"]);
 }
 
 /// A fault shows a line within a bound and counts the bytes it leaves out. The line holds 31
