@@ -69,18 +69,23 @@ pub enum ConfigError {
     Format(u32),
     /// The named field's value is outside its type; the second text states what the loader accepts there.
     Value(&'static str, &'static str),
-    Directory(DirectoryError),
-    /// The directory lists another zone than the configuration.
+    /// The directory file failed this check; the path is the one the configuration's `directory` names.
+    Directory(PathBuf, DirectoryError),
+    /// The directory at `file`, the path the configuration's `directory` names, lists another zone than the
+    /// configuration.
     DirectoryZone {
         config: Zone,
         directory: Zone,
+        file: PathBuf,
     },
     /// The check of `ZoneConfig::validate` that failed, with its sentence (`refused::zone`): what the check
     /// compared, by the fields of the configuration file.
     Zone(ConfigRefusal, String),
-    StatusKey(FileError),
-    /// The status key file holds something other than 64 lowercase hexadecimal digits and an optional newline.
-    StatusKeyDigits,
+    /// The status key file failed this check; the path is the one the configuration's `status_key` names.
+    StatusKey(PathBuf, FileError),
+    /// The status key file at this path holds something other than 64 lowercase hexadecimal digits and an optional
+    /// newline.
+    StatusKeyDigits(PathBuf),
 }
 
 impl fmt::Display for ConfigError {
@@ -97,19 +102,39 @@ impl fmt::Display for ConfigError {
                     "configuration field {field:?}: invalid value: expected {accepted}"
                 )
             }
-            Self::Directory(error) => write!(f, "directory file: {error}"),
-            Self::DirectoryZone { config, directory } => write!(
+            Self::Directory(path, error) => {
+                write!(
+                    f,
+                    "directory file: {error}; `directory` names {}",
+                    path.display()
+                )
+            }
+            Self::DirectoryZone {
+                config,
+                directory,
+                file,
+            } => write!(
                 f,
-                "directory file: zone {}, the configuration's zone is {}",
-                directory.0, config.0
+                "directory file: zone {}, the configuration's zone is {}; `directory` names {}",
+                directory.0,
+                config.0,
+                file.display()
             ),
             Self::Zone(refusal, compared) => {
                 write!(f, "zone configuration refused: {refusal:?}: {compared}")
             }
-            Self::StatusKey(error) => write!(f, "status key file: {error}"),
-            Self::StatusKeyDigits => {
-                f.write_str("status key file: expected 64 lowercase hexadecimal digits")
+            Self::StatusKey(path, error) => {
+                write!(
+                    f,
+                    "status key file: {error}; `status_key` names {}",
+                    path.display()
+                )
             }
+            Self::StatusKeyDigits(path) => write!(
+                f,
+                "status key file: expected 64 lowercase hexadecimal digits; `status_key` names {}",
+                path.display()
+            ),
         }
     }
 }
@@ -246,12 +271,13 @@ fn table_name(name: &str) -> bool {
 
 /// The status key in the file at `path`: the key derived from the reconciler key the file spells.
 fn status_key(path: &Path) -> Result<StatusKey, ConfigError> {
-    let bytes = file::read(path, 65, Access::Private).map_err(ConfigError::StatusKey)?;
+    let bytes = file::read(path, 65, Access::Private)
+        .map_err(|error| ConfigError::StatusKey(path.to_owned(), error))?;
     let digits = bytes.strip_suffix(b"\n").unwrap_or(&bytes);
     let key = std::str::from_utf8(digits)
         .ok()
         .and_then(file::key)
-        .ok_or(ConfigError::StatusKeyDigits)?;
+        .ok_or_else(|| ConfigError::StatusKeyDigits(path.to_owned()))?;
     Ok(StatusKey::derive(&key))
 }
 
@@ -293,12 +319,14 @@ pub fn load(path: &Path) -> Result<Service, ConfigError> {
     }
     let writer =
         Host::new(parsed.writer).ok_or(ConfigError::Value("writer", "a host number above 0"))?;
-    let directory = directory::read(&parsed.directory).map_err(ConfigError::Directory)?;
+    let directory = directory::read(&parsed.directory)
+        .map_err(|error| ConfigError::Directory(parsed.directory.clone(), error))?;
     let zone = Zone(parsed.zone);
     if directory.zone() != zone {
         return Err(ConfigError::DirectoryZone {
             config: zone,
             directory: directory.zone(),
+            file: parsed.directory,
         });
     }
     let Object(o) = &parsed.owner;

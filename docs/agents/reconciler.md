@@ -115,6 +115,11 @@ check:
 - `directory file: refused: <check>: ...` states, behind the check's name
   in `DirectoryRefusal`, the members of the directory file and the host or
   shard number the check found.
+- A `directory file: ...` line ends on `` `directory` names <path> `` and a
+  `status key file: ...` line on `` `status_key` names <path> ``: the
+  member of the configuration that names the file, and the path it holds.
+  Every such line opens with the configuration file's path, and a line and
+  a column in it count in the directory file.
 
 The sentence restates the one check that failed, over the values in force.
 It does not say which of two compared values is the wrong one.

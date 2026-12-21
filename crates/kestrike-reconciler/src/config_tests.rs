@@ -162,13 +162,15 @@ fn the_service_s_configuration_names_no_deploy_controller_and_refuses_a_field_fo
     }
 }
 
+/// The position counts in the directory file, and the line opens with the configuration's path: the line ends
+/// on the member of the configuration that names the directory file and the path it holds.
 #[test]
 fn an_unknown_directory_field_is_refused_by_its_position() {
     let scratch = Scratch::new("unknown-directory");
     let path = scratch.config(|_| {});
     scratch.directory(|directory| directory["hosts"][0]["role"] = json!("owner"));
     let error = load(&path).err().unwrap();
-    let ConfigError::Directory(DirectoryError::Syntax(message)) = &error else {
+    let ConfigError::Directory(_, DirectoryError::Syntax(message)) = &error else {
         panic!("{error:?}");
     };
     assert!(
@@ -176,6 +178,11 @@ fn an_unknown_directory_field_is_refused_by_its_position() {
         "{message}"
     );
     assert!(!message.contains("role"), "{message}");
+    let named = format!(
+        "; `directory` names {}",
+        scratch.path().join("directory.json").display()
+    );
+    assert!(error.to_string().ends_with(&named), "{error}");
 }
 
 #[test]
@@ -212,7 +219,7 @@ fn a_directory_error_quotes_no_text_of_the_file() {
         assert!(
             matches!(
                 error,
-                ConfigError::Directory(DirectoryError::Syntax(_) | DirectoryError::Value(_))
+                ConfigError::Directory(_, DirectoryError::Syntax(_) | DirectoryError::Value(_))
             ),
             "{place}: {error:?}"
         );
@@ -429,7 +436,7 @@ fn a_zero_number_or_a_malformed_instance_is_refused_by_its_field() {
         scratch.directory(|directory| edit(directory));
         let error = load(&path).err().unwrap();
         assert!(
-            matches!(&error, ConfigError::Directory(DirectoryError::Value(text)) if text == named),
+            matches!(&error, ConfigError::Directory(_, DirectoryError::Value(text)) if text == named),
             "{named}: {error:?}"
         );
     }
@@ -533,7 +540,7 @@ fn a_file_of_another_format_is_refused_by_its_format() {
     });
     let error = load(&path).err().unwrap();
     assert!(
-        matches!(error, ConfigError::Directory(DirectoryError::Format(3))),
+        matches!(error, ConfigError::Directory(_, DirectoryError::Format(3))),
         "{error:?}"
     );
 }
@@ -561,7 +568,7 @@ fn a_directory_readable_by_others_is_refused() {
     assert!(
         matches!(
             error,
-            ConfigError::Directory(DirectoryError::File(FileError::Shared))
+            ConfigError::Directory(_, DirectoryError::File(FileError::Shared))
         ),
         "{error:?}"
     );
@@ -648,7 +655,10 @@ fn a_directory_refusal_names_the_listing_check() {
         scratch.directory(|directory| edit(directory));
         assert_eq!(
             load(&path).err().unwrap().to_string(),
-            format!("directory file: refused: {line}")
+            format!(
+                "directory file: refused: {line}; `directory` names {}",
+                scratch.path().join("directory.json").display()
+            )
         );
     }
     let admitted: [Edit<'_>; 2] = [
@@ -665,7 +675,7 @@ fn a_directory_refusal_names_the_listing_check() {
     assert!(
         matches!(
             error,
-            ConfigError::Directory(DirectoryError::Refused(DirectoryRefusal::DuplicateHost(host)))
+            ConfigError::Directory(_, DirectoryError::Refused(DirectoryRefusal::DuplicateHost(host)))
                 if host.get() == 11
         ),
         "{error:?}"
@@ -673,7 +683,7 @@ fn a_directory_refusal_names_the_listing_check() {
     scratch.directory(|directory| directory["report_keys"][1]["key"] = json!("12"));
     let error = load(&path).err().unwrap();
     assert!(
-        matches!(error, ConfigError::Directory(DirectoryError::Value(_))),
+        matches!(error, ConfigError::Directory(_, DirectoryError::Value(_))),
         "{error:?}"
     );
 }
@@ -685,8 +695,15 @@ fn a_directory_of_another_zone_is_refused() {
     scratch.directory(|directory| directory["zone"] = json!(2));
     let error = load(&path).err().unwrap();
     assert!(
-        matches!(error, ConfigError::DirectoryZone { config, directory } if config.0 == 1 && directory.0 == 2),
+        matches!(&error, ConfigError::DirectoryZone { config, directory, .. } if config.0 == 1 && directory.0 == 2),
         "{error:?}"
+    );
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "directory file: zone 2, the configuration's zone is 1; `directory` names {}",
+            scratch.path().join("directory.json").display()
+        )
     );
 }
 
@@ -697,17 +714,17 @@ fn a_status_key_other_than_64_hexadecimal_digits_is_refused() {
     scratch.write("status.key", "abcd\n");
     assert!(matches!(
         load(&path).err().unwrap(),
-        ConfigError::StatusKeyDigits
+        ConfigError::StatusKeyDigits(_)
     ));
     scratch.write("status.key", &"A".repeat(64));
     assert!(matches!(
         load(&path).err().unwrap(),
-        ConfigError::StatusKeyDigits
+        ConfigError::StatusKeyDigits(_)
     ));
     scratch.write("status.key", &format!("{}\n\n", "a".repeat(64)));
     assert!(matches!(
         load(&path).err().unwrap(),
-        ConfigError::StatusKey(FileError::TooLarge(65))
+        ConfigError::StatusKey(_, FileError::TooLarge(65))
     ));
     scratch.write("status.key", &"a".repeat(64));
     assert!(load(&path).is_ok());
@@ -715,7 +732,7 @@ fn a_status_key_other_than_64_hexadecimal_digits_is_refused() {
     fs::set_permissions(&key, fs::Permissions::from_mode(0o640)).unwrap();
     assert!(matches!(
         load(&path).err().unwrap(),
-        ConfigError::StatusKey(FileError::Shared)
+        ConfigError::StatusKey(_, FileError::Shared)
     ));
 }
 
@@ -741,12 +758,16 @@ fn a_load_names_the_first_failed_check_in_the_order_of_its_files() {
     let shared =
         "a key file must belong to this process's user and grant no group or other permission";
     let named = |path: &std::path::Path| load(path).err().unwrap().to_string();
+    let key = format!(
+        "status key file: {shared}; `status_key` names {}",
+        scratch.path().join("status.key").display()
+    );
     let path = scratch.config(|config| config["name"] = json!("eu-west-1a"));
     assert!(named(&path).starts_with("configuration field \"name\": invalid value: "));
     widen("status.key", 0o640);
-    assert_eq!(named(&path), format!("status key file: {shared}"));
+    assert_eq!(named(&path), key);
     scratch.directory(|directory| directory["zone_hold"] = json!(true));
-    assert_eq!(named(&path), format!("status key file: {shared}"));
+    assert_eq!(named(&path), key);
     scratch.config(|config| {
         config["name"] = json!("eu-west-1a");
         config["tick_us"] = json!(0);
@@ -757,7 +778,13 @@ fn a_load_names_the_first_failed_check_in_the_order_of_its_files() {
         "zone configuration refused: Zero(TickUs): tick_us is 0"
     );
     widen("directory.json", 0o640);
-    assert_eq!(named(&path), format!("directory file: {shared}"));
+    assert_eq!(
+        named(&path),
+        format!(
+            "directory file: {shared}; `directory` names {}",
+            scratch.path().join("directory.json").display()
+        )
+    );
     scratch.config(|config| {
         config["name"] = json!("eu-west-1a");
         config["tick_us"] = json!(0);
@@ -1090,5 +1117,36 @@ fn a_directory_without_shards_is_named_at_the_cap_the_file_does_not_state() {
         load(&path).err().unwrap().to_string(),
         "zone configuration refused: Zero(PopulationCap): population_cap is 0: the file states none, so it is the \
          directory file's shard count, and its `shards` is empty"
+    );
+}
+
+/// A refused directory file or status key file is named by the member of the configuration that holds its path
+/// and by that path as the configuration states it, a relative one included. The line opens with the
+/// configuration's path, and the file to open is another one.
+#[test]
+fn a_refused_input_file_is_named_by_its_member_of_the_configuration_and_its_path() {
+    let scratch = Scratch::new("named-files");
+    let directory = refusal(&scratch, |config| {
+        config["directory"] = json!("directory.json");
+    });
+    assert_eq!(
+        directory.to_string(),
+        "directory file: the path is not absolute; `directory` names directory.json"
+    );
+    let key = refusal(&scratch, |config| {
+        config["status_key"] = json!("status.key");
+    });
+    assert_eq!(
+        key.to_string(),
+        "status key file: the path is not absolute; `status_key` names status.key"
+    );
+    let path = scratch.config(|_| {});
+    scratch.write("status.key", "abcd\n");
+    assert_eq!(
+        load(&path).err().unwrap().to_string(),
+        format!(
+            "status key file: expected 64 lowercase hexadecimal digits; `status_key` names {}",
+            scratch.path().join("status.key").display()
+        )
     );
 }
