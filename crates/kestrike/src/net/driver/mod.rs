@@ -3,7 +3,7 @@
 //! Invariants owned by this module:
 //!
 //! - CALLER-DRIVEN: the driver reads no clock, starts no thread and touches no device. The caller passes the time to every call that needs one, the boot-nonce source and the key function at construction, and calls [`Driver::turn`] in its own loop.
-//! - BOUNDED: the table's entries and its waiting queue are allocated at construction and charged to the caller's budget with the hub and its one receive batch, what the driver holds of each endpoint (its client, its policy record and its place in its slot's list), and each client's request table and the client's own tables; a refused construction leaves the budget unchanged. A submit, a cancel, a take and a turn allocate nothing, and a full table refuses a submit. An entry whose count of operations reached its last value retires with its operation and takes no other.
+//! - BOUNDED: the table's entries, its waiting queue and its index of sent pending invalidates are allocated at construction and charged to the caller's budget with the hub and its one receive batch, what the driver holds of each endpoint (its client, its policy record and its place in its slot's list), and each client's request table and the client's own tables; a refused construction leaves the budget unchanged. A submit, a cancel, a take and a turn allocate nothing, and a full table refuses a submit. An entry whose count of operations reached its last value retires with its operation and takes no other.
 //! - EVERY OPERATION ENDS ONCE: a submitted operation gets exactly one [`Terminal`], written by the first turn at or after its deadline at the latest, and a terminal stays as written. [`Counters::late_results`] counts the results dropped behind one.
 //! - A put is begun with the engine at most once. One a send call was offered a frame of ends `Expired` or in the outcome the engine settled, `Unknown` where no reply settled it.
 //! - An invalidate ends `Acknowledged` only on the INVALIDATED that names the request field its own engine call returned with the key and the interval it sent, taken no later than the turn that takes the next session's activating READY, which under CONFIRM UNCHALLENGED, the premise below, ends every invalidate sent before it. The engine's INVALIDATED names no session, so within that one turn the tie to the session of the call rests on the owner, which seals each INVALIDATED under the session of its INVALIDATE, and on the engine's request fields, which never repeat over the client's life.
@@ -49,6 +49,7 @@ use super::fetch::{FetchReport, OutcomeCounts};
 
 mod config;
 pub(in crate::net) mod hub;
+mod invalidates;
 mod operation;
 mod policy;
 mod router;
@@ -69,6 +70,7 @@ pub use config::{
     boxes_fit, key_number, routes_needed, slots_stand,
 };
 use hub::{Hub, Port};
+use invalidates::Invalidates;
 pub use operation::{
     Limits, Object, OperationId, Outcome, Refusal, Refused, Request, Submit, Taken, Terminal,
 };
@@ -118,6 +120,11 @@ pub struct Driver<'m, D> {
     operations: Records<Operation>,
     /// The entries whose operations wait for the engine to admit them, in submit order. A turn's last pass over it keeps exactly those, so it never holds an entry twice and never grows past the table.
     waiting: VecDeque<u32>,
+    /// The entries whose invalidates an engine call sent and that have no terminal yet, by key and interval: an invalidate joins in the offer that sends it and leaves at its ending, by its INVALIDATED, its deadline, a cancel or its own endpoint's next activating READY. A key and interval holds at most one for each endpoint of its slot.
+    invalidates: Invalidates,
+    /// The records the turns' deferral tests read so far, for a case to hold against the invalidates sent and pending.
+    #[cfg(test)]
+    deferral_reads: u64,
     late_results: u64,
     failed_polls: u64,
     last_failure: Option<Option<i32>>,
@@ -168,9 +175,10 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
         // ONE RECEIVE A TURN: the hub receives the least batch of the clients, so each client's own poll takes everything filed for it.
         let batch = (config.clients.iter().map(|client| client.batch).min()).unwrap_or(0);
         let mut staged = *budget;
-        // The table, each entry's place in the waiting queue, the hub with its one receive batch, and what the driver holds of each endpoint: its client and its row of the router.
+        // The table, each entry's place in the waiting queue, the index of sent pending invalidates, the hub with its one receive batch, and what the driver holds of each endpoint: its client and its row of the router.
         let table = Records::<Operation>::metadata_bytes(config.entries)
             .saturating_add(entries.saturating_mul(size_of::<u32>()))
+            .saturating_add(Invalidates::bytes(config.entries))
             .saturating_add(Hub::<D>::bytes(batch))
             .saturating_add(endpoints.saturating_mul(size_of::<Client<'m, Port<'m, D>>>()))
             .saturating_add(Router::bytes(config.slots.len(), endpoints));
@@ -224,6 +232,9 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
             key_function: config.key_function,
             operations: Records::new(config.entries),
             waiting: VecDeque::with_capacity(entries),
+            invalidates: Invalidates::new(config.entries),
+            #[cfg(test)]
+            deferral_reads: 0,
             late_results: 0,
             failed_polls: 0,
             last_failure: None,
@@ -356,6 +367,9 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
             let (dropped, shown) = operation.advance(&mut self.clients[endpoint], turn);
             self.late_results += u64::from(dropped);
             sent |= operation.invalidation().is_some();
+            if operation.invalidation().is_none() {
+                self.invalidates.unfile(at);
+            }
             if operation.released() {
                 self.operations.remove(at);
             }
@@ -371,6 +385,7 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
                     && self.router.peer(operation.endpoint()).activated
                 {
                     operation.outlive(now_us);
+                    self.invalidates.unfile(at);
                 }
             }
         }
@@ -380,9 +395,24 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
             let deferred = sent
                 && live(at).is_some_and(|new| {
                     new.unsent()
-                        && (0..high).filter_map(live).any(|out| {
-                            out.defers(new)
-                                && !self.router.moved_from(&self.clients, out.endpoint())
+                        && new.interval().is_some_and(|(key, first, last)| {
+                            // ONE LOOKUP: every sent pending invalidate of the waiting one's key and interval stands in the one chain the index gives for them, so the test reads that chain's records and no other.
+                            let filed = self.invalidates.filed(key, first, last);
+                            // A negative control's planted defect: the test reads every entry of the table to its mark.
+                            #[cfg(test)]
+                            let filed = {
+                                let whole = planted(Plant::TableRead);
+                                (filed.filter(move |_| !whole))
+                                    .chain((0..high).filter(move |_| whole))
+                            };
+                            filed.filter_map(live).any(|out| {
+                                #[cfg(test)]
+                                {
+                                    self.deferral_reads += 1;
+                                }
+                                out.defers(new)
+                                    && !self.router.moved_from(&self.clients, out.endpoint())
+                            })
                         })
                 });
             deferred
@@ -403,7 +433,10 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
                                 operation.stand_at(place, endpoint);
                                 let turn = router.turn(endpoint, now_us);
                                 match operation.offer(&mut clients[endpoint], self.limits, turn) {
-                                    Offered::Admitted => break false,
+                                    Offered::Admitted => {
+                                        joined(&mut self.invalidates, at, operation);
+                                        break false;
+                                    }
                                     Offered::Waits => break true,
                                     Offered::Refused(shown) => shown,
                                 }
@@ -417,6 +450,11 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
                     waits
                 })
         });
+        // The index holds exactly the invalidates sent and pending: each joined in the offer that sent it and left at its ending.
+        debug_assert_eq!(
+            self.invalidates.len() as usize,
+            self.each().filter_map(Operation::invalidation).count()
+        );
         // An INVALIDATE the engine did not send may have spent its session's send sequence, which ends that session's gets and puts inside the engine behind this turn's step: each operation is read once more, and what its ending shows the session policy with it.
         if unsent {
             for at in 0..high {
@@ -505,6 +543,12 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
         (self.clients.iter().enumerate()).map(|(at, client)| self.router.row(at, client.observe()))
     }
 
+    /// The records the turns' deferral tests read so far.
+    #[cfg(test)]
+    pub(super) fn deferral_reads(&self) -> u64 {
+        self.deferral_reads
+    }
+
     /// The engine client of endpoint 0, for a test's reading of its session and its requests.
     #[cfg(test)]
     pub(super) fn client(&self) -> &Client<'m, Port<'m, D>> {
@@ -535,7 +579,7 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
         self.operations.start_slot_at(entry, generation);
     }
 
-    /// Ends `Acknowledged` each pending invalidate whose own endpoint's client received an INVALIDATED that names its request field, key and interval. An invalidate sent before the READY this turn's poll of its endpoint took is still pending here, so an INVALIDATED the engine admitted ahead of that READY, under the invalidate's own session, acknowledges it. The engine's INVALIDATED names no session, so one admitted behind that READY would acknowledge too; an owner that seals each INVALIDATED under the session of its INVALIDATE sends none, and a client's request fields never repeat, so no later invalidate of that endpoint bears the field an earlier one bore. Two clients count their request fields apart, so an INVALIDATED acknowledges only an invalidate its own client sent. Under CONFIRM UNCHALLENGED of the module's invariants the turn ends the invalidates left `Failed` behind this call. An INVALIDATED that acknowledges no pending invalidate so is dropped and counted.
+    /// Ends `Acknowledged` each pending invalidate whose own endpoint's client received an INVALIDATED that names its request field, key and interval. An invalidate sent before the READY this turn's poll of its endpoint took is still pending here, so an INVALIDATED the engine admitted ahead of that READY, under the invalidate's own session, acknowledges it. The engine's INVALIDATED names no session, so one admitted behind that READY would acknowledge too; an owner that seals each INVALIDATED under the session of its INVALIDATE sends none, and a client's request fields never repeat, so no later invalidate of that endpoint bears the field an earlier one bore. Two clients count their request fields apart, so an INVALIDATED acknowledges only an invalidate its own client sent: the match is one lookup of the index by the INVALIDATED's key and interval, then the endpoint and the request field of each entry found, since a key and interval can stand sent and pending at each endpoint of its slot. Under CONFIRM UNCHALLENGED of the module's invariants the turn ends the invalidates left `Failed` behind this call. An INVALIDATED that acknowledges no pending invalidate so is dropped and counted.
     fn acknowledge(&mut self, now_us: u64) {
         for endpoint in 0..self.clients.len() {
             while let Some(invalidated) = self.clients[endpoint].take_invalidated() {
@@ -547,18 +591,33 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
                         .unwrap_or(invalidated.request),
                     ..invalidated
                 };
-                let named = (0..self.operations.high_water()).find_map(|at| {
-                    let generation = self.operations.generation_of(at)?;
-                    let operation = self.operations.get(at, generation)?;
-                    (operation.endpoint() == endpoint && operation.acknowledged_by(&invalidated))
+                let named = (self.invalidates)
+                    .filed(&invalidated.key, invalidated.low, invalidated.high)
+                    .find_map(|at| {
+                        let generation = self.operations.generation_of(at)?;
+                        let operation = self.operations.get(at, generation)?;
+                        (operation.endpoint() == endpoint
+                            && operation.acknowledged_by(&invalidated))
                         .then_some((at, generation))
-                });
-                match named.and_then(|(at, generation)| self.operations.get_mut(at, generation)) {
-                    Some(operation) => operation.acknowledge(now_us),
+                    });
+                match named.and_then(|(at, generation)| {
+                    Some((at, self.operations.get_mut(at, generation)?))
+                }) {
+                    Some((at, operation)) => {
+                        operation.acknowledge(now_us);
+                        self.invalidates.unfile(at);
+                    }
                     None => self.late_results += 1,
                 }
             }
         }
+    }
+}
+
+/// JOINS WHERE ITS OFFER IS SENT: files `at`, the entry of `operation`, which an engine call has just admitted, in the index of sent pending invalidates where the operation is an invalidate, whose admission is the send of its INVALIDATE. An entry is offered only while its operation waits, so it is admitted, and filed, once.
+fn joined(invalidates: &mut Invalidates, at: u32, operation: &Operation) {
+    if let Some((key, low, high)) = operation.interval() {
+        invalidates.file(at, key, low, high);
     }
 }
 

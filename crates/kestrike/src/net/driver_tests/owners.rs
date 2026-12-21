@@ -1079,6 +1079,60 @@ fn an_invalidate_behind_one_pending_at_the_former_owner_goes_to_the_endpoint_tha
     }
 }
 
+/// One request field at two endpoints. Two clients count their request fields apart, so the first invalidate each sends bears one field. Slot 0's owner at endpoint 0 is sent an invalidate it never answers. The standby at endpoint 1 then takes the route at a higher tenure and is sent a second invalidate of that key and interval, which its client gives the first one's request field. The link holds the standby's INVALIDATED back 30 turns, and the caller cancels the second invalidate meanwhile. When that INVALIDATED reaches endpoint 1's client it names the key, the interval and the request field of the invalidate still pending at endpoint 0, and of no invalidate of its own endpoint: it acknowledges nothing and is counted once, and the first invalidate stays pending to its deadline. An acknowledgment that compared no endpoint would end the first `Acknowledged` on another owner's word.
+#[test]
+fn an_invalidated_acknowledges_no_invalidate_of_its_key_interval_and_request_field_at_another_endpoint()
+ {
+    use crate::net::rules::{Chain, Effect, MANIFEST, Rule, Selector};
+    owners(0x1A81, &a_pair_and_one()[..1], 2, 2, |mut scene| {
+        scene.launch(0, (SHARDS[0], 1, 0));
+        scene.until(400, "the owner serves", |scene| scene.serves(0));
+        scene.cells[0].silent = true;
+        let asked = Request::Invalidate { low: 1, high: 1 };
+        let deadline_us = scene.now() + 400_000;
+        let first = scene.submit(key(100), asked, &[], 400_000);
+        scene.round();
+        scene.launch(1, (SHARDS[0], 2, 0));
+        scene.until(2_000, "the standby's READY", |scene| scene.serves(1));
+        let rule = Rule::new(Selector::Kind(Kind::Invalidated), Effect::Delay(30));
+        let chain = Chain::new(vec![rule], &[], &MANIFEST).expect("a chain within the manifest");
+        scene.cells[1].net.borrow_mut().set_rules(chain);
+        let second = scene.submit(key(100), asked, &[], 400_000);
+        scene.round();
+        assert_eq!(
+            (
+                scene.cells[1].invalidates.len(),
+                &scene.cells[0].invalidates
+            ),
+            (1, &scene.cells[1].invalidates),
+            "the premise: each endpoint was sent one invalidate of the key, both under one request field"
+        );
+        assert!(
+            scene.driver.cancel(second),
+            "a sent invalidate takes a cancel"
+        );
+        assert_eq!(scene.end(second, 1).outcome, Outcome::Cancelled);
+        for _ in 0..60 {
+            scene.round();
+        }
+        assert!(
+            matches!(scene.driver.take(first), Taken::Pending),
+            "an INVALIDATED that another endpoint's client received acknowledged the invalidate"
+        );
+        let late = scene.driver.counters().late_results;
+        assert_eq!(
+            late, 1,
+            "the standby's INVALIDATED, dropped and counted once"
+        );
+        let ended = scene.end(first, 4_000);
+        assert_eq!(
+            (ended.outcome, ended.endpoint, ended.decided_us),
+            (Outcome::Expired, None, deadline_us),
+            "the invalidate pending at the former owner"
+        );
+    });
+}
+
 /// An invalidate waits behind a sent one of its key and interval until an endpoint of its slot holds the slot's route, and no sooner. Slot 0 lists its owner at endpoint 0 and, at endpoint 1, an owner that announces shard 11 and so holds a route of that shard and its slot's fault. The owner is sent an invalidate it never answers, and the route of the slot's shard is then raised above the owner's tenure, as the READY of a successor the slot does not list would raise it: endpoint 0 no longer holds the slot's route and no endpoint of the slot does. A second invalidate of that key and interval is offered to no one while the first is pending, so the owner's policy record reads up through that wait; the turn of the first one's deadline offers it, and it ends `OwnerUnavailable` there. A deferral that ended where the first one's endpoint lost the route, or at a route of another shard held in the slot, would refuse the second in the turn behind its submit.
 #[test]
 fn an_invalidate_waits_behind_a_sent_one_while_no_endpoint_of_its_slot_holds_the_route() {
