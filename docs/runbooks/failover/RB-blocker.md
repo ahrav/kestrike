@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 77 |
+| Revision | 78 |
 | Status | DRAFT |
 | Outcome | The operator knows which check holds the shard, the hold ends by the event the code names for it, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume retained. For a host that serves below the record's tenure, the stale process stops serving or the procedure ends at its blocked stop; for a host that suspects itself, the reach of the suspicion is read and the network repair is escalated. For a tenure withdrawn on an unverified registrant, the poll's judgment is watched to one of its three ends, or the wait is escalated at its timeout. For a tenure withdrawn with no flip request and no hold, the operator knows how the tenure ended: a retirement request, a later tenure, the next incarnation's restart, or a stop, which only a planned transfer brings: its commit, or a stop request that finds it outstanding. For a lost owner whose standby cannot gather a quorum, the operator knows the premise the loop read, and the return of the standby's probers is escalated. For a held owner whose volume's stored format this build refuses, the refusal and its reach are read; a volume another build formatted (`foreign-format`) on a shard of shared reach whose root version step M1 read, other than `0x8005`, is retired to the spare through [RB-retirement](RB-retirement.md) exit B under step M1's rollback check; a `foreign-format` entry whose root version reads `0x8005`, this build's sealed encoding, or cannot be read is held and escalated, and every other refusal is escalated, with the volume retained and unchanged. For a held single-reach open that ends `other-device`, `blank-device` or `format-mismatch`, the operator retains both root slots (on an atomic area the whole root area, the device's first 32,768 bytes) and the shard record and escalates to `{escalation_owner}` with the owner entry and the shard record item, and for `format-mismatch` also with the device's persistence unit where read and the last serving build's `build.digest`. Reading the record's label and a root's format ID waits for their commands (`TBD - BLOCKS EXECUTION`), as [the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one) states. |
 | Applies to / excludes | A restart or takeover that refused and holds or parks, a tenure withdrawn on an unverified registrant, a lost owner whose standby cannot gather a quorum, a tenure withdrawn with no flip request and no hold under a foreign registrant label or under an attachment listing that reads `foreign` or `duplicate`, a shard the reconciler reads blocked, a stopped takeover, a held owner on a live host, a held owner whose volume's stored format this build refuses, an owner that stalls while its health bit reads true, a host that serves below the record's tenure and a host that suspects itself. Excludes a device hold or an impaired volume ([RB-hold-device](RB-hold-device.md)), a retirement request ([RB-retirement](RB-retirement.md)) and a write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). It also applies to a held single-reach open whose owner entry reads `entries.metadata` `other-device` or `blank-device` ([the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one)). No alarm row reads the label; at `E > 0` a held owner entry at the record's tenure on a fresh owner report classes its shard blocked, so `shard-blocked` can ticket it through step 1. |
@@ -1714,18 +1714,40 @@ second ticket: step T1 keeps the first one open and repeats its reads.
   `entries.tenure`, and where the two bounding `sealed_at_us` lie no less than `{stall_window}` apart. A late
   report of an earlier `writer.boot` at the same tenure counts as one of the row's six records and adds no
   report period to the span, so neither the row's firing, a count of seven reports nor two bounding stamps
-  that agree with their writer sequences shows the window by itself. Confirm from the client's side that reads
-  for the shard were outstanding inside
+  that agree with their writer sequences shows the window by itself. The reports' `sealed_at_us` are
+  best-effort wall-clock readings of the writer host (`failover/report/contract.json`), and no report places a
+  client's read on that clock. So at the first take, at each repeat and at step T2's recheck, record one time
+  basis for the reports' stamps, the client-side read and the owner-side read, with its error bound, and hold
+  the coverage of the client-side read, the order of each read against the span's bounds and the length of the
+  named read's wait at the worst case of that bound; or bracket the two reads causally over a fresh window of
+  the same tenure that elapses in full: both observations begin ahead of the sealing of the window's first
+  report and end behind the sealing of its last, in an order of events that rests on no comparison of two
+  clocks. Where neither the basis nor the bracket is recorded, the span is unprovable. Confirm from the client's
+  side that reads for the shard were outstanding inside
   that span and stayed unanswered: a read sent inside it, or one sent ahead of the baseline report and still
   unanswered at it. A flat count with no such read is an idle owner, on which
-  `owner-stalled` fires as well. A read that was
+  `owner-stalled` fires as well, only where the client-side read covers every client that can send a read for
+  the shard, over the whole span and with the reads outstanding at its start. A read of one client, of some of
+  them or of a part of the span that shows no read outstanding, or every read answered, is a partial view, and
+  what it leaves out is unknown: diagnose no idle owner and no owner that answers on it, take no step T2, and
+  obtain the coverage or escalate. One named read that the owner-side read links, as this Action states below,
+  still shows demand on a partial view, subject to the length of its wait, the flat counts and this step's other
+  checks. A read that was
   answered shows an owner that answers, whatever the answer: a miss completes no read and leaves the count flat,
   and an answer that reports an error is an outcome of its own, no stall of this procedure and no idle owner. The
   read that shows a client's reads for the shard, those left unanswered and the answers of the others:
   `TBD - BLOCKS EXECUTION`. Unanswered reads show demand and not receipt: a dropped path or a stale route leaves a
   healthy idle owner the same client-side read. So confirm on the owner as well, by evidence that links one named
   read, still unanswered, to its receipt by this tenure's process and shows that the read waits on the owner's
-  work, and not on another request, on the client or on the path. The process's own status counts are supporting
+  work, and not on another request, on the client or on the path. Count the named read's wait from the moment
+  the owner-side read shows it received by this tenure's process and waiting on the owner's work, at the first
+  take as at a repeat: no time ahead of that moment counts, neither the client's send nor the span's start.
+  Confirm a stall only where that wait has lasted no less than `{stall_window}` and the counts this step holds
+  flat stayed flat over the last `{stall_window}` of it: `entries.served`, `io` and `completions`, with `pending`
+  above zero. A named read whose wait is younger confirms no stall yet: keep the ticket open and take a new
+  window by a repeat of this step. Where the owner-side read does not show when the read was received, or that
+  it waited on the owner's work from then on, the wait is not shown: diagnose no stall and take no step T2. The
+  process's own status counts are supporting
   evidence beside that link and do not stand in for it: `pending` above zero while its `io` and `completions`
   stay flat over the span. `pending` counts the device commands the owner's volume still owns and
   every live request of the owner, a PUT that waits for its client's data among them (`host/duties_status.rs`),
@@ -1733,11 +1755,13 @@ second ticket: step T1 keeps the first one open and repeats its reads.
   counts are in the host report, and the heartbeat header (`detect::beat::Header`) carries `io`, `completions`
   and `pending` summed over the host's owner processes and names no request; the tool that shows the link and
   the counts: `TBD - BLOCKS EXECUTION`. A repeat of this step is a take behind an idle
-  diagnosis, behind a span the reports did not establish, on a return from step T2, or once `health` reads
+  diagnosis, behind a span the reports did not establish, behind a partial view of the clients' reads, behind a
+  named read whose wait was too young or not shown, on a return from step T2, or once `health` reads
   `healthy` again. At a repeat, take both reads over
   the last `{stall_window}` that ends at the latest report of the tenure, in the place of the span from the
   baseline, and confirm a stall on reads for the shard outstanding and unanswered through that window, the link
-  of one of them to its receipt by this tenure's process and to the owner's work it waits on, `pending`
+  of one named read among them to its receipt by this tenure's process and to the owner's work it waits on, that
+  read's wait of no less than `{stall_window}` counted from that receipt as at the first take, `pending`
   above zero, and `io` and `completions` no higher than the counts that the latest take of this step at least
   `{stall_window}` earlier recorded; counts that rose earlier in the run then do not hide a stall that starts
   later, and a repeat confirms a stall on no less than the row's own window. That window is taken as established
@@ -1749,7 +1773,8 @@ second ticket: step T1 keeps the first one open and repeats its reads.
   `completions` read higher than that take's with no rise shown inside that window.
 - **Expected invariant:** `entries.served` does not rise over `{stall_window}` while reads for the shard are
   outstanding and stay unanswered, one named read among them is linked to its receipt by this tenure's process
-  and waits on the owner's work, and the process's counts show work outstanding with no progress.
+  and has waited on the owner's work for no less than `{stall_window}` counted from that receipt, and the
+  process's counts show work outstanding with no progress over that window.
 - **Timeout:** `{stall_window}`, the window of `owner-stalled`: six consecutive reports of one tenure behind a
   baseline report (an assumed number of the alarm catalog, ruled in the owner's place by an entry of the
   campaign's decision ledger that `docs/DECISIONS.md` records, with no measured span behind it). That is six
@@ -1764,14 +1789,19 @@ second ticket: step T1 keeps the first one open and repeats its reads.
   current one or another `entries.tenure` than the others. The span is short: the two bounding `sealed_at_us`
   lie closer together than `{stall_window}`. The span is unprovable: the bounding stamps lie a whole
   `report_period_us` or more closer together than their writer sequences allow, or two successive reports of
-  the span carry one `sealed_at_us`, as a backward step of the writer host's clock leaves them. On a mixed,
+  the span carry one `sealed_at_us`, as a backward step of the writer host's clock leaves them. It is
+  unprovable as well where no one time basis is recorded whose error bound leaves the coverage, the order of the
+  reads and the named read's wait standing at its worst case, and the two reads do not causally bracket a fresh
+  window of the same tenure that elapsed in full. On a mixed,
   short or unprovable span, diagnose neither a stall nor an idle owner, and take no step T2. Take a new window
   whose every report carries the current `writer.boot` and the one tenure, by a repeat of this step at the next
   report of the tenure; where no such window can be established, record the stamps, the sequences and the
   boots, escalate to `{escalation_owner}` and stop. A read was
   answered with an error: the owner answers,
   so this is no stall of this procedure and no idle owner; record the answers, escalate to `{escalation_owner}`
-  and stop, and step T2 does not run. No read for the shard was outstanding inside the span, or every read was
+  and stop, and step T2 does not run. The client-side read covers every client that can send a read for the
+  shard, over the whole span and with the reads outstanding at its start, and it shows no read for the shard
+  outstanding inside the span, or every read
   answered with no error, completed or not, as a miss answers and completes none: the owner is idle or answers;
   diagnose no stall and keep the ticket open.
   `owner-stalled` fires once on a flat run and raises nothing more while that run lasts, until the count rises,
@@ -1780,8 +1810,20 @@ second ticket: step T1 keeps the first one open and repeats its reads.
   reads are then outstanding and unanswered through that window, go on as for a stall. Where the run ends with
   no stall confirmed, close the ticket: a rise shows no stall, and behind a new tenure, or behind a report
   outside the row's filter or with no count, the row counts a new run and fires on its next flat window. The
+  client-side read leaves out a client that can send a read for the shard, a part of the span or the reads
+  outstanding at its start, and shows no read outstanding or every read answered: the view is partial and what
+  it leaves out is unknown; diagnose neither an idle owner, an owner that answers nor a stall, take no step T2,
+  keep the ticket open and obtain the coverage by a repeat of this step; where the coverage cannot be obtained,
+  record the clients and the interval that the read covered, escalate to `{escalation_owner}` and stop. The
   read of a client's reads is not available: neither a stall nor an idle owner is shown; record the flat entries,
-  escalate to `{escalation_owner}` and stop, and step T2 does not run. Reads stayed unanswered and the owner-side
+  escalate to `{escalation_owner}` and stop, and step T2 does not run. The owner-side read links the named read,
+  and its wait, counted from its receipt by this tenure's process, is shorter than `{stall_window}`: no stall
+  is confirmed; diagnose none, take no step T2, keep the ticket open and take a new window by a repeat of this
+  step at the next report of the tenure. The owner-side read links the named read and does not show when this
+  tenure's process received it, or that the read waited on the owner's work from that receipt on: the wait is
+  not shown; diagnose no stall and take no step T2; take a new window by a repeat of this step, and where no
+  take shows the wait, record the report entries, the client-side read and the owner-side read, escalate to
+  `{escalation_owner}` and stop. Reads stayed unanswered and the owner-side
   read does not link a named read, still unanswered, to its receipt by this tenure's process and to the owner's
   work it waits on, or shows `pending` above zero with flat `io` and `completions` and nothing more: the stall
   is not shown at this owner; record the report entries, the client-side read and the owner-side read where it
@@ -1792,15 +1834,20 @@ second ticket: step T1 keeps the first one open and repeats its reads.
   idle either; record the report entries, the client-side read and the owner-side read where it was made,
   escalate to `{escalation_owner}` and stop, and step T2 does not run.
 - **Retry or reconcile:** the repeats the Action and the Deviation state: behind an idle diagnosis, behind a
-  span the reports did not establish, once `health` reads `healthy` again and, as the fourth, on a return from
+  span the reports did not establish, behind a partial view of the clients' reads, behind a named read whose
+  wait was too young or not shown, once `health` reads `healthy` again and, as the last, on a return from
   step T2, each taken again at the next report where the Action says so; otherwise none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the report entries over the span with each report's `writer.boot`, writer sequence and
   `sealed_at_us`; the client-side read of
   the reads for the shard that were outstanding inside it, with those
-  left unanswered and the answers of the others; the owner-side read: the link of the named read to its receipt
-  by this tenure's process and to the owner's work it waits on, and the process's `pending`, `io` and
-  `completions`; each take's counts with its time; and each repeat of the step.
+  left unanswered and the answers of the others, and with the clients and the interval it covered; the
+  owner-side read: the named read by its name, its link to its receipt
+  by this tenure's process and to the owner's work it waits on, the moment of that receipt and the length of
+  the wait counted from it, and the process's `pending`, `io` and
+  `completions`; the time basis that the stamps and the two reads stand on with its error bound, or the order
+  of events that brackets the two reads over the window; each take's counts with its time; and each repeat of
+  the step.
 
 ### Step T2: Stop the stalled owner process
 
@@ -1837,14 +1884,23 @@ second ticket: step T1 keeps the first one open and repeats its reads.
   `{stall_stop_max}` shards or a shard whose standby is not live by the same reads or lacks the same quorum and
   clock proof. Repeat step T1's two reads right before the stop, for the same shard and the same tenure, over the
   span from step T1's reads to the stop: the client-side read of the reads for the shard, those outstanding and
-  unanswered and the answers of the others, and the owner-side read: the link of a read still unanswered at
-  that moment to its receipt by this tenure's process and to the owner's work it waits on, and the process's
-  `pending`, `io` and `completions`, held against the counts step T1 recorded. Make no stop where no read for
+  unanswered and the answers of the others, and the owner-side read: the link of the same named read on which
+  step T1 confirmed the stall, by its name, still unanswered at
+  that moment, to its receipt by this tenure's process and to the owner's work it still waits on, and the
+  process's
+  `pending`, `io` and `completions`, held against the counts step T1 recorded. Place this recheck as step T1
+  places its reads: on one recorded time basis whose error bound leaves the order of the reads and the named
+  read's wait standing at its worst case, or by a causal bracket of the two reads over the time from step T1's
+  reads to the stop. Make no stop where no read for
   the shard is
   outstanding and unanswered, where a read was answered behind step T1, where `pending` reads zero, or where
   `io` or `completions` rose above step T1's counts: an owner that went idle, or that answers or progresses,
   behind step T1 is not stalled; make no stop and return to step T1, which keeps the ticket open and repeats its
-  reads while the flat run lasts. Where that link is not shown for a read still unanswered at that moment, a
+  reads while the flat run lasts. Another read, still unanswered, does not stand in for the named one: where
+  step T1's named read was answered behind step T1, make no stop and return to step T1, which counts a new wait
+  from a named read's receipt. Where neither the time basis nor the bracket is recorded for this recheck, make
+  no stop and return to step T1, which takes a new window or escalates. Where that link is not shown for that
+  same named read, still unanswered at that moment, a
   `pending` count above zero with flat `io` and `completions` and nothing more among the cases, the stall is not
   shown at this owner: escalate to `{escalation_owner}` with both reads and make no stop.
   Where one of the two reads cannot be made, escalate to
@@ -1872,7 +1928,9 @@ second ticket: step T1 keeps the first one open and repeats its reads.
   (`taken_over` in `failover/flip.rs`), and restarting the stopped process returns none of it. Roll forward: the
   host's next incarnation reads its role from the records; a host the record no longer names owner takes no tenure.
 - **Evidence:** the approver, the list of affected shards, the record before and after, and the two reads of
-  step T1 repeated right before the stop, the client-side read and the owner-side read, each with its time.
+  step T1 repeated right before the stop, the client-side read and the owner-side read with step T1's named
+  read by its name, each with its time, and the time basis with its error bound or the order of events that
+  brackets the two reads.
 
 ## A single-reach device that is not the recorded one
 

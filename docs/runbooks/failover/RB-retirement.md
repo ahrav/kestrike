@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 37 |
+| Revision | 38 |
 | Status | DRAFT |
 | Outcome | The request is served by one of two operator exits, or it stands with the volume, its generation and its records retained. Nothing is provisioned by this procedure. |
 | Applies to / excludes | A serving owner's flip request (`entries.flip`), a restart or fresh acquisition that parked with a flip request (`Exit::Retire`), and a bring-up that parked on a volume of another format (`entries.metadata` `foreign-format`, [RB-unsupported-volume](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses)). A request whose active volume also reads lost is served here, and step 3 names its exit by the zone's list of impaired and lost volumes, except a `foreign-format` request whose root version reads `0x8005` or is unread, or a newer build's root while a rollback is open, which step 3 holds at no exit with the volume retained: the plan reads the request ahead of the receipt and of the volume's health, so the shard's row reads `RetirementRequested` and no replacement advances while the request stands (`assess` in `failover/zone_loop/plan.rs`). Excludes a loss the reconciler judged from EC2 evidence with no retirement request beside it ([RB-correlated-hold](RB-correlated-hold.md)), a planned withdrawal, which keeps the volume, and a single-reach open that ended `other-device` or `blank-device`, which holds with no request ([RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)). |
@@ -109,28 +109,46 @@ alone, and a shipped composition that meets `other-device` or `blank-device` end
 
 - **Effect:** READ-ONLY
 - **Precondition:** an entry point fired.
-- **Target proof:** the alarm's series (host, shard, volume) and the shard record naming that host owner of that
-  active volume at the request's `(g, E)`, or at `E + 1` for a recovering request. Two requests are recovering
+- **Target proof:** the alarm's series (host, shard, volume) and a shard-record read issued now that names that
+  host owner of that active volume at the request's `(g, owner, E)`, or at `E + 1` for a recovering request. The
+  request's `(g, owner, E)` is the target of the parked incarnation's own `Exit::Retire` (`host/exit.rs`), or
+  the one that evidence shows the entry's publisher bound to this entry as that request's. An entry's
+  `entries.tenure`, null or not, does not stand in for it: the entry carries the exit's label, `entries.ended`,
+  and no target. Two requests are recovering
   (`Refused::retirement` in `failover/fresh.rs`): a fresh acquisition's `bump` with store class `unknown`, and its
   `persist` of a retained refusal at `E = 0`. Every other request names its exact tenure.
 - **Action:** read `entries.flip`, `entries.withdrawal`, `entries.role` and `entries.phase`, or for a restart's
   request `entries.recovery.check`, `entries.recovery.next` and `entries.ended`, or for a bring-up's request
   `entries.metadata`, `entries.serving` and `entries.ended`
   ([reading a host report](README.md#reading-a-host-report)); read the shard record
-  ([reading a store record](README.md#reading-a-store-record)).
-- **Expected invariant:** the record still holds the request's `(g, owner, E)`, or `E + 1` for a recovering
+  ([reading a store record](README.md#reading-a-store-record)). Read the request's `(g, owner, E)` from the
+  parked incarnation's own exit: `Exit::Retire` carries it as its target (`host/exit.rs`), and the incarnation's
+  exit text is the read that shows it. The command that shows an incarnation's exit text:
+  `TBD - BLOCKS EXECUTION`, the mark that
+  [RB-blocker step 2](RB-blocker.md#step-2-read-the-owners-recovery-fields) holds for the same command; no read
+  of the entry or of the record stands in for it. Where that text is unread, read the evidence that the entry's
+  publisher binds this entry to that request and target. Compare the shard, the active volume and the
+  `(g, owner, E)` so obtained with the shard record read.
+- **Expected invariant:** the record read names the request's shard and active volume and still holds the
+  request's `(g, owner, E)`, as the parked incarnation's `Exit::Retire` target or the publisher's shown binding
+  gives it, or `E + 1` for a recovering
   request.
 - **Timeout:** none.
-- **Deviation:** the record moved on: the request is stale and the reconciler refuses it; stop. The entry
-  carries no tenure, as the parked entry of a fresh acquisition at `E = 0` does, so it names no `(g, E)` to hold
-  against the record, and no read of the parked incarnation's exit text gives the request's `(g, owner, E)`
-  ([RB-blocker step 2](RB-blocker.md#step-2-read-the-owners-recovery-fields) names that read and its blocked
-  command): the request stands unconfirmed with the volume retained. Record the entry and the record, escalate
-  to `{escalation_owner}` and take neither exit; the record's current target does not stand in for the
-  request's.
+- **Deviation:** the record names another active volume, or holds another `(g, owner, E)` than the target so
+  obtained, beyond `E + 1` for a recovering request: the request is stale; stop. `Retirement::admit` refuses a
+  stale request only where the request it is handed carries that target (`failover/retire.rs`), so its refusal
+  is no part of this proof. No read gives the parked incarnation's `Exit::Retire` target, which holds while the
+  command that shows the exit text stays blocked, and no evidence shows the entry's publisher binding this entry
+  to that request and
+  target, whether the entry carries a tenure or none, as the parked entry of a fresh acquisition at `E = 0`
+  carries none: the binding is missing, and the request stands unconfirmed with the volume retained. Record the
+  entry and the record, escalate
+  to `{escalation_owner}` and take neither exit; neither the entry's tenure nor the record's current target
+  stands in for the request's.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
-- **Evidence:** the entry and the record.
+- **Evidence:** the entry and the record; the parked incarnation's `Exit::Retire` target with the read that gave
+  it, or the evidence of the publisher's binding, or the record that neither was obtained.
 
 ### Step 2: Read the cause
 
@@ -672,7 +690,11 @@ alone, and a shipped composition that meets `other-device` or `blank-device` end
 - **Target proof:** a shard-record read issued now holds the request's `(g, owner, E)`, or `E + 1` for a
   recovering request, with the request's volume active (`Retirement::admit` in `failover/retire.rs`), and names a
   spare whose control-plane attachment listing holds its standby host's instance alone (LISTED-SPARE, the caller's
-  check of `Reconciler::flip_for`). Read now as well, right before this attempt and before every retry of it,
+  check of `Reconciler::flip_for`). The request's `(g, owner, E)` is the one that step 1 took from the parked
+  incarnation's own `Exit::Retire` target, or from the shown binding of the entry's publisher to it; an entry's
+  tenure, null or not, does not stand in for it. Where step 1 recorded neither, do not run the Action: the
+  volume is retained, the request is escalated to `{escalation_owner}` and neither exit is taken. Read now as
+  well, right before this attempt and before every retry of it,
   `replacement#<shard>` beside that shard record, and apply step 3's rule on the receipt to this read, the
   request's generation first and then `held` and the phase: the flip reads the receipt at call time and stops only
   over a held one at `Created` with its target (`unheld` in `failover/reconcile.rs`), so a receipt that moved
@@ -719,7 +741,13 @@ alone, and a shipped composition that meets `other-device` or `blank-device` end
   `ForeignVolume` before any write. `flip_for` takes no expected spare: it reads its
   target from the shard record at call time. The release command must carry the approved spare (volume and host)
   and refuse, before any write, a shard read that names another spare, on the first round and on every retry; a
-  mismatch needs a new LISTED-SPARE observation and a new approval. Behind a receipt at `Created` with the
+  mismatch needs a new LISTED-SPARE observation and a new approval. The release command must carry as well the
+  request's `(g, owner, E)` as the Target proof names it, from the parked incarnation's own `Exit::Retire`
+  target or from the shown binding of the entry's publisher to it, and build from it the request that it hands
+  `flip_for`: `Retirement::admit` holds each record read against the target of the request it is given, so a
+  request built from an entry's tenure, or from the shard record at call time, can be admitted by a record that
+  the parked incarnation's request does not name. A command that holds neither proof refuses before any write.
+  Behind a receipt at `Created` with the
   spare, the release command must also list the spare ahead of each round, apply the rule of `listed_layout` to
   the spare's row of that listing, and refuse, before any write of the round, a listing that fails, holds no row
   of the spare or refuses the receipt's layout. `flip_for` repeats a round whose shard write lost its version condition inside one
