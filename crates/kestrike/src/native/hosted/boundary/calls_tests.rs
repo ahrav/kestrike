@@ -149,7 +149,11 @@ fn a_panic_inside_a_call_returns_the_guard_s_value_and_writes_nothing() {
 #[repr(C, align(8))]
 struct Head([u32; 2]);
 
-/// A start whose size or version is not the library's own returns the record's start error, having read the two head words alone, called no start and written nothing.
+/// The two head words on a word's alignment alone: they stand four bytes into an allocation of sixteen whose last four no value holds, so the record's own alignment refuses their address, and a read behind the second word is one the interpreter lane reports.
+#[repr(C, align(8))]
+struct Offset([u32; 3]);
+
+/// A start whose size or version is not the library's own returns the record's start error, having read the two head words alone, called no start and written nothing. That error comes ahead of every other refusal: the same words on a word's alignment alone, beside no result and beside a misplaced one, return it too.
 #[test]
 fn a_start_at_another_size_or_version_reads_the_head_words_alone_and_writes_nothing() {
     let own = size_of::<abi::Config>() as u32;
@@ -162,9 +166,21 @@ fn a_start_at_another_size_or_version_reads_the_head_words_alone_and_writes_noth
     ];
     for (size, version) in others {
         let head = Head([size, version]);
+        let record: *const abi::Config = (&raw const head).cast();
         let mut result = sentinel::<StartResult>();
-        let code = start_over((&raw const head).cast(), &mut result, unreached);
-        assert_eq!(code, START_CONFIG_RECORD, "size {size}, version {version}");
+        let out: *mut StartResult = &mut result;
+        let offset = Offset([0, size, version]);
+        let words: *const u32 = (&raw const offset).cast();
+        let outs = [
+            (record, out),
+            (words.wrapping_add(1).cast(), out),
+            (record, std::ptr::null_mut()),
+            (record, out.wrapping_byte_add(4)),
+        ];
+        for (record, out) in outs {
+            let code = start_over(record, out, unreached);
+            assert_eq!(code, START_CONFIG_RECORD, "size {size}, version {version}");
+        }
         assert_eq!(result, sentinel(), "size {size}, version {version}");
     }
 }
@@ -228,16 +244,36 @@ const UNFORMED: &[Unformed] = &[
     }),
 ];
 
-/// Every argument of a start that the boundary refuses returns the refusal, calls no start and leaves the result as it stood: a null or misplaced record or result, and each record no configuration can be formed from.
+/// A valid record's bytes four bytes into storage on the record's alignment: its head words are the library's own where they stand, and the record's alignment refuses their address.
+#[repr(C, align(8))]
+struct Shifted {
+    _lead: u32,
+    record: [u8; size_of::<abi::Config>()],
+    _tail: u32,
+}
+
+/// Every argument of a start that the boundary refuses returns the refusal, calls no start and leaves the result as it stood: a record pointer that is null or off a word's alignment, a record with the library's own head words that stands off the record's alignment, a null or misplaced result, and each record no configuration can be formed from.
 #[test]
 fn every_refused_argument_of_a_start_calls_no_start_and_writes_nothing() {
     let valid = stated(&config());
     let record: *const abi::Config = &valid.record;
     let mut result = sentinel::<StartResult>();
     let out: *mut StartResult = &mut result;
+    let mut shifted = Shifted {
+        _lead: 0,
+        record: [0; size_of::<abi::Config>()],
+        _tail: 0,
+    };
+    // SAFETY: both stand in this frame, apart, each of the record's size; the copy moves bytes and reads none as a value.
+    unsafe {
+        record
+            .cast::<u8>()
+            .copy_to_nonoverlapping(shifted.record.as_mut_ptr(), shifted.record.len())
+    };
     let misplaced = [
         (std::ptr::null(), out),
-        (record.wrapping_byte_add(4), out),
+        (record.wrapping_byte_add(1), out),
+        (shifted.record.as_ptr().cast(), out),
         (record, std::ptr::null_mut()),
         (record, out.wrapping_byte_add(4)),
     ];
