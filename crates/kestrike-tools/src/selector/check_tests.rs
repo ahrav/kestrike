@@ -8507,6 +8507,54 @@ fn a_command_that_leaves_out_what_it_names_answers_for_no_keeper() {
     assert_eq!(found, rows);
 }
 
+/// A filter is judged apart from a test's whole name: the test executable selects each test
+/// whose name holds a filter, and the check reads a filter by the path that it opens from its
+/// tree's root. A filter answers for a keeper only where the lists place a test below it in the
+/// library's target.
+/// - In a tree of commands the lists name the files of commands and cannot tell a command's name
+///   from a module that its file declares, whose tests `cell_unit` alone builds. With the
+///   registry's rows of the batch tree's file `judged.rs` gone, a whole name of that file under
+///   `--exact` is the one name a lane holds of it and leaves no problem. The same path as a
+///   filter, which stands merely above whatever opens with it, is placed on the command of the
+///   library's target and leaves the file its problem that no lane names a test of it.
+/// - A filter that a kept name holds and does not open, as `churn_tests::a_name`, is no path of
+///   `storage`, so the reader takes no name from it: with the registry's rows of the keeper of
+///   [`CHURN_CASE`] gone it answers for no keeper, though the test executable would select the
+///   keeper's test by it, and the keeper keeps its problem. This row holds whatever a filter
+///   below a file of commands answers for: it pins that the check reads a filter by the path it
+///   opens, against a reader that counts a filter as the test executable's own matching would.
+#[test]
+fn a_filter_answers_for_a_keeper_only_where_the_lists_place_a_test_below_it() {
+    let judged = format!("{BATCH_MODULE}::judged::");
+    let unnamed = format!("the module {judged} of {BATCH_MODULE}{NO_LANE}");
+    let filters = [
+        (format!("-- --exact {judged}a_name"), vec![]),
+        (format!("-- {judged}a_name"), vec![unnamed]),
+    ];
+    let found: Vec<_> = filters
+        .iter()
+        .map(|(words, _)| {
+            let scratch = Top::new();
+            scratch.edit("scripts/test-registry.json", |registry| {
+                rows(registry).retain(|row| {
+                    !(field(row, "cfg") == "ordinary" && field(row, "id").starts_with(&judged))
+                });
+            });
+            let line =
+                format!("step extra deadline 1m cargo test --locked -p kestrike --lib {words}\n");
+            append_to(&scratch.scratch.0.join("scripts/rust-lane.sh"), &line);
+            (words.clone(), rule(&scratch, super::cell_unit_cited))
+        })
+        .collect();
+    assert_eq!(found, filters);
+    assert_eq!(
+        sole_witness("-p kestrike --lib -- churn_tests::a_name"),
+        [format!(
+            "the module storage::churn_tests:: of storage{NO_LANE}"
+        )]
+    );
+}
+
 /// The ThreadSanitizer step searches the control's report for the frame and hands the frame's
 /// text to no test command, so the frame's declaration answers for no keeper. With the
 /// registry's rows of the keeper of [`CHURN_CASE`] gone, that name in a declaration of the

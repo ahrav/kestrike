@@ -2643,9 +2643,11 @@ struct Built {
     module: &'static str,
     /// The name by which a keeper that the ordinary build compiles keeps it in the library's
     /// target: the name itself or, for a filter that is such a keeper's module whole, the name
-    /// closed with `::`.
+    /// closed with `::`. A filter in a tree of commands holds none: the lists name the files of
+    /// commands and cannot tell a command's name from a module that its file declares, so such a
+    /// filter answers for no keeper.
     kept: Option<Text>,
-    /// True where the library's target builds the name: where `kept` holds a name and, for a
+    /// True where the library's target builds the name: where such a keeper keeps it and, for a
     /// filter, where such a keeper keeps a test below it.
     library: bool,
     /// The dedicated targets that build the name or, for a filter, a test below it.
@@ -3239,7 +3241,9 @@ impl Split {
     /// tree's own target counts as building a test below it. For the same reason a filter above
     /// a keeper counts as built by the tree's own target, also where each test below it is the
     /// keeper's, and a name one segment below a file of commands counts as a command of that
-    /// file, also where it is a module that the file declares.
+    /// file, also where it is a module that the file declares. A filter in that place is placed
+    /// in the library's target and kept by no keeper: it stands merely above whatever opens with
+    /// it, and the lists show no command among that.
     fn built(&self, name: &Text, exact: bool) -> Built {
         let holds = |tree: &&&Split| name.starts_with(&tree.prefixes().module);
         if let Some(tree) = self.inner.iter().find(holds) {
@@ -3256,7 +3260,8 @@ impl Split {
         let module = text!(name, "::");
         let whole = !exact && every.library.contains(&module);
         let judged = if whole { &module } else { name };
-        let kept = ordinary.kept(judged).then(|| judged.clone());
+        let keeps = ordinary.kept(judged);
+        let kept = (keeps && (exact || !self.commands)).then(|| judged.clone());
         let mut targets = Vec::new();
         if self.commands || every.builds(judged) {
             targets.push(self.target);
@@ -3268,7 +3273,7 @@ impl Split {
         }
         Built {
             module: self.module,
-            library: kept.is_some() || ordinary.library.iter().any(above),
+            library: keeps || ordinary.library.iter().any(above),
             kept,
             targets,
         }
@@ -4719,7 +4724,7 @@ struct Placed {
 /// each dedicated target that the trees name.
 /// - Placed in the library's target, a name that a keeper keeps joins `outside`, where it answers
 ///   for its keeper, a filter that is a keeper's module whole joins it closed with `::`, and a
-///   filter above the keepers joins nothing. A name that the step searches a report for
+///   filter above the keepers or in a tree of commands joins nothing. A name that the step searches a report for
 ///   ([`Reach::Searched`]) is held to the library's target the same way and joins nothing: no
 ///   test command takes it, so it answers for no keeper.
 /// - Refused on a command that selects the library's target, the name joins `outside`, and the
