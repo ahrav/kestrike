@@ -30,7 +30,8 @@ fn crate_dir() -> &'static Path {
 /// process's first call passes `OUT_DIR` to [`judgment`] and keeps the result, and every call
 /// panics with a refusal that result holds, so no case makes a directory below a root that the
 /// rule refuses. The output directory is judged once a process: a directory whose owner or mode
-/// changes while the process runs is not judged again.
+/// changes while the process runs is not judged again. `case` is one fragment of a file's name:
+/// [`made`] refuses one that holds `/`.
 ///
 /// A case of this crate that takes a tree or a scratch directory therefore runs only where every
 /// directory from `/` to the resolved output directory belongs to the run's user or to root and
@@ -53,19 +54,27 @@ fn scratch_under(root: &Path, case: &str) -> PathBuf {
     made(&judgment(root), case)
 }
 
-/// `made` requests mode 0700 for a new directory `generators-{case}-{pid}-{count}` below the root
-/// that `judged` holds, and retries with a fresh count on `AlreadyExists`.
+/// `made` requests mode 0700 for a new directory `generators-{case}-{pid}-{count}` in the root
+/// that `judged` holds, and retries with a fresh count on `AlreadyExists`. `case` is one fragment
+/// of a file's name.
 ///
 /// # Panics
 ///
-/// `made` panics with the refusal that `judged` holds, ahead of any directory, and where the
-/// directory cannot be made.
+/// `made` panics, ahead of any directory, with the refusal that `judged` holds and then where
+/// `case` holds `/`: the directory would then lie below another one than the root, which no
+/// judgment read. It also panics where the directory cannot be made.
 fn made(judged: &Result<PathBuf, String>, case: &str) -> PathBuf {
     static MADE: AtomicU32 = AtomicU32::new(0);
     let root = match judged {
         Ok(root) => root,
         Err(refusal) => panic!("{refusal}"),
     };
+    assert!(
+        !case.contains('/'),
+        "the scratch label {case:?} holds '/', so its directory would not lie in {} itself; pass \
+         one fragment of a file's name",
+        root.display()
+    );
     loop {
         let count = MADE.fetch_add(1, Ordering::Relaxed);
         let name = format!("generators-{case}-{}-{count}", std::process::id());
@@ -76,6 +85,33 @@ fn made(judged: &Result<PathBuf, String>, case: &str) -> PathBuf {
             Err(error) => panic!("cannot make {}: {error}", dir.display()),
         }
     }
+}
+
+/// A label that holds `/` names a directory below another one than the root, which no judgment
+/// read. With the directory `generators-over` standing in a private root, the helper refuses the
+/// label `over/under` by the label's own text and makes nothing in that directory, so no missing
+/// parent explains the refusal.
+#[test]
+fn a_scratch_label_that_holds_a_separator_is_refused_with_nothing_made() {
+    let root = scratch("label");
+    let over = root.join("generators-over");
+    fs::create_dir(&over).unwrap();
+    let refusal = std::panic::catch_unwind(|| scratch_under(&root, "over/under"))
+        .expect_err("the helper made a directory for the label over/under");
+    assert_eq!(
+        refusal.downcast_ref::<String>(),
+        Some(&format!(
+            "the scratch label \"over/under\" holds '/', so its directory would not lie in {} \
+             itself; pass one fragment of a file's name",
+            root.display()
+        ))
+    );
+    assert_eq!(
+        fs::read_dir(&over).unwrap().count(),
+        0,
+        "the label's directory holds an entry"
+    );
+    fs::remove_dir_all(&root).unwrap();
 }
 
 /// `shared` holds for a directory of owner `owner` and mode `mode` that [`judgment`] refuses in a
