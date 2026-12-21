@@ -1206,15 +1206,27 @@ unsafe impl Native for Scripted {
         answered(rc, Answer::Rc(rc))
     }
 
+    /// The script completes a log page command by writing a whole page of 4,096 bytes into its payload, and it
+    /// scripts two log pages: the Changed Namespace List, 04h, and the statistics page, D0h.
+    ///
+    /// # Panics
+    ///
+    /// Ahead of every record of the call: when `len` is not a whole page's, and when `log_page` is a third
+    /// identifier.
     unsafe fn get_log_page(
         ctrlr: *mut sys::spdk_nvme_ctrlr,
         log_page: u8,
         nsid: u32,
         payload: *mut c_void,
-        _: u32,
+        len: u32,
         callback: sys::spdk_nvme_cmd_cb,
         arg: *mut c_void,
     ) -> i32 {
+        assert_eq!(len, 4096, "a log page is asked whole, as 4,096 bytes");
+        assert!(
+            matches!(log_page, 0x04 | 0xD0),
+            "the double scripts the log pages 04h and D0h, and is asked {log_page:#04x}"
+        );
         if log_page == 0x04 {
             assert_eq!(
                 nsid,
@@ -2643,6 +2655,46 @@ fn the_double_refuses_a_facts_read_on_another_controller_than_the_lookup_named()
         let ns = Scripted::namespace(ctrlr, 1);
         Scripted::namespace_facts(other, ns, &mut defaults);
     }
+}
+
+/// Asks the double for the log page `log_page` in `len` bytes, through a payload of a whole page. The double
+/// refuses the request by its panic; where it takes the request, the helper ends the case with the double's
+/// answer.
+fn refused_log_page(log_page: u8, len: u32) -> ! {
+    let ctrlr = NonNull::<sys::spdk_nvme_ctrlr>::dangling().as_ptr();
+    let mut page = [0u8; 4096];
+    // SAFETY: `Scripted` treats the controller handle as opaque. A request it takes keeps the payload's
+    // address for a later admin poll and writes nothing through it inside the call, and the helper ends the
+    // case ahead of any poll of this thread's script.
+    let taken = unsafe {
+        Scripted::get_log_page(
+            ctrlr,
+            log_page,
+            u32::MAX,
+            page.as_mut_ptr().cast(),
+            len,
+            None,
+            std::ptr::null_mut(),
+        )
+    };
+    panic!("the double took the request and answered {taken}");
+}
+
+/// The double writes a whole page into the payload of each log page command it completes, so it takes a
+/// request of a whole page alone: one of a byte less ends the case.
+#[test]
+#[should_panic(expected = "a log page is asked whole, as 4,096 bytes")]
+fn the_double_refuses_a_log_page_request_shorter_than_a_whole_page() {
+    refused_log_page(0xD0, 4095);
+}
+
+/// The double answers the Changed Namespace List and the statistics page, each from a queue of its own, and
+/// holds no answer for another log page. A request of a third, here the SMART page 02h in a whole page's
+/// bytes, ends the case.
+#[test]
+#[should_panic(expected = "the double scripts the log pages 04h and D0h, and is asked 0x02")]
+fn the_double_refuses_a_third_log_page() {
+    refused_log_page(0x02, 4096);
 }
 
 #[test]
