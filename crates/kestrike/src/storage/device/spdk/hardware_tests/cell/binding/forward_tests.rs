@@ -1,10 +1,19 @@
-//! The cases read the capped driver's forwards over the simulated disk: the single-reach statement on the driver, and the latched loss, the loss word and the drain word on the driver and through a command table over it.
+//! The cases read the capped driver's forwards over the simulated disk: the single-reach statement on the driver, the latched loss, the loss word and the drain word on the driver and through a command table over it, and the latched loss at a joined checkpoint run's success in the cell's clean stop.
 
 use super::super::cap::Capped;
+use super::super::ops::{Op, Outcome};
+use super::super::owner::{Opened, Shape, Storages, open, stop};
+use super::super::owner_tests::{KEYS, Scratch, all, clean_stop, drive, scripted, shape};
+use super::super::shape::Record;
+use super::super::sim::Sim;
+use super::super::state;
+use super::{RecordStep, Scripted};
+use crate::storage::device::sim::Captured;
+use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::volume_fixture::{arena, attached, config_for};
 use crate::storage::{
-    CommandTable, CompletionSink, DeviceRange, Disk, EngineBudget, IO_UNIT, LossWord, PollReport,
-    PoolKind, gate_fixture,
+    Classification, CommandTable, CompletionSink, DeviceRange, Disk, EngineBudget, IO_UNIT,
+    LossWord, Operation, PollReport, PoolKind, gate_fixture,
 };
 
 #[test]
@@ -114,4 +123,102 @@ fn the_capped_driver_and_its_table_read_the_drain_word_of_the_inner_driver_s_lat
     out.clear();
     let empty = table.poll(&mut out);
     assert_eq!(empty, report(0, true), "an empty pick of an idle device");
+}
+
+#[test]
+fn a_clean_stop_whose_last_run_lands_in_the_pick_that_latches_the_loss_leaves_no_owner_file() {
+    let text = r#"{"read_ops":2,"read_commands":4,"read_ahead":0,"buffer_bytes":16384,"table_depth":8,"metadata_commands":1,"write_join":16384}"#;
+    let record = Record::parse(text.as_bytes()).unwrap();
+    let shape = Shape {
+        record: Some(record),
+        ..shape()
+    };
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let arena = shape.arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape.bytes);
+    let storages = Storages::default();
+    let (first, tenure) = open(&mut rig, dir, &shape, &storages, &mut || Ok(()));
+    assert_eq!(first.open, Opened::Cold, "{first:?}");
+    let mut tenure = tenure.unwrap();
+    let filled = drive(&mut rig, dir, &mut tenure, &all(Op::Fill));
+    assert_eq!(filled, vec![Outcome::Acked; KEYS as usize]);
+    let run = tenure.volume().checkpoint_run() * IO_UNIT as u32;
+    assert_eq!(run, 16384, "premise: the run of the record's join");
+    let control = rig.control().unwrap().clone();
+    control.clear_capture();
+    control.latch_gone_at_pick();
+    let renames = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let (seen, fresh) = (renames.clone(), dir.to_path_buf());
+    let observe = move |step| {
+        if step == RecordStep::Rename {
+            let staged = [state::OWNER, state::SCOPE].map(|name| state::staged(&fresh, name));
+            seen.borrow_mut().push(staged);
+        }
+    };
+    let refused = vec![(RecordStep::Rename, Scripted::Errno(libc::EACCES)); 4];
+    let (stopped, _) = scripted(refused, Box::new(observe), || clean_stop(&mut rig, tenure));
+    assert_eq!(
+        renames.take(),
+        Vec::<[bool; 2]>::new(),
+        "a rename of the stop, with the staging files of the owner file and its scope in the fresh directory"
+    );
+    let prefix = shape.layout().unwrap().units * IO_UNIT as u64;
+    let capture = control.capture();
+    let mut writes = capture
+        .events
+        .iter()
+        .enumerate()
+        .filter_map(|(at, event)| match event {
+            Captured::Submitted {
+                token,
+                operation: Operation::Write,
+                device,
+                ..
+            } if device.start() < prefix => Some((at, *token, device.byte_len())),
+            _ => None,
+        });
+    let (submitted, token, len) = writes.next().expect("the stop's checkpoint-unit write");
+    assert_eq!(writes.next(), None, "premise: the stop submits one write");
+    assert_eq!(
+        len,
+        2 * IO_UNIT as u32,
+        "the stage's count unit and its one data unit, below the run of {run} bytes"
+    );
+    let delivered = capture
+        .events
+        .iter()
+        .enumerate()
+        .find_map(|(at, event)| match event {
+            Captured::Delivered { token: of, status } if *of == token => Some((at, *status)),
+            _ => None,
+        });
+    let (delivered, status) = delivered.expect("premise: the device delivers the write");
+    assert_eq!(
+        status.classify(len),
+        Classification::Success,
+        "premise: the device delivers the write's success"
+    );
+    assert!(control.gone(), "premise: that pick latches the loss");
+    assert_eq!(
+        (submitted < delivered, control.lost_at()),
+        (true, Some(delivered + 1)),
+        "the device was present behind the write's submit and latched its loss in the pick that delivered it"
+    );
+    assert_eq!(
+        state::read(dir, state::OWNER).unwrap(),
+        None,
+        "a run whose success lands with the device lost publishes no owner file"
+    );
+    assert_eq!(state::read(dir, state::SCOPE).unwrap(), None);
+    let cut = stopped.unwrap_err();
+    let failed = format!(
+        "checkpoint-unit Some(Failed {{ slot: 0, unit: 0, count: {} }})",
+        len / IO_UNIT as u32
+    );
+    assert_eq!(cut.what, failed);
+    let storages = Storages::default();
+    let (second, tenure) = open(&mut rig, dir, &shape, &storages, &mut || Ok(()));
+    assert_eq!(second.open, Opened::Cold, "{second:?}");
+    stop(&mut rig, tenure.unwrap()).unwrap();
 }
