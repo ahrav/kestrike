@@ -5,7 +5,8 @@
   "unicode": "13.0.0",
   "machine": "aarch64",
   "libc": "glibc 2.34",
-  "program_sha256": "f556eea729baebd47292a10326f1dead57704f5474a8c941f6d132fb2b69397e"
+  "program_sha256": "f556eea729baebd47292a10326f1dead57704f5474a8c941f6d132fb2b69397e",
+  "reworked": "The asks were recorded from the older script at the commit named here. Since then 3 asks on a Python path were given the sentence with which the tool refuses such a path, written by hand."
  },
  "cases": [
   {
@@ -4791,7 +4792,7 @@
         "path": "tests/probe.py",
         "symbol": "def real"
        },
-       "problem": "producer tests/probe.py is test code"
+       "problem": "source tests/probe.py is a Python file, and this check reads Rust sources alone"
       },
       {
        "source": {
@@ -4799,7 +4800,7 @@
         "path": "test-tool.py",
         "symbol": "def real"
        },
-       "problem": "producer test-tool.py is test code"
+       "problem": "source test-tool.py is a Python file, and this check reads Rust sources alone"
       },
       {
        "source": {
@@ -4807,7 +4808,7 @@
         "path": "pipe.py",
         "symbol": "def real"
        },
-       "problem": "source pipe.py PosixPath('<root>/pipe.py') is not a regular file"
+       "problem": "source pipe.py is a Python file, and this check reads Rust sources alone"
       },
       {
        "source": {
