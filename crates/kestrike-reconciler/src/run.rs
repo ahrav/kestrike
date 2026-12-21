@@ -32,6 +32,7 @@ use kestrike::failover::zone_loop::directory::{Directory, ReconcilerProjection};
 use kestrike::failover::zone_loop::evidence::LISTING_GAP_TICKS;
 use kestrike::failover::zone_loop::observe::Source;
 use kestrike::failover::zone_loop::sources::{InstanceSource, Unreachable, VolumeSource};
+use kestrike::net::ownership::Shard;
 use kestrike::storage::store::dynamo::{Dynamo, Exchange};
 use kestrike::storage::store::{Client, WatermarkLog};
 
@@ -179,7 +180,8 @@ where
 /// `LISTING_GAP_TICKS` tick periods, its duration exceeds one tick period, or the loop refused its directory by
 /// succession. The loop checks each reread against the directory it last admitted, so a refused file that stays
 /// unchanged fails the same check on every tick. A tick refused by succession ends its observation before the
-/// store reads.
+/// store reads. When a tick admits a successor directory, the loop reports each newly delisted shard on standard
+/// error with the previous and successor versions.
 fn run<X, I, V>(
     service: &Service,
     state: &File,
@@ -213,6 +215,7 @@ where
         Err(exit) => return exit,
     };
     let mut previous: Option<u64> = None;
+    let mut listed: Option<(u64, Vec<Shard>)> = None;
     loop {
         if signal::stopping() {
             return Exit::Stopped;
@@ -270,6 +273,27 @@ where
                  host retired",
                 directory_path.display()
             ));
+        }
+        if let Some(version) = context.directory {
+            let shards: Vec<Shard> = status.shards.iter().map(|row| row.shard).collect();
+            if let Some((prior, before)) = &listed
+                && *prior < version
+            {
+                let delisted: Vec<u32> = (before.iter())
+                    .filter(|shard| !shards.contains(shard))
+                    .map(|shard| shard.get())
+                    .collect();
+                if !delisted.is_empty() {
+                    cli::report(format_args!(
+                        "directory file {}: version {version} lists no shard {delisted:?} that version {prior} \
+                         listed, so the loop reads no record of a shard it leaves out and the status holds no row \
+                         for it; an impaired or lost volume that such a shard's record names counts in \
+                         `unnamed_volumes` alone",
+                        directory_path.display()
+                    ));
+                }
+            }
+            listed = Some((version, shards));
         }
         if context.overran() {
             cli::report(format_args!(

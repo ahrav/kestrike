@@ -65,7 +65,17 @@ kestrike-reconciler verdict --config /etc/kestrike-reconciler/config.json
   `refused by succession (Version)` or
   `refused by succession (Departed(Host(13)))`. The loop keeps the
   directory it last admitted, so every later tick is refused the same way
-  until the file is one the loop admits. Raise
+  until the file is one the loop admits. A successor can leave out a shard
+  that the directory admitted before it listed. The loop admits it, reads
+  the records of the shards the successor lists and gives each of them a
+  status row, so the health of a volume that the left-out shard's record
+  names shows in `unnamed_volumes` alone, where it lists impaired or lost.
+  The tick that admits such a successor names each left-out shard once on
+  standard error, in a line that begins
+  `directory file <path>: version 3 lists no shard [2] that version 2 listed`.
+  A run that starts on a directory checks it against none, so it prints no
+  such line.
+  Raise
   `version` with every edit; a restart starts the chain again from the file
   on disk.
 - `verdict` validates the same files, reads the volumes of the configured

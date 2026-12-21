@@ -1150,6 +1150,46 @@ mod runs {
         assert_eq!(calls, ["DescribeTable"]);
     }
 
+    /// When the loop admits version 2, it reports shard 2 and versions 1 and 2 on standard error once, and each
+    /// tick starting with the admitting tick reads only shard 1's record.
+    #[test]
+    fn a_successor_directory_that_leaves_out_a_shard_is_admitted_and_named_once_on_standard_error()
+    {
+        let scratch = Scratch::new("delisted");
+        let mut child = spawn(&scratch, "directory");
+        let log = || fs::read_to_string(scratch.path().join("stderr")).unwrap();
+        let first = await_line(&scratch, 0, |line| line.contains(" shards=2 "));
+        assert!(!log().contains("lists no shard"), "{}", log());
+        scratch.directory(|directory| {
+            directory["version"] = json!(2);
+            let shards = directory["shards"].as_array_mut().unwrap();
+            shards.retain(|entry| entry["shard"] != json!(2));
+        });
+        let admitted = await_line(&scratch, first + 1, |line| line.contains(" shards=1 "));
+        let document = document_at(&scratch, admitted);
+        assert_eq!(document["directory_version"], json!(2), "{document}");
+        let rows = document["shards"].as_array().unwrap();
+        let listed: Vec<&Value> = rows.iter().map(|row| &row["shard"]).collect();
+        assert_eq!(listed, [&json!(1)], "{document}");
+        await_line(&scratch, admitted + 3, |_| true);
+        child.signal(libc::SIGTERM);
+        assert_eq!(exit_code(&mut child), Some(0), "{}", log());
+        let named = format!(
+            "directory file {}: version 2 lists no shard [2] that version 1 listed",
+            scratch.path().join("directory.json").display()
+        );
+        assert_eq!(log().matches(&named).count(), 1, "{}", log());
+        let (_, calls) = calls(&scratch);
+        let reads = |key: &str| calls.iter().filter(|call| *call == key).count();
+        let later = status_lines(&scratch).len() - admitted;
+        assert!(later >= 4, "{later} ticks from the admitting one");
+        assert_eq!(
+            reads("GetItem shard#1") - reads("GetItem shard#2"),
+            later,
+            "{calls:?}"
+        );
+    }
+
     /// DIRECTORY-SUCCESSION: a reread with another listing at the admitted `version` is refused on every later
     /// tick. Standard error names the refusal `Version`, and the refused ticks list nothing and read no store
     /// record.

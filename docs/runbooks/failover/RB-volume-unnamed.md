@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 23 |
+| Revision | 24 |
 | Status | DRAFT |
 | Outcome | The stranded volume reads retired, the receipt its count latched is released, and the zone's later losses are judged on their own evidence again; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume recorded as it is. |
 | Applies to / excludes | A volume whose record is short of retired, which EC2 lists impaired or lost, and which no shard record names active or spare and no pending replacement receipt names created (a receipt is pending while its request's generation is above its shard record's and that record states shared reach): the displaced volume of a flip that committed and whose retirement did not finish, or a volume that a create left `Provisioning` with no receipt to record it ([RB-orphan-cleanup](RB-orphan-cleanup.md) names that class and holds the delete of a retired volume). Excludes an orphan that no volume record holds (the orphan cleanup procedure [RB-orphan-cleanup](RB-orphan-cleanup.md)), and the volume of a replacement create still in flight: one whose `kestrike:create-token` names a generation above its shard record's, or the generation and attempt of a receipt that reads `Issued`. The loop's retry of that create records the volume only where the receipt is pending, its request's generation one above the shard record's (`replace` in `failover/zone_loop/replace.rs`, `pending` in `failover/zone_loop/plan.rs`); a receipt at or below its shard record's generation gets no retry, and the call that settles its token, `Reconciler::create_replacement`, has no production command (step 2's Deviation). A volume that a create left `Provisioning` is in flight only while its shard's receipt reads `Open` or `Issued` at the token's own generation and attempt: once that receipt has moved past the token (step 2), no retry records the volume, and it is in scope whatever generation its shard record reads. |
@@ -132,6 +132,18 @@ production command calls, so the operator retires a stranded volume by the steps
   `aws ec2 describe-volume-status --profile {ec2_read_profile} --region {region} --filters Name=availability-zone,Values={zone_name}` and
   `aws ec2 describe-volumes --profile {ec2_read_profile} --region {region} --filters Name=availability-zone,Values={zone_name}`
   (a shard's first volume can carry no `kestrike:layout` tag, so the listing is not filtered by tag).
+  Join the two listings by volume id and class each volume as the loop does, by the rule of
+  [RB-correlated-hold step 1](RB-correlated-hold.md#step-1-list-the-zones-impaired-and-lost-volumes). A volume
+  whose status checks read `insufficient-data`, or that the status listing leaves out, has no value and the count
+  leaves it out. Every other volume in state `error`, `creating`, `deleting` or `deleted`, and every other volume
+  whose status checks read `warning` or `impaired`, reads impaired or lost and is a candidate. So a candidate can
+  list `in-use` or `available` under `warning`, or `creating` or `deleting` under `ok`. The service's own read
+  prints the same class for each listed volume, one line a volume, and a candidate's line reads
+  `verdict=Impaired`:
+  `sudo -u {reconciler_user} /usr/local/bin/kestrike-reconciler verdict --config {config}` on `{reconciler_host}`
+  ([the reconciler guide](../../agents/reconciler.md#verdict-output)), where the sudo rule of
+  [RB-control-plane](RB-control-plane.md) allows it. That read opens no store record, so its lines name the
+  candidates and prove no volume unnamed.
   Read every shard record and every replacement receipt of the store table once for this pass
   ([reading a store record](README.md#reading-a-store-record)). List their keys from the table itself, to its
   last page, with the scan of
@@ -169,6 +181,13 @@ production command calls, so the operator retires a stranded volume by the steps
   of a shard the directory file omits, or the created volume of that shard's receipt of a later generation than
   its record of shared reach: the scan's record or receipt of that shard names it, so it is in the named set and not stranded;
   the tick reads only the directory's shards, so the count includes it until the directory lists that shard.
+  A `shard#<shard>` key of the scan whose shard has no row under `shards` in `status.json` is such a shard. The
+  tick gives that shard no row and reads neither its record nor its receipt, so no row reads `VolumeImpaired` for
+  its volume and the page `volume-lost` does not read it: this count is its one signal. A run that admitted the
+  directory without the shard named it on standard error at that tick
+  (`lists no shard [<shard>] that version <n> listed`, in `journalctl -u kestrike-reconciler --since '{since}'`);
+  a run that started on that directory prints no such line. Escalate to `{escalation_owner}` with the
+  shard's number and the document's `directory_version`; the volume takes no retirement.
   The listed volumes outside the named set outnumber `unnamed_volumes`: the loop counts neither a volume with no
   volume record nor one whose record reads retired or deleted; drop each as the Action states.
 - **Retry or reconcile:** read again on a later tick if the count changed.
