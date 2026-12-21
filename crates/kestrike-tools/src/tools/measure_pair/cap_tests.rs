@@ -1,7 +1,7 @@
 //! The caps of the two throughput rows, against figures worked by hand from the rule's text:
 //! the kind's four classes at the kind's sustained rate, the same mix at another rate, another
-//! mix and an object of a whole count of payloads, a rate that carries less than one byte of
-//! body, and a product outside 128 bits.
+//! mix and an object of a whole count of payloads with one a byte longer, a rate that carries
+//! less than one byte of body, and a product outside 128 bits.
 
 use super::{Caps, caps};
 use crate::measure::workload::Workload;
@@ -85,6 +85,12 @@ fn the_caps_follow_the_sustained_rate_each_rounded_down_by_itself() {
 /// datagrams and not one more: one class of 8,192 bytes with no metadata is one datagram, a
 /// hit of 8,426 bytes on the wire and a fill of 8,660. At 67,408 bits a second, 8,426 bytes a
 /// second, the caps are 8,192 and 8,426 * 8,192 / 8,660 = 7,970.
+///
+/// The greatest payload is 8,192 bytes and not one more: an object a byte longer, 8,193 bytes
+/// with no metadata, takes two datagrams, a hit of 8,193 + 2 * 234 = 8,661 bytes on the wire
+/// and a fill of 8,895. At 69,288 bits a second, 8,661 bytes a second, the caps are 8,193 and
+/// 8,661 * 8,193 / 8,895 = 7,977. A rule whose payload held 8,193 bytes sends that object in
+/// one datagram, a hit of 8,427 bytes, and gives 8,420 for the hits.
 #[test]
 fn the_caps_follow_the_weights_of_the_workload_file_s_classes() {
     let sizes = [
@@ -104,6 +110,12 @@ fn the_caps_follow_the_weights_of_the_workload_file_s_classes() {
         fill: 7_970,
     };
     assert_eq!(caps(&whole, 67_408), Some(expected));
+    let longer = workload(["[8193]", "[0]", "[1]"], 8_193);
+    let expected = Caps {
+        hit: 8_193,
+        fill: 7_977,
+    };
+    assert_eq!(caps(&longer, 69_288), Some(expected));
 }
 
 /// A workload file's sizes are bounded by 64 bits alone, so a mix can hold more body bytes than

@@ -566,10 +566,12 @@ fn the_reader_refuses_a_line_outside_the_form_at_its_number() {
 /// that is no array, and one with a count that is neither a whole number nor `null`; a
 /// `handle_counters` that is no object or that holds another value than a whole number; a
 /// `poll_turns` that is no whole number, `null` among them, and a member beside it; a file
-/// without the read-back's two lines, or with the first of them alone; a second pair; a row
-/// between the two lines; and a pair whose stamps stand out of the file's order. A run that
-/// stopped in its read-back is refused by its failed line, which stands behind the pair's
-/// opening line.
+/// without the read-back's two lines, or with the first of them alone; a pair one of whose
+/// lines states a stamp alone, a `counters` of five counts or a counter that is no whole
+/// number, since the read-back's lines are phase lines of the file's form; a second pair; a
+/// row between the two lines; and a pair whose stamps stand out of the file's order. A run
+/// that stopped in its read-back is refused by its failed line, which stands behind the
+/// pair's opening line.
 ///
 /// In a file of the earlier form it refuses a phase line that states counters or the count of
 /// the poll's turns and the read-back's two lines, and a file that states counters on its
@@ -679,6 +681,32 @@ fn the_reader_holds_every_phase_line_to_the_form_of_the_file_s_first_one() {
         (
             pair.clone(),
             line("read_back", "begin", 2000, opens),
+            format!("line 11: {admits}"),
+        ),
+        (
+            pair.clone(),
+            bare("read_back", "begin", 2000) + &line("read_back", "end", 2000, closes),
+            format!("line 10: {admits}"),
+        ),
+        (
+            pair.clone(),
+            line("read_back", "begin", 2000, opens) + &bare("read_back", "end", 2000),
+            format!("line 11: {admits}"),
+        ),
+        // The reader keeps nothing of the pair's two lines and holds their members as it holds
+        // a phase's: a `counters` of five counts on the opening line, a counter that is no
+        // whole number on the closing one.
+        (
+            format!("\"begin_us\":2000,{opens}"),
+            format!("\"begin_us\":2000,{}", opens.replace(",0,1]", ",0]")),
+            format!("line 10: {admits}"),
+        ),
+        (
+            format!("\"read_back\",\"end_us\":2000,{closes}"),
+            format!(
+                "\"read_back\",\"end_us\":2000,{}",
+                closes.replace("\"fetch.get_retries\":4", "\"fetch.get_retries\":null")
+            ),
             format!("line 11: {admits}"),
         ),
         (

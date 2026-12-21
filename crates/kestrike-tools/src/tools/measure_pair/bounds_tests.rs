@@ -339,8 +339,9 @@ fn each_throughput_line_prints_the_lesser_of_its_figure_and_its_cap_with_the_fig
 /// stands ahead of every refusal of the file's content. Beside the hit gate's file, whose form
 /// holds no throughput row, the flag is taken and changes no line, no note and no byte of the
 /// record. A value of the flag that is no whole number above 0 is a usage fault at exit 2, and
-/// so is the flag given twice. A rate whose product with the mix's body bytes leaves 128 bits
-/// gives no cap, and the file is refused.
+/// so is the flag given twice; the least whole number above 0, a rate of 1, is taken. A rate
+/// whose product with the mix's body bytes leaves 128 bits gives no cap, and the file is
+/// refused.
 #[test]
 fn a_driver_s_file_without_the_sustained_rate_is_refused_and_the_gate_s_file_takes_the_flag() {
     let desk = Desk::new();
@@ -367,6 +368,8 @@ fn a_driver_s_file_without_the_sustained_rate_is_refused_and_the_gate_s_file_tak
     let plain = desk.given(gate.as_bytes(), &[]);
     assert_eq!(plain.code, 0, "{:?}", plain.err);
     assert_eq!(desk.given(gate.as_bytes(), &[SUSTAINED, CLASS]), plain);
+    // The bound of the flag's value is 0 itself: a rate of 1 is no usage fault.
+    assert_eq!(desk.given(gate.as_bytes(), &[SUSTAINED, "1"]), plain);
     let records = [
         ("gate-plain.json", &[][..]),
         ("gate-rate.json", &[SUSTAINED, CLASS][..]),
