@@ -8040,6 +8040,80 @@ fn a_recovery_load_above_its_part_of_a_small_host_share_meets_a_refused_charge_a
     }
 }
 
+#[test]
+fn the_limited_share_of_36_kib_passes_the_host_share_check_that_32_kib_fails_and_its_one_owner_part_refuses_a_charge()
+ {
+    const SHARE: u64 = 36_864;
+    const SMALLER: u64 = 32_768;
+    const TAKEOVER: u64 = 28_672;
+    const BOOT: u64 = 16_384;
+    assert_eq!(2 * TAKEOVER + BOOT, 2 * SHARE);
+    let h3_use = |report: &Report| {
+        let mut used = report.evidence.host_use.iter();
+        let h3 = used.find(|used| used.host.get() == H3).expect("H3's use");
+        (h3.roles, h3.peak_bytes)
+    };
+    let h3_boot = |report: &Report| {
+        let loads = &report.shards[3].recoveries;
+        assert_eq!(loads.len(), 1, "s3 loads once, at its boot");
+        let boot = loads[0];
+        assert_eq!((boot.host.get(), boot.read_bytes), (H3, BOOT));
+        boot
+    };
+    for root in [1, 2] {
+        let limited = run_shared(&Config::limited(root)).expect("a run inside the limits");
+        let within = &limited.verdicts.within_share;
+        assert_eq!(within, &Verdict::Pass, "root {root}");
+        assert_eq!(limited.credit(), Verdict::Pass, "root {root}");
+        let loads = h3_takeovers(&limited);
+        for (at, load) in loads.iter().enumerate() {
+            let read = (load.share.bytes, load.read_bytes);
+            assert_eq!(read, (SHARE, TAKEOVER), "root {root} s{at}");
+            assert!(load.saturated > 0, "root {root} s{at}: {load:?}");
+        }
+        let met = oracles::meets_limiter(&loads);
+        assert_eq!(met, Verdict::Pass, "root {root}");
+        assert_eq!(h3_boot(&limited).share.owners, 3, "root {root}");
+        assert_eq!(h3_use(&limited), (3, 2 * SHARE), "root {root}");
+
+        let mut smaller = Config::limited(root);
+        smaller.shape.share_bytes = SMALLER;
+        let failed = run(&smaller).expect("a run inside the limits");
+        let loads = h3_takeovers(&failed);
+        for (at, load) in loads.iter().enumerate() {
+            let read = (load.share.bytes, load.read_bytes);
+            assert_eq!(read, (SMALLER, TAKEOVER), "root {root} s{at}");
+            assert!(load.saturated > 0, "root {root} s{at}: {load:?}");
+        }
+        let met = oracles::meets_limiter(&loads);
+        assert_eq!(met, Verdict::Pass, "root {root}");
+        assert_eq!(h3_boot(&failed).share.owners, 3, "root {root}");
+        assert_eq!(h3_use(&failed), (3, 2 * SHARE), "root {root}");
+        let at_h3 = format!("host {H3} read 73728 of 32768");
+        let reads = Verdict::Fail(oracles::READS, at_h3);
+        assert_eq!(failed.verdicts.within_share, reads, "root {root}");
+        assert_eq!(failed.credit(), reads, "root {root}");
+
+        let whole = hostile(Config::limited(root), Plant::WholeShare, 3);
+        assert_eq!(taken(&whole), [(1, H3), (2, H3), (3, H5)], "root {root}");
+        let alone = [0, 1].map(|at| *whole.shards[at].recoveries.last().unwrap());
+        for (at, load) in alone.iter().enumerate() {
+            let part = (load.host.get(), load.share.bytes, load.share.owners);
+            assert_eq!(part, (H3, SHARE, 1), "root {root} s{at}");
+            assert_eq!(load.read_bytes, TAKEOVER, "root {root} s{at}");
+            assert!(load.saturated > 0, "root {root} s{at}: {load:?}");
+        }
+        let met = oracles::meets_limiter(&alone);
+        assert_eq!(met, Verdict::Pass, "root {root}");
+        let boot = h3_boot(&whole);
+        let unrefused = (boot.share.bytes, boot.share.owners, boot.saturated);
+        assert_eq!(unrefused, (SHARE, 1, 0), "root {root}: {boot:?}");
+        let at_h3 = format!("host {H3} roles 3 owners 1");
+        let roles = Verdict::Fail(oracles::ROLES, at_h3);
+        assert_eq!(whole.verdicts.within_share, roles, "root {root}");
+    }
+}
+
 /// The limiter's control: under plant `IgnoredShare` (code 95) storage's limiter admits every charge, so H3's
 /// two overlapping takeover loads of the limited shape meet no share window whose limiter refused a charge, where
 /// the unplanted run's both do, and the limiter check fails by its rule. The host-share check, which sums loads

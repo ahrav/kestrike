@@ -8838,7 +8838,8 @@
         "net::takeover_history_tests::fleet::host_tests::a_lost_partition_takes_over_above_the_threshold_and_suspects_itself_at_it",
         "net::takeover_history_tests::fleet::host_tests::a_false_suspicion_is_vetoed_and_its_isolated_sibling_nominates",
         "net::takeover_history_tests::fleet::host_tests::a_paused_or_isolated_owner_withdraws_each_deposed_tenure",
-        "net::takeover_history_tests::fleet::host_tests::a_recovery_load_above_its_part_of_a_small_host_share_meets_a_refused_charge_and_still_loads_warm"
+        "net::takeover_history_tests::fleet::host_tests::a_recovery_load_above_its_part_of_a_small_host_share_meets_a_refused_charge_and_still_loads_warm",
+        "net::takeover_history_tests::fleet::host_tests::the_limited_share_of_36_kib_passes_the_host_share_check_that_32_kib_fails_and_its_one_owner_part_refuses_a_charge"
       ],
       "controls": [
         {
