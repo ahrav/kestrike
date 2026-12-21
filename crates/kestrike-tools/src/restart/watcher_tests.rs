@@ -485,7 +485,12 @@ fn thread_end_ends_its_sleeper() {
 
 #[test]
 fn a_forked_child_gets_sigkill_when_the_thread_that_forked_it_ends() {
-    thread_end_ends_its_sleeper();
+    const NAME: &str = "a_forked_child_gets_sigkill_when_the_thread_that_forked_it_ends";
+    if started_again(START).is_some() {
+        thread_end_ends_its_sleeper();
+        return;
+    }
+    again(NAME, |_| ());
 }
 
 #[test]
@@ -780,6 +785,11 @@ fn hands_over_at_the_pending_signal_limit(near: &OwnedFd) -> libc::c_int {
 
 #[test]
 fn a_handoff_ends_on_the_record_the_kernel_strips_at_the_pending_signal_limit() {
+    const NAME: &str = "a_handoff_ends_on_the_record_the_kernel_strips_at_the_pending_signal_limit";
+    if started_again(START).is_none() {
+        again(NAME, |_| ());
+        return;
+    }
     let [far, near] = pair().expect("the record socket is made");
     let role = Owned::forked(forked(|| hands_over_at_the_pending_signal_limit(&near)));
     assert_eq!(
@@ -1280,9 +1290,15 @@ fn the_watcher_starts_in_a_descriptor_table_with_two_free_slots() {
         let own = libc::pid_t::try_from(std::process::id()).expect("an id fits");
         let mut copies = filled(io::stdin());
         copies.truncate(copies.len() - 2);
+        let begun = Instant::now();
         let started = super::watched(own);
+        let took = begun.elapsed();
         drop(copies);
-        let ([report, spare], answer) = started.expect("a watcher answers");
+        let ([report, spare], answer) = started.unwrap_or_else(|| {
+            panic!(
+                "`watched` gave no watcher after {took:?}; it waits {ANSWER_MS} ms for an answer"
+            )
+        });
         assert!([WATCHED, GROUPED].contains(&answer), "{answer}");
         assert!(report >= FLOOR && spare >= FLOOR, "{report} {spare}");
         return;

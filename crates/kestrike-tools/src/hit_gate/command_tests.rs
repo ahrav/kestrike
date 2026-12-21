@@ -563,7 +563,7 @@ fn ran_at_tool_entry(arranged: &Arranged) -> Ran {
         child.current_dir(&arranged.scratch.0);
     }
     let output = masked(arranged.mask, || {
-        crate::restart::bounded(child, Duration::from_secs(30))
+        crate::restart::bounded(child, crate::restart::RERUN)
     });
     let exit = output
         .status

@@ -1043,12 +1043,25 @@ fn an_invalid_kill_outcome_or_empty_action_set_stops_before_java() {
     }
 }
 
+const JAVA_DEADLINE: &str = "KESTRIKE_TLC_JAVA_DEADLINE";
+
 /// The held clock returns its first reading until a read observes the stalled stand-in's `java.pid`
 /// or records expiry. If the read observes `java.pid` before expiry, the stalled step's 500 ms
 /// timeout runs from that observation. The stand-in sleeps 30 seconds, and the case requires the run
-/// to return within four seconds of that observation.
+/// to return within four seconds of that observation. The four seconds hold the stop and the end of
+/// the capture's thread, so the case runs alone in a child process, where they wait behind no other
+/// case's use of the address space.
 #[test]
 fn a_java_deadline_retains_only_the_files_reached_before_it() {
+    if crate::restart::started_again(JAVA_DEADLINE).is_none() {
+        crate::restart::rerun(
+            Command::new(std::env::current_exe().unwrap()),
+            module_path!(),
+            "a_java_deadline_retains_only_the_files_reached_before_it",
+            JAVA_DEADLINE,
+        );
+        return;
+    }
     for stalled in [None, Some("tla2sany.SANY"), Some("tlc2.TLC")] {
         let scratch = Scratch::new("tlc-deadline");
         let (source, output) = made_source(&scratch.0);
@@ -1135,8 +1148,22 @@ fn a_java_deadline_retains_only_the_files_reached_before_it() {
     }
 }
 
+const SIGNALLED: &str = "KESTRIKE_TLC_RECORDED_SIGNAL";
+
+/// Each run writes its stand-in through a child of its own and, where a step stalls, starts the
+/// stand-in, inside the 20 seconds the case holds the run to. The case runs alone in a child
+/// process, where a start waits behind no fork of another case.
 #[test]
 fn a_recorded_signal_ends_the_run_after_reaping_the_java_child() {
+    if crate::restart::started_again(SIGNALLED).is_none() {
+        crate::restart::rerun(
+            Command::new(std::env::current_exe().unwrap()),
+            module_path!(),
+            "a_recorded_signal_ends_the_run_after_reaping_the_java_child",
+            SIGNALLED,
+        );
+        return;
+    }
     for stalled in [None, Some("tla2sany.SANY"), Some("tlc2.TLC")] {
         let scratch = Scratch::new("tlc-interrupt");
         let (source, output) = made_source(&scratch.0);
@@ -2065,11 +2092,24 @@ fn a_java_alive_at_the_limit_behind_a_failed_descriptor_wait_times_out() {
     other_pin.released();
 }
 
+const TRACED_STOP: &str = "KESTRIKE_TLC_TRACED_STOP";
+
 /// `waitpid` reports the exec stop of a traced child as a status. `end_by` returns the joined
-/// `TimedOut` while that child stays stopped.
+/// `TimedOut` while that child stays stopped. The other sleeper lives 30 seconds, and the traced
+/// child starts inside them: the case runs alone in a child process, where a start waits behind
+/// no fork of another case.
 #[test]
 fn a_stop_of_a_traced_java_behind_a_failed_descriptor_wait_is_no_reap() {
     const LIMIT: Duration = Duration::from_millis(300);
+    if crate::restart::started_again(TRACED_STOP).is_none() {
+        crate::restart::rerun(
+            Command::new(std::env::current_exe().unwrap()),
+            module_path!(),
+            "a_stop_of_a_traced_java_behind_a_failed_descriptor_wait_is_no_reap",
+            TRACED_STOP,
+        );
+        return;
+    }
     let (mut other, other_pin, descriptor) = sleeper_behind_another_descriptor();
     let (child, pin) = trapped(Command::spawn);
     let mut java = LaunchedJava {

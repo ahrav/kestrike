@@ -530,11 +530,22 @@ fn an_exit_first_seen_after_the_deadline_counts_as_an_exit() {
     assert_eq!(code, Some(3));
 }
 
+const GRACE_KEPT: &str = "KESTRIKE_WEAKEN_EXECUTE_GRACE_KEPT";
+
 /// A signal recorded once the deadline has passed but before the wait's poll reads the record is read by
 /// that poll, which reads the record before the clock: the delivery is spent, so the stop's grace runs to
-/// its end and only a further signal would end it early.
+/// its end and only a further signal would end it early. The child's start counts in the run's 15 seconds
+/// and in the 30 seconds to the watch of its worker, so the case runs alone in a child process, where a
+/// start waits behind no fork of another case.
 #[test]
 fn a_signal_recorded_by_the_deciding_poll_keeps_the_grace() {
+    const NAME: &str = "a_signal_recorded_by_the_deciding_poll_keeps_the_grace";
+    if crate::restart::started_again(GRACE_KEPT).is_none() {
+        let executable = std::env::current_exe().expect("the test executable");
+        let launcher = std::process::Command::new(executable);
+        crate::restart::rerun(launcher, module_path!(), NAME, GRACE_KEPT);
+        return;
+    }
     let scratch = Scratch::new("weaken-after-deadline");
     let interrupt = Interrupt::new();
     let leader_file = scratch.0.join("leader");

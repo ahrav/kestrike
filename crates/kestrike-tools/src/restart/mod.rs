@@ -328,8 +328,11 @@ fn a_token_is_created_with_mode_0600_under_a_umask_of_0() {
     );
 }
 
+/// The limit, from before its start, on one run of the test executable that a case starts: a rerun
+/// of the case, a role of it, or the filtered run of [`quiet`]. The start forks the test process,
+/// and the forks of one process run one behind another.
 #[cfg(target_os = "linux")]
-const RERUN: std::time::Duration = std::time::Duration::from_secs(300);
+pub(crate) const RERUN: std::time::Duration = std::time::Duration::from_secs(300);
 
 /// `/proc/self/fd/0` names the file the child holds as its standard input.
 #[cfg(target_os = "linux")]

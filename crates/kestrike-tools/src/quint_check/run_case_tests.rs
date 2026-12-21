@@ -717,8 +717,20 @@ fn a_case_with_no_deadline_runs_under_the_runner_s_seconds_and_ends_as_the_sente
     assert!(started.into_iter().all(gone));
 }
 
+const DECLARED: &str = "KESTRIKE_QUINT_DECLARED_DEADLINE";
+
+/// The 30 seconds hold the write of the stand-in through a child and the stand-in's start beside
+/// the declared second, so the case runs alone in a child process, where a start waits behind no
+/// fork of another case.
 #[test]
 fn a_declared_deadline_stands_in_the_place_of_the_runner_s_seconds() {
+    const NAME: &str = "a_declared_deadline_stands_in_the_place_of_the_runner_s_seconds";
+    if crate::restart::started_again(DECLARED).is_none() {
+        let executable = std::env::current_exe().expect("the test executable");
+        let launcher = std::process::Command::new(executable);
+        crate::restart::rerun(launcher, module_path!(), NAME, DECLARED);
+        return;
+    }
     let case = typecheck("declared", Some(Integer::from(1u64)));
     let at = std::time::Instant::now();
     let ran = own(&case, SLEEPER, 600, &Interrupt::new());
@@ -769,15 +781,19 @@ fn a_signal_ends_the_case_with_its_code_and_no_result() {
     );
     let case = listed("progress");
     let ran = std::thread::scope(|scope| {
-        scope.spawn(|| {
-            let limit = std::time::Instant::now() + Duration::from_secs(30);
-            while !args.exists() && std::time::Instant::now() < limit {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            interrupt.record(libc::SIGTERM);
-        });
-        own(&case, &quint, 600, &interrupt)
+        let run = scope.spawn(|| own(&case, &quint, 600, &interrupt));
+        while !args.exists() && !run.is_finished() {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        interrupt.record(libc::SIGTERM);
+        run.join()
     });
+    let ran = ran.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+    assert!(
+        args.exists(),
+        "the stand-in wrote no arguments while the case ran to {:?}",
+        ran.end
+    );
     assert_eq!(ran.end, End::Stopped(143));
     assert_eq!(ran.lines, "RUN  progress\n");
     let directory = ran.output.0.join("progress");
