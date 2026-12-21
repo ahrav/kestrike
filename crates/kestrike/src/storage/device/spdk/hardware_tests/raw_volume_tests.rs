@@ -4680,16 +4680,15 @@ fn a_look_beside_the_held_read_ends_the_case() {
     );
 }
 
-/// A sink that keeps what the run wrote and, at the flush of a count, changes the scripted driver's script by
-/// its step: it lets the driver answer the page command it held, or queues a result for its next submit.
-struct Released {
+/// A sink that keeps what the run wrote and hands the count of each flush, from 1, to `flushed`: a case
+/// changes the scripted driver's script there, or arms its clock, behind the header or behind a part's lines.
+struct Released<F: FnMut(usize)> {
     text: Vec<u8>,
     flushes: usize,
-    at: usize,
-    step: fn(&mut Script),
+    flushed: F,
 }
 
-impl std::io::Write for Released {
+impl<F: FnMut(usize)> std::io::Write for Released<F> {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
         self.text.extend_from_slice(bytes);
         Ok(bytes.len())
@@ -4697,9 +4696,7 @@ impl std::io::Write for Released {
 
     fn flush(&mut self) -> std::io::Result<()> {
         self.flushes += 1;
-        if self.flushes == self.at {
-            SCRIPT.with_borrow_mut(self.step);
-        }
+        (self.flushed)(self.flushes);
         Ok(())
     }
 }
@@ -4725,8 +4722,11 @@ fn a_reading_that_does_not_return_is_followed_by_a_look_at_each_later_part() {
     let mut out = Released {
         text: Vec::new(),
         flushes: 0,
-        at: 3,
-        step: |script| script.log_page_held = false,
+        flushed: |flush| {
+            if flush == 3 {
+                SCRIPT.with_borrow_mut(|script| script.log_page_held = false);
+            }
+        },
     };
     let seen = RefCell::new(Vec::new());
     let clock = logging(&seen);
@@ -4815,8 +4815,11 @@ fn a_device_lost_behind_a_quiet_boundary_ends_the_run_at_the_next_part_s_first_s
     let mut out = Released {
         text: Vec::new(),
         flushes: 0,
-        at: 2,
-        step: |script| script.submit_rc.push_back(-libc::ENXIO),
+        flushed: |flush| {
+            if flush == 2 {
+                SCRIPT.with_borrow_mut(|script| script.submit_rc.push_back(-libc::ENXIO));
+            }
+        },
     };
     let ended = ran((&mut disk, &arena), &plan(), 300_000, &clock, &mut out);
     let refusal = "the driver's device is lost in the part read-1: the driver refused a command as gone \
@@ -4845,6 +4848,72 @@ fn a_device_lost_behind_a_quiet_boundary_ends_the_run_at_the_next_part_s_first_s
     assert_eq!(published.map(|reading| reading.sequence), Some(1));
     let last = SCRIPT.with_borrow(|script| script.submits.last().map(|submit| submit.rc));
     assert_eq!(last, Some(-libc::ENXIO));
+    assert!(idle());
+}
+
+/// GONE behind a reading out of sequence. The open part's open reading comes out of sequence by an injected
+/// control: at the stamp of its request the driver's own publisher publishes two readings the case did not
+/// ask, so the first reading the case finds is number 2 behind number 0, while its own page command, which
+/// its one service call submitted, is outstanding. The case asks no further page. The look ahead of `read-1`
+/// polls that command, which answers as number 3: the page command has ended. Behind the open part's lines
+/// the driver refuses its next submit as for a removed queue, with the code 6: the first read of `read-1`.
+/// The run returns the refusal by its part, with the open part's lines in the file and none of `read-1`, the
+/// look's line among them; the refused submit is the last the driver took, and the driver holds no command
+/// of the case: no data command, and its one page command answered.
+#[test]
+fn a_device_lost_behind_a_reading_out_of_sequence_ends_the_run_at_the_next_part_s_first_submit() {
+    let (arena, mut disk) = scripted("gone-stray", 256 << 10);
+    let (other, armed, stepped) = (disk.statistics(), Cell::new(false), stepped());
+    // The header's flush arms the clock: its next read is the stamp of the first reading's request.
+    let clock = || {
+        if armed.take() {
+            for _ in 0..2 {
+                other.0.publish(Err(StatisticsFailure::DeviceGone(None)));
+            }
+        }
+        stepped()
+    };
+    let mut out = Released {
+        text: Vec::new(),
+        flushes: 0,
+        flushed: |flush| match flush {
+            1 => armed.set(true),
+            2 => SCRIPT.with_borrow_mut(|script| script.submit_rc.push_back(-libc::ENXIO)),
+            _ => {}
+        },
+    };
+    let ended = ran((&mut disk, &arena), &plan(), 300_000, &clock, &mut out);
+    let refusal = "the driver's device is lost in the part read-1: the driver refused a command as gone \
+                   with the code 6, with no data command outstanding";
+    assert_eq!(ended, Err(refusal.to_owned()));
+    let text = String::from_utf8(out.text).unwrap();
+    let named: Vec<_> = parts(&text).into_iter().map(|part| part.name).collect();
+    assert_eq!(named, ["open"]);
+    let stated = |page: &serde_json::Value, member: &str| page[member].as_str().unwrap().to_owned();
+    let read: Vec<_> = readings(&text)
+        .iter()
+        .map(|page| (stated(page, "state"), stated(page, "failed")))
+        .collect();
+    let expected = [
+        (
+            "out-of-sequence",
+            "the reading came out of sequence, as number 2 behind number 0",
+        ),
+        (
+            "unasked",
+            "no page is asked behind a reading that did not return or came out of sequence",
+        ),
+    ];
+    assert_eq!(
+        read,
+        expected.map(|(state, reason)| (state.to_owned(), reason.to_owned()))
+    );
+    // One page command, the case's own, which the look's poll found answered with a page, as number 3.
+    let last = disk.statistics().latest();
+    let answered = last.map(|reading| (reading.sequence, reading.outcome.is_ok()));
+    assert_eq!((asked(), answered), (1, Some((3, true))));
+    let refused = SCRIPT.with_borrow(|script| script.submits.last().map(|submit| submit.rc));
+    assert_eq!(refused, Some(-libc::ENXIO));
     assert!(idle());
 }
 
