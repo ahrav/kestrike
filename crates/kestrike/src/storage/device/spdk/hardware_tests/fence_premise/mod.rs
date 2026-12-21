@@ -17,7 +17,14 @@
 //! word follows the issuer's window, whenever the issuer saw its fence end. The word stands ahead of the
 //! issuer's closing scans, and nothing is claimed of them. The holder's record shows the order on that side's
 //! one clock: the line that holds the word it found, then its end line, which is written ahead of the stop of
-//! the driver.
+//! the driver. A last trial that ends the run early, by a word that stops it, by a line its record refused or
+//! by a command still owed its terminal, is followed by no look for the word; where such a trial holds a
+//! meeting, the stop still begins no sooner than the window and five seconds behind the holder's own reading
+//! of that meeting, on the holder's clock. That wait is a lower bound on one side: it keeps the disable behind
+//! the issuer's window where the issuer saw its fence end within five seconds of the holder's meeting, and
+//! only a word the issuer wrote behind its scans shows that the issuer's window ended. A trial that
+//! holds no meeting is followed by the stop at once: the holder then knows of no fence to wait behind, and its
+//! record reads `failure` for that trial.
 //!
 //! `restart` is the restart's form, in one process on one host, behind the production attach case on the same
 //! binding, with the pair's other host idle and unregistered. An earlier incarnation writes as the holder does
@@ -29,11 +36,32 @@
 //! a counted trial differs with the form. In the other keys' form it is a write in flight at the fence's
 //! meeting that the fence aborted. In this form the meeting is the earlier incarnation's disable, which ends
 //! the writes in flight with no status, so the witness is a write with no end there: it shows a write that
-//! was outstanding at the disable, and no status of the fence.
+//! was outstanding at the disable, and no status of the fence. Where the earlier incarnation's table read a
+//! loss of its device behind its proven stop, a write with no end is no witness, since the driver's disable
+//! discards a status that a poll staged and did not deliver: a trial that such writes would count reads
+//! `failure`. In either form a write in flight at the meeting
+//! that a controller's event ended, generic status 0x07 or 0x08, takes the trial's credit: something beside the
+//! fence acted on the trial's writes, so the trial is not counted, also beside a witness: it reads `apart`
+//! where it holds no landing and no failure, which are read first. Its meeting counts
+//! the event apart from every other status. A write that such an event ended in the meeting's own poll
+//! counts as in flight there wherever its terminal stood in that poll, since one poll's terminals
+//! share one reading of the clock; an event of an earlier poll, whatever the clock read there, and an event on
+//! a write set up behind the meeting stand in their write's row and are not
+//! read. A write of the meeting that the controller aborted for a power loss notification, generic status
+//! 0x05, takes the trial's credit by the same rule, with its terminal in the meeting's own poll or in a
+//! later one: the status type reads no controller's event from that status, so the meeting counts the write
+//! under `other`, and its row holds the status.
 //!
-//! Each case starts as root, alone in its process, by its exact name, in a boot of its host in which no attach
-//! under another host identifier came first: a host keeps the host identifier of its first attach for a boot, so
-//! the two forms run in separate boots. It reads `KESTRIKE_MAPPINGS` and these variables, the same on both
+//! Each case starts as root, alone in its process on one test thread: with `--exact`, its own name and
+//! `--test-threads=1`, beside which a start gives `--ignored` or `--include-ignored`, since each case is
+//! ignored and libtest runs none of them without one of the two, may give `--nocapture`, and gives
+//! nothing else, in a boot of its host in which no attach under another host identifier came first: a host
+//! keeps the host identifier of its first attach for a boot, so the two forms run in separate boots. A start
+//! with any other argument, or without one of the three, is refused at the case's first statement, ahead of
+//! the binding step, with nothing attached: beside more than one test thread libtest writes to descriptor 1
+//! from a thread of its own, which no latch of the side covers, and the check takes no argument it does not
+//! know, so a start that passes reads to libtest as it reads to the check. The case reads `KESTRIKE_MAPPINGS`
+//! and these variables, the same on both
 //! hosts: `KESTRIKE_FENCE_RECORD`, a directory for the side's record; `KESTRIKE_FENCE_REGION`, the first byte of
 //! trial 0's region, each later trial's lying two region lengths further; `KESTRIKE_FENCE_SEED`, a whole number
 //! that enters each side's nonce and the issuer's wait; and, with defaults, `KESTRIKE_FENCE_REGION_BYTES`
@@ -76,7 +104,8 @@
 //! ends at status 0 only with no landing and no failure; at the first of either it starts no further trial. A
 //! holder's trial that ends with a command still owed its terminal, a write silent past the collection's thirty
 //! seconds among them, is written into the record as it stands under `ahead_of_stop`. The holder's stop then
-//! ends that command within its own thirty seconds, and the trial's line, its `TRIAL` line and `RESULT` hold
+//! ends that command within its own thirty seconds, behind the wait of the window and five seconds where the
+//! trial holds a meeting, and the trial's line, its `TRIAL` line and `RESULT` hold
 //! what the stop returned: a write set up behind the first refused completion that the device served only there
 //! reads as a landing, and a stop the controller's reset proves gives a write no end. No
 //! case sends a clear, removes a file or compares two hosts' clocks, and a run leaves the
@@ -136,7 +165,10 @@
 //! A line that the record's file or the side's output refuses ends the side at a status other than 0 behind its
 //! proven stop. The record holds a latch for each of the two: the one that refused takes no line behind the
 //! refused one, and the other goes on, so the file holds the side's lines through its stop and its end behind a
-//! line the output refused. No `TRIAL` and no `RESULT` is said behind either refusal. The issuer takes its
+//! line the output refused. No `TRIAL` and no `RESULT` is said behind either refusal. A side's output takes a
+//! line within two seconds or the line counts as refused: the bound is a working value, and an output that
+//! neither takes a line nor refuses it, as a pipe whose reader stopped reading, so costs a side one bound and
+//! never its stop. The issuer takes its
 //! closing scans only while it holds the
 //! reservation, behind a last trial that took its scans, and the restart's form only through a successor's
 //! driver; a record's end line counts the closing scans its side took and names the trials left unclosed. A
@@ -154,13 +186,15 @@ mod issue;
 mod pace;
 mod reading;
 mod record;
-mod reserve;
+pub(super) mod reserve;
 mod scan;
 mod session;
 mod stamp;
 pub(super) mod tap;
 mod tests;
 mod writer;
+
+pub(super) use record::LINE_BOUND;
 
 /// The other keys' form's writer.
 #[test]
