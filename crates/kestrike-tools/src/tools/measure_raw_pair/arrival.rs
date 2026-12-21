@@ -78,8 +78,12 @@ fn figure(value: Option<u64>) -> String {
 /// If a row holds a class `bodies` has no entry for, which no file accepted against the workload does.
 pub fn notes(bodies: &[u64], open: &Part, held: bool) -> Vec<String> {
     let mut sizes: Vec<Size> = Vec::new();
+    // Each class's place among the distinct body sizes, which stand in the order of each size's first class.
+    let mut places = Vec::with_capacity(bodies.len());
     for body in bodies {
-        if !sizes.iter().any(|size| size.body == *body) {
+        let place = sizes.iter().position(|size| size.body == *body);
+        places.push(place.unwrap_or(sizes.len()));
+        if place.is_none() {
             sizes.push(Size {
                 body: *body,
                 spans: Default::default(),
@@ -102,9 +106,7 @@ pub fn notes(bodies: &[u64], open: &Part, held: bool) -> Vec<String> {
         if sample.above() {
             continue;
         }
-        let body = bodies[usize::from(sample.class())];
-        let size = sizes.iter_mut().find(|size| size.body == body);
-        let size = size.expect("each class's body size holds an entry");
+        let size = &mut sizes[places[usize::from(sample.class())]];
         size.lags.push(sample.latency_us() - sample.span_us());
         match sample.ok() {
             true => size.spans[form].push(sample.span_us()),
