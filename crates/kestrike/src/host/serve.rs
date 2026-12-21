@@ -1310,7 +1310,7 @@ pub fn wait<S: Store, L: WatermarkLog>(
 /// every read that failed on a usable client. A role read that unwinds, and one that fails on a withdrawn client,
 /// ends the park and reaches no `seen`. The park issues no read for `seen`: it sees the reads [`wait`] makes, the
 /// first of them ahead of the first period. `seen` runs outside the read's unwind boundary, as `period` does.
-pub fn wait_seen<S: Store, L: WatermarkLog>(
+pub(super) fn wait_seen<S: Store, L: WatermarkLog>(
     gate: &HostGate,
     waiting: Role,
     (shard, holder): (Shard, &Holder),

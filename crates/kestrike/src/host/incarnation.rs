@@ -13,7 +13,8 @@
 //!   fencer over a connect that has not run and hands it straight to the arm, which calls it only inside a
 //!   takeover, behind that takeover's acknowledged write: a standby's wait holds no disk. The incarnation keeps
 //!   its caller's transport, unstopped, through the wait.
-//! - ONE-EXIT: [`incarnate`] returns one [`Exit`]. An exit that parks holds the process in [`wait_seen`], in the role
+//! - ONE-EXIT: [`incarnate`] returns one [`Exit`]. An exit that parks holds the process in the loop of
+//!   [`wait`](super::serve::wait), in the role
 //!   its outcome implies ([`Parking`]), and runs no second recovery; the way the park ended comes back beside the
 //!   exit. What a park publishes follows where it
 //!   comes from. Behind a served tenure, one that reached `Live`, it publishes the tenure's ending status as its
@@ -242,7 +243,8 @@ pub enum Begun<'a, P: Platform, D: Disk> {
 
 /// The role a park waits in, as the incarnation's outcome implies it: the role the records are expected to name
 /// for the host once the incarnation ended. A read of that role or of a retired role keeps the park, and every
-/// other role ends it ([`wait_seen`]). It holds no standby and no unnamed role: no exit of a standby's wait parks,
+/// other role ends it ([`wait`](super::serve::wait)). It holds no standby and no unnamed role: no exit of a
+/// standby's wait parks,
 /// and an unnamed role ends through none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Parking {
@@ -1372,7 +1374,8 @@ pub enum Incarnated<S, L, Z, T> {
 /// under the periods' store deadline and a listing call under the periods' listing deadline, with no bound on
 /// the job as a whole. The driver
 /// adds no bound of its own. A stop closure that unwinds takes the custody it was handed with it: the driver
-/// cannot return what the closure's frame held. `park` waits until a view period passed, as [`wait_seen`] takes it,
+/// cannot return what the closure's frame held. `park` waits until a view period passed, as
+/// [`wait`](super::serve::wait) takes it,
 /// or until `bound_us` microseconds of it passed, whichever comes first, and returns whether the view period
 /// passed. A standby's wait calls it as its view period, with the bound [`stand_by`] states, and reads its role
 /// behind each call that answers that the period passed: a `park` that answers so at once paces nothing, and
