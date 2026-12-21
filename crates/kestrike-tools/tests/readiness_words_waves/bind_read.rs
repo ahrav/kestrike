@@ -1045,9 +1045,9 @@ fn read_at_the_stop(
 /// node, and its row gives in turn a start in the saved second, one a second later, one on the next
 /// day, one in the next year and one whose clock lacks its seconds. For each, the re-read prints the
 /// line's type and number and the comparison records the same three acts: the start alone withholds
-/// the stop. The starts that order against the saved time each differ from it in one part, the year,
-/// the month, the day or the clock, and where that part is not the clock a lesser part points the
-/// other way. The tree's entries are links to character nodes of the host, so no read here shows a
+/// the stop. The starts on either side of the saved time are each decided by one part, the year, the
+/// month, the day or the clock, and where that part is not the clock a lesser part points the other
+/// way. The tree's entries are links to character nodes of the host, so no read here shows a
 /// block device; the case runs no `ps` of the host and stops no process.
 #[test]
 fn the_bind_runbook_s_read_at_the_stop_asks_no_stop_of_a_process_it_does_not_show_to_be_the_scan_s()
