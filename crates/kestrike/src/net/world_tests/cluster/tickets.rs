@@ -8,9 +8,10 @@
 //! CANCEL the share of any other candidate therefore cancels many GETs at
 //! the instant that issued them, before the clock moves, and the phase's
 //! budget buys fewer reads that run on to an outcome of their owner's. A
-//! class of CANCELs holds one ticket and every other class [`COMMON`], so
-//! a GET's own events and the phase's other operations run ahead of its
-//! CANCEL, which still takes a share of every turn that offers it.
+//! class of CANCELs holds one ticket and every other class [`COMMON`]: a
+//! turn is [`COMMON`] times as likely to draw any other class it offers as
+//! a class of CANCELs, and a CANCEL still takes a share of every turn that
+//! offers it.
 
 use std::num::NonZeroU32;
 
