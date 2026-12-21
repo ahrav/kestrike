@@ -1185,6 +1185,9 @@ fn opened(lock: &mut OwnerLock, held: Hold, nvme: &NvmeBinding) -> Result<Opened
 
 /// `reported` writes one line to standard error for each entry that [`LocalStore::swept`] kept.
 fn reported(kept: &[KeptStaging], dir: &HeldDir) {
+    if kept.is_empty() {
+        return;
+    }
     let directory = dir.shown();
     for kept in kept {
         let kept = kept.located(&directory, KEPT_ACT);
