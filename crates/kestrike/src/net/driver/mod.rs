@@ -315,10 +315,10 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
         let Self {
             clients, router, ..
         } = self;
-        for at in 0..clients.len() {
-            if router.rests(at, now_us) {
-                continue;
-            }
+        router.begin();
+        let mut from = 0;
+        while let Some(at) = router.next_poll(from, now_us) {
+            from = at + 1;
             polled = true;
             let began = clients[at].state();
             let report = clients[at].poll(now_us);
@@ -460,15 +460,13 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
             }
         }
         // The passed time comes last, behind everything the turn read.
-        for at in 0..self.clients.len() {
-            if self.router.tick_due(at, now_us) {
-                opened |= (self.router).signal(&mut self.clients, at, Signal::Tick, now_us);
-            }
+        let mut from = 0;
+        while let Some(at) = self.router.next_tick(from, now_us) {
+            opened |= (self.router).signal(&mut self.clients, at, Signal::Tick, now_us);
+            from = at + 1;
         }
         let (router, clients) = (&mut self.router, &self.clients);
-        let due = (clients.iter().enumerate())
-            .map(|(at, client)| router.due_us(at, || client.next_deadline_us()))
-            .fold(u64::MAX, u64::min);
+        let due = router.due_us(|at| clients[at].next_deadline_us());
         let due = (due != u64::MAX).then_some(due);
         let wakes = self
             .each()
@@ -578,10 +576,9 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
 
     /// Ends `Acknowledged` each pending invalidate whose own endpoint's client received an INVALIDATED that names its request field, key and interval. An invalidate sent before the READY this turn's poll of its endpoint took is still pending here, so an INVALIDATED the engine admitted ahead of that READY, under the invalidate's own session, acknowledges it. The engine's INVALIDATED names no session, so one admitted behind that READY would acknowledge too; an owner that seals each INVALIDATED under the session of its INVALIDATE sends none, and a client's request fields never repeat, so no later invalidate of that endpoint bears the field an earlier one bore. Two clients count their request fields apart, so an INVALIDATED acknowledges only an invalidate its own client sent. Under CONFIRM UNCHALLENGED of the module's invariants the turn ends the invalidates left `Failed` behind this call. An INVALIDATED that acknowledges no pending invalidate so is dropped and counted.
     fn acknowledge(&mut self, now_us: u64) {
-        for endpoint in 0..self.clients.len() {
-            if !self.router.peer(endpoint).polled {
-                continue;
-            }
+        let mut from = 0;
+        while let Some(endpoint) = self.router.next_polled(from) {
+            from = endpoint + 1;
             while let Some(invalidated) = self.clients[endpoint].take_invalidated() {
                 #[cfg(test)]
                 let invalidated = Invalidated {

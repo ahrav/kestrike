@@ -154,7 +154,8 @@ fn owners(
     let mut drawn = 0;
     let nonce = |nonce: &mut [u8; 16]| {
         drawn += 1;
-        fixed(0xC0 + drawn)(nonce)
+        // Draw 64 starts at 1 because `0xC0 + 64` exceeds `u8::MAX`.
+        fixed(if drawn < 64 { 0xC0 + drawn } else { drawn - 63 })(nonce)
     };
     let transport = Mux::new(ends).with_stranger(stray);
     let keys = &entries()[..1];
@@ -577,6 +578,38 @@ fn a_turn_polls_a_client_only_where_it_has_work_for_it() {
             "the get of the client that rested"
         );
         assert_eq!(ended.bytes(), [100; 300], "key 100 read other bytes");
+    });
+}
+
+/// Both the put and the get require polling endpoint 69, beyond the first 64 endpoints.
+#[test]
+fn a_client_past_the_first_sixty_four_endpoints_is_polled_where_it_has_work() {
+    let lists: Vec<[u32; 1]> = (0..70).map(|at| [at]).collect();
+    let slots: Vec<Slot<'_>> = (lists.iter().zip(0..))
+        .map(|(endpoints, at)| Slot {
+            shard: shard(7 + 2 * at),
+            endpoints,
+        })
+        .collect();
+    owners(0x2670, &slots, 70, 1, |mut scene| {
+        scene.launch(69, (7 + 2 * 69, 1, 0));
+        scene.until(4_000, "the last endpoint's owner serves", |scene| {
+            scene.serves(69)
+        });
+        let put = scene.put(key(169), 1, &[69; 300]);
+        assert_eq!(
+            (put.outcome, put.endpoint),
+            (Outcome::Published, Some(69)),
+            "the last slot's put"
+        );
+        let get = scene.submit(key(169), Request::Get, &[], 400_000);
+        let ended = scene.end(get, 4_000);
+        assert_eq!(
+            (ended.outcome, ended.endpoint),
+            (Outcome::Complete, Some(69)),
+            "the last slot's get"
+        );
+        assert_eq!(ended.bytes(), [69; 300], "key 169 read other bytes");
     });
 }
 
