@@ -97,6 +97,8 @@ struct Defect {
 #[derive(Default)]
 struct Tap {
     reads: Vec<u64>,
+    spans: Vec<(u64, u64)>,
+    wrote: Vec<(u64, u64)>,
     fault: Option<ReadFault>,
     applied: u64,
     overflow: bool,
@@ -133,9 +135,11 @@ impl Tap {
                 self.failed[usize::from(write)] += 1;
             }
             if write {
+                self.wrote.push((unit, units));
                 continue;
             }
             self.reads.extend(unit..unit + units);
+            self.spans.push((unit, units));
             let due = (self.fault)
                 .filter(|fault| (unit..unit + units).contains(&fault.unit))
                 .filter(|fault| self.applied < fault.times);
@@ -249,6 +253,8 @@ struct Inc {
     before: ShardRecord,
     after: ShardRecord,
     reads: Vec<u64>,
+    spans: Vec<(u64, u64)>,
+    wrote: Vec<(u64, u64)>,
     applied: u64,
     failed: [u64; 2],
     hit: Option<(u64, u64)>,
@@ -587,6 +593,8 @@ impl World {
             before,
             after: shard_record(&self.volume.0),
             reads: tap.reads.clone(),
+            spans: tap.spans.clone(),
+            wrote: tap.wrote.clone(),
             applied: tap.applied,
             failed: tap.failed,
             hit: tap.hit,

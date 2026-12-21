@@ -143,6 +143,11 @@ fn an_unreadable_block_behind_the_first_unwritten_block_of_a_tenure_s_range_hold
             [0, 0],
             "seed {seed}: the tenure neither reads nor writes the unit of its range"
         );
+        let covers = |&(start, units): &(u64, u64)| (start..start + units).contains(&ahead);
+        assert!(
+            !tenure.spans.iter().chain(&tenure.wrote).any(covers),
+            "seed {seed}: no command of the tenure covers the unit"
+        );
         assert_eq!(world.held, held, "seed {seed}");
         let (head, _) = tenure.ran().log.expect("the tenure's log");
         let left = tenure.after.ancestry;
@@ -364,6 +369,26 @@ fn a_block_the_following_tenure_misread_as_the_tail_is_the_tail_again_where_the_
     }
 }
 
+fn taken_one_block_a_read(inc: &Inc, (failed, beside): (u64, u64), what: &str) {
+    let covers = |&(start, units): &(u64, u64), unit: u64| (start..start + units).contains(&unit);
+    let first = (inc.spans.iter())
+        .position(|span| covers(span, failed))
+        .expect("a read of the unit");
+    let (start, units) = inc.spans[first];
+    assert!(
+        units > 1 && covers(&inc.spans[first], beside),
+        "{what}: the failed read carries several blocks: {units} from {start}"
+    );
+    let later = inc.spans[first + 1..].iter();
+    let later = later.filter(|span| covers(span, failed) || covers(span, beside));
+    let lengths: Vec<u64> = later.map(|&(_, units)| units).collect();
+    assert_eq!(
+        lengths,
+        vec![1; 1 + RETRIES as usize],
+        "{what}: each later read of the two blocks is one block long"
+    );
+}
+
 #[test]
 fn a_failed_read_of_several_blocks_is_taken_one_block_a_read_and_its_class_falls_on_the_block_that_fails()
  {
@@ -386,6 +411,7 @@ fn a_failed_read_of_several_blocks_is_taken_one_block_a_read_and_its_class_falls
             2,
             "{what}: a block of the failed read is read once more, alone"
         );
+        taken_one_block_a_read(inc, (base.unwritten, base.last), &what);
 
         let mut world = base.world.fork();
         let incs = span::with_reads(units, || started(&mut world, defect, (1, 0)));
@@ -399,5 +425,6 @@ fn a_failed_read_of_several_blocks_is_taken_one_block_a_read_and_its_class_falls
             2,
             "{what}: a block of the failed read is read once more, alone"
         );
+        taken_one_block_a_read(inc, (base.unwritten, base.last), &what);
     }
 }
