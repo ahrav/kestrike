@@ -4,7 +4,9 @@
 
 use std::cell::{Cell, RefCell};
 
-use super::super::super::disk_tests::{ABORTED_BY_REQUEST, Call, SCRIPT, Scripted, calls, facts};
+use super::super::super::disk_tests::{
+    ABORTED_BY_REQUEST, Call, SCRIPT, Scripted, calls, facts, script_accepted,
+};
 use super::super::super::limits::NamespaceFacts;
 use super::{
     Arm, CLASSES, Held, PAGE_BOUND_US, PART_ROWS_MAX, PLAN, Pages, Plan, Request, Rig, Settled,
@@ -1198,7 +1200,9 @@ const PAGE_BINS: [&str; 2] = [
 ];
 
 /// A scripted volume of `sectors` blocks of 512 bytes whose queue holds `queue` commands, with the arena of
-/// as many buffers. It answers each page command with [`fixture_page`].
+/// as many buffers. It answers each page command with [`fixture_page`]. The script's cache states the
+/// namespace as the driver accepted it: behind each poll of a page command the driver reads that cache again
+/// and turns gone where it holds another namespace.
 fn scripted_queued(
     case: &str,
     max_transfer: u32,
@@ -1218,6 +1222,14 @@ fn scripted_queued(
     };
     let address = format!("scripted:raw-volume-{case}-{max_transfer}");
     let mut disk = SpdkDisk::<Scripted>::scripted(&address, limits.limits(queue).unwrap());
+    // The accepted namespace: zeroed Identify pages, namespace 1 alone, and the case's facts with the transfer
+    // as the driver's limits kept it.
+    script_accepted();
+    let kept = NamespaceFacts {
+        max_transfer: disk.geometry().max_transfer,
+        ..limits
+    };
+    SCRIPT.with_borrow_mut(|script| script.facts = Some(kept));
     let probe = arena.acquire(PoolKind::ReadResponse).unwrap();
     disk.mark_verified(probe.range(4096).unwrap());
     drop(probe);
@@ -2278,9 +2290,11 @@ fn the_header_states_the_digest_of_the_tape_the_case_read() {
         (tape().open[2], other.open[2]),
         (row(250_000, 2, 1), row(250_000, 1, 1))
     );
-    let (arena, mut disk) = scripted("keys", 256 << 10);
     let (mut texts, mut reads) = (Vec::new(), Vec::new());
-    for read in [&tape(), &other] {
+    // A volume of its own for each run: a run's last reading leaves the driver's list read outstanding, and
+    // the first reading of a next run on that driver would take a service call more than this one's.
+    for (case, read) in [("keys", &tape()), ("keys-other", &other)] {
+        let (arena, mut disk) = scripted(case, 256 << 10);
         let (base, mut out) = (submitted().len(), Vec::new());
         let inputs = (&plan(), read);
         ran_tape((&mut disk, &arena), inputs, 300_000, &stepped(), &mut out).unwrap();
@@ -2378,6 +2392,33 @@ fn identified(disk: &ScriptedDisk, cached: bool) -> AttachFacts {
     }
 }
 
+/// Gives the scripted volume the facts [`identified`] with no volatile write cache, and scripts SPDK's cache
+/// with the same two Identify pages, so the driver's read of that cache behind a page command's poll finds
+/// the pages its facts hold.
+fn identify_durable(disk: &mut ScriptedDisk) {
+    let facts = identified(disk, false);
+    let raw = facts.identify.raw();
+    // SAFETY: both bindings are plain integer, array, bitfield and union fields of exactly a page's bytes, so
+    // every byte pattern is a valid value, and the reads are unaligned.
+    let (controller, namespace) = unsafe {
+        let controller = raw.controller().as_ptr();
+        let namespace = raw.namespace().as_ptr();
+        (
+            controller
+                .cast::<spdk_sys::spdk_nvme_ctrlr_data>()
+                .read_unaligned(),
+            namespace
+                .cast::<spdk_sys::spdk_nvme_ns_data>()
+                .read_unaligned(),
+        )
+    };
+    SCRIPT.with_borrow_mut(|script| {
+        script.controller = Some(Box::new(controller));
+        script.namespace_data = Some(Box::new(namespace));
+    });
+    disk.set_facts(facts);
+}
+
 /// What the case does between its attach and its stop, over the scripted driver. FLUSH: a volume whose Identify
 /// data does not decode or reports a volatile write cache is refused by name, and so is a plan the queue cannot
 /// hold; each of these refusals leaves no entry at the samples path and submits no command. On the volume with
@@ -2432,8 +2473,7 @@ fn a_refusal_behind_the_attach_leaves_no_samples_file_and_no_command_outstanding
         "the volume's completions are not durable (VolatileWriteCache), and the driver holds no flush command"
     );
     assert!(unmade(), "a volatile write cache");
-    let durable_facts = identified(&disk, false);
-    disk.set_facts(durable_facts);
+    identify_durable(&mut disk);
     assert_eq!(durable(&disk), Ok(()));
     let crowded = Plan {
         concurrency: 9,
@@ -2493,8 +2533,7 @@ fn a_refusal_behind_the_attach_leaves_no_samples_file_and_no_command_outstanding
 #[test]
 fn a_samples_file_takes_its_final_name_only_behind_a_verdict_that_passed() {
     let (arena, mut disk) = scripted("named", 256 << 10);
-    let durable_facts = identified(&disk, false);
-    disk.set_facts(durable_facts);
+    identify_durable(&mut disk);
     let dir = scratch("raw-volume-named");
     let samples = dir.join("volume.samples");
     let second = placed_below(&samples, |_| Ok(())).unwrap();
@@ -3533,13 +3572,13 @@ fn the_default_run_s_samples_text_and_commands_are_pinned_whole() {
         (
             256u32 << 10,
             (1715, 5770),
-            "e53f9368e30a5909e63ea863c171e53f2a212726ffabb6ea43abe731193381dc",
+            "2e989a4f080f9438876dbdc565e700226011070caf4fc11c764d489d7d52cdfa",
             "4757f5cdb01635468cac509b579c92bdc248310deabbc8ee01227a0f1b939c80",
         ),
         (
             128 << 10,
             (1715, 10_493),
-            "7993fd567dd40adaa568bb94c74f6fc9e4f84d47778112c7b93cf8cc1aa284d4",
+            "4fc94e75eb2747e8d0b89c64fb14124a8b54ec2c44e42f4fd98a80a9fe565b37",
             "5ec3af1e0e752038329267b7e825affe28ffc554b71bd479ae103c993df78cd5",
         ),
     ] {
@@ -4036,8 +4075,7 @@ fn an_arm_s_refusals_stand_ahead_of_the_first_command() {
         reads_only: true,
     };
     assert_eq!(refused(&reads, both), unheld);
-    let durable_facts = identified(&disk, false);
-    disk.set_facts(durable_facts);
+    identify_durable(&mut disk);
     let dir = scratch("raw-volume-arm-refused");
     let samples = dir.join("volume.samples");
     let rows = reserved(8).unwrap();
@@ -4069,8 +4107,7 @@ fn an_arm_s_refusals_stand_ahead_of_the_first_command() {
 #[test]
 fn a_run_of_both_arms_behind_the_attach_holds_the_read_and_writes_nothing() {
     let (arena, mut disk) = scripted_queued("arm-timed", 256 << 10, VOLUME / 512, 2);
-    let durable_facts = identified(&disk, false);
-    disk.set_facts(durable_facts);
+    identify_durable(&mut disk);
     let single = Plan {
         concurrency: 1,
         ..plan()
@@ -4241,10 +4278,11 @@ fn a_run_that_writes_nothing_is_refused_a_tape_row_of_no_class_of_the_plan() {
     assert!(Shape::of(&plan, &cut, geometry(256 << 10, 8)).is_ok());
 }
 
-/// The calls of `log` that ask or poll a page command: the driver's submit of the log page and each poll of
-/// its admin queue.
+/// The calls of `log` that reach the driver's admin queue: its submit of a page command, its submit of its
+/// own read of the Changed Namespace List, which it makes behind each page command that ended, and each poll
+/// of the queue.
 fn page_calls(log: &[Call]) -> usize {
-    let paged = |call: &&Call| matches!(call, Call::LogPage | Call::Admin);
+    let paged = |call: &&Call| matches!(call, Call::LogPage | Call::ChangedList | Call::Admin);
     log.iter().filter(paged).count()
 }
 
@@ -4260,11 +4298,15 @@ fn asked() -> usize {
 /// the page of its own reading, which differs from every other reading's, reads and writes apart, its two
 /// histograms and no queue length, under the
 /// driver's sequence numbers 1 to 10 in the file's order. Read `n` of the clock returns `n` milliseconds, and
-/// the clock notes at each read the length of the driver's call log, by which the case counts the page calls
-/// the driver had taken at a stamp: a reading is one submit and one
-/// poll, both between its request's stamp and its return's, and the count stands still from an open reading's
-/// return over the part's begin and end to the close reading's request, so nothing is asked or polled inside
-/// a part. At each page call the driver holds no data command: every submit taken before it had completed.
+/// the clock notes at each read the length of the driver's call log, by which the case counts the calls of
+/// its admin queue the driver had taken at a stamp. The first reading is
+/// three: the page command's submit, its poll, and the submit of the driver's read of the Changed Namespace
+/// List, which the driver makes behind each page command that ended. Each later reading is four: the poll
+/// of that list read, at the reading's first service call, ahead of the same three. All of them stand between
+/// the reading's request's stamp and its return's, and the count stands still from an open reading's
+/// return over the part's begin and end to the close reading's request: one list read stands outstanding
+/// across each part, and nothing is submitted to the admin queue and nothing is polled inside a part. At
+/// each of those calls the driver holds no data command: every submit taken before it had completed.
 #[test]
 fn a_run_reads_the_statistics_page_around_each_part_with_no_command_outstanding() {
     let (arena, mut disk) = scripted("paged", 256 << 10);
@@ -4279,8 +4321,12 @@ fn a_run_reads_the_statistics_page_around_each_part_with_no_command_outstanding(
     let (log, seen) = (calls(), seen.borrow());
     let stood = |stamp_us: u64| page_calls(&log[..seen[(stamp_us / 1000) as usize]]);
     for (place, around) in paired(&text).into_iter().enumerate() {
-        let before = 4 * place;
-        let counted = [0, 2, 2, 2, 2, 4].map(|calls| before + calls);
+        // The first reading takes three calls of the admin queue and each later one four.
+        let (before, open) = match place {
+            0 => (0, 3),
+            _ => (8 * place - 1, 4),
+        };
+        let counted = [0, open, open, open, open, open + 4].map(|calls| before + calls);
         assert_eq!(
             around.map(stood),
             counted,
@@ -4295,13 +4341,14 @@ fn a_run_reads_the_statistics_page_around_each_part_with_no_command_outstanding(
     });
     let mut asked = 0;
     for (at, call) in log.iter().enumerate() {
-        if matches!(call, Call::LogPage | Call::Admin) {
+        if matches!(call, Call::LogPage | Call::ChangedList | Call::Admin) {
             let ended = completed.iter().filter(|call| **call < at).count();
             assert_eq!(submits(at).count(), ended, "a data command at call {at}");
             asked += usize::from(*call == Call::LogPage);
         }
     }
-    assert_eq!((asked, page_calls(&log)), (10, 20));
+    // Ten page commands and ten list reads, each polled but for the last list read: 10 + 10 + 19.
+    assert_eq!((asked, page_calls(&log)), (10, 39));
     assert!(idle());
 }
 
@@ -4326,15 +4373,19 @@ fn paged_rig<'d, 'a>(
 /// completes with another status than success, here the invalid field's, the status word `0x0004`; a page
 /// that opens with other bytes than the magic, here with zeros; and a page whose reads' histogram names 65
 /// bins, one more than a page holds. The reading behind them returns the fixture's page under the driver's
-/// number 5, asked at the clock's read 11 and returned at its read 13, behind the second service call. The
+/// number 5, asked at the clock's read 13 and returned at its read 16, behind its third service call: the
+/// first polls the driver's read of the Changed Namespace List, which the driver makes behind each page
+/// command that ended and which stands outstanding until the next reading's first service call, the second
+/// submits the page command and the third polls it. The
 /// last reading is published under another number than the next, by an injected control: the driver's own
 /// publisher publishes two readings the case did not ask
 /// between the case's read of the last number and its request, so the first reading it finds is number 7
-/// behind number 5, which answers no request of the case, while the case's own page command, the sixth the
-/// driver took, is still unanswered: the reading is `out-of-sequence`. From there on the case asks no page:
-/// the reading behind it is written
-/// as `unasked` behind one look, whose service call finds the case's command answered, as number 8 behind
-/// the 7 the case saw, and the driver has taken no seventh page command.
+/// behind number 5, which answers no request of the case, while the case's own request is no command yet:
+/// the reading's one service call polled the list read. The reading is `out-of-sequence`. From there on the
+/// case asks no page: the reading
+/// behind it is written as `unasked` behind one look, whose service call submits the case's page command,
+/// the sixth the driver took, and reads `not ended`; the look behind that finds the command answered, as
+/// number 8 behind the 7 the case saw, and the driver has taken no seventh page command.
 #[test]
 fn a_reading_that_gives_no_page_is_written_with_its_reason() {
     type Script = super::super::super::disk_tests::Script;
@@ -4397,7 +4448,7 @@ fn a_reading_that_gives_no_page_is_written_with_its_reason() {
         script.page = Some(Box::new(fixture_page()))
     });
     let counters = format!(
-        "{{\"page\":\"open\",\"asked_us\":11000,\"returned_us\":13000,\"sequence\":5,{PAGE_COUNTERS}"
+        "{{\"page\":\"open\",\"asked_us\":13000,\"returned_us\":16000,\"sequence\":5,{PAGE_COUNTERS}"
     );
     let lines: Vec<&str> = returned.lines().collect();
     assert_eq!(lines, [counters.as_str(), PAGE_BINS[0], PAGE_BINS[1]]);
@@ -4409,16 +4460,25 @@ fn a_reading_that_gives_no_page_is_written_with_its_reason() {
             "the reading came out of sequence, as number 7 behind number 5"
         )
     );
-    assert_eq!(asked(), 6, "one page command for each reading so far");
+    assert_eq!(asked(), 5, "the reading out of sequence is no command yet");
     let unasked = failed(
         "open",
         "unasked",
         "no page is asked behind a reading that did not return or came out of sequence",
     );
-    // The out-of-sequence reading took the clock's reads 14 and 15, and the look reads it once more.
+    // The out-of-sequence reading took the clock's reads 17 and 18, and each look reads it once more.
     assert_eq!(
         read("open", &|_| ()),
-        format!("{{\"page_look\":{{\"at_us\":16000,\"command\":\"ended\"}}}}\n{unasked}")
+        format!("{{\"page_look\":{{\"at_us\":19000,\"command\":\"not ended\"}}}}\n{unasked}")
+    );
+    assert_eq!(
+        asked(),
+        6,
+        "the look's service call submitted the case's command"
+    );
+    assert_eq!(
+        read("open", &|_| ()),
+        format!("{{\"page_look\":{{\"at_us\":20000,\"command\":\"ended\"}}}}\n{unasked}")
     );
     assert_eq!(asked(), 6, "none behind the reading out of sequence");
     drop(read);
@@ -4430,7 +4490,9 @@ fn a_reading_that_gives_no_page_is_written_with_its_reason() {
 }
 
 /// PAGE: the bound of a reading is judged at the clock's read behind each service call, ahead of the reading.
-/// The driver publishes the page at its second service call. Where the clock reads 999,999 microseconds
+/// The driver publishes the first page at its second service call, and a later one at its third: the first
+/// service call behind an earlier page polls the driver's read of the Changed Namespace List. Where the clock
+/// reads 999,999 microseconds
 /// behind the request there, the reading returned inside its bound and is written with both stamps. Where it
 /// reads 1,000,000, the reading came late: it is written as one that did not return, `unanswered`, though
 /// the driver has
@@ -4441,7 +4503,7 @@ fn a_reading_published_at_its_bound_is_written_as_one_that_did_not_return() {
     let (arena, mut disk) = scripted("bound", 256 << 10);
     let (mut rig, mut pages) = paged_rig(&mut disk, &arena);
     let stamps = RefCell::new(vec![
-        7, 8, 1_000_006, 2_000_000, 2_000_001, 3_000_000, 3_000_050,
+        7, 8, 1_000_006, 2_000_000, 2_000_001, 2_000_002, 3_000_000, 3_000_050,
     ]);
     let clock = || stamps.borrow_mut().remove(0);
     let inside = rig.page(&mut pages, "close", &clock);
@@ -4613,9 +4675,11 @@ fn a_reading_that_finds_the_device_lost_ends_the_run_between_two_parts() {
 }
 
 /// PAGE: a whole run ends at whichever of its readings finds the device lost. The run polls the admin queue
-/// once for each reading, so a driver whose poll fails behind a count of answered ones loses its device at
-/// the reading of that count: behind one, at the open part's close reading; behind two, at the open reading
-/// of `read-1`; behind nine, at the close reading of the last part. Each run ends with the refusal that names
+/// once for its first reading and twice for each later one, the driver's read of the Changed Namespace List
+/// ahead of the page command, so a driver whose poll fails behind a count of answered ones loses its device
+/// at the reading that poll belongs to: behind one, at the open part's close reading, in the poll of the
+/// list read; behind four, at the open reading of `read-1`, in the poll of its page command; behind
+/// seventeen, at the close reading of the last part. Each run ends with the refusal that names
 /// that part and that place, with the lines of the parts before it in the file and no line of the part whose
 /// reading found the loss, takes no data command behind the failed poll and leaves none outstanding.
 #[test]
@@ -4625,8 +4689,8 @@ fn a_run_ends_at_whichever_reading_finds_the_device_lost() {
     // that finds the loss, and how many of the parts stand in the file.
     let runs = [
         ("lost-open-close", 1, ("open", "close"), 0),
-        ("lost-read-1-open", 2, ("read-1", "open"), 1),
-        ("lost-write-close", 9, ("write", "close"), 4),
+        ("lost-read-1-open", 4, ("read-1", "open"), 1),
+        ("lost-write-close", 17, ("write", "close"), 4),
     ];
     for (case, answered, (name, at), before) in runs {
         let (arena, mut disk) = scripted(case, 256 << 10);
@@ -4773,11 +4837,13 @@ impl<F: FnMut(usize)> std::io::Write for Released<F> {
 /// look, between the end of the part before and the part's begin: `not ended` ahead of `read-1`, and `ended`
 /// from `read` on, whose look's service call found the command answered. The five parts run on with their
 /// rows, and the run ends with no data command outstanding. The clock notes at each read the length of the
-/// driver's call log, by which the case counts the page calls the driver had taken at a stamp, a submit of
-/// the page command or a poll of the admin queue: the count stands still
+/// driver's call log, by which the case counts the calls of its admin queue the driver had taken at a stamp,
+/// a submit of a page command or of its own read of the Changed
+/// Namespace List, or a poll of the queue: the count stands still
 /// from each part's begin to its end, while the page command is unanswered through the open part and through
-/// `read-1`, so nothing is looked at inside a part; the looks ahead of `read-1` and of `read` each make one
-/// poll, and those ahead of the two write parts, behind the command's end, none.
+/// `read-1`, so nothing is looked at inside a part. The look ahead of `read-1` makes one poll. The look
+/// ahead of `read` makes two calls: its poll answers the page command, behind which the driver submits its
+/// list read. The look ahead of `write-1` polls that list read, and the one ahead of `write` makes no call.
 #[test]
 fn a_reading_that_does_not_return_is_followed_by_a_look_at_each_later_part() {
     let (arena, mut disk) = scripted("silent", 256 << 10);
@@ -4833,8 +4899,8 @@ fn a_reading_that_does_not_return_is_followed_by_a_look_at_each_later_part() {
             .iter()
             .all(|part| stood(part.begin_us) == stood(part.end_us))
     );
-    let looks = [("not ended", 1), ("ended", 1), ("ended", 0), ("ended", 0)];
-    for (place, (command, polls)) in looks.into_iter().enumerate() {
+    let looks = [("not ended", 1), ("ended", 2), ("ended", 1), ("ended", 0)];
+    for (place, (command, made)) in looks.into_iter().enumerate() {
         let (before, part) = (&written[place], &written[place + 1]);
         let opening = format!("{{\"part\":\"{}\",\"depth\"", part.name);
         let opening = lines.iter().position(|line| line.starts_with(&opening));
@@ -4847,16 +4913,17 @@ fn a_reading_that_does_not_return_is_followed_by_a_look_at_each_later_part() {
             part.name
         );
         assert!(before.end_us < at_us && at_us < part.begin_us);
-        assert_eq!(stood(at_us) - stood(before.end_us), polls, "{}", part.name);
+        assert_eq!(stood(at_us) - stood(before.end_us), made, "{}", part.name);
     }
     assert_eq!(asked(), 1, "none behind the one that did not return");
 }
 
-/// GONE: a device lost between two parts, behind a boundary that makes no call of the driver, ends the run
+/// GONE: a device lost between two parts, behind a boundary at which no call of the driver fails, ends the run
 /// with a refusal at the next part's first submit. The open part's open reading is published by the service
 /// call whose clock read stands at the reading's bound, so it is written as one that did not return and the
-/// case asks no further page. That page command has ended, so the open part's close reading and the look
-/// ahead of `read-1` make no call of the driver's admin queue, and the look reads `ended`. Behind the open
+/// case asks no further page. That page command has ended, so the open part's close reading makes no call of
+/// the driver, and the look ahead of `read-1` polls the driver's read of the Changed Namespace List, which
+/// answers, and reads `ended`. Behind the open
 /// part's lines the driver refuses its next submit as for a removed queue, with the code 6 and with no admin
 /// poll failed: the first read of `read-1`. The run returns the refusal by its part, with the open part's
 /// lines in the file and none of `read-1`; the refused submit is the last the driver took, and the driver holds
@@ -4866,8 +4933,8 @@ fn a_device_lost_behind_a_quiet_boundary_ends_the_run_at_the_next_part_s_first_s
     let (arena, mut disk) = scripted("gone-quiet", 256 << 10);
     let (now, late, published) = (Cell::new(0), Cell::new(false), disk.statistics());
     // Read `n` of the clock returns `n` milliseconds, but for the first read that finds a reading published,
-    // the read behind the poll that publishes the first page: it stands a whole bound later, and so does
-    // each read behind it.
+    // the read behind the service call that polls the first page command, publishes the page and submits the
+    // driver's list read: it stands a whole bound later, and so does each read behind it.
     let clock = || {
         if !late.get() && published.latest().is_some() {
             late.set(true);
@@ -4905,8 +4972,9 @@ fn a_device_lost_behind_a_quiet_boundary_ends_the_run_at_the_next_part_s_first_s
         .map(|page| page["state"].as_str().unwrap().to_owned())
         .collect();
     assert_eq!(states, ["unanswered", "unasked"]);
-    // One page command, which the one poll of the admin queue answered: the reading the look finds.
-    assert_eq!((asked(), page_calls(&calls())), (1, 2));
+    // One page command, which the one poll of the admin queue answered: the reading the look finds. Behind
+    // it stand the driver's list read and that read's poll, which the look's service call made.
+    assert_eq!((asked(), page_calls(&calls())), (1, 4));
     let published = disk.statistics().latest();
     assert_eq!(published.map(|reading| reading.sequence), Some(1));
     let last = SCRIPT.with_borrow(|script| script.submits.last().map(|submit| submit.rc));

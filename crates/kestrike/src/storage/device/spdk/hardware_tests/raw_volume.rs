@@ -85,7 +85,11 @@
 //!   begin and behind its last completion, through the driver's sequenced reading of that page. No page is asked
 //!   with a command outstanding, a row's or the held read, and nothing is asked or looked at inside a part: the
 //!   page command is submitted, polled and answered between the parts, so the prefill stands outside every pair
-//!   of readings and no row's span holds a page command. A pair's two readings stand around the part with its
+//!   of readings and no row's span holds a page command. The driver's own read of the Changed Namespace List,
+//!   which it submits behind each page command that ended, stands outstanding across the part that follows
+//!   and is polled at the next reading's first service call: the case makes no service call inside a part,
+//!   so nothing is submitted to the admin queue and nothing is polled there. A pair's two readings stand
+//!   around the part with its
 //!   drain, from ahead of its begin to behind the last completion it picked, and name no narrower span. A
 //!   reading that fails is written with its reason and ends nothing, but for one that finds the driver's
 //!   device lost: the run ends at that reading, between two parts, ahead of the next part's first submit. A
@@ -1442,8 +1446,12 @@ impl<D: Disk> Rig<'_, '_, D> {
     }
 
     /// PAGE: takes one reading of the statistics page between two parts, `at` a part's `open` or its `close`,
-    /// and returns the reading's lines for the samples file. The driver submits the page command at the first
-    /// service call behind the request and publishes the reading at the service call that finds it answered;
+    /// and returns the reading's lines for the samples file. Behind each page command that ended the driver
+    /// submits a read of the Changed Namespace List by a request of its own, which stands outstanding from
+    /// that reading's return to the next reading's first service call. So the driver submits the first
+    /// reading's page command at the first service call behind the request and a later reading's at the
+    /// second, behind the call that polls the list read, and publishes the reading at the service call that
+    /// finds the page command answered;
     /// the clock is read ahead of the request and behind each service call, and the reading returned at the
     /// read behind the call that published it.
     ///
