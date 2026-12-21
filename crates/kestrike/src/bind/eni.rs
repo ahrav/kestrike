@@ -424,6 +424,79 @@ pub enum EniError {
     Limit(&'static str),
 }
 
+impl EniError {
+    /// `reading` describes the host condition that triggered the refusal and identifies a command or
+    /// sysfs directory for inspecting that condition.
+    pub(crate) fn reading(&self) -> Option<&'static str> {
+        let reading = match self {
+            Self::Management => {
+                "the ENI's device holds a default route of the main IPv4 table or an IPv6 default route; \
+                 `ip -4 route show default` and `ip -6 route show table all default` list such routes \
+                 with their devices"
+            }
+            Self::Attribute("local-ipv4s") => {
+                "the instance metadata lists `local-ipv4s` for the ENI as other than one address \
+                 inside the ENI's subnet, or the ENI's device does not hold that address; \
+                 `ip -4 addr show dev <device>` lists the device's addresses"
+            }
+            Self::Unverifiable("routes") => {
+                "a route lies outside what a release restores, as a route of the ENI's device in a \
+                 table other than main does, or an IPv6 route of it beyond the kernel's link-local \
+                 entries, or one in words a release does not write back, or one \
+                 that shares its destination, type of service and metric with another route; \
+                 `ip -4 route show table all` and `ip -6 route show table all` list each route with \
+                 its table and device"
+            }
+            Self::Unverifiable("rules") => {
+                "a policy rule names the ENI's device, one of its alternative names or one of its \
+                 addresses; `ip -4 rule show` and `ip -6 rule show` list the rules"
+            }
+            Self::Unverifiable("ipv6") => {
+                "the ENI's device holds an IPv6 address beyond one link-local address; \
+                 `ip -6 addr show dev <device>` lists its IPv6 addresses"
+            }
+            Self::Unverifiable("label") => {
+                "an IPv4 address of the ENI's device carries a label other than the device's name; \
+                 `ip -4 addr show dev <device>` lists each address with its label"
+            }
+            Self::Unverifiable("scope") => {
+                "an IPv4 address of the ENI's device lies in 127.0.0.0/8 or has a scope other than \
+                 `global`; `ip -4 addr show dev <device>` lists each address with its scope"
+            }
+            Self::Unverifiable("peer") => {
+                "an IPv4 address of the ENI's device has a `peer`; `ip -4 addr show dev <device>` \
+                 lists it"
+            }
+            Self::Unverifiable("deprecated") => {
+                "an IPv4 address of the ENI's device is `deprecated`; \
+                 `ip -4 addr show dev <device>` lists it"
+            }
+            Self::Unverifiable("master") => {
+                "the ENI's device is a port of another device, as of a bond, a bridge or a VRF, or its \
+                 `master` entry could not be read; `ip link show dev <device>` names a `master`"
+            }
+            Self::Unverifiable("upper") => {
+                "a device of the ENI's network namespace is stacked on the ENI's device, as a VLAN \
+                 is, or the device's entries could not be listed; `/sys/class/net/<device>` holds an \
+                 `upper_<name>` entry for each stacked device"
+            }
+            Self::Unverifiable("text") => {
+                "a listing of `ip` holds a line that no index leads, as the words behind a newline in \
+                 an address's label, in the device name of a rule or in the ENI's link alias print; \
+                 `ip -4 addr show dev <device>`, `ip -4 rule show`, `ip -6 rule show` and \
+                 `ip link show dev <device>` print such a line"
+            }
+            Self::Unverifiable("tables") => {
+                "no route of `ip -4 route show table all` lists a `table`, or none of \
+                 `ip -6 route show table all` in a network namespace that holds an IPv6 address, as \
+                 on a host that names a route table `all`"
+            }
+            _ => return None,
+        };
+        Some(reading)
+    }
+}
+
 /// One distinct next hop while `next_hops` resolves it.
 struct Hop {
     address: Ipv4Addr,

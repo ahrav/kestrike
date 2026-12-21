@@ -6756,3 +6756,35 @@ fn a_bind_over_a_cut_staging_record_refuses_naming_it_keeps_it_and_reports_it() 
     assert!(!mappings_path(&fixture.state_dir()).exists());
     assert!(untouched(&binder), "{:?}", binder.kernel.writes.borrow());
 }
+
+/// A refused ENI prints its code first; a refusal of a host state then prints the sentence that names where
+/// the state is listed, and a refusal with no sentence prints its code alone.
+#[test]
+fn a_refused_eni_prints_its_code_and_then_where_the_refused_state_is_listed() {
+    let routes = BindError::Eni(EniError::Unverifiable("routes")).to_string();
+    assert!(
+        routes.starts_with(
+            "Eni(Unverifiable(\"routes\")): a route lies outside what a release restores, as a route of \
+             the ENI's device in a table other than main does"
+        ),
+        "{routes}"
+    );
+    assert!(
+        routes.ends_with(
+            "`ip -4 route show table all` and `ip -6 route show table all` list each route with its \
+             table and device"
+        ),
+        "{routes}"
+    );
+    assert_eq!(
+        BindError::Eni(EniError::Management).to_string(),
+        "Eni(Management): the ENI's device holds a default route of the main IPv4 table or an IPv6 \
+         default route; `ip -4 route show default` and `ip -6 route show table all default` list such \
+         routes with their devices"
+    );
+    assert_eq!(
+        BindError::Eni(EniError::Unverifiable("ip")).to_string(),
+        "Eni(Unverifiable(\"ip\"))"
+    );
+    assert_eq!(BindError::Eni(EniError::NotEna).to_string(), "Eni(NotEna)");
+}

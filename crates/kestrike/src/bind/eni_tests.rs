@@ -5156,3 +5156,90 @@ fn the_capture_refuses_a_broadcast_entry_the_kernel_does_not_derive() {
         Err(EniError::Unverifiable("routes"))
     );
 }
+
+/// Each refusal of a host state that a person can change carries a sentence that names a listing of `ip`
+/// or a directory of `/sys`; a refusal of a read that failed carries none.
+#[test]
+fn a_refusal_of_a_host_state_names_where_the_state_is_listed() {
+    let stated = [
+        EniError::Management,
+        EniError::Attribute("local-ipv4s"),
+        EniError::Unverifiable("routes"),
+        EniError::Unverifiable("rules"),
+        EniError::Unverifiable("ipv6"),
+        EniError::Unverifiable("label"),
+        EniError::Unverifiable("scope"),
+        EniError::Unverifiable("peer"),
+        EniError::Unverifiable("deprecated"),
+        EniError::Unverifiable("master"),
+        EniError::Unverifiable("upper"),
+        EniError::Unverifiable("text"),
+        EniError::Unverifiable("tables"),
+    ];
+    let mut seen = Vec::new();
+    for refusal in &stated {
+        let reading = refusal
+            .reading()
+            .unwrap_or_else(|| panic!("{refusal:?} has no sentence"));
+        assert!(
+            reading.contains("`ip -") || reading.contains("`ip link") || reading.contains("`/sys/"),
+            "{refusal:?}: {reading}"
+        );
+        assert!(reading.is_ascii() && !reading.contains('\n'), "{refusal:?}");
+        assert!(!seen.contains(&reading), "{refusal:?} repeats a sentence");
+        seen.push(reading);
+    }
+    let unstated = [
+        EniError::Id,
+        EniError::NotFound,
+        EniError::Duplicate,
+        EniError::Primary,
+        EniError::NotEna,
+        EniError::Attribute("mac"),
+        EniError::Attribute("addr_assign_type"),
+        EniError::Unverifiable("ip"),
+        EniError::Unverifiable("route"),
+        EniError::Unverifiable("ipv6_route"),
+        EniError::Unverifiable("class/net"),
+        EniError::Unverifiable("name"),
+        EniError::Unverifiable("addresses"),
+        EniError::Unverifiable("flags"),
+        EniError::Unverifiable("mtu"),
+        EniError::Unverifiable("neighbors"),
+        EniError::NextHop(Ipv4Addr::new(10, 0, 1, 1)),
+        EniError::Neighbor(Ipv4Addr::new(10, 0, 1, 1)),
+        EniError::Limit("listing"),
+    ];
+    for refusal in &unstated {
+        assert_eq!(refusal.reading(), None, "{refusal:?}");
+    }
+}
+
+/// A capture refuses a route of the device in a table other than main and a rule that names the device's
+/// address, and the sentence of each refusal names the listing that holds the route or the rule.
+#[test]
+fn the_refusals_of_a_policy_routed_device_name_the_route_and_rule_listings() {
+    let address = "3: ens6    inet 10.0.1.5/24 metric 513 brd 10.0.1.255 scope global dynamic ens6\\       valid_lft 3600sec preferred_lft 3600sec\n";
+    let own = "10.0.1.0/24 proto kernel scope link src 10.0.1.5 metric 513\n";
+    assert_eq!(
+        captured_state(&[(ADDRESSES, address), (ROUTES, own)]).map(|state| state.routes),
+        Ok(listed(own)),
+        "premise: the device's main-table state is admitted"
+    );
+    let tabled = format!("default via 10.0.1.1 table 10001 proto dhcp metric 513\n{own}");
+    let refused = captured_state(&[(ADDRESSES, address), (ROUTES, &tabled)]).unwrap_err();
+    assert_eq!(refused, EniError::Unverifiable("routes"));
+    let reading = refused.reading().expect("a sentence for routes");
+    assert!(reading.contains("a table other than main"), "{reading}");
+    assert!(
+        reading.contains("`ip -4 route show table all`"),
+        "{reading}"
+    );
+    let rule = "10001:\tfrom 10.0.1.5 lookup 10001 proto static\n";
+    let refused =
+        captured_state(&[(ADDRESSES, address), (ROUTES, own), (RULES, rule)]).unwrap_err();
+    assert_eq!(refused, EniError::Unverifiable("rules"));
+    let reading = refused.reading().expect("a sentence for rules");
+    assert!(reading.contains("one of its addresses"), "{reading}");
+    assert!(reading.contains("`ip -4 rule show`"), "{reading}");
+}

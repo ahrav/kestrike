@@ -210,6 +210,10 @@ impl fmt::Display for BindError {
                 }
                 f.write_str(" was not performed")
             }
+            Self::Eni(error) => match error.reading() {
+                Some(reading) => write!(f, "{self:?}: {reading}"),
+                None => write!(f, "{self:?}"),
+            },
             other => write!(f, "{other:?}"),
         }
     }
