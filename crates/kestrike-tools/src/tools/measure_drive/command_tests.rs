@@ -147,13 +147,28 @@ fn the_dry_run_s_line_is_of_the_file_it_created_whatever_the_samples_path_names_
 /// behind a failed sync would vouch for bytes the file may not hold. On Linux the null device
 /// takes every write and has no sync: the run into it closes, and the sync's error ends it. A
 /// dry run that left the sync out, or its result unread, gives the line of a file of no byte.
+/// The case opens the device with no entry created, no byte cut and no link followed, and
+/// holds the opened descriptor to the character device 1:3 ahead of the call: an entry of
+/// another kind at that path, a regular file among them, would take the sync.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_samples_file_whose_sync_fails_ends_the_dry_run_at_exit_1_with_no_line() {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
     let case = Case::new();
     let null = PathBuf::from("/dev/null");
-    let file = fs::File::options().read(true).write(true).open(&null);
+    let flags = libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY;
+    let mut options = fs::File::options();
+    let file = options
+        .read(true)
+        .write(true)
+        .custom_flags(flags)
+        .open(&null);
     let file = file.expect("the null device opens");
+    let status = file.metadata().expect("the descriptor's status reads");
+    assert!(
+        status.file_type().is_char_device() && status.rdev() == libc::makedev(1, 3),
+        "/dev/null is the character device 1:3"
+    );
     let ended = command::dried_into(&mut StandIn::default(), &case.tape, file, &null, || ());
     let (status, reason) = ended.expect_err("the sync fails");
     assert_eq!(status, 1, "{reason}");

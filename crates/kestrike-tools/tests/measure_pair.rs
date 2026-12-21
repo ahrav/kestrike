@@ -15,8 +15,9 @@
 //! `measure-pair lines --record`, each in a child whose file mode mask is 000: the samples file
 //! and the record hold no permission bit outside 0644. The dry run's standard output is the one
 //! line of the digest of the file it closed, which `measure-pair lines` takes as the file's
-//! stated digest, and a dry run whose standard output takes no byte, a device that is full or a
-//! file at the child's soft file size limit, exits 1.
+//! stated digest, and a dry run whose standard output takes no byte, the full device or a
+//! file at the child's soft file size limit, exits 1, as does one whose samples file that
+//! limit stops.
 
 use std::ffi::OsStr;
 use std::fs;
@@ -269,6 +270,23 @@ fn words<'a>(words: &[&'a str], paths: &[&'a Path]) -> Vec<&'a OsStr> {
         .collect()
 }
 
+/// The full device, opened for writing with no entry created, no byte cut and no link
+/// followed, and held on the opened descriptor to the character device 1:7, so the child
+/// that takes the descriptor writes to that device and to no entry a path names by then.
+fn full_device() -> fs::File {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
+    let flags = libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY;
+    let mut options = fs::OpenOptions::new();
+    let full = options.write(true).custom_flags(flags).open("/dev/full");
+    let full = full.expect("the full device opens for writing");
+    let status = full.metadata().expect("the descriptor's status reads");
+    assert!(
+        status.file_type().is_char_device() && status.rdev() == libc::makedev(1, 7),
+        "/dev/full is the character device 1:7"
+    );
+    full
+}
+
 /// `measure-drive dry` creates its samples file and `measure-pair lines --record` its record
 /// with the mode 0644 at most: each open asks for that mode, so the file holds no write bit of
 /// the group or of others whatever the mask. Each command runs in a child whose mask is 000,
@@ -326,18 +344,23 @@ fn a_samples_file_and_a_record_created_under_a_mask_of_000_hold_no_bit_outside_0
     let held = mode(&record);
     assert_eq!(held & !0o644, 0, "the record's mode {held:o}");
 
-    // A dry run whose line is not printed whole exits 1: its standard output is a device that
-    // takes no byte. The samples file it closed stands.
+    // A dry run whose line is not printed whole exits 1: its standard output is the full
+    // device, which takes no byte, handed to the child as the descriptor the case opened and
+    // checked. The samples file it closed stands.
     let unprinted = at("unprinted.jsonl");
-    let mut full = Command::new("/bin/sh");
-    full.args(["-c", "exec \"$@\" > /dev/full", "sh", BINARY])
-        .arg(tree())
+    let mut full = Command::new(BINARY);
+    full.arg(tree())
         .args(["measure-drive", "dry"])
         .args(words(
             &["--plan", "--tape", "--samples"],
             &[&plan, &tape, &unprinted],
-        ));
-    let output = bounded(full, WITHIN);
+        ))
+        .process_group(0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(full_device()))
+        .stderr(Stdio::piped());
+    waitable().unwrap_or_else(|reason| panic!("the run is not started: {reason}"));
+    let output = bounded_started(full.spawn().expect("the run starts"), WITHIN);
     let notes = String::from_utf8_lossy(&output.stderr).into_owned();
     assert_eq!(output.status.code(), Some(1), "{notes}");
     let unwritten = "measure-drive: the line samples_sha256 is not printed whole: ";
@@ -395,4 +418,39 @@ fn a_samples_file_and_a_record_created_under_a_mask_of_000_hold_no_bit_outside_0
     let length = fs::metadata(&printed).expect("the output file's length reads");
     assert_eq!(length.len(), OUTPUT_BYTES, "no line is written");
     assert_eq!(fs::read(&limited).expect("the file stands"), bytes);
+
+    // A samples file that a soft file size limit stops exits 1 with no line. The child's limit
+    // is one byte under the length of the file a run writes, its standard output is a pipe,
+    // which no file size limit holds, and SIGXFSZ is at its default action as it starts. The
+    // run names the samples file's write, and the file stands cut at the limit.
+    let whole = u64::try_from(bytes.len()).expect("a length");
+    let cut = at("cut.jsonl");
+    let mut command = Command::new(BINARY);
+    command
+        .arg(tree())
+        .args(["measure-drive", "dry"])
+        .args(words(
+            &["--plan", "--tape", "--samples"],
+            &[&plan, &tape, &cut],
+        ))
+        .process_group(0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    started(&mut command, libc::SIG_DFL, Some(whole - 1));
+    waitable().unwrap_or_else(|reason| panic!("the run is not started: {reason}"));
+    let output = bounded_started(command.spawn().expect("the run starts"), WITHIN);
+    let status = output.status;
+    assert_eq!(status.signal(), None, "a signal ended the run: {status}");
+    let notes = String::from_utf8_lossy(&output.stderr).into_owned();
+    let unwritten = "measure-drive: the samples file is not written whole: ";
+    let too_large = format!("{unwritten}File too large (os error 27)\n");
+    assert_eq!((status.code(), notes), (Some(1), too_large));
+    assert_eq!(output.stdout, b"", "no line is printed");
+    let held = fs::read(&cut).expect("the cut file stands");
+    assert_eq!(
+        held,
+        bytes[..bytes.len() - 1],
+        "the file is cut at the limit"
+    );
 }
