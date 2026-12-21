@@ -415,8 +415,12 @@ pub struct Sources<'r, S: Store, L: WatermarkLog, R, K> {
 /// [`Role::Unnamed`] return [`Recovery::Waits`] when the fencer never connected, and end [`Exit::Fault`] with its
 /// driver or table otherwise. A role or refusal that reaches no device step drops the connect closure uncalled.
 /// `clock` goes into the authority of the sequence's tenure, taken inside the sequence's unwind boundary on its
-/// success. Every end with no tenure drops it inside an unwind boundary, behind the sequence's mapping of its
-/// refusal and ahead of the fencer's release, or behind the release of a fencer that had connected. Each
+/// success. An end whose sequence took no clock drops it inside an unwind boundary, behind the sequence's mapping
+/// of its refusal and ahead of the fencer's release. Two ends release first. A fencer that had connected at
+/// entry, which a waiting role and a single-reach sequence refuse, releases its device ahead of the clock's
+/// drop. And a success that takes no tenure, since its fencer kept a command or a closure the caller lent
+/// unwound as it dropped, releases first and drops the clock inside the authority it discards, behind the end
+/// that holds what the fencer released. Each
 /// release takes the closures the caller lent the fencer out of it and drops each once, with no call of it,
 /// inside a boundary of its own: a connector that was never called, and then the admission closure of a
 /// single-reach fencer, whether or not the sequence called it (LENT-DROPS in [`super`]). A drop of any of the
@@ -917,9 +921,11 @@ pub struct Signals<'w, W, N, T> {
 /// If `fencer` holds a device at entry, the arm returns that device with [`Exit::Fault`] before the first view
 /// period.
 ///
-/// `clock` goes into the authority of a takeover's tenure. Every return with no tenure drops it inside an
-/// unwind boundary, ahead of the fencer's release, or behind the release of a fencer that held a device at
-/// entry, and the closures the caller lent the fencer drop as [`recover`] states, each inside a boundary of its
+/// `clock` goes into the authority of a takeover's tenure. A return with no tenure whose takeover took no clock
+/// drops it inside an unwind boundary ahead of the fencer's release. Two returns release first, as [`recover`]
+/// states for its ends: a fencer that held a device at entry releases it ahead of the clock's drop, and a
+/// takeover that succeeded and takes no tenure releases first and drops the clock inside the authority it
+/// discards. The closures the caller lent the fencer drop as [`recover`] states, each inside a boundary of its
 /// own: a drop of any of them that unwinds changes the exit of the end that holds what the fencer released to
 /// [`Rerun::Unwound`] and keeps its cause and its device ([`Ended::cause`]), and a takeover that acquired its
 /// tenure beside a lent closure whose drop unwinds ends as a success of [`recover`] does, with its driver. An
