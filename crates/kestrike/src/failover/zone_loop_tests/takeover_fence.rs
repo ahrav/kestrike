@@ -1607,10 +1607,19 @@ fn a_marked_owner_whose_instance_another_entry_binds_takes_no_repeat_detach() {
         "{:?}",
         survey.plan()
     );
+    assert!(
+        !survey.plan().steps.contains(&detach),
+        "the shared detach runs: {:?}",
+        survey.plan()
+    );
     let refused = |outcome: &Outcome| {
         outcome.step == detach && outcome.verdict == Verdict::Alarm(Reason::Binding)
     };
     assert!(outcomes.iter().any(refused), "{outcomes:?}");
+    let moved = |outcome: &Outcome| {
+        outcome.step == detach && outcome.verdict == Verdict::Wait(Reason::Moved)
+    };
+    assert!(!outcomes.iter().any(moved), "{outcomes:?}");
     assert_eq!(detach_calls(&cell, owner), 1, "no repeat detach");
     cell.clean();
 }
