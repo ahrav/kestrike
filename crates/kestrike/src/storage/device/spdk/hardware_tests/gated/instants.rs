@@ -22,8 +22,9 @@
 //!   whether or not the publication succeeded, so no serving turn follows a record of a hold that a reader can
 //!   see. The park's hook does not return while the tenure serves: the unit's returns only with the process's
 //!   end, and a case's raises the tenure's stop before it returns. Behind a publication that failed, the watch
-//!   tries no further publication in the tenure: a hold parks with none tried again, and an ask gets no answer,
-//!   so its asker ends at its limit. A hold parks no owner whose stop the hold's own read has seen: it reads the
+//!   tries no further publication of the owner's record in the tenure: a hold parks with none tried again, and an
+//!   ask gets no answer, so its asker ends at its limit unless the failed publication left its answer at the
+//!   record's name. A hold parks no owner whose stop the hold's own read has seen: it reads the
 //!   tenure's stop and the host loop's exit predicate as its last step ahead of its record. A stop behind that
 //!   read meets a parked owner.
 //! - HOLD-OBSERVES: a watch reads the volume's report, the journal's words and the lenses, and a hold reads, at
@@ -1038,7 +1039,7 @@ pub(crate) struct Watch {
     loss: Option<Loss>,
     /// Whether a publication of the record failed. The watch then tries no further publication of the owner's
     /// record in the tenure: a failed publication can leave another writer's entry at the record's name or at
-    /// its staging name, and a further one would begin by unlinking the entry at the staging name. The loss
+    /// its staging name, and a further one would replace a file that stands at the record's name. The loss
     /// record has a name and a staging name of its own, so its one publication is tried beside the latch, and
     /// sets it where it fails.
     failed: bool,
@@ -1308,11 +1309,11 @@ impl Watch {
 
     /// `published` writes the record of this turn and returns whether the publication succeeded; it tells a
     /// failure, and writes the refusal of a hold's record to the error stream at once, ahead of the park. Behind
-    /// a failure of any kind the watch tries no publication from then on, so an ask that stands
-    /// gets no answer, and a hold writes at once that its record is not written. A failed publication can leave
-    /// another writer's entry at the record's name or at its
+    /// a failure of any kind the watch tries no further publication of the owner's record in the tenure, so an
+    /// ask that stands gets no answer, and a hold writes at once that its record is not written. A failed
+    /// publication can leave another writer's entry at the record's name or at its
     /// staging name: the writer's failed write or sync returns its own error where another entry took the
-    /// staging name meanwhile, and a further publication would begin by unlinking that entry.
+    /// staging name meanwhile, and a further publication would replace a file that stands at the record's name.
     fn published(&mut self, turn: &Turn<'_>, cause: Cause, journal: Journal) -> bool {
         if self.failed {
             if let Cause::Held(_) = cause {
