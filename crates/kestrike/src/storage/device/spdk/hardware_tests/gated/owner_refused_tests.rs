@@ -51,31 +51,30 @@ fn a_refused_volume_attach_is_coded_by_its_fault_and_a_held_load_by_its_open_rea
 }
 
 /// The ending of a refused open is coded by its rerun's kind, for each kind of the table the exit's cases keep by
-/// hand, so its record tells a lost port from a lost device. A kind of that table with no row here fails as a
-/// kind with no code.
+/// hand, so its record tells one rerun from another. The codes are written by hand, and the match on the kind is
+/// exhaustive, so a kind with no code stops the build.
 #[test]
 fn a_rerun_is_coded_by_its_kind_for_every_kind_of_the_exit_s_table() {
-    let codes = [
-        (Rerun::ControllerEvent, "Exit::Rerun ControllerEvent"),
-        (Rerun::PortClosed, "Exit::Rerun PortClosed"),
-        (Rerun::RecordedHolder, "Exit::Rerun RecordedHolder"),
-        (Rerun::Poisoned, "Exit::Rerun Poisoned"),
-        (Rerun::Unwound, "Exit::Rerun Unwound"),
-        (Rerun::Takeover, "Exit::Rerun Takeover"),
-        (Rerun::RoleChanged, "Exit::Rerun RoleChanged"),
-        (Rerun::Records, "Exit::Rerun Records"),
-        (Rerun::Unactivated, "Exit::Rerun Unactivated"),
-        (Rerun::Withdrawn, "Exit::Rerun Withdrawn"),
-        (Rerun::Planned, "Exit::Rerun Planned"),
-    ];
     for kind in RERUNS {
+        let code = match kind {
+            Rerun::ControllerEvent => "Exit::Rerun ControllerEvent",
+            Rerun::PortClosed => "Exit::Rerun PortClosed",
+            Rerun::RecordedHolder => "Exit::Rerun RecordedHolder",
+            Rerun::Poisoned => "Exit::Rerun Poisoned",
+            Rerun::Unwound => "Exit::Rerun Unwound",
+            Rerun::Takeover => "Exit::Rerun Takeover",
+            Rerun::RoleChanged => "Exit::Rerun RoleChanged",
+            Rerun::Records => "Exit::Rerun Records",
+            Rerun::Unactivated => "Exit::Rerun Unactivated",
+            Rerun::Withdrawn => "Exit::Rerun Withdrawn",
+            Rerun::Planned => "Exit::Rerun Planned",
+        };
         let exit = Exit::Rerun(kind);
         let cause = Cause::Exit(exit.clone());
         let ending = refused((&exit, cause, None), (None, Ok(())), (None, None, None));
-        let code = codes.iter().find(|(coded, _)| *coded == kind);
         assert_eq!(
-            (Some(ending.code.as_str()), ending.reason.as_deref()),
-            (code.map(|(_, code)| *code), None),
+            (ending.code.as_str(), ending.reason.as_deref()),
+            (code, None),
             "{kind:?}"
         );
     }

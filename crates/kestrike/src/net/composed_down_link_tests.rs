@@ -20,13 +20,16 @@
 //! its retries. Each case reads the exit `host::serve::ended` names for the
 //! owner behind the turn that closed the port: `Rerun::PortClosed`, and
 //! `Rerun::ControllerEvent` for a volume whose device was lost before the
-//! port closed. A receive that reports a failure of its own sets no flag
+//! port closed. A tenure whose authority withdrew before its port closed
+//! ends `Rerun::PortClosed` too, where the withdrawal alone names its own
+//! exit. A receive that reports a failure of its own sets no flag
 //! and names no exit: that case turns an owner over one simulated link
 //! whose every call toward the owner fails.
 //!
 //! Each test records what it saw in plain values, ends the fixture, and
 //! asserts last, so a failed check ends in the test's own result line.
 
+use crate::failover::serving::{Cause, Event};
 use crate::host::serve::ended;
 use crate::host::{Exit, Rerun};
 use crate::native::Link;
@@ -339,6 +342,40 @@ fn a_lost_device_outranks_a_closed_port() {
         seen.exit,
         Some(Exit::Rerun(Rerun::ControllerEvent)),
         "a turn that shows both losses ends as the lost device's rerun"
+    );
+}
+
+/// A closed port ends a withdrawn tenure too: its row stands ahead of the
+/// rows of a withdrawn authority. The planned withdrawal alone names
+/// `Rerun::Planned`, and behind the turn that closed the port the tenure
+/// ends `Rerun::PortClosed`.
+#[test]
+fn a_closed_port_outranks_a_withdrawn_authority() {
+    let storage = storage(8);
+    let mut c = composed(&storage, &[], |port| port.restart_error = Some(libc::EIO));
+    c.owner
+        .authority_event(Event::Withdraw(Cause::Planned), c.turn * 100);
+    let withdrawn = ended(&c.owner);
+    c.port().reset = true;
+    c.turn();
+    let closed = c.owner.transport_closed();
+    let exit = ended(&c.owner);
+    drop(c);
+    drop(storage);
+
+    assert_eq!(
+        withdrawn,
+        Some(Exit::Rerun(Rerun::Planned)),
+        "premise: the planned withdrawal alone names its own rerun"
+    );
+    assert!(
+        closed,
+        "premise: the owner's receive returned its transport closed"
+    );
+    assert_eq!(
+        exit,
+        Some(Exit::Rerun(Rerun::PortClosed)),
+        "a closed port ends a withdrawn tenure ahead of its withdrawal's exit"
     );
 }
 

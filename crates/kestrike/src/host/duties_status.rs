@@ -9,7 +9,7 @@
 //!   refuses on that turn stays with the duties for [`Duties::take_unpublished`]. A turn ends the tenure when the
 //!   duties return an exit, or when the owner's state at the publication names one through
 //!   [`serve::ended`](super::super::serve::ended), the reading the serving loop takes after the duties: a lost
-//!   device, a poisoned owner, or an authority that withdrew or closed with an exit. A turn that the caller's
+//!   device, a closed transport, a poisoned owner, or an authority that withdrew or closed with an exit. A turn that the caller's
 //!   work behind the duties ended builds its status through [`Duties::end_turn`], from the owner as that work
 //!   left it; on a turn the duties ended too, that build replaces theirs, and the caller makes it where the
 //!   state its work left names another exit than the one the duties' status was built under, or where its work
@@ -230,7 +230,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     /// the tenure, whatever the period. `last` says the duties return an exit on this turn; the turn also ends the
     /// tenure when the owner's state names an exit ([`serve::ended`](super::super::serve::ended)), as the serving
     /// loop reads it after the duties. The period, phase and exit test reads the turn's time, the serving machine's
-    /// state and the owner's loss and poison flags, so a turn between statuses returns from it. A turn that builds a
+    /// state and the owner's loss, poison and closed-transport flags, so a turn between statuses returns from it. A turn that builds a
     /// status takes one serving-clock reading, which dates the status's ages and its entry. When the held cell
     /// refuses a status, a later turn builds the next one, and the status of the turn that ends the tenure waits for
     /// [`Duties::take_unpublished`].

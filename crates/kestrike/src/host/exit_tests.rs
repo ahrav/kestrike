@@ -3,8 +3,8 @@ use crate::failover::restart::Check;
 use crate::failover::retire::Target;
 use crate::storage::store_tests::record;
 
-/// Every kind of rerun, kept by hand: nothing holds the list to the enum, so a new kind enters it by its
-/// author's hand. The case below and the gated owner's case of a rerun's code walk it.
+/// Every kind of rerun, kept by hand: a new kind enters the list by its author's hand. The case below and the
+/// gated owner's case of a rerun's code walk it.
 pub(crate) const RERUNS: [Rerun; 11] = [
     Rerun::ControllerEvent,
     Rerun::PortClosed,

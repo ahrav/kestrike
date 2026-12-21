@@ -1701,10 +1701,10 @@ second ticket: step T1 keeps the first one open and repeats its reads.
 An owner whose transport is closed is no stalled owner of this section: it leaves that state by a rerun. The
 serving turn whose receive returns the transport closed ends the incarnation as a rerun of the kind
 `PortClosed` (`ended` in `host/serve.rs`, in the row behind a lost device's; the owner's flag is
-`transport_closed` in `net/owner.rs`), and the tenure's entry reads `entries.ended` `rerun`. The report's label
-is one for every rerun and carries no kind, so the entry does not tell the loss of the port from the loss of
-the volume's device, which ends a serving tenure with the same label. The kind in the exit text of the
-incarnation that ended, the line the run writes at its end, tells the two losses apart (`Rerun` in
+`transport_closed` in `net/owner.rs`), and the entry the next incarnation publishes for the shard reads
+`entries.ended` `rerun`. The report's label is one for every rerun and carries no kind, so the entry does not
+tell the loss of the port from the loss of the volume's device, which ends a serving tenure with the same
+label. The kind in the exit text of the incarnation that ended tells the two losses apart (`Rerun` in
 `host/exit.rs`). `PortClosed` is the loss of the owner's port, with the volume's device kept: the port's repair
 is a network repair, outside this repository, so escalate to `{escalation_network}` with the host and the exit
 text, as [step N2](#step-n2-repair-the-network) escalates; the next incarnation runs its sequence from step 1
@@ -1712,9 +1712,10 @@ over a transport built anew. `ControllerEvent` is the loss of the volume's devic
 its role from the records and, as owner, runs the restart from its step 1, so return to step 2 on the next
 report, where a restart that holds at a device step reads its check and step 3 opens
 [RB-hold-device](RB-hold-device.md#a-device-hold); a volume that the loop reads lost pages `volume-lost`
-through the device guide `RB-route-device`. A text that names another kind shows neither loss. The command that
-shows an incarnation's exit text reads `TBD - BLOCKS EXECUTION`, as in step 2: where the text is unread, record
-the entry and escalate to `{escalation_owner}` with it.
+through the device guide `RB-route-device`. A text that names another kind tells nothing of either loss. The
+command that shows an incarnation's exit text reads `TBD - BLOCKS EXECUTION`, as in step 2, and no production
+binary prints that text: where the text is unread, record the entry and escalate to `{escalation_owner}` with
+it.
 
 ### Step T1: Confirm the stall
 
