@@ -279,7 +279,8 @@ impl Record {
     /// `ahead_of_stop`. The line counts under no word of the record's end and nothing is said for it: the word
     /// it carries is the trial's as it stands then, and the trial's own line, which follows behind the stop by
     /// [`trial`](Self::trial), supersedes it. A record that holds this line and no line of the trial behind it
-    /// is of a side whose quiesce did not return, or whose record refused the later line.
+    /// is of a side whose quiesce did not return, whose record refused the later line, or, where the trial
+    /// holds a meeting, of a holder that still waits the window and five seconds behind it ahead of its stop.
     pub(super) fn ahead_of_stop(&mut self, trial: &Trial) {
         self.append(&Ahead {
             ahead_of_stop: trial,

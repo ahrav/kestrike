@@ -230,7 +230,7 @@ fn a_meeting_whose_writes_in_flight_all_end_with_a_reservation_conflict_reads_ap
     );
     assert!(writer.tokens().is_empty(), "every terminal is collected");
     let endings = writer.endings();
-    let others = endings.aborted + endings.success + endings.other + endings.none;
+    let others = endings.aborted + endings.event + endings.success + endings.other + endings.none;
     assert_eq!((endings.conflict, others), (1, 0));
     trial.writes = Some(writer);
     assert_eq!(side.record.trial(&trial), Word::Apart);

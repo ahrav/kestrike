@@ -19,8 +19,10 @@
 //! one clock: the line that holds the word it found, then its end line, which is written ahead of the stop of
 //! the driver. A last trial that ends the run early, by a word that stops it, by a line its record refused or
 //! by a command still owed its terminal, is followed by no look for the word; where such a trial holds a
-//! meeting, the stop still begins no sooner than the window and five seconds behind it, so behind a meeting no
-//! leave of the holder's loop lets the disable be written inside the window the issuer scans. A trial that
+//! meeting, the stop still begins no sooner than the window and five seconds behind the holder's own reading
+//! of that meeting, on the holder's clock. That wait is a lower bound on one side: it keeps the disable behind
+//! the issuer's window where the issuer saw its fence end within five seconds of the holder's meeting, and
+//! only a word the issuer wrote behind its scans shows that the issuer's window ended. A trial that
 //! holds no meeting is followed by the stop at once: the holder then knows of no fence to wait behind, and its
 //! record reads `failure` for that trial.
 //!
@@ -36,14 +38,17 @@
 //! the writes in flight with no status, so the witness is a write with no end there: it shows a write that
 //! was outstanding at the disable, and no status of the fence. In either form a write in flight at the meeting
 //! that a controller's event ended, generic status 0x07 or 0x08, takes the trial's credit: something beside the
-//! fence acted on the trial's writes, so the trial reads `apart`, also beside a witness, and its meeting counts
-//! the event apart from every other status. A write that such an event ended at the meeting's own reading of
-//! the clock counts as in flight there wherever its terminal stood in that poll, since one poll's terminals
-//! share one reading; an event on a write set up behind the meeting stands in that write's row and is not
+//! fence acted on the trial's writes, so the trial is not counted, also beside a witness: it reads `apart`
+//! where it holds no landing and no failure, which are read first. Its meeting counts
+//! the event apart from every other status. A write that such an event ended in the meeting's own poll
+//! counts as in flight there wherever its terminal stood in that poll, since one poll's terminals
+//! share one reading of the clock; an event of an earlier poll, whatever the clock read there, and an event on
+//! a write set up behind the meeting stand in their write's row and are not
 //! read.
 //!
 //! Each case starts as root, alone in its process on one test thread: with `--exact`, its own name and
-//! `--test-threads=1`, beside which a start may give `--ignored`, `--include-ignored` and `--nocapture` and
+//! `--test-threads=1`, beside which a start gives `--ignored` or `--include-ignored`, since each case is
+//! ignored and libtest runs none of them without one of the two, may give `--nocapture`, and gives
 //! nothing else, in a boot of its host in which no attach under another host identifier came first: a host
 //! keeps the host identifier of its first attach for a boot, so the two forms run in separate boots. A start
 //! with any other argument, or without one of the three, is refused at the case's first statement, ahead of

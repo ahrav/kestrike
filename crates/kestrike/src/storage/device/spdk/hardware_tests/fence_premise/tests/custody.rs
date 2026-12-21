@@ -15,7 +15,7 @@ use serde_json::json;
 
 use super::super::super::cell::tools::piped;
 use super::super::LINE_BOUND;
-use super::super::cases::{alone, holder, issuer, restart};
+use super::super::cases::{alone, holder, issuer, restart, say_refused};
 use super::super::handoff::Handoff;
 use super::super::pace::Pace;
 use super::super::reading::Word;
@@ -31,7 +31,7 @@ use crate::storage::device::spdk::hardware_tests::{
     arena_on, census, check_stopped, masks, script_disable, scripted, stop_outstanding, witness,
 };
 use crate::storage::owner_fixture::TestPlatform;
-use crate::storage::{Failure, Operation, PoolKind, Terminal};
+use crate::storage::{CommandToken, Failure, Operation, PoolKind, Terminal};
 
 const TESTS: &str = "storage::device::spdk::hardware_tests::fence_premise::tests::custody";
 /// The time a case's child has.
@@ -356,6 +356,47 @@ fn the_witness_and_the_stop_print_their_lines_in_order_where_standard_error_take
     });
 }
 
+/// No line of the witness stands on standard error ahead of the first stop call. Between the pick that rings
+/// the doorbell and the first stop call the device holds the commands, and a write there, which its stream can
+/// hold for the bound of a line, would give the device that time to end them ahead of the disable. Over the
+/// scripted driver with the schedule's eight commands dispatched, standard error is a pipe whose reading end
+/// does not wait: behind the witness's return the pipe holds no byte, and behind the stop it opens with the
+/// witness's line and the first stop call's, in that order, so the stop wrote the witness's line behind the
+/// call that starts the disable. The case runs in a child of its own, whose standard error it repoints.
+#[test]
+fn the_witness_writes_no_line_ahead_of_the_first_stop_call_which_prints_it_first() {
+    let name = "the_witness_writes_no_line_ahead_of_the_first_stop_call_which_prints_it_first";
+    crate::exact_child::run(&format!("{TESTS}::{name}"), DEADLINE, || {
+        let (env, arena) = (
+            Environment::detached(),
+            arena_on(TestPlatform::heap(4096), 16, 5),
+        );
+        let mut registration = registration_tests::ready(&env, &arena);
+        let address = "scripted:witness-line-behind-the-first-stop-call";
+        let (mut table, tokens) = scripted(&arena, &mut registration, address);
+        script_disable(1);
+        let mut out = Vec::with_capacity(tokens.len());
+        let (reader, writer) = piped().unwrap();
+        let ran = crate::exact_child::on_standard_error(writer.as_fd(), || {
+            let witnessed = witness(&mut table, &mut out);
+            let ahead = drained(&reader);
+            let stopped = stop_outstanding(&mut table, &arena, &mut out, || true);
+            (witnessed, ahead, stopped.map(drop))
+        });
+        let (witnessed, ahead, stopped) = ran.expect("neither the witness nor the stop unwinds");
+        assert_eq!((witnessed, stopped), (Ok(8), Ok(())));
+        assert_eq!(
+            String::from_utf8(ahead).unwrap(),
+            "",
+            "a line stands on standard error between the witness's pick and the first stop call"
+        );
+        let printed = String::from_utf8(drained(&reader)).unwrap();
+        let opening = "outstanding before stop: accepted 8, staged 0, delivered 0\n\
+                       first stop call: Draining { outstanding: 8 }\n";
+        assert!(printed.starts_with(opening), "{printed}");
+    });
+}
+
 /// The twin of the side's case at descriptor 2: a witness and a stop whose standard error takes no line spend
 /// one bound together, and the stop is proven. Over the scripted driver the disable reads unproven eight times
 /// ahead of its proving read, so twelve lines are due: the witness's, the first stop call's, one of the
@@ -407,6 +448,45 @@ fn a_stop_whose_standard_error_takes_no_line_spends_one_bound_and_is_proven() {
             taken,
             vec![FILL; filled],
             "the pipe took no byte of the stop"
+        );
+    });
+}
+
+/// The line a side's record refused, which a case on the bound volume says on standard error behind its stop,
+/// is given up at the bound of a line where standard error takes nothing. Standard error is a pipe at its
+/// capacity with its reading end open and unread, where a write neither returns nor fails: the call returns no
+/// sooner than one bound and within three, the pipe holds no byte of the line, and a second refused line of
+/// the thread, behind the one that standard error did not take, costs no further bound. A line written with
+/// no bound would hold the case to its child's deadline: on the bound volume it stands under the stop's
+/// watchdog, or ahead of the restart form's park. The case runs in a child of its own, whose standard error
+/// it repoints.
+#[test]
+fn a_refused_line_said_behind_the_stop_is_given_up_at_its_bound_where_standard_error_takes_none() {
+    let name = "a_refused_line_said_behind_the_stop_is_given_up_at_its_bound_where_standard_error_takes_none";
+    crate::exact_child::run(&format!("{TESTS}::{name}"), DEADLINE, || {
+        let (reader, writer, filled) = pipe_at_capacity();
+        let saying = Instant::now();
+        let ran = crate::exact_child::on_standard_error(writer.as_fd(), || {
+            say_refused(Some("the record's file refused a line".to_owned()));
+            let first = saying.elapsed();
+            say_refused(Some("the side's output refused a line".to_owned()));
+            (first, saying.elapsed())
+        });
+        let (first, both) =
+            ran.expect("a refused line that standard error does not take is given up");
+        assert!(
+            first >= LINE_BOUND && both < 3 * LINE_BOUND,
+            "the line is given up at its bound: {first:?}, then {both:?}"
+        );
+        assert!(
+            both - first < LINE_BOUND,
+            "no line is written behind the one that standard error did not take: {first:?}, then {both:?}"
+        );
+        let taken = drained(&reader);
+        assert_eq!(
+            taken,
+            vec![FILL; filled],
+            "the pipe took no byte of the line"
         );
     });
 }
@@ -710,4 +790,45 @@ fn a_controllers_event_at_the_restarts_disable_is_not_counted() {
         trial.writes = Some(writer);
         assert_eq!(trial.word(), Word::Apart, "{event:#04x}");
     }
+}
+
+/// A controller's event of an earlier poll is not read into the meeting, also where that poll and the
+/// meeting's read the same time. Of three writes behind the side's `READY`, one ends with an abort request,
+/// generic code 0x07, in a poll of its own, and the round sets a write up in its place; with the clock not
+/// stepped, the next poll ends the two others with the preempt's abort status. The meeting counts the writes
+/// in flight at its own poll, the two the fence aborted and the one set up in the first one's place, and no
+/// event: the first write had its terminal ahead of the meeting and stands in its own row with its status. A
+/// meeting that took every event at an equal reading of the clock would count four writes in flight and one
+/// event, and the trial would read `apart`.
+#[test]
+fn a_controllers_event_of_an_earlier_poll_at_the_same_reading_is_not_in_the_meeting() {
+    let (rig, [holder, _]) = Rig::new();
+    let mut side = rig.side(1, 9, PLAN);
+    let (mut table, device) = (rig.table(holder, 3), &rig.pace.devices[0]);
+    let (mut trial, mut writer, tokens) = kept(&rig, &mut side, &mut table, (0, 3));
+    let end = |token: CommandToken, code: u16| {
+        device.fault(token, Fault::Status(status(code)));
+        device.release(token);
+        device.post(token);
+    };
+    let reading = rig.pace.now();
+    end(tokens[0], 0x07);
+    let rounded = writer.round(&mut table, &rig.arenas[0], &rig.pace);
+    rounded.unwrap();
+    assert!(writer.met.is_none(), "an event alone meets no fence");
+    end(tokens[1], PREEMPT_ABORTED);
+    end(tokens[2], PREEMPT_ABORTED);
+    let rounded = writer.round(&mut table, &rig.arenas[0], &rig.pace);
+    rounded.unwrap();
+    assert_eq!(rig.pace.now(), reading, "both polls read one time");
+    let met = writer.met.map(|met| (met.at, met.in_flight, met.ready));
+    assert_eq!(
+        met,
+        Some((reading, 3, true)),
+        "the meeting counts the writes in flight at its own poll"
+    );
+    let endings = writer.endings();
+    assert_eq!((endings.aborted, endings.event, endings.none), (2, 0, 1));
+    trial.writes = Some(writer);
+    assert_eq!(trial.word(), Word::Counted);
 }

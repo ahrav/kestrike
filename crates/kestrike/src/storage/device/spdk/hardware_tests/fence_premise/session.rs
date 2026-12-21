@@ -505,7 +505,9 @@ pub(super) fn hold<'a, D: Disk>(
 /// so a side that ends inside the driver's calls of that quiesce leaves the trial in its record. The line counts
 /// under no word of the record's end, and the trial is returned for [`settle`], which records it with the
 /// terminals the stop returns. Where that trial holds a meeting the loop keeps the same wait between the line
-/// and its return, so the disable of that stop is written behind the issuer's window as well.
+/// and its return, so the disable of that stop is written no sooner than that wait behind the holder's reading
+/// of the meeting as well. The wait is a lower bound on the holder's clock: only the issuer's word, which no
+/// early leave looks for, shows that the issuer's window ended.
 pub(super) fn holding<'a, D: Disk>(
     side: &mut Side<'_>,
     table: &mut CommandTable<'a, D>,
@@ -616,6 +618,10 @@ pub(super) fn settle<D: Disk>(
     let (progress, ended) = loop {
         let progress = table.quiesce(&mut out);
         let seen = pace.now();
+        // One call of the quiesce is one poll: a meeting among its terminals counts that poll's events alone.
+        if let Some(writer) = owed.as_mut().and_then(|trial| trial.writes.as_mut()) {
+            writer.polled();
+        }
         for terminal in out.drain(..) {
             let Some(trial) = owed.as_mut() else {
                 continue;

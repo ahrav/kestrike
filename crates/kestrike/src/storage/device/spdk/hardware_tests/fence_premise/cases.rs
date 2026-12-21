@@ -3,8 +3,10 @@
 //! `session` and `issue`, writes its record's end and its `RESULT`, ends every driver through the shared proven
 //! stop, and only then reports its status. Behind each trial the issuer records, it hands the holder its word,
 //! and fences no further trial behind a word it did not hand. The holder's loop starts a trial behind its
-//! first, and goes on to its stop behind its last, only behind
-//! that word or the end of its look for it. The holder quiesces its table
+//! first only behind that word, and goes on to its stop behind its last only behind
+//! that word or the end of its look for it; a last trial that ends the run early is followed by no look, and
+//! the loop then goes on to the stop no sooner than the window and five seconds behind that trial's meeting,
+//! or at once where the trial holds none. The holder quiesces its table
 //! through `session` ahead of its record's
 //! end, so that its last trial holds each terminal the stop returns; a quiesce that stays unproven within the
 //! stop's patience parks the holder behind its `RESULT`, with the table, its buffers and its registration held.
@@ -283,8 +285,9 @@ pub(super) fn issuer() {
 /// where the restart form's stop stayed unproven, through the stop's bounded writer: the line is given up
 /// where standard error refuses it too or does not take it within the bound of a line. The holder's and the
 /// issuer's case say it under their stop's watchdog, whose deadline a line with no bound could outlast, and a
-/// line with no bound ahead of a park could hold the case from it.
-fn say_refused(refused: Option<String>) {
+/// line with no bound ahead of a park could hold the case from it. Behind an earlier diagnostic of the thread
+/// that standard error did not take, the writer's latch stands and the line is not written at all.
+pub(super) fn say_refused(refused: Option<String>) {
     if let Some(refused) = refused {
         diagnose(format_args!("{refused}"));
     }

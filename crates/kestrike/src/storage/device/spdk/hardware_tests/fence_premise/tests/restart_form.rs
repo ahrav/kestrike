@@ -240,8 +240,9 @@ fn the_restart_forms_record_states_that_it_shows_no_abrupt_death() {
 }
 
 /// The stop of an earlier incarnation with writes outstanding keeps its failure as a value where standard error
-/// refuses every line. Over the scripted driver the disable stays unproven past the stop's patience, and each
-/// of the stop's diagnostics is one write that standard error refuses and that is dropped: the stop returns its
+/// refuses every line. Over the scripted driver the disable stays unproven past the stop's patience, and the
+/// first of the stop's diagnostics is a line that standard error refuses and that is given up, behind which
+/// the thread writes none: the stop returns its
 /// unproven failure with all eight commands and their buffers still held, and a later proving read ends them.
 /// The case runs in a child of its own, whose standard error it points at a device that refuses every write.
 #[test]

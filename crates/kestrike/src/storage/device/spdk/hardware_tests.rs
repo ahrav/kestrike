@@ -147,26 +147,59 @@ thread_local! {
     /// Whether standard error did not take a diagnostic of a stop on this thread: behind such a line
     /// [`diagnose`] writes none, for this stop and for every later one of the thread.
     static UNTAKEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The diagnostics of a stop that wait for its first stop call on this thread, in the order [`owe`] took
+    /// them.
+    static OWED: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-/// A line given up at its bound leaves the stop's wait most of its patience: the first stop call's line stands
+/// A line given up at its bound leaves the stop's wait some of its patience: the first stop call's line stands
 /// ahead of the wait's first register read.
 #[cfg(test)]
 const _: () = assert!(fence_premise::LINE_BOUND.as_nanos() < PATIENCE.as_nanos());
 
-/// Writes one diagnostic of a stop to standard error through the soak's bounded line writer. Standard error
+/// Keeps `line`, a diagnostic of a stop that falls between the pick that rings the doorbell and the first stop
+/// call, for the next [`diagnose`] of this thread, which writes it ahead of its own line. Between that pick
+/// and the first stop call the device holds the commands, and a write there, which its stream can hold for
+/// the bound of a line, would let the device end each of them ahead of the disable: the stop would then find
+/// nothing outstanding. The first stop call's line is written behind the call that starts the disable, so the
+/// kept lines stand on standard error in the order of their calls, behind that start.
+#[cfg(test)]
+fn owe(line: std::fmt::Arguments<'_>) {
+    let line = line.to_string();
+    OWED.with_borrow_mut(|owed| owed.push(line));
+}
+
+/// Writes one diagnostic of a stop to standard error, behind each line [`owe`] kept on this thread, through
+/// the soak's bounded line writer. Standard error
 /// takes the line within [`fence_premise::LINE_BOUND`], the bound of a side's line, or the stop gives the line
 /// up, whether standard error refused it or took nothing within the bound: between the dispatch of a stop's
 /// commands and its proof an unwind would end the process, and a write with no bound would hold it, with the
 /// commands outstanding. Behind the first line that standard error did not take, the calling thread writes no
-/// further diagnostic, of this stop or of a later one, so a standard error that takes nothing costs the thread
-/// one bound. The stop routine, the outstanding-stop witness and the stop print through this one writer, and
+/// further diagnostic through this writer, of this stop or of a later one, so a standard error that takes
+/// nothing costs the thread one bound for the lines of this writer. The stop routine's lines behind its
+/// dispatch, the outstanding-stop witness and the stop print through it, and
 /// so does a case of the fence premise that says, behind its stop, the line its record refused. With
 /// a standard error that takes every line, each line ends whole on that stream ahead of the next, in the
-/// order of the calls.
+/// order of the calls. In a libtest harness that runs a selection of cases the lines go to libtest's capture
+/// of the calling case, as the cell's lines do, and not to the harness's descriptor 2, which carries libtest's
+/// writes alone; a process started with `--exact` or `--nocapture`, as each hardware case and each case's
+/// own child is, writes them to its standard error.
 #[cfg(test)]
 fn diagnose(line: std::fmt::Arguments<'_>) {
+    for owed in OWED.take() {
+        diagnosed(format_args!("{owed}"));
+    }
+    diagnosed(line);
+}
+
+/// Hands one line of [`diagnose`] to libtest's capture in a harness, and else to standard error within the
+/// bound of a line, unless the thread's latch stands.
+#[cfg(test)]
+fn diagnosed(line: std::fmt::Arguments<'_>) {
     use std::os::fd::AsFd;
+    if cell::said::kept(format_args!("{line}\n")) {
+        return;
+    }
     if !UNTAKEN.get() {
         let within = fence_premise::LINE_BOUND;
         let taken = crate::soak::complain_within(std::io::stderr().as_fd(), line, within);
@@ -1075,9 +1108,11 @@ fn dispatch_writes<'a, D: Disk>(
 /// device holds every accepted command without a staged terminal. Credits
 /// the witness only when that count is nonzero and the pick delivered
 /// nothing; a submit alone proves host custody, since the doorbell rings
-/// only in a poll. Its line goes through [`diagnose`]: the commands are
-/// dispatched, and an unwind on a line that standard error refuses would
-/// end the process with them outstanding.
+/// only in a poll. Its line is kept by [`owe`] for the first stop call's
+/// [`diagnose`], which follows the start of the disable: a write between
+/// the pick and the first stop call would give the device the time of the
+/// write to end the commands. A witness that fails writes its line at
+/// once, since no stop of these commands follows it.
 #[cfg(test)]
 fn witness<'a, N: Native>(
     table: &mut SpdkTable<'a, '_, N>,
@@ -1087,10 +1122,12 @@ fn witness<'a, N: Native>(
     let super::DriverWitness {
         accepted, staged, ..
     } = table.driver_witness();
-    diagnose(format_args!(
+    let outstanding = delivered == 0 && accepted > staged;
+    let said: fn(std::fmt::Arguments<'_>) = if outstanding { owe } else { diagnose };
+    said(format_args!(
         "outstanding before stop: accepted {accepted}, staged {staged}, delivered {delivered}"
     ));
-    if delivered == 0 && accepted > staged {
+    if outstanding {
         Ok(accepted - staged)
     } else {
         Err(StopFailure::Drained {
@@ -1110,7 +1147,10 @@ fn witness<'a, N: Native>(
 /// reads the registers once, so each later call's report is a fresh read.
 /// Each diagnostic goes through [`diagnose`]: standard error takes it
 /// within two seconds or the stop gives it up, and behind the first line
-/// that standard error did not take the thread writes none. Two of the
+/// that standard error did not take the thread writes none. The first stop
+/// call's line follows the call that starts the disable, and ahead of it
+/// stand the lines that [`owe`] kept between the witness's pick and that
+/// call. Two of the
 /// stop's four diagnostic sites stand ahead of its proof: the first stop
 /// call's line, written once, and the registers' line, written in each
 /// turn of the wait that reads a report. That wait runs under the caller's
@@ -1295,9 +1335,10 @@ fn the_spdk_driver_stops_with_dispatched_reads_and_writes_outstanding() {
 /// recording each command's evidence before the stop and checking that the
 /// proof ends exactly those commands, once each. Each line it prints behind
 /// the dispatch goes through [`diagnose`], the line that opens
-/// `evidence before stop: ` among them, on standard error as before: a
+/// `evidence before stop: ` among them, on standard error: a
 /// print that unwound between the dispatch and the proven stop would end
-/// the process with the commands outstanding.
+/// the process with the commands outstanding. The census line behind the
+/// witness is kept by [`owe`] for the first stop call, as the witness's is.
 #[cfg(test)]
 fn stop_with(reads: u64, writes: u64) {
     let (lock, env) = bound();
@@ -1329,7 +1370,7 @@ fn stop_with(reads: u64, writes: u64) {
     }
     witness(&mut table, &mut out).expect("an outstanding witness");
     assert!(table.driver_witness().leased, "the driver holds its lease");
-    diagnose(format_args!(
+    owe(format_args!(
         "census before stop: {:?}",
         census(&table, &arena)
     ));
@@ -1573,7 +1614,10 @@ fn a_watchdog_expiry_during_a_pre_proof_stall_escalates_to_the_controller() {
     let tokens = dispatch_of(&mut table, &arena, READS, WRITES);
     let mut out = Vec::with_capacity(tokens.len());
     witness(&mut table, &mut out).expect("an outstanding witness");
-    eprintln!("census before stall: {:?}", census(&table, &arena));
+    owe(format_args!(
+        "census before stall: {:?}",
+        census(&table, &arena)
+    ));
     let watchdog = Watchdog::arm(Duration::from_millis(100), supervisor.clone()).unwrap();
     let waited = supervisor.clone();
     let stalled = Arc::new(std::sync::atomic::AtomicBool::new(false));
