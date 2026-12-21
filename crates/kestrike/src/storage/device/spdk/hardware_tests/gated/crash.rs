@@ -2980,8 +2980,9 @@ pub(crate) fn loss_command(var: Var<'_>) -> i32 {
 /// confirmed or pending as [`clean_end`] reads it, or is refused, so that `loss` relays no record that `check`
 /// refuses beside its end record; and where the metadata of the directory it holds
 /// cannot be read. It exits 0 where its three lines are printed, the wait succeeded, the stop
-/// reached its release, and the start whose record is printed is still the cycle's last under the stop's lock,
-/// read ahead of the wait. It exits 1 otherwise, with each reason told: a later start, which gets no wait, no
+/// reached its release, the start whose record is printed is still the cycle's last under the stop's lock,
+/// read ahead of the wait, and that start's end record reads no clean stop under the lock behind the wait.
+/// It exits 1 otherwise, with each reason told: a later start, which gets no wait, no
 /// `MARK` and no release; a wait that failed, also on a start history that the standing stop refuses in its
 /// final scan, behind the release and so behind all three lines; a stop that ended ahead of its release; an end
 /// record of the start that reads a clean stop, or is refused, under the lock behind the wait, where the unit
