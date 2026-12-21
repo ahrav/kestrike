@@ -1675,10 +1675,13 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// The entry stays, with its place under the population cap, while the shard record holds the entry's
     /// `(g, owner, E)` or names a standby, under which
     /// [`Census::released`](crate::failover::standbys::Census::released) keeps it. Behind a move of that target
-    /// [`Self::release`] drops an entry whose host holds no live attach of the active volume, and the zone loop
-    /// plans that step only for a host that the moved record names owner, that reads lost or whose own entry of
-    /// the volume is closed (`Zone::releasing` in `zone_loop::plan`): the entry of another live host that never
-    /// attached stays behind the move as well. The zone loop's plan gives the entry no in-flight unit meanwhile.
+    /// [`Self::release`] drops an entry whose host holds no live attach of the active volume. For a shard the
+    /// directory lists, the zone loop plans that step only for a host that the moved record names owner, that
+    /// reads lost or whose own entry of the volume is closed (`Zone::releasing` in `zone_loop::plan`): the entry
+    /// of another live host that never attached stays behind the move as well. For a shard the directory omits,
+    /// the loop plans the step with no such test (`Zone::release_outside`), so there that entry is dropped once
+    /// the record's target moved and names no standby. The zone loop's plan gives the entry no in-flight unit
+    /// meanwhile.
     #[expect(clippy::too_many_arguments)]
     pub fn reserve(
         &mut self,

@@ -1602,7 +1602,8 @@ fn the_loop_ends_no_attach_of_a_volume_whose_record_names_another_shard() {
 ///
 /// The overdue scan reads the same keys: where the other shard's record also names the candidate standby and the
 /// entry's first attach request is a stuck bound old, the entry is overdue under a volume record that names no
-/// shard and is not under one that names the first shard.
+/// shard and under one that names that other shard, whose standby it then is, and is not under one that names
+/// the first shard.
 #[test]
 fn a_shard_the_volume_record_does_not_name_starts_no_stuck_clock_on_the_named_shard_s_waiting_entry()
  {
@@ -1716,7 +1717,13 @@ fn a_shard_the_volume_record_does_not_name_starts_no_stuck_clock_on_the_named_sh
     let waited = |row: (u32, Other)| (row, None, Vec::new(), true, 0);
     assert_eq!(seen, rows.into_iter().map(waited).collect::<Vec<_>>());
 
-    for named in [None, Some(shard(1))] {
+    // The name on the volume's record, and whether the entry of the second shard's named standby is overdue.
+    let scans = [
+        (None, true),
+        (Some(shard(1)), false),
+        (Some(shard(2)), true),
+    ];
+    for (named, late) in scans {
         let mut config = config_of(8);
         config.attach_stuck_us = 120 * S;
         let stuck_us = config.attach_stuck_us;
@@ -1739,7 +1746,7 @@ fn a_shard_the_volume_record_does_not_name_starts_no_stuck_clock_on_the_named_sh
         let overdue = cell.zone.overdue(survey.observation(), cell.now_us);
         assert_eq!(
             overdue.contains(&entry),
-            named.is_none(),
+            late,
             "naming {named:?}: the other shard's named standby in the overdue scan"
         );
     }

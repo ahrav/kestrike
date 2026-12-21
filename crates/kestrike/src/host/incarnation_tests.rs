@@ -5933,7 +5933,9 @@ type ParkTurns = Rc<RefCell<Vec<(Vec<Status>, bool)>>>;
 /// The `park` of a case that watches a park through this host's agent, with what its turns read. Each call is one
 /// turn of the agent of `own`, half a restart grace behind the last, over the status the link's cell holds and the
 /// status that the process of `second` sends in that turn, `sends` in order and none behind its last. The agent
-/// syncs `record` and a record of `second` that names `own` owner with a standby on another host.
+/// syncs `record` and a record of `second` that names `own` owner with a standby on another host, and each turn
+/// holds that the agent refused nothing of it: a sync the agent refuses, as one that names a host outside its
+/// placement, leaves it watching no role, and the health bit behind it says nothing.
 fn watching(
     link: &'static Link,
     own: Host,
@@ -5961,7 +5963,12 @@ fn watching(
             clock: clock(now),
             ..Turn::NONE
         };
-        drop(agent.turn(now, inputs));
+        let taken = agent.turn(now, inputs);
+        assert!(
+            taken.refused.is_empty(),
+            "the agent refused {:?} of its turn",
+            taken.refused
+        );
         reading.borrow_mut().push((took, agent.healthy(now)));
     };
     (turn, read)
@@ -6000,8 +6007,9 @@ fn a_park_behind_another_shard_s_name_on_the_owned_active_volume_keeps_the_host_
         state: VolumeState::Retired,
         ..fresh_tests::volume_record()
     };
+    // A peer of the agent's placement, so the agent takes the sync of the row that names another owner.
     let elsewhere = ShardRecord {
-        owner: host(23),
+        owner: host(21),
         ..owned
     };
     let unnamed = ShardRecord {
