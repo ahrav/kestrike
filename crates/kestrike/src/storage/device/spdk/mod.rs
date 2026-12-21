@@ -135,6 +135,8 @@ mod stop_tests;
 pub(crate) mod withheld;
 #[cfg(test)]
 mod withheld_tests;
+#[cfg(test)]
+mod withheld_wait_tests;
 
 #[cfg(test)]
 pub(crate) use attach_tests::{Live, bind_driver, on_detach, recorded_attach};

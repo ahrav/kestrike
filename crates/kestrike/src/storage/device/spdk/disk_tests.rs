@@ -117,6 +117,10 @@ pub(super) struct Script {
     pub(super) reservation_calls: Vec<(Call, u32, u32, u32, [u8; 16])>,
     /// The bytes an accepted reservation Report's callback finds in its payload, zero-padded to the payload length.
     pub(super) report_bytes: Vec<u8>,
+    /// Payloads for the next reservation Reports, oldest first, each taken at its Report's submit; an empty queue
+    /// answers `report_bytes`. A sequence that reads the table before and behind a preempt is scripted with one
+    /// payload a Report.
+    pub(super) report_queue: VecDeque<Vec<u8>>,
     /// Accepted reservation Reports awaiting their callback: the submission, its payload and the bytes the callback finds there.
     reports: Vec<(usize, *mut c_void, Vec<u8>)>,
     /// Results for the next detaches; an empty queue answers 0.
@@ -708,7 +712,9 @@ unsafe impl Native for Scripted {
         let bytes = SCRIPT.with_borrow_mut(|s| {
             s.reservation_calls.push((Call::Report, 0, 0, len, [0; 16]));
             assert!(s.report_bytes.len() <= len as usize);
-            let mut bytes = s.report_bytes.clone();
+            let queued = s.report_queue.pop_front();
+            let mut bytes = queued.unwrap_or_else(|| s.report_bytes.clone());
+            assert!(bytes.len() <= len as usize);
             bytes.resize(len as usize, 0);
             bytes
         });
