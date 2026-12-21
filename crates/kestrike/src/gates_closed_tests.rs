@@ -133,16 +133,21 @@
 //! directly followed by `(` or `{`, outside an item header and a return type; a pattern of the same shape counts
 //! as one. In the file that declares the subject, where the name of a tuple struct is also its constructor
 //! function, the name counts as well where it stands as a bare value, alone or at the end of a path, behind
-//! one `&` and one `mut` or not: between `(`,
-//! `,`, `=`, `{`, `;`, `=>`, `return` or `break` and `)`, `,`, `;` or `}`, but behind `&` neither in the
-//! parameter list of an `fn` pointer type nor in the signature of a named function, from its `fn` to the `{`
-//! that opens its body or to the `;` that ends a declaration with none, where it is a type or a bound; inside
-//! a function's body as an element of a bracketed list, directly behind `[` or behind `,` and directly ahead
-//! of `]`, and as a field's value, directly behind `:` and ahead of `,` or `}`; and where `as` gives it another
-//! name. `Self` inside an
-//! `impl` of the subject counts there wherever it stands outside an item header, a return type, the place
-//! directly behind `:`, where a type annotation stands, and a path, and inside a function's body directly
-//! behind `:` as well where `,` or `}` follows, as a field's value. In every file the rule
+//! one `&` and one `mut` or not, and with an empty generic argument list behind it or not. It counts between
+//! `(`, `,`, `=`, `{`, `;`, `=>`, `return` or `break`, with a label or not, and `)`, `,`, `;` or `}`; behind
+//! `&` it is none there in two places, where it is a type or a bound: where the innermost group around it is
+//! the parameter list of an `fn` pointer type, and in the signature of a named function, from its `fn` to the
+//! `{` that opens its body or to the `;` that ends a declaration with none, outside the length expression of
+//! an array type, behind the `;` of a bracketed group that holds the name, which is a value. Inside a
+//! function's body it counts directly behind `[`, whatever follows it, and behind `,` directly ahead of `]`,
+//! where an element of a bracketed list stands, and directly behind `:` and ahead of `,` or `}`, where a
+//! field's value stands, outside the parameter list of a closure: the tokens between a `|` that stands
+//! directly behind `(`, `[`, `{`, `,`, `;`, `=`, `:`, `=>`, `&`, `mut`, `move` or `return` and the next `|`
+//! of the same group. And it counts directly ahead of `as`. `Self` inside an
+//! `impl` of the subject counts there in those places of a function's body as the name does, and beside them
+//! wherever it stands outside an item header and a return type, which a walk back over a path, a reference,
+//! a pointer, a lifetime, a generic list and a bound reads up to `impl`, `struct` or `->`, the place
+//! directly behind `:`, where a type annotation stands, and a path. In every file the rule
 //! reads, a subject's name counts as well where the text can give the type another name, under which the
 //! declaring file could construct it: between `type` and the `;` of an alias or of an associated type, in
 //! every position but one, and ahead of the `as` of an import. An inherent `impl` of another name whose
@@ -207,14 +212,21 @@
 //! rule reads is not read: in a declaring file such a module stands under `#[cfg(test)]`, as every module
 //! there does, and elsewhere it is no descendant of a declaring file's module, so it constructs no subject,
 //! whose fields are private to that module, and it compiles its lab code only where the cfg is set.
-//! In a declaring file `Self` in a parameter's type other than directly behind
-//! `:`, a subject's name with no `&` ahead of it inside a parenthesized group of a signature, a tuple or a
-//! function pointer's
-//! parameter list among them, a subject's name behind `&` inside such a group of a type or a bound outside a
-//! function's signature, as a struct's header, a field's declared type or a local's type holds one, and
-//! inside a function's body an array's type and a typed closure parameter ahead of a comma,
-//! of a subject, of a reference to one or of `Self`, each count as a construction, so such code fails the rule
-//! until the rule names it. The `compile_fail` doctests on the gate
+//! In a declaring file some text that constructs nothing stands between the tokens the paragraph above
+//! names and counts as a construction, so such code fails the rule until the rule names it: `Self` in a
+//! type or a bound where the walk back reads no item header and no return type, behind `&`, inside a
+//! generic list or inside a parenthesized or bracketed group, as `&Self`, `Option<Self>`, `[Self; 2]`,
+//! `Fn(&Self)` and `-> (&Self,)` hold it; a subject's name with no `&` ahead of it between the tokens listed
+//! there in a type, as a tuple's type, the parameter list of a function pointer or of an `Fn` bound, the
+//! middle of a generic list and a generic parameter's default ahead of a comma hold it; a subject's name
+//! directly behind one `&`, with one `mut` or not, between the same tokens
+//! outside a function's signature and where the innermost group around it is no `fn` pointer's parameter
+//! list, as the `Fn` bound of a
+//! struct's header, of a field's declared type or of a local's type holds it; a subject's name directly
+//! ahead of the `as` of a qualified path; inside a function's body a
+//! subject's name or `Self`, directly or behind one `&` and one `mut`, directly behind `[`, as an array's or
+//! a slice's type and an index hold it; and there a closure's typed parameter ahead of a comma where the
+//! closure's `|` stands behind another token than those the paragraph above lists. The `compile_fail` doctests on the gate
 //! types and in the three libraries' documentation hold the default build from outside the crate, and
 //! [`STANDING`] and [`LAB_BLOCKS`] hold those doctests to their text, and [`HOST_VALUE`] and [`HOST_LAB`] hold the
 //! host gate's value type and its lab constructor to theirs. The pinned stable toolchain's doc-test run
@@ -948,11 +960,53 @@ fn header_end(tokens: &[&str], from: usize) -> usize {
 /// Whether the token at `at` stands in the signature of a named function: behind the nearest named `fn` ahead
 /// of it and ahead of that header's end ([`header_end`]), the `{` that opens the function's body or the `;`
 /// of a declaration with none. A name behind `&` there is a type or a bound, which takes a reference to the
-/// subject and holds no value of it.
+/// subject and holds no value of it, but in the length expression of an array type ([`in_length`]).
 fn in_signature(tokens: &[&str], at: usize) -> bool {
     let header = |start: usize| header_from(tokens, start).filter(|_| tokens[start] == "fn");
     let from = (0..at).rev().find_map(header);
     from.is_some_and(|from| at < header_end(tokens, from))
+}
+
+/// Whether the token at `at` stands in the length expression of an array type: a bracketed group holds it,
+/// directly or inside further groups, and a `;` of that group's own stands ahead of it. The text behind that
+/// `;` is a value, in a signature as elsewhere.
+fn in_length(tokens: &[&str], at: usize) -> bool {
+    let mut place = at;
+    while let Some(open) = holder(tokens, place) {
+        let own = |split: usize| tokens[split] == ";" && holder(tokens, split) == Some(open);
+        if tokens[open] == "[" && (open + 1..place).any(own) {
+            return true;
+        }
+        place = open;
+    }
+    false
+}
+
+/// Whether the token at `at` stands in the parameter list of a closure, where a `:` opens a parameter's type
+/// and no field's value: among the tokens of the innermost group around it, a `|` directly behind `(`, `[`,
+/// `{`, `,`, `;`, `=`, `:`, `=>`, `&`, `mut`, `move` or `return` opens such a list, where no operand ends
+/// ahead of it, and the next `|` of that group closes it. A `|` behind any other token opens none, so a `|`
+/// between two operands hides no field behind it.
+fn in_closure_parameters(tokens: &[&str], at: usize) -> bool {
+    let mut listed = false;
+    let mut place = holder(tokens, at).map_or(0, |open| open + 1);
+    while place < at {
+        let ahead = |back: usize| place.checked_sub(back).map_or("", |before| tokens[before]);
+        match tokens[place] {
+            "(" | "[" | "{" => place = closing(tokens, place),
+            "|" if listed => listed = false,
+            "|" => {
+                let opens = matches!(
+                    ahead(1),
+                    "(" | "[" | "{" | "," | ";" | "=" | ":" | "&" | "mut" | "move" | "return"
+                );
+                listed = opens || (ahead(1) == ">" && ahead(2) == "=");
+            }
+            _ => {}
+        }
+        place += 1;
+    }
+    listed
 }
 
 /// The place from which the header of the item that the keyword at `at` opens is read: behind an item-level
@@ -1099,14 +1153,18 @@ fn bodies(tokens: &[&str]) -> Vec<Range<usize>> {
 /// `=`, `{`, `;`, `=>`, `return` or `break`, with a label or not, and `)`, `,`, `;` or `}`, or ahead of `as`,
 /// which gives the name another. The token
 /// ahead of a bare value is the one ahead of the path that ends in it, read through one `&` and one `mut`, so
-/// a reference to the constructor function is a value as the function is; behind such a reference the name
-/// between those tokens is none in the parameter list of an `fn` pointer type and in the signature of a named
-/// function ([`in_signature`]), where it is a type or a bound. Inside a function's body of that file
-/// (`inside`) the name also counts, behind such a reference or not, as an element of a bracketed list,
-/// directly behind `[`, whatever closes it, or behind `,` and directly ahead of `]`, and as a field's value,
-/// directly behind `:` where `,` or `}` follows it. `Self` in that file counts wherever it
-/// stands outside an item header, a return type, the place directly behind `:`, where a type annotation
-/// stands, and a path ahead of `::`, and as a field's value inside a function's body, where the name counts.
+/// a reference to the constructor function is a value as the function is, and the token behind it is read
+/// past an empty generic argument list. Behind such a reference the name between those tokens is none in two
+/// places, where it is a type or a bound: where the innermost group around it is the parameter list of an
+/// `fn` pointer type, and in the signature of a named function ([`in_signature`]) outside the length
+/// expression of an array type ([`in_length`]). Inside a function's body of that file
+/// (`inside`) the name also counts, behind such a reference or not, directly behind `[`, whatever follows
+/// it, and behind `,` directly ahead of `]`, where an element of a bracketed list stands, and directly
+/// behind `:` where `,` or `}` follows it, where a field's value stands, outside the parameter list of a
+/// closure ([`in_closure_parameters`]). `Self` in that file counts in those places of a function's body as
+/// the name does, and beside them wherever it
+/// stands outside an item header and a return type, as [`signature`] reads them, the place directly behind
+/// `:`, where a type annotation stands, and a path ahead of `::`.
 /// In every file the name counts where the text can give the
 /// type another name: inside a `type` alias or an associated type, in every position but one ([`aliased`]),
 /// and ahead of
@@ -1137,7 +1195,8 @@ fn constructs(tokens: &[&str], at: usize, home: bool, inside: bool) -> bool {
     }
     let behind = tokens.get(next).copied().unwrap_or("");
     let element = before == "[" || (before == "," && behind == "]");
-    let field = before == ":" && matches!(behind, "," | "}");
+    let field =
+        before == ":" && matches!(behind, "," | "}") && !in_closure_parameters(tokens, first);
     match behind {
         "(" | "{" => !signature(tokens, at),
         "::" => false,
@@ -1147,8 +1206,9 @@ fn constructs(tokens: &[&str], at: usize, home: bool, inside: bool) -> bool {
         }
         ")" | "," | ";" | "}" => {
             let listed = |open: usize| open > 0 && tokens[open] == "(" && tokens[open - 1] == "fn";
-            let pointed = holder(tokens, first).is_some_and(listed);
-            let typed = ahead < first && (pointed || in_signature(tokens, at));
+            let pointed = || holder(tokens, first).is_some_and(listed);
+            let signed = || in_signature(tokens, at) && !in_length(tokens, first);
+            let typed = ahead < first && (pointed() || signed());
             let arm = before == ">" && ahead > 1 && tokens[ahead - 2] == "=";
             let labeled = ahead > 2 && tokens[ahead - 2] == "'" && tokens[ahead - 3] == "break";
             let valued = matches!(before, "(" | "," | "=" | "{" | ";" | "return" | "break");
@@ -4912,8 +4972,12 @@ fn the_walk_refuses_a_name_that_is_no_text_a_key_met_twice_and_an_unchecked_root
 /// end of a path), ahead of `as` and in a type alias, and `Self` as a block's value, behind `&` and as a
 /// field's value directly behind `:`; inside a function's body it reads the name, behind `&` and `mut` or
 /// not, as a field's value and as an element of a bracketed list, the last one with a comma behind it or
-/// none. A name behind `&` in a function's signature, in a bound of a parameter or of a generic parameter and
-/// in a declaration with no body, is none, and behind `&` as a static's value it is one. In every other file
+/// none. A field's value counts behind an earlier field that holds a closure or a `|` between two
+/// operands, for the name and for `Self`, and a closure's typed parameter is none: of `Self`, of a
+/// reference to the name, and of the name behind `move`. A name behind `&` in a function's signature, in a
+/// bound of a parameter or of a generic parameter and
+/// in a declaration with no body, is none; in the length expression of an array type there it is one, and
+/// behind `&` as a static's value it is one. In every other file
 /// it reads the name ahead of the `as` of an
 /// import and between a `type` and the `;` of its alias or associated type: alone, in parentheses, as an
 /// argument, beside a function pointer type, behind a reference of a projection, behind a braced const default
@@ -5083,6 +5147,8 @@ fn the_scanner_reads_each_construction_with_its_function_and_passes_headers_and_
         "fn opened() -> HostGate { [first, HostGate,][1](()) }",
         "fn opened() -> HostGate { [&HostGate][0](()) }",
         "fn opened() -> HostGate { [first, &mut HostGate][1](()) }",
+        "fn opened() -> HostGate { (Two { first: |q: u8| q, make: HostGate }.make)(()) }",
+        "fn opened() -> HostGate { (Two { first: low | high, make: HostGate }.make)(()) }",
     ];
     for valued in positions {
         let site = held("HostGate", "opened", &[], "");
@@ -5100,6 +5166,9 @@ fn the_scanner_reads_each_construction_with_its_function_and_passes_headers_and_
         "trait Takes { fn takes(&self, _: &dyn Fn(&HostGate)); }",
         "struct Kept { gate: HostGate, more: u8 }",
         "impl HostGate { fn joined(self, other: Self, more: u8) -> u8 { let held: Self = other; more } }",
+        "impl HostGate { fn held(self) { let _ = |_: Self, _: u8| (); } }",
+        "fn reads() { let read = |gate: &HostGate, more: u8| more; }",
+        "fn reads() { call(move |gate: HostGate, more: u8| more); }",
     ];
     for typed in types {
         assert_eq!(constructions(GATE, typed), [], "{typed}");
@@ -5107,6 +5176,20 @@ fn the_scanner_reads_each_construction_with_its_function_and_passes_headers_and_
     let lent = "fn takes(_: impl Fn(&HostGate)) {} static OPEN: &fn(()) -> HostGate = &HostGate;";
     assert_eq!(constructions(GATE, lent), [loose("HostGate")]);
     assert_eq!(constructions(RECONCILE, lent), []);
+    let sized = "fn sized(_: [u8; core::mem::size_of_val(&HostGate)]) {}";
+    let length = "_ : [ u8 ; core :: mem :: size_of_val ( & HostGate ) ]";
+    assert_eq!(
+        constructions(GATE, sized),
+        [held("HostGate", "sized", &[], length)]
+    );
+    assert_eq!(constructions(RECONCILE, sized), []);
+    let guarded =
+        "impl HostGate { fn opened() -> Self { (Two { first: |q: u8| q, make: Self }.make)(()) } }";
+    assert_eq!(
+        constructions(GATE, guarded),
+        [held("HostGate", "HostGate::opened", &[], "")]
+    );
+    assert_eq!(constructions(RECONCILE, guarded), []);
     let owned = "impl Id<HostGate> { fn opened() -> Self { Self(()) } }";
     assert_eq!(
         constructions(RECONCILE, owned),
