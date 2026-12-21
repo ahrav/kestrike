@@ -499,26 +499,63 @@ const PATIENCE: std::time::Duration = std::time::Duration::from_secs(2);
 /// [`PATIENCE`] for the helper to signal that the write attempt has finished. After a timeout, the helper can finish
 /// writing after `bounded_stderr` returns. Writing through the duplicate descriptor leaves the standard-error lock
 /// available to other threads.
+///
+/// Where descriptor 2 cannot be duplicated or the helper cannot start, as in a process at its limit of descriptors
+/// or of tasks, the calling thread writes `text` through [`unhelped`].
 fn bounded_stderr(text: String) {
     use std::os::fd::AsFd as _;
     if text.is_empty() {
         return;
     }
+    let text = std::sync::Arc::<str>::from(text);
     let Ok(sink) = std::io::stderr().as_fd().try_clone_to_owned() else {
-        return;
+        return unhelped(&text);
     };
     let (written, wait) = std::sync::mpsc::sync_channel(1);
     let helper = std::thread::Builder::new().name("kestrike-bind-lines".to_owned());
+    let lines = std::sync::Arc::clone(&text);
     #[expect(
         clippy::disallowed_methods,
         reason = "kestrike-bind's entry point runs outside simulation, and the helper bounds its wait on standard error"
     )]
     let spawned = helper.spawn(move || {
-        let _ = std::io::Write::write_all(&mut std::fs::File::from(sink), text.as_bytes());
+        let _ = std::io::Write::write_all(&mut std::fs::File::from(sink), lines.as_bytes());
         let _ = written.send(());
     });
-    if spawned.is_ok() {
-        let _ = wait.recv_timeout(PATIENCE);
+    match spawned {
+        Ok(_) => {
+            let _ = wait.recv_timeout(PATIENCE);
+        }
+        Err(_) => unhelped(&text),
+    }
+}
+
+/// The most bytes [`unhelped`] hands to one write: 4096, the value of `PIPE_BUF` on Linux.
+const PART: usize = 4096;
+
+/// Writes `text` to descriptor 2 on the calling thread, in parts of at most [`PART`] bytes, each once `poll`
+/// reports room for a write. Each part's `poll` timeout is its equal share of [`PATIENCE`], rounded down to whole
+/// milliseconds with a minimum of one millisecond. `unhelped` discards the remaining unwritten bytes if `poll`
+/// times out, fails, or returns without `POLLOUT`, or if `write_all` returns an error.
+fn unhelped(text: &str) {
+    use std::io::Write as _;
+    let parts = text.len().div_ceil(PART).max(1);
+    let share = PATIENCE.as_millis() / u128::try_from(parts).unwrap_or(u128::MAX);
+    let wait = libc::c_int::try_from(share.max(1)).unwrap_or(libc::c_int::MAX);
+    for part in text.as_bytes().chunks(PART) {
+        let mut slot = libc::pollfd {
+            fd: libc::STDERR_FILENO,
+            events: libc::POLLOUT,
+            revents: 0,
+        };
+        // SAFETY: `slot` is one initialized `pollfd` that outlives the call, and the count passed is 1.
+        let ready = unsafe { libc::poll(&raw mut slot, 1, wait) };
+        if ready != 1 || slot.revents & libc::POLLOUT == 0 {
+            return;
+        }
+        if std::io::stderr().write_all(part).is_err() {
+            return;
+        }
     }
 }
 
@@ -941,6 +978,83 @@ mod tests {
         assert_eq!(status.code(), Some(0), "{status}: {stdout}");
         assert!(stdout.contains("released\n"), "{stdout}");
         assert_eq!(length, LIMIT, "the file at its limit took no byte");
+    }
+
+    const REFUSED: &str = "kestrike-bind: owner lock: a kept entry\nkestrike-bind: owner lock: another kept entry\n\
+                           kestrike-bind: the release refused\n";
+
+    /// Runs the test `id` as a child whose release fails, with standard error on a new file in a fresh directory
+    /// `kestrike-bind-<name>-<pid>`. Returns the child's exit code and the text of that file.
+    fn refused(id: &str, name: &str) -> (Option<i32>, String) {
+        let base = std::env::var_os("TMPDIR").map_or_else(std::env::temp_dir, PathBuf::from);
+        let dir = base.join(format!("kestrike-bind-{name}-{}", std::process::id()));
+        std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700)
+            .create(&dir)
+            .expect("premise: a fresh directory of this case");
+        let path = dir.join("stderr");
+        let sink = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .unwrap();
+        let (status, _) = child(id, "failed", sink);
+        let lines = std::fs::read_to_string(&path).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        (status.code(), lines)
+    }
+
+    /// Linux enforces `RLIMIT_NPROC` when the caller has a nonzero real UID and lacks both `CAP_SYS_RESOURCE` and
+    /// `CAP_SYS_ADMIN`. A zero soft limit then prevents the child from starting a helper thread.
+    #[test]
+    fn a_child_that_can_start_no_thread_writes_each_line_itself() {
+        if std::env::var_os(REPORT_CHILD).is_some() {
+            let mut limit = libc::rlimit {
+                rlim_cur: 0,
+                rlim_max: 0,
+            };
+            // SAFETY: `limit` is a writable `rlimit` that `getrlimit` fills before `setrlimit` reads it; each call
+            // reads or changes the calling process's own limit.
+            let lowered = unsafe {
+                libc::getrlimit(libc::RLIMIT_NPROC, &raw mut limit) == 0 && {
+                    limit.rlim_cur = 0;
+                    libc::setrlimit(libc::RLIMIT_NPROC, &raw const limit) == 0
+                }
+            };
+            assert!(
+                lowered,
+                "premise: the child lowers its soft limit of tasks to zero"
+            );
+            released_in_the_child();
+        }
+        let id = "tests::a_child_that_can_start_no_thread_writes_each_line_itself";
+        assert_eq!(refused(id, "tasks"), (Some(1), REFUSED.to_owned()));
+    }
+
+    /// The child lowers its soft `RLIMIT_NOFILE` to 3 while descriptors 0, 1 and 2 are open, so `ended` runs with
+    /// all three permitted descriptor numbers occupied.
+    #[test]
+    fn a_child_that_can_open_no_descriptor_writes_each_line_itself() {
+        if std::env::var_os(REPORT_CHILD).is_some() {
+            let mut limit = libc::rlimit {
+                rlim_cur: 0,
+                rlim_max: 0,
+            };
+            // SAFETY: `limit` is a writable `rlimit` that `getrlimit` fills before `setrlimit` reads it; each call
+            // reads or changes the calling process's own limit.
+            let lowered = unsafe {
+                libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut limit) == 0 && {
+                    limit.rlim_cur = 3;
+                    libc::setrlimit(libc::RLIMIT_NOFILE, &raw const limit) == 0
+                }
+            };
+            assert!(
+                lowered,
+                "premise: the child lowers its soft limit of descriptors to three"
+            );
+            released_in_the_child();
+        }
+        let id = "tests::a_child_that_can_open_no_descriptor_writes_each_line_itself";
+        assert_eq!(refused(id, "descriptors"), (Some(1), REFUSED.to_owned()));
     }
 
     /// Keeping `reader` open and idle makes a blocking write to the full pipe wait for space.
