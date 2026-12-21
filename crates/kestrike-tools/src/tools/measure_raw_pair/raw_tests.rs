@@ -3501,7 +3501,7 @@ fn a_file_whose_failed_lines_hold_no_state_is_taken_for_its_rows() {
 /// A file whose failed page lines hold no `state` names no reading that set the case's latch, and the
 /// reader holds its looks to what needs no failure's text: the case looks only once the latch is set, and
 /// asks no page from there on. Each of the four broken orders of looks and pages is refused at the line
-/// that shows it, where a reader that held no look of such a file to a latch took all four for their rows.
+/// that shows it, where a reader that holds no look of such a file to a latch takes all four for their rows.
 ///
 /// Two of them stand in a file with one failed line, the fixture with both readings at every part and one
 /// reading as a failed line with no state. A look behind a close reading that returned a page: the first
@@ -3512,7 +3512,7 @@ fn a_file_whose_failed_lines_hold_no_state_is_taken_for_its_rows() {
 /// alone: in the file whose every reading is one failed line, a part behind a look that holds none, `read`
 /// with its look at line 3,261 taken out, and a look that reads `not ended` behind one that read `ended`,
 /// at that line. The file whose fourth reading is its first failed line holds three pages ahead of its
-/// first look and is taken, as it was.
+/// first look and is taken.
 #[test]
 fn a_file_whose_failed_lines_hold_no_state_holds_its_looks_to_the_case_s_order() {
     let plain = samples(Which::Volume, 3);
@@ -3815,7 +3815,7 @@ fn a_page_line_is_held_to_its_form_and_its_stamps_to_the_case_s_order() {
 /// The fixture with both readings at every part, its part `write` moved to end at a given microsecond and
 /// its last reading, at line 4,939, unanswered, is taken where that end stands 1,000,000 below the last
 /// microsecond, the latest end behind which the case could write that state, and refused at the reading
-/// where the end stands 999,999 below it. A reader that held the wait at the next part alone took both.
+/// where the end stands 999,999 below it. A reader that holds the wait at the next part alone takes both.
 #[test]
 fn an_unanswered_close_reading_stands_the_case_s_bound_below_the_last_microsecond() {
     let plain = samples(Which::Volume, 3);
@@ -3843,7 +3843,7 @@ fn an_unanswered_close_reading_stands_the_case_s_bound_below_the_last_microsecon
 /// the line that holds it, also where the file ends inside its reading. The fixture with both readings at
 /// every part is cut behind the counters of its last reading, at line 4,939. Where that reading is asked at
 /// 10,021,039, ahead of its part's end at 10,021,040, the refusal names the stamp at line 4,939, the first
-/// line out of order, where a reader that held a reading's stamps behind its two lines of bins named the
+/// line out of order, where a reader that holds a reading's stamps behind its two lines of bins names the
 /// missing line of bins, at line 4,940. Where the reading is asked behind the part's end, the first line the
 /// cut file lacks is that line of bins.
 #[test]
@@ -3867,10 +3867,10 @@ fn a_stamp_out_of_its_order_is_refused_at_its_line_where_the_file_ends_inside_it
 /// returned page before it in the file. The fixture with both readings at every part numbers them 1 to 10:
 /// its third reading, the open reading of `read-1` at line 3,010, stands behind the open part's close
 /// reading under the number 2 and is refused at its line under that number again and under the falling
-/// number 1, where a reader that held a number to be no 0 alone took both. A failed line holds no number
+/// number 1, where a reader that holds a number to be no 0 alone takes both. A failed line holds no number
 /// and stands outside the comparison: with the sixth reading as one failed line, at line 4,273, the
-/// seventh at line 4,274 is held against the fifth, taken under its own number 7, as the file was, and
-/// refused under the fifth's number 5, which a reader that began again behind a failed line would take.
+/// seventh at line 4,274 is held against the fifth, taken under its own number 7, and
+/// refused under the fifth's number 5, which a reader that begins again behind a failed line takes.
 #[test]
 fn a_returned_page_s_sequence_number_rises_above_that_of_the_page_before_it() {
     let held = paged(&samples(Which::Volume, 3));
