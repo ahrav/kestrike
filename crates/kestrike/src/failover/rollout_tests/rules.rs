@@ -4166,7 +4166,9 @@ fn a_transfer_verifies_only_once_its_owner_reported_its_own_exit_at_or_past_the_
             // with no standby. The target recovers there and reports no kind.
             taken_over_by_target(&mut world);
             let target = world.entry(1);
-            (target.serving, target.recovery.kind) = (Some(Serving::Recovering), None);
+            target.serving = Some(Serving::Recovering);
+            target.recovery = Recovery::UNAVAILABLE;
+            assert_eq!(target.encode().err(), None, "the target's entry, {name}");
             tick(&mut gate, &mut world, Vec::new());
             let written = (gate.unreleased().count(), gate.halt());
             world.later(20);
