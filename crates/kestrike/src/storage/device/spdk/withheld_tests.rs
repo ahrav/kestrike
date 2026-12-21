@@ -29,7 +29,7 @@ use crate::storage::gate_fixture::{Ticking, foreign, limits};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::{
     BufferArena, DeviceRange, Disk, Fenced, PoolKind, QuiesceStatus, RefusalReason,
-    ReservationCommand,
+    ReservationCommand, SubmitRefusal,
 };
 
 const PATIENCE: Duration = Duration::from_secs(5);
@@ -904,13 +904,14 @@ fn a_namespace_notice_at_a_statistics_poll_turns_an_installed_driver_gone_ahead_
 /// refuses a namespace that carries metadata or protection information, so a driver that went on would submit
 /// under a format no attach takes. The next read and the next write are refused ahead of the native layer.
 /// Behind a poll whose notice changes nothing the driver runs on, and its next read goes through the handle the
-/// poll's lookup returned: the scripted layer answers each lookup with a handle of its own, so a driver that kept
+/// last poll's lookup returned: the scripted layer answers each lookup with a handle of its own, so a driver that kept
 /// the install's handle would submit through an older one. It runs on the same way behind a notice whose refresh
 /// changed the namespace's count of used blocks alone, with no controller event: that count moves while a volume
 /// is written and no command is sized from it, so a driver that held the whole Identify pages would end its
 /// incarnation over a device that kept every fact the attach accepted. The notices of those two rows name another
 /// namespace of the controller, behind which SPDK reads every namespace again, so the driver's read of the
-/// Changed Namespace List behind the page spares its namespace and the driver still runs.
+/// Changed Namespace List behind the page spares its namespace and the driver still runs. The read of those rows
+/// stands behind that verdict: from the page's poll to it the driver withholds every command.
 #[test]
 fn a_statistics_poll_holds_every_accepted_namespace_fact_and_keeps_the_handle_it_validated() {
     use super::disk_tests::{Script, namespace_handle};
@@ -988,17 +989,17 @@ fn a_statistics_poll_holds_every_accepted_namespace_fact_and_keeps_the_handle_it
         if serves_on {
             assert!(!disk.lost(), "{what}: the driver runs on");
             assert_eq!(disk.controller_event(), None, "{what}");
-            assert_eq!(read(&mut disk, reading), Ok(()), "{what}");
-            let last = polled.iter().filter(|looked| **looked == nsid).count() - 1;
-            assert_eq!(
-                SCRIPT.with_borrow(|script| script.submits.last().map(|submit| submit.ns)),
-                Some(namespace_handle(nsid) + last),
-                "{what}: the read goes through the handle the poll validated"
-            );
             disk.service();
             assert!(
                 !disk.lost() && SCRIPT.with_borrow(|script| script.changed.is_empty()),
                 "{what}: the list the driver read names another namespace alone"
+            );
+            assert_eq!(read(&mut disk, reading), Ok(()), "{what}");
+            let last = lookups().iter().filter(|looked| **looked == nsid).count() - 1;
+            assert_eq!(
+                SCRIPT.with_borrow(|script| script.submits.last().map(|submit| submit.ns)),
+                Some(namespace_handle(nsid) + last),
+                "{what}: the read goes through the handle the last poll validated"
             );
             released(Handed::Driver(disk), registration);
             continue;
@@ -1045,7 +1046,16 @@ fn polling<'a, 'l>(
     rig: &'l Rig,
     registration: &mut ArenaRegistration<'a>,
 ) -> SpdkDisk<'l, Scripted> {
-    let pending = rig.checked(registration);
+    polling_under(rig, registration, CONFIG)
+}
+
+/// [`polling`] with the attach under `config`, whose admin timeout bounds the driver's hold of submissions.
+fn polling_under<'a, 'l>(
+    rig: &'l Rig,
+    registration: &mut ArenaRegistration<'a>,
+    config: SpdkConfig,
+) -> SpdkDisk<'l, Scripted> {
+    let pending = rig.checked_under(registration, config);
     let (mut disk, own) = pending.install_restart(registration, rig.local()).unwrap();
     disk.admit_medium(&Fenced::assumed_for(own));
     disk.statistics().request();
@@ -1261,6 +1271,455 @@ fn a_controller_that_advertises_no_namespace_notices_gets_no_list_read_and_serve
     released(Handed::Driver(disk), registration);
 }
 
+/// An attach configuration whose admin timeout, the bound of the driver's hold of submissions, no case reaches.
+const UNREACHED: SpdkConfig = SpdkConfig {
+    timeout_admin_us: 600_000_000,
+    ..CONFIG
+};
+
+/// What a submission answers while the driver's hold stands inside its bound: a refusal its caller answers by
+/// submitting again.
+const HELD: SubmitRefusal = SubmitRefusal {
+    reason: RefusalReason::QueueFull,
+    code: Some(libc::EAGAIN),
+};
+
+/// From the admin poll of a statistics request, which can serve a namespace notice, to the verdict of the
+/// driver's read of the Changed Namespace List, no read, write or reservation command reaches the native layer:
+/// a command sized from the accepted geometry could otherwise be issued on a namespace whose change the
+/// library's cache does not show yet. The case submits through the command table, the driver's caller. The
+/// scripted poll of the page serves a notice of another namespace, and the list read behind the page is
+/// outstanding. A read, a write and a Register of the driver's own key are each refused with the temporary
+/// refusal, twice: the table hands each data buffer back, owns no command, the driver accepted none, the
+/// scripted layer logged no call, and a poll delivers no terminal. Behind the verdict that spares the namespace
+/// the same three are accepted, each reaches the native layer once, and each ends with one terminal: none is
+/// lost and none was acknowledged ahead of its submit. A driver without the admission submits all three inside
+/// the hold.
+#[test]
+fn a_statistics_poll_withholds_each_command_until_the_list_read_spares_the_namespace() {
+    use crate::storage::{CommandTable, EngineBudget, Refusal};
+    let rig = rig("0000:bc:01.0");
+    super::disk_tests::advertise_notices();
+    let mut registration = registration_tests::registered(&rig.env, &rig.arena);
+    let disk = polling_under(&rig, &mut registration, UNREACHED);
+    let (handle, key) = (disk.statistics(), disk.own().key);
+    let register = ReservationCommand::Register { new: key };
+    let range = DeviceRange::new(0, 4096).unwrap();
+    let mut table =
+        CommandTable::new(disk, &rig.arena, 8, &mut EngineBudget::new(usize::MAX)).unwrap();
+    super::disk_tests::notice_of_at_next_admin_poll(&[2], |script| {
+        script.namespace_data.as_mut().unwrap().nuse += 8;
+    });
+    let installed = (
+        listed(),
+        SCRIPT.with_borrow(|script| script.submits.len()),
+        reservation_calls().len(),
+    );
+    table.service_disk();
+    assert_eq!(
+        (
+            SCRIPT.with_borrow(|script| script.notices.served),
+            listed() - installed.0,
+            handle.list_read_outstanding(),
+            table.lost(),
+        ),
+        (1, 1, true, false),
+        "premise: the page's poll served a notice, and the list read behind the page is outstanding"
+    );
+    let mut reading = rig.arena.acquire(PoolKind::ReadResponse).unwrap();
+    let mut writing = rig.arena.acquire(PoolKind::ReceiveWrite).unwrap();
+    let mut out = Vec::with_capacity(8);
+    let logged = calls().len();
+    for attempt in 1..=2 {
+        let rejected = table.submit_read(reading, range).unwrap_err();
+        assert_eq!(rejected.refusal, Refusal::Device(HELD), "read {attempt}");
+        reading = rejected.buffer;
+        let rejected = table.submit_write(writing, range).unwrap_err();
+        assert_eq!(rejected.refusal, Refusal::Device(HELD), "write {attempt}");
+        writing = rejected.buffer;
+        assert_eq!(
+            table.submit_reservation(register, 1).unwrap_err(),
+            Refusal::Device(HELD),
+            "Register {attempt}"
+        );
+        table.poll(&mut out);
+        assert_eq!(
+            (
+                table.report().pending,
+                table.driver_witness().accepted,
+                out.len()
+            ),
+            (0, 0, 0),
+            "attempt {attempt}: the table owns no command, the driver accepted none, and none ended"
+        );
+    }
+    assert_eq!(
+        calls().len(),
+        logged,
+        "no withheld command makes a native call"
+    );
+    table.service_disk();
+    assert!(
+        !handle.list_read_outstanding() && !table.lost(),
+        "the list read named another namespace alone, and the driver serves on"
+    );
+    let mut tokens = vec![
+        table.submit_read(reading, range).unwrap(),
+        table.submit_write(writing, range).unwrap(),
+        table.submit_reservation(register, 1).unwrap(),
+    ];
+    assert_eq!(
+        SCRIPT.with_borrow(|script| {
+            let submitted = script.submits[installed.1..].iter();
+            submitted.map(|submit| submit.write).collect::<Vec<_>>()
+        }),
+        [false, true, false],
+        "the read, the write and the Register each reached the native layer once"
+    );
+    assert_eq!(
+        reservation_calls()[installed.2..]
+            .iter()
+            .map(|(call, _)| *call)
+            .collect::<Vec<_>>(),
+        [Call::Register]
+    );
+    table.poll(&mut out);
+    let mut ended: Vec<_> = out.iter().map(crate::storage::Terminal::token).collect();
+    tokens.sort_by_key(|token| token.raw());
+    ended.sort_by_key(|token| token.raw());
+    assert_eq!(ended, tokens, "one terminal for each accepted command");
+    drop(out);
+    released(Handed::Table(table), registration);
+}
+
+/// The buffers of a read, a write and a Register of `key`, each with the memory its submit names; the Register's
+/// holds the command's encoding.
+fn each_memory(
+    arena: &BufferArena<TestPlatform>,
+    key: crate::failover::identity::Key,
+) -> ([crate::storage::Buffer<'_>; 3], [DmaRange; 3]) {
+    let register = ReservationCommand::Register { new: key };
+    let len = register.len(limits());
+    let mut buffers = [
+        arena.acquire(PoolKind::ReadResponse).unwrap(),
+        arena.acquire(PoolKind::ReceiveWrite).unwrap(),
+        arena.acquire(PoolKind::Reservation).unwrap(),
+    ];
+    register.encode(&mut buffers[2].bytes_mut()[..len as usize]);
+    let page = buffers[2].range(4096).unwrap();
+    let memory = [
+        buffers[0].range(4096).unwrap(),
+        buffers[1].range(4096).unwrap(),
+        DmaRange::new(page.addr(), buffers[2].offset(), len),
+    ];
+    (buffers, memory)
+}
+
+/// Submits a read and a write of 4 KiB at the volume's start and a Register of `key`, the driver's own, through
+/// the driver's seam, over the memory of [`each_memory`], and returns each answer.
+fn submit_each(
+    disk: &mut SpdkDisk<'_, Scripted>,
+    memory: [DmaRange; 3],
+    key: crate::failover::identity::Key,
+) -> [Result<(), SubmitRefusal>; 3] {
+    let device = DeviceRange::new(0, 4096).unwrap();
+    let register = ReservationCommand::Register { new: key };
+    // SAFETY: a refused command keeps its buffer with the caller, the scripted layer never touches an accepted
+    // one's memory outside its medium model, and each buffer outlives the driver's stop.
+    unsafe {
+        [
+            disk.submit_read(CommandToken::from_raw(7), device, memory[0]),
+            disk.submit_write(CommandToken::from_raw(8), device, memory[1]),
+            disk.submit_reservation(CommandToken::from_raw(9), register, memory[2]),
+        ]
+    }
+}
+
+/// A hold ends in a submission only behind a verdict that spares the namespace. The scripted poll of the page
+/// serves a notice of another namespace, behind which the driver's own namespace changes with no notice raised
+/// and SPDK's cache unchanged: the compare of the cache passes, and the change stands in the Changed Namespace
+/// List alone. The read, the write and the Register that arrive ahead of the list's completion are withheld, so
+/// none of them is sized from the geometry the change replaced. The list then names the namespace: the use of
+/// the connection ends, each of the three is refused as on a gone driver, and the scripted layer logged no
+/// submit and no reservation command from the page's poll on.
+#[test]
+fn a_list_read_that_names_the_namespace_ends_the_connection_and_no_withheld_command_is_submitted() {
+    use crate::storage::device::ControllerEvent;
+    let rig = rig("0000:bc:02.0");
+    super::disk_tests::advertise_notices();
+    let mut registration = registration_tests::registered(&rig.env, &rig.arena);
+    let mut disk = polling_under(&rig, &mut registration, UNREACHED);
+    let key = disk.own().key;
+    let (_buffers, memory) = each_memory(&rig.arena, key);
+    SCRIPT.with_borrow_mut(|script| {
+        script.polling = Some(Box::new(|| super::disk_tests::serve_masked_change(&[2])));
+    });
+    let installed = (
+        SCRIPT.with_borrow(|script| script.submits.len()),
+        reservation_calls().len(),
+    );
+    disk.service();
+    assert!(
+        !disk.lost() && disk.statistics().list_read_outstanding(),
+        "premise: the cache reads as accepted behind the page's poll, and the list read is outstanding"
+    );
+    assert_eq!(submit_each(&mut disk, memory, key), [Err(HELD); 3]);
+    disk.service();
+    assert!(disk.lost(), "the list names the driver's namespace");
+    assert_eq!(disk.controller_event(), Some(ControllerEvent::Reset));
+    let gone = SubmitRefusal {
+        reason: RefusalReason::DeviceGone,
+        code: None,
+    };
+    assert_eq!(submit_each(&mut disk, memory, key), [Err(gone); 3]);
+    assert_eq!(
+        (
+            SCRIPT.with_borrow(|script| script.submits.len()),
+            reservation_calls().len(),
+            disk.witness().accepted,
+        ),
+        (installed.0, installed.1, 0),
+        "no read, write or reservation command reached the native layer from the page's poll on"
+    );
+    released(Handed::Driver(disk), registration);
+}
+
+/// The wait for the list read's verdict is bounded by the admin timeout of the attach, counted from ahead of the
+/// first admin poll of the statistics request, and at the bound the driver fails closed. The scripted controller
+/// leaves the driver's list read, or in the last row the statistics page itself, unanswered, under an admin
+/// timeout of one microsecond, and the case waits past it. With no further statistics request and no service
+/// call, the next submission ends the use of the connection: the read, the write and the Register are each
+/// refused as on a gone driver, and no call reaches the native layer. In the second row a service call past the
+/// bound ends it the same way and polls nothing. Nothing is freed at the bound: the outstanding request stays
+/// with SPDK and stays allocated until the detach, whose drop frees the slots and the request. A statistics
+/// page that was outstanding at the bound is answered that the device is gone; a published page keeps its
+/// reading. A driver that read the bound at its admin polls alone would answer the first row's submissions with
+/// the temporary refusal for as long as nobody serviced it.
+#[test]
+fn a_verdict_still_open_at_the_bound_ends_the_connection_at_the_next_submission_or_service_call() {
+    use super::statistics::StatisticsFailure;
+    use crate::storage::device::ControllerEvent;
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Open {
+        List,
+        Page,
+    }
+    /// A row: its address, its name, the request the controller leaves unanswered, and whether a service call
+    /// stands ahead of the submissions.
+    type Row = (&'static str, &'static str, Open, bool);
+    let rows: [Row; 3] = [
+        (
+            "0000:bc:03.0",
+            "a submission past the bound",
+            Open::List,
+            false,
+        ),
+        (
+            "0000:bc:04.0",
+            "a service call past the bound",
+            Open::List,
+            true,
+        ),
+        (
+            "0000:bc:05.0",
+            "a page open at the bound",
+            Open::Page,
+            false,
+        ),
+    ];
+    let config = SpdkConfig {
+        timeout_admin_us: 1,
+        ..CONFIG
+    };
+    for (bdf, name, open, serviced) in rows {
+        let rig = rig(bdf);
+        super::disk_tests::advertise_notices();
+        let mut registration = registration_tests::registered(&rig.env, &rig.arena);
+        let mut disk = polling_under(&rig, &mut registration, config);
+        let (handle, key) = (disk.statistics(), disk.own().key);
+        let (_buffers, memory) = each_memory(&rig.arena, key);
+        SCRIPT.with_borrow_mut(|script| match open {
+            Open::List => script.driver_list_held = true,
+            Open::Page => script.log_page_held = true,
+        });
+        let freed = super::disk::FREED.get();
+        disk.service();
+        assert_eq!(
+            (
+                disk.lost(),
+                handle.list_read_outstanding(),
+                handle.latest().map(|reading| reading.sequence)
+            ),
+            (false, open == Open::List, (open == Open::List).then_some(1)),
+            "{name}: premise: the poll left the request outstanding on a running driver"
+        );
+        let published = handle.latest();
+        std::thread::sleep(Duration::from_millis(2));
+        let logged = calls().len();
+        if serviced {
+            disk.service();
+        }
+        let gone = SubmitRefusal {
+            reason: RefusalReason::DeviceGone,
+            code: None,
+        };
+        assert_eq!(
+            submit_each(&mut disk, memory, key),
+            [Err(gone); 3],
+            "{name}"
+        );
+        assert!(disk.lost(), "{name}: the use of the connection ends");
+        assert_eq!(
+            disk.controller_event(),
+            Some(ControllerEvent::Reset),
+            "{name}"
+        );
+        assert_eq!(
+            calls().len(),
+            logged,
+            "{name}: past the bound no call reaches the native layer"
+        );
+        match open {
+            Open::List => assert_eq!(
+                handle.latest(),
+                published,
+                "{name}: the published page keeps its reading"
+            ),
+            Open::Page => assert_eq!(
+                handle.latest().map(|reading| reading.outcome),
+                Some(Err(StatisticsFailure::DeviceGone(None))),
+                "{name}: the outstanding page is answered"
+            ),
+        }
+        assert_eq!(
+            (
+                handle.list_read_outstanding(),
+                disk.witness().accepted,
+                super::disk::FREED.get() - freed
+            ),
+            (false, 0, 0),
+            "{name}: the driver waits for no read, accepted nothing and freed nothing"
+        );
+        if open == Open::List {
+            assert_eq!(
+                SCRIPT.with_borrow(|script| script.lists.len()),
+                1,
+                "{name}: the read is still SPDK's"
+            );
+        }
+        released(Handed::Driver(disk), registration);
+        assert_eq!(
+            super::disk::FREED.get() - freed,
+            2,
+            "{name}: the drop behind the detach frees the slots and the request"
+        );
+    }
+}
+
+/// Outside a hold a submission stands as it stood. A controller that advertises no namespace notices gets no
+/// list read, so no verdict is owed and no hold opens: behind the admin poll of its statistics page the read,
+/// the write and the Register are accepted. A driver on which nobody requests a statistics page polls no admin
+/// queue, on a controller that advertises notices as well, and accepts the three. In both rows the three
+/// submissions make the native calls a submission made before the hold existed, each its one submit with the
+/// read of the failure flag behind it. The second row then holds the submission path's allocations: the least
+/// of eight accepted reads allocates nothing, the fixture's call log aside, which can grow under a measured
+/// call, and with the fixture's medium model set aside. A driver that held on every controller would withhold
+/// the first row's commands for ever, since no list read ends its hold.
+#[test]
+fn a_controller_without_namespace_notices_and_a_driver_with_no_statistics_request_withhold_nothing()
+{
+    use crate::storage::{Completion, CompletionSink};
+    /// A row: its address, its name, whether the controller advertises notices and whether a statistics page
+    /// is requested and polled.
+    type Row = (&'static str, &'static str, bool, bool);
+    let rows: [Row; 2] = [
+        ("0000:bc:06.0", "no notices advertised", false, true),
+        ("0000:bc:07.0", "no statistics request", true, false),
+    ];
+    for (bdf, name, advertises, requests) in rows {
+        let rig = rig(bdf);
+        if advertises {
+            super::disk_tests::advertise_notices();
+        }
+        let mut registration = registration_tests::registered(&rig.env, &rig.arena);
+        let pending = rig.checked(&mut registration);
+        let (mut disk, own) = pending.install_restart(&registration, rig.local()).unwrap();
+        disk.admit_medium(&Fenced::assumed_for(own));
+        let handle = disk.statistics();
+        if requests {
+            handle.request();
+        }
+        let serviced = calls().len();
+        for _ in 0..2 {
+            disk.service();
+        }
+        let polled = commands(&calls()[serviced..]);
+        assert_eq!(
+            (
+                polled.contains(&Call::Admin),
+                handle.latest().map(|reading| reading.sequence),
+                handle.list_read_outstanding(),
+            ),
+            (requests, requests.then_some(1), false),
+            "{name}: premise: the page was polled and published where it was requested: {polled:?}"
+        );
+        let (_buffers, memory) = each_memory(&rig.arena, own.key);
+        let logged = calls().len();
+        assert_eq!(
+            submit_each(&mut disk, memory, own.key),
+            [Ok(()); 3],
+            "{name}"
+        );
+        // The scripted layer logs a reservation command by its kind and by its submit on the I/O queue.
+        assert_eq!(
+            calls()[logged..],
+            [
+                Call::Submit,
+                Call::Failed,
+                Call::Submit,
+                Call::Failed,
+                Call::Register,
+                Call::Submit,
+                Call::Failed
+            ],
+            "{name}: each submission's native calls"
+        );
+        let mut out: Vec<Completion> = Vec::with_capacity(8);
+        disk.pick_completions(&mut CompletionSink::new(&mut out, 8));
+        assert_eq!(out.len(), 3, "{name}: premise: the three commands ended");
+        if !requests {
+            // The scripted medium allocates a sector for each read it models, so the measure runs without it.
+            SCRIPT.with_borrow_mut(|script| script.medium = false);
+            let device = DeviceRange::new(0, 4096).unwrap();
+            let mut least = (usize::MAX, usize::MAX);
+            for token in 10..18 {
+                let before = (
+                    crate::instrument::allocations(),
+                    crate::instrument::allocated_bytes(),
+                );
+                // SAFETY: as for `submit_each`; the read before it ended at the pick below.
+                let submitted =
+                    unsafe { disk.submit_read(CommandToken::from_raw(token), device, memory[0]) };
+                let made = (
+                    crate::instrument::allocations() - before.0,
+                    crate::instrument::allocated_bytes().wrapping_sub(before.1),
+                );
+                assert_eq!(submitted, Ok(()), "{name}: read {token}");
+                least = least.min(made);
+                out.clear();
+                disk.pick_completions(&mut CompletionSink::new(&mut out, 8));
+                assert_eq!(out.len(), 1, "{name}: premise: read {token} ended");
+            }
+            assert_eq!(
+                least,
+                (0, 0),
+                "{name}: allocations and bytes of one accepted read"
+            );
+        }
+        released(Handed::Driver(disk), registration);
+    }
+}
+
 /// The statistics handle shows whether the driver's own read of the Changed Namespace List stands outstanding,
 /// to a caller that holds no driver: `false` while the statistics page alone is outstanding, `true` from the
 /// service call that issued the read, through each call that leaves it open, and `false` from the service call
@@ -1272,7 +1731,7 @@ fn the_statistics_handle_reads_the_list_read_outstanding_from_its_issue_to_its_c
     let rig = rig("0000:bc:08.0");
     super::disk_tests::advertise_notices();
     let mut registration = registration_tests::registered(&rig.env, &rig.arena);
-    let mut disk = polling(&rig, &mut registration);
+    let mut disk = polling_under(&rig, &mut registration, UNREACHED);
     let handle = disk.statistics();
     let held = |held| SCRIPT.with_borrow_mut(|script| script.driver_list_held = held);
     let installed = listed();

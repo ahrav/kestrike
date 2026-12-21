@@ -130,7 +130,7 @@ pub(super) struct Script {
     admin: VecDeque<(sys::spdk_nvme_cmd_cb, *mut c_void, *mut c_void)>,
     /// When `log_page_held` is true, admin polls leave accepted log-page commands queued. A successful detach runs
     /// their callbacks.
-    log_page_held: bool,
+    pub(super) log_page_held: bool,
     /// The page an admin poll copies into each completed log-page command's payload.
     page: Option<Box<[u8; 4096]>>,
     /// Results for the next log-page submits; an empty queue answers 0.

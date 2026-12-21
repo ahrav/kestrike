@@ -67,7 +67,8 @@ impl DmaRange {
 /// Why a driver refused a submission.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RefusalReason {
-    /// The device holds as many outstanding commands as it can.
+    /// The device holds as many outstanding commands as it can, or the driver withholds submissions for a bounded
+    /// time: the caller submits the command again.
     QueueFull,
     /// The range breaks a limit of this driver or device.
     InvalidRange,

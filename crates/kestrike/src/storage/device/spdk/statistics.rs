@@ -231,7 +231,9 @@ impl StatisticsHandle {
     /// Whether the driver's own read of the Changed Namespace List stands outstanding: `true` from the service
     /// call that issued the read, behind a published statistics page of a controller that advertises namespace
     /// notices, until the service call that took its completion, and `false` otherwise, for a read the driver
-    /// abandoned when it left the running state included.
+    /// abandoned when it left the running state included. A hold of submissions that a statistics request opened
+    /// ends with this read's verdict, so a caller that times commands waits for the request's reading and then
+    /// services the driver until this reads `false`.
     /// On the driver's thread the answer is exact; another thread reads the last value the driver stored.
     pub fn list_read_outstanding(&self) -> bool {
         self.0.listing.load(Ordering::Relaxed)

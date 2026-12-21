@@ -30,6 +30,10 @@
 //!   do not encode it; a buffer outside the installed range is
 //!   `InvalidRange`. SPDK's `-ENOMEM` is `QueueFull`, `-ENXIO` latches
 //!   `DeviceGone`, any other error is `InvalidRange`; 0 is accepted custody.
+//!   A read, a write or a reservation command that passed those checks is
+//!   refused `QueueFull` under the code `EAGAIN`, ahead of the staging
+//!   accept, while the driver's hold of submissions stands: its caller
+//!   submits it again.
 //!   An accepted submit writes its queue entry, and the next completion poll
 //!   rings the submission doorbell once for all entries written since the
 //!   previous ring.
@@ -47,8 +51,15 @@
 //!   SPDK leaves that list unread, so a namespace notice would stay
 //!   uncleared and the controller would report no later one. A list that
 //!   names the driver's namespace or every namespace, or a read that fails,
-//!   turns the driver gone. [`StatisticsHandle::list_read_outstanding`] shows a caller
-//!   whether that read stands outstanding. A terminal staged during the service call's admin poll turns
+//!   turns the driver gone. On such a controller the driver holds its
+//!   submissions from ahead of the first admin poll of a statistics request,
+//!   which may serve a notice, until that read spares the namespace, so no
+//!   command is sized from a geometry that a change behind the notice may
+//!   have replaced. The hold is bounded by the admin timeout of the attach,
+//!   read at each withheld submission and ahead of each such poll: at the
+//!   bound the driver turns gone, with the outstanding request kept until
+//!   the detach. [`StatisticsHandle::list_read_outstanding`] shows a caller
+//!   whether the read stands outstanding. A terminal staged during the service call's admin poll turns
 //!   the driver gone. A failed poll, a failed
 //!   controller, a terminal staged outside a healthy poll, or a Command Abort
 //!   Requested or SQ Deletion status turns the driver gone, records the first
