@@ -300,3 +300,30 @@ fn masked_child() {
     );
     scratch.write("input", "text");
 }
+
+/// A label and a file name are one ordinary path component each, and the fixture refuses any other ahead of a
+/// path being built: an empty text, `.`, `..`, and a text with a separator. A label with a separator names a
+/// directory below another entry of the temporary directory, and a name that starts with `./` puts the staged
+/// file beside the fixture's directory. The case reads each refusal's text, and that the refused names left
+/// the fixture's directory empty.
+#[test]
+fn a_label_and_a_name_of_more_than_one_path_component_are_refused() {
+    for label in ["", ".", "..", "a/b", "/a", "a/"] {
+        assert_eq!(
+            panic_of(|| drop(Scratch::new(label))),
+            format!("the label {label:?} is not one path component")
+        );
+    }
+    let scratch = Scratch::new("named");
+    for name in ["", ".", "..", "a/b", "./input", "/input", "input/"] {
+        assert_eq!(
+            panic_of(|| drop(scratch.write(name, ""))),
+            format!("the name {name:?} is not one path component")
+        );
+    }
+    assert!(
+        fs::read_dir(scratch.path()).unwrap().next().is_none(),
+        "a refused name left an entry in {}",
+        scratch.path().display()
+    );
+}

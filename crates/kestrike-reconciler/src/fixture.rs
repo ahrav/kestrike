@@ -9,10 +9,11 @@
 //! The file reads `crate::scratch`, so a target that includes it by path includes the main crate's
 //! `scratch.rs` and `bind/local_fs.rs` at its root.
 
+use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::Write;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use crate::scratch::own_dir;
 
@@ -57,10 +58,23 @@ pub(crate) fn held(path: &Path) -> File {
     held
 }
 
+/// Whether `name` is exactly one ordinary path component: not empty, not `.` or `..`, and with no separator.
+fn one_component(name: &str) -> bool {
+    let mut components = Path::new(name).components();
+    matches!(
+        (components.next(), components.next()),
+        (Some(Component::Normal(part)), None) if part == OsStr::new(name)
+    )
+}
+
 impl Scratch {
     /// Makes the directory `kestrike-reconciler-<name>-<pid>-<random>` under the system temporary directory and
-    /// holds it open.
+    /// holds it open. `name` is one ordinary path component, and any other panics ahead of the allocation.
     pub(crate) fn new(name: &str) -> Self {
+        assert!(
+            one_component(name),
+            "the label {name:?} is not one path component"
+        );
         let prefix = format!("kestrike-reconciler-{name}");
         let path = own_dir(&std::env::temp_dir(), &prefix, 0o700);
         let held = held(&path);
@@ -72,8 +86,14 @@ impl Scratch {
     }
 
     /// Writes `text` with `@DIR@` replaced at `name` under the scratch directory, mode 0600: into a staged file,
-    /// renamed over `name`, so a reader sees the old or the new file whole.
+    /// renamed over `name`, so a reader sees the old or the new file whole. `name` is one ordinary path
+    /// component, so both files stand in the scratch directory, and any other panics ahead of a path being
+    /// built.
     pub(crate) fn write(&self, name: &str, text: &str) -> PathBuf {
+        assert!(
+            one_component(name),
+            "the name {name:?} is not one path component"
+        );
         let path = self.path.join(name);
         let staged = self.path.join(format!(".{name}.staged"));
         let text = text.replace("@DIR@", &self.path.to_string_lossy());
