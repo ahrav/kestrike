@@ -2272,10 +2272,11 @@ fn only_the_acceptance_mode_s_inspection_forms_an_open_report() {
 }
 
 /// What a running driver holds of the two Identify structures its attach captured: each fact the attach decodes
-/// and reads, NMIC bit 0, the torn-write fields and RESCAP, at the byte the NVMe specifications and the EBS
-/// vendor data give each, and nothing else. Later bytes that differ in one such field do not hold; bytes that
-/// differ in an allocation count or in a field no reading takes still hold, so a refresh of the namespace's
-/// count of used blocks alone is no change of the device. A snapshot whose pages did not decode is held whole.
+/// and reads, NMIC bit 0, the torn-write fields, RESCAP and the namespace's identifiers, at the byte the NVMe
+/// specifications and the EBS vendor data give each, and nothing else. Later bytes that differ in one such field
+/// do not hold; bytes that differ in an allocation count or in a field no reading takes still hold, so a refresh
+/// of the namespace's count of used blocks alone is no change of the device, and a namespace ID given to a
+/// namespace of another NGUID or EUI64 is. A snapshot whose pages did not decode is held whole.
 #[test]
 fn the_running_compare_holds_each_accepted_fact_and_passes_the_allocation_counts() {
     use super::acceptance::facts_hold;
@@ -2317,6 +2318,10 @@ fn the_running_compare_holds_each_accepted_fact_and_passes_the_allocation_counts
         ("NABO", false, 42, 1),
         ("NABSPF", false, 44, 1),
         ("NOIOB", false, 46, 1),
+        ("NGUID", false, 104, 1),
+        ("the last byte of NGUID", false, 119, 1 << 7),
+        ("EUI64", false, 120, 1),
+        ("the last byte of EUI64", false, 127, 1 << 7),
         ("the active format's metadata size", false, 128, 1),
         ("the active format's block size", false, 130, 1),
         ("NTWPU", false, 640, 1),
@@ -2333,7 +2338,7 @@ fn the_running_compare_holds_each_accepted_fact_and_passes_the_allocation_counts
         ("NMIC bit 1", false, 30, 1 << 1),
         ("FPI", false, 32, 1),
         ("NVMCAP", false, 48, 1),
-        ("NGUID", false, 104, 1),
+        ("ENDGID, the byte below NGUID", false, 103, 1 << 7),
         ("an unselected format", false, 132, 1),
         ("a vendor byte beside the torn-write fields", false, 648, 1),
         ("the controller's OACS", true, 256, 1),

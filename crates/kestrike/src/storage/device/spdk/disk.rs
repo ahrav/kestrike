@@ -2125,12 +2125,14 @@ impl<N: Native> SpdkDisk<'_, N> {
 
     /// Whether SPDK's cache still holds the namespace the attach accepted: the recorded namespace on the active
     /// list, the facts of its Identify structures that [`facts_hold`] lists (every fact the attach decodes and
-    /// reads, with NMIC bit 0, the torn-write fields and RESCAP), and every member of the facts SPDK reports for
+    /// reads, with NMIC bit 0, the torn-write fields, RESCAP and the namespace's identifiers), and every member of
+    /// the facts SPDK reports for
     /// it: that it is active, with no metadata and no protection information, as every accepted namespace is, its
     /// sector size and capacity, its largest transfer and boundary, and the controller's queue size the driver's
     /// limits were formed from. The two whole structures stay in the attach's capture as its evidence and are not
     /// held byte for byte here: the fields this compare leaves out are the namespace's allocation counts, which
-    /// move while a volume is written, and the fields that neither the acceptance, the limits nor the profile
+    /// move while a volume is written, and the fields [`facts_hold`] does not list, none of which the acceptance,
+    /// the limits or the profile
     /// reads, so a refresh in which those alone changed is no loss. The compare reads the live structures in
     /// place and allocates nothing. An admin
     /// poll can serve a Namespace Attribute Changed notice, behind which SPDK reads the namespace again in

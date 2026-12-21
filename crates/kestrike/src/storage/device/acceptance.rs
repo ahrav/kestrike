@@ -482,7 +482,7 @@ fn shared_namespace(page: &[u8; IDENTIFY_LEN]) -> bool {
 
 /// Whether `controller` and `namespace`, later bytes of the two Identify structures `accepted` holds, still
 /// report what a driver holds of them while it runs: every fact the attach decodes and reads, with NMIC bit 0,
-/// the torn-write fields and the reservation capabilities.
+/// the torn-write fields, the reservation capabilities and the namespace's identifiers.
 ///
 /// - Every fact [`IdentifyFacts::decode`] reads: the controller's vendor, serial, model, firmware, version,
 ///   volatile write cache, ONCS, CTRATT, MDTS, AWUN, AWUPF and ACWU, and the namespace's size (NSZE), active
@@ -491,11 +491,13 @@ fn shared_namespace(page: &[u8; IDENTIFY_LEN]) -> bool {
 /// - NMIC bit 0, which S3 reads, and the torn-write fields the profile reads.
 /// - RESCAP, the namespace's reservation capabilities: a driver that fences by reservations rests on the
 ///   reservation types the namespace takes and on whether a reservation persists through a power loss.
+/// - NGUID and EUI64, the namespace's identifiers: a namespace ID that the controller gives to another
+///   namespace of the same geometry names another device, though every fact above reads the same.
 ///
-/// The fields it does not hold are the namespace's allocation counts (NCAP, NUSE, NVMCAP) and the fields that
-/// neither the acceptance, the driver's limits nor the persistence profile reads, so bytes that differ in those
-/// alone answer `true`. A snapshot that did not decode has no facts to hold: it is held byte for byte. The
-/// comparison reads the bytes in place and allocates nothing.
+/// The fields it does not hold are the namespace's allocation counts (NCAP, NUSE, NVMCAP) and every other
+/// field this list does not name, none of which the acceptance, the driver's limits or the persistence profile
+/// reads, so bytes that differ in those alone answer `true`. A snapshot that did not decode has no facts to
+/// hold: it is held byte for byte. The comparison reads the bytes in place and allocates nothing.
 pub(crate) fn facts_hold(
     accepted: &IdentifySnapshot,
     controller: &[u8; IDENTIFY_LEN],
@@ -506,10 +508,13 @@ pub(crate) fn facts_hold(
         return controller == raw.controller() && namespace == raw.namespace();
     };
     let rescap = std::mem::offset_of!(spdk_sys::spdk_nvme_ns_data, nsrescap);
+    let identifiers = std::mem::offset_of!(spdk_sys::spdk_nvme_ns_data, nguid)
+        ..std::mem::offset_of!(spdk_sys::spdk_nvme_ns_data, eui64) + size_of::<u64>();
     raw.decoded_bytes_hold(facts.lba_format, controller, namespace)
         && shared_namespace(namespace) == shared_namespace(raw.namespace())
         && TornWriteFields::of_page(namespace, facts) == TornWriteFields::decode(raw, facts)
         && namespace[rescap] == raw.namespace()[rescap]
+        && namespace[identifiers.clone()] == raw.namespace()[identifiers]
 }
 
 fn observe<T>(
