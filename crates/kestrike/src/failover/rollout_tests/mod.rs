@@ -25,6 +25,7 @@ use crate::net::ownership::{ActivatedEpoch, Shard, session_of};
 mod baseline;
 mod changed;
 mod complete;
+mod detail;
 mod gate;
 mod handed;
 mod handover;

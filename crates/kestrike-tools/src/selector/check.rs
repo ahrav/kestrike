@@ -73,6 +73,8 @@ pub(super) const RULES: &[Rule] = &[
     failover_unit_cited,
     host_cited,
     storage_unit_cited,
+    cell_unit_cited,
+    laid_roots,
     plant_targets,
     super::samples::sampled_rows,
     super::samples::sampled_runs,
@@ -392,7 +394,8 @@ fn last_segment(id: &str) -> String {
 /// `registry_causes` compares, as multisets of fn name and cause, the rows of `ordinary`, `loom` and
 /// `asan` with the sources' `#[ignore = "..."]` attributes, and the rows of `miri` with the
 /// interpreter's conditional ignore attributes plus each plain ignore that an `ordinary` row of
-/// `kestrike` repeats, since the interpreter keeps that ignore.
+/// `kestrike` repeats, since the interpreter keeps that ignore. For a command registered under both
+/// `cell_unit` and `kestrike`, the `kestrike` row represents the single source `#[ignore]` attribute.
 fn registry_causes(loaded: &Loaded) -> Result<Vec<Text>, Error> {
     let mut problems = Vec::new();
     let (mut source_pairs, mut interpreted) = (Vec::new(), Vec::new());
@@ -447,6 +450,7 @@ fn registry_causes(loaded: &Loaded) -> Result<Vec<Text>, Error> {
         let registered = counted(
             rows.iter()
                 .filter(|(row_cfg, ..)| cfgs.contains(&row_cfg.as_str()))
+                .filter(|(_, target, id, _)| !(target == "cell_unit" && cell_command(id)))
                 .map(|(_, _, id, cause)| (last_segment(id), Cause::of(cause))),
         );
         for (name, cause) in excess(&registered, expected) {
@@ -637,7 +641,12 @@ fn cell_rows(loaded: &Loaded) -> Result<Vec<Text>, Error> {
     let required: BTreeSet<(String, String, String)> = cell_cases()
         .into_iter()
         .flat_map(|case| {
-            ["miri", "ordinary"].map(|cfg| (cfg.to_owned(), "kestrike".to_owned(), case.clone()))
+            [
+                ("miri", "kestrike"),
+                ("ordinary", "kestrike"),
+                ("ordinary", "cell_unit"),
+            ]
+            .map(|(cfg, target)| (cfg.to_owned(), target.to_owned(), case.clone()))
         })
         .collect();
     let cell: Vec<_> = rows(loaded)
@@ -681,6 +690,8 @@ fn cell_rows(loaded: &Loaded) -> Result<Vec<Text>, Error> {
                 *cfg,
                 " row of ",
                 *id,
+                " in ",
+                *target,
                 " is not cell-privileged"
             ));
         }
@@ -691,6 +702,8 @@ fn cell_rows(loaded: &Loaded) -> Result<Vec<Text>, Error> {
                 *cfg,
                 " row of ",
                 *id,
+                " in ",
+                *target,
                 " names no module"
             ));
             continue;
@@ -701,6 +714,8 @@ fn cell_rows(loaded: &Loaded) -> Result<Vec<Text>, Error> {
                 *cfg,
                 " row of ",
                 *id,
+                " in ",
+                *target,
                 " names no module file"
             ));
             continue;
@@ -717,6 +732,8 @@ fn cell_rows(loaded: &Loaded) -> Result<Vec<Text>, Error> {
                 *cfg,
                 " row of ",
                 *id,
+                " in ",
+                *target,
                 " does not repeat its fn's one ignore cause"
             ));
         }
@@ -1100,11 +1117,11 @@ fn measure_problems(
         }
     }
     let probe = format!("{CELL}measure::built_at_the_shipped_tick");
-    if holding != [probe.clone(), probe.clone()] {
+    if holding != [probe.clone(), probe.clone(), probe.clone()] {
         problems.push(text!(
             "the registry rows that name the measure tick's variable are ",
             list_repr(holding),
-            ", not the probe's two"
+            ", not the probe's three"
         ));
     }
     problems
@@ -1157,6 +1174,8 @@ fn strings_value(items: &[&str]) -> Value {
 fn same(left: Option<&Value>, right: &Value) -> bool {
     left.is_some_and(|left| python::equal(left, right))
 }
+
+const ORDINARY_ALONE: [&str; 1] = ["cell_unit"];
 
 fn asan_entry(loaded: &Loaded) -> Result<Vec<Text>, Error> {
     let declared = &loaded.declared;
@@ -1219,9 +1238,13 @@ fn asan_entry(loaded: &Loaded) -> Result<Vec<Text>, Error> {
     );
     let targets = names(declared, &["asan", "targets"]);
     let unit_tests = names(&loaded.committed, &["ordinary", "kestrike", "unit_tests"]);
-    if targets.get(1..).unwrap_or_default() != unit_tests.as_slice() {
+    let sanitized: Vec<&String> = unit_tests
+        .iter()
+        .filter(|target| !ORDINARY_ALONE.contains(&target.as_str()))
+        .collect();
+    if targets.iter().skip(1).collect::<Vec<_>>() != sanitized {
         problems.push(Text::from(
-            "the asan entry's targets past spdk_sys are other than Kestrike's unit-test targets",
+            "the asan entry's targets past spdk_sys are other than Kestrike's unit-test targets less cell_unit",
         ));
     }
     let mut ignored = crate::json::Object::new();
@@ -2246,14 +2269,51 @@ fn keeper_refusals(item: &UnitTest, placed: bool, counted: Build) -> Vec<&'stati
     .collect()
 }
 
-/// `declares` words a link of a chain that `path` declares in a form the check refuses. `role` is
-/// the role of the file the chain leads to, `keeper` or `returner`, and `name` the link's name.
-fn declares(role: &str, path: &str, name: &str, words: &str) -> Text {
-    text!(path, " declares the ", role, " ", name, words)
+const OTHER_COMMAND: &str = " hands its tests to another macro than command_unit_test!";
+const MODULE_BELOW: &str =
+    " stands above a mod item, whose tests the library's target and cell_unit would both build";
+const CALL_BELOW: &str = " stands above an item macro call whose expansion can declare a module, whose tests the library's target and cell_unit would both build";
+
+fn module_below(path: &Path, start: usize) -> Result<Option<&'static str>, Error> {
+    let text = rust_source(path)?;
+    let tokens = tokens_of(path, &text)?;
+    let entries = siblings(&tokens, None);
+    let first = entries
+        .iter()
+        .position(|(_, entry)| entry.range().start > start)
+        .unwrap_or(entries.len());
+    let below = &entries[first..];
+    let declared = (0..below.len()).any(|place| {
+        word(&text, below[place].1) == "mod"
+            && below
+                .get(place + 1)
+                .is_some_and(|(_, name)| matches!(name.kind(), Token::Ident { .. }))
+    });
+    if declared {
+        return Ok(Some(MODULE_BELOW));
+    }
+    Ok(unlisted_call(&tokens, &text, below).map(|_| CALL_BELOW))
 }
 
-fn holds_no_line(role: &str, path: &str, name: &str) -> Text {
-    text!(path, " holds no mod line of the ", role, " ", name)
+/// `command_refusals` returns the words of each rule of a command module that `item` breaks, in the order
+/// the check reports them. Its caller passes an `item` whose form [`unit_tests`] accepts.
+fn command_refusals(item: &UnitTest) -> Vec<&'static str> {
+    [
+        (item.rules != handing("command_unit_test"), OTHER_COMMAND),
+        (item.module.is_some(), OTHER_PLACE),
+        (item.after_test, BEHIND_TEST),
+    ]
+    .into_iter()
+    .filter_map(|(broken, words)| broken.then_some(words))
+    .collect()
+}
+
+fn declares_keeper(path: &str, name: &str, words: &str) -> Text {
+    text!(path, " declares the keeper ", name, words)
+}
+
+fn holds_no_line(path: &str, name: &str) -> Text {
+    text!(path, " holds no mod line of the keeper ", name)
 }
 
 fn root_refusals(shown: &str, root: &UnitTest, target: &str, modules_above: bool) -> Vec<Text> {
@@ -2357,49 +2417,20 @@ const STORAGE_LIBRARY: [(&str, &str); 35] = [
     ("writable_tests.rs", "storage::writable_tests::"),
 ];
 
-/// `Returner` is a file below a keeper of a split's module whose one `unit_test!` hands the tests of
-/// the modules its top level declares below that definition back to the split's own target.
-/// `file` is its path relative to the module's directory, and `modules` holds the name prefix of
-/// each module it returns.
-struct Returner {
-    file: &'static str,
-    modules: &'static [&'static str],
-}
-
-/// The returners of `storage`: below the keeper `device/spdk/hardware_tests.rs`, the measurement
-/// cell's `mod.rs` returns fourteen of the cell's test files. The comment at that `unit_test!`
-/// states why the nine above it stay the keeper's.
-const STORAGE_RETURNERS: [Returner; 1] = [Returner {
-    file: "device/spdk/hardware_tests/cell/mod.rs",
-    modules: &[
-        "storage::device::spdk::hardware_tests::cell::cap_tests::",
-        "storage::device::spdk::hardware_tests::cell::channel_tests::",
-        "storage::device::spdk::hardware_tests::cell::exercise_tests::",
-        "storage::device::spdk::hardware_tests::cell::inputs_tests::",
-        "storage::device::spdk::hardware_tests::cell::ledger_tests::",
-        "storage::device::spdk::hardware_tests::cell::measure_steps_tests::",
-        "storage::device::spdk::hardware_tests::cell::phases_tests::",
-        "storage::device::spdk::hardware_tests::cell::plan_tests::",
-        "storage::device::spdk::hardware_tests::cell::rules_tests::",
-        "storage::device::spdk::hardware_tests::cell::shape_tests::",
-        "storage::device::spdk::hardware_tests::cell::state_tests::",
-        "storage::device::spdk::hardware_tests::cell::subcommands_tests::",
-        "storage::device::spdk::hardware_tests::cell::tape_tests::",
-        "storage::device::spdk::hardware_tests::cell::timed_tests::",
-        "storage::device::spdk::hardware_tests::cell::workload_tests::",
-    ],
-}];
-
 /// `Split` partitions a kernel crate module's unit tests between the library and dedicated test
-/// targets. In [`own_unit_tests`] order, `library` pairs each module file that defines its own
-/// `unit_test!` with the test-name prefix the library target keeps. `returners` lists the files
-/// below those keepers that hand tests back to the dedicated target.
+/// targets. `module` is the module's path as libtest lists it; its directory below
+/// `crates/kestrike/src` holds the same names with `/` between them. In [`own_unit_tests`] order,
+/// `library` pairs each module file that defines its own `unit_test!` with the test-name prefix
+/// the library target keeps.
 struct Split {
     module: &'static str,
     target: &'static str,
     library: &'static [(&'static str, &'static str)],
     loom: &'static [&'static str],
-    returners: &'static [Returner],
+    /// `inner` lists the trees below `module` whose tests build in a target of their own.
+    inner: &'static [&'static Split],
+    /// `commands` marks a tree whose `library` files hand their tests to `command_unit_test!`.
+    commands: bool,
 }
 
 const FAILOVER: Split = Split {
@@ -2407,7 +2438,8 @@ const FAILOVER: Split = Split {
     target: "failover_unit",
     library: &FAILOVER_LIBRARY,
     loom: &[],
-    returners: &[],
+    inner: &[],
+    commands: false,
 };
 
 /// `HOST` is the second tree of `failover_unit`: `crates/kestrike/src/host/mod.rs` hands the tests of
@@ -2417,7 +2449,8 @@ const HOST: Split = Split {
     target: "failover_unit",
     library: &[],
     loom: &[],
-    returners: &[],
+    inner: &[],
+    commands: false,
 };
 
 const STORAGE_LOOM: [&str; 14] = [
@@ -2442,8 +2475,79 @@ const STORAGE: Split = Split {
     target: "storage_unit",
     library: &STORAGE_LIBRARY,
     loom: &STORAGE_LOOM,
-    returners: &STORAGE_RETURNERS,
+    inner: &CELL_UNIT,
+    commands: false,
 };
+
+const CELL_LIBRARY: [(&str, &str); 4] = [
+    (
+        "binding/kinds.rs",
+        "storage::device::spdk::hardware_tests::cell::binding::kinds::",
+    ),
+    (
+        "commands.rs",
+        "storage::device::spdk::hardware_tests::cell::commands::",
+    ),
+    (
+        "measure.rs",
+        "storage::device::spdk::hardware_tests::cell::measure::",
+    ),
+    (
+        "merge.rs",
+        "storage::device::spdk::hardware_tests::cell::merge::",
+    ),
+];
+
+const GATED_LIBRARY: [(&str, &str); 2] = [
+    (
+        "commands.rs",
+        "storage::device::spdk::hardware_tests::gated::commands::",
+    ),
+    (
+        "crash.rs",
+        "storage::device::spdk::hardware_tests::gated::crash::",
+    ),
+];
+
+const CELL_TREE: Split = Split {
+    module: "storage::device::spdk::hardware_tests::cell",
+    target: "cell_unit",
+    library: &CELL_LIBRARY,
+    loom: &[],
+    inner: &[],
+    commands: true,
+};
+
+const GATED_TREE: Split = Split {
+    module: "storage::device::spdk::hardware_tests::gated",
+    target: "cell_unit",
+    library: &GATED_LIBRARY,
+    loom: &[],
+    inner: &[],
+    commands: true,
+};
+
+const BATCH_LIBRARY: [(&str, &str); 2] = [
+    (
+        "judged.rs",
+        "storage::device::spdk::hardware_tests::batch::judged::",
+    ),
+    (
+        "measure.rs",
+        "storage::device::spdk::hardware_tests::batch::measure::",
+    ),
+];
+
+const BATCH_TREE: Split = Split {
+    module: "storage::device::spdk::hardware_tests::batch",
+    target: "cell_unit",
+    library: &BATCH_LIBRARY,
+    loom: &[],
+    inner: &[],
+    commands: true,
+};
+
+const CELL_UNIT: [&Split; 3] = [&BATCH_TREE, &CELL_TREE, &GATED_TREE];
 
 fn stem(file: &str) -> &str {
     let module = file.strip_suffix(".rs").unwrap_or(file);
@@ -2466,33 +2570,44 @@ struct TestPrefixes {
     module: Text,
     /// The name prefixes of the tests the library target keeps.
     library: Vec<Text>,
-    /// The name prefixes, below those, of the tests a returner hands back to the dedicated target.
-    returned: Vec<Text>,
+    /// When `commands` is true, each `library` prefix keeps only its module's direct tests.
+    commands: bool,
+}
+
+fn direct(name: &str, prefix: &str) -> bool {
+    name.strip_prefix(prefix)
+        .is_some_and(|rest| !rest.is_empty() && !rest.contains("::"))
 }
 
 impl TestPrefixes {
-    /// Within `module`, the library target builds tests whose names match a `library` prefix and
-    /// no `returned` prefix. `builds` returns true for the remaining tests, which the dedicated
-    /// target builds. A name that is the path of a returned module, with no `::` behind it, is
-    /// one of them, as a lane's filter writes it.
-    fn builds(&self, name: &Text) -> bool {
-        let below = text!(name, "::");
-        name.starts_with(&self.module)
-            && (!self.library.iter().any(|kept| name.starts_with(kept))
-                || self.returned.iter().any(|prefix| below.starts_with(prefix)))
+    fn kept(&self, name: &Text) -> bool {
+        self.library.iter().any(|kept| {
+            if !self.commands {
+                return name.starts_with(kept);
+            }
+            match (name.to_str(), kept.to_str()) {
+                (Some(name), Some(kept)) => direct(name, kept),
+                _ => false,
+            }
+        })
     }
 
-    /// `library_lacks` is true where the library target builds no test of `module`: a module of
-    /// the tree outside every `library` prefix, and a module at or below a `returned` prefix. A
-    /// module above a returned prefix still holds its keeper's tests, so the library builds some.
+    /// Within `module`, the library target builds the tests `kept` selects. `builds` returns true
+    /// for the remaining tests, which the dedicated target builds.
+    fn builds(&self, name: &Text) -> bool {
+        name.starts_with(&self.module) && !self.kept(name)
+    }
+
     fn library_lacks(&self, module: &Text) -> bool {
         let below = text!(module, "::");
+        if self.commands {
+            return below.starts_with(&self.module);
+        }
         below.starts_with(&self.module)
-            && (self.returned.iter().any(|prefix| below.starts_with(prefix))
-                || !self
-                    .library
-                    .iter()
-                    .any(|kept| kept.starts_with(&below) || below.starts_with(kept)))
+            && !self
+                .library
+                .iter()
+                .any(|kept| kept.starts_with(&below) || below.starts_with(kept))
     }
 }
 
@@ -2531,10 +2646,9 @@ fn other_build(counted: Build) -> &'static str {
 /// every other form.
 type LineRule<'a> = &'a dyn Fn(&[String]) -> Option<&'static str>;
 
-/// `Tree` is a module of the kernel crate in which [`chain`] reads the mount of a file, a keeper's
-/// or a returner's. `directory` holds the module's `mod.rs`, and `shown` is that directory below
-/// the checkout's top with a closing `/`. `role` is the word a diagnostic gives each link of a
-/// chain: the role of the file the chain leads to, [`KEEPER`] or `returner`. `own` judges the
+/// `directory` holds the module's `mod.rs`, and `shown` is that directory below
+/// the checkout's top with a closing `/`.
+/// `own` judges the
 /// outer attributes of that file's own `mod` item where the item mounts the file of its module
 /// by name. `above` judges the outer attributes of each `mod` item above that one. `beside`
 /// judges the outer attributes the file's own item carries beside the `#[path]` that mounts the
@@ -2542,14 +2656,11 @@ type LineRule<'a> = &'a dyn Fn(&[String]) -> Option<&'static str>;
 struct Tree<'a> {
     directory: &'a Path,
     shown: &'a str,
-    role: &'a str,
     above: LineRule<'a>,
     own: LineRule<'a>,
     beside: LineRule<'a>,
 }
 
-/// `Mount` classifies a keeper's or a returner's file by the chain of `mod` items from its tree's
-/// `mod.rs` to it.
 enum Mount {
     /// `Absent` means the chain ends above the file: a link holds zero declarations of the next
     /// segment, declares the file's own module inline, carries a `path` above the last link, or
@@ -2632,12 +2743,10 @@ enum Declaration {
     Several,
 }
 
-fn unread_path(role: &str, shown: &str, name: &str) -> Text {
+fn unread_path(shown: &str, name: &str) -> Text {
     text!(
         shown,
-        " holds a #[path] attribute this check cannot resolve, so it reads no mount of the ",
-        role,
-        " ",
+        " holds a #[path] attribute this check cannot resolve, so it reads no mount of the keeper ",
         name
     )
 }
@@ -2701,9 +2810,6 @@ fn failover_line(attributes: &[String]) -> Option<&'static str> {
 
 const OTHER_FILE: &str = " without one #[path] this check resolves to the keeper's file";
 
-/// The role of a file whose `unit_test!` keeps its tests in the library's target.
-const KEEPER: &str = "keeper";
-
 /// `path_mount` checks the keeper's `mod` item when `file` has a nonstandard module path. It
 /// returns `beside`'s judgment of the item's other attributes where exactly one attribute is a
 /// `#[path]` attribute and `line.paths` contains exactly one entry, `Some(path)`, with `path`
@@ -2756,8 +2862,8 @@ fn chain(tree: &Tree, module: &str, file: &str, parents: &mut Parents) -> Result
         end += name.len() + usize::from(depth > 0);
         let reached = &module[..end];
         let shown = || format!("{}{}", tree.shown, parent.display());
-        let keeper = |words: &str| declares(tree.role, &shown(), name, words);
-        let absent = || holds_no_line(tree.role, &shown(), name);
+        let keeper = |words: &str| declares_keeper(&shown(), name, words);
+        let absent = || holds_no_line(&shown(), name);
         let items = cached(tree.directory, &parent, parents)?;
         let gated = inline.is_empty() && items.inner_gate;
         let mut lines = &items.lines[..];
@@ -2783,11 +2889,9 @@ fn chain(tree: &Tree, module: &str, file: &str, parents: &mut Parents) -> Result
                 return Ok(Mount::Declared(failed.or(Some(renamed))));
             }
             Declaration::Unread => {
-                return Ok(Mount::Declared(failed.or(Some(unread_path(
-                    tree.role,
-                    &shown(),
-                    name,
-                )))));
+                return Ok(Mount::Declared(
+                    failed.or(Some(unread_path(&shown(), name))),
+                ));
             }
             Declaration::Several => {
                 let several = keeper(" in several mod lines");
@@ -2970,9 +3074,9 @@ fn path_mounted(
     for file in unreached {
         let name = stem(&file).rsplit('/').next().unwrap_or_default();
         let problem = if let Some((parent, words)) = loads.files.get(&file) {
-            declares(KEEPER, &format!("{NET}{parent}"), name, words)
+            declares_keeper(&format!("{NET}{parent}"), name, words)
         } else if let Some(parent) = &loads.unread {
-            unread_path(KEEPER, &format!("{NET}{parent}"), name)
+            unread_path(&format!("{NET}{parent}"), name)
         } else {
             let mut call: Option<(&String, &String)> = None;
             for (scope, holder, called, listed) in &loads.calls {
@@ -3021,8 +3125,58 @@ fn path_mounted(
 }
 
 impl Split {
-    /// `prefixes` gives the split's module and its kept and returned name prefixes as the rule
-    /// of [`TestPrefixes`] reads them.
+    fn directory(&self) -> String {
+        self.module.replace("::", "/")
+    }
+
+    fn below(&self, outer: &Split) -> Option<String> {
+        let rest = self.module.strip_prefix(outer.module)?;
+        Some(rest.strip_prefix("::")?.replace("::", "/"))
+    }
+
+    fn holds(&self, outer: &Split, file: &str) -> bool {
+        self.below(outer)
+            .is_some_and(|below| Path::new(file).starts_with(below))
+    }
+
+    fn mount(&self, outer: &Split, top: &Path) -> Result<Option<Text>, Error> {
+        let shown = format!("crates/kestrike/src/{}/", outer.directory());
+        let Some(module) = self.below(outer) else {
+            return Ok(Some(text!(
+                "the tree ",
+                self.module,
+                " stands outside ",
+                outer.module
+            )));
+        };
+        let directory = top.join("crates/kestrike/src").join(outer.directory());
+        let file = format!("{module}/mod.rs");
+        let bare = |attributes: &[String]| match attributes {
+            [] => None,
+            _ => Some(UNREAD_LINE),
+        };
+        let tree = Tree {
+            directory: &directory,
+            shown: &shown,
+            above: &failover_line,
+            own: &net_line,
+            beside: &bare,
+        };
+        let problem = match chain(&tree, &module, &file, &mut Parents::new())? {
+            Mount::Absent(problem) => Some(problem),
+            Mount::Declared(problem) => problem,
+        };
+        Ok(problem.map(|problem| {
+            text!(
+                "the tree ",
+                shown,
+                file,
+                " has no mount this check reads: ",
+                problem
+            )
+        }))
+    }
+
     fn prefixes(&self) -> TestPrefixes {
         TestPrefixes {
             module: text!(self.module, "::"),
@@ -3031,12 +3185,7 @@ impl Split {
                 .iter()
                 .map(|(_, prefix)| Text::from(*prefix))
                 .collect(),
-            returned: self
-                .returners
-                .iter()
-                .flat_map(|returner| returner.modules)
-                .map(|prefix| Text::from(*prefix))
-                .collect(),
+            commands: self.commands,
         }
     }
 
@@ -3071,7 +3220,7 @@ impl Split {
         prefix: &str,
         parents: &mut Parents,
     ) -> Result<Option<Text>, Error> {
-        let shown = format!("crates/kestrike/src/{}/", self.module);
+        let shown = format!("crates/kestrike/src/{}/", self.directory());
         let counted = self.counted(file);
         let whole = format!("{}::{}::", self.module, listed_path(file));
         let inside = prefix != whole;
@@ -3081,7 +3230,7 @@ impl Split {
             Build::Loom => (&LOOM_LINES, &ORDINARY_LINES),
         };
         let own = |attributes: &[String]| match attributes {
-            [] if inside => None,
+            [] if inside || self.commands => None,
             [one] if reads.contains(&one.as_str()) => None,
             [one] if other.contains(&one.as_str()) => Some(other_build(counted)),
             _ => Some(UNREAD_LINE),
@@ -3098,7 +3247,6 @@ impl Split {
         let tree = Tree {
             directory,
             shown: &shown,
-            role: KEEPER,
             above: &failover_line,
             own: &own,
             beside: &beside,
@@ -3127,152 +3275,40 @@ impl Split {
         }))
     }
 
-    /// `returns` reads one returner of the split, whose `unit_test!` definitions in its file are
-    /// `items`, as the check reads the root of `net`: the file holds one `unit_test!` at its top
-    /// level in the ordinary build, which hands its tests to the split's target and stands behind
-    /// no test, and the modules it returns are the ones its top level declares below that
-    /// definition. `returns` gives a problem for a returner that stands below no keeper, for each
-    /// of those refusals, for a macro call or a test at the file's top level below the definition,
-    /// for a mount this check does not read, for a `mod` item below the definition in a form the
-    /// check does not read or of a name that also stands above it, for a returned module the
-    /// returner's list lacks and for a listed module the source does not declare there. The
-    /// returner's file is a module's `mod.rs` or `<module>.rs`, and the files of the modules it
-    /// returns stand in that module's directory. `unread` holds the keepers whose own mount the
-    /// check refused: a returner below one of them is mounted through the same links, so the
-    /// keeper's problem stands for both.
-    fn returns(
-        &self,
-        directory: &Path,
-        returner: &Returner,
-        items: &[UnitTest],
-        unread: &[&str],
-        parents: &mut Parents,
-    ) -> Result<Vec<Text>, Error> {
-        let shown = format!("crates/kestrike/src/{}/{}", self.module, returner.file);
-        let own = format!("{}::{}::", self.module, listed_path(returner.file));
-        let mut problems = Vec::new();
-        let keeper = self.library.iter().find(|(_, kept)| own.starts_with(kept));
-        if keeper.is_none() {
-            problems.push(text!(
-                "the returner ",
-                shown,
-                " stands below no keeper of ",
-                self.module
-            ));
-        }
-        let definition = match root_marker(&shown, items) {
-            Ok(definition) => definition,
-            Err(problem) => {
-                problems.push(problem);
-                return Ok(problems);
-            }
-        };
-        let target = format!("{}_test", self.target);
-        problems.extend(root_refusals(&shown, definition, &target, true));
-        let path = directory.join(returner.file);
-        let text = rust_source(&path)?;
-        let tokens = tokens_of(&path, &text)?;
-        problems.extend(calls_below(&shown, &text, &tokens, definition));
-        problems.extend(tests_below(&shown, &text, &tokens, definition, self.target));
-        if !keeper.is_some_and(|(file, _)| unread.contains(file)) {
-            let root = format!("crates/kestrike/src/{}/", self.module);
-            let tree = Tree {
-                directory,
-                shown: &root,
-                role: "returner",
-                above: &failover_line,
-                own: &net_line,
-                beside: &failover_line,
-            };
-            let unmounted = match chain(&tree, stem(returner.file), returner.file, parents)? {
-                Mount::Absent(problem) => Some(problem),
-                Mount::Declared(problem) => problem,
-            };
-            problems.extend(unmounted.map(|problem| {
-                text!(
-                    "the returner ",
-                    shown,
-                    " has no mount this check reads: ",
-                    problem
-                )
-            }));
-        }
-        let (above, below) = sides(&path, &text, &tokens, definition)?;
-        let beside = directory.join(stem(returner.file));
-        let mut found = BTreeSet::new();
-        for line in &below {
-            let module = text!(shown, " declares the module ", line.name);
-            if !read_line(&beside, line)? {
-                problems.push(text!(module, " below its unit_test!", UNREAD_LINE));
-            } else if above.iter().any(|other| other.name == line.name) {
-                problems.push(text!(module, " both above and below its unit_test!"));
-            } else {
-                found.insert(format!("{own}{}::", line.name));
-            }
-        }
-        for prefix in &found {
-            if !returner.modules.contains(&prefix.as_str()) {
-                problems.push(text!(
-                    "the returner ",
-                    shown,
-                    " returns the module ",
-                    prefix,
-                    ", which the check's list of its modules lacks"
-                ));
-            }
-        }
-        for prefix in returner.modules {
-            if !found.contains(*prefix) {
-                problems.push(text!(
-                    "the check's list of the returner ",
-                    shown,
-                    " names the module ",
-                    *prefix,
-                    ", which the source does not declare below its unit_test!"
-                ));
-            }
-        }
-        Ok(problems)
-    }
-
     /// - `mod.rs` passes its tests to the dedicated target's macro and places its `unit_test!`
     ///   before all module declarations.
-    /// - The files that define their own `unit_test!` are the files in `library` and the
-    ///   `returners`, and each returner passes [`Split::returns`].
     /// - Each module test in `named`, the names a lane selects in the library target, starts with a
-    ///   `library` prefix and with no prefix a returner returns.
+    ///   `library` prefix.
     /// - Each `library` prefix starts a test in `named` that the library target builds.
-    /// - The workspace job's records cite a test whose name the routing gives to the dedicated
-    ///   target, and the target's `tests` in the committed inventory list every such cited test.
-    ///   A cited test that a required target of another ordinary crate lists takes no part.
     fn routing(
         &self,
         loaded: &Loaded,
         named: &BTreeSet<Text>,
         loom: &BTreeSet<Text>,
     ) -> Result<Result<Routing, Text>, Error> {
-        let directory = loaded.top.join("crates/kestrike/src").join(self.module);
+        let directory = loaded
+            .top
+            .join("crates/kestrike/src")
+            .join(self.directory());
         let root = directory.join("mod.rs");
         let text = rust_source(&root)?;
         let definitions = unit_tests(&root, &text)?;
         let (module, target) = (self.module, self.target);
-        let shown_root = format!("crates/kestrike/src/{module}/mod.rs");
+        let shown_root = format!("crates/kestrike/src/{}/mod.rs", self.directory());
         let marker = match root_marker(&shown_root, &definitions) {
             Ok(marker) => marker,
             Err(problem) => return Ok(Err(problem)),
         };
         let mut problems = root_refusals(&shown_root, marker, &format!("{target}_test"), false);
-        let (returning, own): (Vec<_>, Vec<_>) = own_unit_tests(&directory, |_| Ok(true))?
-            .into_iter()
-            .partition(|(file, _)| self.returners.iter().any(|listed| listed.file == file));
+        let own = own_unit_tests(&directory, |file| {
+            Ok(!self.inner.iter().any(|tree| tree.holds(self, file)))
+        })?;
         let mut parents = Parents::new();
-        let mut unread = Vec::new();
         for (file, prefix) in self.library {
             if own.iter().any(|(held, _)| held == file)
                 && let Some(problem) = self.chained(&directory, file, prefix, &mut parents)?
             {
                 problems.push(problem);
-                unread.push(*file);
             }
         }
         let files: Vec<&str> = own.iter().map(|(file, _)| file.as_str()).collect();
@@ -3288,7 +3324,7 @@ impl Split {
             ));
         }
         for (file, items) in &own {
-            let shown = format!("crates/kestrike/src/{module}/{file}");
+            let shown = format!("crates/kestrike/src/{}/{file}", self.directory());
             let of_file = |words: &str| misplaced(&shown, words);
             let [item] = &items[..] else {
                 problems.push(of_file(SEVERAL));
@@ -3307,11 +3343,17 @@ impl Split {
                 .as_ref()
                 .is_none_or(|name| *prefix == format!("{module}::{own}::{name}::"));
             let counted = self.counted(file);
-            problems.extend(
+            let refusals = if self.commands {
+                command_refusals(item)
+            } else {
                 keeper_refusals(item, placed, counted)
-                    .into_iter()
-                    .map(of_file),
-            );
+            };
+            problems.extend(refusals.into_iter().map(of_file));
+            if self.commands
+                && let Some(words) = module_below(&directory.join(file), item.start)?
+            {
+                problems.push(of_file(words));
+            }
             if counted == Build::Loom {
                 let prefix = Text::from(*prefix);
                 for test in named
@@ -3327,13 +3369,6 @@ impl Split {
                     ));
                 }
             }
-        }
-        for returner in self.returners {
-            let items = returning
-                .iter()
-                .find(|(file, _)| file == returner.file)
-                .map_or(&[][..], |(_, items)| &items[..]);
-            problems.extend(self.returns(&directory, returner, items, &unread, &mut parents)?);
         }
         let mut routing = Routing {
             problems,
@@ -3378,13 +3413,6 @@ impl Split {
             .iter()
             .filter(|test| routing.builds(test))
             .collect();
-        if moved.is_empty() {
-            problems.push(text!(
-                "no test of ",
-                self.held(),
-                " is cited by a record of the workspace job"
-            ));
-        }
         let listed: BTreeSet<&Text> = routing.declared.iter().collect();
         for test in moved.iter().filter(|test| !listed.contains(*test)) {
             problems.push(text!(
@@ -3421,35 +3449,6 @@ fn calls_below(shown: &str, text: &str, tokens: &Tokens, definition: &UnitTest) 
         }
     }
     problems
-}
-
-/// `tests_below` returns a problem where the top level of `text` holds, below `definition`, an item
-/// under an attribute that [`installs_test`] reads as a test's. Such a test takes the returner's
-/// `unit_test!` and builds in `target`, while its name stands under none of the modules the
-/// returner returns, so the check would count it as the keeper's.
-fn tests_below(
-    shown: &str,
-    text: &str,
-    tokens: &Tokens,
-    definition: &UnitTest,
-    target: &str,
-) -> Option<Text> {
-    let top = siblings(tokens, None);
-    let installs = |place: usize| {
-        let (_, entry) = top[place];
-        entry.range().start > definition.start
-            && word(text, entry) == "#"
-            && bracketed(&top, place + 1, Bracket::Square)
-                .is_some_and(|group| installs_test(tokens, text, &siblings(tokens, Some(group))))
-    };
-    (0..top.len()).any(installs).then(|| {
-        text!(
-            shown,
-            " holds a test below its unit_test!, which builds in ",
-            target,
-            " under no module the returner returns"
-        )
-    })
 }
 
 /// `sides` returns the `mod` items of the top level of the file at `path`, those above `definition`
@@ -3532,7 +3531,6 @@ fn net_library(top: &Path) -> Result<Result<NetLibrary, Text>, Error> {
     let tree = Tree {
         directory: &directory,
         shown: NET,
-        role: KEEPER,
         above: &net_line,
         own: &net_line,
         beside: &net_line,
@@ -3705,29 +3703,78 @@ fn loom_named(loaded: &Loaded) -> BTreeSet<Text> {
 }
 
 fn failover_unit_cited(loaded: &Loaded) -> Result<Vec<Text>, Error> {
-    let named = library_named(loaded);
+    let named = library_placed(loaded)?.named;
     let routing = match FAILOVER.routing(loaded, &named, &loom_named(loaded))? {
         Ok(routing) => routing,
         Err(problem) => return Ok(vec![problem]),
     };
     let host = HOST.prefixes();
+    let tree = std::slice::from_ref(&routing);
+    let uncited: Vec<Text> = uncited(&FAILOVER.held(), tree).into_iter().collect();
+    let entry = entry_problems(FAILOVER.target, &routing, |test| {
+        routing.builds(test) || host.builds(test)
+    });
+    let bound = bound_rows(loaded, FAILOVER.target, tree);
+    let listed = library_lists(loaded, FAILOVER.target, tree);
+    Ok([routing.problems, uncited, entry, bound, listed].concat())
+}
+
+fn routed(
+    loaded: &Loaded,
+    trees: &[&Split],
+    named: &BTreeSet<Text>,
+) -> Result<(Vec<Text>, Vec<Routing>), Error> {
+    let loom = loom_named(loaded);
+    let mut problems = Vec::new();
+    let mut routings = Vec::new();
+    for tree in trees {
+        match tree.routing(loaded, named, &loom)? {
+            Ok(mut routing) => {
+                problems.append(&mut routing.problems);
+                routings.push(routing);
+            }
+            Err(problem) => problems.push(problem),
+        }
+    }
+    Ok((problems, routings))
+}
+
+fn uncited(target: &str, routings: &[Routing]) -> Option<Text> {
+    let cited = routings.iter().any(|routing| {
+        routing
+            .cited
+            .iter()
+            .any(|test| routings.iter().any(|tree| tree.builds(test)))
+    });
+    (!cited).then(|| {
+        text!(
+            "no test of ",
+            target,
+            " is cited by a record of the workspace job"
+        )
+    })
+}
+
+fn entry_problems(target: &str, routing: &Routing, builds: impl Fn(&Text) -> bool) -> Vec<Text> {
     let mut problems = Vec::new();
     for test in &routing.declared {
-        if !routing.builds(test) && !host.builds(test) {
+        if !builds(test) {
             problems.push(text!(
-                "failover_unit's tests in scripts/test-inventory.json name ",
+                target,
+                "'s tests in scripts/test-inventory.json name ",
                 test,
                 ", which the target does not build"
             ));
         } else if !routing.cited.contains(test) {
             problems.push(text!(
-                "failover_unit's tests in scripts/test-inventory.json hold ",
+                target,
+                "'s tests in scripts/test-inventory.json hold ",
                 test,
                 ", which no record of the workspace job cites"
             ));
         }
     }
-    Ok([routing.problems, problems].concat())
+    problems
 }
 
 /// [`Split::routing`] holds `host`, the second tree of `failover_unit`, to that target as it holds
@@ -3745,9 +3792,11 @@ fn host_cited(loaded: &Loaded) -> Result<Vec<Text>, Error> {
         Ok(routing) => routing,
         Err(problem) => return Ok(vec![problem]),
     };
-    let bound = bound_rows(loaded, &routing, HOST.target);
-    let listed = library_lists(loaded, &routing, HOST.target);
-    Ok([routing.problems, bound, listed].concat())
+    let tree = std::slice::from_ref(&routing);
+    let uncited: Vec<Text> = uncited(&HOST.held(), tree).into_iter().collect();
+    let bound = bound_rows(loaded, HOST.target, tree);
+    let listed = library_lists(loaded, HOST.target, tree);
+    Ok([routing.problems, uncited, bound, listed].concat())
 }
 
 const HARDWARE_PROFILES: &str = "scripts/hardware-profiles.json";
@@ -4265,12 +4314,15 @@ fn library_placed(loaded: &Loaded) -> Result<Placed, Error> {
     })
 }
 
-/// `bound_rows` returns a problem for each registry row outside `ordinary` that binds to the
-/// library's target a test `target` builds by `routing`.
-fn bound_rows(loaded: &Loaded, routing: &Routing, target: &str) -> Vec<Text> {
+/// `bound_rows` reports each registry row outside `ordinary` that binds a test to `kestrike` when
+/// any routing in `routings` builds the test.
+fn bound_rows(loaded: &Loaded, target: &str, routings: &[Routing]) -> Vec<Text> {
     let mut problems = Vec::new();
     for key in loaded.registry.rows().iter().map(|row| row.key()) {
-        if key.cfg != "ordinary" && key.target == "kestrike" && routing.builds(&key.id) {
+        if key.cfg != "ordinary"
+            && key.target == "kestrike"
+            && routings.iter().any(|routing| routing.builds(&key.id))
+        {
             problems.push(text!(
                 "the registry's ",
                 key.cfg,
@@ -4285,10 +4337,9 @@ fn bound_rows(loaded: &Loaded, routing: &Routing, target: &str) -> Vec<Text> {
     problems
 }
 
-/// `library_lists` returns a problem for each name of the library's `tests` and `modules` in the
-/// committed inventory, and of the library's `tests` in the declared `asan` entry, that `target`
-/// builds by `routing`.
-fn library_lists(loaded: &Loaded, routing: &Routing, target: &str) -> Vec<Text> {
+/// `library_lists` reports each name of the library's `tests`, `modules` and ASan `tests` when any
+/// routing in `routings` builds the name.
+fn library_lists(loaded: &Loaded, target: &str, routings: &[Routing]) -> Vec<Text> {
     let library = [
         (
             "the library's tests",
@@ -4312,9 +4363,10 @@ fn library_lists(loaded: &Loaded, routing: &Routing, target: &str) -> Vec<Text> 
         };
         for name in text_list(at(holder, path)) {
             let moved = if path.last() == Some(&"modules") {
-                routing.library_lacks(&name)
+                routings.iter().any(|routing| routing.library_lacks(&name))
             } else {
-                routing.builds(&text!(name, "::"))
+                let below = text!(name, "::");
+                routings.iter().any(|routing| routing.builds(&below))
             };
             if moved {
                 problems.push(text!(
@@ -4356,7 +4408,7 @@ fn storage_unit_cited(loaded: &Loaded) -> Result<Vec<Text>, Error> {
         Ok(routing) => routing,
         Err(problem) => return Ok(vec![problem]),
     };
-    let mut problems = bound_rows(loaded, &routing, STORAGE.target);
+    let mut problems = bound_rows(loaded, "storage_unit", std::slice::from_ref(&routing));
     let entry = [
         "ordinary",
         "kestrike",
@@ -4389,8 +4441,139 @@ fn storage_unit_cited(loaded: &Loaded) -> Result<Vec<Text>, Error> {
             "storage_unit's tests in scripts/test-inventory.json hold no test beside the ones a record of the workspace job cites",
         ));
     }
-    problems.extend(library_lists(loaded, &routing, STORAGE.target));
-    Ok([routing.problems, shapes, problems].concat())
+    problems.extend(library_lists(
+        loaded,
+        "storage_unit",
+        std::slice::from_ref(&routing),
+    ));
+    let uncited = uncited("storage_unit", std::slice::from_ref(&routing));
+    let uncited: Vec<Text> = uncited.into_iter().collect();
+    Ok([routing.problems, uncited, shapes, problems].concat())
+}
+
+fn cell_unit_cited(loaded: &Loaded) -> Result<Vec<Text>, Error> {
+    let inventory = &loaded.committed;
+    let named = library_placed(loaded)?.named;
+    let mut problems = Vec::new();
+    for tree in CELL_UNIT {
+        problems.extend(tree.mount(&STORAGE, loaded.top)?);
+    }
+    let (found, routings) = routed(loaded, &CELL_UNIT, &named)?;
+    problems.extend(found);
+    let [first, ..] = &routings[..] else {
+        return Ok(problems);
+    };
+    if routings.len() != CELL_UNIT.len() {
+        return Ok(problems);
+    }
+    problems.extend(uncited("cell_unit", &routings));
+    problems.extend(entry_problems("cell_unit", first, |test| {
+        routings.iter().any(|routing| routing.builds(test))
+    }));
+    problems.extend(twin_problems(loaded));
+    let entry = ["ordinary", "kestrike", "required", "cell_unit", "modules"];
+    let modules = text_list(at(inventory, &entry));
+    let witnesses: Vec<&str> = CELL_UNIT.iter().map(|tree| tree.module).collect();
+    if modules != witnesses {
+        problems.push(text!(
+            "cell_unit's modules in scripts/test-inventory.json are ",
+            list_repr(&modules),
+            ", not ",
+            list_repr(&witnesses)
+        ));
+    }
+    problems.extend(bound_rows(loaded, "cell_unit", &routings));
+    problems.extend(library_lists(loaded, "cell_unit", &routings));
+    Ok(problems)
+}
+
+/// `LAID` lists the directories below `crates/kestrike/src` whose files are laid over the tree of the start
+/// commit, where the baseline executor of the device kind `io2` is built.
+const LAID: [&str; 2] = [
+    "storage/device/spdk/hardware_tests/io2",
+    "storage/device/spdk/hardware_tests/io2_journal",
+];
+
+/// `LATER_ROOTS` names the root macros that [`laid_roots`] reports in a laid file.
+const LATER_ROOTS: [&str; 2] = ["cell_unit_test", "command_unit_test"];
+
+/// `laid_roots` reports each Rust file below a directory of [`LAID`] that holds a name of [`LATER_ROOTS`]
+/// as an identifier token. A laid file compiles over the start commit's tree with the root macros that
+/// tree defines.
+fn laid_roots(loaded: &Loaded) -> Result<Vec<Text>, Error> {
+    let source = loaded.top.join("crates/kestrike/src");
+    let mut files = Vec::new();
+    let mut pending: Vec<PathBuf> = LAID.iter().map(|laid| source.join(laid)).collect();
+    while let Some(directory) = pending.pop() {
+        for (path, kind) in listed(&directory)? {
+            if kind.is_dir() {
+                pending.push(path);
+            } else if rust_file(&path) {
+                files.push(path);
+            }
+        }
+    }
+    files.sort();
+    let mut problems = Vec::new();
+    for path in files {
+        let text = rust_source(&path)?;
+        if !LATER_ROOTS.iter().any(|name| text.contains(name)) {
+            continue;
+        }
+        let tokens = tokens_of(&path, &text)?;
+        let shown = path.strip_prefix(loaded.top).unwrap_or(&path);
+        for name in LATER_ROOTS {
+            let named = tokens.entries().iter().any(|entry| {
+                matches!(entry.kind(), Token::Ident { .. }) && unraw(word(&text, entry)) == name
+            });
+            if named {
+                problems.push(text!(
+                    shown.display().to_string(),
+                    " names ",
+                    name,
+                    "!, which the start tree its module is laid over does not define"
+                ));
+            }
+        }
+    }
+    Ok(problems)
+}
+
+fn cell_command(id: &str) -> bool {
+    CELL_UNIT
+        .iter()
+        .flat_map(|tree| tree.library)
+        .any(|(_, prefix)| direct(id, prefix))
+}
+
+fn twin_problems(loaded: &Loaded) -> Vec<Text> {
+    let commands = |target: &str| -> BTreeSet<(String, Option<String>, Cause)> {
+        rows(loaded)
+            .into_iter()
+            .filter(|(cfg, held, id, _)| cfg == "ordinary" && held == target && cell_command(id))
+            .map(|(cfg, held, id, cause)| {
+                let class = row_field(loaded, &cfg, &held, &id, "class");
+                (id, class.as_ref().and_then(string), Cause::of(cause))
+            })
+            .collect()
+    };
+    let (library, target) = (commands("kestrike"), commands("cell_unit"));
+    let mut problems = Vec::new();
+    for (id, ..) in library.difference(&target) {
+        problems.push(text!(
+            "the registry's ordinary row of ",
+            id,
+            " in kestrike has no row of its class and cause in cell_unit"
+        ));
+    }
+    for (id, ..) in target.difference(&library) {
+        problems.push(text!(
+            "the registry's ordinary row of ",
+            id,
+            " in cell_unit has no row of its class and cause in kestrike"
+        ));
+    }
+    problems
 }
 
 fn plant_targets(loaded: &Loaded) -> Result<Vec<Text>, Error> {
@@ -4398,7 +4581,10 @@ fn plant_targets(loaded: &Loaded) -> Result<Vec<Text>, Error> {
         Ok(library) => library.kept,
         Err(problem) => return Ok(vec![problem]),
     };
-    let splits = [&FAILOVER, &HOST, &STORAGE].map(|split| (split.target, split.prefixes()));
+    let splits: Vec<_> = (CELL_UNIT.iter().copied())
+        .chain([&FAILOVER, &HOST, &STORAGE])
+        .map(|split| (split.target, split.prefixes()))
+        .collect();
     let builds_in = |proof: &str| -> Option<&'static str> {
         let name = Text::from(proof);
         if let Some((target, _)) = splits.iter().find(|(_, prefixes)| prefixes.builds(&name)) {

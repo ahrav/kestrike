@@ -613,8 +613,12 @@ bash scripts/tool.sh reproduce-test --package kestrike --target lib --test PROOF
 their own `unit_test!`, those of `host` in `failover_unit` too, with no such
 module, those of `storage` in `storage_unit`, but for those of
 the 35 modules a lane names in the library's target, which define their own,
-less the test files that the measurement cell's `mod.rs` hands back to
-`storage_unit`,
+those of the trees `batch`, `cell` and `gated` below
+`storage/device/spdk/hardware_tests/` in `cell_unit`, but for the ignored
+commands that stand directly in the modules of those trees that define
+their own (a module declared above such a module's `unit_test!`, as
+`cell::binding::kinds::tests` and `cell::measure::recovery_tests` are,
+builds in `cell_unit`),
 and those of `net` in `net_unit`, but for the modules
 `net/mod.rs` declares above its `unit_test!` and those of `client` and
 `owner`, which define their own and keep their tests in the library's
@@ -1133,23 +1137,31 @@ The unit tests of `storage` build in a fourth unit-test target,
 `unit_test!`: the SPDK hardware tests with the measurement cell and
 `warm_cycle`, and the modules whose tests a lane, a record or the
 inventory's `loom` entries name in the library's target, which
-`STORAGE_LIBRARY` of `crates/kestrike-tools/src/selector/check.rs` lists.
-Test files of the measurement cell build in `storage_unit` as
-well: the cell's `mod.rs` declares them below a `unit_test!` of its own,
-which hands their tests back to that target, and `STORAGE_RETURNERS` of
-the same file lists them. After a change
+`STORAGE_LIBRARY` of `crates/kestrike-tools/src/selector/check.rs` lists. After a change
 under `crates/kestrike/src/storage/`, run
 `cargo test -p kestrike --test storage_unit -- storage::` and then
 `cargo test -p kestrike --lib -- storage::` as two commands. A frame of a
 test of `storage_unit` reads `storage_unit::storage::`. The workspace lane
 builds the target in its step `build-storage`, with a deadline of 11
-minutes, 1.65 times the 399 s the step took in the lane's frame on
-2026-12-18, with the cell's thirteen test files in the target; the
+minutes, twice the 325 s the step took behind the steps ahead of it; the
 lane's deadlines sum to 298 minutes in the workflow's 303-minute step. In
 the cycle that made the move, on an aarch64 host in a cgroup of 12 GiB with
 no swap and four CPUs, on two Cargo jobs, the library's test compiler read
 9,673 MiB behind the move, against 12,014 MiB before it, and
 `storage_unit`'s 7,689 MiB.
+
+The unit tests of three trees below the SPDK hardware tests, `batch`, `cell` and
+`gated`, build in a fifth unit-test target,
+`cell_unit`, and those of `host` build in `failover_unit`. After a change
+under one of the three trees, run
+`cargo test -p kestrike --test cell_unit -- storage::device::spdk::hardware_tests::`;
+after a change under `crates/kestrike/src/host/`, run
+`cargo test -p kestrike --test failover_unit -- host::`. A frame of a test
+of `cell_unit` reads `cell_unit::storage::`. The 22 ignored commands of
+those trees build in both the library's test executable, which a cell and
+its recipe run, and `cell_unit`, where the trees' cases start them in a
+child of their own executable. The workspace lane builds the target in its
+step `build-cell`, with a deadline of 11 minutes.
 
 After a change to `KNOWN` or to a history a row pins, also run the
 protocol contract case. It compiles only under its own cfg, so build it in
