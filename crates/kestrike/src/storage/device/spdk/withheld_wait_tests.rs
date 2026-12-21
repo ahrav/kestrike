@@ -1,6 +1,6 @@
 //! A standby's wait over the controller its caller's stage attached with the medium withheld: the host's
-//! standby branch, its takeover and the bring-up, over the scripted native layer and the state directory of
-//! `withheld_tests`.
+//! standby branch, its takeover, the bring-up, a serving turn and the stop, over the scripted native layer and
+//! the state directory of `withheld_tests`.
 //!
 //! Each case stages a controller as the owner's stage does (the withheld attach, the registration's map and
 //! verify, the stage's check) and leaves the handle in a place of its own, which stands for the stage's. It then
@@ -35,6 +35,7 @@ use crate::failover::report::RecoveryStatus;
 use crate::failover::restart::LocalSource;
 use crate::failover::restart::tests as restart_tests;
 use crate::failover::retire::Target;
+use crate::failover::serving::State;
 use crate::failover::takeover::tests as takeover_tests;
 use crate::host::duties::STATUS_US;
 use crate::host::fencer::Release;
@@ -43,16 +44,18 @@ use crate::host::inputs::Inputs;
 use crate::host::link::{Inbound, Link};
 use crate::host::recover::{Ended, Tenure};
 use crate::host::serve::tests::{Wire, attachment, endpoint};
-use crate::host::serve::{Handover, bring_up, teardown};
+use crate::host::serve::{Handover, bring_up, teardown, turn};
 use crate::host::{Exit, HostGate, Rerun};
 use crate::native::{ArenaRegistration, registration_tests};
+use crate::net::ownership::{ActivatedEpoch, ShardGeneration};
+use crate::net::{Datagrams, Owner};
 use crate::storage::gate_fixture::{Ticking, ZeroClock, bounds_of, encode_report, limits};
 use crate::storage::owner_fixture::{TestPlatform, hardware_storage_on};
 use crate::storage::store::sim::{MemLog, Recorder, Request, Shared};
 use crate::storage::store::{Client, Item, Key, Outcome, Store, Unavailable, Write};
 use crate::storage::store_tests::shard;
 use crate::storage::volume_fixture::{BUFFER, pools_maintained};
-use crate::storage::{Disk, EngineBudget};
+use crate::storage::{Disk, EngineBudget, Platform, Readiness};
 
 /// The driver of the staged controller, over the scripted native layer and the rig's owner lock.
 type Staged<'r> = SpdkDisk<'r, Scripted>;
@@ -425,6 +428,17 @@ fn staged<'r>(
     RefCell::new(Some(rig.checked(registration)))
 }
 
+/// One reading of an owner's service: its readiness, its authority's state and session, and whether its
+/// authority report holds neither a read refusal nor a GET withhold. The reading sends the owner no request and
+/// admits nothing.
+fn service<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
+    owner: &Owner<'_, 'a, '_, P, D, T>,
+) -> (Readiness, State, (ShardGeneration, ActivatedEpoch), bool) {
+    let authority = owner.authority_report();
+    let open = authority.refusal.is_none() && !authority.withheld;
+    (owner.readiness(), authority.state, authority.tenure, open)
+}
+
 /// The joined long wait. The staged handle stands in the stage's place through five idle view periods, and at
 /// each no entry that names the staged controller has joined the native layer's call log, its submit log or
 /// its reservation log since the stage's check, which itself put no submit on the I/O queue: the wait sent the
@@ -432,27 +446,44 @@ fn staged<'r>(
 /// takeover. Its compare-and-swap is acknowledged first: inside the connect the store already holds this host
 /// as owner at `E + 1`, and no entry has yet named the controller. The connect installs once, by one Set
 /// Features of the state directory's identifier on the one attachment, and the takeover fences: the table,
-/// the preempt of the predecessor's key, the table. `E` rose once, by that one write.
+/// the preempt and abort of the predecessor's key, the table. `E` rose once, by that one write.
 ///
-/// The tenure then reaches the medium at `E + 1` in this process, on the staged handle and by production
-/// functions alone: its session is the record's `(g, 2(E + 1))`, and `host::serve::bring_up` attaches a volume
-/// over the driver and polls the owner, turn by turn, to `Serving` at that session. The volume's gate passes
-/// with no gate command, on the capability the takeover's own second Report minted behind its preempt: the
-/// reservation log behind the fence holds no Register and no Acquire, only the Reports by which the serving
-/// machine renews its window. Those polls send the medium's first read and first write, which name the
-/// namespace the install looked up on the controller the stage's calls named, on the queue the fence used;
-/// the first write is the tenure's RESET root, and the bytes it carried hold the session. From the install to
-/// the stop every submit stands under
-/// those handles, with one connect and one bump in the store. The case mints no capability, ticks no volume
-/// and opens no medium itself, and it sends the owner no request: what an owner answers a client over a
-/// volume is held by the host module's takeover cases over their own doubles.
+/// The tenure then opens and serves one turn at `E + 1` in this process, on the staged handle and by
+/// production functions alone, with the volume's test pass of its gate switched off. Its session is the
+/// record's `(g, 2(E + 1))`. `host::serve::bring_up` attaches a volume over the driver and polls the owner,
+/// turn by turn, until it reads `Live`, its authority `Serving` at that session with neither a read refusal
+/// nor a GET withhold in its report. The volume's gate passes with no gate command, on the capability the
+/// takeover's own second Report minted behind its preempt: the reservation log behind the fence holds no
+/// Register and no Acquire, and the first submit behind the fence is the volume's own Report, which opens
+/// its window. The record names no checkpoint and the scripted medium holds no root, so the open is the cold
+/// one over a medium the bring-up formats. The owner's polls send the medium's first read and first write,
+/// which name the namespace the install looked up on the controller the stage's calls named, on the queue
+/// the fence used; the first write is a RESET root of that format, and the bytes it carried hold the session.
+/// One `host::serve::turn` with the stop clear, at the clock's next reading, then ends no tenure and leaves
+/// those readings as they were.
+///
+/// The tenure ends as an owner's does: the stop request, the turn that answers `Exit::Stopped`,
+/// `host::serve::teardown`, and the driver to its proven stop and its detach in the release's order. From the
+/// install to the stop every submit stands under those handles, on the one queue pair the stage's attach
+/// allocated, with one connect, one Set Features and one bump in the store, which reads `E + 1` at the open
+/// and at the stop.
+///
+/// Two inputs are the device's side, scripted ahead of the stage's attach by no setter of the driver: the
+/// namespace's 16 KiB atomic write unit and the arena's maintenance buffers of that size. The case mints no
+/// capability, ticks no volume through a test door and opens no medium itself. No client stands behind the
+/// owner's transport: the case sends the owner no request, and no GET, FILL or INVALIDATE is admitted or
+/// answered in it.
 #[test]
 fn a_standby_s_wait_sends_the_staged_controller_no_command_and_its_takeover_installs_once_behind_its_write_and_reaches_the_medium_at_the_next_tenure()
  {
     let bdf = "0000:b9:01.0";
+    // While this guard stands the volume's gate has no test pass for a driver that states neither reservation
+    // limits nor single reach: the rise passes the gate as a production build does.
+    let _gated = crate::storage::gated();
     let (mut rig, steps) = (rig(bdf), Ticking::default());
-    // The bring-up attaches a volume over the staged handle, so the arena holds the volume's maintenance
-    // buffers and the scripted namespace states the 16 KiB atomic write unit of the storage's shape.
+    // The device's side, scripted ahead of the stage's attach and by no setter of the driver: the scripted
+    // namespace states the 16 KiB atomic write unit of the storage's shape, and the arena holds the volume's
+    // maintenance buffers of that size, which the bring-up's attach of a volume over the staged handle needs.
     let buffers = (8, BUFFER);
     rig.arena = pools_maintained(TestPlatform::heap(4096), buffers, buffers, buffers, 2);
     SCRIPT.with_borrow_mut(|script| script.namespace_data.as_mut().unwrap().nawupf = 31);
@@ -513,6 +544,13 @@ fn a_standby_s_wait_sends_the_staged_controller_no_command_and_its_takeover_inst
         [(Call::Report, 0), (Call::Acquire, 2), (Call::Report, 0)],
         "the fence: the table, the preempt of the predecessor, the table"
     );
+    // The preempt and abort carries this host's key and the key the first table showed holding, the
+    // predecessor's.
+    let preempt = SCRIPT.with_borrow(|script| script.reservation_calls[1].4);
+    let keys: Vec<u8> = ([own.key, predecessor.key].iter())
+        .flat_map(|key| key.encode().to_le_bytes())
+        .collect();
+    assert_eq!(preempt.as_slice(), keys.as_slice());
     assert_eq!(committed(&records), taken());
     let writes =
         (waited.requests.iter()).filter(|request| **request == (true, Key::Shard(shard())));
@@ -521,6 +559,10 @@ fn a_standby_s_wait_sends_the_staged_controller_no_command_and_its_takeover_inst
         panic!("the takeover acquired its tenure");
     };
     let session = tenure.session();
+    assert!(
+        !tenure.opens_warm(),
+        "the record names no checkpoint, so the open is the cold one"
+    );
     let generation = restart_tests::shard_now(&records).generation;
     assert_eq!(
         (session.0, session.1.get()),
@@ -537,11 +579,11 @@ fn a_standby_s_wait_sends_the_staged_controller_no_command_and_its_takeover_inst
     let storage = hardware_storage_on(512 << 10, 3 * 16384, 64);
     let wire = Wire::new();
     let pool = wire.pool();
-    let (turn, published) = (Cell::new(0_u64), Link::default());
+    let (clock, published) = (Cell::new(0_u64), Link::default());
     let mut now = || {
-        turn.set(turn.get() + 1);
-        assert!(turn.get() < 4_000, "the bootstrap never ended");
-        turn.get() * 100
+        clock.set(clock.get() + 1);
+        assert!(clock.get() < 4_000, "the bootstrap never ended");
+        clock.get() * 100
     };
     let brought = bring_up(
         &HostGate::qualified(),
@@ -561,26 +603,42 @@ fn a_standby_s_wait_sends_the_staged_controller_no_command_and_its_takeover_inst
             sink: &mut std::io::sink(),
         },
     );
-    let owner =
+    let mut owner =
         brought.unwrap_or_else(|short| panic!("the bring-up ended short: {:?}", short.exit));
-    let authority = owner.authority_report();
+    // The open. The owner the bring-up returned reads live, and its authority serves at the session of the
+    // stored record's (g, this host, E + 1), with neither a read refusal nor a GET withhold standing in its
+    // report: a reading of the report, which admits nothing and answers nothing.
+    let live = (Readiness::Live, State::Serving, session, true);
     assert_eq!(
-        (authority.tenure, authority.state),
-        (session, crate::failover::serving::State::Serving),
-        "the owner serves at the takeover's session"
+        service(&owner),
+        live,
+        "the open: live, and serving at the takeover's session"
     );
-    assert!(!owner.readiness().initializing(), "{:?}", owner.readiness());
+    let held = restart_tests::commits(&records);
+    assert_eq!(
+        committed(&records),
+        taken(),
+        "the record reads E + 1 at the open"
+    );
     let behind = SCRIPT.with_borrow(|script| script.submits[fenced.submits..].to_vec());
     assert!(
         (behind.iter()).all(|submit| Some(submit.qpair) == queue && submit.rc == 0),
         "each submit behind the fence is on the queue the fence used, and accepted"
     );
     // The volume's gate passed on the capability of the takeover's own second Report, with no gate command:
-    // the reservation log behind the fence holds Reports alone, the serving machine's, which renew its window.
+    // the reservation log behind the fence holds no Register and no Acquire. The first submit behind the fence
+    // is the volume's own Report, whose verdict opens the window its medium commands need, and the Reports
+    // behind that one renew it.
     let renewals = reservation_calls().split_off(3);
     assert!(
         renewals.iter().all(|command| *command == (Call::Report, 0)),
         "no Register and no Acquire behind the fence: {renewals:?}"
+    );
+    assert!(
+        !renewals.is_empty()
+            && (behind.first()).is_some_and(|first| !first.write && first.count == 0),
+        "the volume's own Report is the first submit behind the fence: {:?}",
+        behind.first()
     );
     let read = behind
         .iter()
@@ -601,8 +659,9 @@ fn a_standby_s_wait_sends_the_staged_controller_no_command_and_its_takeover_inst
         [read, write].iter().all(|submit| submit.ns == namespace),
         "the first read and the first write name that controller's namespace: {read:?} {write:?}"
     );
-    // The first write is the tenure's RESET root, which carries the tenure's session as its content
-    // incarnation, little-endian: the modeled medium holds the bytes that write carried.
+    // The scripted medium held no root, so the open is the cold one, and its first write is the tenure's RESET
+    // root, which carries the tenure's session as its content incarnation, little-endian: the modeled medium
+    // holds the bytes that write carried.
     let stamp =
         crate::net::ownership::session_of(generation.get() as u32, 2 * (E + 1)).to_le_bytes();
     let written: Vec<u8> = SCRIPT.with_borrow(|script| {
@@ -616,7 +675,46 @@ fn a_standby_s_wait_sends_the_staged_controller_no_command_and_its_takeover_inst
         written.len(),
         write.lba
     );
-    let shut = teardown(&HostGate::qualified(), owner, &mut now, u64::MAX);
+    // One serving turn behind the open, with the stop clear, at the clock's next reading: the production turn
+    // polls the owner, ends no tenure and leaves the readings as they were. No request stands behind the
+    // transport, so the turn shows the owner's state; whatever it sent the device, the logs' check below holds.
+    let (gate, stop) = (HostGate::qualified(), AtomicBool::new(false));
+    let (mut recorded, mut record) = (false, std::io::sink());
+    let served = turn(
+        &gate,
+        &mut owner,
+        &stop,
+        now(),
+        &mut |_, _| None,
+        (&mut recorded, &mut record),
+    );
+    assert_eq!(
+        served, None,
+        "a serving turn with the stop clear ends no tenure"
+    );
+    assert_eq!(
+        service(&owner),
+        live,
+        "the turn left the owner live and serving at the session"
+    );
+    // The tenure ends as the tree ends an owner: the stop request, the turn that answers it, the teardown, and
+    // the driver to its proven stop and its detach in the release's order.
+    stop.store(true, Ordering::Release);
+    let stopped = turn(
+        &gate,
+        &mut owner,
+        &stop,
+        now(),
+        &mut |_, _| None,
+        (&mut recorded, &mut record),
+    );
+    assert_eq!(stopped, Some(Exit::Stopped));
+    assert_eq!(
+        (committed(&records), restart_tests::commits(&records)),
+        (taken(), held),
+        "the record reads E + 1 at the stop, and the store took no write behind the open"
+    );
+    let shut = teardown(&gate, owner, &mut now, u64::MAX);
     let crate::net::Shutdown { disk, .. } =
         shut.unwrap_or_else(|kept| panic!("the owner kept {:?}", kept.1));
     assert!(
@@ -626,18 +724,40 @@ fn a_standby_s_wait_sends_the_staged_controller_no_command_and_its_takeover_inst
     assert_eq!(disk.authority_pair(), Some(own));
     released(Handed::Driver(disk), registration);
     assert!(!attached().contains(bdf));
-    // From the install to the stop: every submit, the reservation commands among them, names that namespace
-    // on that one queue; the controller was connected once; and the store holds the one bump.
+    // From the install to the stop. Every submit, the reservation commands among them, names the namespace the
+    // install looked up on the staged controller, on one queue pair. The call log holds one allocation of a
+    // queue pair, the stage's attach's, ahead of the stage's check and on the controller the stage's calls
+    // named, one connect, and one Set Features, which carried the state directory's identifier.
     let submits = SCRIPT.with_borrow(|script| script.submits.clone());
     assert!(
         (submits.iter()).all(|submit| submit.ns == namespace && Some(submit.qpair) == queue),
         "every submit from the install to the stop stands under the staged controller's handles"
     );
-    let connects = calls()
-        .iter()
-        .filter(|call| **call == Call::Connect)
+    let (log, handles) = (calls(), SCRIPT.with_borrow(|script| script.handles.clone()));
+    let count = |call: Call| log.iter().filter(|logged| **logged == call).count();
+    assert_eq!(
+        (
+            count(Call::Connect),
+            count(Call::AllocQpair),
+            count(Call::SetFeature)
+        ),
+        (1, 1, 1),
+        "one connect, one queue pair and one install, through the stop"
+    );
+    let allocated = (log.iter()).position(|logged| *logged == Call::AllocQpair);
+    let allocated = allocated.expect("the stage's attach allocated the queue pair");
+    let ahead = (handles[..allocated].iter())
+        .filter(|handle| **handle != 0)
         .count();
-    assert_eq!((connects, committed(&records)), (1, taken()));
+    assert!(
+        ahead < waited.staged.calls && waited.handles.contains(&handles[allocated]),
+        "the one queue pair is the stage's attach's, on the staged controller, ahead of the stage's check"
+    );
+    assert_eq!(
+        SCRIPT.with_borrow(|script| script.set_host_ids.clone()),
+        [own.exhid.bytes()]
+    );
+    assert_eq!(committed(&records), taken());
 }
 
 /// A notice of changed namespace facts, raised in an idle view period: the wait polls nothing, so the notice
