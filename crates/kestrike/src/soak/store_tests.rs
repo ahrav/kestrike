@@ -4278,6 +4278,60 @@ fn a_failed_lookup_of_the_log_s_user_in_a_reset_s_look_is_no_guard_of_the_plan()
     remove(&state);
 }
 
+/// For the watermark's staging entry the reset's look restates the rule by which the sweep of an open keeps
+/// or removes it (`staging_kept`), and this case holds the two to each other on eight images of the store
+/// directory. On each, the look counts the entry as kept exactly where the opener's constructor, which
+/// sweeps, refuses. The sweep removes an empty file, a whole watermark of no mark, and a whole watermark with
+/// marks beside a log that loads; it keeps a watermark with marks beside no log, a file of two names, and
+/// bytes that decode as no watermark, beside a log and beside none.
+#[test]
+fn the_reset_s_look_judges_a_staging_entry_of_the_watermark_as_the_sweep_of_an_open_does() {
+    // A watermark with a mark, as the store of a first session holds it.
+    let first = state("look-marked");
+    let mut session = lock(&first);
+    volume_session(&mut session, "vol-0a").unwrap();
+    let marked = fs::read(first.join("soak-store/watermark")).unwrap();
+    drop(session);
+    remove(&first);
+    let unmarked = Watermark::default().encode().unwrap();
+    assert_ne!(marked, unmarked, "the session's watermark holds a mark");
+    let cut = &b"a cut watermark"[..];
+    // Each image: the staged bytes, the log's bytes where a log stands, whether the staged file has a second
+    // name, and whether the sweep keeps the entry.
+    for (what, stage, log, linked, kept) in [
+        ("empty", &b""[..], Some(&unmarked), false, false),
+        ("no mark", &unmarked[..], Some(&unmarked), false, false),
+        ("no mark, no log", &unmarked[..], None, false, false),
+        ("marks, a log", &marked[..], Some(&unmarked), false, false),
+        ("marks, no log", &marked[..], None, false, true),
+        ("two names", &unmarked[..], Some(&unmarked), true, true),
+        ("cut", cut, Some(&unmarked), false, true),
+        ("cut, no log", cut, None, false, true),
+    ] {
+        let state = state("look-staging");
+        let lock = lock(&state);
+        let (dir, owner) = store_dir(&lock).unwrap();
+        let directory = state.join(STORE_DIR);
+        if let Some(log) = log {
+            staged(&directory.join("watermark"), log);
+        }
+        staged(&directory.join("watermark.tmp"), stage);
+        if linked {
+            fs::hard_link(directory.join("watermark.tmp"), state.join("second")).unwrap();
+        }
+        let store = LocalStore::over(dir.clone(), owner).unwrap();
+        let loads = FileLog::new(dir.at("watermark")).and_then(|log| log.load());
+        let looked = staging_kept(&store, "watermark.tmp", loads.is_ok());
+        drop(store);
+        assert_eq!(looked, kept, "{what}: the look");
+        let refused = HeldLog::in_dir(&dir).is_err();
+        assert_eq!(refused, kept, "{what}: the opener's sweep");
+        assert_eq!(directory.join("watermark.tmp").exists(), kept, "{what}");
+        drop(lock);
+        remove(&state);
+    }
+}
+
 /// The reset looks the store's two names up ahead of its first removal, and a look that does not tell the
 /// entry ends it with every entry as it stood: a look at the shard record's name or at the watermark's that
 /// fails otherwise than by finding nothing, and a name that resolves to an entry the listing did not hold,
