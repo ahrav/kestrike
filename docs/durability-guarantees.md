@@ -6,7 +6,7 @@ and a published checkpoint keep across a crash, a host loss and a planned handof
 recorded removal, the losses with their recorded causes, the eligible membership, five recovery events and
 the limit of a tenure's captures. A row restates what its cited places say and decides nothing: it adds no
 promise that the places do not make.
-The cited places were read at commit `be30f64eb34cd5c1df511b3daa3e421bcfbcdaf6`, for the device kind `ebs`.
+The cited places were read at commit `a2d79072f2ac7b423664bbf4391a48b6a2711f32`, for the device kind `ebs`.
 One change adds this record, `docs/storage-assumptions.md` and the section of decisions that names them, so a
 citation of one of the three resolves in the tree that holds the citing text, and every other place resolves
 at the commit above. `bash scripts/tool.sh record-places pinned` holds each quotation of this record and of
@@ -870,7 +870,7 @@ admission closed under the gate, `reusable` in `crates/kestrike/src/storage/reco
 retired slot at any position exactly when it held no rights; on 2026-12-16 the base branch took the close
 clause that EXCLUSION-BEFORE-REUSE quotes from `crates/kestrike/src/storage/recovery/mod.rs` and later reached
 `399ab7e0`, `d0e27e47`, `a73f6c1373601927902bfb386286198f2488ef09` and
-`be30f64eb34cd5c1df511b3daa3e421bcfbcdaf6`, the commit both records cite. Under the provisional
+`a2d79072f2ac7b423664bbf4391a48b6a2711f32`, the commit this record cites. Under the provisional
 decision, the completed, undamaged handoff load is compared with the withdrawal membership less live-only
 bindings, versions excluded by fenced coverage, and permanently expired pairs. For expiry, the stored deadline
 must be at or below the earliest bound, reduced by one second to a floor of zero on a stepped scale.

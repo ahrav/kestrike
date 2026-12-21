@@ -5,7 +5,7 @@ one row a name. After the rows stand the forms of a preempt with the open items 
 and the deployment assumption. A row restates what its cited places say and decides nothing: it adds no
 promise that the places do not make. Two rows are the exception, DETACH-RELEASE and DETACHED-STATUS, which the
 next paragraph describes. The cited places were read at commit
-`be30f64eb34cd5c1df511b3daa3e421bcfbcdaf6`, for the device kind `ebs`. One change adds this record,
+`4896a20d99428079b3e25af0c3772ee212576eb5`, for the device kind `ebs`. One change adds this record,
 `docs/durability-guarantees.md` and the section of decisions that names them, so a citation of one of the three
 resolves in the tree that holds the citing text, and every other place resolves at the commit above.
 `bash scripts/tool.sh record-places pinned` holds each quotation of this record and of
