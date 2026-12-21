@@ -1681,7 +1681,10 @@ fn a_converting_reload_s_record_is_refused_in_a_directory_whose_entry_is_not_the
 /// ahead of the record's rename: a file renamed aside stays under its new name with nothing put at the path, and
 /// a file another writer renamed over the path stays in place. That holds where the path changes ahead of the
 /// staged file's create and where it changes behind the staged file's write, at its sync: the writer looks at
-/// the name behind that sync. A file renamed over the path behind the writer's look at the name it renamed onto
+/// the name behind that sync. In those two rows of a file renamed over the path, the file the reload read has
+/// no name left: it is read through a descriptor opened ahead of the reload and keeps its bytes, and the path
+/// names the other writer's file, by its inode and by its contents. A file renamed over the path behind the
+/// writer's look at the name it renamed onto
 /// refuses the reload `NotFound` as well, since a later load of the path reads that file. The control reloads
 /// and leaves the format 2 file.
 ///
@@ -1731,7 +1734,13 @@ fn each_refusal_of_the_reload_stands_ahead_of_the_record_of_a_format_3_file() {
     let mut seen = Vec::new();
     for (case, wrote) in cases {
         put(&path, wrote);
-        let file = std::fs::File::options().write(true).open(&path).unwrap();
+        let file = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        // The inode of the other writer's file, where the case renames one over the path.
+        let mut theirs_file = None;
         match case {
             "mode" => file
                 .set_permissions(PermissionsExt::from_mode(0o640))
@@ -1775,6 +1784,7 @@ fn each_refusal_of_the_reload_stands_ahead_of_the_record_of_a_format_3_file() {
                         .unwrap()
                         .record(&theirs)
                         .unwrap();
+                    theirs_file = Some(inode(&other));
                 }
                 let (from, to, mut done) = (from.clone(), to.clone(), false);
                 SCRIPT.set(Some(Script {
@@ -1812,16 +1822,28 @@ fn each_refusal_of_the_reload_stands_ahead_of_the_record_of_a_format_3_file() {
             }
             _ => bytes == wrote,
         };
-        // The name that holds the file the case wrote.
+        // The name that holds the file the case wrote. Where the other writer's file took the path ahead of the
+        // record's rename, no name holds it: its bytes are read through the descriptor opened ahead of the
+        // reload, and the path is held to the other writer's file by its inode, apart from its contents.
+        let unnamed = matches!(case, "replaced ahead" | "replaced at the sync");
         let held = if aside.exists() { &aside } else { &path };
-        let bytes = std::fs::read(held).unwrap();
+        let bytes = match unnamed {
+            true => {
+                let mut bytes = Vec::new();
+                std::io::Read::read_to_end(&mut &file, &mut bytes).unwrap();
+                let named = Some(inode(&path));
+                assert_eq!(named, theirs_file, "{case}: the file the path names");
+                bytes
+            }
+            false => std::fs::read(held).unwrap(),
+        };
         let kept = as_written(&bytes);
         let named = match std::fs::symlink_metadata(&path) {
             Err(_) => "nothing",
             Ok(meta) if meta.file_type().is_fifo() => "a fifo",
             Ok(meta) if meta.file_type().is_symlink() => "a link",
             Ok(_) => {
-                let named = match held == &path {
+                let named = match held == &path && !unnamed {
                     true => bytes,
                     false => std::fs::read(&path).unwrap(),
                 };
@@ -1852,7 +1874,7 @@ fn each_refusal_of_the_reload_stands_ahead_of_the_record_of_a_format_3_file() {
             ("second name", linked, true, false, "as written"),
             ("renamed aside", refused(NotFound), true, false, "nothing"),
             ("aside ahead", refused(NotFound), true, false, "nothing"),
-            ("replaced ahead", refused(NotFound), false, false, "theirs"),
+            ("replaced ahead", refused(NotFound), true, false, "theirs"),
             (
                 "aside at the sync",
                 refused(NotFound),
@@ -1863,7 +1885,7 @@ fn each_refusal_of_the_reload_stands_ahead_of_the_record_of_a_format_3_file() {
             (
                 "replaced at the sync",
                 refused(NotFound),
-                false,
+                true,
                 false,
                 "theirs"
             ),
