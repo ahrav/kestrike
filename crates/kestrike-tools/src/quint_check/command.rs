@@ -270,6 +270,23 @@ fn failed(path: &Path, error: &io::Error) -> Stop {
     Stop::Failed(text!(path, ": ", error.to_string()))
 }
 
+/// Refuses a `--quint` that names a directory, ahead of the output directory, so the refusal leaves
+/// none. An empty value reads as the working directory, and it is what `"$(command -v quint)"` gives
+/// where no `quint` is on `PATH`. A bare name is a path under the working directory, which at the
+/// repository's root names the models' directory. Any other path goes on to its start.
+fn startable(given: &Path) -> Result<(), Stop> {
+    if !fs::metadata(given).is_ok_and(|entry| entry.is_dir()) {
+        return Ok(());
+    }
+    let named = paths::resolve(given).unwrap_or_else(|_| given.to_owned());
+    Err(Stop::Failed(text!(
+        "--quint names the directory ",
+        named.as_path(),
+        ", and it takes the Quint executable's path: an empty value reads as the working \
+         directory, and a bare name is read under it with no search of PATH"
+    )))
+}
+
 fn written(stream: &mut dyn Write, bytes: &[u8]) -> io::Result<()> {
     stream.write_all(bytes)?;
     stream.flush()
@@ -304,6 +321,8 @@ fn run(
     let roster = roster(&loaded)?;
     let selected = selected(reader, chosen, roster)?;
     registered(&selected, callback.is_some(), table)?;
+    let given = pure(values.get("--quint").unwrap_or_default());
+    startable(&given)?;
     let made = match values.get("--output") {
         Some(given) => {
             let path = pure(given);
@@ -314,7 +333,6 @@ fn run(
         None => scratch(setting.environ)?,
     };
     let output = paths::resolve(&made).map_err(|error| failed(&made, &error))?;
-    let given = pure(values.get("--quint").unwrap_or_default());
     let quint = paths::resolve(&given)
         .map_err(|error| failed(&given, &error))?
         .into_os_string();

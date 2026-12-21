@@ -720,6 +720,39 @@ fn a_failed_start_ends_with_exit_1_and_no_record() {
     }
 }
 
+/// `{scratch}/bin` holds the row's stand-ins, and an empty value reads as the working directory of
+/// the test's process.
+#[test]
+fn a_quint_option_that_names_a_directory_is_refused_with_no_output_directory_made() {
+    let working = std::env::current_dir().expect("the working directory reads");
+    let working = working.to_str().expect("the working directory is UTF-8");
+    for (given, named) in [("{scratch}/bin", "{scratch}/bin"), ("", working)] {
+        let mut directory = row("a-quint-path-that-names-nothing").clone();
+        let Value::Object(fields) = &mut directory else {
+            panic!("a row is an object")
+        };
+        let args = ["--quint", given, "--output", "{scratch}/out"]
+            .map(|arg| Value::String(Text::from(arg)));
+        fields.insert("args", Value::Array(args.into()));
+        let ran = ran_within(&directory, START_BOUND);
+        assert_eq!(ran.exit, 1, "{given:?}");
+        let refusal = format!(
+            "quint-check: --quint names the directory {named}, and it takes the Quint executable's \
+             path: an empty value reads as the working directory, and a bare name is read under it \
+             with no search of PATH\n"
+        );
+        assert_eq!(masked(&ran, &ran.stderr), refusal, "{given:?}");
+        assert!(
+            ran.stdout.is_empty(),
+            "{given:?}: no line names an evidence directory"
+        );
+        assert!(
+            !ran.scratch.0.join("out").exists(),
+            "{given:?}: no output directory"
+        );
+    }
+}
+
 const STREAMS: &[&str] = &[
     "quint-version-writes-standard-error",
     "java-writes-standard-output-then-standard-error",
