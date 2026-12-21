@@ -236,7 +236,7 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
     ///
     /// Where `endpoint` is at or above the count of the driver's clients.
     pub fn session_generation(&self, endpoint: u32) -> u64 {
-        self.router.peer(endpoint as usize).record.generation
+        self.router.record(endpoint as usize).generation
     }
 
     /// Takes `submit` into a free entry at `now_us`, the time of the caller's call, to wait there until a turn's engine call admits it.
@@ -467,7 +467,6 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
         }
         let (router, clients) = (&mut self.router, &self.clients);
         let due = router.due_us(|at| clients[at].next_deadline_us());
-        let due = (due != u64::MAX).then_some(due);
         let wakes = self
             .each()
             .filter_map(|operation| operation.wake_us(now_us));
@@ -506,7 +505,7 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
     /// The session policy's record of `endpoint`.
     #[cfg(test)]
     pub(super) fn record_of(&self, endpoint: usize) -> Record {
-        self.router.peer(endpoint).record
+        self.router.record(endpoint)
     }
 
     /// An owned snapshot of the counters: the engine's fetch counters and admission refusals summed over every endpoint's client, the late results, the failed polls with the last failure and the strangers as the last turn left them, and the entries in use at this call, which a submit and a take change between turns.
@@ -565,7 +564,7 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
     /// Sets the session generation of endpoint 0, so a test reaches the count's last value.
     #[cfg(test)]
     pub(super) fn start_generation_at(&mut self, generation: u64) {
-        self.router.peer_mut(0).record.generation = generation;
+        self.router.start_generation_at(0, generation);
     }
 
     /// Starts free entry `entry` at `generation`, so a test reaches an entry's last generation.
