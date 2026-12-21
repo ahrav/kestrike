@@ -15,8 +15,7 @@ use crate::host::recover::{fresh_rerun_status, setup_fault_status, unsupported_s
 use crate::storage::page_coverage::Withdraw;
 use crate::storage::{MetadataOutcome, Slot};
 
-/// What one turn of an agent sealed: the report's entries of the volume the incarnations of this module run
-/// over, its producer gauge and its health bit.
+/// What one turn of an agent sealed: every entry of the report, its producer gauge and its health bit.
 struct Sealed {
     entries: Vec<VolumeEntry>,
     missing: Members,
@@ -49,10 +48,8 @@ fn turned(
     let report = Reader::default()
         .accept(&report, reader_key)
         .expect("the reader takes the sealed report");
-    let volume = inputs().holder().volume;
-    let own = report.entries.iter().filter(|entry| entry.volume == volume);
     Sealed {
-        entries: own.copied().collect(),
+        entries: report.entries.to_vec(),
         missing: report.host.producer_missing,
         health: report.host.health,
     }
@@ -61,23 +58,49 @@ fn turned(
 /// What the agent of the volume's owner seals of one incarnation over `world`: the status the link's cell holds
 /// once the incarnation returned, which is its last, taken into the agent's first turn, which is due a report.
 fn sealed_behind(world: &World, drive: Drive<'_>) -> (Ran, Status, Sealed) {
-    let link = Link::default();
-    let ran = incarnation(world, &link, drive);
+    sealed_over(world, &Link::default(), drive)
+}
+
+/// [`sealed_behind`] over `link`, for a case whose drive reads the link's cell inside the incarnation.
+fn sealed_over(world: &World, link: &Link, drive: Drive<'_>) -> (Ran, Status, Sealed) {
+    let ran = incarnation(world, link, drive);
     let last = (link.status.take()).expect("the cell holds the incarnation's last status");
     let (mut agent, placement) = agent_of(world);
     let sealed = turned((&mut agent, &placement), &world.store, STATUS_US, &[last]);
     (ran, last, sealed)
 }
 
+/// A link whose cell a drive's hook reads, the status that hook keeps, and the hook: it keeps the status the
+/// cell holds at the caller's stop, which runs ahead of a park's first publication. The hook reads the cell and
+/// takes nothing from it.
+type Watched = (&'static Link, Rc<Cell<Option<Status>>>, Box<dyn FnMut()>);
+
+/// A link, the status kept at the caller's stop and the drive's stopping hook that keeps it.
+fn watched() -> Watched {
+    let link: &'static Link = Box::leak(Box::default());
+    let stopped = Rc::new(Cell::new(None));
+    let at_stop = Rc::clone(&stopped);
+    (
+        link,
+        stopped,
+        Box::new(move || at_stop.set(*link.status.hold())),
+    )
+}
+
 /// The entry of an early end for the volume of the incarnation's inputs: the role `Owner`, no tenure, `phase`
 /// and the exit label `ended`, with every other field absent or unavailable. A case adds what its end observed.
+/// The absent fields are those of the report cases' own fixture, which writes each field out and does not call
+/// [`VolumeEntry::unobserved`], so a value that constructor would supply for a field no end observed fails the
+/// comparison of the decoded entry.
 fn early(phase: Phase, ended: Label) -> VolumeEntry {
     let fixed = inputs();
+    let volume = fixed.holder().volume;
     VolumeEntry {
-        role: Some(RecordedRole::Owner),
+        volume,
+        shard: fixed.shard(),
         phase: Some(phase),
         ended: Some(ended),
-        ..VolumeEntry::unobserved(fixed.holder().volume, fixed.shard())
+        ..crate::failover::report::tests::bare(volume.as_str(), RecordedRole::Owner)
     }
 }
 
@@ -100,7 +123,9 @@ fn final_of(entry: VolumeEntry, target: Option<Target>) -> Status {
 /// role `owner`, no tenure, the phase `starting`, the label `rerun` and the refusal's recovery part: kind
 /// `fresh`, outcome `refused`, the check, the next step `stop`, the store's class, one attempt, and the 100
 /// microseconds from the turn clock's first reading, which dates the start, to its second, which dates the
-/// status. Every other field reads absent, and the owned role stays missing in the producer gauge.
+/// status. Every other field reads absent, and the owned role stays missing in the producer gauge. Where the
+/// agent's caller holds the cell across every try, the same status returns unpublished to the incarnation's
+/// caller. Where the clock's second reading unwinds, the status is handed over dated at the start.
 #[test]
 fn a_fresh_refusal_that_reruns_hands_over_the_entry_of_its_refusal() {
     let rows = [
@@ -152,14 +177,68 @@ fn a_fresh_refusal_that_reruns_hands_over_the_entry_of_its_refusal() {
             sealed.missing, MISSING,
             "{check:?}: the entry credits no owned role"
         );
+
+        // The same refusal with the cell held from the vetting step on, which runs ahead of the sequence.
+        let world = World::fresh();
+        for _ in 1..request {
+            world.store.schedule(Arm::Pass);
+        }
+        world.store.schedule(arm);
+        let link: &'static Link = Box::leak(Box::default());
+        let drive = Drive {
+            vet: Box::new(move |client, role, volume, shard| {
+                std::mem::forget(link.status.hold());
+                admitted(client, role, volume, shard)
+            }),
+            ..Drive::plain()
+        };
+        let ending = incarnation(&world, link, drive).ending;
+        let ending = ending.expect("a fresh role runs its sequence");
+        assert_eq!(ending.exit, Exit::Rerun(rerun), "{check:?}");
+        assert_eq!(
+            ending.unpublished.as_deref(),
+            Some(&final_of(entry, None)),
+            "{check:?}: a cell that refuses every try"
+        );
+
+        // The same refusal where the reading that dates the status, the turn clock's second, unwinds: the status
+        // is handed over dated at the start, so its age reads zero.
+        let world = World::fresh();
+        for _ in 1..request {
+            world.store.schedule(Arm::Pass);
+        }
+        world.store.schedule(arm);
+        let drive = Drive {
+            reading: Box::new(|reading, _, _| {
+                if reading == 2 {
+                    std::panic::resume_unwind(Box::new("the turn clock unwound"));
+                }
+            }),
+            ..Drive::plain()
+        };
+        let (ran, last, sealed) = sealed_behind(&world, drive);
+        let ending = ran.ending.expect("a fresh role runs its sequence");
+        assert_eq!(ending.exit, Exit::Rerun(rerun), "{check:?}");
+        let undated = VolumeEntry {
+            recovery: Part {
+                age_us: Some(0),
+                ..refused
+            },
+            ..entry
+        };
+        assert_eq!(sealed.entries, [undated], "{check:?}");
+        assert_eq!(last, final_of(undated, None), "{check:?}");
     }
 }
 
 /// A bring-up that ends on a setup fault hands its host the entry of that fault. The storage is closed, so the
 /// volume's attach refuses and the bring-up ends ahead of its first turn. The sealed entry reads the role
 /// `owner`, no tenure, the phase `starting` and the label `fault`, with no recovery part, since the end reads no
-/// clock, and every other field absent; the owned role stays missing in the producer gauge. Where the agent's
-/// caller holds the cell across every try, the same status returns unpublished to the incarnation's caller.
+/// clock, and every other field absent; the owned role stays missing in the producer gauge. The bring-up hands
+/// the status over itself: its caller's settling, which hands over a status a bring-up left unpublished, hands
+/// over none. Where the agent's
+/// caller holds the cell across every try, the same status returns unpublished to the incarnation's caller. A
+/// fresh first acquisition whose bump committed ends the same way over a closed storage, with the same entry.
 #[test]
 fn a_setup_fault_of_the_bring_up_hands_over_an_entry_with_no_recovery_part() {
     let world = World::warm(false);
@@ -174,6 +253,10 @@ fn a_setup_fault_of_the_bring_up_hands_over_an_entry_with_no_recovery_part() {
     assert!(
         ending.unpublished.is_none(),
         "the cell took the final status"
+    );
+    assert!(
+        !ran.events.contains(&"handed"),
+        "the bring-up handed the status over itself, and its caller's settling handed over nothing"
     );
     let entry = early(Phase::Starting, Label::Fault);
     assert_eq!(sealed.entries, [entry]);
@@ -194,6 +277,25 @@ fn a_setup_fault_of_the_bring_up_hands_over_an_entry_with_no_recovery_part() {
         Some(&final_of(entry, None)),
         "a cell that refuses every try"
     );
+
+    // The same end behind the tenure of a fresh first acquisition, whose bump committed.
+    let world = World::fresh();
+    let unbumped = shard_now(&world.store);
+    let drive = Drive {
+        closed: true,
+        ..Drive::plain()
+    };
+    let (ran, last, sealed) = sealed_behind(&world, drive);
+    let ending = ran.ending.expect("a fresh role runs its sequence");
+    assert_eq!(ending.exit, Exit::Fault("volume attach: Closed".to_owned()));
+    assert_ne!(
+        shard_now(&world.store),
+        unbumped,
+        "the fresh acquisition's bump committed"
+    );
+    assert_eq!(sealed.entries, [entry]);
+    assert_eq!(last, final_of(entry, None));
+    assert_eq!(sealed.missing, MISSING, "the entry credits no owned role");
 }
 
 /// A setup fault behind a standby's takeover hands over the same entry, and that entry takes the wait's entry
@@ -279,7 +381,9 @@ fn a_setup_fault_behind_a_standby_s_takeover_takes_the_wait_s_entry_out_of_the_r
 /// rise's last one, at 100 microseconds a reading. Every other field reads absent and the owned role stays
 /// missing in the producer gauge. The status carries the tenure's `(g, owner, E)` as its target, and its label
 /// reads the process held to the host-health rule: the record names a standby on another host, so the report's
-/// health bit reads unhealthy.
+/// health bit reads unhealthy. The bring-up hands the status over itself, and its caller's settling hands over
+/// none. Where the agent's caller holds the cell across every try, the same status returns unpublished to the
+/// incarnation's caller.
 #[test]
 fn a_hold_short_of_live_over_an_unsupported_root_hands_over_the_entry_of_that_hold() {
     let world = cold();
@@ -287,15 +391,14 @@ fn a_hold_short_of_live_over_an_unsupported_root_hands_over_the_entry_of_that_ho
     for slot in [0, crate::storage::IO_UNIT] {
         media.borrow_mut()[slot + 8] ^= 0x07;
     }
-    // The count of the turn clock's readings so far, and that count where the bring-up ended short.
-    let (read, rose) = (Rc::new(Cell::new(0_u32)), Rc::new(Cell::new(0_u32)));
-    let (reads, risen, counted) = (Rc::clone(&read), Rc::clone(&rose), Rc::clone(&read));
-    let drive = Drive {
-        reading: Box::new(move |count, _, _| reads.set(count)),
-        short: Box::new(move || risen.set(counted.get())),
-        ..Drive::plain()
-    };
-    let (ran, last, sealed) = sealed_behind(&world, drive);
+    let (ran, last, sealed) = sealed_behind(&world, Drive::plain());
+    // The count of the turn clock's readings up to the point where the driver took the short bring-up.
+    let rise = ran.order.iter().take_while(|&&point| point != "short");
+    let rose = rise.filter(|&&point| point == "clock").count() as u64;
+    assert!(
+        ran.order.contains(&"short"),
+        "premise: the rise ended short"
+    );
     let ending = ran.ending.expect("a restart role runs its sequence");
     let Exit::Held { recovery: target } = ending.exit else {
         panic!("the bring-up ended {:?}", ending.exit);
@@ -309,12 +412,16 @@ fn a_hold_short_of_live_over_an_unsupported_root_hands_over_the_entry_of_that_ho
         ending.unpublished.is_none(),
         "the cell took the final status"
     );
-    assert!(rose.get() > 1, "premise: the rise read the turn clock");
+    assert!(
+        !ran.events.contains(&"handed"),
+        "the bring-up handed the status over itself, and its caller's settling handed over nothing"
+    );
+    assert!(rose > 1, "premise: the rise read the turn clock");
     let completed = Part {
         kind: Some(RecoveryKind::Restart),
         outcome: Some(RecoveryOutcome::Completed),
         attempts: Some(1),
-        age_us: Some(u64::from(rose.get() - 1) * 100),
+        age_us: Some((rose - 1) * 100),
         ..Part::UNAVAILABLE
     };
     let entry = VolumeEntry {
@@ -330,21 +437,52 @@ fn a_hold_short_of_live_over_an_unsupported_root_hands_over_the_entry_of_that_ho
         Some(Health::Unhealthy),
         "the label held reads the process held"
     );
+
+    // The same hold with the cell held from the restart's connect on: the rise reads the turn clock as often,
+    // so the status that returns unpublished is the one above.
+    let world = cold();
+    let media = world.media.as_ref().expect("the warm volume's media");
+    for slot in [0, crate::storage::IO_UNIT] {
+        media.borrow_mut()[slot + 8] ^= 0x07;
+    }
+    let link: &'static Link = Box::leak(Box::default());
+    let drive = Drive {
+        connecting: Box::new(move || std::mem::forget(link.status.hold())),
+        ..Drive::plain()
+    };
+    let ending = incarnation(&world, link, drive).ending;
+    let ending = ending.expect("a restart role runs its sequence");
+    assert_eq!(ending.exit, Exit::Held { recovery: target });
+    assert_eq!(
+        ending.unpublished.as_deref(),
+        Some(&final_of(entry, Some(target))),
+        "a cell that refuses every try"
+    );
 }
 
 /// A fresh first acquisition that refuses with a request to retire hands over no final status: its park
 /// publishes a parked status with no entry, so the report holds no entry of the volume. The connect
-/// refuses here, and the acquisition retires behind its bump.
+/// refuses here, and the acquisition retires behind its bump. At the caller's stop, which runs ahead of the
+/// park's first publication, the cell still holds the `Starting` status, which carries no entry: the parked
+/// status replaced no final one.
 #[test]
 fn a_fresh_refusal_that_asks_to_retire_seals_no_entry() {
     let world = World::fresh();
+    let (link, stopped, stopping) = watched();
     let drive = Drive {
         refused: Some(SpdkAttachError::Connect),
+        stopping,
         ..Drive::plain()
     };
-    let (ran, last, sealed) = sealed_behind(&world, drive);
+    let (ran, last, sealed) = sealed_over(&world, link, drive);
     let ending = ran.ending.expect("a fresh role runs its sequence");
     assert!(matches!(ending.exit, Exit::Retire(_)), "{:?}", ending.exit);
+    let ahead = stopped.get().expect("the cell held a status at the stop");
+    assert_eq!(
+        (ahead.phase, ahead.entry),
+        (Phase::Starting, None),
+        "ahead of the park"
+    );
     assert_eq!((last.phase, last.entry), (Phase::Parked, None));
     assert_eq!(sealed.entries, []);
     assert_eq!(sealed.missing, MISSING);
@@ -409,7 +547,8 @@ type Rise = fn() -> (World, Drive<'static>);
 /// ends refused is `Unloadable`: behind a refusal the cold fallback drops, no final status is handed over, and a
 /// load refused for the clock hands over the held load's entry, at the tenure's `(g, 2E)`. A stop request
 /// during the bootstrap holds with no refused load over a root that is still `Bootstrapping`, and hands over
-/// nothing.
+/// nothing. In each row the status the cell holds at the caller's stop, which runs ahead of any park, carries
+/// no entry that names no tenure either, so a park's status replaced no early end's.
 #[test]
 fn a_rise_over_a_root_of_another_outcome_seals_no_entry_of_an_early_end() {
     let rows: [(&str, Rise, Phase, usize); 5] = [
@@ -461,14 +600,21 @@ fn a_rise_over_a_root_of_another_outcome_seals_no_entry_of_an_early_end() {
         ),
     ];
     for (outcome, rise, phase, entries) in rows {
-        let (world, drive) = rise();
-        let (ran, last, sealed) = sealed_behind(&world, drive);
+        let (world, mut drive) = rise();
+        let (link, stopped, stopping) = watched();
+        drive.stopping = stopping;
+        let (ran, last, sealed) = sealed_over(&world, link, drive);
         let ending = ran.ending.expect("a restart role runs its sequence");
         let cause = match &ending.open {
             Opening::Refused(_) => first_word(&ending.open),
             _ => "opened".to_owned(),
         };
         assert_eq!(cause, outcome, "premise: the root's outcome");
+        let ahead = stopped.get().expect("the cell held a status at the stop");
+        assert!(
+            ahead.entry.is_none_or(|entry| entry.tenure.is_some()),
+            "{outcome}: at the stop, ahead of any park, the cell held {ahead:?}"
+        );
         assert_eq!(last.phase, phase, "{outcome}");
         assert_eq!(sealed.entries.len(), entries, "{outcome}");
         assert!(
@@ -496,7 +642,10 @@ fn running(kind: RecoveryKind) -> RecoveryStatus {
 
 /// The builder of a fresh refusal's final status builds one for its two reruns and for no other end. A failed
 /// read of the sequence's step 1 and a bump the client did not send each give the status of their rerun, whose
-/// recovery part is the refusal's at the reading it is given. No status is built for a restart role's refusal
+/// recovery part is the refusal's at the reading it is given: its check, its next step and the store class of a
+/// check that has one. A refusal that asks for a restart is handed over with that next step, under either rerun:
+/// a step 1 that found the volume's restart due, which names no store result, and a confirming read that failed
+/// behind the bump. No status is built for a restart role's refusal
 /// that reruns the same way, for a refusal that ends deposed, for either refusal that parks (a coverage refusal
 /// that recurs, and a record of another reach, which runs no sequence), for a request to retire, for a refusal
 /// whose end unwound as its clock or its connector dropped, or for an end with no refusal: a sequence that
@@ -514,27 +663,38 @@ fn the_final_status_of_a_fresh_refusal_is_built_for_its_two_reruns_alone() {
     };
     let unread = StoreError::Unavailable;
     let unsent = StoreError::Refused(crate::storage::store::Refusal::Unsent);
+    let (stop, again) = (RecoveryNext::Stop, RecoveryNext::Restart);
     let built = [
         (
             Rerun::Records,
             fresh::Check::Records(unread),
-            (RecoveryCheck::Records, StoreClass::Unavailable),
+            (RecoveryCheck::Records, stop, Some(StoreClass::Unavailable)),
         ),
         (
             Rerun::Unactivated,
             fresh::Check::Bump(unsent),
-            (RecoveryCheck::Bump, StoreClass::Refused),
+            (RecoveryCheck::Bump, stop, Some(StoreClass::Refused)),
+        ),
+        (
+            Rerun::Records,
+            fresh::Check::Restart,
+            (RecoveryCheck::Restart, again, None),
+        ),
+        (
+            Rerun::Unactivated,
+            fresh::Check::Confirm(unread),
+            (RecoveryCheck::Confirm, again, Some(StoreClass::Unavailable)),
         ),
     ];
-    for (rerun, check, (class, store)) in built {
+    for (rerun, check, (class, next, store)) in built {
         let exit = Exit::Rerun(rerun);
         let status = fresh_rerun_status(key, &exit, &fresh_refusal(check, None), 7);
         let part = Part {
             kind: Some(RecoveryKind::Fresh),
             outcome: Some(RecoveryOutcome::Refused),
             check: Some(class),
-            next: Some(RecoveryNext::Stop),
-            store: Some(store),
+            next: Some(next),
+            store,
             attempts: Some(1),
             age_us: Some(7),
         };
@@ -542,7 +702,7 @@ fn the_final_status_of_a_fresh_refusal_is_built_for_its_two_reruns_alone() {
             recovery: part,
             ..early(Phase::Starting, Label::Rerun)
         };
-        assert_eq!(status, Some(final_of(entry, None)), "{rerun:?}");
+        assert_eq!(status, Some(final_of(entry, None)), "{rerun:?} {class:?}");
     }
     let recurs = fresh::Check::Fence(Withdraw::Malformed { page: 0 });
     let reach = SingleReachCheck::Reach(Reach::Instance);
@@ -610,7 +770,8 @@ fn the_final_status_of_a_fresh_refusal_is_built_for_its_two_reruns_alone() {
 /// rise's authority state (`recovering` ahead of the boundary and behind it, `withdrawn`, `closing`), with the
 /// tenure's `(g, owner, E)` as its target and the recovery part dated at the reading it is given. It is not
 /// built under an authority that serves, which no rise short of `Live` reads, for a root of another outcome, a
-/// refused load's among them, or for another exit over the same root.
+/// refused load's and each other outcome a single-reach or a damaged root holds a bring-up on among them, or for
+/// another exit over the same root.
 #[test]
 fn the_final_status_of_a_bring_up_s_early_end_is_built_for_its_own_end_alone() {
     let fixed = inputs();
@@ -666,6 +827,12 @@ fn the_final_status_of_a_bring_up_s_early_end_is_built_for_its_own_end_alone() {
         foreign,
         MetadataOutcome::Unloadable(LoadRefusal::StaleWrite),
         MetadataOutcome::Bootstrapping,
+        MetadataOutcome::OtherDevice,
+        MetadataOutcome::BlankDevice,
+        MetadataOutcome::FormatMismatch,
+        MetadataOutcome::SlotUnreadable { slot: Slot::A },
+        MetadataOutcome::Unformatted,
+        MetadataOutcome::TiedRoots,
     ];
     for metadata in others {
         let status = build(&held, State::Recovering, metadata);
