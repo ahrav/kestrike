@@ -1,5 +1,10 @@
 //! `owner` opens, clean-stops and zeroes one device's cache over a rig in the test build. `ops` runs fills, invalidations and gets over an open tenure.
 
+#[cfg(test)]
+macro_rules! unit_test {
+    ($($test:tt)*) => { $crate::cell_unit_test! { $($test)* } };
+}
+
 pub(super) mod binding;
 #[cfg(test)]
 mod binding_tests;

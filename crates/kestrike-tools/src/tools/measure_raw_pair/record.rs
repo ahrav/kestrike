@@ -1,7 +1,10 @@
 //! [`text`] writes the raw figures of a ceiling run as one JSON object: for each file its header as written
 //! and, for each part and each operation of the part, the counts by outcome, the nearest-rank median, p90
 //! and p99 of the counting rows' latencies in microseconds, and for a rate part its body bytes a second over
-//! the part's first `saturation_s`, the span in which the raw cases hold it at its depth. The open part holds
+//! the part's first `saturation_s`, the span in which the turns begin on which the raw cases start its rows: the
+//! volume's case and the
+//! wire's in a part of fills hold it at its depth there, and a part of hits of the wire has at most its depth in
+//! flight, and the depth again on the first turn on which no receipt waits. The open part holds
 //! both operations and a rate part its one, whether or not the part holds a row of it: an operation with no
 //! counting row holds `null` for each quantile and for the rate. The open part's reads and hits also hold,
 //! under `large`, the counts by outcome, the median and the p99 of the large object's rows. Each operation of
@@ -22,6 +25,26 @@
 //! at it. The two parts at depth 1 hold the member as the two at depth `concurrency` do, though no line reads
 //! theirs, and no part of the volume holds it.
 //!
+//! Each part of the volume holds two members more, `page_open` and `page_close`: the raw volume case's reading
+//! of the volume's statistics page ahead of the part's begin and behind its last completion, as the file's
+//! page lines state them. A reading that returned a page holds `asked_us` and `returned_us`, the case's clock
+//! at the request and at the return, `sequence`, the driver's number of the reading, `read` and `write`, each
+//! with `ops`, `bytes` and `time_us`, `exceeded` with the four times an allowance was exceeded,
+//! `volume_iops_us`, `volume_throughput_us`, `instance_iops_us` and `instance_throughput_us`, and
+//! `read_latency` and `write_latency`, each histogram's bins as `[lower_us,upper_us,count]`. A reading that
+//! gave no page holds `failed` alone, the reason in words: the case's for a reading that failed, did not
+//! return or was not asked, and for a file that holds no page line, one written ahead of these readings
+//! among them, the same words in every member. Behind a reading that did not return or came out of sequence,
+//! each later part also
+//! holds `page_look`: `at_us`, the case's clock behind its look ahead of the part's open reading, and
+//! `command`, `ended` or `not ended`, whether the unanswered page command had ended by then. A part that
+//! began while that command stood unanswered may hold one command beside its rows that no row shows: the part
+//! whose open reading did not return or came out of sequence, and each part whose look reads `not ended`. The
+//! record holds the
+//! readings as the case took them and no difference of two: a pair stands around its part with the part's
+//! drain and not around a span of `saturation_s`, the page's queue length stands in no member, and a return's
+//! stamp is no age of the page. No part of the wire holds these members.
+//!
 //! The record names the arm of the volume's run. Each header stands as written, so the volume's `facts` hold
 //! `held_read_offset_bytes` where the run held a read and `reads_only` where it wrote nothing. The open part
 //! of a volume whose run held a read also holds, under `held_read`, the held reads by outcome, which are no
@@ -38,11 +61,14 @@
 //! large object's body size together. No line's `low` and `high` stand in the record: the sums at the two ranks
 //! of the 95 percent interval and the least and the greatest of a part's ten tenth rates stand on the printed
 //! lines alone, and the ten rates themselves are written nowhere.
+//!
+//! The record's last member, `reference`, holds the `commit` and the `patches` of the run's reference: the
+//! commit and the digest of its patch set that both files met.
 
 use std::fmt::Write;
 
 use super::derive::{by_class, large, latencies, lost_slots, placed, ranked, rate};
-use super::raw::{Part, Raw, Sample, Which, saturation_us};
+use super::raw::{Page, Pages, Part, Raw, Sample, Which, saturation_us};
 use crate::measure::bounds::{P50, P90, P99, Quantile};
 use crate::measure::tape::quoted;
 use crate::measure::workload::Workload;
@@ -139,6 +165,63 @@ fn lost_share(part: &Part, window_us: u64) -> String {
     format!("{}.{:03}", share / 1000, share % 1000)
 }
 
+/// One reading of the volume's statistics page as a JSON object: the page's stamps, counters and bins, or
+/// `failed` with the reason of a reading that gave none.
+fn page(page: &Page) -> String {
+    let read = match page {
+        Ok(read) => read,
+        Err(reason) => return format!("{{\"failed\":{}}}", quoted(reason)),
+    };
+    let three = |[ops, bytes, time]: [u64; 3]| {
+        format!("{{\"ops\":{ops},\"bytes\":{bytes},\"time_us\":{time}}}")
+    };
+    let bins = |bins: &[[u64; 3]]| {
+        let bins = bins
+            .iter()
+            .map(|[lower, upper, count]| format!("[{lower},{upper},{count}]"));
+        format!("[{}]", bins.collect::<Vec<String>>().join(","))
+    };
+    let [
+        volume_iops,
+        volume_throughput,
+        instance_iops,
+        instance_throughput,
+    ] = read.exceeded;
+    format!(
+        "{{\"asked_us\":{},\"returned_us\":{},\"sequence\":{},\"read\":{},\"write\":{},\"exceeded\":{{\"volume_iops_us\":{volume_iops},\"volume_throughput_us\":{volume_throughput},\"instance_iops_us\":{instance_iops},\"instance_throughput_us\":{instance_throughput}}},\"read_latency\":{},\"write_latency\":{}}}",
+        read.asked_us,
+        read.returned_us,
+        read.sequence,
+        three(read.read),
+        three(read.write),
+        bins(&read.read_latency),
+        bins(&read.write_latency),
+    )
+}
+
+/// The members of a volume's part that state the readings of the statistics page around it: `page_open` and
+/// `page_close`, and `page_look` where the part holds a look. A part of a file that holds no page line states
+/// both readings as failed, by that reason.
+fn pages(pages: Option<&Pages>) -> String {
+    let unheld: Page = Err("the file holds no page line".to_owned());
+    let (open, close) = pages.map_or((&unheld, &unheld), |pages| (&pages.open, &pages.close));
+    let mut text = format!(
+        ",\"page_open\":{},\"page_close\":{}",
+        page(open),
+        page(close)
+    );
+    if let Some(look) = pages.and_then(|pages| pages.look) {
+        let command = if look.ended { "ended" } else { "not ended" };
+        write!(
+            text,
+            ",\"page_look\":{{\"at_us\":{},\"command\":\"{command}\"}}",
+            look.at_us
+        )
+        .expect("a string takes every write");
+    }
+    text
+}
+
 /// One file's member of the record.
 fn file(raw: &Raw, workload: &Workload) -> String {
     let which = raw.which();
@@ -180,6 +263,9 @@ fn file(raw: &Raw, workload: &Workload) -> String {
             let share = lost_share(part, saturation_us(workload));
             write!(text, ",\"lost_share\":{share}").expect("a string takes every write");
         }
+        if which == Which::Volume {
+            text.push_str(&pages(part.pages()));
+        }
         write!(text, ",\"ops\":{{{}}}}}", ops.join(",")).expect("a string takes every write");
         parts.push(text);
     }
@@ -191,20 +277,25 @@ fn file(raw: &Raw, workload: &Workload) -> String {
 }
 
 /// The record of `workload`'s ceiling run from the volume's file and the wire's, in that order: one line that
-/// holds one JSON object with the members `kind`, `volume` and `wire`. The two files are a pair the reader
+/// holds one JSON object with the members `kind`, `volume`, `wire` and `reference`, the last an object of
+/// `commit` and `patches`, the commit and the patch-set digest of the run's reference as `reference` gives
+/// them. The two files are a pair the reader
 /// accepted against `workload`.
 ///
 /// # Panics
 ///
 /// If the files stand out of their places, as [`placed`] states, or hold a class the workload has no size for,
 /// which no file accepted against `workload` does.
-pub fn text(workload: &Workload, volume: &Raw, wire: &Raw) -> String {
+pub fn text(workload: &Workload, volume: &Raw, wire: &Raw, reference: (&str, &str)) -> String {
     placed(volume, wire);
+    let (commit, patches) = reference;
     format!(
-        "{{\"kind\":{},\"volume\":{},\"wire\":{}}}\n",
+        "{{\"kind\":{},\"volume\":{},\"wire\":{},\"reference\":{{\"commit\":{},\"patches\":{}}}}}\n",
         quoted(workload.kind()),
         file(volume, workload),
-        file(wire, workload)
+        file(wire, workload),
+        quoted(commit),
+        quoted(patches)
     )
 }
 

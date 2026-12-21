@@ -10,7 +10,7 @@
 // Headers: native/bindings.h (spdk/env.h spdk/nvme.h spdk/nvme_spec.h rte_eal.h rte_errno.h
 // rte_lcore.h rte_memory.h rte_vfio.h rte_bus.h rte_ethdev.h rte_mbuf.h rte_mempool.h rte_ether.h
 // rte_ip4.h rte_udp.h rte_timer.h rte_version.h) and native/shim.h.
-// Generator digest: 6613cc37e5acb5f4e82a0cc32b74e1577d412e1dbe09359767945fed44bcf009
+// Generator digest: c98d052448ed6895020d26174c3d68fd1f8b05f5075e52fb17483e225a8051d3
 // bindgen 0.73.2, clang version 15.0.7 (AWS 15.0.7-3.amzn2023.0.4), rustfmt 1.10.0-stable (b940084d7e 2026-09-28).
 
 pub type __off_t = ::core::ffi::c_long;
@@ -24432,6 +24432,16 @@ unsafe extern "C" {
         payload: *mut ::core::ffi::c_void,
         payload_size: u32,
         offset: u64,
+        cb_fn: spdk_nvme_cmd_cb,
+        cb_arg: *mut ::core::ffi::c_void,
+    ) -> ::core::ffi::c_int;
+    pub fn spdk_nvme_ctrlr_cmd_set_feature(
+        ctrlr: *mut spdk_nvme_ctrlr,
+        feature: u8,
+        cdw11: u32,
+        cdw12: u32,
+        payload: *mut ::core::ffi::c_void,
+        payload_size: u32,
         cb_fn: spdk_nvme_cmd_cb,
         cb_arg: *mut ::core::ffi::c_void,
     ) -> ::core::ffi::c_int;
