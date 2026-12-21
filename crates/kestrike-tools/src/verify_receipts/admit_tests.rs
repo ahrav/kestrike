@@ -21,9 +21,10 @@ use std::time::{Duration, Instant};
 use rustix::fs::{CWD, FileType, Mode, mknodat};
 
 use super::{
-    Checkout, QUINT, WORKFLOW, limited, quint_shards_uploaded, read_strict, saved_join_only,
+    Checkout, QUINT, QuintDeclaration, WORKFLOW, limited, quint_shards_uploaded, read_strict,
+    saved_join_only,
 };
-use crate::json::{self, Value};
+use crate::json::{self, Text, Value};
 use crate::paths::tests::Scratch;
 use crate::selector::{READ_BYTES, load_inventory, read_committed};
 use crate::verify_receipts::fault::Fault;
@@ -616,6 +617,12 @@ fn quint_workflow(paths: &[&str]) -> String {
     format!("{AHEAD_OF_LIST}{listed}{BEHIND_LIST}")
 }
 
+/// `joined` is [`saved_join_only`] over `catalog` with a parse of the Quint declaration of its
+/// own, as one admission of the checkout at `top` makes it.
+fn joined(top: &Path, catalog: &Value) -> Result<Vec<Text>, Fault> {
+    saved_join_only(top, &QuintDeclaration::new(top), catalog, &[])
+}
+
 /// The admission reads the upload of the Quint join's evidence by the text of its path list
 /// alone: the leading run of lines that open with an expression, which every planted list is.
 /// It answers that the list names the shard runs' directory where a line names the directory
@@ -680,7 +687,7 @@ fn the_admission_lists_the_quint_records_as_saved_join_only_until_the_upload_lis
     for (paths, answered) in shapes {
         fs::write(&workflow, quint_workflow(paths)).expect("the workflow is written");
         assert_eq!(uploaded(&scratch.0), Ok(answered), "{paths:?}");
-        let named = saved_join_only(&scratch.0, &catalog, &[]).expect("the records are read");
+        let named = joined(&scratch.0, &catalog).expect("the records are read");
         let wanted: &[&str] = if answered { &[] } else { &["ahead", "joined"] };
         assert_eq!(named, wanted, "{paths:?}");
     }
@@ -702,7 +709,7 @@ fn the_admission_lists_the_quint_records_as_saved_join_only_until_the_upload_lis
         let listed = format!("{AHEAD_OF_LIST}            {line}\n{BEHIND_LIST}");
         fs::write(&workflow, listed).expect("the workflow is written");
         assert_eq!(uploaded(&scratch.0), Ok(answered), "{line}");
-        let named = saved_join_only(&scratch.0, &catalog, &[]).expect("the records are read");
+        let named = joined(&scratch.0, &catalog).expect("the records are read");
         let wanted: &[&str] = if answered { &[] } else { &["ahead", "joined"] };
         assert_eq!(named, wanted, "{line}");
     }
@@ -724,9 +731,9 @@ fn the_admission_lists_the_quint_records_as_saved_join_only_until_the_upload_lis
 /// validation whatever the upload lists. A mapping that names an undeclared case, an empty
 /// gate, or a case beside no `tests` member is the same fault under an upload that lists the
 /// shards directory as under one that lists the saved files alone, with no Quint record in the
-/// catalog. So is a declaration that stands and holds no JSON text, or a list in an object's
-/// place. A checkout with no declaration is admitted under an upload that lists the
-/// directory and names no record.
+/// catalog. So is a declaration that stands and holds no JSON text, a list in an object's place,
+/// or an object that repeats a member, which the lane's judge refuses to read. A checkout with
+/// no declaration is admitted under an upload that lists the directory and names no record.
 #[test]
 fn a_malformed_blocked_mapping_is_a_fault_whether_or_not_the_upload_lists_the_shards_directory() {
     let scratch = Scratch::new("verify-receipts-admit");
@@ -735,7 +742,7 @@ fn a_malformed_blocked_mapping_is_a_fault_whether_or_not_the_upload_lists_the_sh
         fs::create_dir_all(file.parent().expect("a directory")).expect("the directory is made");
     }
     let catalog = json::parse(r#"{"records": []}"#).expect("a catalog");
-    let named = |top: &Path| saved_join_only(top, &catalog, &[]).map_err(|fault| fault.to_string());
+    let named = |top: &Path| joined(top, &catalog).map_err(|fault| fault.to_string());
     let undeclared = "Crash: the blocked mapping names an undeclared case or empty gate";
     let malformed = [
         (
@@ -763,7 +770,14 @@ fn a_malformed_blocked_mapping_is_a_fault_whether_or_not_the_upload_lists_the_sh
             );
         }
     }
-    let unread = [("{", "Crash: unreadable "), ("[]", "AttributeError: ")];
+    let unread = [
+        ("{", "Crash: unreadable "),
+        ("[]", "AttributeError: "),
+        (
+            r#"{"tests": [], "blocked": {}, "blocked": {}}"#,
+            "Crash: unreadable ",
+        ),
+    ];
     for (declared, opening) in unread {
         fs::write(&declaration, declared).expect("the declaration is written");
         for paths in lists {

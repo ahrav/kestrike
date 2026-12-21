@@ -19,6 +19,7 @@ use super::histories::history_names;
 use super::intake::{Lookups, intake_judgment};
 use super::models::Models;
 use super::quint_cases::Runner;
+use super::quint_declaration::{QUINT, QuintDeclaration};
 use super::ratchet::ratchet_judgment;
 use super::records::records_of;
 use super::register::strict_json;
@@ -43,7 +44,6 @@ const REGISTRY: &str = "scripts/test-registry.json";
 pub(super) const WORKFLOW: &str = ".github/workflows/agent-checks.yml";
 const INTAKE: &str = "verification/intake";
 const CONTROL_LESS: &str = "verification/control-less.json";
-const QUINT: &str = "verification/quint/expected.json";
 const SAVED_JOIN_ONLY: &str = "saved-join-only";
 
 static QUINT_UPLOAD: LazyLock<Regex> = LazyLock::new(|| {
@@ -59,6 +59,8 @@ pub(super) struct Checkout<'a> {
     pub top: &'a Path,
     /// The Quint runner's cases, started from the image this process runs.
     pub quint: Runner,
+    /// The Quint declaration, parsed at most once for the command.
+    pub declaration: QuintDeclaration<'a>,
     pub catalog: Value,
     pub inventory: Value,
     pub fuzz: Vec<Text>,
@@ -183,6 +185,7 @@ impl<'a> Checkout<'a> {
         Ok(Self {
             top,
             quint: Runner::new(Starts::own(top)),
+            declaration: QuintDeclaration::new(top),
             catalog,
             inventory,
             fuzz,
@@ -194,6 +197,7 @@ impl<'a> Checkout<'a> {
         Catalog::new(
             self.top,
             &self.quint,
+            &self.declaration,
             &self.inventory,
             &self.fuzz,
             &self.qualified,
@@ -289,17 +293,25 @@ pub(crate) fn quint_gates(declared: &Value) -> Result<Object, Fault> {
 
 /// `quint_blocks` maps the id of each Quint record of `catalog` whose tests or controls the
 /// Quint declaration's `blocked` mapping names to those cases and the external gate of each.
+/// It reads the declaration at its path under `top`, apart from the one parse of an admission.
 ///
 /// # Errors
 ///
-/// `quint_blocks` returns the crash of an unreadable declaration and the fault of
-/// [`quint_gates`]. It returns a `KeyError` fault for a catalog, a record or a control of a
-/// Quint record that lacks a member it reads, and a `TypeError` fault for one that is no
-/// object, and for `records`, or the `tests` or `controls` of a Quint record, that are
-/// neither a list, an empty object nor the empty text.
+/// `quint_blocks` returns the crash of an unreadable declaration and the faults of [`blocks`].
 pub(crate) fn quint_blocks(top: &Path, catalog: &Value) -> Result<Object, Fault> {
-    let declared = read_json(&path(top, QUINT))?;
-    let blocked = quint_gates(&declared)?;
+    blocks(&read_json(&path(top, QUINT))?, catalog)
+}
+
+/// `blocks` is the mapping of [`quint_blocks`] over the Quint declaration `declared`.
+///
+/// # Errors
+///
+/// `blocks` returns the fault of [`quint_gates`]. It returns a `KeyError` fault for a catalog,
+/// a record or a control of a Quint record that lacks a member it reads, and a `TypeError`
+/// fault for one that is no object, and for `records`, or the `tests` or `controls` of a Quint
+/// record, that are neither a list, an empty object nor the empty text.
+fn blocks(declared: &Value, catalog: &Value) -> Result<Object, Fault> {
+    let blocked = quint_gates(declared)?;
     let mut result = Object::new();
     for record in super::values::items(member(catalog, "records")?, "records")? {
         if !matches!(member(record, "job")?, Value::String(job) if *job == "quint") {
@@ -387,26 +399,27 @@ fn behind_expression(listed: &str) -> Option<&str> {
 /// `saved_join_only` returns, sorted, the ids of the shape-valid Quint records that no external
 /// gate withholds while [`quint_shards_uploaded`] answers false for the workflow's
 /// `evidence-quint` upload, and no id once it answers true. Under either answer it holds the
-/// `blocked` mapping of the Quint declaration to [`quint_gates`]: through [`quint_blocks`]
-/// where the upload answers false, and over a declaration the checkout holds where it answers
-/// true, so a checkout with no declaration names no id under an upload that lists the
-/// directory.
+/// `blocked` mapping of `declaration`, the command's one parse of the Quint declaration, to
+/// [`quint_gates`]: through [`blocks`] where the upload answers false, and over a declaration
+/// the checkout holds where it answers true, so a checkout with no declaration names no id
+/// under an upload that lists the directory.
 ///
 /// # Errors
 ///
 /// `saved_join_only` propagates the fault of [`quint_shards_uploaded`]. Where the upload
-/// answers true, it returns the fault of the declaration's status, the crash of a declaration
-/// that stands and cannot be read, and the fault of [`quint_gates`]. Where the upload answers
-/// false, it propagates the faults of [`records_of`] and [`quint_blocks`].
+/// answers true, it returns the crash of a declaration that stands and cannot be read, and
+/// the fault of [`quint_gates`]. Where the upload answers false, it propagates the fault of
+/// [`records_of`], the crash of a declaration that cannot be read, an absent one among them,
+/// and the faults of [`blocks`].
 pub(super) fn saved_join_only(
     top: &Path,
+    declaration: &QuintDeclaration<'_>,
     catalog: &Value,
     fuzz: &[Text],
 ) -> Result<Vec<Text>, Fault> {
     if quint_shards_uploaded(top)? {
-        let declared = path(top, QUINT);
-        if crate::ownership::status(&declared)?.is_some() {
-            quint_gates(&read_json(&declared)?)?;
+        if let Some(declared) = declaration.standing()? {
+            quint_gates(declared)?;
         }
         return Ok(Vec::new());
     }
@@ -418,7 +431,7 @@ pub(super) fn saved_join_only(
         .collect();
     let mut only = Object::new();
     only.insert("records", Value::Array(records.clone()));
-    let blocked = quint_blocks(top, &Value::Object(only))?;
+    let blocked = blocks(declaration.value()?, &Value::Object(only))?;
     let mut ids: Vec<Text> = records
         .iter()
         .map(|record| super::values::said(member(record, "id").unwrap_or(&Value::Null)))
@@ -481,7 +494,7 @@ fn judged(
         notices.push_str(notice);
         notices.push('\n');
     }
-    let joined = saved_join_only(top, catalog, &checkout.fuzz)?;
+    let joined = saved_join_only(top, &checkout.declaration, catalog, &checkout.fuzz)?;
     if !joined.is_empty() {
         notices.push_str(&format!(
             "{}: {SAVED_JOIN_ONLY}: aggregation refuses the quint lane and credits none of its {} records, because the evidence-quint upload carries no shard run\n",
