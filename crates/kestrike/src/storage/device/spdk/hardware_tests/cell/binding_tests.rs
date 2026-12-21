@@ -10734,6 +10734,8 @@ fn a_mounted_handoff_is_refused() -> Result<(), String> {
     let _quiet = spawn_quiet();
     let lent = std::env::var_os(LENT).expect("the parent lends its child a root");
     let bound = Bound::under(Scratch::under(std::path::Path::new(&lent)), "nvme");
+    let (under, lent) = (bound.scratch.path().parent(), std::path::Path::new(&lent));
+    assert_eq!(under, Some(lent), "the fixture stands under the lent root");
     let (handoff, binder) = (bound.state.join(HANDOFF), bound.binder());
     let aside = bound.scratch.path().join("aside");
     std::fs::create_dir(&aside).unwrap();
