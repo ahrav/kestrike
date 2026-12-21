@@ -629,7 +629,8 @@ fn replied(
             None if list => return Err(format!("{LEFT_PATH} is no regular file")),
             None => None,
         };
-        let found = bounded(path, bytes.as_deref(), &mut room);
+        let found = bounded(path, bytes.as_deref(), &mut room)
+            .filter(|found| held.found.try_reserve(found.len()).is_ok());
         let found = found.ok_or_else(|| {
             format!("the findings of the tree take more than the {FOUND} bytes the rule holds")
         })?;
@@ -754,7 +755,8 @@ pub fn entered(start: Start<'_>, tree: Tree<'_>) -> Result<Vec<Entry>, String> {
 /// - A listed id differs in length from the commit id that `tree` names.
 /// - The entry at [`LEFT_PATH`] is a link or a submodule.
 /// - A file read whole, or a first line, exceeds [`WHOLE`] bytes, or its allocation fails.
-/// - The charges for the findings exceed [`FOUND`] bytes.
+/// - The charges for the findings exceed [`FOUND`] bytes, or the allocator refuses the copy
+///   of a starting line or the room for an entry's findings.
 /// - The batch's reply for an id departs from that blob's header and bytes.
 /// - The batch writes a byte after its last reply.
 pub fn read_within(start: Start<'_>, tree: Tree<'_>, limit: Duration) -> Result<Held, String> {

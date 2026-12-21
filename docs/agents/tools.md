@@ -1927,24 +1927,31 @@ one list it reads is the rule's own source file in the tree it judges. A tree fa
   `crates/kestrike-tools/tests/no_python/`, whose sources hold the forms as the rule's text and its
   cases. Such a line is no comment line, its first bytes behind its spaces and tabs being other than
   `//`, and holds one of three forms at any place. A Python name is the word of the item above:
-  1. `Command::new(`, spaces and tabs or none, `"`, and a Python name up to the next `"`:
-     `Command::new("python3")`. A path may stand ahead of the name, every byte of the literal up to
-     its last `/`: `Command::new("/usr/bin/python3")`;
+  1. `Command::new(`, spaces and tabs or none, the quote of a literal, and a Python name up to the
+     literal's closing `"`: `Command::new("python3")`. A raw literal is a literal: `r` and any
+     number of `#` may stand ahead of the quote, as in `Command::new(r"python3")`. A `"` behind a
+     backslash closes no literal. A path may stand ahead of the name, every byte of the literal up
+     to its last `/`: `Command::new("/usr/bin/python3")`. The form reads `Command::new` at any
+     byte of the line, also at the end of a longer name, as in `RecordedCommand::new("python3")`;
   2. a literal whose first line is a script line of a Python interpreter, by the test the rule
-     applies to a file's first line: behind the `"`, up to the literal's first backslash, the next
-     `"` and the end of the source line, `#!`, a word that does not open with `[`, and `python` in
-     any ASCII case, as the first line of a stand-in's text. The form uses the rule's test of a
-     script's first line, so a literal that opens with a Rust attribute (`"#![python]"`) passes, as
-     a file that opens with one does;
-  3. `exec` or `env`, one space or tab or more, and a Python name: `exec python3 "$@"`. A path may
-     stand ahead of the name, a run of bytes other than a space and a tab that ends in `/`:
-     `env /usr/bin/python3`. The form reads `exec` and `env` at any byte of the line, also behind an
-     escape of a literal, as in `"shift\nexec python3"`, and at the end of a longer word, as in
-     `pyenv python3`.
+     applies to a file's first line: behind a `"` that no backslash stands ahead of, up to the
+     literal's first backslash, the next `"` and the end of the source line, `#!`, a word that does
+     not open with `[`, and `python` in any ASCII case, as the first line of a stand-in's text. The
+     form uses the rule's test of a script's first line, so a literal that opens with a Rust
+     attribute (`"#![python]"`) passes, as a file that opens with one does;
+  3. `exec` or `env`, one space or tab or more, and the executable's word, whose name is a Python
+     name: `exec python3 "$@"`. The executable is one shell word. It ends at a space, a tab and
+     each byte that ends a word of a shell line or the literal around it, `<`, `>`, `|`, `&`, `;`,
+     `(`, `)`, a backslash, `"`, `'` and a backtick: `exec python3</dev/null` holds the form and
+     `exec cat>/tmp/python3` does not. The name is the piece behind the word's last `/`, so a path
+     may stand ahead of it: `env /usr/bin/python3`. A word that opens with `-`, or that holds `=`
+     ahead of its first `/`, is an option or an assignment and no executable. The form reads
+     `exec` and `env` at any byte of the line, also behind an escape of a literal, as in
+     `"shift\nexec python3"`, and at the end of a longer word, as in `pyenv python3`.
 
   The whole-word reading of the item above is not extended to a Rust source, where the word stands
-  in module names, recorded arguments and cases. A Rust source that the item above takes as well, an
-  entry of `scripts/` or a script, is read by both, and a line that both take is one fault.
+  in module names, recorded arguments and cases. A Rust source is read by the three forms alone,
+  also where it is an entry of `scripts/` or opens with a script's first line.
 
 The rule reads text, and these pass it. Each stays the reviewer's, as
 [the review policy](../../REVIEW.md) states:
@@ -1961,11 +1968,14 @@ The rule reads text, and these pass it. Each stays the reviewer's, as
   another line than the start (`let python = bin.join("python3");` ahead of `Command::new(python)`),
   by a constant (`Command::new(PYTHON)`) or by a format argument that holds the whole path
   (`exec {python}`): no reader of text can refuse it, since the name is no part of the line that
-  starts the process. Five more texts pass because the forms ask for the name in one place: a join
+  starts the process. Four more texts pass because the forms ask for the name in one place: a join
   inside the call (`Command::new(bin.join("python3"))`), a name behind a quote (`exec "python3"`),
-  a name behind an option of `env` (`env -i /usr/bin/python3`), in the first form a name behind
-  the `r` of a raw literal (`Command::new(r"python3")`), and a form that two source lines share,
-  as `Command::new(` with its literal on the next line;
+  a name behind an option of `env` (`env -i /usr/bin/python3`), and a form that two source lines
+  share, as `Command::new(` with its literal on the next line. The forms read bytes and no token
+  of Rust, so a backslash of a raw literal is read as an escape: a raw literal that ends in a
+  backslash is read on to the line's next `"`. And a literal whose first line opens `#![`, as
+  `"#![tools]/bin/python3"`, passes as a file whose first line opens so does: the rule's test of
+  a script's first line reads `#![` as the opening of a Rust attribute;
 - a start of Python in a file outside the classes above;
 - a new helper written in shell that starts no Python, at the hooks and in the build: the rule on a
   tree fails no file for being a shell file, and

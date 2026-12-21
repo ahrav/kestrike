@@ -1,7 +1,7 @@
 //! The rule's functions on lines, paths and findings they are given.
 
 use kestrike_tools::tools::no_python::{
-    Finding, LEFT, LEFT_PATH, faults, findings, launches, listed, scanned, sourced, starts,
+    Finding, LEFT, LEFT_PATH, faults, findings, gained, launches, listed, scanned, sourced, starts,
 };
 
 #[test]
@@ -291,6 +291,12 @@ fn a_line_of_a_rust_source_starts_an_interpreter_by_one_of_three_forms_alone() {
         "let child = Command::new(\"python3\").arg(\"-c\").spawn();",
         "Command::new(\t\"venv/bin/python3.13t\")",
         "Command::new(\"/opt/my tools/python3\")",
+        // An escaped quote ends no literal, and a raw literal is a literal.
+        "Command::new(\"/opt/a\\\"b/python3\")",
+        "Command::new(r\"python3\")",
+        "Command::new(r#\"/usr/bin/python3\"#)",
+        // The form reads `Command::new` at the end of a longer name.
+        "RecordedCommand::new(\"python3\")",
         "\"#!/usr/bin/python\"",
         "\"#!/usr/bin/env python3\\n\"",
         "b\"#! /usr/bin/env PYTHON3\\n\"",
@@ -303,6 +309,11 @@ fn a_line_of_a_rust_source_starts_an_interpreter_by_one_of_three_forms_alone() {
         "\"$(env python3 -c 'print(1)')\"",
         "\"\\nexec python3 x\"",
         "\"exec {}/python3 \\\"$@\\\"\"",
+        // The executable is one shell word: a byte that ends the word ends the name's run.
+        "exec python3</dev/null",
+        "\"env python3\\n/bin/true\"",
+        ".arg(\"exec python3\").current_dir(\"/tmp\")",
+        "exec /usr/bin/python3>/tmp/out",
         "x(); // then Command::new(\"python3\")",
     ] {
         assert!(launches(line.as_bytes()), "{line:?}");
@@ -331,7 +342,14 @@ fn a_line_of_a_rust_source_starts_an_interpreter_by_one_of_three_forms_alone() {
         "Command::new(\"python3-config\")",
         "Command::new(\"pythonw\")",
         "Command::new(\"python3 x\")",
-        "Command::new(r\"python3\")",
+        // A script line behind an escaped quote stands inside another literal.
+        "\"expected \\\"#!/usr/bin/python3\\\"\"",
+        // A redirection's target, an assignment, an option's value and a quoted path are no
+        // executable's word.
+        "exec cat>/tmp/python3",
+        "env TOOL=/opt/python3 true",
+        "env --chdir=/tmp/python3 pwd",
+        "exec \"/usr/bin/python3\"",
         // An option of `env` ahead of the path, a method, a path literal and a longer word.
         "\"env -i /usr/bin/python3 tool\"",
         "command.exec()",
@@ -350,6 +368,7 @@ fn a_line_of_a_rust_source_starts_an_interpreter_by_one_of_three_forms_alone() {
         // A literal whose `#!` opens a Rust attribute, or that no word follows, is no script.
         "assert_eq!(first, b\"#![python]\");",
         "let text = \"#! [allow(python_style)]\";",
+        "\"#![tools]/bin/python3\"",
         "\"#!\\npython3 tool\"",
     ] {
         assert!(!launches(line.as_bytes()), "{line:?}");
@@ -393,24 +412,98 @@ fn the_rule_reads_the_forms_in_a_rust_source_outside_its_own_two_directories() {
     );
 }
 
-/// A line that both readings take, in a Rust source that is an entry of `scripts/`, and a line
-/// that holds two forms, are one finding each, in the file's order. So is a line that holds the
+/// A line that holds two forms is one finding, in the file's order. So is a line that holds the
 /// word once in each case, and a second line that holds it in upper case alone: a search for the
 /// two cases that moves past a line for one case only, or that reads one case after the other,
 /// yields a line twice, out of order or not at all.
 #[test]
-fn a_line_that_two_readings_or_two_forms_take_is_one_finding() {
-    let both = "    Command::new(\"python3\");";
+fn a_line_that_holds_two_forms_or_the_word_in_both_cases_is_one_finding() {
+    let once = "    Command::new(\"python3\");";
     let twice = "    \"#!/usr/bin/env python3\\nexec python3 x\"";
     let upper = "    \"#!/usr/bin/PYTHON\"";
     let mixed = "    \"#!/usr/bin/env python3 PYTHON\"";
     let later = "    b\"#! /usr/bin/env PYTHON3\\n\"";
-    let held = format!("{upper}\n{both}\nfn pythonic() {{}}\n{mixed}\n{later}\n{twice}");
+    let held = format!("{upper}\n{once}\nfn pythonic() {{}}\n{mixed}\n{later}\n{twice}");
     for path in ["scripts/run.rs", "src/run.rs"] {
         assert_eq!(
             findings(path.as_bytes(), Some(held.as_bytes())),
-            [upper, both, mixed, later, twice].map(|line| starting(path, line)),
+            [upper, once, mixed, later, twice].map(|line| starting(path, line)),
             "{path}"
+        );
+    }
+}
+
+/// A Rust source is read by the forms alone, an entry of `scripts/` among them. The whole-word
+/// reading of that directory's other entries takes a module's name, a joined path and a
+/// comment, which start nothing in a Rust source.
+#[test]
+fn a_rust_source_under_scripts_is_read_by_the_forms_alone() {
+    let passing = "mod python;\nlet stand_in = bin.join(\"python3\");\n// python3 starts nothing\n";
+    assert_eq!(findings(b"scripts/run.rs", Some(passing.as_bytes())), []);
+    assert_eq!(findings(b"scripts/run", Some(passing.as_bytes())).len(), 3);
+    let start = "    Command::new(\"python3\");";
+    let held = format!("{passing}{start}\n");
+    assert_eq!(
+        findings(b"scripts/run.rs", Some(held.as_bytes())),
+        [starting("scripts/run.rs", start)]
+    );
+}
+
+/// The rule finds the lines it tests by a byte search for the word's second letter and walks
+/// no line. Over every text of up to four of these pieces, the starting lines of a file are the
+/// lines of a plain walk that the file's reading takes, in the file's order and each as often
+/// as it stands. A search that misses the letter at the file's first byte or the word at its
+/// last bytes, or that yields a line once for each letter it holds, differs from the walk.
+#[test]
+fn the_starting_lines_of_a_file_are_those_a_walk_of_its_lines_takes() {
+    const PIECES: [&str; 7] = ["exec py", "thon3", "\"#!/bin/PYTHON\"", "y", "Y", "\n", " "];
+    let mut texts = vec![String::new()];
+    let mut from = 0;
+    for _ in 0..4 {
+        let depth = texts.len();
+        for at in from..depth {
+            for piece in PIECES {
+                texts.push(format!("{}{piece}", texts[at]));
+            }
+        }
+        from = depth;
+    }
+    let reads: fn(&[u8]) -> bool = starts;
+    let readings = [("scripts/run", reads), ("src/run.rs", launches)];
+    let mut taken = 0;
+    for text in &texts {
+        for (path, takes) in readings {
+            let walked: Vec<Finding> = text
+                .split('\n')
+                .filter(|line| takes(line.as_bytes()))
+                .map(|line| starting(path, line))
+                .collect();
+            let mut found = findings(path.as_bytes(), Some(text.as_bytes()));
+            found.retain(|finding| matches!(finding, Finding::Starts(..)));
+            assert_eq!(found, walked, "{path}: {text:?}");
+            taken += walked.len();
+        }
+    }
+    assert!(taken > 0, "no text of the pieces holds a starting line");
+}
+
+/// Of one path and line the hosted comparison admits as many rows as the first parent lists
+/// or, where that is more, as many as its tree holds: the greater count, and not their sum. A
+/// comparison that took the list's count wherever the parent lists the row would fault the
+/// second row of a line the parent holds twice, and one that added the counts would admit a
+/// third.
+#[test]
+fn a_row_enters_up_to_the_greater_of_the_first_parent_s_rows_and_its_tree_s_lines() {
+    let (path, line) = ("src/run.rs", "    Command::new(\"python3\");");
+    let rows = |count: usize| vec![(path.to_owned(), line.to_owned()); count];
+    for (listed, held) in [(1, 2), (2, 1)] {
+        let parent = rows(listed);
+        let starting = vec![(path.as_bytes().to_vec(), line.as_bytes().to_vec()); held];
+        let faults = |count: usize| gained(&rows(count), &parent, &starting).len();
+        assert_eq!(
+            (faults(2), faults(3)),
+            (0, 1),
+            "{listed} listed, {held} held"
         );
     }
 }
@@ -507,9 +600,12 @@ fn the_faults_name_each_path_and_stand_in_the_order_of_the_paths() {
 #[test]
 fn each_row_of_the_port_list_is_a_starting_line_of_a_file_the_rule_reads() {
     for (path, line) in LEFT {
-        let words = scanned(path.as_bytes(), b"") && starts(line.as_bytes());
-        let forms = sourced(path.as_bytes()) && launches(line.as_bytes());
-        assert!(words || forms, "{path}: {line}");
+        let taken = if sourced(path.as_bytes()) {
+            launches(line.as_bytes())
+        } else {
+            scanned(path.as_bytes(), b"") && starts(line.as_bytes())
+        };
+        assert!(taken, "{path}: {line}");
         assert!(
             !line.contains('\n') && !line.contains("\"#"),
             "{path}: {line:?}"

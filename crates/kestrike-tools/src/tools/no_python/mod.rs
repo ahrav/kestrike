@@ -98,7 +98,8 @@ fn help() -> String {
          forms: Command::new(\"NAME\"), where NAME is that word with or without a path ahead\n\
          of it; a literal that opens with #! and a word, as a script's first line does, and\n\
          holds the letters python in any case ahead of its first backslash; and exec or env,\n\
-         spaces or tabs, and that word, with or without a path ahead of it.\n\
+         spaces or tabs, and that word as the executable's shell word, with or without a path\n\
+         ahead of it. Such a file is read by these forms alone, also under scripts/.\n\
          The port list, the file\n\
          {LEFT_PATH} of the tree, holds the lines that\n\
          start a Python interpreter today: a tree passes with exactly the lines of its own\n\

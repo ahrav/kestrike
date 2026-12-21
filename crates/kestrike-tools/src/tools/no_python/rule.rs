@@ -4,8 +4,8 @@
 //! findings of every entry into the tree's faults: one for each path whose name is a Python
 //! file's, one for each first line that names a Python interpreter, and one for each difference
 //! between the lines that start one and the port list. A line starts one by [`starts`] in a file
-//! [`scanned`] takes, and by [`launches`], which reads three forms, in a Rust source [`sourced`]
-//! takes. A tree passes where [`faults`] returns no
+//! [`scanned`] takes, and by [`launches`] alone, which reads three forms, in a Rust source
+//! [`sourced`] takes. A tree passes where [`faults`] returns no
 //! line. The rule reads the tree alone: no commit before it, no file of the tree that lists
 //! paths, no count.
 
@@ -61,11 +61,25 @@ fn blank(byte: &u8) -> bool {
     matches!(byte, b' ' | b'\t')
 }
 
+/// `quote` tells whether the byte of `text` at `at` is a `"` that no backslash stands ahead of.
+fn quote(text: &[u8], at: usize) -> bool {
+    text[at] == b'"' && (at == 0 || text[at - 1] != b'\\')
+}
+
+/// `copied` returns a copy of `bytes`, and `None` where the allocator refuses the copy's
+/// reservation.
+fn copied(bytes: &[u8]) -> Option<Vec<u8>> {
+    let mut copy = Vec::new();
+    copy.try_reserve_exact(bytes.len()).ok()?;
+    copy.extend_from_slice(bytes);
+    Some(copy)
+}
+
 /// `scanned` tells whether the rule reads the lines of the file at `path` whose first line is
 /// `first` by [`starts`]: a file whose name ends in `.sh`, a script, a `.yml` or `.yaml` file under
 /// `.github/`, a file named `Makefile`, `makefile` or `GNUmakefile` or whose name ends in `.mk`,
-/// and a file under `scripts/` whose name ends in neither `.json` nor `.jsonl`. A file it
-/// refuses may still be read by [`launches`], where [`sourced`] takes it.
+/// and a file under `scripts/` whose name ends in neither `.json` nor `.jsonl`. A Rust source
+/// that [`sourced`] takes is read by [`launches`] alone, whatever this function says of it.
 pub fn scanned(path: &[u8], first: &[u8]) -> bool {
     let name = last(path);
     let ends = |ending: &[u8]| name.ends_with(ending);
@@ -145,17 +159,24 @@ fn names(first: &[u8]) -> bool {
 /// interpreter. A comment line, whose first bytes behind its spaces and tabs are `//`, holds
 /// none. A Python name is the word [`starts`] takes. The forms, each at any place of the line:
 ///
-/// 1. `Command::new(`, spaces and tabs or none, `"` and a Python name up to the next `"`:
-///    `Command::new("python3")`. A path may stand ahead of the name, every byte of the literal
-///    up to its last `/`: `Command::new("/usr/bin/python3")`.
+/// 1. `Command::new(`, spaces and tabs or none, the quote of a literal and a Python name up to
+///    the literal's closing `"`: `Command::new("python3")`. A raw literal opens as a plain one
+///    does, behind `r` and any number of `#`, and a `"` behind a backslash closes none. A path
+///    may stand ahead of the name, every byte of the literal up to its last `/`:
+///    `Command::new("/usr/bin/python3")`. The form reads `Command::new` at any byte, also at
+///    the end of a longer name, as in `RecordedCommand::new("python3")`.
 /// 2. A literal whose first line is a script's and names the interpreter, by the test of a
-///    file's first line: `"` and, up to the next `\`, the next `"` and the line's end, `#!`, a
-///    word that does not open with `[`, and `python` in any ASCII case. A literal that opens
-///    with a Rust attribute passes, as a file that opens with one does.
-/// 3. `exec` or `env`, one space or tab or more, and a Python name: `exec python3`. A path may
-///    stand ahead of the name, a run of bytes other than a space and a tab that ends in `/`:
-///    `env /usr/bin/python3`. The form reads `exec` and `env` at any byte, also at the end of a
-///    longer word, as in `pyenv python3`.
+///    file's first line: a `"` that no backslash stands ahead of and, up to the next `\`, the
+///    next `"` and the line's end, `#!`, a word that does not open with `[`, and `python` in
+///    any ASCII case. A literal that opens with a Rust attribute passes, as a file that opens
+///    with one does.
+/// 3. `exec` or `env`, one space or tab or more, and the executable's word, whose name is a
+///    Python name: `exec python3`. The word ends at a space, a tab and each byte that ends a
+///    word of a shell line or the literal around it (`<`, `>`, `|`, `&`, `;`, `(`, `)`, `\`,
+///    `"`, `'` and a backtick); its name is the piece behind its last `/`, so a path may stand
+///    ahead of the name: `env /usr/bin/python3`. A word that opens with `-`, or that holds `=`
+///    ahead of its first `/`, is an option or an assignment and no executable. The form reads
+///    `exec` and `env` at any byte, also at the end of a longer word, as in `pyenv python3`.
 ///
 /// A name passes behind an option of `env`, behind a quote, as an argument of another call
 /// (`join("python3")`) and where a constant or a format argument holds it.
@@ -166,8 +187,14 @@ pub fn launches(line: &[u8]) -> bool {
     }
     let called = |rest: &[u8]| {
         let behind = rest.strip_prefix(b"Command::new(")?;
-        let literal = behind[blanks(behind)..].strip_prefix(b"\"")?;
-        let closes = literal.iter().position(|&byte| byte == b'"')?;
+        let opened = &behind[blanks(behind)..];
+        // A raw literal opens with `r` and any number of `#` ahead of its quote.
+        let hashes = |raw: &[u8]| raw.iter().take_while(|&&byte| byte == b'#').count();
+        let opened = opened
+            .strip_prefix(b"r")
+            .map_or(opened, |raw| &raw[hashes(raw)..]);
+        let literal = opened.strip_prefix(b"\"")?;
+        let closes = (0..literal.len()).find(|&at| quote(literal, at))?;
         let name = last(&literal[..closes]);
         (word(name) == Some(name.len())).then_some(())
     };
@@ -180,11 +207,18 @@ pub fn launches(line: &[u8]) -> bool {
         let behind = rest
             .strip_prefix(b"exec")
             .or_else(|| rest.strip_prefix(b"env"))?;
+        // The executable is one shell word, which ends at a blank and at each byte that ends a
+        // word of a shell line or the literal around it.
+        let ends = |byte: &u8| blank(byte) || b"<>|&;()\\\"'`".contains(byte);
         let name = match blanks(behind) {
             0 => return None,
-            gap => behind[gap..].split(blank).next()?,
+            gap => behind[gap..].split(ends).next()?,
         };
-        word(last(name)).map(drop)
+        // An option of `env` and an assignment are no executable.
+        let assigned = name.split(|&byte| byte == b'/').next()?.contains(&b'=');
+        (!name.starts_with(b"-") && !assigned)
+            .then(|| word(last(name)))?
+            .map(drop)
     };
     // Each form opens with one of three bytes, so every other place of the line costs one
     // comparison in the build script's unoptimized build.
@@ -192,7 +226,7 @@ pub fn launches(line: &[u8]) -> bool {
         let rest = &line[at..];
         let form = match line[at] {
             b'C' => called(rest),
-            b'"' => scripted(rest),
+            b'"' if quote(line, at) => scripted(rest),
             b'e' => executed(rest),
             _ => None,
         };
@@ -244,9 +278,14 @@ fn lettered(held: &[u8]) -> impl Iterator<Item = &[u8]> {
 
 /// `findings` reads the entry at `path`. `held` is the bytes of a regular file and `None` for a
 /// link, a submodule and every other entry, which the rule reads by its path alone.
+///
+/// # Panics
+///
+/// `findings` panics where the allocator refuses the copy of a starting line, which
+/// [`bounded`] reports to a caller that holds a bound.
 pub fn findings(path: &[u8], held: Option<&[u8]>) -> Vec<Finding> {
     let mut room = u64::MAX;
-    bounded(path, held, &mut room).unwrap_or_default()
+    bounded(path, held, &mut room).expect("the allocator holds the copy of a starting line")
 }
 
 /// [`bounded`] charges [`ALLOCATION`] bytes for the allocator's record of one buffer.
@@ -257,7 +296,9 @@ const ALLOCATION: usize = 32;
 /// When `held` is `None`, only `Finding::Named` and `Finding::Shell` can match.
 /// A charge is the size of a `Finding`, twice [`ALLOCATION`], and the bytes the finding copies.
 /// The copied bytes are the path and, for `Finding::Starts`, the matching line.
-/// `bounded` returns `None` at the first finding whose charge exceeds `room`.
+/// `bounded` returns `None` at the first finding whose charge exceeds `room`, and at the first
+/// starting line for whose copy or place among the findings the allocator refuses the
+/// reservation.
 /// On failure, `room` retains only the deductions for earlier findings.
 pub fn bounded(path: &[u8], held: Option<&[u8]>, room: &mut u64) -> Option<Vec<Finding>> {
     let record = u64::try_from(size_of::<Finding>() + 2 * ALLOCATION).ok()?;
@@ -287,12 +328,14 @@ pub fn bounded(path: &[u8], held: Option<&[u8]>, room: &mut u64) -> Option<Vec<F
         charged(path.len())?;
         found.push(Finding::Interpreter(path.to_vec()));
     }
-    let (words, forms) = (scanned(path, first), sourced(path));
+    let forms = sourced(path);
+    let words = !forms && scanned(path, first);
     if words || forms {
         for line in lettered(held) {
             if (words && starts(line)) || (forms && launches(line)) {
                 charged(path.len().checked_add(line.len())?)?;
-                found.push(Finding::Starts(path.to_vec(), line.to_vec()));
+                found.try_reserve(1).ok()?;
+                found.push(Finding::Starts(copied(path)?, copied(line)?));
             }
         }
     }
