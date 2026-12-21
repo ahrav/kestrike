@@ -210,10 +210,10 @@ fn pair((install, commit): (Option<&str>, &str)) -> String {
 
 /// Behind the word `pair` the tool takes the line as the opening of the first line and holds, behind it to
 /// the line's end, a pair of digests to its form: a start that states the opening and a pair passes with its
-/// standard error copied, for an install's digest and for an install that gave none, and a start that states
-/// the opening alone, as a program without the pair does, or a pair outside the form exits 1 with the fault
-/// that names the opening and the pair. The pairs that pass are the owner program's own: the program's lab
-/// module holds its renderer as [`RENDERER`] states it, this file holds the same function once, and that
+/// standard error copied, for an install's digest and for a build that handed none on, and a start that
+/// states the opening alone, as a program without the pair does, or a pair outside the form exits 1 with the
+/// fault that names the opening and the pair. The pairs that pass are the owner program's own: the program's
+/// lab module holds its renderer as [`RENDERER`] states it, this file holds the same function once, and that
 /// function writes them here, so a renderer and a form that part fail this case on either arm, whatever
 /// digest the install of the lane's host gives. The program's lab cases hold the renderer's two texts. The
 /// word is read in the first place alone: without it the opening alone is the line, and behind the status

@@ -167,7 +167,7 @@ fn a_pair_of_digests_behind_the_opening_is_held_to_its_form_and_the_opening_to_i
     let (stated, given) = (quoted(&install), quoted(&commit));
     let passing = [
         ("both digests", pair(&stated, &given)),
-        ("an install that gave no digest", pair("null", &given)),
+        ("`null` in the install's place", pair("null", &given)),
         (
             "each of the sixteen digits in both places",
             pair(&quoted(&every), &quoted(&every)),

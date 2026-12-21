@@ -1699,10 +1699,10 @@ fn the_pair_of_this_build_s_two_digests_states_each_in_its_place_and_form() {
     );
 }
 
-/// An install that gave no digest reads `null`, with no quotes, in the install's place beside the commit's
-/// digest. The second pair holds two digests that differ: a renderer that wrote the commit's digest in both
-/// places, or the install's behind the commit's, gives the first case its expected text on a build whose two
-/// digests are one, and fails here.
+/// With no digest of the install handed on, the pair reads `null`, with no quotes, in the install's place
+/// beside the commit's digest. The second pair holds two digests that differ: a renderer that wrote the
+/// commit's digest in both places, or the install's behind the commit's, gives the first case its expected
+/// text on a build whose two digests are one, and fails here.
 #[test]
 fn the_pair_reads_null_for_an_install_that_gave_no_digest_beside_the_commit_s_digest() {
     let (install, commit) = ("0f".repeat(32), "a5".repeat(32));

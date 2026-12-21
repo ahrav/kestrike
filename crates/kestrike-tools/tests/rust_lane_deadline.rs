@@ -1579,8 +1579,8 @@ fn a_failed_step_whose_log_is_a_fifo_or_whose_tail_fails_ends_with_one_line() {
 /// The words of the stand-in's lab line, which the stand-in lane gives the probe of the start.
 const LAB_LINE: &str = "owner: a lab build patches=";
 
-/// A pair of digests in the form the tool `lane-probe` holds behind the words of a lab line: an install that
-/// gave none.
+/// A pair of digests in the form the tool `lane-probe` holds behind the words of a lab line, with `null` in
+/// the install's place.
 pub(crate) const PAIR: &str = r#"{"install":null,"commit":"a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5"}"#;
 
 /// The message the stand-in builds of the probe cases state.
