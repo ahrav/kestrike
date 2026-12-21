@@ -1678,7 +1678,7 @@ fn digest(text: &str) -> bool {
 /// none, and the commit's in the second, each 64 lowercase hexadecimal digits, with no space. The expected
 /// text is put together here, member by member, from the module's item.
 #[test]
-fn the_lab_line_s_pair_states_the_native_module_s_two_digests_in_the_samples_header_s_form() {
+fn the_lab_line_s_pair_states_the_native_module_s_two_digests_in_the_pair_s_form() {
     let (install, commit) = kestrike::native::PATCHES;
     assert!(digest(commit), "{commit}");
     let install = match install {

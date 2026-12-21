@@ -22,9 +22,9 @@ pub(super) enum Wanted<'a> {
 }
 
 /// A pair of digests, whole: `{"install":H,"commit":H}` with no space, each `H` 64 lowercase
-/// hexadecimal digits in double quotes, and `null` in the first one's place for an install that
-/// gave no digest. It is the form in which the header of a driven run's samples file holds the
-/// two digests of a patch set.
+/// hexadecimal digits in double quotes, or `null` in the first one's place for an install that
+/// gave no digest. It is the form in which a lab-built owner program states, at the end of its
+/// lab line, the two digests of the patch set it linked.
 static PAIR: LazyLock<Regex> = LazyLock::new(|| {
     compiled_bytes(r#"\A\{"install":(?:null|"[0-9a-f]{64}"),"commit":"[0-9a-f]{64}"\}\z"#)
 });

@@ -126,7 +126,7 @@ impl fmt::Display for StartupReport {
 /// as the binding crate's library holds them: the digest the install's build
 /// record states, `None` where the install gave none, ahead of the digest of
 /// the patch set the build read in its checkout. Each digest is 64 lowercase
-/// hexadecimal digits. The build compared the two with nothing, so a build
+/// hexadecimal digits. The build hands each on as it read it, so a build
 /// against an install of another patch set holds two digests that differ.
 pub const PATCHES: (Option<&str>, &str) = (spdk_sys::INSTALL_PATCHES, spdk_sys::COMMIT_PATCHES);
 

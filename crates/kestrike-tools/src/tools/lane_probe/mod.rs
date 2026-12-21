@@ -14,7 +14,7 @@
 //! `PREFIX` takes the first line. With the word `pair` ahead of `STATUS`, `LINE` is that line's
 //! head, by its bytes, and behind it the line holds, to its end, a pair of digests:
 //! `{"install":H,"commit":H}` with no space, each `H` 64 lowercase hexadecimal digits in double
-//! quotes, and `null` in the first one's place. The tool holds the pair to that form and to no
+//! quotes, or `null` in the first one's place. The tool holds the pair to that form and to no
 //! digest's value. Every other ending exits 1 with one line behind the command's
 //! own, which names each fault, or 120 where that line cannot be written; words the tool cannot
 //! read exit 2 with the usage. The tool sets no limit: the caller runs it under one, and the tool
