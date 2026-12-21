@@ -10,7 +10,8 @@ use super::{
     token_reach, token_writes, unlocked,
 };
 
-const MODEL: &str = "            --model claude-opus-5-5\n";
+const MODEL: &str = "            --model claude-opus-5-6\n";
+const FALLBACK: &str = "            --fallback-model claude-opus-5-5\n";
 const EFFORT: &str = "            --effort xhigh\n";
 const ALLOWED: &str = "            --allowedTools \"Read,Grep,Glob,mcp__github_inline_comment__create_inline_comment\"\n";
 const DENIED: &str = "            --disallowedTools \"Bash,Read(./.git/**),Read(//proc/**)\"\n";
@@ -910,10 +911,21 @@ fn a_widened_value_is_refused() {
         ),
     ];
     refuses(fenced_reads, &rows);
-    let rows: [Row; 4] = [
+    let rows: [Row; 6] = [
         (
-            &[(MODEL, "            --model claude-opus-5-5 --add-dir /\n")],
+            &[(MODEL, "            --model claude-opus-5-6 --add-dir /\n")],
             "the whole value of --model",
+        ),
+        (
+            &[(MODEL, "            --model claude-opus-5-5\n")],
+            "the whole value of --model",
+        ),
+        (
+            &[(
+                FALLBACK,
+                "            --fallback-model claude-opus-5-5,claude-fable-5-2\n",
+            )],
+            "the whole value of --fallback-model",
         ),
         (
             &[(EFFORT, "            --effort xhigh #\n")],
@@ -923,7 +935,7 @@ fn a_widened_value_is_refused() {
             &[(EFFORT, "            --effort xhigh \n")],
             "the whole value of --effort",
         ),
-        (&[("071210b\n", "071210b0\n")], FRAMED),
+        (&[("6e58a10\n", "6e58a100\n")], FRAMED),
     ];
     refuses(pinned, &rows);
     let schema: Row = (
