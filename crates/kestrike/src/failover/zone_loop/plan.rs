@@ -47,6 +47,9 @@
 //!   displaces a live named standby holds no in-flight unit while the hold stands.
 //!   `Zone::crowded` defers the capacity end while the current entry host reports a device-failure hold on the
 //!   shard's active volume.
+//! - DEPOSED-WAITS: `Zone::choose` excludes a host while its last accepted report shows a serving machine that
+//!   stands on the shard's active volume (`Zone::unwithdrawn`). `Zone::unwithdrawn` also applies to hosts named
+//!   by a census entry or the record's standby field.
 //! - HOST-SHARE: `Zone::admit` takes new starts in queue order and checks each host's limits and attachment
 //!   headroom against the census plus the reservations it admitted before. A host's displaced designations and the
 //!   tick's unread shards count toward its `standbys_per_host_max` for a reservation that raises the sum of its
@@ -525,11 +528,15 @@ enum Claim {
 /// state requests nothing by that label: no serving machine stands behind it. Neither request plans a step: an
 /// operator serves it.
 fn requests_retirement(entry: &VolumeEntry, reach: Reach) -> bool {
-    let stands = entry
-        .serving
-        .is_some_and(|state| !matches!(state, ServingState::Withdrawn | ServingState::Closed));
+    let stands = stands(entry);
     let foreign = stands && entry.metadata == Some(Metadata::ForeignFormat);
     entry.flip || (foreign && reach == Reach::Shared)
+}
+
+fn stands(entry: &VolumeEntry) -> bool {
+    entry
+        .serving
+        .is_some_and(|state| !matches!(state, ServingState::Withdrawn | ServingState::Closed))
 }
 
 /// A recorded-holder hold: a withdrawal for a recorded holder, or a held restart refused `recorded-holder`. A held
@@ -1218,6 +1225,16 @@ impl<'a> Zone<'a> {
         })
     }
 
+    /// DEPOSED-WAITS: `Zone::choose` excludes a host while its last accepted report shows a serving machine that
+    /// stands on the shard and active volume in `records`.
+    fn unwithdrawn(view: &HostView, records: &ShardRecords) -> bool {
+        let record = &records.record;
+        let mut entries = view.report.iter().flat_map(|report| report.entries.iter());
+        entries.any(|entry| {
+            entry.shard == record.shard && entry.volume == record.active && stands(entry)
+        })
+    }
+
     fn assess(&self, records: &'a ShardRecords, ends: &[Host]) -> (ShardPlan, Work<'a>) {
         let record = &records.record;
         let shard = record.shard;
@@ -1501,6 +1518,7 @@ impl<'a> Zone<'a> {
                     || (state == DirectoryState::Draining && keeps(view.entry.host))
             })
             .filter(|view| view.verdict == HostEvidence::Live && view.entry.host != record.owner)
+            .filter(|view| !Self::unwithdrawn(view, records))
             .filter(|view| fixed.is_none_or(|host| view.entry.host == host))
             .filter(|view| !self.moving.holds(view.entry.host))
             .filter(|view| !self.stuck(records, view.entry.host));
