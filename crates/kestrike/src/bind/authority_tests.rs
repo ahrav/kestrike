@@ -93,7 +93,7 @@ fn stand_in_roots(state: &Path) -> Option<Roots> {
     let held = fs::File::open(state).unwrap();
     let kind = super::local_fs::type_of(held.as_fd()).unwrap();
     let named = super::authority::STAND_IN_ROOTS.with_borrow(Option::is_some);
-    (!super::authority::kept_across_reboot(kind) && !named)
+    (super::authority::tmpfs_or_ramfs(kind) && !named)
         .then(|| Roots::named(vec![state.parent().unwrap().join("run")]))
 }
 fn private(path: &Path, bytes: &[u8]) {
@@ -5357,6 +5357,7 @@ fn the_directory_check_refuses_a_locked_directory_under_run_whose_ancestor_names
     let detour = detour(&parent, &aside, elsewhere.state.parent().unwrap());
     let outside = !elsewhere.state.starts_with("/run");
     let checked = lock.check_authority_directory();
+    let walks = detour.swaps.get();
     drop(detour);
     let swapped = parent.is_symlink() || aside.exists();
     let walked = fs::symlink_metadata(&parent).is_ok_and(|meta| meta.is_dir());
@@ -5367,9 +5368,9 @@ fn the_directory_check_refuses_a_locked_directory_under_run_whose_ancestor_names
     fs::remove_dir_all(&base).unwrap();
     assert!(outside, "the premise: the other place is outside /run");
     assert_eq!(
-        (checked, swapped, walked),
-        (Err(AdmissionError::StateDirectory), false, true),
-        "(the check, the ancestor still swapped, the ancestor a directory)"
+        (checked, swapped, walked, walks),
+        (Err(AdmissionError::StateDirectory), false, true, 0),
+        "(the check, the ancestor still swapped, the ancestor a directory, the walks reached ahead of the refusal)"
     );
 }
 
@@ -6581,45 +6582,31 @@ fn an_authority_write_over_a_cut_staging_record_answers_durable_write_and_the_op
     assert_eq!(left, (cut.to_vec(), false), "(the staged bytes, a record)");
 }
 
-/// Removing `authority` after the `E = 0` commit makes connect preparation return `Record` with `mappings`,
-/// `host.key` and `assignment` restored. At `E = 1` and `E = 7`, the fresh path returns `AttemptConsumed` and
-/// stops before the first record step.
+/// The type rule prevents both refusals: after a simulated `E = 0` commit, a lost `authority` record refuses the
+/// connect with `Record`, and the fresh path at `E = 1` and `E = 7` returns `AttemptConsumed` before the record
+/// step.
 #[test]
-fn a_state_directory_emptied_behind_an_activated_attachment_refuses_the_connect_and_the_fresh_path()
-{
+fn a_lost_authority_record_behind_a_simulated_e_0_commit_refuses_the_connect_and_the_fresh_path() {
     let mut setup = Setup::earlier();
-    setup.fresh(0).0.unwrap();
+    let (committed, cas, _) = setup.fresh(0);
+    assert_eq!((committed, cas), (Ok(()), vec!["record", "cas"]));
     assert!(drawn(&local(&setup).unwrap()));
     setup
         .prepare()
         .expect("premise: the connect preparation admits the record the fresh path wrote");
-    for name in ["authority", "mappings", "host.key", "assignment"] {
-        fs::remove_file(setup.state.join(name)).unwrap();
-    }
-    mappings_tests::sample(None)
-        .write(&setup.state.join("mappings"))
-        .unwrap();
-    private(&setup.state.join("host.key"), &HOST_KEY);
-    private(
-        &setup.state.join("assignment"),
-        &sample().sign(&HOST_KEY).unwrap(),
-    );
+    fs::remove_file(setup.state.join("authority")).unwrap();
     assert_eq!(setup.prepare().unwrap_err(), AdmissionError::Record);
     for attempt in [1, 7] {
-        let steps = reached(|| {
-            assert_eq!(
-                setup.lock.prepare_fresh_verified(
-                    &setup.host.host,
-                    &Placement,
-                    &assignment(),
-                    attempt,
-                    crate::failover::identity::Key::attachment(assignment().fields().incarnation),
-                    || -> Result<(), ()> { panic!("compare-and-swap at E > 0") },
-                ),
-                Err(FreshError::Admission(AdmissionError::AttemptConsumed))
-            );
-        });
-        assert!(steps.is_empty(), "{steps:?}");
+        let (refused, cas, steps) = setup.fresh(attempt);
+        assert_eq!(
+            (refused, cas, steps),
+            (
+                Err(FreshError::Admission(AdmissionError::AttemptConsumed)),
+                vec![],
+                vec![]
+            ),
+            "E = {attempt}"
+        );
     }
     assert!(!setup.state.join("authority").exists());
     assert!(!setup.state.join("authority.tmp").exists());
@@ -6628,11 +6615,8 @@ fn a_state_directory_emptied_behind_an_activated_attachment_refuses_the_connect_
 /// The type override uses the state directory's device and inode so both checks see the same file system type.
 #[test]
 fn both_state_directory_checks_refuse_a_tmpfs_and_a_ramfs_state_directory() {
-    let setup = Setup::new();
-    assert!(
-        setup.stand_in.is_none(),
-        "premise: the scratch directory's own type passes the rule"
-    );
+    let mut setup = Setup::new();
+    drop(setup.stand_in.take());
     let owner = fs::metadata("/proc/self").unwrap().uid();
     let meta = fs::metadata(&setup.state).unwrap();
     let checked = |answer: Option<TypeAnswer>| {
@@ -6655,13 +6639,77 @@ fn both_state_directory_checks_refuse_a_tmpfs_and_a_ramfs_state_directory() {
     );
     assert_eq!(
         [
-            checked(None),
+            checked(Some(Ok(libc::XFS_SUPER_MAGIC))),
             checked(Some(Ok(libc::TMPFS_MAGIC))),
             checked(Some(Ok(super::authority::RAMFS_MAGIC))),
             checked(Some(Ok(libc::EXT4_SUPER_MAGIC))),
         ],
         [admitted, refused, refused, admitted],
-        "(the path's rule, the held directory's check) with the directory read as its own type, tmpfs, ramfs \
-         and ext4"
+        "(the path's rule, the held directory's check) with the directory read as XFS, tmpfs, ramfs and ext4"
     );
+}
+
+#[test]
+fn the_type_rule_refuses_tmpfs_ramfs_and_a_failed_read_and_admits_a_disk_file_system() {
+    assert_eq!(super::authority::RAMFS_MAGIC, 0x8584_58f6);
+    let rule = |kind: Result<super::local_fs::Magic, i32>| {
+        super::authority::durable_type(kind.map_err(std::io::Error::from_raw_os_error))
+    };
+    let refused = Err(AdmissionError::StateDirectory);
+    assert_eq!(
+        [
+            rule(Ok(0x0102_1994)),
+            rule(Ok(0x8584_58f6)),
+            rule(Err(libc::EIO)),
+            rule(Ok(0x5846_5342)),
+            rule(Ok(0xef53)),
+        ],
+        [refused, refused, refused, Ok(()), Ok(())],
+        "tmpfs, ramfs, a failed read, XFS and ext4"
+    );
+}
+
+/// `swapping_reads` renames the state directory aside on the walk's read of its type and creates another 0700
+/// directory at its path, so the path rule's later open reaches another directory than the one it checked.
+#[test]
+fn the_path_rule_refuses_a_state_directory_replaced_between_its_check_and_its_open() {
+    let mut setup = Setup::new();
+    drop(setup.stand_in.take());
+    let owner = fs::metadata("/proc/self").unwrap().uid();
+    let meta = fs::metadata(&setup.state).unwrap();
+    let aside = setup.state.with_extension("aside");
+    SWAP.set(Some((
+        (meta.dev(), meta.ino()),
+        setup.state.clone(),
+        aside.clone(),
+    )));
+    super::binder::STAND_IN_TYPE.set(Some(swapping_reads));
+    let swapped = super::authority_directory(&setup.state);
+    super::binder::STAND_IN_TYPE.set(None);
+    let planted = SWAP.take().is_none();
+    fs::remove_dir(&setup.state).unwrap();
+    fs::rename(&aside, &setup.state).unwrap();
+    assert!(planted, "premise: the walk read the state directory's type");
+    assert_eq!(swapped, Err(AdmissionError::StateDirectory));
+    assert_eq!(super::authority_directory(&setup.state), Ok(owner));
+}
+
+type Swap = ((u64, u64), PathBuf, PathBuf);
+
+thread_local! {
+    static SWAP: std::cell::RefCell<Option<Swap>> = const { std::cell::RefCell::new(None) };
+}
+
+fn swapping_reads(file: std::os::fd::BorrowedFd<'_>) -> std::io::Result<super::local_fs::Magic> {
+    use std::os::unix::fs::DirBuilderExt;
+    let meta = fs::File::from(file.try_clone_to_owned()?).metadata()?;
+    let due = SWAP.with_borrow(|swap| {
+        swap.as_ref()
+            .is_some_and(|(at, _, _)| *at == (meta.dev(), meta.ino()))
+    });
+    if due && let Some((_, state, aside)) = SWAP.take() {
+        fs::rename(&state, &aside)?;
+        fs::DirBuilder::new().mode(0o700).create(&state)?;
+    }
+    super::local_fs::type_of(file)
 }

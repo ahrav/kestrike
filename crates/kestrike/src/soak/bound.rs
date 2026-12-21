@@ -1013,7 +1013,7 @@ pub(super) fn owner_lock_on(host: &Host, mappings: &Path) -> Result<OwnerLock, S
     let named = state;
     let refused = |error: &dyn std::fmt::Debug| {
         format!(
-            "state directory: a 0700 directory of this user under ancestors only root or this user can write, outside /run and /var/run, on a file system other than tmpfs and ramfs: {error:?}"
+            "state directory: a 0700 directory of this user under ancestors only root or this user can write, outside /run and /var/run, on ext2, ext3, ext4, XFS, Btrfs, F2FS, bcachefs or overlayfs: {error:?}"
         )
     };
     let owner = std::fs::metadata("/proc/self")

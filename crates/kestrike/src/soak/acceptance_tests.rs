@@ -3420,7 +3420,7 @@ fn state_dir(base: &Path, mode: u32) -> std::path::PathBuf {
     state
 }
 
-const RULE: &str = "state directory: a 0700 directory of this user under ancestors only root or this user can write, outside /run and /var/run, on a file system other than tmpfs and ramfs";
+const RULE: &str = "state directory: a 0700 directory of this user under ancestors only root or this user can write, outside /run and /var/run, on ext2, ext3, ext4, XFS, Btrfs, F2FS, bcachefs or overlayfs";
 
 #[test]
 fn the_owner_lock_refuses_a_supplied_path_through_a_link_under_proc() {
