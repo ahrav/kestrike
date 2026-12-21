@@ -27,7 +27,7 @@ use super::super::cell::units::{Systemd, unit_name};
 use super::hold::{self, Arming, Header, WRITES, Writes};
 use super::instant::{self, Instant};
 use super::instants::{self, Armed, Given};
-use super::owner::{BOUNDS, Direct, Gated, Tenured, boot_ticks, limits};
+use super::owner::{BOUNDS, Direct, Gated, Tenured, boot_clock, boot_ticks, limits};
 use super::reading::{self, Admission, Prebind};
 use super::sizing::{self, Pattern};
 use crate::failover::evidence::Pair;
@@ -1031,6 +1031,7 @@ fn tenure(
         opened: &opened,
         intake: &intake,
         ticks_ns: &ticks,
+        authority_clock: &boot_clock,
         clock_us: &clock_us,
         timed: &timed,
         publish: &commands::put,

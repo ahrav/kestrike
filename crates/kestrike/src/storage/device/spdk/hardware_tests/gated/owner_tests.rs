@@ -20,8 +20,8 @@ use super::super::cell::owner::{CellRig, FORM, MARKED, Opened, Refused, Shape};
 use super::super::cell::sim::Sim;
 use super::super::cell::state;
 use super::owner::{
-    BOUNDS, Direct, Gated, Inside, Publisher, Recorded, Tenured, admitted, boot_ticks, records,
-    tenure,
+    BOUNDS, Direct, Gated, Inside, Publisher, Recorded, Tenured, admitted, boot_clock, boot_ticks,
+    records, tenure,
 };
 use super::sizing::{self, Pattern};
 use crate::bind::FreshRecords;
@@ -315,6 +315,7 @@ where
                 opened: &opened,
                 intake: run.intake,
                 ticks_ns: run.ticks_ns,
+                authority_clock: &boot_clock,
                 clock_us: run.clock_us,
                 timed: &|| run.timed,
                 publish: run.publish,

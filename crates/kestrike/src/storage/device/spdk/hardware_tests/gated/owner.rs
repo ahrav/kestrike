@@ -269,6 +269,11 @@ pub(crate) fn boot_ticks() -> Option<u64> {
     crate::storage::os::clock_ticks(libc::CLOCK_BOOTTIME)
 }
 
+/// `boot_clock` builds the host's serving clock, a [`BootClock`].
+pub(crate) fn boot_clock() -> Box<dyn ServingClock> {
+    Box::new(BootClock::default())
+}
+
 pub(crate) struct Gated<'g> {
     pub(crate) ordinal: u64,
     pub(crate) pair: Pair,
@@ -292,6 +297,9 @@ pub(crate) struct Gated<'g> {
     /// The serving turn takes requests from the socket only while `intake` returns true.
     pub(crate) intake: &'g dyn Fn() -> bool,
     pub(crate) ticks_ns: &'g dyn Fn() -> Option<u64>,
+    /// Builds the clock of the tenure's serving authority, which stamps each Report's submit and is held against
+    /// the report deadline. The tenure calls it once, where it composes its incarnation.
+    pub(crate) authority_clock: &'g dyn Fn() -> Box<dyn ServingClock>,
     pub(crate) clock_us: &'g dyn Fn() -> Option<u64>,
     pub(crate) timed: &'g dyn Fn() -> bool,
     pub(crate) publish: &'g Publisher<'g>,
@@ -1429,7 +1437,7 @@ where
             arena,
             clock: &turns,
         },
-        clock: Box::new(BootClock::default()),
+        clock: (gated.authority_clock)(),
         recovery: &mut status,
         attachment: Attachment {
             storage,
