@@ -409,19 +409,18 @@ where
         withheld: None,
         verdict: None,
     };
-    // Only a hold has a verdict to take, a clock line to write or a final status to build.
-    if !matches!(unbrought.exit, Exit::Held { .. }) {
-        return Box::new(unbrought);
-    }
-    match contain(|| verdict(&mut unbrought)) {
-        Ok(decided) => unbrought.verdict = decided,
-        Err(_) => {
-            unbrought.exit = Exit::Rerun(Rerun::Unwound);
-            return Box::new(unbrought);
+    let held_exit = matches!(unbrought.exit, Exit::Held { .. });
+    if held_exit {
+        match contain(|| verdict(&mut unbrought)) {
+            Ok(decided) => unbrought.verdict = decided,
+            Err(_) => {
+                unbrought.exit = Exit::Rerun(Rerun::Unwound);
+                return Box::new(unbrought);
+            }
         }
     }
     let falls_back = unbrought.verdict() == Some(Verdict::Drop);
-    let load = unbrought.refused_load();
+    let load = held_exit.then(|| unbrought.refused_load()).flatten();
     if let (Exit::Held { recovery: target }, Custody::Owner(owner)) =
         (&unbrought.exit, &unbrought.custody)
         && let OpenReason::Clocked(refusal, reason) = owner.open_reason()
@@ -433,9 +432,9 @@ where
     }
     let key = (&held.holder, held.shard, held.run);
     let last = held_load_status(key, (&unbrought.exit, load), held.recovery, at).or_else(|| {
-        // Where no held load's status is built, the owner in custody states its authority and its root's outcome
-        // (EARLY-END).
-        let Custody::Owner(owner) = &unbrought.custody else {
+        // Where no held load's status is built, the owner in custody of a hold states its authority and its
+        // root's outcome (EARLY-END). An exit that is no hold reads nothing of the owner here.
+        let (true, Custody::Owner(owner)) = (held_exit, &unbrought.custody) else {
             return None;
         };
         let risen = (owner.authority_state(), owner.volume_metadata_outcome());
