@@ -618,11 +618,12 @@ impl Drop for Shrinking {
     }
 }
 
-/// The control of the judgment. Under `SHRINKS` a merged write drops what its page blocked, so the judgment reads
+/// The control of the judgment. Under `SHRINKS` each merge keeps its new entry alone, so a write of several entries
+/// stores the last one it merged and drops the others with what its page blocked. The judgment therefore reads
 /// acknowledged entries lost in the stored pages behind their own step, behind the last step and at the successor,
 /// and committed page values below the ones they replaced. A later write drops what an earlier step's write
-/// stored, so more entries are lost behind the last step than behind their own step, which a judgment that read
-/// the same pages twice would not show. The fencing's own coverage took each entry before its write and loses
+/// stored, so more entries are lost behind the last step than behind their own step; the two counts are equal
+/// where both readings read the same pages. The fencing's own coverage took each entry before its write and loses
 /// none. Some writes drop nothing under the plant, a write over a saturated page among them, so the control
 /// asserts each count over the 20 histories as a whole and nothing of a single write.
 #[test]
@@ -639,8 +640,8 @@ fn a_merge_that_keeps_the_new_entry_alone_loses_acknowledged_entries_in_the_stor
             && judgment.lost_at_once < judgment.lost_at_end
             && judgment.lost_at_successor > 0
             && judgment.shrunk > 0,
-        "entries lost in the stored pages and at a successor, under page values below the ones they replaced: \
-         {judgment:?}"
+        "entries lost in the stored pages and at a successor, more behind the last step than behind their own \
+         step, under page values below the ones they replaced: {judgment:?}"
     );
     assert_eq!(judgment.lost_in_memory, 0, "{judgment:?}");
 }
