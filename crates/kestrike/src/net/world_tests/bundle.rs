@@ -42,7 +42,7 @@ use sha2::{Digest, Sha256};
 
 use crate::oracle::Obligation;
 use crate::sim::action::{ActionKind, Profile};
-use crate::sim::choice::{Candidate, ChoiceError, Chooser};
+use crate::sim::choice::{Candidate, ChoiceError, Chooser, Draw};
 use crate::sim::entropy::DrawRefusal;
 use crate::sim::manifest::Manifest;
 use crate::sim::recovery::{Mismatch, RecordError, Recovery, recovery_profile};
@@ -1431,6 +1431,13 @@ impl Admitted<'_> {
     /// profile's admission when the scenario has one.
     pub(crate) fn fed(&self, feed: Vec<u8>) -> Chooser {
         self.admit(Chooser::fed(&sites_of(&self.scenario), feed))
+    }
+
+    /// A chooser reading every decision from `draws` by what each draw
+    /// names, under the recovery profile's admission when the scenario has
+    /// one.
+    pub(crate) fn aligned(&self, draws: Vec<Draw>) -> Chooser {
+        self.admit(Chooser::aligned(&sites_of(&self.scenario), draws))
     }
 
     /// Whether the scenario runs the mixed world, the one world that draws

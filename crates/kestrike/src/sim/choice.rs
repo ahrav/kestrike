@@ -418,9 +418,45 @@ enum Source {
     /// hold the bound less one, at least one, modulo the bound, and a fill
     /// takes its length in bytes.
     Feed { input: Vec<u8>, at: usize },
+    /// Draws read by what they name, with the offset of the next index draw
+    /// to look at and of the next value of the turn in hand. An index takes
+    /// the first index draw from its offset on whose selected candidate is
+    /// among its candidates, as that candidate's position, and passes the
+    /// index draws ahead of it for good; with none it takes its first
+    /// candidate. A bounded value or a fill takes the next draw of its kind
+    /// among those that follow the index draw last taken, up to the next
+    /// index draw, or among those ahead of the first index draw while no
+    /// index has been decided: a value modulo the bound, a fill's bytes as
+    /// far as both reach. With none, behind an index no draw supplied
+    /// included, a value is zero and a fill zeros.
+    Aligned {
+        draws: Vec<Draw>,
+        next: usize,
+        turn: usize,
+    },
 }
 
 impl Source {
+    /// The position among `candidates` for the index decision `identity`.
+    fn index(&mut self, identity: Identity, candidates: &[Candidate]) -> Result<u64, ChoiceError> {
+        let Self::Aligned { draws, next, turn } = self else {
+            return self.below(identity, candidates.len() as u64);
+        };
+        let found = draws[*next..].iter().enumerate().find_map(|(ahead, draw)| {
+            let position = candidates.binary_search(&draw.selected()?).ok()?;
+            Some((*next + ahead + 1, position))
+        });
+        let (after, position) = found.unwrap_or((draws.len(), 0));
+        // A supplied index moves both offsets behind its draw. An index no
+        // draw supplied leaves the index draws where they are and its
+        // turn's values at zero.
+        if found.is_some() {
+            *next = after;
+        }
+        *turn = after;
+        Ok(position as u64)
+    }
+
     /// The value below `bound` for the decision `identity`, or `Short` when
     /// a feed holds too few bytes; a refused draw consumes nothing.
     fn below(&mut self, identity: Identity, bound: u64) -> Result<u64, ChoiceError> {
@@ -433,6 +469,9 @@ impl Source {
                 word[..width].copy_from_slice(bytes);
                 *at += width;
                 Ok(u64::from_le_bytes(word) % bound)
+            }
+            Self::Aligned { draws, turn, .. } => {
+                Ok(valued(draws, turn, false).map_or(0, |draw| draw.value() % bound))
             }
         }
     }
@@ -452,9 +491,30 @@ impl Source {
                 out.copy_from_slice(bytes);
                 *at += out.len();
             }
+            Self::Aligned { draws, turn, .. } => {
+                out.fill(0);
+                if let Some(draw) = valued(draws, turn, true) {
+                    let len = out.len().min(draw.bytes.len());
+                    out[..len].copy_from_slice(&draw.bytes[..len]);
+                }
+            }
         }
         Ok(())
     }
+}
+
+/// The next draw from `turn` on that is a fill when `fill` holds and a
+/// bounded value when not, among the draws ahead of the next index draw,
+/// with `turn` moved behind it; `None`, with `turn` at that index draw or at
+/// the end, when the turn's draws hold none.
+fn valued<'d>(draws: &'d [Draw], turn: &mut usize, fill: bool) -> Option<&'d Draw> {
+    while let Some(draw) = draws.get(*turn).filter(|draw| draw.candidates.is_empty()) {
+        *turn += 1;
+        if draw.fill == fill {
+            return Some(draw);
+        }
+    }
+    None
 }
 
 fn fed_width(bound: u64) -> usize {
@@ -469,6 +529,27 @@ pub(crate) struct Draw {
     /// `fed_width(bound)` bytes, or a fill's bytes.
     pub(crate) bytes: Vec<u8>,
     pub(crate) fill: bool,
+    /// An index's candidates in their order; none for a bounded value or a
+    /// fill.
+    pub(crate) candidates: Vec<Candidate>,
+}
+
+impl Draw {
+    /// The selection's bytes as a little-endian value, the first eight of a
+    /// fill's.
+    fn value(&self) -> u64 {
+        let mut word = [0; 8];
+        let width = self.bytes.len().min(8);
+        word[..width].copy_from_slice(&self.bytes[..width]);
+        u64::from_le_bytes(word)
+    }
+
+    /// The candidate an index's selection names; `None` for a bounded value
+    /// or a fill, and for a selection past the candidates.
+    pub(crate) fn selected(&self) -> Option<Candidate> {
+        let at = usize::try_from(self.value()).ok()?;
+        self.candidates.get(at).copied()
+    }
 }
 
 /// The decisions `tape` records, in record order, read with the replay
@@ -496,16 +577,23 @@ pub(crate) fn draws(tape: &[u8]) -> Option<Vec<Draw>> {
                 (usize::from(piece[0]) == width).then_some(())?;
                 bytes.extend_from_slice(&piece[1..1 + width]);
             }
-            out.push(Draw { bytes, fill: true });
+            out.push(Draw {
+                bytes,
+                fill: true,
+                candidates: Vec::new(),
+            });
             continue;
         }
-        let candidates = match kind {
+        let count = match kind {
             kind if kind == Kind::Index as u8 => size,
             kind if kind == Kind::Bounded as u8 && size == 0 => 0,
             _ => return None,
         };
-        for _ in 0..candidates {
-            reader.next(Tag::Candidate, CANDIDATE_LEN).ok()?;
+        let mut candidates = Vec::with_capacity(count);
+        for _ in 0..count {
+            let payload = reader.next(Tag::Candidate, CANDIDATE_LEN).ok()?;
+            let candidate = payload[..CANDIDATE_LEN].try_into().expect("a descriptor");
+            candidates.push(Candidate(candidate));
         }
         let selection = reader.next(Tag::Selection, 16).ok()?;
         let word =
@@ -514,7 +602,11 @@ pub(crate) fn draws(tape: &[u8]) -> Option<Vec<Draw>> {
         let index = kind == Kind::Index as u8;
         (value < bound && (!index || bound == size as u64)).then_some(())?;
         let bytes = value.to_le_bytes()[..fed_width(bound)].to_vec();
-        out.push(Draw { bytes, fill: false });
+        out.push(Draw {
+            bytes,
+            fill: false,
+            candidates,
+        });
     }
     Some(out)
 }
@@ -615,6 +707,23 @@ impl Chooser {
             sites,
             Mode::Record {
                 source: Source::Feed { input, at: 0 },
+                tape: Vec::with_capacity(TAPE_START),
+            },
+        )
+    }
+
+    /// A chooser that reads every decision from `draws` by what each draw
+    /// names, as [`Source::Aligned`] reads them, and records it; draws left
+    /// after the last decision are ignored.
+    pub(crate) fn aligned(sites: &[Site], draws: Vec<Draw>) -> Self {
+        Self::new(
+            sites,
+            Mode::Record {
+                source: Source::Aligned {
+                    draws,
+                    next: 0,
+                    turn: 0,
+                },
                 tape: Vec::with_capacity(TAPE_START),
             },
         )
@@ -810,7 +919,7 @@ impl Chooser {
                             len,
                         });
                     }
-                    None => source.below(identity, len)?,
+                    None => source.index(identity, candidates)?,
                 };
                 push(tape, identity, Kind::Index, count);
                 for candidate in candidates {

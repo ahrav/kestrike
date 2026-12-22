@@ -1,23 +1,31 @@
 //! Schedule reduction: fewer decisions for a failing mixed-world bundle,
 //! its scenario fixed.
 //!
-//! The tape becomes a fed chooser's input, one draw per decision
-//! ([`draws`]), zero-padded to a length fixed for the reduction, the larger
-//! of [`PAD`] and its own; a fed run of it must first record the original's
-//! semantic records, digest, decisions and terminal. Each pass sweeps
-//! three edits: zeroing the draws from a cut bisection searches for,
-//! deleting one draw at a time, and lowering each index or bounded-value
-//! draw to zero, skipping fills.
+//! The tape becomes the draws of an aligned chooser, one per decision
+//! ([`draws`]), which reads each by what it names: an index draw names the
+//! candidate it selected, so the turn that reads it runs that event where
+//! it is still among the turn's candidates, at whatever position, and a
+//! turn's values follow its index draw. An edit that removes or changes one
+//! draw therefore leaves the draws behind it naming the events they named,
+//! where a position read in order would hand every later decision its
+//! neighbour's bytes. A decision no draw supplies takes its first candidate
+//! or zero, so a zero tail is no draw at all and every run reads its draws
+//! without that tail. An aligned run of the original's draws must first
+//! record the original's semantic records, digest, decisions and terminal.
+//! Each pass sweeps three edits: dropping the draws from a cut bisection
+//! searches for, deleting one draw at a time, and lowering each index or
+//! bounded-value draw to zero, skipping fills.
 //! Passes repeat while a sweep keeps an edit; then one cut of the turn
 //! limit to the best run's turns, the one manifest edit, is tried. No
 //! result is claimed minimal.
 //!
-//! A fed run records the run it makes, so each candidate is an ordinary
-//! bundle, kept only when it is a complete violation with the original's
-//! failure identity and enabling requirement, strictly smaller in
-//! (decisions, unpadded input in shortlex order, turn limit), and replays
-//! in a fresh process; later edits split the kept run's own tape. A short
-//! input or an infrastructure terminal rejects a candidate. The
+//! An aligned run records the run it makes, so each candidate is an
+//! ordinary bundle, kept only when it is a complete violation with the
+//! original's failure identity and enabling requirement, strictly smaller
+//! in (decisions, input in shortlex order, turn limit), where the input is
+//! the bytes a fed chooser would read for the run's draws, and replays in a
+//! fresh process; later edits split the kept run's own tape. An
+//! infrastructure terminal rejects a candidate. The
 //! requirement is the plant's premise, the cataloged rule's conditions or
 //! a history predicate bound to one profile and failure; a failure with
 //! none refuses reduction. Each candidate spends a candidate, and each run
@@ -27,10 +35,9 @@
 use std::collections::BTreeSet;
 
 use crate::oracle::Obligation;
-use crate::sim::choice::{Candidate, ChoiceError, Draw, draws};
+use crate::sim::choice::{Candidate, Draw, draws};
 use crate::sim::manifest::Manifest;
 use crate::sim::trace::{Loaded, RECORD, Tag, Terminal, load};
-use crate::sim::turn::End;
 
 use super::super::frame::Kind;
 use super::super::observe::Failure;
@@ -64,9 +71,6 @@ impl Budget {
     };
 }
 
-/// The least length every candidate's input is padded to.
-pub(crate) const PAD: usize = 65_536;
-
 /// One edit, naming draws of the best run so far by index, as
 /// [`Attempt`]'s text names it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,7 +86,6 @@ pub(crate) enum Change {
 pub(crate) enum Verdict {
     Kept,
     Refused,
-    Short,
     Infrastructure,
     OtherOutcome,
     Unenabled,
@@ -104,7 +107,6 @@ impl std::fmt::Display for Attempt {
         let verdict = match self.verdict {
             Verdict::Kept => "kept",
             Verdict::Refused => "rejected, the manifest refuses it:",
-            Verdict::Short => "rejected, its input ran short:",
             Verdict::Infrastructure => "rejected, its run ended in infrastructure:",
             Verdict::OtherOutcome => "rejected, another outcome:",
             Verdict::Unenabled => "rejected, an enabling requirement is gone:",
@@ -335,19 +337,32 @@ fn lost_middle(payload: &[u8]) -> bool {
     (code[4], code[13], index, code[18]) == (1, Kind::PutData as u8, 1, 2)
 }
 
-/// Runs an admitted manifest from an input into a bundle: the bundle, and
-/// whether the input ran short.
-pub(super) type Run<'r> = dyn FnMut(Admitted<'_>, Vec<u8>) -> (Vec<u8>, bool) + 'r;
+/// Runs an admitted manifest from draws into a bundle.
+pub(super) type Run<'r> = dyn FnMut(Admitted<'_>, Vec<Draw>) -> Vec<u8> + 'r;
 
-/// A fed run of `admitted` from `input`, keeping the records written
+/// An aligned run of `admitted` from `draws`, keeping the records written
 /// before a panic, which leaves the bundle without its terminal.
-fn fed(admitted: Admitted<'_>, input: Vec<u8>) -> (Vec<u8>, bool) {
-    let chooser = admitted.fed(input);
+fn aligned(admitted: Admitted<'_>, draws: Vec<Draw>) -> Vec<u8> {
+    let chooser = admitted.aligned(draws);
     let mut sink = Vec::new();
-    let end = crate::sim::unwind::caught(|| run_into(admitted, &mut sink, chooser).1);
-    let short =
-        matches!(end, Ok(End::Defect(defect)) if defect.choice() == Some(ChoiceError::Short));
-    (sink, short)
+    // A panic's records are the run's bundle; its payload is no verdict.
+    let _ = crate::sim::unwind::caught(|| run_into(admitted, &mut sink, chooser));
+    sink
+}
+
+/// The draws of `draws` before its zero tail: the index after the last
+/// draw that holds a nonzero byte.
+fn nonzero(draws: &[Draw]) -> usize {
+    let last = draws
+        .iter()
+        .rposition(|draw| draw.bytes.iter().any(|&byte| byte != 0));
+    last.map_or(0, |at| at + 1)
+}
+
+/// `draws` without their zero tail.
+fn live(mut draws: Vec<Draw>) -> Vec<Draw> {
+    draws.truncate(nonzero(&draws));
+    draws
 }
 
 /// A run: its bundle, manifest, draws, decisions and the turns its
@@ -373,32 +388,34 @@ impl Best {
         })
     }
 
-    /// The bytes of the draws with those in `range` replaced by `with`.
-    fn splice(&self, range: std::ops::Range<usize>, with: &[u8]) -> Vec<u8> {
-        let (before, after) = (&self.draws[..range.start], &self.draws[range.end..]);
-        let input = before.iter().flat_map(|draw| &draw.bytes).chain(with);
-        input
-            .chain(after.iter().flat_map(|draw| &draw.bytes))
-            .copied()
-            .collect()
+    /// The draws without the one at `at`.
+    fn without(&self, at: usize) -> Vec<Draw> {
+        let mut draws = self.draws.clone();
+        draws.remove(at);
+        draws
     }
 
+    /// The draws with the selection at `at` zeroed, which names an index's
+    /// first candidate.
+    fn lowered(&self, at: usize) -> Vec<Draw> {
+        let mut draws = self.draws.clone();
+        draws[at].bytes.fill(0);
+        draws
+    }
+
+    /// The bytes a fed chooser would read for the draws.
     fn whole(&self) -> Vec<u8> {
-        self.splice(0..0, &[])
+        let bytes = self.draws.iter().flat_map(|draw| &draw.bytes);
+        bytes.copied().collect()
     }
 
-    /// The draws before the zero tail: the index after the last draw that
-    /// holds a nonzero byte.
+    /// The draws before the zero tail.
     fn nonzero(&self) -> usize {
-        let last = self
-            .draws
-            .iter()
-            .rposition(|draw| draw.bytes.iter().any(|&byte| byte != 0));
-        last.map_or(0, |at| at + 1)
+        nonzero(&self.draws)
     }
 
-    /// The order a keep must decrease: decisions, the unpadded input in
-    /// shortlex order, then the turn limit.
+    /// The order a keep must decrease: decisions, the input in shortlex
+    /// order, then the turn limit.
     fn measure(&self) -> (u64, usize, Vec<u8>, u64) {
         let input = self.whole();
         let turns = self.manifest.count("turns");
@@ -418,7 +435,6 @@ impl Best {
 struct Search<'a, 'v, 'r> {
     target: FailureIdentity,
     requirement: Requirement,
-    pad: usize,
     budget: Budget,
     spent: Budget,
     attempts: Vec<Attempt>,
@@ -428,29 +444,23 @@ struct Search<'a, 'v, 'r> {
 }
 
 impl Search<'_, '_, '_> {
-    fn padded(&self, mut input: Vec<u8>) -> Vec<u8> {
-        debug_assert!(input.len() <= self.pad, "an edit never grows the input");
-        input.resize(self.pad, 0);
-        input
-    }
-
     fn log(&mut self, change: Change, verdict: Verdict) -> bool {
         self.attempts.push(Attempt { change, verdict });
         verdict == Verdict::Kept
     }
 
-    /// Tries `input` under `manifest` as `change` and says whether it was
+    /// Tries `draws` under `manifest` as `change` and says whether it was
     /// kept; `Err` when the budget cannot start it or its fresh-process
-    /// check, or that check fails. An edit that leaves the padded input and
-    /// the manifest as they are is no candidate.
+    /// check, or that check fails. An edit that leaves the draws before the
+    /// zero tail and the manifest as they are is no candidate.
     fn attempt(
         &mut self,
         change: Change,
-        input: Vec<u8>,
+        draws: Vec<Draw>,
         manifest: Manifest,
     ) -> Result<bool, Stop> {
-        let input = self.padded(input);
-        if manifest == self.best.manifest && input == self.padded(self.best.whole()) {
+        let draws = live(draws);
+        if manifest == self.best.manifest && draws == self.best.draws[..self.best.nonzero()] {
             return Ok(false);
         }
         if self.spent.candidates >= self.budget.candidates || self.spent.runs >= self.budget.runs {
@@ -461,8 +471,8 @@ impl Search<'_, '_, '_> {
             Err(_) => Err(Verdict::Refused),
             Ok(admitted) => {
                 self.spent.runs += 1;
-                let (bytes, short) = (self.run)(admitted, input);
-                self.judged(bytes, short, manifest.clone())
+                let bytes = (self.run)(admitted, draws);
+                self.judged(bytes, manifest.clone())
             }
         };
         let candidate = match ran {
@@ -489,10 +499,7 @@ impl Search<'_, '_, '_> {
 
     /// The candidate a run recorded, or why it is rejected before its
     /// fresh-process check.
-    fn judged(&self, bytes: Vec<u8>, short: bool, manifest: Manifest) -> Result<Best, Verdict> {
-        if short {
-            return Err(Verdict::Short);
-        }
+    fn judged(&self, bytes: Vec<u8>, manifest: Manifest) -> Result<Best, Verdict> {
         let loaded = load(&bytes, u64::MAX).map_err(|_| Verdict::OtherOutcome)?;
         if matches!(loaded.terminal, Terminal::Infrastructure(_)) {
             return Err(Verdict::Infrastructure);
@@ -534,18 +541,18 @@ impl Search<'_, '_, '_> {
         }
     }
 
-    /// One pass, saying whether it kept a candidate: zero a suffix by
+    /// One pass, saying whether it kept a candidate: drop a suffix by
     /// bisection over the draws before the zero tail, so every probe changes
-    /// the input, delete the draws before the zero tail one at a time from
+    /// the draws, delete the draws before the zero tail one at a time from
     /// the first, then lower each index or bounded-value draw. An edit
-    /// inside the zero tail leaves the padded input as it is.
+    /// inside the zero tail leaves the draws a run reads as they are.
     fn sweep(&mut self) -> Result<bool, Stop> {
         let (manifest, mut kept) = (self.best.manifest.clone(), false);
         let (mut low, mut high) = (0, self.best.nonzero());
         while low < high {
             let middle = low + (high - low) / 2;
-            let input = self.best.splice(middle..self.best.draws.len(), &[]);
-            if self.attempt(Change::ZeroFrom(middle), input, manifest.clone())? {
+            let draws = self.best.draws[..middle].to_vec();
+            if self.attempt(Change::ZeroFrom(middle), draws, manifest.clone())? {
                 (kept, high) = (true, middle.min(self.best.nonzero()));
             } else {
                 low = middle + 1;
@@ -553,8 +560,8 @@ impl Search<'_, '_, '_> {
         }
         let mut at = 0;
         while at < self.best.nonzero() {
-            let input = self.best.splice(at..at + 1, &[]);
-            match self.attempt(Change::Delete(at), input, manifest.clone())? {
+            let draws = self.best.without(at);
+            match self.attempt(Change::Delete(at), draws, manifest.clone())? {
                 true => kept = true,
                 false => at += 1,
             }
@@ -564,8 +571,8 @@ impl Search<'_, '_, '_> {
                 break;
             };
             if !draw.fill && draw.bytes.iter().any(|&byte| byte != 0) {
-                let input = self.best.splice(at..at + 1, &vec![0; draw.bytes.len()]);
-                kept |= self.attempt(Change::Lower(at), input, manifest.clone())?;
+                let draws = self.best.lowered(at);
+                kept |= self.attempt(Change::Lower(at), draws, manifest.clone())?;
             }
         }
         Ok(kept)
@@ -578,8 +585,8 @@ impl Search<'_, '_, '_> {
             return Ok(());
         }
         let manifest = self.best.manifest.clone().with("turns", turns);
-        let input = self.best.whole();
-        self.attempt(Change::Turns(turns), input, manifest)
+        let draws = self.best.draws.clone();
+        self.attempt(Change::Turns(turns), draws, manifest)
             .map(drop)
     }
 }
@@ -597,7 +604,7 @@ impl Search<'_, '_, '_> {
 /// `Unreducible` when it runs another world than the mixed one, is no
 /// complete violation with a failure identity, names no enabling
 /// requirement or does not hold it, has no run for its fresh-process
-/// check, does not replay in a fresh process, or its converted input does
+/// check, does not replay in a fresh process, or its draws read aligned do
 /// not record its run again, `Infrastructure` when `verify` fails for the
 /// original.
 pub(crate) fn reduce(
@@ -605,7 +612,7 @@ pub(crate) fn reduce(
     verify: &mut Verify<'_>,
     budget: Budget,
 ) -> Result<Reduced, Refused> {
-    reduce_with(original, verify, &mut fed, budget)
+    reduce_with(original, verify, &mut aligned, budget)
 }
 
 /// [`reduce`] with every run, the conversion check's included, made by
@@ -643,11 +650,10 @@ pub(super) fn reduce_with(
     if !verify(original, &Identity::Violation(target)).map_err(Refused::Infrastructure)? {
         return Err(unreducible("the bundle does not replay in a fresh process"));
     }
-    let (pad, counts) = (PAD.max(best.whole().len()), best.counts());
+    let counts = best.counts();
     let mut search = Search {
         target,
         requirement,
-        pad,
         budget,
         spent: Budget {
             candidates: 0,
@@ -664,15 +670,15 @@ pub(super) fn reduce_with(
     } else {
         search.spent.runs += 1;
         let admitted = admit(&manifest).map_err(refused)?;
-        let input = search.padded(search.best.whole());
-        let (again, short) = (search.run)(admitted, input);
+        let draws = live(search.best.draws.clone());
+        let again = (search.run)(admitted, draws);
         let same = load(&again, u64::MAX).is_ok_and(|ran| {
             (ran.digest, ran.decisions, ran.terminal)
                 == (loaded.digest, loaded.decisions, loaded.terminal)
         });
-        if short || !same || first_difference(original, &again).is_some() {
+        if !same || first_difference(original, &again).is_some() {
             return Err(unreducible(
-                "its tape as an input does not record its run again",
+                "its draws read aligned do not record its run again",
             ));
         }
         search.search()

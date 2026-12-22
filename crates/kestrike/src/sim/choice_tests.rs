@@ -402,6 +402,61 @@ fn a_fed_chooser_reads_its_input_in_decision_order() {
     assert_eq!(short.index(WORKLOAD, 0, &set), Ok(1));
 }
 
+/// An aligned chooser reads each draw by what it names. The draws are an
+/// index naming the fourth of five candidates with a value, a fill and a
+/// second value, an index naming the second, and an index naming the fifth
+/// with a value. An index among candidates that hold the named one takes it
+/// at its position there, where a fed chooser reading the same bytes takes
+/// the recorded position modulo the count. Its fill passes the value ahead
+/// of it and reads the fill as far as both reach, and its value is the next
+/// one modulo the new bound. An index whose candidates lack the second
+/// takes the draw naming the fifth and passes the second's for good, so a
+/// later index that holds the second finds no draw and takes its first
+/// candidate, and its value and fill are zero though the fifth's value was
+/// never read.
+#[test]
+fn an_aligned_chooser_reads_each_draw_by_what_it_names() {
+    let set = candidates(5);
+    let input = vec![3, 0x34, 0x12, 0x0f, 1, 2, 3, 9, 1, 4, 9];
+    let mut recorder = first_incarnations(Chooser::fed(&TOPOLOGY, input.clone()));
+    assert_eq!(recorder.index(WORKLOAD, 0, &set), Ok(3));
+    assert_eq!(recorder.bounded(DISK, 0, 1 << 20), Ok(0x0f_1234));
+    recorder.bytes(SUPPLIER, 0, &mut [0; 3]).expect("a fill");
+    assert_eq!(recorder.bounded(DISK, 0, 16), Ok(9));
+    assert_eq!(recorder.index(WORKLOAD, 0, &set), Ok(1));
+    assert_eq!(recorder.index(WORKLOAD, 0, &set), Ok(4));
+    assert_eq!(recorder.bounded(DISK, 0, 16), Ok(9));
+    let split = draws(&recorder.finish().expect("a tape")).expect("a recorded tape splits");
+    let named: Vec<Option<Candidate>> = split.iter().map(Draw::selected).collect();
+    let expected = [
+        Some(set[3]),
+        None,
+        None,
+        None,
+        Some(set[1]),
+        Some(set[4]),
+        None,
+    ];
+    assert_eq!(named, expected);
+    let mut chooser = first_incarnations(Chooser::aligned(&TOPOLOGY, split));
+    let holding = [set[0], set[2], set[3]];
+    assert_eq!(chooser.index(WORKLOAD, 0, &holding), Ok(2));
+    let mut fed = first_incarnations(Chooser::fed(&TOPOLOGY, input));
+    assert_eq!(fed.index(WORKLOAD, 0, &holding), Ok(0));
+    let mut fill = [9; 5];
+    chooser.bytes(SUPPLIER, 0, &mut fill).expect("a fill");
+    assert_eq!(fill, [1, 2, 3, 0, 0]);
+    assert_eq!(chooser.bounded(DISK, 0, 4), Ok(1));
+    assert_eq!(chooser.index(WORKLOAD, 0, &[set[0], set[4]]), Ok(1));
+    assert_eq!(chooser.index(WORKLOAD, 0, &set[..3]), Ok(0));
+    assert_eq!(chooser.bounded(DISK, 0, 16), Ok(0));
+    let mut zeros = [9; 2];
+    chooser.bytes(SUPPLIER, 0, &mut zeros).expect("a fill");
+    assert_eq!(zeros, [0, 0]);
+    assert_eq!(chooser.decisions(), 7);
+    assert!(chooser.finish().is_ok());
+}
+
 /// The decisions of `chooser`, whose every actor is launched: an index
 /// among one candidate, values below `bounds` in order, a forced index
 /// among five, forced to 3 when `force` holds, and fills of 0, 30, 61 and

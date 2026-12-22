@@ -618,13 +618,15 @@ writing there and exits 3.
 
 --reduce-schedule reads the regular file BUNDLE, at most --max-records records
 (1000000) and its recorded manifest's maximum, and shrinks the decisions of
-its mixed-world violation, the scenario fixed, as a fed run of its tape's
-values zero-padded to at least 65536 bytes: passes zero a suffix, delete one
-decision and lower one index or bounded-value decision to zero, then the
-turn limit is cut. A candidate is kept when it keeps BUNDLE's failure
-identity and enabling requirement, is smaller and replays in a fresh
-process, as --reduce's steps do, within --max-candidates (512), --max-passes
-(8) and --max-runs (1026) runs and checks, each a positive decimal. The
+its mixed-world violation, the scenario fixed, as a run that reads its
+tape's decisions by what each names, an index as the candidate it selected
+wherever a later turn lists it, and takes the first candidate or zero where
+none is left: passes zero a suffix, delete one decision and lower one index
+or bounded-value decision to zero, then the turn limit is cut. A candidate is
+kept when it keeps BUNDLE's failure identity and enabling requirement, is
+smaller and replays in a fresh process, as --reduce's steps do, within
+--max-candidates (512), --max-passes (8) and --max-runs (1026) runs and
+checks, each a positive decimal. The
 requirement is the plant's premise, the cataloged rule's enabling
 conditions, or a history predicate bound to BUNDLE's profile and failure;
 conditions.txt names it. It writes --reduce's files; steps.txt names the
@@ -634,8 +636,8 @@ verdict, what was spent, the regression's counts and `stopped: exhausted`,
 reduced to R records, D decisions, T of L turns, I input bytes, K kept,
 STOP`, STOP `exhausted` or `bounded`; with none kept the regression is
 BUNDLE. Exit codes are --reduce's; 1 also for a panicked run, a failure
-with no checkable requirement or a tape whose values do not record its run
-again.
+with no checkable requirement or a tape whose decisions, read so, do not
+record its run again.
 
 --branch replays BUNDLE strictly to the first stopped boundary where
 milestone NAME holds. NAME is a fixed milestone --capabilities lists or

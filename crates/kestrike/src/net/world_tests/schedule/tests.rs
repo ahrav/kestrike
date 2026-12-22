@@ -3,13 +3,13 @@
 
 use std::cell::{Cell, RefCell};
 
-use crate::sim::choice::draws;
+use crate::sim::choice::{Draw, draws};
 use crate::sim::manifest::Manifest;
 use crate::sim::trace::{Loaded, RECORD, Tag, Terminal, load, reseal};
 
 use super::super::branch::diverged;
 use super::super::bundle::Site;
-use super::super::bundle::{IDENTITY, admit, traced};
+use super::super::bundle::{IDENTITY, admit, run_into, traced};
 use super::super::campaign_fuzz::tests::worker;
 use super::super::histories::STAY;
 use super::super::histories::incidents::LOST_SOURCE_RELEASED;
@@ -17,16 +17,14 @@ use super::super::replay::FailureIdentity;
 use super::super::replay::{Identity, Refused, Replayed, Stop, first_difference, replay, violated};
 use super::super::suffix::walked;
 use super::{
-    Attempt, Budget, Change, Enabling, HISTORICAL, PAD, Reduced, Verdict, fed, lost_middle, reduce,
-    reduce_with,
+    Attempt, Budget, Change, Enabling, HISTORICAL, Reduced, Verdict, aligned, live, lost_middle,
+    reduce, reduce_with,
 };
 use crate::net::observe::Failure;
 use crate::oracle::Obligation;
 
 /// The control the reductions start from: `s3-d-19-mutated` at a root whose
-/// run takes 71 decisions. The root is one the passes shorten: at most roots
-/// the control's schedule stays as long, since a deletion shifts every later
-/// draw and a zero tail selects the owner poll.
+/// run takes 71 decisions, which the passes shorten.
 const CONTROL: (&str, u64) = ("s3-d-19-mutated", 45);
 
 /// A manifest of `profile` at `root` pinning a placeholder executable.
@@ -50,17 +48,21 @@ fn reproduced(bytes: &[u8], _: &Identity) -> Result<bool, String> {
     Ok(matches!(replay(bytes), Ok((Replayed::Reproduced, _))))
 }
 
-/// `bytes`' tape as the input a fed run reads, unpadded.
+/// `bytes`' tape as its draws.
+fn draws_of(bytes: &[u8]) -> Vec<Draw> {
+    draws(&loaded(bytes).tape).unwrap()
+}
+
+/// `bytes`' tape as the input a fed chooser reads.
 fn input_of(bytes: &[u8]) -> Vec<u8> {
-    let draws = draws(&loaded(bytes).tape).unwrap();
+    let draws = draws_of(bytes);
     draws.iter().flat_map(|draw| &draw.bytes).copied().collect()
 }
 
-/// A fed run of `bytes`' recorded manifest from `input` padded to [`PAD`].
-fn fed_from(bytes: &[u8], mut input: Vec<u8>) -> (Vec<u8>, bool) {
+/// An aligned run of `bytes`' recorded manifest from `draws`.
+fn aligned_from(bytes: &[u8], draws: Vec<Draw>) -> Vec<u8> {
     let manifest = super::super::replay::manifest_of(&loaded(bytes)).unwrap();
-    input.resize(PAD.max(input.len()), 0);
-    fed(admit(&manifest).unwrap(), input)
+    aligned(admit(&manifest).unwrap(), draws)
 }
 
 fn verdicts(reduced: &Reduced) -> Vec<Verdict> {
@@ -110,9 +112,10 @@ fn step_of(profile: &str, name: &str) -> u32 {
 
 /// The tape of each eligible kind of original, a branch child that took
 /// another suffix and an explore leaf whose first selection was forced
-/// converts to an input whose fed run records the same semantic records,
-/// digest, decisions and terminal; one changed selection byte changes the
-/// run, so the check compares the run the bytes make.
+/// converts to draws whose aligned run records the same semantic records,
+/// digest, decisions and terminal, with its zero tail and without; one
+/// changed selection byte changes the run, so the check compares the run
+/// the draws make.
 #[test]
 fn converted_tapes_record_their_runs_again() {
     let c4 = recorded(("c4", 1));
@@ -138,36 +141,34 @@ fn converted_tapes_record_their_runs_again() {
         child,
         leaf,
     ] {
-        let (again, short) = fed_from(&original, input_of(&original));
-        let (ran, was) = (loaded(&again), loaded(&original));
-        assert!(!short);
-        assert_eq!(
-            (ran.digest, ran.decisions, ran.terminal),
-            (was.digest, was.decisions, was.terminal)
-        );
-        assert_eq!(first_difference(&original, &again), None);
+        for draws in [draws_of(&original), live(draws_of(&original))] {
+            let again = aligned_from(&original, draws);
+            let (ran, was) = (loaded(&again), loaded(&original));
+            assert_eq!(
+                (ran.digest, ran.decisions, ran.terminal),
+                (was.digest, was.decisions, was.terminal)
+            );
+            assert_eq!(first_difference(&original, &again), None);
+        }
     }
     let original = recorded(CONTROL);
-    let draws = draws(&loaded(&original).tape).unwrap();
+    let mut draws = draws_of(&original);
     let at = (4..draws.len()).find(|&at| draws[at].bytes[0] > 0).unwrap();
-    let mut input = input_of(&original);
-    let offset: usize = draws[..at].iter().map(|draw| draw.bytes.len()).sum();
-    input[offset] -= 1;
+    draws[at].bytes[0] -= 1;
     assert_ne!(
-        loaded(&fed_from(&original, input).0).digest,
+        loaded(&aligned_from(&original, draws)).digest,
         loaded(&original).digest
     );
 }
 
-/// An input past [`PAD`] runs whole: every run of the reduction reads the
-/// converted input's own length, its last fill intact. The candidates all
-/// pass, so none is kept, and the one pass tries its edits in order: the
-/// zero-suffix bisection, each deletion, each lowering of an index or
-/// bounded-value draw
-/// holding a nonzero byte, fills left, then the turn-limit cut. The
+/// A tape that ends in a long fill runs whole: the conversion run reads
+/// every draw, the last fill intact. The candidates all pass, so none is
+/// kept, and the one pass tries its edits in order: the zero-suffix
+/// bisection, each deletion, each lowering of an index or bounded-value
+/// draw holding a nonzero byte, fills left, then the turn-limit cut. The
 /// reduction ends exhausted with the original's bytes and manifest.
 #[test]
-fn a_long_input_runs_whole_and_zero_keeps_return_the_original() {
+fn a_long_fill_runs_whole_and_zero_keeps_return_the_original() {
     let control = recorded(CONTROL);
     let manifest = super::super::replay::manifest_of(&loaded(&control)).unwrap();
     let fill: Vec<u8> = (0..70_000u32).map(|at| (at % 251) as u8 + 1).collect();
@@ -195,23 +196,20 @@ fn a_long_input_runs_whole_and_zero_keeps_return_the_original() {
         });
         records.splice(last + 1..last + 1, choices);
     });
-    let whole = input_of(&original);
-    assert!(whole.len() > PAD && whole.ends_with(&fill));
+    let whole = draws_of(&original);
+    assert_eq!(whole.last().unwrap().bytes, fill);
     let passing = recorded(("s3-d-19", 3));
-    let lengths = RefCell::new(Vec::new());
-    let mut run = |_: super::Admitted<'_>, input: Vec<u8>| {
-        let first = lengths.borrow().is_empty();
-        lengths.borrow_mut().push(input.len());
-        if first {
-            assert_eq!(input, whole, "the conversion run reads the whole input");
-            return (original.clone(), false);
+    let calls = Cell::new(0);
+    let mut run = |_: super::Admitted<'_>, draws: Vec<Draw>| {
+        calls.set(calls.get() + 1);
+        if calls.get() == 1 {
+            assert_eq!(draws, whole, "the conversion run reads every draw");
+            return original.clone();
         }
-        (passing.clone(), false)
+        passing.clone()
     };
     let reduced = reduce_with(&original, &mut |_, _| Ok(true), &mut run, Budget::DEFAULT).unwrap();
-    let lengths = lengths.into_inner();
-    assert!(lengths.len() > 10);
-    assert!(lengths.iter().all(|&len| len == whole.len()));
+    assert!(calls.get() > 10);
     assert!(
         verdicts(&reduced)
             .iter()
@@ -241,7 +239,7 @@ fn a_long_input_runs_whole_and_zero_keeps_return_the_original() {
 }
 
 /// Zero-suffix bisection and deletion search the draws before the zero
-/// tail, so each edit changes the input: with every candidate rejected, the
+/// tail, so each edit changes the draws: with every candidate rejected, the
 /// control with every selection lowered to zero, so that only its fills
 /// hold nonzero bytes, is probed and has its draws deleted below the tail,
 /// and its one pass converges, exhausted. A candidate budget that one such
@@ -273,14 +271,14 @@ fn zero_suffix_bisection_probes_only_the_draws_before_the_zero_tail() {
         ..Budget::DEFAULT
     };
     let calls = Cell::new(0);
-    let mut run = |_: super::Admitted<'_>, _: Vec<u8>| {
+    let mut run = |_: super::Admitted<'_>, _: Vec<Draw>| {
         calls.set(calls.get() + 1);
         let ran = if calls.get() == 1 {
             &original
         } else {
             &passing
         };
-        (ran.clone(), false)
+        ran.clone()
     };
     let reduced = reduce_with(&original, &mut |_, _| Ok(true), &mut run, budget).unwrap();
     let probes: Vec<usize> = reduced
@@ -327,7 +325,7 @@ fn zero_suffix_bisection_probes_only_the_draws_before_the_zero_tail() {
 
 /// The control reduces to fewer decisions under its failure identity and
 /// its declared premise's predicate, its regression replays, records the
-/// manifest the reduction returns and converts to an input that records it
+/// manifest the reduction returns and converts to draws that record it
 /// again. Some candidates
 /// end complete without the violation, so the identity check rejects a
 /// changed terminal.
@@ -335,11 +333,11 @@ fn zero_suffix_bisection_probes_only_the_draws_before_the_zero_tail() {
 fn the_control_reduces_under_its_identity_and_premise() {
     let original = recorded(CONTROL);
     let terminals = RefCell::new(Vec::new());
-    let mut run = |admitted: super::Admitted<'_>, input: Vec<u8>| {
-        let ran = fed(admitted, input);
+    let mut run = |admitted: super::Admitted<'_>, draws: Vec<Draw>| {
+        let ran = aligned(admitted, draws);
         terminals
             .borrow_mut()
-            .push(load(&ran.0, u64::MAX).ok().map(|ran| ran.terminal));
+            .push(load(&ran, u64::MAX).ok().map(|ran| ran.terminal));
         ran
     };
     let reduced = reduce_with(&original, &mut reproduced, &mut run, Budget::DEFAULT).unwrap();
@@ -370,7 +368,7 @@ fn the_control_reduces_under_its_identity_and_premise() {
         super::super::replay::manifest_of(&after).unwrap(),
         reduced.manifest
     );
-    let (again, _) = fed_from(&reduced.bundle, input_of(&reduced.bundle));
+    let again = aligned_from(&reduced.bundle, draws_of(&reduced.bundle));
     assert_eq!(loaded(&again).digest, after.digest);
     assert_eq!(first_difference(&again, &reduced.bundle), None);
     assert_eq!(reduced.stop, Stop::Exhausted);
@@ -386,14 +384,14 @@ fn the_control_reduces_under_its_identity_and_premise() {
 /// the conversion run returning `original`, within three candidates.
 fn against(original: &[u8], candidate: &[u8]) -> Reduced {
     let calls = Cell::new(0);
-    let mut run = |_: super::Admitted<'_>, _: Vec<u8>| {
+    let mut run = |_: super::Admitted<'_>, _: Vec<Draw>| {
         calls.set(calls.get() + 1);
         let ran = if calls.get() == 1 {
             original
         } else {
             candidate
         };
-        (ran.to_vec(), false)
+        ran.to_vec()
     };
     let budget = Budget {
         candidates: 3,
@@ -460,7 +458,7 @@ fn appended(bytes: &[u8], selections: &[(u64, u64)]) -> Vec<u8> {
 }
 
 /// A candidate is kept only when it is strictly smaller in decisions, then
-/// the unpadded input's length, then its bytes: a run equal to the original
+/// the input's length, then its bytes: a run equal to the original
 /// and one with a selection raised are no smaller, one with a selection
 /// lowered is kept, one with fewer decisions is kept though its input is
 /// longer, and one with as many decisions and a shorter input is kept
@@ -548,11 +546,11 @@ fn edited(edit: impl Fn(&[u8]) -> Vec<u8>) -> (Reduced, Vec<u8>) {
     assert_eq!(violated(&loaded(&smaller)), violated(&loaded(&original)));
     let candidate = edit(&smaller);
     let calls = Cell::new(0);
-    let mut run = |admitted: super::Admitted<'_>, input: Vec<u8>| {
+    let mut run = |admitted: super::Admitted<'_>, draws: Vec<Draw>| {
         calls.set(calls.get() + 1);
         match calls.get() {
-            1 => fed(admitted, input),
-            _ => (candidate.clone(), false),
+            1 => aligned(admitted, draws),
+            _ => candidate.clone(),
         }
     };
     let budget = Budget {
@@ -613,12 +611,11 @@ fn a_candidate_without_its_premise_is_never_kept() {
     );
 }
 
-/// A run whose input ends before its violation, one that runs short after
-/// its violation in a drain, and that run reported without its short input
-/// all end in infrastructure and are rejected: as short inputs, then for
-/// the infrastructure terminal that keeps the violation record.
+/// A run a short input ends before its violation and one it ends after
+/// its violation, in a drain, both end in infrastructure, the second with
+/// its violation record, and are rejected for that terminal.
 #[test]
-fn short_and_infrastructure_runs_are_never_kept() {
+fn infrastructure_runs_are_never_kept() {
     let drained = recorded(("corrupted", 1));
     let before = drained
         .as_chunks::<RECORD>()
@@ -627,51 +624,46 @@ fn short_and_infrastructure_runs_are_never_kept() {
         .take_while(|record| record[0] != Tag::Violation as u8)
         .filter(|record| record[0] == Tag::Choice as u8 && record[4] == 1)
         .count();
-    let draws = draws(&loaded(&drained).tape).unwrap();
+    let draws = draws_of(&drained);
     let through: usize = draws[..before].iter().map(|draw| draw.bytes.len()).sum();
     assert!(before < draws.len(), "decisions follow the violation");
     let control = recorded(CONTROL);
-    for (original, cut, report, verdict, violation) in [
-        (&control, 8, true, Verdict::Short, false),
-        (&drained, through + 1, true, Verdict::Short, true),
-        (&drained, through + 1, false, Verdict::Infrastructure, true),
-    ] {
+    for (original, cut, violation) in [(&control, 8, false), (&drained, through + 1, true)] {
         let (calls, witnessed) = (Cell::new(0), Cell::new(0));
-        let mut run = |admitted: super::Admitted<'_>, input: Vec<u8>| {
+        let mut run = |admitted: super::Admitted<'_>, draws: Vec<Draw>| {
             calls.set(calls.get() + 1);
             if calls.get() == 1 {
-                return fed(admitted, input);
+                return aligned(admitted, draws);
             }
-            let (bytes, short) = fed(admitted, input_of(original)[..cut].to_vec());
+            let chooser = admitted.fed(input_of(original)[..cut].to_vec());
+            let mut bytes = Vec::new();
+            let _ = run_into(admitted, &mut bytes, chooser);
             let ran = loaded(&bytes);
             let infrastructure = matches!(ran.terminal, Terminal::Infrastructure(_));
-            if short && infrastructure && ran.violation.is_some() == violation {
+            if infrastructure && ran.violation.is_some() == violation {
                 witnessed.set(witnessed.get() + 1);
             }
-            (bytes, short && report)
+            bytes
         };
         let budget = Budget {
             candidates: 2,
             ..Budget::DEFAULT
         };
         let reduced = reduce_with(original, &mut |_, _| Ok(true), &mut run, budget).unwrap();
-        assert_eq!(verdicts(&reduced), [verdict; 2], "{cut}");
+        assert_eq!(verdicts(&reduced), [Verdict::Infrastructure; 2], "{cut}");
         assert_eq!(witnessed.get(), 2, "{cut}");
     }
 }
 
-/// A fed run that panics returns the records written before the panic,
-/// not short, which load with an infrastructure terminal, and that
-/// candidate is rejected for it, so the original stays the regression.
+/// An aligned run that panics returns the records written before the
+/// panic, which load with an infrastructure terminal, and that candidate
+/// is rejected for it, so the original stays the regression.
 #[test]
 fn a_panicking_candidate_run_is_never_kept() {
     let panicking = manifest("panicking", 1);
     let mut traced_run = Vec::new();
     let _ = crate::sim::unwind::caught(|| traced(admit(&panicking).unwrap(), &mut traced_run));
-    let mut input = input_of(&traced_run);
-    input.resize(PAD, 0);
-    let (panicked, short) = fed(admit(&panicking).unwrap(), input);
-    assert!(!short);
+    let panicked = aligned(admit(&panicking).unwrap(), draws_of(&traced_run));
     assert!(matches!(
         loaded(&panicked).terminal,
         Terminal::Infrastructure(_)
@@ -744,11 +736,11 @@ fn budgets_stop_the_reduction_before_their_work() {
     assert_eq!(violated(&loaded(&smaller)), violated(&loaded(&original)));
     let reduce_within = |budget: Budget| {
         let calls = Cell::new(0);
-        let mut run = |admitted: super::Admitted<'_>, input: Vec<u8>| {
+        let mut run = |admitted: super::Admitted<'_>, draws: Vec<Draw>| {
             calls.set(calls.get() + 1);
             match calls.get() {
-                1 => fed(admitted, input),
-                _ => (smaller.clone(), false),
+                1 => aligned(admitted, draws),
+                _ => smaller.clone(),
             }
         };
         let reduced = reduce_with(&original, &mut |_, _| Ok(true), &mut run, budget).unwrap();
@@ -779,7 +771,7 @@ fn budgets_stop_the_reduction_before_their_work() {
         },
         &mut |_, _| {
             calls.set(calls.get() + 1);
-            (Vec::new(), false)
+            Vec::new()
         },
         within(512, 8, 0),
     );
@@ -824,7 +816,7 @@ fn budgets_stop_the_reduction_before_their_work() {
 /// A bundle of another world, an unsuccessful or panicked run, a violation
 /// whose failure names no enabling requirement, an original that does not
 /// hold its requirement, replay in a fresh process or record its run
-/// again from its input are each refused; a fresh check that fails for the
+/// again from its draws are each refused; a fresh check that fails for the
 /// original is infrastructure.
 #[test]
 fn ineligible_originals_refuse_reduction() {
@@ -886,7 +878,7 @@ fn ineligible_originals_refuse_reduction() {
         },
         &mut |_, _| {
             calls.set(calls.get() + 1);
-            (Vec::new(), false)
+            Vec::new()
         },
         Budget::DEFAULT,
     );
@@ -901,10 +893,10 @@ fn ineligible_originals_refuse_reduction() {
         Refused::Infrastructure("no worker".into())
     );
     let other = recorded(("s3-d-19-mutated", 3));
-    let mut run = |_: super::Admitted<'_>, _: Vec<u8>| (other.clone(), false);
+    let mut run = |_: super::Admitted<'_>, _: Vec<Draw>| other.clone();
     match reduce_with(&control, &mut reproduced, &mut run, Budget::DEFAULT) {
         Err(Refused::Unreducible(reason)) => {
-            assert_eq!(reason, "its tape as an input does not record its run again");
+            assert_eq!(reason, "its draws read aligned do not record its run again");
         }
         other => panic!("{other:?}"),
     }
@@ -1062,35 +1054,35 @@ fn history_predicates_read_the_records_before_the_first_violation() {
 
 /// The control's one-pass reduction whose `nth` candidate run returns
 /// `kept`, a smaller run of its failure, and every other one a passing
-/// run, with the input of each candidate run; with `nth` 0 every candidate
+/// run, with the draws of each candidate run; with `nth` 0 every candidate
 /// is rejected.
-fn keeping_at(nth: usize, kept: &[u8]) -> (Reduced, Vec<Vec<u8>>) {
+fn keeping_at(nth: usize, kept: &[u8]) -> (Reduced, Vec<Vec<Draw>>) {
     let (original, passing) = (recorded(CONTROL), recorded(("s3-d-19", 3)));
     let budget = Budget {
         passes: 1,
         ..Budget::DEFAULT
     };
     let (calls, inputs) = (Cell::new(0), RefCell::new(Vec::new()));
-    let mut run = |_: super::Admitted<'_>, input: Vec<u8>| {
+    let mut run = |_: super::Admitted<'_>, draws: Vec<Draw>| {
         calls.set(calls.get() + 1);
         if calls.get() > 1 {
-            inputs.borrow_mut().push(input);
+            inputs.borrow_mut().push(draws);
         }
         let ran = match calls.get() {
             1 => &original,
             call if call == nth + 1 => kept,
             _ => &passing,
         };
-        (ran.to_vec(), false)
+        ran.to_vec()
     };
     let reduced = reduce_with(&original, &mut |_, _| Ok(true), &mut run, budget).unwrap();
     (reduced, inputs.into_inner())
 }
 
-/// Each candidate of a pass that keeps nothing runs the input its change
-/// names, padded to [`PAD`]: the draws before a zero suffix, the draws
-/// without a deleted one, the draws with a lowered one zeroed, the whole
-/// input under a cut turn limit. A pass that keeps a candidate only by a
+/// Each candidate of a pass that keeps nothing runs the draws its change
+/// names, without their zero tail: the draws before a zero suffix, the
+/// draws without a deleted one, the draws with a lowered one zeroed, every
+/// draw under a cut turn limit. A pass that keeps a candidate only by a
 /// deletion, only by a lowering or only by a zero suffix ends bounded at a
 /// pass limit of one; a kept deletion is retried at the same index over
 /// the kept run's own draws, and a zero suffix kept at the first probe
@@ -1099,42 +1091,16 @@ fn keeping_at(nth: usize, kept: &[u8]) -> (Reduced, Vec<Vec<u8>>) {
 fn a_pass_that_keeps_any_edit_is_not_converged() {
     let smaller = recorded(("s3-d-19-mutated", 3));
     let (rejected, inputs) = keeping_at(0, &smaller);
-    let control = draws(&loaded(&recorded(CONTROL)).tape).unwrap();
-    let joined = |pick: &dyn Fn(usize, &[u8]) -> Vec<u8>| {
-        let mut input: Vec<u8> = control
-            .iter()
-            .enumerate()
-            .flat_map(|(at, draw)| pick(at, &draw.bytes))
-            .collect();
-        input.resize(PAD, 0);
-        input
-    };
+    let control = draws_of(&recorded(CONTROL));
     for (attempt, input) in rejected.attempts.iter().zip(&inputs) {
-        let expected = match attempt.change {
-            Change::ZeroFrom(from) => joined(&|at, bytes| {
-                if at < from {
-                    bytes.to_vec()
-                } else {
-                    Vec::new()
-                }
-            }),
-            Change::Delete(gone) => joined(&|at, bytes| {
-                if at == gone {
-                    Vec::new()
-                } else {
-                    bytes.to_vec()
-                }
-            }),
-            Change::Lower(low) => joined(&|at, bytes| {
-                if at == low {
-                    vec![0; bytes.len()]
-                } else {
-                    bytes.to_vec()
-                }
-            }),
-            Change::Turns(_) => joined(&|_, bytes| bytes.to_vec()),
-        };
-        assert_eq!(*input, expected, "{attempt}");
+        let mut expected = control.clone();
+        match attempt.change {
+            Change::ZeroFrom(from) => expected.truncate(from),
+            Change::Delete(gone) => drop(expected.remove(gone)),
+            Change::Lower(low) => expected[low].bytes.fill(0),
+            Change::Turns(_) => {}
+        }
+        assert_eq!(*input, live(expected), "{attempt}");
     }
     assert_eq!(inputs.len(), rejected.attempts.len());
     let tried: Vec<Change> = rejected
@@ -1156,25 +1122,16 @@ fn a_pass_that_keeps_any_edit_is_not_converged() {
             "{nth}"
         );
     }
-    let draws = draws(&loaded(&smaller).tape).unwrap();
-    let last = draws
-        .iter()
-        .rposition(|draw| draw.bytes.iter().any(|&byte| byte > 0));
-    let nonzero = last.unwrap() + 1;
+    let mut retried = draws_of(&smaller);
+    let nonzero = live(retried.clone()).len();
     let at = first(|change| matches!(change, Change::Delete(_)));
     let (reduced, inputs) = keeping_at(at, &smaller);
     let Change::Delete(index) = reduced.attempts[at - 1].change else {
         panic!("{:?}", reduced.attempts[at - 1]);
     };
     assert_eq!(reduced.attempts[at].change, Change::Delete(index));
-    let mut retried: Vec<u8> = draws
-        .iter()
-        .enumerate()
-        .filter(|&(draw, _)| draw != index)
-        .flat_map(|(_, draw)| draw.bytes.iter().copied())
-        .collect();
-    retried.resize(PAD, 0);
-    assert_eq!(inputs[at], retried);
+    retried.remove(index);
+    assert_eq!(inputs[at], live(retried));
     let (reduced, _) = keeping_at(1, &smaller);
     let Change::ZeroFrom(middle) = reduced.attempts[0].change else {
         panic!("{:?}", reduced.attempts[0]);
@@ -1278,8 +1235,8 @@ fn each_attempt_renders_its_change_and_verdict() {
         "kept zero the draws from 4"
     );
     assert_eq!(
-        line(Change::Delete(2), Verdict::Short),
-        "rejected, its input ran short: delete draw 2"
+        line(Change::Delete(2), Verdict::Infrastructure),
+        "rejected, its run ended in infrastructure: delete draw 2"
     );
     assert_eq!(
         line(Change::Turns(9), Verdict::Unverified),
