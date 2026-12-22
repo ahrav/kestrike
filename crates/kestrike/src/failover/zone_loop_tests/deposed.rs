@@ -619,3 +619,22 @@ fn a_former_owner_whose_report_source_failed_on_the_opening_survey_is_a_candidat
     assert_eq!(cell.shard(1).standby, Some(deposed));
     cell.clean();
 }
+
+#[test]
+fn a_former_owner_whose_held_report_the_opening_survey_reads_again_is_a_candidate_on_its_next_report()
+ {
+    let mut cell = protected(2);
+    let closed = round(&mut cell, &[]);
+    assert_eq!(closed.plan().shards[0].state, ShardState::Protected);
+    let (deposed, _) = take_over(&mut cell);
+    cell.silent.push(deposed.get());
+    let opening = round(&mut cell, &[]);
+    let steps = &opening.plan().steps;
+    assert!(!steps.iter().any(|step| names(step, deposed)), "{steps:?}");
+    cell.silent.clear();
+    let waits = waiting(&cell, deposed);
+    let next = round(&mut cell, &[(deposed, waits)]);
+    let reserves = |step: &Step| matches!(*step, Step::Reserve { host, .. } if host == deposed);
+    assert!(next.plan().steps.iter().any(reserves), "{:?}", next.plan());
+    cell.clean();
+}

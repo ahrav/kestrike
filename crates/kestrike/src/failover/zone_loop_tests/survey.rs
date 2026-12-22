@@ -4494,6 +4494,45 @@ fn a_census_slot_whose_host_s_report_is_older_than_the_exposure_leaves_its_infli
 }
 
 #[test]
+fn a_census_slot_reads_its_host_s_report_against_the_opening_of_a_clock_that_opened_on_an_earlier_survey()
+ {
+    let bounds = bounds_with(|config| config.enroll_inflight_max = 1);
+    let mut scene = Scene::standby_needs(2);
+    live_attach(&mut scene.shards[0].active, 12, false);
+    scene.census = census_of(&[(scene.shards[0].record, 12)]);
+    let mut exposure = Exposure::default();
+    exposure.observe(shard(1), false, START);
+    exposure.observe(shard(2), false, START);
+    let planned = |scene: &Scene| {
+        let context = Context {
+            bounds: &bounds,
+            now_us: START + 10 * S,
+            tick: 2,
+            warming: false,
+            starts: &BTreeMap::new(),
+            exposure: &exposure,
+            stuck: &BTreeSet::new(),
+            overdue: &BTreeSet::new(),
+            units: &counted(&scene.observation()),
+            withheld: &BTreeSet::new(),
+            unissued: &BTreeMap::new(),
+            debts: &Debts::default(),
+            moving: &Moves::NONE,
+        };
+        plan(&scene.observation(), &context)
+    };
+    let reserved = |plan: &Plan| -> Vec<u32> { reserves(plan).iter().map(|&(n, _)| n).collect() };
+    scene.advanced.insert(12, Some(START));
+    let opening = planned(&scene);
+    assert_eq!(opening.shards[0].unit, Unit::Held);
+    assert!(reserved(&opening).is_empty(), "{:?}", opening.steps);
+    scene.advanced.insert(12, Some(START - 1));
+    let older = planned(&scene);
+    assert_eq!(older.shards[0].unit, Unit::Absent);
+    assert_eq!(reserved(&older), [2]);
+}
+
+#[test]
 fn a_census_slot_host_that_shows_a_standing_machine_takes_no_attach_record_and_no_attach_request() {
     use crate::failover::serving::State;
     let mut recorded = volume_record();
