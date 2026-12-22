@@ -40,7 +40,9 @@
   in `failover/zone_loop/plan.rs`). The owner withdraws in the turn of its transfer write, so the report it
   seals behind that turn reads `withdrawn` or `closed`. On a tick that still holds an earlier report, the
   planner reserves another host that passes its filters, and with no such host the shard row reads
-  `NoCandidate` with `NoEligibleHost` until the later report arrives.
+  `NoCandidate` with `NoEligibleHost` until the later report arrives. A census entry at the shard record's
+  target that names the former owner takes no step on such a tick (`Zone::enroll`): the shard row reads
+  `Enrolling` with `NoEligibleHost`, and on a full volume the capacity end waits (`Zone::crowded`).
 - A shard whose record states single reach (`Reach::Instance` or `Reach::Attached`) names no standby, since its
   record decodes only without one: it is retained by the volume-loss decision, given no standby need by
   `standbys::need` and refused by the flip with `SingleReach`, so it has no handoff target, and the loop ends,
