@@ -241,8 +241,8 @@ fn slip(key: &Key, value: &[u8], error: CodecError) -> Option<[String; 2]> {
             } else if format < least {
                 other("below", "an earlier")
             } else {
-                "the format is one this build reads, and the value does not fit it: keep the value as read and \
-                 escalate it as cut or damaged"
+                "the format is one this build reads, and its decoder refuses the value under it: keep the value \
+                 as read and escalate it"
                     .to_owned()
             };
             Some([

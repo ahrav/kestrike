@@ -432,9 +432,10 @@ fn a_value_its_decoder_refuses_exits_1_with_the_refusal() {
     }
 }
 
-/// The remedy of a refused value whose format is one the build reads.
-const AMONG: &str = "the format is one this build reads, and the value does not fit it: keep the value as read and \
-                     escalate it as cut or damaged";
+/// The remedy of a refused value whose format is one the build reads. It states no cause: the decoder refuses a
+/// whole record under such a format as well as a cut one.
+const AMONG: &str = "the format is one this build reads, and its decoder refuses the value under it: keep the value as \
+                     read and escalate it";
 
 /// The remedy of a refused value whose format stands on `side` of the formats the build reads, which `build`, a
 /// later or an earlier one, can have written.
@@ -459,9 +460,10 @@ fn carried(name: &str, reads: &str, remedy: &str, value: &[u8]) -> String {
 
 /// A value of its key's kind that the decoder refuses carries a format, and the build reads a range of formats of
 /// that kind: the cause names both, and the remedy goes by which side of the range the value's format stands on.
-/// Each case but the first sets the format field of a record that decodes, so the value keeps a length the build
-/// reads and the refusal is `Version`. The first also appends four bytes, a length at which the build reads no
-/// shard record, and its refusal is `Length`.
+/// Each case but the first and the last sets the format field of a record that decodes, so the value keeps a
+/// length the build reads and the refusal is `Version`. The first also appends four bytes, a length at which the
+/// build reads no shard record, and its refusal is `Length`. The last is a whole volume record in the layout of
+/// format 3 whose events format 2 expresses, which the decoder refuses as `Version` under a format it reads.
 #[test]
 fn a_refused_value_of_its_kind_names_the_formats_the_build_reads_and_the_side_its_format_stands_on()
 {
@@ -472,6 +474,18 @@ fn a_refused_value_of_its_kind_names_the_formats_the_build_reads_and_the_side_it
     let shard = shard_record().encode();
     let mut later = formatted(shard.clone(), 5);
     later.extend([0, 0, 0, 1]);
+    // The stored record of format 2: 67 fixed bytes, whose bytes 52 to 55 number its first event, one pair of 36
+    // bytes and two events of 13. Format 3 numbers the next event there and writes each event behind its own
+    // number and ahead of 20 bytes of an instance, zero for none.
+    let stored = include_bytes!("../src/failover/fixtures/volume-v2.rec");
+    let first = u32::from_be_bytes([stored[52], stored[53], stored[54], stored[55]]);
+    let mut whole = formatted(stored[..103].to_vec(), 3);
+    whole[52..56].copy_from_slice(&(first + 2).to_be_bytes());
+    for (event, number) in stored[103..].chunks(13).zip(first..) {
+        whole.extend(number.to_be_bytes());
+        whole.extend(event);
+        whole.extend([0; 20]);
+    }
     let (above, below) = (outside("above", "a later"), outside("below", "an earlier"));
     let cases = [
         (
@@ -537,6 +551,14 @@ fn a_refused_value_of_its_kind_names_the_formats_the_build_reads_and_the_side_it
             "a replacement receipt",
             "format 1",
             &below,
+        ),
+        (
+            "volume#vol-0b",
+            whole,
+            "Version",
+            "a volume record",
+            "formats 2 to 4",
+            AMONG,
         ),
     ];
     for (key, value, refusal, name, reads, remedy) in cases {

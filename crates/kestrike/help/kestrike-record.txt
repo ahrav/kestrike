@@ -158,16 +158,16 @@ feed; it is base64 text, whole or in lines, whose bytes open with a record's
 magic; it is hexadecimal text, whatever white space divides it, whose bytes
 open with a record's magic; it is other text, as the whole reply of a read,
 in which a run of base64 characters spells bytes that open with a record's
-magic; it opens with the
-magic of another kind than the key's; or it opens with the kind's magic,
-holds its format field and was refused as Length or Version, where the
-cause gives the format the value carries beside the formats this build's
-decoder reads of the kind, and the remedy goes by where the value's format
-stands: above them, the decoder of a later build, or a damaged value where
-no later build wrote the record; among them, a value that is cut or damaged,
-to keep as read and escalate; below them, the decoder of an earlier build,
-or a damaged value. Every other refusal prints its
-first line alone, the one byte of the example's key check among them.
+magic; it opens with the magic of another kind than the key's; or it opens
+with the kind's magic, holds its format field and was refused as Length or
+Version, where the cause gives the format the value carries beside the
+formats this build's decoder reads of the kind, and the remedy goes by where
+the value's format stands: above them, the decoder of a later build, or a
+damaged value where no later build wrote the record; among them, a value to
+keep as read and escalate, which the decoder refuses under a format it
+reads, cut or whole; below them, the decoder of an earlier build, or a
+damaged value. Every other refusal prints its first line alone, the one
+byte of the example's key check among them.
 
 A message goes to standard error where it can be written, and a failed write
 of it leaves the exit status as it stands.
