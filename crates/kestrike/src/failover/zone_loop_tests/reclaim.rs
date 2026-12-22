@@ -5558,3 +5558,75 @@ fn the_record_writers_under_a_lowered_pair_cap_reach_it() {
     assert!(seen.closed > 0, "{reads}: {seen:?}");
     assert!(seen.crowded > 0, "{reads} on a full volume: {seen:?}");
 }
+
+/// The first standby record binds an owner's first attach to the instance the directory lists for its host. When
+/// the volume lists an attached instance that differs from the bound instance, `enrolled` returns
+/// `Err(Local::Binding)` for the owner. After takeover and termination of the bound instance, reclaim records
+/// `Reclaim::Ended` followed by `Reclaim::Gone`, the owner's instance stays listed, and `owner_listing` returns
+/// `Some(Err(Mismatch::Foreign(attached.as_str().to_owned())))` for the successor.
+#[test]
+fn an_owner_s_first_attach_bound_to_an_unattached_instance_turns_gone_beside_its_listed_instance() {
+    use crate::failover::attachments::Mismatch;
+    use crate::failover::poll::{Holder, Reads, owner_listing};
+    use crate::failover::restart::{Local, enrolled};
+    use crate::failover::zone_loop::evidence::{Instance, InstanceState, StatusCheck};
+
+    let mut cell = Cell::new(6, 1);
+    let first = cell.shard(1).owner;
+    let (attached, listed) = (instance(first.get()), instance(99));
+    cell.fixture.world.instances.push(Instance {
+        instance: listed,
+        state: InstanceState::Running,
+        system_check: StatusCheck::Ok,
+        instance_check: StatusCheck::Ok,
+    });
+    let mut listing = cell.fixture.listing.clone().unwrap();
+    let row = listing.hosts.iter_mut().find(|entry| entry.host == first);
+    row.unwrap().instance = listed;
+    cell.fixture.listing = Some(listing);
+    cell.run_until(40, |cell| cell.shard(1).standby.is_some());
+    let held = cell.volume(1);
+    let bound = held.event(held.live(first).unwrap()).unwrap().instance;
+    assert_eq!(bound, Some(listed));
+    assert!(cell.listed(1).contains(&attached.as_str().to_owned()));
+    assert!(!cell.listed(1).contains(&listed.as_str().to_owned()));
+    let holder = Holder {
+        volume: volume(1),
+        host: first,
+        instance: attached,
+    };
+    let pair = held.enrolled(first).unwrap();
+    assert_eq!(enrolled(&holder, &held, pair), Err(Local::Binding));
+
+    let successor = cell.shard(1).standby.unwrap();
+    let mut client = owner(cell.store());
+    let read = client.read::<ShardRecord>(Key::Shard(shard(1))).unwrap();
+    client
+        .take_over(&read, Target::of(read.value()), successor)
+        .unwrap();
+    cell.silent.push(first.get());
+    let rows = &mut cell.fixture.world.instances;
+    let row = rows.iter_mut().find(|row| row.instance == listed);
+    row.unwrap().state = InstanceState::Terminated;
+    let seen = run(&mut cell, 200, |cell| gone(cell, 1, first));
+    let reclaims = reclaims_of(&seen, first);
+    assert_eq!(kinds(&reclaims), [Reclaim::Ended, Reclaim::Gone]);
+    assert!(detaches(&cell).is_empty());
+    assert!(cell.listed(1).contains(&attached.as_str().to_owned()));
+
+    let (record, held, rows) = (cell.shard(1), cell.volume(1), cell.listed(1));
+    let holder = Holder {
+        volume: volume(1),
+        host: successor,
+        instance: instance(successor.get()),
+    };
+    let reads = Reads {
+        shard: Some(&record),
+        volume: Some(&held),
+        listed: Some(&rows[..]),
+        peers: &[],
+    };
+    let foreign = Mismatch::Foreign(attached.as_str().to_owned());
+    assert_eq!(owner_listing(&holder, &reads), Some(Err(foreign)));
+    cell.clean();
+}
