@@ -972,6 +972,38 @@ fn a_runtime_stopped_with_no_handle_given_keeps_nothing_behind_its_stop() {
     assert_eq!(now_us(token, &mut now), OK);
 }
 
+/// The boundary's counters call leaves no note, and the handle's own call leaves one. Over a shell the case made, whose polling thread takes no note: a call through the boundary with the handle's token and the record's own size returns `OK`, writes its record, the mapping of the handle's copy, and leaves no note where none stood, so a C caller's read of the counters asks the polling thread no read of the port, whose members its record does not map. The handle's own call then leaves its note, and a second call through the boundary leaves that note standing: one take finds it, and a second finds none.
+#[test]
+fn the_boundary_s_counters_call_writes_its_record_and_leaves_no_note_and_the_handle_s_own_call_leaves_one()
+ {
+    let mut made = None;
+    let stated = stated(&config());
+    let mut result = sentinel::<StartResult>();
+    let start = |config: Config| {
+        let shell = Shell::new(Table::new(config.entries, config.limits()));
+        made = Some(Arc::clone(&shell));
+        polled(shell, proven(), || {})
+    };
+    assert_eq!(start_over(&stated.record, &mut result, start), OK);
+    let shell = made.expect("the start made the shell");
+    let token = handle_of(result.runtime);
+    let own = tables::resolve(token).expect("the token names the handle");
+
+    let mut record = sentinel::<CountersRecord>();
+    assert_eq!(counters(token, COUNTERS, &mut record), OK);
+    assert_ne!(record, sentinel(), "the call wrote its record");
+    assert_eq!(record, calls::snapshot(&own.counters_unnoted()));
+    assert!(!shell.take_note(), "the boundary's call left no note");
+
+    let _ = own.counters();
+    assert_eq!(counters(token, COUNTERS, &mut record), OK);
+    assert!(shell.take_note(), "the handle's own call left its note");
+    assert!(!shell.take_note(), "one note, taken once");
+
+    let mut report = sentinel::<StopReport>();
+    assert_eq!(stop(result.runtime, &mut report), OK);
+}
+
 /// A token that names nothing is refused by every call that takes one, with nothing written: the all-zero token, a slot no runtime holds, and a live runtime's slot at another generation, one above its own and one that differs from it above its low word alone. A null out-parameter is refused the same way.
 #[test]
 fn a_token_that_names_nothing_and_a_null_out_parameter_are_refused_with_nothing_written() {

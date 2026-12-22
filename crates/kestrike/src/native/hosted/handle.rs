@@ -4,7 +4,7 @@
 //!
 //! - NO NATIVE MEMORY: a [`Handle`] shares the table and its heap buffers with the runtime and every other handle, and so does each [`Lent`] and each [`Completion`]: the whole table, with every entry's buffer, lives until the last of them all is gone, whatever the stop released. Completions, the clock and the counters stay readable through a handle behind a stop.
 //! - A CALL WAITS FOR THE TABLE'S LOCK ALONE, whose sections are bounded, and [`Handle::counters`] beside it for the lock of the polling thread's last report, which is held for one copy; [`Handle::wait`] alone blocks, and no longer than its request's deadline.
-//! - A NOTE WAKES NO THREAD: [`Handle::counters`] leaves a note for the polling thread and returns its snapshot without waiting for a read of the client's port. Where the runtime's transport has a port, the next finished turn takes the note; a service that never calls the counters causes no read of the port.
+//! - A NOTE WAKES NO THREAD: [`Handle::counters`] leaves a note for the polling thread and returns its snapshot without waiting for a read of the client's port. Where the runtime's transport has a port, the next turn of the polling thread to reach its pickup takes the note: a note left behind a turn's pickup waits for the next turn's, and a stop ahead of that pickup leaves it untaken. A service that never calls the counters causes no read of the port, and neither does the C boundary's call of the counters, which copies the snapshot and leaves no note.
 //! - ONE WRITE HOLDS ONE READ: the snapshot's seven members of the client's port, six counts and the instant of their read, change together, in one write under the lock of the turn's report, so no snapshot holds counts of two reads.
 //! - A BUFFER MOVES: a [`Lent`] and a [`Completion`] each hold one entry's buffer and return it once, in their drop, a put by handing it on. No call copies an object byte under the lock: the caller writes a `Lent` and reads a `Completion` outside it.
 //! - THE WRITTEN BYTES ARE WHAT A PUT PUBLISHES: a [`Lent`] is written through [`Lent::write`] alone, which counts the bytes of this loan from zero, and it hands out no slice and no pointer. A put whose declared lengths, summed by a checked addition, differ from that count, above it or below it, is refused ahead of its queueing. So a put publishes exactly the bytes written on its loan: no byte an earlier loan left in the buffer leaves with a later put, and no object leaves cut short of what its caller wrote, as two numbers passed in each other's place would cut it.
@@ -30,7 +30,7 @@ pub use crate::net::driver::{Outcome, Refusal};
 pub(crate) struct Shell {
     pub(crate) lock: Shared<Monotonic>,
     turns: Mutex<Turns>,
-    /// Whether a call of the counters came since a turn last took the note. A NOTE WAKES NO THREAD: the call sets it and returns, and the next finished turn takes it where the runtime's transport has a port; over a transport with none it stands untaken.
+    /// Whether a call of the counters came since a turn last took the note. A NOTE WAKES NO THREAD: the call sets it and returns, and the next turn to reach its pickup takes it where the runtime's transport has a port; over a transport with none it stands untaken.
     noted: AtomicBool,
 }
 
@@ -38,7 +38,7 @@ pub(crate) struct Shell {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct PortRead {
     pub(crate) counts: PortCounts,
-    /// The runtime's clock as the read's first device call began.
+    /// The runtime's clock as the polling thread read it where its turn took the note that asked the read, ahead of the read's first device call.
     pub(crate) read_us: Option<u64>,
 }
 
@@ -211,11 +211,11 @@ pub struct Counters {
     pub pps_allowance_exceeded: Option<u64>,
     /// The count of packets dropped because the host's allowance of tracked connections was spent.
     pub conntrack_allowance_exceeded: Option<u64>,
-    /// The count of packets to link-local services that the host's allowance for them dropped.
+    /// The count of packets dropped because the rate of traffic to link-local services passed the most allowed for the client's network interface: this allowance is the interface's, not the host's.
     pub linklocal_allowance_exceeded: Option<u64>,
     /// The frames the client's port missed for want of a receive buffer, as its device statistics give them: the driver's count as of the last keep-alive of the device it handled, which starts from zero at each start of the port. Absent where the statistics call fails.
     pub rx_missed: Option<u64>,
-    /// The instant of the port read the six counts above are of: the runtime's clock, in microseconds, as that read's first device call began. It dates the read even where a count is absent. A call of the counters waits for no read: it leaves a note, and the next finished turn reads the port where no read was made yet or [`PORT_READ_INTERVAL_US`](super::PORT_READ_INTERVAL_US) have passed since the last read began. A caller that needs counts read at or past an instant of its own takes that instant from [`Handle::now_us`] and calls again until this member is present and at or past it, bounding its wait by its own clock: behind a recovery of the port, and on a transport with no port, the member stays absent.
+    /// The instant of the port read the six counts above are of: the runtime's clock, in microseconds, as the polling thread read it where its turn took the note that asked the read, ahead of the read's first device call. It dates the read even where a count is absent. A call of the counters waits for no read: it leaves a note, and the next turn to reach its pickup takes the note and reads the port where no read was made yet or [`PORT_READ_INTERVAL_US`](super::PORT_READ_INTERVAL_US) lie between the last read's instant and that turn's reading of the clock. A caller that needs counts read at or past an instant of its own takes that instant from [`Handle::now_us`] and calls again until this member is present and at or past it, bounding its wait by its own clock: behind a recovery of the port, and on a transport with no port, the member stays absent.
     pub port_read_us: Option<u64>,
 }
 
@@ -326,9 +326,14 @@ impl Handle {
 
     /// An owned snapshot of the counters: the table's at this call, the engine's as the last finished turn left them, and the client port's as its last read gave them.
     ///
-    /// A NOTE WAKES NO THREAD: the call leaves a note for the polling thread and returns without waiting for a read of the port. Where the runtime's transport has a port, the next finished turn takes the note and, at most once in [`PORT_READ_INTERVAL_US`](super::PORT_READ_INTERVAL_US), reads the port, which can cost that turn the port's admin-queue commands; a service that never calls this causes no such read.
+    /// A NOTE WAKES NO THREAD: the call leaves a note for the polling thread and returns without waiting for a read of the port. Where the runtime's transport has a port, the next turn to reach its pickup takes the note and, at most once in [`PORT_READ_INTERVAL_US`](super::PORT_READ_INTERVAL_US), reads the port, which can cost that turn the port's admin-queue command; a service that never calls this causes no such read. A note left behind a turn's pickup waits for the next turn's, which a stop can forestall. The read can overlap the call that left its note: the polling thread can take the note and write the read while this call still copies, so the call can return that read's numbers.
     pub fn counters(&self) -> Counters {
         self.shell.noted.store(true, Ordering::Relaxed);
+        self.counters_unnoted()
+    }
+
+    /// The snapshot [`counters`](Self::counters) returns, with no note left and none taken: a copy that asks the polling thread nothing. The C boundary's call of the counters reads through it, since its record maps none of the port's seven members and a note of its own would ask a port read whose numbers no C caller reads.
+    pub(crate) fn counters_unnoted(&self) -> Counters {
         let table = self.shell.lock.counters();
         let (engine, port) = {
             let turns = (self.shell.turns.lock()).unwrap_or_else(PoisonError::into_inner);

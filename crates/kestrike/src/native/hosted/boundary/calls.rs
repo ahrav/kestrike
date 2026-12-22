@@ -181,7 +181,7 @@ pub unsafe fn now_us(handle: abi::HandleToken, now_us: *mut u64) -> i32 {
     unsafe { answer(now_us, read) }
 }
 
-/// Writes one snapshot of the runtime's counters through `record`, for a caller whose own size of the record is `size`.
+/// Writes one snapshot of the runtime's counters through `record`, for a caller whose own size of the record is `size`. The call copies the handle's snapshot and leaves no note for the polling thread: the record maps none of the client port's members, so a call through the boundary asks no read of the port.
 ///
 /// Returns [`OK`], or [`REFUSED`] for a `size` that is not the library's own size of the record, for a null or misplaced `record` and for a token that names no handle.
 ///
@@ -198,7 +198,7 @@ pub unsafe fn counters(
             return Err(REFUSED);
         }
         Ok(snapshot(
-            &tables::resolve(handle).ok_or(REFUSED)?.counters(),
+            &tables::resolve(handle).ok_or(REFUSED)?.counters_unnoted(),
         ))
     };
     // SAFETY: the caller's contract.
