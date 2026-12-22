@@ -1647,13 +1647,18 @@ fn every_state_s_text_ends_at_the_first_report_line_below_its_header() {
     let temporal = stray(false);
     let finished = "Finished checking temporal properties in 00s at 2026-01-01 00:00:00\n";
     let marker = "State 3: Stuttering\n";
-    for (report, tail) in [(COUNTS, ""), (finished, COUNTS)] {
+    let between = "stray: the violation's trace holds the line '4 states generated, 3 distinct states \
+                   found, 0 states left on queue' between its states 2 and 3";
+    for (report, tail, held) in [
+        (COUNTS, "", Err(Refused::Mismatch(between.into()))),
+        (finished, COUNTS, length(2)),
+    ] {
         let judged = |state: &str| {
             let states = format!("{FIRST}State 2: <step>\n{state}{report}{marker}{tail}");
             traced(&temporal, &states)
         };
         assert_eq!(judged(""), empty(2), "{report}");
-        assert_eq!(judged("/\\ x = 1\n"), length(2), "{report}");
+        assert_eq!(judged("/\\ x = 1\n"), held, "{report}");
     }
     let invariant = stray(true);
     let heading = "Error: The behavior up to this point is:\n";
@@ -2605,4 +2610,53 @@ fn a_refusal_quotes_the_first_200_characters_of_a_long_line() {
              graph search is <depth>'"
         ))
     );
+}
+
+#[test]
+fn a_line_of_the_run_s_end_between_two_states_of_a_trace_is_refused() {
+    let second = "State 2: <step>\n/\\ x = 1\n\n";
+    let third = "State 3: <step>\n/\\ x = 2\n\n";
+    let between = |line: &str, above: u64, below: u64| {
+        Err(Refused::Mismatch(format!(
+            "stray: the violation's trace holds the line {} between its states {above} and {below}",
+            shown(line)
+        )))
+    };
+    let counts = "9 states generated, 9 distinct states found, 0 states left on queue.";
+    let depth = "The depth of the complete state graph search is 9.";
+    for line in [
+        counts,
+        depth,
+        "Finished in 01s at (2026-01-01 00:00:00)",
+        "[violation] 1 issue",
+        "[ok] 1 run",
+        "Trace exploration spec path: ./stray_TTrace_1.tla",
+    ] {
+        for invariant in [true, false] {
+            let case = stray(invariant);
+            let first = format!("{FIRST}{line}\n{second}{COUNTS}");
+            assert_eq!(traced(&case, &first), between(line, 1, 2), "{line}");
+            let last = format!("{FIRST}{second}{line}\n{third}{COUNTS}");
+            assert_eq!(traced(&case, &last), between(line, 2, 3), "{line}");
+            let below = format!("{FIRST}{second}{line}\n{COUNTS}");
+            assert_eq!(traced(&case, &below), length(2), "{line}");
+            let above = format!("{line}\n{FIRST}{second}{COUNTS}");
+            assert_eq!(traced(&case, &above), length(2), "{line}");
+        }
+    }
+    let both = format!("{FIRST}{counts}\n{depth}\n{second}");
+    assert_eq!(traced(&stray(true), &both), between(counts, 1, 2));
+    let marker = format!("{FIRST}{second}{COUNTS}State 3: Stuttering\n");
+    assert_eq!(
+        traced(&stray(false), &marker),
+        between(COUNTS.trim_end(), 2, 3)
+    );
+    for kept in [
+        "Progress(3) at 2026-01-01 00:00:00: 9 states generated, 9 distinct states found, 0 states left on queue.",
+        "Error: The behavior up to this point is:",
+        "Finished checking temporal properties in 00s at 2026-01-01 00:00:00",
+    ] {
+        let states = format!("{FIRST}{second}{kept}\n{third}{COUNTS}");
+        assert_eq!(traced(&stray(false), &states), length(3), "{kept}");
+    }
 }

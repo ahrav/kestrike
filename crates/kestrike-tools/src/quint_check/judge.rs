@@ -144,6 +144,7 @@ patterns! {
     DEPTH = r"\AThe depth of the complete state graph search is (\d+)\.?\z";
     SEARCHED = r"\A\s*The\s+depth\s+of\s+the\s+complete\s+state\s+graph\s+search\s+is\b";
     TRAILER = r"\A(?:Back\s+to\s+state(?:\d|[^\w]|\z)|Error:|Finished (?:in|checking) |\[(?:ok|violation)\]|Progress\(|Trace exploration spec path:|The coverage statistics at |<[^>\n]+>: \d+:\d+|End of statistics(?:\.| \()|The\s+depth\s+of\s+the\s+complete\s+state\s+graph\s+search\s+is\b|(?:[^\s]+\s+)?states\s+generated|State [^\s:]+: )";
+    ENDED = r"\A(?:Finished in |\[(?:ok|violation)\]|Trace exploration spec path:|The\s+depth\s+of\s+the\s+complete\s+state\s+graph\s+search\s+is\b|(?:[^\s]+\s+)?states\s+generated)";
     LABEL = r"\AState ([^\s:]+): ";
     HEADING = r"\A\s*State\s+(?:[^\s:]+\s*:.?|:(?:\s|\z)|\d+(?:[^:]|\z))";
 }
@@ -286,6 +287,11 @@ fn blocks<'l>(
         };
         if bare(held).is_empty() {
             refuse! { Mismatch, name, "the trace's state {} holds no state under its header", &header[1] }
+        }
+        let unread = &lines[end..limit];
+        let ended = unread.iter().find(|line| ENDED.is_match(line.text));
+        if let (Some(ended), Some((_, next))) = (ended, next) {
+            refuse! { Mismatch, name, "the violation's trace holds the line {} between its states {} and {}", quoted(ended.text), &header[1], &next[1] }
         }
         let state = number(&header[1])?;
         states.insert(state.clone(), text);
