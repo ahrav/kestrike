@@ -246,10 +246,9 @@ pub(crate) fn shadows<'a>(above: &[Above<'a>]) -> Result<Vec<Shadow<'a>>, String
             path,
             line: entries[at].line(),
         };
-        let (ahead, behind): (Vec<usize>, Vec<usize>) = (0..entries.len())
-            .filter(defined)
-            .partition(|at| *at < last);
-        found.extend(ahead.into_iter().map(shadow));
+        let definitions = (0..entries.len()).filter(defined);
+        let ahead = definitions.clone().take_while(|at| *at < last);
+        found.extend(ahead.map(shadow));
         if let Some(shadow) = found.iter().find(|shadow| calls.contains(&shadow.name)) {
             let Shadow {
                 name,
@@ -266,7 +265,7 @@ pub(crate) fn shadows<'a>(above: &[Above<'a>]) -> Result<Vec<Shadow<'a>>, String
             return Err(format!("{path}: line {line} imports {name} beside {named}"));
         }
         if *whole {
-            found.extend(behind.into_iter().map(shadow));
+            found.extend(definitions.skip_while(|at| *at < last).map(shadow));
         }
     }
     Ok(found)
