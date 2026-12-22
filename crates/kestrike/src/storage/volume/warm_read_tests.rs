@@ -634,7 +634,7 @@ fn held<'s, D: super::super::super::device::Disk>(
         );
         let claimed = volume.metadata.commands.iter().flatten().count() as u32;
         if claimed > 0 {
-            // A metadata claim ends read-slot lending so new writes cannot prolong the command's wait for a slot.
+            // During the warm load, claimed metadata cells hold `Target::Slot` reads. Under `ReadShare::Lent`, `write_room` lends read slots only when every warm read's cell is free.
             let unclaimed = volume.storage.metadata_commands.saturating_sub(claimed);
             assert_eq!(
                 volume.write_room(),
