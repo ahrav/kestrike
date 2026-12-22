@@ -3846,6 +3846,14 @@ fn an_unanswered_close_reading_stands_the_case_s_bound_below_the_last_microsecon
 /// line out of order, where a reader that holds a reading's stamps behind its two lines of bins names the
 /// missing line of bins, at line 4,940. Where the reading is asked behind the part's end, the first line the
 /// cut file lacks is that line of bins.
+///
+/// A look's stamp is held at the look's own line as well. The file whose second reading, the open part's
+/// close reading, did not return holds the look of `read-1` at line 3,008 and is cut behind that line. A
+/// look at 6,020,999, ahead of the open part's end at 6,021,000, is refused there as out of its order, and
+/// a look at 6,021,007, 7 microseconds behind that end, as too soon behind a reading that did not return,
+/// where a reader that holds a look's stamp once the part's open reading is read names the missing
+/// reading, at line 3,009, for both. A look a second behind the end stands in its order and waited out
+/// the bound, so the first line that cut file lacks is that reading.
 #[test]
 fn a_stamp_out_of_its_order_is_refused_at_its_line_where_the_file_ends_inside_its_reading() {
     let held = paged(&samples(Which::Volume, 3));
@@ -3861,6 +3869,22 @@ fn a_stamp_out_of_its_order_is_refused_at_its_line_where_the_file_ends_inside_it
     assert_eq!(cut(10_021_039), (4939, early.to_owned()));
     let bins = "is no line page_read_latency of at most 64 bins behind a reading's counters";
     assert_eq!(cut(10_021_041), (4940, bins.to_owned()));
+    let later = ["not ended", "ended", "ended", "ended"];
+    let silent = silent_from(&samples(Which::Volume, 3), 1, ("unanswered", LATE), &later);
+    let look = line(&silent, 3008);
+    assert!(look.starts_with("{\"page_look\":{\"at_us\":6021007,"));
+    let ahead: Vec<&str> = silent.lines().take(3007).collect();
+    let looked = |at_us: u64| {
+        let look = look.replacen("6021007", &at_us.to_string(), 1);
+        refusal(Which::Volume, &format!("{}\n{look}\n", ahead.join("\n")))
+    };
+    let early =
+        "the part read-1: its look stands ahead of the part before it and its close reading";
+    assert_eq!(looked(6_020_999), (3008, early.to_owned()));
+    let soon = "the part read-1: its look stands 7 microseconds behind the stamp ahead of a reading that did not return, and the raw volume case writes that state 1000000 or longer behind the reading's request";
+    assert_eq!(looked(6_021_007), (3008, soon.to_owned()));
+    let unread = "is no open reading of the statistics page of the part read-1, and the file holds both readings of every part";
+    assert_eq!(looked(7_021_000), (3009, unread.to_owned()));
 }
 
 /// The driver numbers its readings upward, so a returned page's sequence number rises above that of the
