@@ -962,10 +962,8 @@ fn unlinked(path: &Path, directory: bool) -> Result<(), String> {
         (true, _) => Err(format!("{} is a symbolic link", path.display())),
         (false, true) if kind.is_dir() => Ok(()),
         (false, false) if kind.is_file() => Ok(()),
-        _ => Err(format!(
-            "{} is no regular file or directory",
-            path.display()
-        )),
+        (false, true) => Err(format!("{} is no directory", path.display())),
+        (false, false) => Err(format!("{} is no regular file", path.display())),
     }
 }
 
@@ -3111,6 +3109,7 @@ fn a_path_target_behind_a_link_or_at_no_regular_file_is_refused_by_name() {
         "../tests",
         "../tests/pipe.rs",
         "../tests/absent.rs",
+        "../tests/clean.rs/inner.rs",
     ]
     .map(|target| loaded(&dir, &from, target));
     for path in [
@@ -3126,21 +3125,27 @@ fn a_path_target_behind_a_link_or_at_no_regular_file_is_refused_by_name() {
         fs::remove_dir(dir.join(path)).expect("the directory is removed");
     }
     fs::remove_dir(scratch.released()).expect("the directory is removed");
-    let [clean, linked, beside, directory, special, absent] = resolved;
+    let [
+        clean,
+        linked,
+        beside,
+        directory,
+        special,
+        absent,
+        under_a_file,
+    ] = resolved;
     let name = "crates/kestrike-tools/tests/clean.rs".to_owned();
     assert_eq!(clean, Ok((dir.join("tests/clean.rs"), name)));
     let link = |path: &str| Err(format!("{} is a symbolic link", dir.join(path).display()));
     assert_eq!(linked, link("tests/linked.rs"));
     assert_eq!(beside, link("beside"));
-    let other = |path: &str| {
+    let other = |path: &str, kind: &str| {
         let path = dir.join(path);
-        Err(format!(
-            "{} is no regular file or directory",
-            path.display()
-        ))
+        Err(format!("{} is no {kind}", path.display()))
     };
-    assert_eq!(directory, other("tests"));
-    assert_eq!(special, other("tests/pipe.rs"));
+    assert_eq!(directory, other("tests", "regular file"));
+    assert_eq!(special, other("tests/pipe.rs", "regular file"));
+    assert_eq!(under_a_file, other("tests/clean.rs", "directory"));
     let absent = absent.expect_err("the target is absent");
     let named = format!("{}: ", dir.join("tests/absent.rs").display());
     assert!(
@@ -3482,7 +3487,7 @@ fn the_seal_walks_refuse_links_and_special_entries_by_path_with_no_open() {
     let pipe = fifo(&measure, "waiting.rs");
     let refused = walked(&measure).expect_err("a FIFO in the tree is refused");
     assert!(
-        refused.ends_with("waiting.rs is no regular file or directory"),
+        refused.ends_with("waiting.rs is no regular file"),
         "{refused}"
     );
     for path in [&pipe, &linked_root] {
