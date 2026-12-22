@@ -519,20 +519,27 @@ fn an_invalidate_a_coverage_page_acknowledged_before_the_open_settled_stands_cov
 
 #[test]
 fn a_spent_refusal_settles_the_open_stopped_with_and_without_a_capture_policy_and_owes_no_reopen() {
+    use crate::failover::records::CodecError;
+    let coded = WriteRefused::Store(StoreError::Codec(CodecError::Field));
     staged_over(
         crate::host::serve::tests::warm_volume_certified(0),
-        |stage| {
-            for capture in [true, false] {
+        |mut stage| {
+            for (refused, capture) in [
+                (WriteRefused::Spent, true),
+                (WriteRefused::Spent, false),
+                (coded, true),
+                (coded, false),
+            ] {
                 let mut duties = duties_on(&stage, capture);
                 (duties.open, duties.writing) = (Open::Opening, true);
-                duties.settle((Err(WriteRefused::Spent), true), Open::Opened, 0);
+                duties.settle((Err(refused), true), Open::Opened, 0);
                 let owed = (duties.capture.as_ref()).is_some_and(|capture| capture.publish_due);
                 assert_eq!(
                     (duties.open, duties.open_again, owed, duties.writing),
                     (Open::Stopped, false, false, false),
-                    "capture {capture}"
+                    "{refused:?}, capture {capture}"
                 );
-                assert!(duties.observed().spent, "capture {capture}");
+                assert!(duties.observed().spent, "{refused:?}, capture {capture}");
             }
             let mut chain = capture_duties_under(&stage, policy_every(1_000_000));
             (chain.open, chain.writing) = (Open::Opening, true);
@@ -542,6 +549,20 @@ fn a_spent_refusal_settles_the_open_stopped_with_and_without_a_capture_policy_an
                 (chain.open, chain.open_again, owed, chain.observed().spent),
                 (Open::Opened, true, true, false),
                 "the control: a Chain refusal under a capture policy owes a reopen"
+            );
+            let mut duties = duties_on(&stage, false);
+            (duties.open, duties.writing) = (Open::Opening, true);
+            duties.settle((Err(coded), true), Open::Opened, 0);
+            let owner = stage.owner.as_mut().expect("a Live stage holds its owner");
+            let mut budget = WorkBudget::new(1 << 20);
+            let before = owner.invalidate(&object_key(9), 4, &mut budget).map(drop);
+            let now = stage.rounds.now.get();
+            let exits = [duties.turn(owner, now), duties.turn(owner, now + 1)];
+            let behind = owner.invalidate(&object_key(9), 4, &mut budget).map(drop);
+            assert_eq!(
+                (before, exits, behind),
+                (Ok(()), [None, None], Err(InvalidateError::History)),
+                "the turn that adopts the next completion sets the mutation latch"
             );
         },
     );
