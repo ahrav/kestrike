@@ -8,7 +8,8 @@
 //! - A REFUSED REPORT ENDS WITH ITS TURN: the polling side reports a start under the one key it holds for it, so it has no other key to report a refused report under and reports it no second time. The turn counts the report and drops it outside the table's lock, a terminal with the buffer it carries and a start the table would not take back whole. What that costs is bounded. At the most, the request the report answered for gets no answer of the driver's, so its ticket reads the table's own `Expired` at its deadline, or the stop's outcome, and its entry stays occupied for the table's life, since the table frees an entry only behind the terminal and the retirement it took. The runtime goes on serving every other entry. No call of a service brings a refusal about: the count reads zero while ONE ANSWER A START holds.
 //! - NO LOCK ACROSS A TURN OR A STOP: a turn takes the table's lock for its first section and its last, and calls the driver between them; the stop ends the requests behind the thread's join.
 //! - A TURN'S COUNTERS STAND AHEAD OF ITS TERMINALS: a turn records the engine's counters as it left them before it publishes what the driver decided, so a caller that holds a completion the driver decided reads counters that hold its turn, and never counters of a turn before it. A terminal the table wrote itself, in a turn's first section, at a take or a wait at the deadline, or at the stop, stands behind no such record.
-//! - THE TRANSPORT IS ON LOAN: the driver gets the transport by a mutable borrow, [`OnLoan`], so the port returns to the bring-up's ordered release whatever the driver's construction answers and whatever the driver holds when the runtime stops. The driver has no closing call and needs none: it is dropped, and the body hands the port back.
+//! - THE TRANSPORT IS ON LOAN: the body keeps the transport by a mutable borrow, [`OnLoan`], and the driver's transport is a shared borrow of that loan, so the port returns to the bring-up's ordered release whatever the driver's construction answers and whatever the driver holds when the runtime stops. The driver has no closing call and needs none: it is dropped, and the body hands the port back.
+//! - AN ANSWER COMES AHEAD OF THE PORT'S RECOVERY: the port's burst recovers in place inside its reclaim, which each poll of the driver asks for last. The loan records that a poll asked, and the body's loop makes the reclaim once a turn, whatever the count of polls that asked, behind the turn's publication and outside the table's lock, ahead of the thread's wait and so of the next turn's sends. Of a reclaim that comes in two halves, as the burst's does, the loop makes the second, the service that reads a reset and recovers the port; the first, the cleanup that returns what the device finished, each poll's ask still makes at once, so a buffer returns between the poll's sends and the turn's offers, as it did when the poll made the whole reclaim. So a request whose outcome a turn published reads it through its wait whatever time that turn's recovery then takes. The driver decides nothing more until the recovery returns, and no deadline waits for it: a request the turn did not decide is ended at its deadline by its caller's take or wait, inside the recovery too, or is decided by a turn behind it. The loop makes its last reclaim behind the last turn that called the driver, since the turn that finds admission closed returns ahead of the driver's call; a frame the burst set aside then is settled where the burst hands its port back, behind a proven stop of the port alone, and what else the device holds returns at the ordered release's proven stop of the port and stays charged to its pools where that stop is not proven.
 //! - A SEND REPORTS WHAT THE DEVICE MAY HOLD: the port's burst sets aside the first frame of a post its device may have taken and reports the prefix ahead of it. The loan, [`OnLoan`], reports that frame to the driver as taken, so the engine offers it no second time: an invalidate offered again goes out under a new request number, and the owner could apply one ticket's purge twice. The request behind such a frame waits for the owner's reply and ends at its deadline where the device never sent the frame.
 //! - THE PUBLIC START LENDS THE PORT: which transport the driver is lent is a member of the polling thread's rig, [`Wire`], visible in this crate alone. [`start`] builds the one rig whose wire is the port, and no field of [`Config`] and no public call selects another. The other wire, [`Silent`], sends and receives nothing: the client program's rig lends it, since the program proves a host's lifecycle and is to open no session on an owner, and so do the cases over the scripted stages.
 //! - A START AWAITS NO SESSION: [`start`] returns once the bring-up lent the transport and the driver stands over it. A stage that refuses returns behind the thread's join, with the release's outcome.
@@ -22,6 +23,7 @@
 //! - THE THREAD'S SLEEP HAS A PERIOD OF ITS OWN: between two turns the thread waits no later than the driver's returned time, and never to that time alone: while it holds a request it turns again within [`OUTSTANDING_PERIOD_US`], and while it holds none within the configuration's `idle_sleep_us`, the period at which an idle runtime services its device. A submit, a cancel and the stop wake it at once. The periods bound what the thread asks of its timed wait; the system's scheduling is not this module's to promise.
 //! - ZERO IS THE PRODUCT'S IDLE SLEEP: the service writes `idle_sleep_us`, which has no default, and zero is the value the product runs at: the polling thread holds one core and never sleeps, the form in which the product's latency is measured. A value above zero costs three things. A request that finds the runtime idle waits for one wake of the sleeping thread ahead of its first turn, whatever the value, since a submit signals the thread. While the thread holds a request it asks its timed wait for no more than the smaller of [`OUTSTANDING_PERIOD_US`] and the value, so that sleep adds up to that much to the time a reply waits to be read, beside the kernel's timer slack; it limits the sleep and bounds no reply's latency, to which a turn's own work, the batches received ahead of the reply, a recovery of the port and the system's scheduling add. And the value itself is the longest sleep an idle runtime asks for between two services of its device.
 
+use std::cell::{Cell, RefCell};
 use std::convert::Infallible;
 use std::mem::ManuallyDrop;
 use std::num::NonZeroU32;
@@ -643,21 +645,33 @@ impl<P: Platform> CallerStage<P> for Timed {
     }
 }
 
-/// A transport on loan to the driver. The driver's client takes its transport by value and drops it where its construction refuses, and the bring-up's release needs the port back whatever that construction answers, so the polling thread lends the transport and keeps it.
+/// A transport's reclaim in its two halves: the cleanup that returns what the device finished, and the service with the recovery.
+type Halves<D> = (fn(&mut D), fn(&mut D));
+
+/// A transport on loan to the driver. The driver's client takes its transport by value and drops it where its construction refuses, and the bring-up's release needs the port back whatever that construction answers, so the polling thread lends the transport and keeps it: the body keeps the loan, and the driver's transport is a shared borrow of it, which reaches the transport for one call at a time.
+///
+/// AN ANSWER COMES AHEAD OF THE PORT'S RECOVERY: the loan records a reclaim that a poll of the driver asks for, and the body makes it through [`reclaim_owed`](Self::reclaim_owed), behind the turn's publication. Where the transport's reclaim comes in two halves, the poll's ask makes the first at once, the cleanup that returns what the device finished, and the body makes the second, the service that can recover the port.
 ///
 /// A SEND REPORTS WHAT THE DEVICE MAY HOLD: where the transport's send set aside, as one its device may have taken, the frame behind the prefix it reports, the loan reports that frame to the driver as taken. Such a frame is not the driver's to send again: the engine reads a frame no send took as one to offer again, and for an invalidate under a new request number, so the owner could apply one ticket's purge twice. The request behind a frame reported so waits for the owner's reply, and ends at its deadline where the device never sent it.
 pub(crate) struct OnLoan<'t, D> {
-    transport: &'t mut D,
+    /// The transport, borrowed for one call at a time: by the driver's calls, at its build and inside a turn, and by the body between two turns.
+    transport: RefCell<&'t mut D>,
     /// Whether the send that just returned its prefix set aside the frame behind it.
     set_aside: fn(&D) -> bool,
+    /// Whether a poll asked for a reclaim that the body has not made.
+    owed: Cell<bool>,
+    /// The transport's reclaim in its two halves, where it has them: the cleanup that returns what the device finished, which each poll's ask makes at once, and the service with the recovery, which the body makes behind the turn. A transport with none has its whole reclaim made behind the turn.
+    halves: Option<Halves<D>>,
 }
 
 impl<'t, D> OnLoan<'t, D> {
     /// `transport` on loan, with `set_aside` as its word, behind each send that returned a prefix, on whether it set aside the frame behind that prefix as one its device may have taken.
     pub(crate) fn new(transport: &'t mut D, set_aside: fn(&D) -> bool) -> Self {
         Self {
-            transport,
+            transport: RefCell::new(transport),
             set_aside,
+            owed: Cell::new(false),
+            halves: None,
         }
     }
 
@@ -665,41 +679,69 @@ impl<'t, D> OnLoan<'t, D> {
     pub(crate) fn plain(transport: &'t mut D) -> Self {
         Self::new(transport, |_| false)
     }
-}
 
-impl<'t, 'b, P: Port> OnLoan<'t, Burst<'b, P>> {
-    /// The port's burst on loan. The burst sets aside the first frame of a post its device may have taken and is poisoned by it: it refuses every later send until a recovery settles that frame, so a send that returns a prefix from a poisoned burst is the one that set the frame aside.
-    pub(crate) fn port(burst: &'t mut Burst<'b, P>) -> Self {
-        Self::new(burst, Burst::poisoned)
+    /// This loan for a transport whose reclaim comes in two halves: `returns`, the cleanup that returns what the device finished, and `service`, the service with the recovery.
+    pub(crate) fn halved(self, returns: fn(&mut D), service: fn(&mut D)) -> Self {
+        let halves = Some((returns, service));
+        Self { halves, ..self }
+    }
+
+    /// Makes one reclaim of the transport where a poll of the driver asked for it since the last call, whatever the count of polls that asked, and returns at once where none asked: the service alone where the reclaim comes in two halves, since each poll's ask made the cleanup, and the whole reclaim where it does not. The body calls it between two turns, where no call of the driver borrows the transport.
+    pub(crate) fn reclaim_owed<'a>(&self)
+    where
+        D: Datagrams<'a>,
+    {
+        if self.owed.replace(false) {
+            let mut transport = self.transport.borrow_mut();
+            match self.halves {
+                Some((_, service)) => service(&mut transport),
+                None => transport.reclaim(),
+            }
+        }
     }
 }
 
-impl<'a, D: Datagrams<'a>> Datagrams<'a> for OnLoan<'_, D> {
+impl<'t, 'b, P: Port> OnLoan<'t, Burst<'b, P>> {
+    /// The port's burst on loan. The burst sets aside the first frame of a post its device may have taken and is poisoned by it: it refuses every later send until a recovery settles that frame, so a send that returns a prefix from a poisoned burst is the one that set the frame aside. Its reclaim comes in two halves: the transmit cleanup, which stays inside the driver's poll, and the service that reads a reset and recovers the port, which the body makes behind the turn.
+    pub(crate) fn port(burst: &'t mut Burst<'b, P>) -> Self {
+        Self::new(burst, Burst::poisoned).halved(Burst::tx_returns, |burst| {
+            burst.service();
+        })
+    }
+}
+
+/// The driver's side of the loan: each call borrows the transport for that call alone.
+impl<'a, D: Datagrams<'a>> Datagrams<'a> for &OnLoan<'_, D> {
     fn receive<'p>(
         &mut self,
         pool: &'p PacketPool<'a>,
         into: &mut [Option<PacketLease<'p>>],
         meta: &mut [Received],
     ) -> Result<usize, DatagramError> {
-        self.transport.receive(pool, into, meta)
+        self.transport.borrow_mut().receive(pool, into, meta)
     }
 
     fn rx_ring(&self) -> u32 {
-        self.transport.rx_ring()
+        self.transport.borrow().rx_ring()
     }
 
+    /// AN ANSWER COMES AHEAD OF THE PORT'S RECOVERY: records that a poll asked, for the body's [`OnLoan::reclaim_owed`] to make the reclaim, and makes at once the cleanup of a transport whose reclaim comes in two halves, so what the device finished returns between the poll's sends and the turn's offers.
     fn reclaim(&mut self) {
-        self.transport.reclaim();
+        self.owed.set(true);
+        if let Some((returns, _)) = self.halves {
+            returns(&mut self.transport.borrow_mut());
+        }
     }
 
     fn egress_exceeded(&mut self) -> Option<u64> {
-        self.transport.egress_exceeded()
+        self.transport.borrow_mut().egress_exceeded()
     }
 
     fn send(&mut self, batch: &[Outgoing<'_, 'a>]) -> Result<usize, DatagramError> {
-        let taken = self.transport.send(batch)?;
+        let mut transport = self.transport.borrow_mut();
+        let taken = transport.send(batch)?;
         // A SEND REPORTS WHAT THE DEVICE MAY HOLD: the frame behind the prefix is one the device may have taken, so it is reported taken with the prefix.
-        let held = (self.set_aside)(self.transport) && taken < batch.len();
+        let held = (self.set_aside)(&transport) && taken < batch.len();
         Ok(taken + usize::from(held))
     }
 }
@@ -838,7 +880,7 @@ pub(crate) fn returned(
     });
 }
 
-/// The runtime's body over a lent transport: charges and builds the polling side's storage, builds the source slots, the shard routes and the driver over `transport`, once, under `budget`; calls `lent`; and turns the driver until admission closes, calling `between` with each turn's wake time ahead of the wait. The transport stays the caller's throughout, and the driver is dropped here, with every lease it took returned inside its own turns.
+/// The runtime's body over a lent transport: charges and builds the polling side's storage, builds the source slots, the shard routes and the driver over `transport`, once, under `budget`; calls `lent`; and turns the driver until admission closes, making behind each turn the reclaim its polls asked for and calling `between` with the turn's wake time ahead of the wait. The transport stays the caller's throughout, and the driver is dropped here, with every lease it took returned inside its own turns.
 ///
 /// # Errors
 ///
@@ -898,7 +940,7 @@ pub(crate) fn serve<'m, D: Datagrams<'m>, P: Platform>(
             }],
             routes: Arc::new(routes),
         },
-        transport,
+        &transport,
         &[KeyEntry {
             principal: config.principal,
             key: config.key.bytes(),
@@ -910,10 +952,17 @@ pub(crate) fn serve<'m, D: Datagrams<'m>, P: Platform>(
     .map_err(|refused| (Stage::Driver, Failure::Driver(refused)))?;
     #[cfg(test)]
     if planted(Plant::AwaitsReady) {
+        // The planted wait's turns make their reclaims as the loop's do.
+        let mut between = |until_us| {
+            transport.reclaim_owed();
+            between(until_us);
+        };
         polling.await_ready(&mut driver, shell, &mut between)?;
     }
     lent();
     while let Some(until_us) = polling.turn(&mut driver, shell) {
+        // AN ANSWER COMES AHEAD OF THE PORT'S RECOVERY: the turn has published what it decided and holds no lock of the table's, so the reclaim its polls asked for runs here, once, ahead of the thread's wait.
+        transport.reclaim_owed();
         // A case's witness of the received fragments the engine holds: the receive view's data leases as this turn left them.
         #[cfg(test)]
         shell.leased(parts.view.report().data);
