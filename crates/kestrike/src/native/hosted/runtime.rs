@@ -123,7 +123,10 @@ pub enum Failure {
 ///     start(config).unwrap_err()
 /// }
 ///
-/// assert_eq!(StartError::Started.to_string(), "the process already started a runtime");
+/// assert_eq!(
+///     StartError::Started.to_string(),
+///     "the process already started a runtime, or a start is under way",
+/// );
 /// assert_eq!(
 ///     StartError::Config(ConfigError::Recovery).to_string(),
 ///     "the configuration was refused: dataplane.recovery: Recovery",
@@ -169,12 +172,14 @@ impl StartError {
     }
 }
 
-/// The refusal for a service's log: a refused configuration as [`ConfigError`] prints it, the second start, or the stage that refused with its cause. A refused stage's `release` and `times` are read from the value and not printed.
+/// The refusal for a service's log: a refused configuration as [`ConfigError`] prints it, a start behind another of the process, or the stage that refused with its cause. A refused stage's `release` and `times` are read from the value and not printed.
 impl std::fmt::Display for StartError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Config(refused) => write!(f, "the configuration was refused: {refused}"),
-            Self::Started => f.write_str("the process already started a runtime"),
+            Self::Started => {
+                f.write_str("the process already started a runtime, or a start is under way")
+            }
             Self::Stage(refusal) => {
                 write!(
                     f,
@@ -186,7 +191,7 @@ impl std::fmt::Display for StartError {
     }
 }
 
-/// The text holds the refusal's cause, a refused configuration's among them, so the error names no source.
+/// The text holds the cause, a refused configuration's own text included, so the error names no source.
 impl std::error::Error for StartError {}
 
 /// What a stop left.
