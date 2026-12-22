@@ -36,13 +36,15 @@ use crate::bind::{
 
 impl Locked<'_> {
     /// `open_receipt` resolves every state-record lookup through the directory the owner lock holds. After those lookups and
-    /// before it creates or truncates the receipt, it verifies that the state directory's path still names the held
+    /// before creating the receipt, `open_receipt` verifies that the state directory's path still names the held
     /// directory. Its first open of an existing entry follows FIRST-OPEN-NONBLOCKING.
+    /// The returned [`Receipt`] truncates an existing regular file at its first nonempty write.
     ///
     /// # Errors
     ///
-    /// `open_receipt` reports these errors when checking the store directory or publishing the receipt:
-    ///
+    /// - `KESTRIKE_SOAK_RECEIPT names a block device` when `path` or the opened entry is a block device.
+    /// - `KESTRIKE_SOAK_RECEIPT names the <record> record` when [`placed`], [`alias`] or [`resolved`] matches the
+    ///   receipt to a state record or a soak-store entry.
     /// - `receipt: the soak-store name resolves otherwise at the alias scan than at this run's first open of it`
     ///   when the scanned and held store directories differ in device, inode, or mount, or only one exists.
     /// - `receipt: the soak-store directory: <error>` when the run's first open of [`STORE_DIR`] failed.
@@ -50,9 +52,18 @@ impl Locked<'_> {
     /// - `receipt: the path holds <n> bytes, and a path holds at most <limit> bytes` when `path` is at least
     ///   `PATH_MAX` bytes long; `<limit>` is `PATH_MAX - 1`.
     /// - `<path> cannot be created: <cause>` when [`Entry::of`] fails, when creating the unnamed file fails with
-    ///   an error the fallback handles, or when the receipt name already exists at publication.
+    ///   an error other than `EOPNOTSUPP` or `EISDIR`, or when the link at the receipt name fails with `EEXIST`.
+    /// - `KESTRIKE_SOAK_RECEIPT names a FIFO with no reader or a socket: <path> is <kind>` when the first open of an
+    ///   existing entry fails with `ENXIO` at a FIFO or a socket; `<kind>` is `a FIFO with no reader` or `a socket`.
+    /// - `receipt: <path>: <error>` when the first open of an existing entry fails with any other error, as with
+    ///   `EWOULDBLOCK` under a conflicting lease.
     /// - `receipt: /proc/thread-self/status: <error>` when the receipt name is absent and reading the calling
     ///   thread's umask fails.
+    /// - `receipt: <path>: the default ACL of the receipt's directory: <error>` when the receipt name is absent and
+    ///   [`HeldDirectory::inherits_acl`] fails.
+    /// - `receipt: <path>: a receipt that does not exist yet needs a directory whose file system makes a file with
+    ///   no name (O_TMPFILE): <error>; create the file first, which the run then opens and empties, or name a
+    ///   directory of another file system` when creating the unnamed file fails with `EOPNOTSUPP` or `EISDIR`.
     /// - `receipt: publishing <path>: <error>` when the link at the receipt name fails with an error other than
     ///   `EEXIST`.
     pub fn open_receipt(&self, path: &Path) -> Result<Receipt, String> {
