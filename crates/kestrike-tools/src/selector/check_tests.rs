@@ -7115,15 +7115,18 @@ fn a_unit_test_in_the_io2_trees_is_a_problem_of_storage_unit_s_rule() {
 }
 
 #[test]
-fn a_root_macro_of_cell_unit_in_a_file_laid_over_the_start_tree_is_a_problem() {
+fn a_root_macro_of_cell_unit_in_a_file_of_the_io2_trees_is_a_problem() {
+    const LAID: &str = "which the start tree its module is laid over does not define";
+    const BESIDE: &str =
+        "a root macro of cell_unit, and its module's tests build in the library's target";
     let rows = [
-        ("io2/mod.rs", "cell_unit_test"),
-        ("io2/measure.rs", "command_unit_test"),
-        ("io2/cell_form.start.rs", "command_unit_test"),
-        ("io2_journal/mod.rs", "cell_unit_test"),
-        ("io2_journal/ops_tests.rs", "cell_unit_test"),
+        ("io2/mod.rs", "cell_unit_test", LAID),
+        ("io2/measure.rs", "command_unit_test", LAID),
+        ("io2/cell_form.start.rs", "command_unit_test", LAID),
+        ("io2_journal/mod.rs", "cell_unit_test", BESIDE),
+        ("io2_journal/ops_tests.rs", "cell_unit_test", BESIDE),
     ];
-    for (file, name) in rows {
+    for (file, name, reason) in rows {
         let scratch = Top::new();
         let trees = with_storage(&scratch).join(CELL_TREES);
         assert_eq!(rule(&scratch, super::laid_roots), [""; 0]);
@@ -7135,9 +7138,7 @@ fn a_root_macro_of_cell_unit_in_a_file_laid_over_the_start_tree_is_a_problem() {
         fs::write(&path, format!("{source}\n{root}")).expect("the source is written");
         assert_eq!(
             rule(&scratch, super::laid_roots),
-            [format!(
-                "{SHOWN_TREES}/{file} names {name}!, which the start tree its module is laid over does not define"
-            )]
+            [format!("{SHOWN_TREES}/{file} names {name}!, {reason}")]
         );
     }
     let scratch = Top::new();
