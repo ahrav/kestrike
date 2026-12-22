@@ -30,7 +30,10 @@
 //! replaces the entries `ready` and `end` there and their staging names
 //! `ready.tmp` and `end.tmp`, removes the socket `requests` and binds it
 //! anew once it serves, and keeps the lock file `bind.lock`; keep no
-//! other file under those names. The lock file of `<dir>`, and of
+//! other file under those names. A start refuses an entry `requests` that
+//! is no socket, with exit 1, and leaves it and the records as they
+//! stand. While it binds its socket a served start makes and removes the
+//! directory `requests.new` there. The lock file of `<dir>`, and of
 //! `<bind dir>`, is its directory's owner's, with mode 0600. A step opens
 //! the lock file and makes none: where none stands, only a step that runs
 //! as the directory's owner makes it, and any other is refused with
@@ -272,11 +275,17 @@
 //! 0600, prints the one line that comes back and exits by it: 0 for a reply
 //! that reads `ok`, 1 for one that reads `failed`, whose first pair is
 //! `code=check:<fact>`, and 1, with the reason on the error stream, where
-//! no service listens or no whole reply came within the step's limit and
-//! one minute. The service runs each step through its runtime's public
+//! no service listens, no whole reply came within the step's limit and
+//! one minute, or standard output refuses the line. The service runs each
+//! step but `status` through its runtime's public
 //! handle, one request word at a time, and decides nothing of a request:
 //! it submits again only a request the table refused for want of a free
 //! entry or one that ended with nothing sent, until the step's limit.
+//! A step whose asker has closed its end, as a word that ended for want of
+//! its reply, is not run. A reply holds at most 4,096 bytes with its line
+//! feed; one that would pass them is answered `failed code=check:frame`,
+//! which a status reaches near the 35th put of a start whose `get` read
+//! each of them.
 //! `--seed` gives every key and every byte, through the content generator
 //! of `kestrike::soak`: object `n` of the fill set is the generator's
 //! number `n`, from 1, at the seed's generation; the object of a `put` is
@@ -299,10 +308,13 @@
 //!   threads, each with a clone of the handle, and passes where every get
 //!   returned its object's exact bytes. A get the owner refused under
 //!   pressure fails the step and stands in its reply; the step submits it
-//!   no second time.
+//!   no second time. `--gets` is no fewer than `--threads`, so each thread
+//!   makes a get, and a thread makes no get at or behind the step's
+//!   deadline: a step cut there fails.
 //! - `status` prints the facts of the steps so far: `fill`, `put`, `get`,
 //!   `miss` and `concurrent`, each as its last step left it, a start's puts
-//!   in one fact.
+//!   in one fact and the miss with the name of the key it read. It makes no
+//!   request of the handle.
 //! - `loaded-stop` stops the start with requests in flight. It publishes
 //!   the fill set's third object and waits for it, submits a put of the
 //!   fourth and then `--gets` gets of the third, keeps their tickets, and,
@@ -312,7 +324,8 @@
 //!   `put` and `gets`, each outcome with `admitted` or `unadmitted`; and
 //!   `first`, `second` and `third`, the start's three counts. It reads `ok`
 //!   only where the first put was published, the load's put ended `Stopped`
-//!   and not `NotStarted` or `Published`, each get ended `Stopped` with its
+//!   with its admission published, and not `NotStarted` or `Published`,
+//!   each get ended `Stopped` with its
 //!   admission published, the second count is lower than the first, the
 //!   third equals the first with no allowance for the environment's share,
 //!   and the `end` record stands; the code names the first that fails,
@@ -327,8 +340,11 @@
 //! `open` null and `reason_code`. `ok` is true only where the fill set's
 //! four puts read `Published`, one put or more of that cycle reads
 //! `Published`, the gets of all of them read `Complete` with the digest of
-//! the bytes the seed gives, the miss reads `Missing`, and `--gets` gets
+//! the bytes the seed gives, the miss names the seed's absent key and reads
+//! `Missing`, and `--gets` gets
 //! from `--threads` threads read `Complete` with their objects' digests.
+//! It takes `--threads` and `--gets` as `concurrent-gets` does and exits 2
+//! for a count that word refuses.
 //! `reason_code` names the first fact that was not read or does not hold:
 //! `check:status`, `check:fill`, `check:put`, `check:get`, `check:miss`,
 //! `check:concurrent`. It exits 0 once the line went out, as `check` does.

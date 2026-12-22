@@ -109,7 +109,10 @@
 //!   `requests` an earlier start listened at, ahead of its first count, so a
 //!   record a later step reads is that start's and a removal cut short
 //!   leaves no end record alone; a start refused by a lock another holder
-//!   has, or that it cannot take, leaves the records as they are. A start
+//!   has, or that it cannot take, leaves the records as they are. An entry
+//!   `requests` that is no socket is not the start's own: the start refuses
+//!   it under its locks, ahead of the removal, and leaves it and the records
+//!   as they are. A start
 //!   waits up to `LOCK_WAIT` for the state directory's lock, which a
 //!   `check` beside it holds for one read, and is refused where another
 //!   holder keeps the lock for all of that time; a mappings' directory
@@ -253,6 +256,7 @@ use std::net::Ipv4Addr;
 use std::os::fd::AsFd;
 use std::os::linux::net::SocketAddrExt;
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::FileTypeExt;
 use std::os::unix::net::{SocketAddr, UnixDatagram};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -825,9 +829,6 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Step, St
     }
     if let Some(known) = words::Ask::known(step) {
         let words = Words::read(args, &[&["--state"], known].concat())?;
-        if words.rest.is_some() {
-            return Err(format!("{step} takes no words behind --"));
-        }
         // ONE LINE EACH WAY: the request's line is the step and its own words, as given.
         let own = words.options.iter().filter(|(name, _)| name != "--state");
         let own = own.map(|(name, value)| format!(" {name} {}", value.to_string_lossy()));
@@ -844,12 +845,16 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Step, St
         if words.rest.is_some() {
             return Err("check takes no words behind --".to_owned());
         }
+        let (state, seed) = (words.path("--state")?, words.parsed("--seed", number)?);
+        let cycle = words.parsed("--cycle", number)?;
+        // The check takes the threaded step's two counts by that step's own reader, so it checks no shape the step refuses.
+        let (threads, gets) = words::shape(&words)?;
         return Ok(Step::CheckRequests {
-            state: words.path("--state")?,
-            seed: words.parsed("--seed", number)?,
-            cycle: words.parsed("--cycle", number)?,
-            threads: words.parsed("--threads", number)?,
-            gets: words.parsed("--gets", number)?,
+            state,
+            seed,
+            cycle,
+            threads,
+            gets,
         });
     }
     let words = match step {
@@ -1823,9 +1828,10 @@ pub(crate) fn guarded<P: Platform, S: Stages<P>>(
     let mut out = Some(out);
     // The requests of a loaded stop, with the connection that awaits their reply.
     let mut loaded = None;
+    let held = given.state;
     let at_ready = |ready: &Record, handle: &Handle| {
-        // The socket stands ahead of the ready line, so a word that follows the line finds its service.
-        let listener = words::listening(&words.state)
+        // The socket stands ahead of the ready line, so a word that follows the line finds its service. It is bound through the state directory this start holds, the one its records stand in.
+        let listener = words::listening(held)
             .map_err(|error| format!("ready went unreported: the requests' socket: {error}"))?;
         let line = format!("{}\n", ready.line("READY"));
         printed(&mut out, line, TOLD)
@@ -1989,6 +1995,18 @@ pub(crate) fn admitted_on(
     if !kept.is_empty() {
         let kept = crate::bind::KeptStaging::joined(&kept);
         return Err(format!("the state directory: {kept}"));
+    }
+    // RECORDS: the name of the requests' socket is the start's own only as a socket. An entry of another kind under it is not this program's, so the start refuses it here, ahead of the removal of the records, and leaves it and them as they stand.
+    match state.link_metadata(OsStr::new(words::SOCKET)) {
+        Ok(entry) if !entry.file_type().is_socket() => {
+            let name = words::SOCKET;
+            return Err(format!(
+                "the state directory: its entry {name} is no socket"
+            ));
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(format!("the {} entry: {error}", words::SOCKET)),
     }
     // The end record goes first: a removal cut short between the two leaves a ready record alone, which no step reads as a start that ended. The socket of an earlier start's requests goes with them.
     for name in [END, READY, words::SOCKET] {
@@ -2249,7 +2267,8 @@ fn checked(state: &Path, counts: &mut dyn FnMut() -> Option<Free>, out: &mut dyn
 /// Runs the step `args` name, with `notify` as the service manager's notify
 /// socket, and returns the program's status: 0 by STATUS, 1 for a step that
 /// could not run or ended otherwise, 2 for words the program refuses. A
-/// `check` and a call with refused words leave SIGXFSZ blocked on the
+/// `check`, a request word, a `check requests` and a call with refused
+/// words leave SIGXFSZ blocked on the
 /// calling thread.
 ///
 /// This is a process's entry point: a start that reaches the bring-up keeps
@@ -2306,6 +2325,10 @@ pub fn run_client(args: impl IntoIterator<Item = OsString>, notify: Option<OsStr
             }
         }
         Step::Ask { state, ask, line } => {
+            // SIGNAL and STATUS, as for `check`: the step's line goes out with SIGXFSZ blocked on this thread, through a duplicate of standard output, so a write the descriptor refuses ends the step at 1.
+            if !file_size_signal_blocked() {
+                return 1;
+            }
             let reply = admitted_state(&state)
                 .and_then(|()| words::asked(&state, &line, ask.wait()))
                 .and_then(|reply| said(&format!("{reply}\n")).map(|()| reply));
@@ -2322,12 +2345,18 @@ pub fn run_client(args: impl IntoIterator<Item = OsString>, notify: Option<OsStr
             threads,
             gets,
         } => {
-            // The check holds no lock: the service it reads is a start that is up.
-            let status = admitted_state(&state)
-                .and_then(|()| words::asked(&state, "status", TOLD))
-                .map_err(complain);
+            // The check holds no lock: the service it reads is a start that is up. SIGNAL and STATUS, as for `check`.
+            if !file_size_signal_blocked() {
+                return 1;
+            }
+            let status = admitted_state(&state).and_then(|()| words::asked(&state, "status", TOLD));
             let reason = words::check(status.as_deref().ok(), seed, cycle, (threads, gets));
-            match said(&result(reason)) {
+            // The verdict's line goes out first; why no status was read follows on the error stream.
+            let written = said(&result(reason));
+            if let Err(unread) = status {
+                complain(unread);
+            }
+            match written {
                 Ok(()) => 0,
                 Err(refused) => failed(refused),
             }
@@ -2345,10 +2374,11 @@ fn admitted_state(state: &Path) -> Result<(), String> {
         .map_err(|refused| format!("--state: {refused}"))
 }
 
-/// Writes `line`, which ends with its line feed, on standard output and
-/// flushes it.
+/// Writes `line`, which ends with its line feed, through a duplicate of
+/// standard output. The process's own handle reports a write that fails
+/// with a bad descriptor as written; the duplicate reports it as it fails.
 fn said(line: &str) -> Result<(), String> {
-    let mut out = std::io::stdout().lock();
-    let written = out.write_all(line.as_bytes()).and_then(|()| out.flush());
+    let out = std::io::stdout().as_fd().try_clone_to_owned();
+    let written = out.and_then(|out| File::from(out).write_all(line.as_bytes()));
     written.map_err(|error| format!("standard output: {error}"))
 }

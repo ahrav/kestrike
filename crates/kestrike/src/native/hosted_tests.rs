@@ -2189,6 +2189,42 @@ fn a_start_whose_key_file_lacks_its_principal_is_refused_ahead_of_its_locks_and_
     );
 }
 
+/// RECORDS: the name `requests` is the start's own only as a socket. A start that finds a regular file under it is refused under its locks, ahead of the removal of the records: it ends at 1 with one line that names the entry, and the file and both records of the earlier start stand. A socket an earlier start left there goes with the records, and the start goes on to its mappings.
+///
+/// The case rejects a start that unlinks whatever entry bears the name, an operator's own file among them.
+#[test]
+fn a_start_refuses_an_entry_named_requests_that_is_no_socket_and_removes_an_earlier_socket() {
+    let client = Client::new("serve", true);
+    let entry = client.state.join("requests");
+    std::fs::write(&entry, b"an operator's own file").unwrap();
+    let (status, heard, out) = client.admit(Duration::ZERO);
+    assert_eq!(status, 1, "{heard:?}");
+    assert_eq!(heard.len(), 1, "{heard:?}");
+    assert!(
+        heard[0].contains("requests") && heard[0].contains("no socket"),
+        "{heard:?}"
+    );
+    assert!(out.is_empty());
+    assert_eq!(
+        std::fs::read(&entry).unwrap(),
+        b"an operator's own file",
+        "the file stands"
+    );
+    let kept = names(&client.state);
+    assert!(
+        ["end", "ready", "requests"]
+            .iter()
+            .all(|name| kept.iter().any(|kept| kept == name)),
+        "no record was removed: {kept:?}"
+    );
+    std::fs::remove_file(&entry).unwrap();
+    drop(std::os::unix::net::UnixListener::bind(&entry).unwrap());
+    client.went_on(
+        &client.admit(Duration::ZERO),
+        "a socket an earlier start left",
+    );
+}
+
 /// The four starts the lock's cases run: each step, with a mappings'
 /// directory of its own and with the state directory as the mappings' own.
 const LOCKED: [(&str, bool); 4] = [

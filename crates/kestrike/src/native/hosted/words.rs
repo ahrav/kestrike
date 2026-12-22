@@ -2,7 +2,7 @@
 //!
 //! Invariants owned by this module:
 //!
-//! - ONE LINE EACH WAY: a connection to the state directory's socket carries one request frame and one reply frame, in the containment channel's framing and through that channel's one reader, [`read_frame`]. A request's line is the words of its step, as the command line gave them, and the service reads them with the program's own reader of words, so the channel has no grammar of its own. A reply's line is `ok` or `failed` and then `key=value` pairs, as a record's line; a failed reply's first pair is `code`, `check:` with the name of the fact that did not hold.
+//! - ONE LINE EACH WAY: a connection to the state directory's socket carries one request frame and one reply frame, in the containment channel's framing and through that channel's one reader, [`read_frame`]. A request's line is the words of its step, as the command line gave them, and the service reads them with the program's own reader of words, so the channel has no grammar of its own. A reply's line is `ok` or `failed` and then `key=value` pairs, as a record's line; a failed reply's first pair is `code`, `check:` with the name of the fact that did not hold. A reply that would pass the frame is answered by a failed one whose code is `check:frame`, and a step whose asker closed its end ahead of it is not run.
 //! - THE WORDS HOLD NO REQUEST LOGIC: every request is a call of the public [`Handle`], and the request driver behind it decides each outcome. A step submits, waits on the ticket and reads the completion. It submits again only what the contract says did not start: a call the table refused `Busy`, and a request that ended `OwnerUnavailable`, of which nothing was sent, each until the step's limit.
 //! - WHAT A STEP PASSES ON: a put passes only as `Published`, a get only as `Complete` with the object's exact bytes and metadata length, and a miss only as `Missing`, which the owner decided. Every other ending fails its step: an expiry, a refusal and a failure are no miss.
 //! - THE SEED GIVES EVERY BYTE: an object's key and its bytes are the content generator's bytes for the object's number and generation ([`crate::soak::content`]), and the generation is the seed's, for a `put` the seed plus the cycle. A step and `check requests` each derive them from their own words, so the check holds the service's reads to bytes it formed itself.
@@ -10,23 +10,25 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::io::{BufReader, Write};
-use std::os::unix::fs::PermissionsExt;
+use std::io::{BufReader, Read, Write};
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
 
-use super::super::containment::read_frame;
+use super::super::containment::{FRAME, read_frame};
 use super::{
-    Completion, Handle, Outcome, Record, Refusal, Refused, Submitted, TOLD, TURN, Taken, Ticket,
-    Words, count_of, lower, number,
+    Completion, Handle, HeldDirectory, Outcome, Record, Refusal, Refused, Submitted, TOLD, TURN,
+    Taken, Ticket, Words, count_of, lower, number,
 };
 
 /// The state directory's entry a served start listens at.
 pub(crate) const SOCKET: &str = "requests";
-/// The requests a served start's table holds at once, which bounds a step's threads and a loaded stop's gets.
+/// The state directory's entry in which a served start binds its socket ahead of its place: a directory only the start's user enters.
+const STAGING: &str = "requests.new";
+/// The requests a served start's table holds at the least, which bounds a step's threads and a loaded stop's gets; the table holds the words' slots where they are more.
 pub(crate) const ENTRIES: u32 = 8;
 /// The metadata bytes every object of the exercise opens with, and the caps of the served start's table: the fill set's largest object fits one entry.
 pub(crate) const METADATA: u32 = 48;
@@ -177,14 +179,16 @@ impl Ask {
         })
     }
 
-    /// The request `step` names with `words`, which [`known`](Self::known) of `step` admitted.
+    /// The request `step` names with `words`, which [`known`](Self::known) of `step` admitted. The command line and the channel's line are both read here, so each refuses what the other refuses, words behind `--` among them.
     ///
     /// # Errors
     ///
     /// The word that is missing, repeated or outside its range, as a sentence.
     pub(super) fn read(step: &str, words: &Words) -> Result<Self, String> {
+        if words.rest.is_some() {
+            return Err(format!("{step} takes no words behind --"));
+        }
         let seed = || words.parsed("--seed", number::<u32>);
-        let positive = |count: &u32| *count > 0;
         let limit = || {
             let millis = |text: &str| number::<u64>(text).filter(|millis| *millis > 0);
             (words.parsed("--limit-ms", millis)).map(Duration::from_millis)
@@ -210,14 +214,16 @@ impl Ask {
                 seed: seed()?,
                 limit: limit()?,
             },
-            "concurrent-gets" => Self::Concurrent {
-                seed: seed()?,
-                threads: words.parsed("--threads", |threads| {
-                    number(threads).filter(|threads| (1..=ENTRIES).contains(threads))
-                })?,
-                gets: words.parsed("--gets", |gets| number(gets).filter(positive))?,
-                limit: limit()?,
-            },
+            "concurrent-gets" => {
+                let seed = seed()?;
+                let (threads, gets) = shape(words)?;
+                Self::Concurrent {
+                    seed,
+                    threads,
+                    gets,
+                    limit: limit()?,
+                }
+            }
             "loaded-stop" => Self::LoadedStop {
                 seed: seed()?,
                 gets: words.parsed("--gets", |gets| {
@@ -251,6 +257,21 @@ impl Ask {
         };
         limit.saturating_add(BEYOND)
     }
+}
+
+/// The threads and the gets of the threaded step, as `--threads` and `--gets` give them to the step and to `check requests` alike: 1 to [`ENTRIES`] threads, and no fewer gets than threads, so each thread makes a get and the count of threads a fact states is the count that read.
+///
+/// # Errors
+///
+/// The word that is missing, repeated or outside that range, as a sentence.
+pub(super) fn shape(words: &Words) -> Result<(u32, u32), String> {
+    let threads = words.parsed("--threads", |threads| {
+        number(threads).filter(|threads| (1..=ENTRIES).contains(threads))
+    })?;
+    let gets = words.parsed("--gets", |gets| {
+        number(gets).filter(|gets| *gets >= threads)
+    })?;
+    Ok((threads, gets))
 }
 
 /// The instant `limit` from now on `handle`'s clock: the deadline of each request of a step.
@@ -342,7 +363,8 @@ fn read(handle: &Handle, object: Object, deadline_us: u64) -> (bool, String, u64
         }
         _ => None,
     };
-    let exact = returned == Some((METADATA, object.bytes().as_slice()));
+    // The expected bytes are formed only for a get that returned an object.
+    let exact = returned.is_some_and(|returned| returned == (METADATA, object.bytes().as_slice()));
     let digest = returned.map_or("-".to_owned(), |(metadata_len, bytes)| {
         digest(metadata_len, bytes)
     });
@@ -449,7 +471,8 @@ impl Service {
                 let (absent, deadline_us) = (Object::absent(seed), deadline(handle, limit));
                 let get = || handle.get(absent.key(), handle.now_us(), deadline_us);
                 let ended = settled(handle, deadline_us, get);
-                let text = outcome(&ended);
+                // The fact names the key that was read, so the check holds a miss to its own seed.
+                let text = format!("{}:{}", absent.name(), outcome(&ended));
                 self.facts.insert("miss", text.clone());
                 let pairs = Record::default()
                     .with("miss", text)
@@ -474,7 +497,7 @@ impl Service {
         })
     }
 
-    /// The step `concurrent-gets`: `gets` gets of the fill set of `seed` from `threads` threads, each with a clone of `handle`. Thread `t` makes the gets `t`, `t + threads` and so on below `gets`, and get `g` reads object `g` modulo the fill set. The fact holds the two counts and then each distinct reading with the gets that gave it; the step passes where every get returned its object's exact bytes.
+    /// The step `concurrent-gets`: `gets` gets of the fill set of `seed` from `threads` threads, each with a clone of `handle`. Thread `t` makes the gets `t`, `t + threads` and so on below `gets`, and get `g` reads object `g` modulo the fill set. The fact holds the two counts and then each distinct reading with the gets that gave it; the step passes where every get returned its object's exact bytes. A worker makes no get at or behind the step's deadline, so a step cut there fails by its count, and the words give no fewer gets than threads, so each thread makes a get.
     fn concurrent(
         &mut self,
         handle: &Handle,
@@ -489,6 +512,10 @@ impl Service {
             move || {
                 let (mut exact, mut tally) = (0_u32, BTreeMap::new());
                 for get in (thread..gets).step_by(threads as usize) {
+                    // A step ends at its deadline: a get behind it is not made, and the step then fails by its count of exact gets.
+                    if handle.now_us() >= deadline_us {
+                        break;
+                    }
                     let object = objects[get as usize % objects.len()];
                     let (read_exact, fact, _) = read(&handle, object, deadline_us);
                     exact += u32::from(read_exact);
@@ -567,10 +594,10 @@ impl Loaded {
         }
     }
 
-    /// A LOADED STOP REPLIES BEHIND THE END RECORD: the reply's line, formed behind the stop from each request's completion and from `end`, the start's end record, whose publication with a verdict of `ok` is `ended`. It holds how the put ahead of the load ended, the load's put's outcome and each get's, each with whether its admission was published, and the first, second and third count as the record spells them. It passes only where the put ahead of the load was published, the load's put ended `Stopped`, each get ended `Stopped` with its admission published, the second count is lower than the first, the third equals the first, and the record stands; the code names the first of these that does not hold, `prepared`, `put`, `get`, `held`, `freed` or `end`.
+    /// A LOADED STOP REPLIES BEHIND THE END RECORD: the reply's line, formed behind the stop from each request's completion and from `end`, the start's end record, whose publication with a verdict of `ok` is `ended`. It holds how the put ahead of the load ended, the load's put's outcome and each get's, each with whether its admission was published, and the first, second and third count as the record spells them. It passes only where the put ahead of the load was published, the load's put and each get ended `Stopped` with its admission published, the second count is lower than the first, the third equals the first, and the record stands; a put the engine never admitted was never in flight, so it passes no more than a get that was not. The code names the first of these that does not hold, `prepared`, `put`, `get`, `held`, `freed` or `end`.
     pub(crate) fn reply(self, end: &Record, ended: bool) -> String {
         // Behind a proven stop every ticket answers, and a take removes its completion.
-        let fact = |ticket: &Result<Ticket, Refusal>| {
+        let met = |ticket: &Result<Ticket, Refusal>| {
             let (stopped, admitted, outcome) = match ticket.map(|ticket| self.handle.take(ticket)) {
                 Ok(Taken::Done(completion)) => (
                     completion.outcome() == Outcome::Stopped,
@@ -582,49 +609,77 @@ impl Loaded {
                 Err(cause) => (false, false, format!("Refused{cause:?}")),
             };
             let admission = if admitted { "admitted" } else { "unadmitted" };
-            (stopped, admitted, format!("{outcome}:{admission}"))
+            Met {
+                stopped,
+                admitted,
+                fact: format!("{outcome}:{admission}"),
+            }
         };
-        let put = fact(&self.put);
-        let gets: Vec<_> = self.gets.iter().map(fact).collect();
-        let count = |key: &str| {
-            let named = end.0.iter().find(|(name, _)| name == key);
-            named.map_or("unread", |(_, count)| count.as_str())
-        };
-        let (first, second, third) = (count("first"), count("second"), count("third"));
-        let read = |count: &str| count_of(count).flatten();
-        let held =
-            (read(second).zip(read(first))).is_some_and(|(second, first)| lower(&second, &first));
-        let holds = [
-            ("prepared", self.prepared == "Published"),
-            ("put", put.0),
-            ("get", gets.iter().all(|get| get.0 && get.1)),
-            ("held", held),
-            ("freed", read(first).is_some() && first == third),
-            ("end", ended),
-        ];
-        let failed = holds.into_iter().find(|(_, holds)| !holds);
-        let pairs = Record::default()
-            .with("prepared", &self.prepared)
-            .with("put", &put.2)
-            .with("gets", joined(gets.iter().map(|get| get.2.clone())))
-            .with("first", first)
-            .with("second", second)
-            .with("third", third);
-        reply(failed.is_none(), failed.map_or("", |(fact, _)| fact), pairs)
+        let put = met(&self.put);
+        let gets: Vec<_> = self.gets.iter().map(met).collect();
+        graded(&self.prepared, &put, &gets, end, ended)
     }
 }
 
-/// Binds the socket of the state directory `state`, sets it to its owner's use alone and makes its accepts return at once. The start removed an earlier start's socket with its records.
+/// How one request of a load read behind the stop: whether it ended `Stopped`, whether its admission was published, and its fact, the outcome's name with `admitted` or `unadmitted`.
+struct Met {
+    stopped: bool,
+    admitted: bool,
+    fact: String,
+}
+
+/// The loaded stop's reply over what its requests read: `prepared`, how the put ahead of the load ended, the load's `put` and its `gets`, and `end` and `ended` as [`Loaded::reply`] takes them, by that function's rule.
+fn graded(prepared: &str, put: &Met, gets: &[Met], end: &Record, ended: bool) -> String {
+    let count = |key: &str| {
+        let named = end.0.iter().find(|(name, _)| name == key);
+        named.map_or("unread", |(_, count)| count.as_str())
+    };
+    let (first, second, third) = (count("first"), count("second"), count("third"));
+    let read = |count: &str| count_of(count).flatten();
+    let held =
+        (read(second).zip(read(first))).is_some_and(|(second, first)| lower(&second, &first));
+    let holds = [
+        ("prepared", prepared == "Published"),
+        ("put", put.stopped && put.admitted),
+        ("get", gets.iter().all(|get| get.stopped && get.admitted)),
+        ("held", held),
+        ("freed", read(first).is_some() && first == third),
+        ("end", ended),
+    ];
+    let failed = holds.into_iter().find(|(_, holds)| !holds);
+    let pairs = Record::default()
+        .with("prepared", prepared)
+        .with("put", &put.fact)
+        .with("gets", joined(gets.iter().map(|get| get.fact.clone())))
+        .with("first", first)
+        .with("second", second)
+        .with("third", third);
+    reply(failed.is_none(), failed.map_or("", |(fact, _)| fact), pairs)
+}
+
+/// Binds the socket of the held state directory `state`, for its owner's use alone, and makes its accepts return at once. The socket is bound inside [`STAGING`], a directory of mode 0700 that this call makes there, takes its mode of 0600 and is then linked at [`SOCKET`], so under no creation mask does it stand where another user could connect to it, and it takes no place an entry holds. Every path runs through the held directory, so the bind follows no second resolution of the directory's path and a path of any length binds. The start removed an earlier start's socket with its records; what an earlier call left of the staging directory goes here.
 ///
 /// # Errors
 ///
-/// The bind's error, as for a path longer than a socket's address holds, or the mode's.
-pub(crate) fn listening(state: &Path) -> std::io::Result<UnixListener> {
-    let socket = state.join(SOCKET);
-    let listener = UnixListener::bind(&socket)?;
-    std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600))?;
-    listener.set_nonblocking(true)?;
-    Ok(listener)
+/// The error of the staging directory's creation, of the bind, of the mode or of the link, as for a socket that stands there already.
+pub(crate) fn listening(state: &HeldDirectory) -> std::io::Result<UnixListener> {
+    let held = state.anchored();
+    let (staging, socket) = (held.join(STAGING), held.join(SOCKET));
+    let bound = staging.join(SOCKET);
+    let cleared = || {
+        let _ = std::fs::remove_file(&bound);
+        let _ = std::fs::remove_dir(&staging);
+    };
+    cleared();
+    std::fs::DirBuilder::new().mode(0o700).create(&staging)?;
+    let placed = UnixListener::bind(&bound).and_then(|listener| {
+        std::fs::set_permissions(&bound, std::fs::Permissions::from_mode(0o600))?;
+        std::fs::hard_link(&bound, &socket)?;
+        listener.set_nonblocking(true)?;
+        Ok(listener)
+    });
+    cleared();
+    placed
 }
 
 /// Writes `line` and its line feed to `stream`, each write within [`TOLD`].
@@ -637,7 +692,22 @@ pub(crate) fn told(mut stream: &UnixStream, line: &str) -> std::io::Result<()> {
     stream.write_all(format!("{line}\n").as_bytes())
 }
 
-/// ONE LINE EACH WAY: answers the requests that reach `listener` through `handle`, one connection at a time on the calling thread. It returns `None` once `stopped` reads true between two connections, and a loaded stop's requests with the connection that awaits their reply once that word asked for the stop. A step runs to its end ahead of the next read of `stopped`, so a stop waits for the step under way, no longer than that step's limit. A connection that sends no whole frame within [`TOLD`] gets no reply, and words the step's reader refuses get the code `check:words`.
+/// `line` where it fits one frame with its line feed, else the failed reply whose code is `check:frame`: a reader takes at most [`FRAME`] bytes of a frame, and a longer reply would reach it cut.
+fn framed(line: String) -> String {
+    if line.len() < FRAME {
+        return line;
+    }
+    reply(false, "frame", Record::default())
+}
+
+/// Whether the asker behind `stream` closed its end: one read that does not wait meets the end of the stream. An asker that waits for its reply has sent its whole line and sends nothing more, so the read then finds nothing to take and says so. A stream whose asker closed its sending half alone reads as closed; the program's asker closes no half.
+fn left(mut stream: &UnixStream) -> bool {
+    let probed = (stream.set_nonblocking(true)).and_then(|()| stream.read(&mut [0]));
+    let _ = stream.set_nonblocking(false);
+    matches!(probed, Ok(0))
+}
+
+/// ONE LINE EACH WAY: answers the requests that reach `listener` through `handle`, one connection at a time on the calling thread. It returns `None` once `stopped` reads true between two connections, and a loaded stop's requests with the connection that awaits their reply once that word asked for the stop. A step runs to its end ahead of the next read of `stopped`, so a stop waits for the step under way, no longer than that step's limit. A connection that sends no whole frame within [`TOLD`] gets no reply, words the step's reader refuses get the code `check:words`, a step whose asker closed its end ahead of it is not run, and a reply that passes the frame is answered by the code `check:frame`.
 pub(crate) fn served(
     listener: &UnixListener,
     handle: &Handle,
@@ -656,27 +726,33 @@ pub(crate) fn served(
             continue;
         }
         let line = String::from_utf8(frame).unwrap_or_default();
+        // A word that ended for want of its reply has closed its end, and its step is not run behind it.
+        if left(&stream) {
+            continue;
+        }
         let answer = match Ask::of(line.trim_end_matches('\n')) {
             Ok(ask) => service.answer(ask, handle),
             Err(_) => Answer::Reply(reply(false, "words", Record::default())),
         };
         match answer {
             // A reply its asker did not take is the asker's to miss.
-            Answer::Reply(line) => drop(told(&stream, &line)),
+            Answer::Reply(line) => drop(told(&stream, &framed(line))),
             Answer::Stop(loaded) => return Some((loaded, stream)),
         }
     }
     None
 }
 
-/// The asking side of ONE LINE EACH WAY: sends `line` to the service that listens in the state directory `state` and returns its reply's line. Each read of the reply waits at most `wait`.
+/// The asking side of ONE LINE EACH WAY: sends `line` to the service that listens in the state directory `state` and returns its reply's line. The connect runs through the directory as this call holds it, so a path of any length reaches its socket. Each read of the reply waits at most `wait`.
 ///
 /// # Errors
 ///
 /// Why no reply was read, as a line for the error stream: no service listens, the request did not go out, or no whole frame came back in time.
 pub(crate) fn asked(state: &Path, line: &str, wait: Duration) -> Result<String, String> {
     let socket = state.join(SOCKET);
-    let stream = UnixStream::connect(&socket).map_err(|error| format!("{socket:?}: {error}"))?;
+    let held = HeldDirectory::open(state).map_err(|error| format!("{state:?}: {error}"))?;
+    let stream = UnixStream::connect(held.anchored().join(SOCKET))
+        .map_err(|error| format!("{socket:?}: {error}"))?;
     let sent = (stream.set_read_timeout(Some(wait))).and_then(|()| told(&stream, line));
     sent.map_err(|error| format!("the request: {error}"))?;
     let mut frame = Vec::new();
@@ -689,7 +765,7 @@ pub(crate) fn asked(state: &Path, line: &str, wait: Duration) -> Result<String, 
 
 /// `check requests`: holds the facts of `status`, a served start's reply to `status`, to the facts this call derives from its own words, and returns the reason code of the first that was not read or does not hold, `check:` with the fact's name, or `None` where all hold. THE SEED GIVES EVERY BYTE: the expected readings are formed here, from `seed` and `cycle`, and from nothing the service said.
 ///
-/// The facts in order: `status`, a reply that reads `ok`; `fill`, the fill set's four puts, each `Published`; `put`, one put or more, each `Published` and each of an object a `put` of this seed and cycle names; `get`, the fill set and each of those objects, each `Complete` with the digest of its bytes; `miss`, `Missing`; `concurrent`, `gets` gets from `threads` threads, each `Complete` with its object's digest.
+/// The facts in order: `status`, a reply that reads `ok`; `fill`, the fill set's four puts, each `Published`; `put`, one put or more, each `Published` and each of an object a `put` of this seed and cycle names; `get`, the fill set and each of those objects, each `Complete` with the digest of its bytes; `miss`, the seed's absent key by its name with `Missing`; `concurrent`, `gets` gets from `threads` threads, each `Complete` with its object's digest.
 pub(crate) fn check(
     status: Option<&str>,
     seed: u32,
@@ -720,13 +796,16 @@ pub(crate) fn check(
         let puts = puts.iter().map(complete);
         joined(filled.iter().cloned().chain(puts))
     });
+    // Get `g` reads object `g` modulo the fill set, so an object's count is the gets' quotient by the set and one more for a place under the remainder.
+    let asked = gets as usize;
     let mut readings = BTreeMap::new();
-    for get in 0..gets {
-        *readings
-            .entry(filled[get as usize % filled.len()].as_str())
-            .or_insert(0_u32) += 1;
+    for (place, reading) in filled.iter().enumerate() {
+        let count = asked / filled.len() + usize::from(place < asked % filled.len());
+        if count > 0 {
+            *readings.entry(reading.as_str()).or_insert(0_usize) += count;
+        }
     }
-    let counted = |(fact, count): (&&str, &u32)| format!("{fact}:{count}");
+    let counted = |(fact, count): (&&str, &usize)| format!("{fact}:{count}");
     let concurrent = format!("{threads}/{gets};{}", joined(readings.iter().map(counted)));
     let reads = |fact: &str, expected: Option<&str>| {
         expected.is_some() && facts.get(fact).copied() == expected
@@ -738,7 +817,13 @@ pub(crate) fn check(
         ),
         ("check:put", puts.is_some()),
         ("check:get", reads("get", got.as_deref())),
-        ("check:miss", reads("miss", Some("Missing"))),
+        (
+            "check:miss",
+            reads(
+                "miss",
+                Some(&format!("{}:Missing", Object::absent(seed).name())),
+            ),
+        ),
         ("check:concurrent", reads("concurrent", Some(&concurrent))),
     ];
     (holds.into_iter().find(|(_, holds)| !holds)).map(|(code, _)| code)

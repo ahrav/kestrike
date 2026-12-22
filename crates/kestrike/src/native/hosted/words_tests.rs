@@ -66,7 +66,7 @@ fn status(threads: u32, gets: u32) -> BTreeMap<&'static str, String> {
         ),
         ("put", format!("100.{}:Published", SEED + CYCLE)),
         ("get", format!("{},{put}", filled.join(","))),
-        ("miss", "Missing".to_owned()),
+        ("miss", format!("255.{SEED}:Missing")),
         (
             "concurrent",
             format!("{threads}/{gets};{}", counted.join(",")),
@@ -174,6 +174,9 @@ fn each_word_s_line_reads_as_its_request_and_a_line_outside_the_words_is_refused
         "concurrent-gets --seed 7 --threads 0 --gets 100 --limit-ms 5000",
         "concurrent-gets --seed 7 --threads 9 --gets 100 --limit-ms 5000",
         "concurrent-gets --seed 7 --threads 4 --gets 0 --limit-ms 5000",
+        "concurrent-gets --seed 7 --threads 4 --gets 3 --limit-ms 5000",
+        "fill --seed 7 --limit-ms 5000 -- extra",
+        "status --",
         "loaded-stop --seed 7 --gets 0 --limit-ms 5000",
         "loaded-stop --seed 7 --gets 8 --limit-ms 5000",
     ];
@@ -204,7 +207,7 @@ fn the_check_names_the_first_fact_that_was_not_read_or_does_not_hold() {
         let last = if text.ends_with('0') { "1" } else { "0" };
         format!("{}{last}", &text[..text.len() - 1])
     };
-    let faults: [(&str, BTreeMap<&'static str, String>); 9] = [
+    let faults: [(&str, BTreeMap<&'static str, String>); 10] = [
         ("check:get", changed("get", &flipped)),
         (
             "check:get",
@@ -222,7 +225,15 @@ fn the_check_names_the_first_fact_that_was_not_read_or_does_not_hold() {
             "check:fill",
             changed("fill", &|text| text.replacen("Published", "Expired", 1)),
         ),
-        ("check:miss", changed("miss", &|_| "Expired".to_owned())),
+        (
+            "check:miss",
+            changed("miss", &|_| format!("255.{SEED}:Expired")),
+        ),
+        // A miss of another seed's absent key is no miss of this seed's.
+        (
+            "check:miss",
+            changed("miss", &|_| format!("255.{}:Missing", SEED + 1)),
+        ),
         ("check:concurrent", status(3, 100)),
         (
             "check:concurrent",
@@ -290,6 +301,20 @@ fn step(service: &mut Service, handle: &Handle, line: &str) -> String {
     match service.answer(Ask::of(line).expect("a request's line"), handle) {
         Answer::Reply(reply) => reply,
         Answer::Stop(_) => panic!("{line} asks for no stop"),
+    }
+}
+
+/// The state directory `state`, held open as a start holds its own.
+fn held(state: &Path) -> HeldDirectory {
+    HeldDirectory::open(state).expect("the state directory opens")
+}
+
+/// Sets a service's stop flag as it goes. A scope's body holds one, so a body that fails stops its service ahead of the scope's join and the case reports its failure.
+struct Stops<'a>(&'a AtomicBool);
+
+impl Drop for Stops<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
     }
 }
 
@@ -369,7 +394,11 @@ fn a_request_no_owner_answered_passes_as_no_miss_and_no_put() {
         missed.starts_with("failed code=check:miss miss="),
         "{missed}"
     );
-    assert_ne!(pairs(&missed)["miss"], "Missing", "{missed}");
+    let read = pairs(&missed)["miss"];
+    assert!(
+        read.starts_with("255.7:") && !read.ends_with(":Missing"),
+        "{missed}"
+    );
     let put = step(
         &mut service,
         &handle,
@@ -528,21 +557,28 @@ fn a_word_s_line_reaches_the_service_over_the_socket_and_its_reply_comes_back() 
     let gate = Arc::default();
     let runtime = roomy(&gate);
     let handle = runtime.handle();
-    let listener = listening(&state).expect("the socket binds");
+    let listener = listening(&held(&state)).expect("the socket binds");
     let mode = std::fs::metadata(state.join(SOCKET)).unwrap().permissions();
     assert_eq!(mode.mode() & 0o777, 0o600);
     assert!(
-        listening(&state).is_err(),
+        listening(&held(&state)).is_err(),
         "a second service binds no socket there"
     );
+    let stopped = AtomicBool::new(false);
     thread::scope(|scope| {
-        let service = scope.spawn(|| served(&listener, &handle, || false));
+        let service = scope.spawn(|| served(&listener, &handle, || stopped.load(Ordering::SeqCst)));
+        let _stops = Stops(&stopped);
         assert_eq!(asked(&state, "status", LIMIT).as_deref(), Ok("ok"));
         let missed = asked(&state, "miss --seed 7 --limit-ms 30000", LIMIT).unwrap();
-        assert!(missed.starts_with("ok miss=Missing us="), "{missed}");
+        assert!(missed.starts_with("ok miss=255.7:Missing us="), "{missed}");
         let status = asked(&state, "status", LIMIT);
-        assert_eq!(status.as_deref(), Ok("ok miss=Missing"));
-        for refused in ["serve", "miss --seed 7", "status --seed 7"] {
+        assert_eq!(status.as_deref(), Ok("ok miss=255.7:Missing"));
+        for refused in [
+            "serve",
+            "miss --seed 7",
+            "status --seed 7",
+            "status -- extra",
+        ] {
             let reply = asked(&state, refused, LIMIT);
             assert_eq!(reply.as_deref(), Ok("failed code=check:words"), "{refused}");
         }
@@ -568,10 +604,10 @@ fn a_word_s_line_reaches_the_service_over_the_socket_and_its_reply_comes_back() 
         );
         assert_eq!(pairs["gets"].split(',').count(), 1, "{reply}");
     });
-    assert!(
-        asked(&state, "status", LIMIT).is_err(),
-        "no service listens behind the stop"
-    );
+    // The case's own listener goes first, so the word meets a refused connect and no socket that stays silent.
+    drop(listener);
+    let unserved = asked(&state, "status", LIMIT).expect_err("no service listens behind the stop");
+    assert!(unserved.contains("requests"), "{unserved}");
 }
 
 /// The service ends between two connections once its stop reads true, with no requests to hand on.
@@ -586,13 +622,185 @@ fn the_service_ends_between_two_connections_once_its_stop_reads_true() {
     let gate = Arc::default();
     let runtime = roomy(&gate);
     let handle = runtime.handle();
-    let listener = listening(&state).expect("the socket binds");
+    let listener = listening(&held(&state)).expect("the socket binds");
     let stopped = AtomicBool::new(false);
     thread::scope(|scope| {
         let service = scope.spawn(|| served(&listener, &handle, || stopped.load(Ordering::SeqCst)));
+        let _stops = Stops(&stopped);
         assert_eq!(asked(&state, "status", LIMIT).as_deref(), Ok("ok"));
         stopped.store(true, Ordering::SeqCst);
         assert!(service.join().expect("the service returns").is_none());
+    });
+    drop(runtime);
+}
+
+/// A step ends at its deadline: a `concurrent-gets` of 4,000 gets under a limit of one millisecond makes no get behind that limit, so its fact counts fewer gets than were asked and its reply reads `failed` with `check:concurrent`.
+///
+/// The case rejects workers that walk every get behind the deadline, each refused and each with its expected bytes formed anew, which holds the service, and a stop that waits for it, far past the step's limit.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_concurrent_step_makes_no_get_behind_its_deadline() {
+    let gate = Arc::default();
+    let runtime = roomy(&gate);
+    let (handle, mut service) = (runtime.handle(), Service::default());
+    let line = "concurrent-gets --seed 7 --threads 4 --gets 4000 --limit-ms 1";
+    let reply = step(&mut service, &handle, line);
+    assert!(
+        reply.starts_with("failed code=check:concurrent "),
+        "{reply}"
+    );
+    let fact = pairs(&reply)["concurrent"];
+    let readings = fact.strip_prefix("4/4000;").expect("the fact's two counts");
+    let counts = readings.split(',').filter(|reading| !reading.is_empty());
+    let made: u32 = counts
+        .map(|reading| reading.rsplit_once(':').expect("a count").1)
+        .map(|count| count.parse::<u32>().expect("a number of gets"))
+        .sum();
+    assert!(
+        made < 4000,
+        "{made} gets were made under a limit of one millisecond"
+    );
+    drop(runtime);
+}
+
+/// The loaded stop's rule over what each request read behind the stop, with no runtime under it: the reply reads `ok` only where the put and each get ended `Stopped` with its admission published. Its two controls change one bit each: a put that read `Stopped` with no admission, beside an admitted get and counts that pass, fails with `check:put`, since a put the engine never admitted was never in flight; and a get that read `Stopped` with no admission, beside an admitted put, fails with `check:get`.
+#[test]
+fn a_loaded_stop_s_reply_asks_an_admission_of_the_put_and_of_each_get() {
+    let met = |admitted: bool| Met {
+        stopped: true,
+        admitted,
+        fact: format!(
+            "Stopped:{}",
+            if admitted { "admitted" } else { "unadmitted" }
+        ),
+    };
+    let counted = "first=2048kB:8 second=2048kB:3 third=2048kB:8";
+    let rows = [
+        (
+            (true, true),
+            format!("ok prepared=Published put=Stopped:admitted gets=Stopped:admitted {counted}"),
+        ),
+        (
+            (false, true),
+            format!(
+                "failed code=check:put prepared=Published put=Stopped:unadmitted gets=Stopped:admitted {counted}"
+            ),
+        ),
+        (
+            (true, false),
+            format!(
+                "failed code=check:get prepared=Published put=Stopped:admitted gets=Stopped:unadmitted {counted}"
+            ),
+        ),
+    ];
+    for ((put, get), reply) in rows {
+        let line = graded("Published", &met(put), &[met(get)], &counts(8, 3, 8), true);
+        assert_eq!(line, reply);
+    }
+}
+
+/// ONE LINE EACH WAY holds a reply to the frame its reader takes: a status that grew past the frame's bytes is answered by a short line that reads `failed` with `check:frame`, so the asker gets that reason and no cut frame. Each of 320 puts has a limit of one millisecond; whatever it ends as, its fact joins the start's put fact, which then passes the frame.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_reply_that_passes_the_frame_is_answered_by_a_short_failed_line() {
+    let scratch = Scratch::new("words");
+    let state = scratch.path("");
+    let gate = Arc::default();
+    let runtime = roomy(&gate);
+    let handle = runtime.handle();
+    let listener = listening(&held(&state)).expect("the socket binds");
+    let stopped = AtomicBool::new(false);
+    thread::scope(|scope| {
+        let service = scope.spawn(|| served(&listener, &handle, || stopped.load(Ordering::SeqCst)));
+        let _stops = Stops(&stopped);
+        let puts: Vec<UnixStream> = (0..320)
+            .map(|put| {
+                let mut asker = UnixStream::connect(state.join(SOCKET)).unwrap();
+                let place = put % 155;
+                let line = format!("put --seed 7 --cycle 3 --place {place} --limit-ms 1\n");
+                asker.write_all(line.as_bytes()).unwrap();
+                asker
+            })
+            .collect();
+        let answered = puts.into_iter().all(|mut asker| {
+            let mut reply = String::new();
+            asker.read_to_string(&mut reply).is_ok() && reply.ends_with('\n')
+        });
+        let status = asked(&state, "status", LIMIT);
+        stopped.store(true, Ordering::SeqCst);
+        assert!(service.join().expect("the service returns").is_none());
+        assert!(answered, "each put is answered");
+        assert_eq!(status.as_deref(), Ok("failed code=check:frame"));
+    });
+    drop(runtime);
+}
+
+/// A step whose asker left is not run: a word's line that stands queued ahead of the service's first accept, from an asker that closed its end, is read and skipped, so the status behind it holds no fact of that step. The case rejects a service that runs the step of a word that has already ended at 1 for want of its reply.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_step_whose_asker_left_is_not_run() {
+    let scratch = Scratch::new("words");
+    let state = scratch.path("");
+    let gate = Arc::default();
+    let runtime = roomy(&gate);
+    let handle = runtime.handle();
+    let listener = listening(&held(&state)).expect("the socket binds");
+    let mut gone = UnixStream::connect(state.join(SOCKET)).unwrap();
+    gone.write_all(b"miss --seed 7 --limit-ms 30000\n").unwrap();
+    drop(gone);
+    let stopped = AtomicBool::new(false);
+    thread::scope(|scope| {
+        let service = scope.spawn(|| served(&listener, &handle, || stopped.load(Ordering::SeqCst)));
+        let _stops = Stops(&stopped);
+        let status = asked(&state, "status", LIMIT);
+        stopped.store(true, Ordering::SeqCst);
+        assert!(service.join().expect("the service returns").is_none());
+        assert_eq!(
+            status.as_deref(),
+            Ok("ok"),
+            "the miss of the asker that left"
+        );
+    });
+    drop(runtime);
+}
+
+/// The socket is bound and reached through the held state directory, so a state directory whose path passes a socket address's length serves its words, and the directory holds the socket alone, at its owner's mode, once the service listens. The case rejects a bind and a connect by the directory's path, which such a path fails.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_state_directory_whose_path_passes_a_socket_address_serves_a_word() {
+    let scratch = Scratch::new("words");
+    let state = scratch.path(&"d".repeat(120));
+    let mut private = std::fs::DirBuilder::new();
+    std::os::unix::fs::DirBuilderExt::mode(&mut private, 0o700);
+    private.create(&state).unwrap();
+    let gate = Arc::default();
+    let runtime = roomy(&gate);
+    let handle = runtime.handle();
+    let listener = listening(&held(&state)).expect("the socket binds through the held directory");
+    let entries: Vec<_> = std::fs::read_dir(&state).unwrap().collect();
+    assert_eq!(entries.len(), 1, "the socket alone: {entries:?}");
+    let mode = std::fs::metadata(state.join(SOCKET)).unwrap().permissions();
+    assert_eq!(mode.mode() & 0o777, 0o600);
+    let stopped = AtomicBool::new(false);
+    thread::scope(|scope| {
+        let service = scope.spawn(|| served(&listener, &handle, || stopped.load(Ordering::SeqCst)));
+        let _stops = Stops(&stopped);
+        let status = asked(&state, "status", LIMIT);
+        stopped.store(true, Ordering::SeqCst);
+        assert!(service.join().expect("the service returns").is_none());
+        assert_eq!(status.as_deref(), Ok("ok"));
     });
     drop(runtime);
 }

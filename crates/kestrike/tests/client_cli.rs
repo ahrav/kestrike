@@ -366,8 +366,8 @@ fn every_refused_command_line_exits_two_with_the_usage_before_any_effect() {
             "--fast".as_ref(),
         ],
     ];
-    // A request word without one of its words, with a word of another step, with a value outside its range or with a state directory that is no absolute path, and a `check requests` without its seed.
-    let requests: [&[&str]; 9] = [
+    // A request word without one of its words, with a word of another step, with a value outside its range, with fewer gets than threads or with a state directory that is no absolute path, and a `check requests` without its seed or with a count of threads or of gets the threaded word refuses.
+    let requests: [&[&str]; 14] = [
         &["fill", "--limit-ms", "1000"],
         &["fill", "--seed", "7", "--limit-ms", "0"],
         &["miss", "--seed", "7", "--limit-ms", "1000", "--cycle", "1"],
@@ -422,6 +422,65 @@ fn every_refused_command_line_exits_two_with_the_usage_before_any_effect() {
             "1",
             "--threads",
             "4",
+        ],
+        &[
+            "concurrent-gets",
+            "--seed",
+            "7",
+            "--threads",
+            "4",
+            "--gets",
+            "3",
+            "--limit-ms",
+            "1000",
+        ],
+        &[
+            "check",
+            "requests",
+            "--seed",
+            "7",
+            "--cycle",
+            "1",
+            "--threads",
+            "0",
+            "--gets",
+            "100",
+        ],
+        &[
+            "check",
+            "requests",
+            "--seed",
+            "7",
+            "--cycle",
+            "1",
+            "--threads",
+            "9",
+            "--gets",
+            "100",
+        ],
+        &[
+            "check",
+            "requests",
+            "--seed",
+            "7",
+            "--cycle",
+            "1",
+            "--threads",
+            "4",
+            "--gets",
+            "0",
+        ],
+        &[
+            "check",
+            "requests",
+            "--seed",
+            "7",
+            "--cycle",
+            "1",
+            "--threads",
+            "4",
+            "--gets",
+            "3",
         ],
     ];
     for words in requests {
@@ -1588,7 +1647,7 @@ mod words {
         let counted: Vec<String> = fill.iter().map(|read| format!("{read}:25")).collect();
         let status = |get: &str, put: &str, concurrent: &str| {
             format!(
-                "ok concurrent={concurrent} fill=1.7:Published,2.7:Published,3.7:Published,4.7:Published get={get} miss=Missing{put}"
+                "ok concurrent={concurrent} fill=1.7:Published,2.7:Published,3.7:Published,4.7:Published get={get} miss=255.7:Missing{put}"
             )
         };
         let get = format!("{},{put}", fill.join(","));
@@ -1641,6 +1700,48 @@ mod words {
             String::from_utf8_lossy(&unserved.stdout),
             result(false, "\"check:status\"")
         );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A request word and `check requests` whose standard output refuses their line exit 1 and say so on the error stream, as `check` does: descriptor 1 is open for reading alone, and a write to it fails as a write to a bad descriptor. The case rejects a step that takes such a write as done and exits 0 with no line.
+    #[test]
+    fn a_word_and_a_check_of_requests_whose_standard_output_takes_no_write_exit_one() {
+        let dir = scratch("unwritten-words");
+        let check = [
+            "check",
+            "requests",
+            "--seed",
+            "7",
+            "--cycle",
+            "2",
+            "--threads",
+            "4",
+            "--gets",
+            "100",
+        ];
+        for words in [&["status"][..], &check[..]] {
+            let scripted = service(&dir, &["ok"]);
+            let step = words.iter().take_while(|word| !word.starts_with("--"));
+            let mut line: Vec<&OsStr> = step.map(OsStr::new).collect();
+            let rest = words[line.len()..].iter().map(OsStr::new);
+            line.extend(
+                ["--state".as_ref(), dir.as_os_str()]
+                    .into_iter()
+                    .chain(rest),
+            );
+            let mut command = Command::new(env!("CARGO_BIN_EXE_kestrike-client"));
+            command
+                .env_clear()
+                .args(&line)
+                .stdin(Stdio::null())
+                .stdout(fs::File::open("/dev/null").unwrap());
+            let output = ran(&mut command);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(output.status.code(), Some(1), "{words:?}: {stderr}");
+            assert!(stderr.contains("standard output: "), "{words:?}: {stderr}");
+            assert_eq!(scripted.join().unwrap(), ["status\n"]);
+            fs::remove_file(dir.join("requests")).unwrap();
+        }
         let _ = fs::remove_dir_all(&dir);
     }
 }
