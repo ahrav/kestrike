@@ -994,8 +994,11 @@ The document holds `format` (1), `builds`, `roots`, `hosts`,
      an `interval` outside 1 to 4294967295 prints `stale` as `unknown`.
      The record raises `publisher`, exit 2, when its `outcome` is
      `refused`, `skipped` or `failed` or when `stale` is true. While a
-     pass runs the record reads `running`, so a head that publishes
-     nothing raises the flag between the passes that skip it.
+     pass runs the record reads `running`, so a refused, skipped or
+     failed pass raises the flag from its end until the next pass starts,
+     one `--interval` later. A pass that fails behind a long wait, such
+     as a fetch that waits its 600 seconds, reads `running` for that
+     wait.
 
   A watch cycle reads no publisher's record: the document it stores
   holds no `publisher` member and no `publisher` flag.

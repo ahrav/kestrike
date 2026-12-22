@@ -7427,6 +7427,13 @@ fn the_watch_reads_only_changed_roots_and_its_document_equals_a_full_read() {
     let stored = latest(&case);
     assert_eq!(stored["document"], full);
     assert_eq!(stored["interval"], 1, "the watch's own --interval");
+    let (_, _, reported, _) = report(&case, &[]);
+    let row = &reported["watch"];
+    assert_eq!(
+        (&row["interval"], &row["error"], row["seconds"].is_number()),
+        (&json!(1), &Value::Null, true),
+        "the report reads the record this watch stored: {row:#}"
+    );
     let seconds = stored["seconds"].as_f64().expect("the stored seconds");
     assert!(
         (0.0..60.0).contains(&seconds),
