@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 85 |
+| Revision | 86 |
 | Status | DRAFT |
 | Outcome | The wave restarts its zone and color's hosts that own a shard in place under the deploy gate and reads `Done`, or it stands halted or held with no further admission, where an admitted action is released only on its evidence or by an approved `Abandon` (step 7) and an action with neither stands unreleased; or before any send step 1 cannot verify the release against its format comparison record, or a planned rollback's release against its own, or cannot read one of its two lists, or its list of the builds that ran against `{store_table}` shows a build that declares writes of volume format 4 while volume format 4 lies outside the target's declared volume read range, or a build that declares writes of shard record format 4 while shard record format 4 lies outside the target's declared shard record read range, or step 1 reads a shard record stored in a format that lies outside that range, or its list of the builds that attached a device of the zone shows a build that declares writes of recovery block version `0x8005` while `0x8005` lies outside the target's declared recovery block read range, or a retained shard record is stored in format 4 while shard format 4 lies outside the target's declared shard record read range, or a shard record's format cannot be read, and the procedure ends there with the current artifact in place and no start sent; or a check in step 2 or on its return to step 1 stops the pending send, and the procedure ends there with that send not made; or the stop at a rebuild of unresolved result withholds a send and takes step 3's rebuild rule, and the procedure goes on from the step it left behind a recorded successful rebuild, or ends at that rule's escalation with the send not made; where a wave of the release is installed, the procedure ends only once that wave is stopped: [RB-emergency-stop](RB-emergency-stop.md) step 1 stops its dispatch at the controller, the wave is escalated as not stopped at the gate, which can admit and deliver its restarts, and the block of step 2's end holds, whatever state the wave reads and behind a readback of its suspension (`TBD - BLOCKS EXECUTION`) as well, to its one exit: RB-emergency-stop's step 2 reads the end of the authorization the gate holds, with the decision of every command sent before the dispatch stop read and the dispatch stop standing, and from that reading that runbook goes on from its abandons (step 2's end); or a check ahead of a host's move outside the gate in step 3 leaves that host not moved and puts the installed wave under the same dispatch stop, escalation and end (step 3); or a color reads `Done` while a host of it gained a shard behind that point and stays on its build, with the host and the shard recorded and escalated (step 3), or a host of it that owns no shard stays on its build past step 3's timeout, with its move recorded as withheld, the rollout as partial, and escalated (step 3); or a refused `HostMove` keeps a host that owns no shard on its build past step 3's bound for a refused move, or at once for a refusal that stands for the gate's life, with its move recorded as withheld with the refusal's reason, the rollout as partial, and escalated (step 3); or a `Start` for a later color waits for an escalation's answer past step 3's bound and the procedure ends with that color unsent, the rollout partial, and the host, the shard and the unanswered escalation recorded (step 3). |
 | Applies to / excludes | One wave: the shards whose owners are hosts of one zone and one deployment color. Excludes a rollback ([RB-rollback](RB-rollback.md)) and a stop now ([RB-emergency-stop](RB-emergency-stop.md)). |
@@ -1035,8 +1035,10 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   and moves no state. For a refused handoff: the decision of [RB-handoff](RB-handoff.md) step 2's `Handoff`
   reads `Refused` with `inventory`, and the gate admitted no action for it. For an admitted handoff: the
   handoff's shard record stands at the owner, the tenure and the standby its action was admitted at, the gate's
-  record of that action shows its retry not admitted, and a fresh report of its owner host or of its target
-  holds an entry for which the gate's check refuses a retry `inventory`. Those reads show a possible blocker,
+  record of that action shows its retry not admitted, a shard-record read issued after the read of the gate's
+  record names the same owner at the same `(g, E)` with the same standby, and a fresh report of its owner host
+  or of its target holds an entry for which the gate's check refuses a retry `inventory`. A record that changed
+  between the two shard-record reads takes this step's `moved` path. Those reads show a possible blocker,
   and no reading shows the refusal itself ([RB-handoff](RB-handoff.md) step 3).
 - **Target proof:** `gate.reason`.
 - **Action:** read the reason. The zone inputs `store`, `control-plane`, `hosts` (the zone host hold or a
@@ -1235,7 +1237,8 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   account (RB-emergency-stop step 4's Timeout). With no wave installed, the two handoff continuations above
   take no stop and send no `Start`. The `Start` is the one step 2's Precondition admits behind that stop: of
   the stopped release where no action stands abandoned in the zone and every re-listed shard's owner is a host
-  of the installed color or of a color the release has yet to run, and of another release id otherwise. The
+  of a color the stopped release has not recorded done, which is the installed color while it is not recorded
+  done or a color the release has yet to run, and of another release id otherwise. The
   gate answers a `Start` of the stopped release `Accepted` and proposes no restart in a color it recorded done
   (`Gate::start`, `Gate::candidates`), so a re-listed shard whose owner is a host of such a color stays on its
   build under the stopped release: record the host and the shard and escalate, as step 3 states for a host that
