@@ -7090,9 +7090,16 @@ fn a_walk_whose_admitted_directory_moves_below_another_root_behind_a_deeper_moun
             }
         }
         let (from, to) = (held.join(link), other.anchored().join("moved"));
+        let reads: u32 = match (at, link) {
+            (2, _) => 3,
+            (_, "state" | "fresh") => 5,
+            _ => 6,
+        };
+        let calls = Cell::new(0);
         let seen = std::cell::RefCell::new(Vec::new());
         let stood = std::cell::RefCell::new((Entries::new(), Entries::new()));
         let moving = |dir: &std::fs::File| {
+            calls.set(calls.get() + 1);
             let mounted = super::owner::mount_root(dir)?;
             let inode = dir.metadata()?.ino();
             let mut seen = seen.borrow_mut();
@@ -7114,17 +7121,14 @@ fn a_walk_whose_admitted_directory_moves_below_another_root_behind_a_deeper_moun
             Walked::Cleanup => scratch.walked(scratch.device, &moving, Walk::new()),
         };
         let seen = seen.into_inner();
-        assert_eq!(seen.len(), at + 1, "the directories read, {row}");
         let (stood, whole) = stood.into_inner();
         let at_move = |read: &&str| {
             let placed = to.join(Path::new(read).strip_prefix(link).unwrap());
-            std::fs::metadata(placed).is_ok_and(|found| found.ino() == seen[at])
+            let found = std::fs::metadata(placed).map(|found| found.ino());
+            found.is_ok_and(|found| seen.get(at) == Some(&found))
         };
         let read = match read {
-            Some(read) => {
-                assert!(at_move(&read), "the directory read at the move, {row}");
-                read
-            }
+            Some(read) => read,
             None => {
                 let entered = ["state/beside", "state/deeper"].into_iter().find(at_move);
                 entered.unwrap_or_else(|| panic!("the directory read at the move, {row}"))
@@ -7144,6 +7148,9 @@ fn a_walk_whose_admitted_directory_moves_below_another_root_behind_a_deeper_moun
             }
         };
         assert_eq!(left, [line], "{row}");
+        assert!(at_move(&read), "the directory read at the move, {row}");
+        assert_eq!(seen.len(), at + 1, "the directories read, {row}");
+        assert_eq!(calls.get(), reads, "the mount reads, {row}");
         let stood = stood.into_iter().map(|(path, bytes)| {
             let path = to.join(path.strip_prefix(&from).unwrap());
             (path, bytes)
@@ -7284,8 +7291,36 @@ fn a_cleanup_whose_admitted_directory_moves_leaves_the_other_directory_of_its_ro
         (sibling.join("deeper/kept"), Some(b"kept".to_vec())),
         (sibling.join("kept"), Some(b"kept".to_vec())),
     ];
-    assert_eq!(entries(&sibling), whole, "the other directory of the root");
+    let found = sibling.is_dir().then(|| entries(&sibling));
+    assert_eq!(found, Some(whole), "the other directory of the root");
     assert_eq!(listed(&other.anchored()), ["moved"], "the other root");
+}
+
+#[test]
+fn a_cleanup_goes_on_from_its_root_behind_a_directory_whose_walk_left_a_line() {
+    let real: Mounted<'_> = &super::owner::mount_root;
+    let scratch = BuildScratch::new();
+    let root = scratch.path().to_owned();
+    let tops = ["first", "second"];
+    for top in tops {
+        std::fs::create_dir_all(root.join(top).join("deep")).unwrap();
+        put(&root.join(top).join("made"), b"made").unwrap();
+    }
+    let shallow = Walk {
+        levels: 1,
+        ..Walk::new()
+    };
+    let mut left = scratch.walked(scratch.device, real, shallow);
+    left.sort();
+    let depth = "below the cleanup's greatest depth";
+    let lines = tops.map(|top| format!("{}: {depth}", root.join(top).join("deep").display()));
+    assert_eq!(left, lines, "one line for each directory below the depth");
+    for top in tops {
+        let beside = absent(&root.join(top).join("made"));
+        assert!(beside, "the file beside the refused directory of {top}");
+        let refused = root.join(top).join("deep").is_dir();
+        assert!(refused, "the refused directory of {top}");
+    }
 }
 
 #[test]
@@ -7364,6 +7399,13 @@ fn a_walk_whose_admitted_directory_s_name_and_descriptor_take_another_directory_
         };
         let entered = ["beside", "deeper", "below"].into_iter().find(read);
         let entered = entered.unwrap_or_else(|| panic!("the directory of the third read, {row}"));
+        let named = match (walked, below) {
+            (Walked::Removal, "state/deeper/target") => Some("deeper"),
+            (Walked::Creation, _) => Some("below"),
+            _ => None,
+        };
+        let third = named.is_none_or(|named| named == entered);
+        assert!(third, "the third read is of {entered:?}, {row}");
         let another = "the descriptor names another directory than the one admitted";
         let traded = format!("the admitted directory {name:?}: {another}");
         let line = match walked {
@@ -7472,6 +7514,13 @@ fn a_walk_whose_admitted_directory_s_name_reads_as_a_mount_point_or_moves_behind
         };
         let entered = ["beside", "deeper", "below"].into_iter().find(read);
         let entered = entered.unwrap_or_else(|| panic!("the directory of the third read, {row}"));
+        let named = match (walked, below) {
+            (Walked::Removal, "state/deeper/target") => Some("deeper"),
+            (Walked::Creation, _) => Some("below"),
+            _ => None,
+        };
+        let third = named.is_none_or(|named| named == entered);
+        assert!(third, "the third read is of {entered:?}, {row}");
         let why = match bound {
             true => "a file system boundary, a mount point",
             false => "the name holds another entry than the opened directory",
