@@ -6853,21 +6853,21 @@ fn a_plant_whose_proof_cell_unit_builds_names_that_target() {
 }
 
 fn name_cell_unit(inventory: &mut Value, modules: &[&str]) {
-    let named = |target: &Value| matches!(target, Value::String(name) if *name == "cell_unit");
-    let targets = ["asan", "targets"];
-    if !matches!(at_mut(inventory, &targets), Value::Array(held) if held.iter().any(named)) {
-        push_name(inventory, &targets, "cell_unit");
-    }
-    let storage = at_mut(inventory, &["asan", "required", "storage_unit"]).clone();
-    match at_mut(inventory, &["asan", "required"]) {
-        Value::Object(required) if required.get("cell_unit").is_none() => {
-            required.insert("cell_unit", storage);
-        }
-        Value::Object(_) => {}
-        other => panic!("{other:?} is no object"),
+    let Value::Object(required) = at_mut(inventory, &["asan", "required"]) else {
+        panic!("the asan entry's required member is an object");
+    };
+    let enrolled = required.get("cell_unit").is_some();
+    if !enrolled {
+        let mut witness = json::Object::new();
+        witness.insert("modules", Value::Array(Vec::new()));
+        witness.insert("tests", Value::Array(Vec::new()));
+        required.insert("cell_unit", Value::Object(witness));
     }
     let held = ["asan", "required", "cell_unit", "modules"];
     *at_mut(inventory, &held) = super::strings_value(modules);
+    if !enrolled {
+        push_name(inventory, &["asan", "targets"], "cell_unit");
+    }
 }
 
 #[test]
@@ -6896,38 +6896,48 @@ fn an_asan_entry_whose_targets_differ_from_the_sanitized_unit_test_targets_is_a_
 #[test]
 fn an_asan_entry_that_names_cell_unit_with_other_modules_than_the_target_s_three_trees_is_a_problem()
  {
-    const TREES: [&str; 3] = [BATCH_MODULE, CELL_MODULE, GATED_MODULE];
     const ABOVE: &str = "storage::device::spdk::hardware_tests";
+    const IO2: &str = "storage::device::spdk::hardware_tests::io2";
     let refusal = format!(
         "the asan entry's modules of cell_unit are other than ['{BATCH_MODULE}', '{CELL_MODULE}', '{GATED_MODULE}']"
     );
+    let scratch = Top::new();
     let problems_with = |modules: &[&str]| {
-        let scratch = Top::new();
         scratch.edit("scripts/test-inventory.json", |inventory| {
             name_cell_unit(inventory, modules);
         });
-        rule(&scratch, super::asan_entry)
+        let mut found = rule(&scratch, super::asan_entry);
+        found.sort();
+        found
     };
-    let whole = problems_with(&TREES);
+    let whole = problems_with(&[BATCH_MODULE, CELL_MODULE, GATED_MODULE]);
     assert!(!whole.contains(&refusal), "{whole:?}");
-    let mut rows: Vec<Vec<&str>> = TREES
-        .iter()
-        .map(|left_out| TREES.into_iter().filter(|tree| tree != left_out).collect())
-        .collect();
-    rows.extend([
-        vec![ABOVE],
-        vec![ABOVE, BATCH_MODULE, CELL_MODULE],
-        vec![BATCH_MODULE, CELL_MODULE, GATED_MODULE, ABOVE],
-        vec![CELL_MODULE, BATCH_MODULE, GATED_MODULE],
-    ]);
+    let mut refused = whole.clone();
+    refused.push(refusal.clone());
+    refused.sort();
+    let rows: [&[&str]; 10] = [
+        &[CELL_MODULE, GATED_MODULE],
+        &[BATCH_MODULE, GATED_MODULE],
+        &[BATCH_MODULE, CELL_MODULE],
+        &[ABOVE],
+        &[ABOVE, BATCH_MODULE, CELL_MODULE],
+        &[BATCH_MODULE, CELL_MODULE, IO2],
+        &[BATCH_MODULE, CELL_MODULE, GATED_MODULE, IO2],
+        &[ABOVE, BATCH_MODULE, CELL_MODULE, GATED_MODULE],
+        &[CELL_MODULE, BATCH_MODULE, GATED_MODULE],
+        &[BATCH_MODULE, GATED_MODULE, CELL_MODULE],
+    ];
     for modules in rows {
-        let found = problems_with(&modules);
-        let added: Vec<&String> = found
-            .iter()
-            .filter(|problem| !whole.contains(problem))
-            .collect();
-        assert_eq!(added, [&refusal], "{modules:?}: {found:?}");
+        assert_eq!(problems_with(modules), refused, "{modules:?}");
     }
+    let mut err = Vec::new();
+    let (code, _) = checked(&scratch.scratch.0, &mut err);
+    let printed = String::from_utf8_lossy(&err);
+    let line = format!("select-tests: {refusal}");
+    assert!(
+        code == 2 && printed.lines().any(|printed| printed == line),
+        "{code}: {printed}"
+    );
 }
 
 #[test]
