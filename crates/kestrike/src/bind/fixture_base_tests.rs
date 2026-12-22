@@ -419,6 +419,8 @@ fn a_scratch_base_on_a_served_file_system_type_is_refused_with_its_metadata_unch
         libc::EXT4_SUPER_MAGIC,
         libc::XFS_SUPER_MAGIC,
         libc::BTRFS_SUPER_MAGIC,
+        libc::F2FS_SUPER_MAGIC,
+        libc::BCACHEFS_SUPER_MAGIC,
         libc::OVERLAYFS_SUPER_MAGIC,
     ] {
         assert_eq!(
