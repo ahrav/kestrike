@@ -2014,5 +2014,19 @@
           "The check is the default of every such start: it covers a zone whose running schema is unread, a zone with no running service, a stopped unit among them, and a zone's first reconciler start.",
           "It is waived only where both schemas are read and equal: the schema read from that executable and the schema the running service seals, read from the running invocation's line as the paragraph above states.",
           "The `schema` of a checkout's `status_contract.json` is no read of the schema an executable seals."],
-   "out": ["read the schema from `status.sealed`", "compare the `schema` of that build's contract", "Where they differ, or where the running schema is unread"]}
+   "out": ["read the schema from `status.sealed`", "compare the `schema` of that build's contract", "Where they differ, or where the running schema is unread"]},
+  {"case": "the_committed_store_reads_export_the_c_locale_to_the_programs_they_start",
+   "document": "docs/runbooks/failover/README.md",
+   "region": [{"section": "### Reading a store record"}],
+   "in": ["They unset `LC_ALL` with their own names and then export `LC_ALL=C`, with `nocasematch` off, so the checks of the reply match ASCII characters alone and in their case, and each program the commands start runs under the C locale, whatever value, attribute or reference the shell holds under `LC_ALL`."],
+   "count": {"export LC_ALL=C && IFS= read -r pk || { echo 'key refused'; exit 2; }": 1, "LC_ALL=C": 2}},
+  {"case": "the_committed_store_reads_export_the_c_locale_to_the_programs_they_start",
+   "document": "docs/runbooks/failover/RB-unknown-write.md",
+   "region": [{"section": "### Capturing a shard-record read"}],
+   "in": ["Each form exports `LC_ALL=C` behind its unsets, as the store read does, so its own checks and each program it starts, `date`, `sed`, `jq` and `base64` among them, run under the C locale."],
+   "count": {"export LC_ALL=C && IFS= read -r pk || { echo 'key refused'; exit 2; }": 1, "export LC_ALL=C && IFS= read -r base || { echo 'no capture'; exit 2; }": 1, "LC_ALL=C": 3}},
+  {"case": "the_committed_store_reads_export_the_c_locale_to_the_programs_they_start",
+   "document": "docs/runbooks/failover/RB-unknown-write.md",
+   "region": [{"row": "Revision"}],
+   "equals": "17"}
 ]}

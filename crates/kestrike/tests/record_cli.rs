@@ -1036,7 +1036,8 @@ fn versioned(ver: &str) -> String {
 }
 
 const STAND_IN: &str = "#!/bin/bash\nprintf 'arg %s\\n' \"$@\" >&2\n\
-     [ \"$AWS_IGNORE_CONFIGURED_ENDPOINT_URLS\" = true ] || exit 99\neval \"$REPLY_TEXT\"\n";
+     [ \"$AWS_IGNORE_CONFIGURED_ENDPOINT_URLS\" = true ] || exit 99\n\
+     [ \"$LC_ALL\" = C ] || exit 96\neval \"$REPLY_TEXT\"\n";
 
 fn example_dir(name: &str) -> Scratch {
     let dir = scratch(name);
@@ -1450,7 +1451,8 @@ fn line_of(printed: &str, name: &str) -> String {
 
 const CAPACITY: &str = "\"ConsumedCapacity\":{\"TableName\":\"t\",\"CapacityUnits\":1.0}";
 
-const WIDE: &str = "wide() { local e=$'\\xc3\\xa9'; [ ${#e} -eq 2 ] || echo wide >> \"$TRACE.wide\"; }\n\
+const WIDE: &str = "wide() { local e=$'\\xc3\\xa9'; [ ${#e} -eq 2 ] || echo wide >> \"$TRACE.wide\"; \
+     [ \"$(command printenv LC_ALL)\" = C ] || echo child >> \"$TRACE.wide\"; }\n\
      date() { wide; command date \"$@\"; }\nsed() { wide; command sed \"$@\"; }";
 
 fn zeros(bytes: usize) -> String {
@@ -1563,13 +1565,14 @@ fn the_unknown_write_runbook_s_capture_keeps_each_reply_once_and_its_check_reads
     let under =
         ["declare -n LC_ALL=other", "declare -l LC_ALL"].map(|state| format!("{WIDE}\n{state}"));
     let mut stated = Vec::new();
-    if marked == "wide\nwide\n" {
+    if marked == "wide\nchild\nwide\nchild\n" {
         stated.extend(
             under
                 .iter()
                 .map(|prefix| (prefix.as_str(), cases[0].clone())),
         );
     } else {
+        assert_eq!(marked, "child\nchild\n");
         let reason = "this host holds no en_US.UTF-8 locale for the cases that hold LC_ALL under a name \
                       reference or the lowercase attribute";
         assert!(
@@ -1583,7 +1586,7 @@ fn the_unknown_write_runbook_s_capture_keeps_each_reply_once_and_its_check_reads
     let aliased = ("declare -n pk=base", cases[0].clone());
     let cases = cases
         .into_iter()
-        .map(|case| ("", case))
+        .map(|case| (WIDE, case))
         .chain(stated)
         .chain([aliased]);
     for (prefix, (reply, (status, outcome))) in cases {
@@ -1637,7 +1640,7 @@ fn the_unknown_write_runbook_s_capture_keeps_each_reply_once_and_its_check_reads
         assert_eq!(saved("read"), read, "{reply}");
         assert!(
             !dir.join("trace.wide").exists(),
-            "{prefix}: a form ran under another locale than C"
+            "{prefix}: a form ran, or started a program, under another locale than C"
         );
     }
     let kept = captures(&dir);

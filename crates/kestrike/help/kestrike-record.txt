@@ -32,7 +32,7 @@ listed and escalate it.
     shopt -u nocasematch
     unset -n LC_ALL pk probe refusal expected reply row ver val fields s &&
     unset -v LC_ALL pk probe refusal expected reply row ver val fields s &&
-      LC_ALL=C && IFS= read -r pk || { echo 'key refused'; exit 2; }
+      export LC_ALL=C && IFS= read -r pk || { echo 'key refused'; exit 2; }
     probe=0; refusal=$(printf x | kestrike-record "$pk" 2>&1) || probe=$?
     expected="kestrike-record: the 1 bytes do not decode as the record of $pk"
     case $probe in
@@ -91,10 +91,11 @@ and no field. The value converts twice: once into /dev/null, which shows
 that the whole of it converts, and once into the command under pipefail,
 so a conversion that fails there ends the example with a status other than
 0. The example calls `command aws`, so an alias or a function named aws
-runs no part of the read. It unsets LC_ALL with its own names and then sets
-LC_ALL=C, with nocasematch off, so its checks of the reply match ASCII
-characters alone and in their case, whatever value, attribute or reference
-the shell holds under LC_ALL.
+runs no part of the read. It unsets LC_ALL with its own names and then
+exports LC_ALL=C, with nocasematch off, so its checks of the reply match
+ASCII characters alone and in their case, and each program it starts runs
+under the C locale, whatever value, attribute or reference the shell holds
+under LC_ALL.
 
 It prints `key:` and the key, then `format:` and the format version the
 value carries behind its 4-byte magic, then each field under its name:

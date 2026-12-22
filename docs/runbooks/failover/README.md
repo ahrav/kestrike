@@ -435,7 +435,7 @@ escalation owner.
   shopt -u nocasematch
   unset -n LC_ALL pk probe refusal expected reply row ver val fields s &&
   unset -v LC_ALL pk probe refusal expected reply row ver val fields s &&
-    LC_ALL=C && IFS= read -r pk || { echo 'key refused'; exit 2; }
+    export LC_ALL=C && IFS= read -r pk || { echo 'key refused'; exit 2; }
   probe=0; refusal=$(printf x | kestrike-record "$pk" 2>&1) || probe=$?
   expected="kestrike-record: the 1 bytes do not decode as the record of $pk"
   case $probe in
@@ -534,10 +534,10 @@ the endpoint and authenticates no table. The commands check the item's `ver`,
 decoder under `pipefail`, so a conversion that fails there ends the commands
 with a status other than 0. They call `command aws`, so the read runs the AWS
 CLI on `PATH` whatever alias or function the shell defines under that name.
-They unset `LC_ALL` with their own names and then set `LC_ALL=C`, with
+They unset `LC_ALL` with their own names and then export `LC_ALL=C`, with
 `nocasematch` off, so the checks of the reply match ASCII characters alone and
-in their case, whatever value, attribute or reference the shell holds under
-`LC_ALL`.
+in their case, and each program the commands start runs under the C locale,
+whatever value, attribute or reference the shell holds under `LC_ALL`.
 Build the decoder in a clean checkout of `main`'s head with
 `cargo build --release -p kestrike --bin kestrike-record`, on a host that holds
 the native SPDK install the crate links (the build stops and names it where it
