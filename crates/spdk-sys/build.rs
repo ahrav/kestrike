@@ -197,7 +197,7 @@ fn main() {
         .join(select::OUTPUTS)
         .join(&install.output);
     let out = PathBuf::from(env::var("OUT_DIR").unwrap_or_else(|_| fail("OUT_DIR is unset")));
-    let generated = captured(&selected, &out);
+    let generated = captured(Path::new(GENERATED), &install, &out);
     drop(reading);
     let manifest_dir =
         env::var("CARGO_MANIFEST_DIR").unwrap_or_else(|_| fail("CARGO_MANIFEST_DIR is unset"));
@@ -577,7 +577,7 @@ fn bindings_only(name: &str, target: &str) {
     let named = |install: &&select::Install| select::bindings_only(install, name, target, &host);
     let refused = format!("`{name}` is no record of {target}, or the build host is {target}");
     let install = all.iter().find(named).unwrap_or_else(|| fail(&refused));
-    let output = captured(&root.join(select::OUTPUTS).join(&install.output), &out);
+    let output = captured(&root, install, &out);
     drop(reading);
     let (record, rustc) = (&install.record, env::var("RUSTC").unwrap_or_default());
     emit_sanitizer(target, select::recorded_sanitizer(install));
@@ -813,7 +813,13 @@ fn select_install(target: &str, sanitizer: Option<&str>, cflags: &[String]) -> s
 /// [`captured`] publishes the three files from `selected` at `out/generated` only after all
 /// three copies succeed. The caller holds the shared lock of the generated tree across the
 /// call, so the three files belong to one output.
-fn captured(selected: &Path, out: &Path) -> PathBuf {
+fn captured(root: &Path, install: &select::Install, out: &Path) -> PathBuf {
+    let selected = root.join(select::OUTPUTS).join(&install.output);
+    let files = OUTPUT_FILES.map(|name| selected.join(name));
+    let records = [root.join(select::INSTALLS), install.record.clone()];
+    for watched in records.iter().chain(&files) {
+        println!("cargo::rerun-if-changed={}", watched.display());
+    }
     let (staged, copy) = (out.join(CAPTURING), out.join(CAPTURED));
     let emptied = |directory: &Path| match fs::remove_dir_all(directory) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => {
@@ -823,9 +829,8 @@ fn captured(selected: &Path, out: &Path) -> PathBuf {
     };
     emptied(&staged);
     fs::create_dir(&staged).unwrap_or_else(|e| fail(&format!("making {}: {e}", staged.display())));
-    for name in OUTPUT_FILES {
-        let file = selected.join(name);
-        let copied = select::regular(&file).and_then(|opened| {
+    for (name, file) in OUTPUT_FILES.iter().zip(&files) {
+        let copied = select::regular(file).and_then(|opened| {
             let mut from =
                 opened.ok_or_else(|| io::Error::other("the entry is no regular file"))?;
             io::copy(&mut from, &mut fs::File::create_new(staged.join(name))?)
@@ -847,8 +852,9 @@ fn check_generation_inputs(
     selected: &Path,
 ) {
     let path = selected.join("bindings.rs");
-    let bindings = fs::read_to_string(generated.join("bindings.rs"))
-        .unwrap_or_else(|e| fail(&format!("reading {}: {e}", path.display())));
+    let copy = generated.join("bindings.rs");
+    let bindings = fs::read_to_string(&copy)
+        .unwrap_or_else(|e| fail(&format!("reading {}: {e}", copy.display())));
     let recorded = |prefix: &str| {
         bindings
             .lines()

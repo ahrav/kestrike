@@ -1330,7 +1330,7 @@ fn recorded_lineage(measurement: &str) -> String {
     std::format!("Source: SPDK a DPDK b\n{}\n", patches.join("\n"))
 }
 
-const HEAD: &str = "Target: x. Flags: -Inative\nHeader digest: 1\nOutput: o\n";
+const HEAD: &str = "Target: x. Flags: -Inative\nHeader digest: 1\nOutput: 0123456789abcdef\n";
 
 #[test]
 fn a_changed_archive_under_unchanged_inputs_keeps_its_lineage() {
@@ -2883,7 +2883,7 @@ esac
         "rustc",
         r#"case "${@: -1}" in
   native/macro_closure.rs) body=': > "$2"' ;;
-  native/layout_table.rs) body=': > "$2"; : > "$3"' ;;
+  native/layout_table.rs) body='{ echo layout; cat "$1"; } > "$2"; { echo table; cat "$1"; } > "$3"' ;;
 esac
 printf '#!/usr/bin/env bash\n%s\n' "$body" > "$4"
 chmod +x "$4"
@@ -5758,47 +5758,81 @@ fn the_regeneration_stops_at_a_record_whose_output_line_two_readers_could_read_a
     let kept = "6666666666666666";
     let other = "7777777777777777";
     let rows = [
-        ("cut", std::format!("Target: r. {head}")),
-        ("empty", std::format!("Target: r. {head}Output: \n")),
+        ("cut", std::format!("Target: r. {head}"), None),
+        ("empty", std::format!("Target: r. {head}Output: \n"), None),
         (
             "twice",
             std::format!("Target: r. {head}Output: {other}\nOutput: {kept}\n"),
+            Some(other),
         ),
         (
             "spaced",
             std::format!("Target: r. {head}Output: 7777 7777\nOutput: {kept}\n"),
+            None,
         ),
         (
             "dotted",
             std::format!("Target: r. {head}Output: ./{kept}\n"),
+            None,
         ),
         (
             "slashed",
             std::format!("Target: r. {head}Output: {kept}/\n"),
+            None,
         ),
         (
             "upper",
             std::format!("Target: r. {head}Output: ABCDEFABCDEFABCD\n"),
+            None,
         ),
         (
             "inside",
             std::format!("Target: r.\rOutput: {kept}\n{head}Output: {other}\n"),
+            Some(other),
         ),
-        ("unended", std::format!("Target: r. {head}Output: {kept}\r")),
+        (
+            "unended",
+            std::format!("Target: r. {head}Output: {kept}\r"),
+            None,
+        ),
         (
             "trailing",
             std::format!("Target: r. {head}Output: {kept}\nOutput: \n"),
+            Some(kept),
+        ),
+        (
+            "parent",
+            std::format!("Target: r. {head}Output: ../{kept}\n"),
+            None,
+        ),
+        (
+            "absolute",
+            std::format!("Target: r. {head}Output: /{kept}\n"),
+            None,
         ),
     ];
     let mut expected = output_names(&krate);
     expected.insert(kept.to_string());
     let mut passed_over = Vec::new();
-    for (name, text) in &rows {
+    for (name, text, read) in &rows {
         if !tree_of.join(OUTPUTS).join(kept).exists() {
             planted_output(&tree_of, kept);
         }
         let record = tree_of.join("installs").join(name);
         std::fs::write(&record, text).unwrap();
+        let answered = recorded(&tree_of)
+            .map(|read| read.into_iter().find(|install| install.record == record))
+            .map(|install| install.map(|install| install.output))
+            .map_err(|error| error.to_string());
+        let parsed = match (read, &answered) {
+            (Some(output), Ok(Some(name))) => name == output,
+            (None, Err(reason)) => reason.contains(&record.display().to_string()),
+            _ => false,
+        };
+        assert!(
+            parsed,
+            "{name}: the build script's parse answers {answered:?}, not {read:?}"
+        );
         let refused = regeneration(&own, &stub, &[]);
         let stderr = String::from_utf8_lossy(&refused.stderr);
         let line = std::format!("installs/{name} names no output, so every output stays");
@@ -5835,7 +5869,7 @@ fn a_fifo_among_the_install_records_stops_the_build_s_read_and_the_sweep_without
     std::thread::spawn(move || {
         let read = recorded(&read_from)
             .map(|_| ())
-            .map_err(|error| error.kind());
+            .map_err(|error| (error.kind(), error.to_string()));
         let _ = sender.send(read);
     });
     let read = receiver.recv_timeout(Duration::from_secs(20));
@@ -5855,9 +5889,10 @@ fn a_fifo_among_the_install_records_stops_the_build_s_read_and_the_sweep_without
     let (passed, stderr) = ended(sweep);
     let mut released = std::fs::File::options();
     let _ = released.write(true).custom_flags(0o4000).open(&fifo);
+    let irregular = std::format!("{} is no regular file", fifo.display());
     assert_eq!(
         read,
-        Ok(Err(std::io::ErrorKind::InvalidData)),
+        Ok(Err((std::io::ErrorKind::InvalidData, irregular))),
         "the build script's read of the records"
     );
     assert!(prompt, "the sweep waits at the FIFO with the lock held");
@@ -5885,7 +5920,15 @@ fn the_compile_reads_the_build_s_copy_of_an_output_the_sweep_removed_behind_the_
     assert!(records.len() == 1 && outputs.len() == 1, "{records:?}");
     let (record, first) = (records.keys().next().unwrap(), outputs.first().unwrap());
     let selected = krate.join("src/generated").join(OUTPUTS).join(first);
-    let bindings = std::fs::read(selected.join("bindings.rs")).unwrap();
+    let files = ["bindings.rs", "layout.inc", "layout_table.rs"];
+    let chosen = files.map(|name| std::fs::read(selected.join(name)).ok());
+    let [Some(bindings), Some(layout), Some(table)] = &chosen else {
+        std::panic!("the selected output lacks a file: {chosen:?}")
+    };
+    assert!(
+        !layout.is_empty() && !table.is_empty() && layout != table && layout != bindings,
+        "the fixture's layout files hold bytes of their own"
+    );
     let out = root.join("out");
     std::fs::create_dir(&out).unwrap();
     let target = std::format!("{}-unknown-linux-gnu", std::env::consts::ARCH);
@@ -5907,24 +5950,54 @@ fn the_compile_reads_the_build_s_copy_of_an_output_the_sweep_removed_behind_the_
             .map(PathBuf::from);
         (run.status.success(), stdout, stderr, handed)
     };
-    let (layout, aside) = (selected.join("layout.inc"), root.join("layout.inc"));
-    std::fs::rename(&layout, &aside).unwrap();
-    let (passed, _, stderr, handed) = script();
-    let named = std::format!("copying {}", layout.display());
-    assert!(
-        !passed && handed.is_none() && stderr.contains(&named),
-        "an output short of a file: {handed:?} {stderr}"
-    );
-    std::fs::rename(&aside, &layout).unwrap();
     let (passed, stdout, stderr, handed) = script();
     assert!(passed, "{stderr}");
     let handed = handed.unwrap();
-    assert!(
-        stdout
-            .lines()
-            .any(|line| line == "cargo::rerun-if-changed=src/generated"),
-        "the script names the generated tree as a rerun input: {stdout}"
+    let generated = krate.join("src/generated");
+    let inputs = [
+        "src/generated".to_string(),
+        generated.join("installs").display().to_string(),
+        generated
+            .join("installs")
+            .join(record)
+            .display()
+            .to_string(),
+        selected.join("bindings.rs").display().to_string(),
+        selected.join("layout.inc").display().to_string(),
+        selected.join("layout_table.rs").display().to_string(),
+    ];
+    for input in &inputs {
+        let line = std::format!("cargo::rerun-if-changed={input}");
+        assert!(
+            stdout.lines().any(|printed| printed == line),
+            "the script names {input} as a rerun input: {stdout}"
+        );
+    }
+    let copied = || files.map(|name| std::fs::read(handed.join(name)).ok());
+    assert_eq!(
+        copied(),
+        chosen,
+        "the copy holds the selected output's files"
     );
+    let (table, aside) = (
+        selected.join("layout_table.rs"),
+        root.join("layout_table.rs"),
+    );
+    std::fs::rename(&table, &aside).unwrap();
+    std::fs::write(selected.join("bindings.rs"), "other bindings\n").unwrap();
+    let (passed, _, stderr, again) = script();
+    let named = std::format!("copying {}", table.display());
+    assert!(
+        !passed && again.is_none() && stderr.contains(&named),
+        "an output short of a file: {again:?} {stderr}"
+    );
+    assert_eq!(
+        copied(),
+        chosen,
+        "a refused selection leaves the published copy whole"
+    );
+    std::fs::rename(&aside, &table).unwrap();
+    std::fs::write(selected.join("bindings.rs"), bindings).unwrap();
     std::fs::write(krate.join("native/bindings.h"), "int changed;\n").unwrap();
     regenerated(&own, &stub, &[]);
     assert!(!selected.exists(), "the sweep keeps the first output");
@@ -5953,13 +6026,10 @@ fn the_compile_reads_the_build_s_copy_of_an_output_the_sweep_removed_behind_the_
         String::from_utf8_lossy(&compiled.stderr)
     );
     assert_eq!(
-        std::fs::read(handed.join("bindings.rs")).unwrap(),
-        bindings,
-        "the copy holds the selected output's bindings"
+        copied(),
+        chosen,
+        "the handed files are the ones selected ahead of the sweep"
     );
-    for name in ["layout.inc", "layout_table.rs"] {
-        assert!(handed.join(name).is_file(), "the copy holds no {name}");
-    }
 }
 
 #[test]

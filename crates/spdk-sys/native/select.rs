@@ -468,10 +468,20 @@ pub fn recorded(root: &Path) -> io::Result<Vec<Install>> {
                 std::format!("{}: {reason}", record.display()),
             )
         })?;
+        let output = value(OUTPUT)?;
+        let digit = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte);
+        if output.len() != 16 || !output.bytes().all(digit) {
+            let reason = std::format!(
+                "{} names the output `{}`, which is no 16 lowercase hexadecimal digits",
+                record.display(),
+                output.escape_default()
+            );
+            return Err(io::Error::new(io::ErrorKind::InvalidData, reason));
+        }
         recorded.push(Install {
             target: line(TARGET)?.to_string(),
             header_digest: value(HEADER_DIGEST)?,
-            output: value(OUTPUT)?,
+            output,
             record,
             lineage,
         });
