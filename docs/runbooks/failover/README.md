@@ -337,7 +337,7 @@ and prints one status line, as
 document holds the zone's fields, among them `tick`, `observed_us`,
 `observed_at_us`, `directory_version`, `client`,
 `store_alarm`, `census`, `cap`, `cap_below`, `inflight`, `holds`, `verdicts`,
-`complete`, `unnamed_volumes` and `gate`, and one row per shard under `shards`
+`complete`, `unnamed_volumes`, `gate` and `part`, and one row per shard under `shards`
 (`shard`, `state` and its fields, `blocker`, `closed`, `target`,
 `exposure_us`, `overdue`, `class`). The state and blocker names are those of
 `ShardState` and `Blocker` in
@@ -357,11 +357,13 @@ names a value in the form of the field it reads.
 sudo -u {reconciler_user} /usr/bin/cat -- {state_dir}/status.json | jq .
 sudo -u {reconciler_user} /usr/bin/cat -- {state_dir}/status.json | jq '.shards[] | select(.shard == <shard>)'
 sudo -u {reconciler_user} /usr/bin/cat -- {state_dir}/status.json | jq '{format, zone, tick, observed_at_us, blocked: [.shards[] | select(.class == "Blocked")]}'
+sudo -u {reconciler_user} /usr/bin/cat -- {state_dir}/status.json | jq '{format, zone, tick, observed_at_us, part}'
 journalctl -u kestrike-reconciler --since '{since}'
 ```
 
 The third line selects rows of class `Blocked` with their document's `format`, `zone`, `tick` and
-`observed_at_us`; below format 4 its list is empty. For [RB-blocker step 1](RB-blocker.md#step-1-find-the-blocked-shard),
+`observed_at_us`; below format 4 its list is empty. The fourth line prints the zone part with the same four
+members; below format 5 its `part` reads `null`. For [RB-blocker step 1](RB-blocker.md#step-1-find-the-blocked-shard),
 use the first line once per document for the list, the rows' states, any named row outside the list and the
 document's identity. Below format 4 take `RetirementRequested`, `VolumeImpaired` and `LossUnconfirmed` by state.
 A second read can meet the next tick's document.
@@ -372,13 +374,22 @@ stay unreadable to it. Judge liveness by whether new documents keep arriving:
 `status.json` stays after the service stops, and after a tick whose publish
 failed it still holds the previous tick. The alarm evaluator reads the sealed status under the
 labels of `crates/kestrike/src/failover/report/status_contract.json`
-(`zones.blockers.<label>`, `zones.flags.<flag>`). Some fields live only in
-`status.sealed` (`zones.stale_serving`, `zones.stale_oldest_us`,
-`zones.budgets.*`, `zones.hosts.silent`, `zones.hosts.self_suspect`,
-`zones.events.*`); `status.json` prints the four counts of
-`zones.hosts.verdicts` as `verdicts`. The command that shows an operator a
-field of the sealed status: `TBD - BLOCKS EXECUTION`. An absent field there
-does not mean its condition ended.
+(`zones.blockers.<label>`, `zones.flags.<flag>`). `status.json` holds the zone part
+the same tick seals as its member `part`, under those field names and
+labels: a field the contract names `zones.<path>` stands at `part.<path>`,
+so `zones.stale_serving` reads `jq .part.stale_serving`, `zones.budgets.lsn`
+reads `jq .part.budgets.lsn` and `zones.events.refused.tag` reads
+`jq .part.events.refused.tag`. Each count table holds one member per label,
+a gauge reads `used` and `limit` or `null` while it is unavailable, and
+`part.rows` names at most 32 shards outside the served class or served with
+no standby past their target, each with its `class`, `standby` and
+`age_us`, with `part.omitted` for the shards the rows leave out. A document
+carries `part` from `"format": 5` on: between an upgrade and the new run's
+first publish the document of a lower format stands, so read `format` first
+and take the next tick's document for a field of `part`. `part` carries no
+tag, and a verifier accepts `status.sealed` alone. A tick whose seal failed
+still writes `status.json` with its `part`. An absent or `null` member of
+`part` does not mean its condition ended.
 
 ### Reading a host report
 

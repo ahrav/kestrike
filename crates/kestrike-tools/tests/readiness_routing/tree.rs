@@ -11,8 +11,8 @@ use kestrike_tools::readiness::{self, RUNBOOKS};
 use kestrike_tools::text::Text;
 
 use super::scans::{
-    Found, Read, SEALED_WORDS, STORE_ALARM, WARM_UP_FLAG, cells_of, equals, guides, journal_unread,
-    linked_files, member, names_guide, read_or_refuse, sealed_unmarked, still_counts, unheld,
+    Found, PART_WORDS, Read, STORE_ALARM, WARM_UP_FLAG, cells_of, equals, guides, journal_unread,
+    linked_files, member, names_guide, part_unnamed, read_or_refuse, still_counts, unheld,
     unrouted, warm_up_guarded, word,
 };
 use crate::readiness_words::{
@@ -23,7 +23,7 @@ pub(super) const ALARMS: &str = "crates/kestrike/src/failover/report/alarms.json
 pub(super) const JOURNAL: &str =
     "each_committed_guide_reads_the_journal_first_for_a_row_on_the_reconcilers_store_alarm";
 pub(super) const SEALED: &str =
-    "each_committed_guide_marks_a_first_read_of_a_sealed_status_field_blocked";
+    "each_committed_guide_reads_a_sealed_status_field_first_at_its_part_path";
 const ROUTED: &str =
     "the_committed_guides_route_each_paging_alarm_to_the_procedures_its_decision_row_links";
 const SENT: &str =
@@ -36,7 +36,7 @@ pub(super) const OVER_THE_INDEX: [(&str, Case); 6] = [
     ("counter_rows", counter_rows),
     ("journal_first", journal_first),
     ("warm_up_hold", warm_up_hold),
-    ("sealed_reads", sealed_reads),
+    ("part_reads", part_reads),
     ("paging_procedures", paging_procedures),
 ];
 
@@ -223,23 +223,23 @@ fn warm_up_hold(read: &Read) -> Result<(), String> {
     Ok(())
 }
 
-pub(super) fn sealed_judged(
+pub(super) fn part_judged(
     rows: &[Value],
     entries: &[Value],
     read: &Read,
 ) -> Result<BTreeSet<String>, String> {
-    let unsealed = |path: &str| read(path).map(|text| text.replace(SEALED_WORDS, ""));
-    Ok(sealed_unmarked(rows, entries, &unsealed)?
+    let unnamed = |path: &str| read(path).map(|text| text.replace(PART_WORDS, "`"));
+    Ok(part_unnamed(rows, entries, &unnamed)?
         .into_iter()
         .map(|(alarm, _)| alarm)
         .collect())
 }
 
-fn sealed_reads(read: &Read) -> Result<(), String> {
+fn part_reads(read: &Read) -> Result<(), String> {
     let (catalog, index) = inputs(read)?;
     let (rows, entries) = lists(&catalog, &index)?;
-    none_found("sealed_unmarked", sealed_unmarked(rows, entries, read)?);
-    let judged = sealed_judged(rows, entries, read)?;
+    none_found("part_unnamed", part_unnamed(rows, entries, read)?);
+    let judged = part_judged(rows, entries, read)?;
     let routing = routing()?;
     let asked = ids(hand(&routing, SEALED, "judged")?)?;
     assert!(
@@ -401,8 +401,8 @@ fn each_committed_guide_says_what_a_row_under_the_warm_up_hold_does_on_this_tree
 }
 
 #[test]
-fn each_committed_guide_marks_a_first_read_of_a_sealed_status_field_blocked() {
-    over_the_tree(sealed_reads);
+fn each_committed_guide_reads_a_sealed_status_field_first_at_its_part_path() {
+    over_the_tree(part_reads);
 }
 
 #[test]

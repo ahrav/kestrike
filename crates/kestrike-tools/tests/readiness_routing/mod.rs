@@ -1,7 +1,7 @@
 //! The routing scans hold each alarm row of the committed catalog to the runbook index and the route
 //! guides: every row is routed, a paging row reaches a procedure, a guide names its counter rows,
 //! reads the journal first for the reconciler's store alarm, says what a row under the warm-up hold
-//! does and marks a first read of a sealed field blocked.
+//! does.
 //!
 //! The cases over the tree read their expected words from the word table `routing` of the reader in
 //! `crate::readiness_words`; the planted cases write their own texts. The six log-step rows of the
