@@ -28,6 +28,8 @@ macro_rules! unit_test {
     ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };
 }
 
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+
 use crate::index::Key;
 use crate::storage::CacheVersion;
 use crate::storage::checkpoint::{PossiblyNamed, StagedCheckpoint};
@@ -46,7 +48,7 @@ use crate::storage::{
     InvalidateError, Invalidation, Maintained, Quiesced, ReadShape, ReceiveError, WritableFill,
     WriteProgress,
 };
-use crate::storage::{Encode, Encoded, Leftovers, Panicked, UnitDone, UnitRefused};
+use crate::storage::{Encode, Encoded, Leftovers, Panicked, UnitDone, UnitRefused, contain};
 
 use super::auth::{
     AuthError, Authenticated, EntropyError, KeyEntry, KeyError, KeyRing, TAG_LEN, nonce_from,
@@ -363,7 +365,8 @@ pub struct OwnerReport {
     /// Session-admitted frames whose wire generation names another operation's
     /// live record or retained row, including an expired row.
     pub wrong_operation: u64,
-    /// Lookups whose object's header named another key: fingerprint false positives, answered `Missing`.
+    /// Lookups whose object's first header named another key, answered `Missing`: a fingerprint's collision, or
+    /// another key's record at the object's first extent, or the device answered the read from another extent.
     pub false_positives: u64,
     /// Read refusals a correct owner never sees, answered `OwnerUnavailable`.
     pub defects: u64,
@@ -1339,6 +1342,11 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     /// An unformatted volume requires an explicit [`format`](Self::format)
     /// before replay can reach Live; see [`begin_replay`](Self::begin_replay).
     ///
+    /// The ring read of the `Batch` check and the nonce fill run the caller's code with `bundle` in this frame. An
+    /// unwind of either leaves `start` with its own payload, behind the drop of `bundle` inside an unwind boundary:
+    /// the volume holds the serving authority, whose clock runs the caller's code as it drops, so it drops while no
+    /// unwind passes it. `transport` drops in the frame that unwound.
+    ///
     /// # Errors
     ///
     /// `start` refuses at the first failing check, in this order: `Foreign`, `Caps`, `Requests`, `Puts`, `RunWaiters`,
@@ -1476,15 +1484,25 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 transport,
             );
         }
-        if config.batch < 2
-            || u64::from(config.batch) + u64::from(transport.rx_ring())
-                > u64::from(receive.control_reserve())
-        {
-            return refuse(OwnerError::Batch, bundle, transport);
-        }
-        let nonce = match nonce_from(nonce) {
-            Ok(nonce) => nonce,
-            Err(error) => return refuse(OwnerError::Entropy(error), bundle, transport),
+        // The Batch check reads the transport's ring and the nonce fill runs behind it: both are the caller's code,
+        // called with the bundle in this frame, whose volume holds the serving authority. An unwind of either is
+        // caught with its payload kept, the bundle drops inside an unwind boundary, and the same payload resumes.
+        let filled = catch_unwind(AssertUnwindSafe(|| {
+            if config.batch < 2
+                || u64::from(config.batch) + u64::from(transport.rx_ring())
+                    > u64::from(receive.control_reserve())
+            {
+                return Err(OwnerError::Batch);
+            }
+            nonce_from(nonce).map_err(OwnerError::Entropy)
+        }));
+        let nonce = match filled {
+            Ok(Ok(nonce)) => nonce,
+            Ok(Err(error)) => return refuse(error, bundle, transport),
+            Err(payload) => {
+                let _ = contain(move || drop(bundle));
+                resume_unwind(payload)
+            }
         };
         let mut staged = *budget;
         let ring = match KeyRing::load(keys.principals, keys.entries, keys.epoch, &mut staged) {
@@ -2284,9 +2302,10 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     /// the retention account of the attach's recovery report, the recovery I/O share's peak window, the live
     /// attaches of the last own-volume read, the coverage page census, the suffix backlog on the platform clock,
     /// the held INVALIDATEs, and the attach's read counts: its complete reads, and its reads that failed their
-    /// identity or checksum check other than a first extent's key mismatch, which the read answers `Missing`. The
-    /// retention account is present once the warm load commits, or ends `Unloadable`, `Collided` or
-    /// `MetadataFailed` after its stage recorded the decoded load's account, and then fixed for the attach.
+    /// identity or checksum check. A first extent's key mismatch, which the read answers `Missing`, counts among
+    /// the failed reads, and a fingerprint's collision counts as one. The retention account is present once the
+    /// warm load commits, or ends `Unloadable`, `Collided` or `MetadataFailed` after its stage recorded the
+    /// decoded load's account, and then fixed for the attach.
     /// `observed` gives the enumeration, the store alarm and counts, the recovery status, the capture counts, the
     /// quarantine gauge, the owed publication as `publication_due`, and the roll flags, which the entry copies and
     /// derives from no other source; a quarantine gauge whose count exceeds its limit reads unavailable.
@@ -3889,8 +3908,10 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                         read.done = true;
                     }
                     // `info` is present once the first extent's header
-                    // verified, so a key mismatch without it is the lookup's
-                    // false positive and one with it a later extent's.
+                    // verified, so a key mismatch without it is the first
+                    // extent's, a fingerprint's collision or another key's
+                    // record there or the device answered the read from
+                    // another extent, and one with it a later extent's.
                     let verified = info.is_some();
                     report.false_positives += u64::from(
                         status == ReadStatus::HeaderMismatch(HeaderMismatch::Key) && !verified,
@@ -5477,7 +5498,7 @@ pub(super) fn refusal_status(refusal: ReadRefusal) -> (Status, bool) {
     (status, false)
 }
 
-/// The wire status of a read that ended other than complete, where `verified` says an earlier extent's header verified: a first extent's header naming another key answers the lookup's fingerprint false positive `Missing`, and a later extent's, reached through the object's block, an integrity failure.
+/// The wire status of a read that ended other than complete, where `verified` says an earlier extent's header verified: a first extent's header naming another key, the lookup's fingerprint false positive or another key's record at that extent or the device answered the read from another extent, answers `Missing`, and a later extent's, reached through the object's block, an integrity failure.
 pub(super) fn read_status(status: ReadStatus, verified: bool) -> Status {
     match status {
         ReadStatus::DeviceError => Status::DeviceError,
