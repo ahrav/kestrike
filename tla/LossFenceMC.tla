@@ -39,6 +39,9 @@ LfNoLandBehindReturn ==
 \* The barrier-to-request window: a detach request goes out while the
 \* receipt reads held, a hold having latched behind the barrier.
 LfNoHeldRequest == [][\A l \in Loops : ~(Send(l) /\ rheld)]_vars
+\* The hold's window: a commit parked ahead of a hold lands between the
+\* hold's receipt write and its shard write-back.
+LfNoLandInsideHold == [][\A l \in Loops : ~(Land(l) /\ pkCur[l] /\ rheld)]_vars
 \* A flip commits on the attempt after an abandon.
 LfNoNextFlip == ~(flipped /\ abandoned > 0)
 =============================================================================

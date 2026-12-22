@@ -6,11 +6,11 @@ pub(super) const TARGET: &str = "LossFence.tla";
 #[rustfmt::skip]
 pub(super) const LOSS_FENCE_ACTIONS: &[&str] = &["Look", "Witness", "Ahead", "Bare", "Post", "Bar", "Listed", "Detach",
                       "Send", "Foreign", "Keep", "Flip", "Land", "Restart", "BRead", "BWrite", "BBack", "BSend",
-                      "BLand", "Hold", "Relist", "SpareLost", "Abandon", "Tick", "Leave"];
+                      "BLand", "Hold", "HoldBack", "Relist", "SpareLost", "Abandon", "Tick", "Leave"];
 #[rustfmt::skip]
 pub(super) const LOSS_FENCE_LIVE_ACTIONS: &[&str] = &["Look", "Witness", "Wait", "Ahead", "Bare", "Post", "Bar", "Listed", "Detach",
-                           "Send", "Keep", "Flip", "Land", "Restart", "Elapse", "Age", "End", "Hold", "Relist",
-                           "Evidence", "SpareLost", "Abandon", "Tick", "Leave"];
+                           "Send", "Keep", "Flip", "Land", "Restart", "Elapse", "Age", "End", "Hold", "HoldBack",
+                           "Relist", "Evidence", "SpareLost", "Abandon", "Tick", "Leave"];
 #[rustfmt::skip]
 pub(super) const LOSS_FENCE_LIVE: &[(&str, &str)] = &[("Loops", "{1}"), ("Settle", "0"), ("MaxTime", "0"), ("Binders", "0"),
                          ("Ends", "1"), ("Turns", "1"), ("Aheads", "1"), ("Alarms", "1"), ("Floor", "0")];
@@ -19,7 +19,8 @@ pub(super) const LOSS_FENCE_TURNING: &[(&str, &str)] = &[("Turns", "1")];
 #[rustfmt::skip]
 pub(super) const LOSS_FENCE_TURNING_ACTIONS: &[&str] = &["Look", "Witness", "Wait", "Ahead", "Bare", "Post", "Bar", "Listed",
                               "Detach", "Send", "Foreign", "Keep", "Flip", "Land", "Restart", "BRead", "BWrite", "BBack",
-                              "BSend", "BLand", "Hold", "Relist", "Evidence", "SpareLost", "Abandon", "Tick", "Leave"];
+                              "BSend", "BLand", "Hold", "HoldBack", "Relist", "Evidence", "SpareLost", "Abandon", "Tick",
+                              "Leave"];
 
 type Mutant<'a> = (&'a str, &'a str, &'a [&'a str], (&'a str, &'a str));
 
@@ -58,7 +59,8 @@ pub(super) fn cases() -> Vec<Case> {
                         ..loss_fence(case, &none, Some(&[])) });
     }
     for (case, last) in [("LfNoLandOverRelisting", "Land"), ("LfNoStaleLanding", "Land"), ("LfNoHeldRefusal", "Detach"),
-                         ("LfNoLandBehindListing", "Land"), ("LfNoLandBehindReturn", "Land"), ("LfNoHeldRequest", "Send")] {
+                         ("LfNoLandBehindListing", "Land"), ("LfNoLandBehindReturn", "Land"), ("LfNoHeldRequest", "Send"),
+                         ("LfNoLandInsideHold", "Land")] {
         all.push(Case { extra: format!("PROPERTY {case}\n"),
                         expected: format!("Error: Action property {case} is violated."), ends: owned(&[last]),
                         ..loss_fence(case, &none, Some(&[])) });
@@ -72,8 +74,7 @@ pub(super) fn cases() -> Vec<Case> {
         ("binder-without-write-back", "FlipUnreachable", &["BLand", "Land"], write_back),
         ("binder-commits-beside-flip", "BinderOrFlip", &["Land"], write_back),
         ("detach-without-barrier", "FlipUnreachable", &["Land"],
-         ("    /\\ Barred(l) /\\ seen' = IF flipped THEN seen ELSE seen \\cup (lst[l] \\cap att)\n",
-          "    /\\ UNCHANGED << cur, pkCur, bcur, rcur >> /\\ seen' = IF flipped THEN seen ELSE seen \\cup (lst[l] \\cap att)\n")),
+         ("    /\\ Barred(l) /\\ Shown(l)\n", "    /\\ UNCHANGED << cur, pkCur, bcur, rcur >> /\\ Shown(l)\n")),
         ("origin-ignores-moved-version", "FlipBehindDetaches", &["Land"],
          ("IF moved THEN Max(origin[l], now + Floor) ELSE origin[l]]", "origin[l]]")),
         ("bar-hides-the-moved-version", "FlipBehindDetaches", &["Land"],
@@ -83,8 +84,8 @@ pub(super) fn cases() -> Vec<Case> {
         ("barrier-skips-receipt", "DetachUnheld", &["Detach"],
          ("BarReceipt(l) == cur[l] /\\ rcur[l] /\\ ~rheld", "BarReceipt(l) == cur[l]")),
         ("ahead-bars-only-a-held-fence", "FlipUnreachable", &["Land"],
-         ("    /\\ IF Seen(l) \\cap lst[l] # {} /\\ ~Refused(l)\n",
-          "    /\\ IF held[l] /\\ Seen(l) \\cap lst[l] # {} /\\ ~Refused(l)\n")),
+         ("    /\\ Sighted(l, Owes(l), FALSE)\n    /\\ Closed(l, own[l]",
+          "    /\\ Sighted(l, held[l] /\\ Owes(l), FALSE)\n    /\\ Closed(l, own[l]")),
         ("abandon-carries-the-fence", "FlipBehindDetaches", &["Land"], ("Carried(l) == {}", "Carried(l) == {l}")),
         ("abandon-without-its-writes", "FlipOfAttempt", &["Land"],
          ("       ELSE /\\ ShardWritten(Writer(l)) /\\ ReceiptWritten(Writer(l))\n",
@@ -100,7 +101,7 @@ pub(super) fn cases() -> Vec<Case> {
         ("origin-at-the-moved-survey", "FlipBehindDetaches", "Land",
          ("IF moved THEN Max(origin[l], now + Floor)", "IF moved THEN Max(origin[l], now)")),
         ("wait-without-barrier", "FlipUnreachable", "Land",
-         ("    /\\ IF lst[l] \\cap Seen(l) # {} /\\ ~Refused(l)\n", "    /\\ IF FALSE\n")),
+         ("    /\\ Sighted(l, Owes(l), TRUE)\n", "    /\\ Sighted(l, FALSE, TRUE)\n")),
     ];
     for (name, invariant, last, (old, new)) in turned {
         all.push(Case { invariant: Some(invariant.to_owned()), mutation: mutation(old, new), expected: violation(invariant),
