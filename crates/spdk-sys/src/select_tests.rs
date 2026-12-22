@@ -3990,6 +3990,7 @@ struct Ran {
 struct Warm {
     tree: Tree,
     lib: PathBuf,
+    headers: PathBuf,
     modules: std::ffi::OsString,
     path: std::ffi::OsString,
 }
@@ -4038,54 +4039,140 @@ fn one_patch_archive(scratch: &Path, archive: &Path) {
 }
 
 #[cfg(not(spdk_sys_asan))]
-fn owned(file: &Path, bytes: &[u8]) {
-    use std::io::Write;
-    use std::os::unix::fs::PermissionsExt;
+fn private(directory: &Path) {
+    use std::os::unix::fs::DirBuilderExt;
+    let made = std::fs::DirBuilder::new().mode(0o700).create(directory);
+    made.unwrap_or_else(|error| std::panic!("{}: {error}", directory.display()));
+}
+
+#[cfg(not(spdk_sys_asan))]
+fn owned(file: &Path) -> std::fs::File {
+    use std::os::unix::fs::OpenOptionsExt;
     let made = std::fs::File::options()
         .write(true)
         .create_new(true)
+        .mode(0o600)
         .open(file);
-    let mut made = made.unwrap_or_else(|error| std::panic!("{}: {error}", file.display()));
-    made.set_permissions(std::fs::Permissions::from_mode(0o600))
-        .unwrap();
-    made.write_all(bytes).unwrap();
+    made.unwrap_or_else(|error| std::panic!("{}: {error}", file.display()))
 }
 
-/// Installed headers can embed the installation prefix in quoted paths such as `RTE_EAL_PMD_PATH`.
-/// `led_by` redirects those paths into the copy. A case can write the copy whatever modes the
-/// install has: its directories have mode 0700 and its files mode 0600.
 #[cfg(not(spdk_sys_asan))]
-fn led_by(headers: &Path, copy: &Path, from: &str, to: &str) {
-    let (from, to) = (std::format!("\"{from}/"), std::format!("\"{to}/"));
-    let mut directories = std::vec![(headers.to_path_buf(), copy.to_path_buf())];
-    while let Some((directory, made)) = directories.pop() {
-        let created = std::fs::create_dir(&made);
-        created.unwrap_or_else(|error| std::panic!("{}: {error}", made.display()));
-        set_mode(&made, 0o700);
-        for entry in std::fs::read_dir(&directory).unwrap() {
-            let entry = entry.unwrap();
-            let (installed, copied) = (entry.path(), made.join(entry.file_name()));
-            if std::fs::metadata(&installed).unwrap().is_dir() {
-                directories.push((installed, copied));
+fn regular(file: &Path, write: bool) -> Result<std::fs::File, String> {
+    use std::os::unix::fs::OpenOptionsExt;
+    const O_NONBLOCK: i32 = 0o4000;
+    let opened = std::fs::File::options()
+        .read(true)
+        .write(write)
+        .custom_flags(O_NONBLOCK)
+        .open(file)
+        .map_err(|error| std::format!("{}: {error}", file.display()))?;
+    match opened.metadata() {
+        Ok(found) if found.is_file() => Ok(opened),
+        Ok(_) => Err(std::format!("{} is no regular file", file.display())),
+        Err(error) => Err(std::format!("{}: {error}", file.display())),
+    }
+}
+
+#[cfg(not(spdk_sys_asan))]
+fn copied_file(file: &Path, copy: &Path) -> Result<(), String> {
+    let mut source = regular(file, false)?;
+    let copied = std::io::copy(&mut source, &mut owned(copy));
+    copied
+        .map(drop)
+        .map_err(|error| std::format!("copying {}: {error}", file.display()))
+}
+
+#[cfg(not(spdk_sys_asan))]
+fn copied_tree(source: &Path, copy: &Path) -> Result<(), String> {
+    let run = |program: &str, words: &[&str], paths: &[&Path]| {
+        let output = Command::new(program)
+            .args(words)
+            .arg("--")
+            .args(paths)
+            .env("LC_ALL", "C")
+            .stdin(std::process::Stdio::null())
+            .output()
+            .map_err(|error| std::format!("{program}: {error}"))?;
+        match output.status.success() {
+            true => Ok(()),
+            false => Err(String::from_utf8_lossy(&output.stderr).into_owned()),
+        }
+    };
+    let copied = run("cp", &["-RLT"], &[source, copy]);
+    let owned = run("chmod", &["-R", "u+rwX,go-rwx"], &[copy]);
+    copied.and(owned)
+}
+
+#[cfg(not(spdk_sys_asan))]
+fn led_by(headers: &Path, lead: Option<(&str, &str)>) -> Result<(), String> {
+    use std::io::{Read, Seek, Write};
+    let lead = lead.map(|(from, to)| (std::format!("\"{from}/"), std::format!("\"{to}/")));
+    let failed = |entry: &Path, error: std::io::Error| std::format!("{}: {error}", entry.display());
+    let mut directories = std::vec![headers.to_path_buf()];
+    while let Some(directory) = directories.pop() {
+        let entries = std::fs::read_dir(&directory).map_err(|error| failed(&directory, error))?;
+        for entry in entries {
+            let entry = entry.map_err(|error| failed(&directory, error))?;
+            let path = entry.path();
+            let kind = entry.file_type().map_err(|error| failed(&path, error))?;
+            if kind.is_dir() {
+                directories.push(path);
                 continue;
             }
-            let held = std::fs::read(&installed).unwrap();
-            let mut written = Vec::with_capacity(held.len());
-            let mut rest = held.as_slice();
-            let lead = |bytes: &[u8]| {
+            if kind.is_symlink() {
+                return Err(std::format!("{} is a link", path.display()));
+            }
+            let mut opened = regular(&path, true)?;
+            let Some((from, to)) = &lead else {
+                continue;
+            };
+            let mut held = Vec::new();
+            opened
+                .read_to_end(&mut held)
+                .map_err(|error| failed(&path, error))?;
+            let found = |bytes: &[u8]| {
                 bytes
                     .windows(from.len())
                     .position(|at| at == from.as_bytes())
             };
-            while let Some(at) = lead(rest) {
+            let mut written = Vec::with_capacity(held.len());
+            let mut rest = held.as_slice();
+            while let Some(at) = found(rest) {
                 written.extend_from_slice(&rest[..at]);
                 written.extend_from_slice(to.as_bytes());
                 rest = &rest[at + from.len()..];
             }
-            written.extend_from_slice(rest);
-            owned(&copied, &written);
+            if rest.len() < held.len() {
+                written.extend_from_slice(rest);
+                let rewritten = opened
+                    .set_len(0)
+                    .and_then(|()| opened.rewind())
+                    .and_then(|()| opened.write_all(&written));
+                rewritten.map_err(|error| failed(&path, error))?;
+            }
         }
     }
+    Ok(())
+}
+
+#[cfg(not(spdk_sys_asan))]
+fn copied_headers(
+    includedir: &Path,
+    configured: &str,
+    headers: &Path,
+    to: &str,
+) -> Result<(), String> {
+    copied_tree(includedir, headers)?;
+    let record = flags_line(
+        ARM,
+        None,
+        &flags("-I/usr/local/include", "-mcpu=neoverse-v2"),
+    );
+    let root = includedir
+        .to_str()
+        .ok_or_else(|| std::format!("{} is no UTF-8", includedir.display()))?;
+    let replaced = prefixes(configured, root, &record).is_some();
+    led_by(headers, replaced.then_some((configured, to)))
 }
 
 #[cfg(not(spdk_sys_asan))]
@@ -4116,24 +4203,22 @@ impl Warm {
         );
         let copy = root.join("prefix");
         let lib = copy.join(libdir.file_name().unwrap());
-        std::fs::create_dir_all(&lib).unwrap();
+        private(&copy);
+        private(&lib);
         for entry in std::fs::read_dir(&libdir).unwrap() {
             let file = entry.unwrap().path();
             if file.extension() == Some(OsStr::new("a")) {
-                let archive = std::fs::read(&file).unwrap();
-                owned(&lib.join(file.file_name().unwrap()), &archive);
+                copied_file(&file, &lib.join(file.file_name().unwrap()))
+                    .unwrap_or_else(|reason| std::panic!("{reason}"));
             }
         }
         let (from, to) = (prefix.to_str().unwrap(), copy.to_str().unwrap());
         let headers = copy.join(includedir.file_name().unwrap());
-        led_by(
-            &includedir,
-            &headers,
-            variable("prefix").to_str().unwrap(),
-            to,
-        );
+        let configured = variable("prefix");
+        copied_headers(&includedir, configured.to_str().unwrap(), &headers, to)
+            .unwrap_or_else(|reason| std::panic!("{}: {reason}", includedir.display()));
         let modules = root.join("pkgconfig");
-        std::fs::create_dir(&modules).unwrap();
+        private(&modules);
         for directory in std::env::split_paths(&pc) {
             let Ok(entries) = std::fs::read_dir(&directory) else {
                 continue;
@@ -4145,12 +4230,17 @@ impl Warm {
                     continue;
                 }
                 let text = std::fs::read_to_string(&file).unwrap();
-                std::fs::write(&rewritten, text.replace(from, to)).unwrap();
+                std::io::Write::write_all(
+                    &mut owned(&rewritten),
+                    text.replace(from, to).as_bytes(),
+                )
+                .unwrap();
             }
         }
         Self {
             tree,
             lib,
+            headers,
             modules: modules.into_os_string(),
             path: std::env::var_os("PATH").unwrap(),
         }
@@ -4349,7 +4439,7 @@ fn the_build_script_refuses_an_install_whose_headers_differ_from_its_record_s() 
     let warm = Warm::new("warm-headers");
     let script = warm.built();
     let stood = standing(&script);
-    let header = warm.tree.0.join("prefix/include/rte_build_config.h");
+    let header = warm.headers.join("rte_build_config.h");
     let mut opened = std::fs::File::options().append(true).open(&header).unwrap();
     opened
         .write_all(b"#define KESTRIKE_STAND_IN_DEFINE 1\n")
@@ -4390,32 +4480,120 @@ fn a_case_writes_and_removes_its_copy_of_headers_installed_without_a_write_bit()
     }
     let tree = Tree::new("warm-read-only");
     let root = tree.0.clone();
-    let installed = root.join("installed/include");
+    let prefix = root.join("installed");
+    let installed = prefix.join("include");
     let inner = installed.join("generic");
     let header = inner.join("rte_build_config.h");
     std::fs::create_dir_all(&inner).unwrap();
-    std::fs::write(&header, "#define PMD_PATH \"/opt/installed/lib/pmds\"\n").unwrap();
+    let own = prefix.to_str().unwrap();
+    let text = std::format!(
+        "#define PMD_PATH \"{own}/lib/pmds\"\n#define OTHER_PATH \"/usr/lib/other\"\n"
+    );
+    std::fs::write(&header, &text).unwrap();
     let entries = [installed.clone(), inner, header];
     let removable = Removable(&entries);
-    for (entry, mode) in entries.iter().zip([0o555, 0o555, 0o444]).rev() {
+    let modes = [0o555, 0o555, 0o444];
+    for (entry, mode) in entries.iter().zip(modes).rev() {
         set_mode(entry, mode);
     }
-    let copy = root.join("include");
-    led_by(&installed, &copy, "/opt/installed", "/copy");
+    let led = text.replace(&std::format!("\"{own}/"), "\"/copy/");
+    assert_ne!(led, text);
+    for (case, configured, held) in [("led", own, &led), ("raw", "/usr", &text)] {
+        let copy = root.join(case);
+        copied_headers(&installed, configured, &copy, "/copy")
+            .unwrap_or_else(|reason| std::panic!("{case}: {reason}"));
+        let copied = copy.join("generic/rte_build_config.h");
+        assert_eq!(
+            [&copy, &copy.join("generic"), &copied].map(|entry| mode_of(entry)),
+            [0o700, 0o700, 0o600],
+            "{case}"
+        );
+        let appended = std::fs::File::options().append(true).open(&copied);
+        assert!(appended.is_ok(), "{case}: {appended:?}");
+        drop(appended);
+        assert_eq!(&std::fs::read_to_string(&copied).unwrap(), held, "{case}");
+        assert_eq!(
+            std::fs::read_to_string(&entries[2]).unwrap(),
+            text,
+            "{case}: the installed header behind the copy"
+        );
+        assert_eq!(
+            entries.each_ref().map(|entry| mode_of(entry)),
+            modes,
+            "{case}: the install's modes behind the copy"
+        );
+    }
     drop(removable);
-    let copied = copy.join("generic/rte_build_config.h");
-    assert_eq!(
-        [&copy, &copy.join("generic"), &copied].map(|entry| mode_of(entry)),
-        [0o700, 0o700, 0o600]
-    );
-    let appended = std::fs::File::options().append(true).open(&copied);
-    assert!(appended.is_ok(), "{appended:?}");
-    assert_eq!(
-        std::fs::read_to_string(&copied).unwrap(),
-        "#define PMD_PATH \"/copy/lib/pmds\"\n"
-    );
     drop(tree);
-    assert!(!root.exists(), "{} stands", root.display());
+    let removed = std::fs::symlink_metadata(&root).map(drop);
+    assert_eq!(
+        removed.map_err(|error| error.kind()),
+        Err(std::io::ErrorKind::NotFound),
+        "{} stands",
+        root.display()
+    );
+}
+
+#[cfg(not(spdk_sys_asan))]
+#[test]
+fn the_copy_of_an_install_refuses_a_loop_an_output_in_its_source_and_an_entry_that_is_no_file() {
+    use std::os::unix::fs::symlink;
+    let tree = Tree::new("warm-refused");
+    let root = tree.0.clone();
+    let rows: [(&str, &dyn Fn(&Path)); 4] = [
+        ("a link to an ancestor", &|inner| {
+            symlink("..", inner.join("up")).unwrap()
+        }),
+        ("a link to a device", &|inner| {
+            symlink("/dev/zero", inner.join("zero.h")).unwrap()
+        }),
+        ("a FIFO", &|inner| {
+            let made = Command::new("mkfifo").arg(inner.join("fifo.h")).status();
+            assert!(made.unwrap().success(), "mkfifo");
+        }),
+        ("a link to nothing", &|inner| {
+            symlink("nowhere", inner.join("dangling.h")).unwrap()
+        }),
+    ];
+    for (at, (case, plant)) in rows.into_iter().enumerate() {
+        let installed = root.join(std::format!("installed-{at}/include"));
+        let inner = installed.join("generic");
+        std::fs::create_dir_all(&inner).unwrap();
+        std::fs::write(inner.join("own.h"), "int own;\n").unwrap();
+        plant(&inner);
+        let copy = root.join(std::format!("copy-{at}"));
+        let refused = copied_headers(&installed, "/usr", &copy, "/copy");
+        assert!(refused.is_err(), "{case}: the copy passed");
+    }
+    let installed = root.join("installed-0/include");
+    std::fs::remove_file(installed.join("generic/up")).unwrap();
+    let inside = copied_headers(&installed, "/usr", &installed.join("generic/copy"), "/copy");
+    assert!(inside.is_err(), "a copy inside its source passed");
+    let whole = copied_headers(&installed, "/usr", &root.join("whole"), "/copy");
+    assert_eq!(
+        whole,
+        Ok(()),
+        "the same tree without the link and outside itself"
+    );
+    for (case, entry) in [
+        ("a link to a device", "installed-1/include/generic/zero.h"),
+        ("a FIFO", "installed-2/include/generic/fifo.h"),
+    ] {
+        let refused = copied_file(
+            &root.join(entry),
+            &root.join(std::format!("archive-{case}")),
+        );
+        let named = std::format!("{} is no regular file", root.join(entry).display());
+        assert_eq!(refused, Err(named), "{case}");
+    }
+    drop(tree);
+    let removed = std::fs::symlink_metadata(&root).map(drop);
+    assert_eq!(
+        removed.map_err(|error| error.kind()),
+        Err(std::io::ErrorKind::NotFound),
+        "{} stands",
+        root.display()
+    );
 }
 
 #[cfg(not(spdk_sys_asan))]
