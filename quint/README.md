@@ -2630,7 +2630,9 @@ lineage registrant set, which C reads from tenure arithmetic:
   changes only the phase. A backend whose completion precedes durability
   needs a flush before any release and before a Publish is submitted, so the
   payloads and rows a Publish names are durable before the store can name
-  them.
+  them. The code's journal also holds INSERT blocks, which this model leaves
+  out; on such a backend each journal block needs a flush ahead of it as
+  well, so that no block names a payload the volume does not yet hold.
 - EXPIRY-CLOCK: an expiry excludes an entry at recovery only when the
   successor's clock bound at recovery reaches every deadline the predecessor
   recorded as expired. The model reads one `expired` set that every tenure
