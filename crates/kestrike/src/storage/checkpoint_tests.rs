@@ -6945,7 +6945,7 @@ fn a_replay_reads_disjoint_ranges_over_each_chain_the_record_admits_and_a_takeov
             (&earlier, &[]),
             open_bounds(),
         );
-        let (retained, opened) = opened.expect("the earlier tenure opens its suffix");
+        let (retained, opened) = opened.0.expect("the earlier tenure opens its suffix");
         assert!(opened, "{write:?}");
         let old = suffix(SESSION, 40, 40, 44);
         assert_eq!(retained.value().ancestry.as_slice(), &[old], "{write:?}");
@@ -6976,7 +6976,7 @@ fn a_replay_reads_disjoint_ranges_over_each_chain_the_record_admits_and_a_takeov
             (&later, &[]),
             open_bounds(),
         );
-        let (committed, opened) = opening.expect("the successor opens its suffix");
+        let (committed, opened) = opening.0.expect("the successor opens its suffix");
         assert!(opened, "{write:?}");
         let before = record_state(&store, shard());
         let (stale, _) = suffix_step(

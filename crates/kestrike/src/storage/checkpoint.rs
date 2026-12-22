@@ -37,8 +37,7 @@
 //!   them or the replay took their blocks, and decodes each read as recovery-helper jobs. A unit that
 //!   fails its identity or crc check, or that the device could not read, loses only the entries with a row on it (`LossIsFaultLocal`): the load holds
 //!   the guard's verdict over the whole entries of the intact units and the suffix's replay over them, beside the
-//!   failed and unread units. Intact units
-//!   that contradict each other or unit 0's counts hold another encoding, and the slot loads cold. A caller installs
+//!   failed and unread units. A caller installs
 //!   a load only once no unit or suffix block is unread ([`SlotLoad::installable`]).
 //! - The suffix opening ([`open_suffix`]) certifies, reserves and opens only under a layout the storage's attached
 //!   volume admits and that passes its floor, over a checkpoint whose slot and unit count fit that layout, the rule

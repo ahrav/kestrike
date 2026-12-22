@@ -971,3 +971,28 @@ fn a_failed_record_check_asks_again_for_a_block_behind_it_whose_latest_bytes_one
         );
     }
 }
+
+#[test]
+fn two_inserts_that_claim_one_unit_ask_again_for_the_block_that_opened_on_its_second_read_alone() {
+    let (_, units) = small();
+    let insert = |lsn: u64, slot: usize| {
+        let packed = packed_at(block(lsn), [(lsn, &Record::Insert(wide(slot, 8, 1)))]);
+        assert_eq!(packed.len(), 1, "one block a record");
+        packed[0].clone()
+    };
+    let (first, other, behind) = (insert(0, 1), insert(0, 3), insert(1, 2));
+    let torn = chunk_torn(&first);
+    let once: [&[u8]; 1] = [&behind[..]];
+    let ahead: [&[u8]; 3] = [&torn[..], &first[..], &other[..]];
+    let load = issued_by_read(&units, (0, 2), &[(0, &ahead), (1, &once)]);
+    unread_and_held(&load, &[0], "the third issue returns another insert");
+    no_hole_at(&load, 0, "the third issue returns another insert");
+
+    let ahead: [&[u8]; 3] = [&torn[..], &first[..], &first[..]];
+    let control = issued_by_read(&units, (0, 2), &[(0, &ahead), (1, &once)]);
+    assert_eq!(
+        (control.suffix.withheld.len(), &control.suffix.unread[..]),
+        (2, &[][..]),
+        "control: the third issue returns the second issue's bytes, and the two inserts are withheld"
+    );
+}

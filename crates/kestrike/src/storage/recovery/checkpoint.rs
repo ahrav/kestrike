@@ -27,7 +27,7 @@
 //!   Every other pair of reads counts the unit as unread: two reads that open it with different checksums, a second
 //!   read that fails a different check or fails with another unit checksum, and a second read that returns fewer
 //!   than `UNIT_LEN` bytes for the unit.
-//!   A contradiction between decoded units, or a refusal of the guard over the units' rows, counts as the slot's
+//!   A contradiction between decoded units, or a refusal of the guard, counts as the slot's
 //!   damage when each unit opened on its first read. Otherwise each unit that opened on its second read alone counts
 //!   as unread, and the load ends `Unreadable`.
 //!   A row or an insert with a malformed expiry pair is the content of one image that passed its checks. It
@@ -2185,7 +2185,13 @@ impl ReplayJob {
         let kept = self.kept.take().filter(|_| !fresh);
         let (mut live, mut report, mut patch, mut checked) = kept.unwrap_or_else(|| self.patched());
         let mut unread = Vec::new();
-        for (lsn, read) in self.once(&checked) {
+        let mut ranges = checked.clone();
+        if !report.withheld.is_empty() {
+            let firsts = self.ancestry.iter();
+            let firsts = firsts.map(|suffix| lsns(suffix, self.cut, &self.prefix).start);
+            ranges.extend(firsts.map(|first| (first, first)));
+        }
+        for (lsn, read) in self.once(&ranges) {
             let issues = 1 + self.earlier.get(&read.0).map_or(0, Vec::len);
             match more && issues < 3 {
                 true => again.push(read),
@@ -3355,19 +3361,10 @@ impl Context {
 
 impl SlotDecode {
     /// The load of the slot and its suffix: the final entries by destination and their verdict, the damage found, if
-    /// any, and the suffix's report. A short data unit before the last, a row that breaks an entry other than by
-    /// continuing the entry an undecoded unit cut, an intact unit 0 that contradicts the named count, rows or entries
-    /// above unit 0's counts, a last unit of a form-0 slot holding other rows than those counts imply, and counts missed while every unit
-    /// decoded cannot follow from another unit's damage: the slot holds an encoding other than the one its identity
-    /// names, so it loads cold with the stale-write refusal. Every other damage keeps the entries of the intact units
+    /// any, and the suffix's report. Every other damage keeps the entries of the intact units
     /// (`LossIsFaultLocal`).
     ///
-    /// Two intact units of different forms load the slot cold with the stale-write refusal. So does a compact slot
-    /// whose row count exceeds the slot's charged capacity, whose nonfinal data unit holds fewer than [`least`] rows,
-    /// or whose unit 0 count lies outside the decoded rows plus what the undecoded data units hold: [`least`] to
-    /// [`most`] rows for one before the last, and 1 to [`most`] for the last.
-    ///
-    /// The verdict of an inconsistent slot is the stale-write refusal, whatever the guard decides. Otherwise it is the
+    /// Otherwise it is the
     /// first failing rule of: the guard's rules over the slot's whole entries in the batch guard's order, then over the
     /// final set `Entries` past `n_max` and `Units` when the in-bounds units of the kept whole slot entries and the
     /// suffix's live entries pass the capacity, so the rows of an entry a damaged unit cut count in the slot's rules
@@ -3380,7 +3377,7 @@ impl SlotDecode {
     /// inconsistency outranks a failed read. Each rule of the verdict is a predicate over the decoded rows and the
     /// replayed records, so the load is independent of window and job order. `None` when the decode is not done, a
     /// helper failed a job, or the allocator refused a guard's bitmaps, a window's chunks, a destination's room or a
-    /// seal's scratch, so the caller keeps the record; the stale-write precedence applies to a load returned.
+    /// seal's scratch, so the caller keeps the record.
     #[must_use]
     pub fn finish(mut self) -> Option<SlotLoad> {
         if self.helper_failed || !self.done() {
@@ -3472,7 +3469,7 @@ impl SlotDecode {
         let units = sum(|g| g.units).saturating_add(suffix);
         let unchecked = self.context.checked.is_err();
         let guarded = verdict(&self.context, self.tally, (found, entries, units), &guards);
-        let refused = !unchecked && matches!(guarded, Err((_, _, false)));
+        let refused = !unchecked && matches!(guarded, Err((_, Some(_), _)));
         let mut second = self.second;
         second.sort_unstable();
         let doubted = (inconsistent || refused) && !second.is_empty();

@@ -787,7 +787,7 @@ The drop is issued exactly when all of these hold (`decide` and `fall_back`, mod
   in both. Every other pair of reads leaves the unit unread and holds: two reads that open it with different
   checksums, a second read that fails another check or fails with another checksum of the unit, and a second read
   that returns fewer bytes. A contradiction between decoded units (a short unit ahead of the last one, a broken
-  entry, two forms, unit 0's counts against the rows, the charge) and a refusal of the guard over the units' rows
+  entry, two forms, unit 0's counts against the rows, the charge) and a refusal of the guard
   count as the slot's damage only where no unit of the slot needed its second read to open; where one did, each
   unit that opened on its second read alone counts as unread, and the load holds with the refusal `Unreadable`
   and no cause. A row or an insert with a malformed expiry pair is the content of one image that passed its
@@ -803,7 +803,8 @@ The drop is issued exactly when all of these hold (`decide` and `fall_back`, mod
   has its class where another read returned the same bytes, or where the latest and another read both fail the
   header's magic check, as reads of a block that was never written do; where an earlier read passed both
   checksums with other bytes, the block counts as unread and holds. A block that was read again stays unread
-  where the check of its suffix's records needs its latest bytes a second time and does not get them: a failure
+  where the check of its suffix's records, or the entries that its suffix's replay withholds, need its latest
+  bytes a second time and do not get them: a failure
   of a suffix's records counts as damage when each block that the failed check read has returned its latest bytes
   twice, and so has each other block of that suffix that was read more than once. The failed check read the
   blocks from the one that holds the open record's first part, or from the one ahead where no record is open, up
