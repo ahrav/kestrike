@@ -154,10 +154,10 @@ active volume or a standby equal to the owner.
 Behind that line the command prints two lines more, `kestrike-record:
 cause:` and `kestrike-record: remedy:`, where the value's own bytes show one
 of six things, tried in this order: the value decodes without a last line
-feed; it is base64 text whose bytes open with a record's magic; it is
-hexadecimal text whose bytes open with a record's magic; it is other text,
-as the whole reply of a read or a dump in lines, in which a run of
-hexadecimal or base64 characters spells bytes that open with a record's
+feed; it is base64 text, whole or in lines, whose bytes open with a record's
+magic; it is hexadecimal text, whatever white space divides it, whose bytes
+open with a record's magic; it is other text, as the whole reply of a read,
+in which a run of base64 characters spells bytes that open with a record's
 magic; it opens with the
 magic of another kind than the key's; or it opens with the kind's magic,
 holds its format field and was refused as Length or Version, where the

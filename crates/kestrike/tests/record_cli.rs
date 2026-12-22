@@ -566,6 +566,13 @@ fn based(bytes: &[u8]) -> Vec<u8> {
     text
 }
 
+/// `in_lines` writes `text` in lines of `width` bytes, each behind a line feed, as a dump is wrapped.
+fn in_lines(text: &[u8], width: usize) -> Vec<u8> {
+    text.chunks(width)
+        .flat_map(|line| [line, b"\n"].concat())
+        .collect()
+}
+
 #[test]
 fn a_value_still_in_base64_or_behind_a_line_feed_exits_1_naming_the_slip() {
     let record = shard_record().encode();
@@ -594,6 +601,12 @@ fn a_value_still_in_base64_or_behind_a_line_feed_exits_1_naming_the_slip() {
         ),
         (
             based(&volume),
+            "kestrike-record: cause: standard input holds base64 text, whose bytes open with the magic of a volume \
+             record\n",
+            decode_it,
+        ),
+        (
+            in_lines(&based(&volume), 76),
             "kestrike-record: cause: standard input holds base64 text, whose bytes open with the magic of a volume \
              record\n",
             decode_it,
@@ -639,10 +652,18 @@ fn a_value_in_hexadecimal_text_exits_1_naming_the_slip() {
                   does\n";
     let mut upper_line = hex(&record, true);
     upper_line.push(b'\n');
+    let apart: Vec<u8> = (record.chunks(16))
+        .flat_map(|line| {
+            let bytes = line.iter().map(|byte| format!(" {byte:02x}"));
+            (bytes.collect::<String>() + "\n").into_bytes()
+        })
+        .collect();
     let cases = [
         (hex(&record, false), "a shard record"),
         (upper_line, "a shard record"),
         (hex(&volume, false), "a volume record"),
+        (in_lines(&hex(&record, false), 60), "a shard record"),
+        (apart, "a shard record"),
     ];
     for (value, spelled) in cases {
         let expected = format!(
@@ -663,14 +684,13 @@ fn a_value_in_hexadecimal_text_exits_1_naming_the_slip() {
     }
 }
 
-/// The text a person holds from a read is its whole reply, in the forms the AWS CLI prints it, or a dump in lines.
-/// Each case holds a run of base64 or hexadecimal characters whose bytes open with a record's magic, and the
-/// refusal names that run by its length and its spelling. A text with no such run, and a value that holds a zero
-/// byte ahead of such a run, print the refusal's first line alone.
+/// The text a person holds from a read is its whole reply, in the forms the AWS CLI prints it, or the `val` with
+/// a carriage return behind it. Each case holds the `val` as one run of base64 characters among other text, and
+/// the refusal names that run by its length. A reply with no such run, and a value that holds a zero byte ahead
+/// of such a run, print the refusal's first line alone.
 #[test]
-fn a_value_inside_other_text_exits_1_naming_the_run_that_spells_it() {
+fn a_value_inside_a_read_s_reply_exits_1_naming_the_run_that_spells_it() {
     let record = shard_record().encode();
-    let volume = volume_record().encode();
     let (val, wid) = (text(&based(&record)), text(&based(&[0; 16])));
     let item = |val: &str| {
         format!(
@@ -679,66 +699,29 @@ fn a_value_inside_other_text_exits_1_naming_the_run_that_spells_it() {
              \"{val}\"\n        }},\n        \"wid\": {{\n            \"B\": \"{wid}\"\n        }}\n    }}\n}}\n"
         )
     };
-    let in_lines = |text: &[u8], width: usize| -> Vec<u8> {
-        text.chunks(width)
-            .flat_map(|line| [line, b"\n"].concat())
-            .collect()
-    };
-    let hex: Vec<u8> = (record.iter())
-        .flat_map(|byte| format!("{byte:02x}").into_bytes())
-        .collect();
-    let alone = "give standard input the item's val alone, passed whole through base64 -d, with no other part of \
-                 the read's reply beside it, as the example of kestrike-record --help does";
-    let undumped = "give standard input the bytes that base64 -d writes from the item's val, with no hexadecimal \
-                    dump between them and the command, as the example of kestrike-record --help does";
     let whole = record.len().div_ceil(3) * 4;
-    let cases = [
-        (
-            item(&val).into_bytes(),
-            whole,
-            "base64",
-            "a shard record",
-            alone,
-        ),
-        (
-            format!("12\t{val}\t{wid}\n").into_bytes(),
-            whole,
-            "base64",
-            "a shard record",
-            alone,
-        ),
-        (
-            format!("\"{val}\"\n").into_bytes(),
-            whole,
-            "base64",
-            "a shard record",
-            alone,
-        ),
-        (
-            in_lines(&based(&volume), 76),
-            76,
-            "base64",
-            "a volume record",
-            alone,
-        ),
-        (
-            in_lines(&hex, 60),
-            60,
-            "hexadecimal",
-            "a shard record",
-            undumped,
-        ),
-    ];
     let length = |len: usize| {
         format!("kestrike-record: the {len} bytes do not decode as the record of shard#7: Length\n")
     };
-    for (value, run, word, spelled, remedy) in cases {
+    let replies = [
+        item(&val),
+        format!("12\t{val}\t{wid}\n"),
+        format!("\"{val}\"\n"),
+        format!("{val}\r\n"),
+    ];
+    for reply in replies {
         let expected = format!(
-            "{}kestrike-record: cause: standard input holds text, in which a run of {run} {word} characters spells \
-             bytes that open with the magic of {spelled}\nkestrike-record: remedy: {remedy}\n",
-            length(value.len())
+            "{}kestrike-record: cause: standard input holds text, in which a run of {whole} base64 characters \
+             spells bytes that open with the magic of a shard record\n\
+             kestrike-record: remedy: give standard input the item's val alone, passed whole through base64 -d, \
+             with no other part of the read's reply beside it, as the example of kestrike-record --help does\n",
+            length(reply.len())
         );
-        assert_refused("shard#7", &decode(&["shard#7"], &value), &expected);
+        assert_refused(
+            "shard#7",
+            &decode(&["shard#7"], reply.as_bytes()),
+            &expected,
+        );
     }
     let zeros = item(&text(&based(&[0; 30]))).into_bytes();
     let behind_a_zero = [b"\0", val.as_bytes()].concat();
