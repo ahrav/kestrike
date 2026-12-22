@@ -3831,3 +3831,63 @@ fn a_recorded_own_pair_is_judged_by_its_admission_entry() {
         "the pair on its ended admission entry before a later attach and its format-2 detach"
     );
 }
+
+/// HOLD-UNDER-NAMED-SHARD at the owner's poll, the fresh check and the spare check, each over a full observation
+/// that continues. The volume record changed in the name alone, to another shard's, retires the role with
+/// `Trigger::VolumeState` at the tenure the shard record holds: the active volume for the owner's poll and the fresh
+/// check, the spare for the spare check. The same record with no shard named, as a shard's first volume has it, and
+/// with the shard record's own shard named continues.
+#[test]
+fn a_volume_record_that_names_another_shard_retires_the_owner_the_fresh_holder_and_the_spare() {
+    let (holder, standby) = (owner(), standby());
+    let serving = serving();
+    let (target, at_zero) = (Target::of(&serving), Target::of(&record()));
+    let own = listed(&[holder.instance.as_str()]);
+    let own_spare = listed(&[standby.instance.as_str()]);
+    let another = crate::net::ownership::Shard::new(shard().get() + 1).unwrap();
+    for named in [None, Some(shard()), Some(another)] {
+        let active = VolumeRecord {
+            shard: named,
+            ..volume(VolumeState::Active, holder.host)
+        };
+        let spare_record = VolumeRecord {
+            shard: named,
+            ..idle()
+        };
+        let full = Reads {
+            shard: Some(&serving),
+            volume: Some(&active),
+            listed: Some(&own),
+            peers: &[],
+        };
+        let fresh_reads = Reads {
+            shard: Some(&record()),
+            ..full
+        };
+        let spare_reads = Reads {
+            shard: Some(&record()),
+            volume: Some(&spare_record),
+            listed: Some(&own_spare),
+            peers: &[],
+        };
+        let judged = |of: &Holder, role, target| match named == Some(another) {
+            true => retired(of, role, target, Trigger::VolumeState),
+            false => Verdict::Continue,
+        };
+        assert_eq!(
+            polled(&holder, target, Ok(()), &full),
+            judged(&holder, Role::Active, target),
+            "the owner's poll, naming {named:?}"
+        );
+        assert_eq!(
+            fresh(&holder, &fresh_reads),
+            judged(&holder, Role::Active, at_zero),
+            "the fresh check, naming {named:?}"
+        );
+        assert_eq!(
+            spare(&standby, &spare_reads),
+            judged(&standby, Role::Spare, at_zero),
+            "the spare check, naming {named:?}"
+        );
+    }
+}

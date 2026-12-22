@@ -191,6 +191,11 @@ impl WarmSource {
     pub fn layout(&self) -> &Layout {
         &self.layout
     }
+
+    /// The checkpoint the source names, the one a warm load from it reads.
+    pub(crate) fn named(&self) -> NamedCheckpoint {
+        self.named
+    }
 }
 
 /// The inputs of a warm read, which attach computes once from the storage and the driver: the limits the decode checks

@@ -126,10 +126,20 @@ store directory is held open from the admission through the reset, so a director
 behind the admitted one's removal is another one, whatever inode number the file system gives it. Over a
 store that holds no shard record, `reset` reads, before its first removal, whether its removals would take
 away the only reason for which the next open refuses the store: a second name of the watermark's file, in
-the store directory or among the local records, or a first coverage page that the create of the shard
-refuses. Where they would, it ends with status 1 and removes nothing, and its line names the entry and the
-step that lets a reset run; a reset that stopped behind such an entry's removal would otherwise leave a store
-the open takes for a first run beside the volume's local records. `reset` also
+the store directory or among the local records; a staging entry of the watermark's that the sweep of that
+open keeps; an entry that the watermark's staging name resolves to under another spelling; a staging entry
+that the store's sweep keeps of a record a first run creates, the shard record's or, where no first
+coverage page stands, that page's; an entry that such a record's staging name resolves to under another
+spelling; or a first coverage page that the create of the shard refuses. Where they would, it ends with
+status 1 and removes nothing, and its line names the entry and the step that lets a reset run; a reset that
+stopped behind such an entry's removal would otherwise leave a store the open takes for a first run beside
+the volume's local records. That step is the operator's removal of the named entry. No owner is started
+over the store from that removal until a `reset` has ended with status 0: with the entry gone the open can
+take the store for a first run, and a `reset` that ends with status 1 can leave local records beside it.
+For a second name of the watermark's file the line asks for the removal of the watermark's other names,
+which `find -samefile` lists on its mount. Of those names `reset` reads the ones in the store directory and
+among the local records alone: their removal is what its refusal waits on, and a name elsewhere on the
+mount is no ground of that refusal and may stay. `reset` also
 compares each entry it is about to remove, in the store directory and among the local records, with the
 configuration and the key file by device and inode, and removes nothing where an entry is one of them under
 another name, as a hard link or a file system's second spelling gives one; a key file that does not stand at
@@ -643,9 +653,13 @@ file under such a name, as a staging name.
     samples, the open ends held at the first drained tick strictly past the bound with the command still
     outstanding. The device command itself stays in the command table's custody. The bound of 30,000,000
     microseconds is assumed and unmeasured; the condition below the list adopts it against a measured figure.
-  - The caller hands the fallback the checkpoint its load refused as a value of its own. On this tree
-    `fall_back_owner` takes the refused checkpoint from the read the drop conditions on, so the comparison of
-    the two holds by construction: `TBD - BLOCKS EXECUTION`.
+  - The caller hands the fallback the checkpoint its load refused as a value of its own. On this tree `fall_back`
+    and `settle` take that checkpoint as a parameter and read none from the read the drop conditions on, and
+    `incarnate` (module `host::incarnation`) hands `settle` the checkpoint the tenure's warm source names, read
+    ahead of the bring-up, which no write of that read reaches. Under a verdict of drop the drop's writer refuses,
+    before any store request, a caller's value that differs from the checkpoint the read names, and the fallback
+    refuses a caller that hands no value. Confirm for each place that calls `settle` or `fall_back` itself that it
+    hands them that reading of its own tenure, and no checkpoint taken from the shard record's read.
   - Each place that calls `bring_up` also calls `fall_back` on each `Unbrought` that the call returns. Under a
     verdict of drop the bring-up keeps the held load's final status for the fallback, and the fallback alone
     settles it. Where the fallback's one attempt establishes that the clear did not commit (the drop writer's

@@ -126,6 +126,12 @@ impl SimStore {
         self.requests.get(key).copied().unwrap_or(0)
     }
 
+    /// The requests received on all keys, including keys with no committed version.
+    #[cfg(test)]
+    pub(crate) fn asked(&self) -> u64 {
+        self.requests.values().sum()
+    }
+
     /// Every key that holds a committed version.
     #[cfg(test)]
     pub(crate) fn keys(&self) -> impl Iterator<Item = &Key> {

@@ -3765,6 +3765,7 @@ where
         now,
         tenure,
         turn,
+        restores,
         ..
     } = serving;
     let gate = crate::host::HostGate::qualified();
@@ -3791,7 +3792,15 @@ where
     let accepted = accepted_by(&control);
     let clock = release_clock((&now, &control), &mut conflicted, turn, fenced);
     let bounded = (clock, TEARDOWN_ROUNDS * ROUND_US);
-    let settled = settle(&gate, unbrought, client, recovery, (status, tries), bounded);
+    let settled = settle(
+        &gate,
+        unbrought,
+        client,
+        restores,
+        recovery,
+        (status, tries),
+        bounded,
+    );
     assert_eq!(
         accepted_by(&control),
         accepted,

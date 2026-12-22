@@ -4207,3 +4207,49 @@ fn a_final_confirming_write_that_loses_its_version_condition_ends_the_attempt_wi
     assert_eq!(fences(&store), before, "no page fenced");
     assert!(reruns(&refused, crate::host::Role::Fresh));
 }
+
+/// HOLD-UNDER-NAMED-SHARD at step 1 of the single-reach sequences, over one shard record of `Instance` reach and one
+/// volume. A volume record that names another shard refuses `Volume(Trigger::VolumeState)`: the restart at `E > 0`
+/// before any device command and any write, and the fresh acquisition at `E = 0` before the local record, any
+/// device call, the bump and the enrollment write. The same record with no shard named, as a shard's first volume
+/// has it, and with its own shard named reaches the fencing boundary in both sequences.
+#[test]
+fn a_single_reach_sequence_refuses_a_volume_whose_record_names_another_shard_at_step_one() {
+    let another = crate::net::ownership::Shard::new(shard().get() + 1).unwrap();
+    let foreign = SingleReachCheck::Volume(Trigger::VolumeState);
+    for (named, passes) in [(None, true), (Some(shard()), true), (Some(another), false)] {
+        let restarting = single(restart_fixture::shard_record(3), instance());
+        let held = VolumeRecord {
+            shard: named,
+            ..restart_fixture::volume_record()
+        };
+        let first = single(fresh_fixture::shard_record(0), instance());
+        let unactivated = VolumeRecord {
+            shard: named,
+            ..fresh_fixture::volume_record()
+        };
+        if passes {
+            let store = created(restarting, |shared| restart_fixture::store(shared, held));
+            let (restarted, _) = restarted(&store, &mut restart_script())
+                .unwrap_or_else(|refused| panic!("naming {named:?}: {:?}", refused.check));
+            assert_eq!(
+                restarted.session().target(),
+                Target::of(&shard_now(&store)),
+                "naming {named:?}"
+            );
+            let store = created(first, |shared| fresh_fixture::store(shared, unactivated));
+            let (activated, _) = activated(&store, &mut Locals::default(), &mut fresh_script())
+                .unwrap_or_else(|refused| panic!("naming {named:?}: {:?}", refused.check));
+            assert_eq!(
+                activated.session().target(),
+                Target::of(&shard_now(&store)),
+                "naming {named:?}"
+            );
+            continue;
+        }
+        assert_eq!(refused_before_device(restarting, held), foreign);
+        let (check, local) = fresh_refused_with_no_write(first, unactivated, Locals::default());
+        assert_eq!(check, foreign);
+        assert_eq!(local.persists, 0, "no local record");
+    }
+}
