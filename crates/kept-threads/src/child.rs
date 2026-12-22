@@ -188,7 +188,7 @@ static UNREAPED: Mutex<Vec<Launched>> = Mutex::new(Vec::new());
 /// `reap_unreaped` returns `true` when `kept` stays in [`UNREAPED`]. It
 /// calls `Launched::released` outside the [`UNREAPED`] lock.
 /// Each call makes one nonblocking reap attempt per child taken from [`UNREAPED`] and one for the child in `kept`, if present.
-/// [`UNREAPED`] keeps a child whose attempt fails with an error other than
+/// [`UNREAPED`] keeps a child that still runs, a traced child at a stop, and a child whose attempt fails with an error other than
 /// `ECHILD`, so a later call repeats the attempt.
 fn reap_unreaped(kept: Option<Launched>) -> bool {
     let mut held = std::mem::take(&mut *UNREAPED.lock().unwrap_or_else(PoisonError::into_inner));
@@ -531,7 +531,7 @@ impl ExactChild {
     /// fails before `deadline`, the supervisor immediately attempts
     /// `SIGKILL`.
     /// If the clock read for [`GRACE`] fails after the `SIGKILL` attempt, `reaped_within` returns the result of one `released` call.
-    /// When `kill_and_reap` returns `false`, `finish` mutes both pipes with a budget of [`KEPT_BYTES`] per pipe.
+    /// For [`Outcome::Unreaped`], `finish` mutes both pipes with a budget of 64 KiB of lines per pipe.
     ///
     /// # Panics
     ///
@@ -760,7 +760,6 @@ impl Lines {
         self.budget = budget;
     }
 
-    /// `drain_behind` charges the lines of `seen` to `budget` before it drains.
     fn drain_behind(&mut self, seen: Vec<String>) -> Vec<String> {
         let taken = seen.len();
         let mut lines: Vec<String> = seen
