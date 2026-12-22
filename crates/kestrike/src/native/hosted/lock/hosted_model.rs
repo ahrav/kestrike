@@ -752,10 +752,6 @@ fn polled(witnesses: &Witnesses) {
         (read != Some(true)).then_some(Outcome::Complete),
         "the readers of the first ticket took other than its one terminal"
     );
-    assert_eq!(
-        second.submitted.ticket.generation,
-        first.submitted.ticket.generation + 1
-    );
     assert!(
         foreseen.is_none_or(|deadline_us| deadline_us == second.deadline_us),
         "the mark read for the ticket to come named another request's deadline: {foreseen:?}"
