@@ -115,7 +115,7 @@ impl Write for PrintedWithin<'_> {
     }
 }
 
-/// A writable result permits one write of up to `PIPE_BUF` bytes. Another writer can consume pipe capacity between the poll and the write. While `out` stays unwritable, `written_within` polls it under one [`window`] of `limit_s` seconds and returns `TimedOut` before writing if `clock` returns `None` or a reading at or above the deadline.
+/// `written_within` attempts one write of up to `PIPE_BUF` bytes after a writable poll. Another writer can consume pipe capacity before the write. If the first poll finds `out` unwritable, one [`window`] of `limit_s` seconds covers every later poll. `written_within` reads `clock` after each later poll, including one that reports writability. A `None` reading or a reading at or beyond the deadline returns `TimedOut` before the write.
 pub(crate) fn written_within(
     out: libc::c_int,
     bytes: &[u8],
@@ -125,9 +125,13 @@ pub(crate) fn written_within(
     let most = &bytes[..bytes.len().min(libc::PIPE_BUF)];
     if !polled(out, libc::POLLOUT, Duration::ZERO)? {
         let limit_us = window(clock, limit_s).ok_or(io::ErrorKind::TimedOut)?;
-        while !polled(out, libc::POLLOUT, POLL)? {
+        loop {
+            let writable = polled(out, libc::POLLOUT, POLL)?;
             if !clock().is_some_and(|now| now < limit_us) {
                 return Err(io::ErrorKind::TimedOut.into());
+            }
+            if writable {
+                break;
             }
         }
     }

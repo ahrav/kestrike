@@ -152,11 +152,60 @@ fn a_timed_write_ends_at_its_deadline_on_a_full_pipe_and_lands_once_the_pipe_has
         Some(readings)
     };
     let wrote = written_within(fd, b"line", &mut draining, 1);
-    assert_eq!((wrote.ok(), readings), (Some(4), 3));
+    assert_eq!(
+        (wrote.ok(), readings),
+        (Some(4), 4),
+        "the window's reading, then one reading behind each poll, the writable one included"
+    );
     assert!(filler[..libc::PIPE_BUF].iter().all(|byte| *byte == b'x'));
     assert!(filler[libc::PIPE_BUF..].iter().all(|byte| *byte == 0));
     pipe.read_exact(&mut line).unwrap();
     assert_eq!(&line, b"line");
+}
+
+/// The second clock reading drains the full pipe behind the first waiting poll, so the second waiting poll reports the pipe writable. The third reading must precede `DEADLINE` for `written_within` to write.
+#[test]
+fn a_timed_write_whose_pipe_takes_bytes_at_or_past_the_deadline_writes_no_byte() {
+    use super::commands_tests::{filler_of, topped_up};
+    use std::io::Read;
+    const OPENED: u64 = 7;
+    const DEADLINE: u64 = OPENED + 1_000_000;
+    let (mut pipe, out) = io::pipe().unwrap();
+    let fd = out.as_raw_fd();
+    let mut filling = filler_of(&out);
+    let mut row = |behind_the_writable_poll: Option<u64>| {
+        let mut held = vec![0; topped_up("readiness at the deadline", &mut filling)];
+        let mut readings = 0_u64;
+        let mut clock = || {
+            readings += 1;
+            match readings {
+                1 => Some(OPENED),
+                2 => {
+                    pipe.read_exact(&mut held).unwrap();
+                    Some(DEADLINE - 1)
+                }
+                _ => behind_the_writable_poll,
+            }
+        };
+        let wrote = written_within(fd, b"line", &mut clock, 1);
+        let mut arrived = vec![0; 8];
+        let took = if readable(&pipe).unwrap() {
+            pipe.read(&mut arrived).unwrap()
+        } else {
+            0
+        };
+        arrived.truncate(took);
+        (wrote.map_err(|error| error.kind()), readings, arrived)
+    };
+    let refused = (Err(io::ErrorKind::TimedOut), 3, Vec::new());
+    assert_eq!(row(Some(DEADLINE)), refused, "at the deadline");
+    assert_eq!(row(Some(DEADLINE + 1)), refused, "past the deadline");
+    assert_eq!(row(None), refused, "no reading");
+    assert_eq!(
+        row(Some(DEADLINE - 1)),
+        (Ok(4), 3, b"line".to_vec()),
+        "one microsecond ahead of the deadline"
+    );
 }
 
 #[test]
