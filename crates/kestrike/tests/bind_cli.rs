@@ -14,6 +14,9 @@ mod scratch;
 #[path = "../src/bind/local_fs.rs"]
 mod local_fs;
 
+#[path = "support/bus_fault.rs"]
+mod bus_fault;
+
 fn scratch(name: &str) -> PathBuf {
     // SAFETY: `geteuid` has no caller-side safety preconditions.
     let owner = unsafe { libc::geteuid() };
@@ -30,6 +33,16 @@ fn bind(args: &[&OsStr]) -> Output {
         .args(args)
         .output()
         .unwrap()
+}
+
+#[test]
+fn a_bus_fault_outside_every_mapped_bar_ends_the_program_by_sigbus() {
+    let dir = scratch("bus-fault");
+    bus_fault::a_bus_fault_at_exit_ends_the_program_by_sigbus(
+        &dir,
+        env!("CARGO_BIN_EXE_kestrike-bind"),
+    );
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// `--release` accepts `--other-state-dir`: the request passes argument

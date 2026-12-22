@@ -25,6 +25,9 @@ mod scratch;
 )]
 mod local_fs;
 
+#[path = "support/bus_fault.rs"]
+mod bus_fault;
+
 /// A fresh 0700 state directory under a unique name in a private parent, created exclusively so the test owns
 /// everything under it; the run's state-directory rule admits it, and dropping the guard removes it.
 fn scratch(name: &str) -> Scratch {
@@ -75,6 +78,15 @@ fn soak_command(mappings: &Path, receipt: &Path, seconds: &str) -> Command {
 
 fn soak(mappings: &Path, receipt: &Path, seconds: &str) -> Output {
     soak_command(mappings, receipt, seconds).output().unwrap()
+}
+
+#[test]
+fn a_bus_fault_outside_every_mapped_bar_ends_the_program_by_sigbus() {
+    let dir = scratch("bus-fault");
+    bus_fault::a_bus_fault_at_exit_ends_the_program_by_sigbus(
+        &dir,
+        env!("CARGO_BIN_EXE_kestrike-soak"),
+    );
 }
 
 #[test]
