@@ -394,14 +394,15 @@ fn stands_under(label: &str, table: Option<&str>) -> bool {
 /// the first four the table holds two mounts of the device the fixture stands on, the file system at `/` and a
 /// bind of it at the row's mount point: below the root, at the root, below a root whose name holds a space,
 /// which the table writes as `\040`, and at a sibling whose name starts with the root's name. The marker
-/// stands in the first three, and the sibling leaves the cleanup free. In the last four the table cannot be
-/// read whole, and the marker stands: a line cut short ahead of its mount point, a mount point with a broken
-/// escape, a table in the form of `/proc/mounts`, and no table.
+/// stands in the first three, and the sibling leaves the cleanup free. In the last five the table cannot be
+/// read whole, and the marker stands: a table of no line, a line cut short ahead of its mount point, a mount
+/// point with a broken escape, a table in the form of `/proc/mounts`, and no table.
 ///
-/// A cleanup with no read of the table removes each of the seven trees that must stand. One that compares
-/// device numbers finds no other device and removes the first three, one that compares the table's text
-/// unescaped removes the third, and one that compares a text prefix leaves the fourth. One that passes over a
-/// line it cannot parse, or takes an unreadable table for an empty one, removes one of the last four.
+/// A cleanup with no read of the table removes each of the eight trees that must stand. One that compares
+/// device numbers finds no other device and removes the first three, one that compares a mount point's text
+/// as the table writes it, with `\040` in place, removes the third, and one that compares a text prefix
+/// leaves the fourth. One that takes a table of no line for a table of no mount removes the fifth, and one
+/// that passes over a line it cannot parse removes the sixth, seventh and eighth.
 #[test]
 fn a_cleanup_leaves_a_tree_that_holds_a_mount_point_or_whose_table_it_cannot_read() {
     let bound = |point: &str| {
@@ -416,15 +417,16 @@ fn a_cleanup_leaves_a_tree_that_holds_a_mount_point_or_whose_table_it_cannot_rea
             stands_under("mount-at", Some(&bound("@ROOT@"))),
             stands_under("mount point", Some(&bound("@ROOT@/below"))),
             stands_under("mount-beside", Some(&bound("@ROOT@-beside"))),
+            stands_under("mount-none", Some("")),
             stands_under("mount-cut-short", Some("22 21 @DEVICE@ /bound\n")),
             stands_under("mount-escape", Some(&bound("/elsewhere\\04"))),
             stands_under("mount-other-form", Some("/dev/root / xfs rw 0 0\n")),
             stands_under("mount-unread", None),
         ],
-        [true, true, true, false, true, true, true, true],
+        [true, true, true, false, true, true, true, true, true],
         "left: whether the marker stands behind a cleanup whose table names a mount point below the root, at \
-         the root, below a root whose name holds a space, and beside the root; whose table holds a line cut \
-         short, a mount point with a broken escape, and a line of another form; and whose table cannot be \
-         read"
+         the root, below a root whose name holds a space, and beside the root; whose table holds no line, a \
+         line cut short, a mount point with a broken escape, and a line of another form; and whose table \
+         cannot be read"
     );
 }

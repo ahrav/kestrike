@@ -11,8 +11,9 @@
 //! The mount table is read once, behind the root's match: it is a snapshot, and a mount or a move made behind
 //! the read is not excluded. The removal of the acquired directory is not atomic. Its last step names the
 //! path: it removes an empty directory that took the path behind the drop's read, and it cannot empty one
-//! that holds an entry. Where the mount table, the root's canonical path or the handle's entries cannot be
-//! read, the drop removes no tree by name.
+//! that holds an entry. Where the mount table or the root's canonical path cannot be read, the drop removes
+//! nothing; where the handle's entries cannot be read, it removes none of them, and the directory at the path
+//! only where it is empty.
 //!
 //! The file reads `crate::scratch`, so a target that includes it by path includes the main crate's
 //! `scratch.rs` and `bind/local_fs.rs` at its root.
@@ -34,7 +35,8 @@ pub(crate) const STATUS_KEY: &str = include_str!("../tests/fixtures/status.key")
 /// The mount table of this process, which the drop reads.
 const MOUNTS: &str = "/proc/self/mountinfo";
 
-/// A directory of this value's own under the system temporary directory, mode 0700, which the drop removes.
+/// A directory of this value's own under the system temporary directory, mode 0700, which the drop removes
+/// where [`Scratch::cleanup`] finds it at its path and free of mount points.
 /// This `Scratch` stays apart from the tools crate's checked helper: that helper is test-build
 /// code of the tools crate, and this crate has no dependency edge to it.
 pub(crate) struct Scratch {
@@ -164,16 +166,19 @@ fn unescaped(field: &[u8]) -> Option<PathBuf> {
     Some(PathBuf::from(OsString::from_vec(path)))
 }
 
-/// Whether `table`, a mount table in the form of `/proc/self/mountinfo`, parses whole and names no mount point
-/// at `root` or below it. A line parses where its fifth field, the mount point, decodes ([`unescaped`]) to an
+/// Whether `table`, a mount table in the form of `/proc/self/mountinfo`, holds a line, parses whole and names
+/// no mount point at `root` or below it. A process always has its root mount, so a table of no line is no
+/// table read whole. A line parses where its fifth field, the mount point, decodes ([`unescaped`]) to an
 /// absolute path. The mount point is compared with `root` by path components, so a sibling whose name starts
 /// with the root's name is no mount below the root. No device number is read, so a bind mount of the root's
 /// own device counts as any other mount.
 fn mount_free(root: &Path, table: &[u8]) -> bool {
-    table
+    let mut lines = table
         .split(|byte| *byte == b'\n')
         .filter(|line| !line.is_empty())
-        .all(|line| {
+        .peekable();
+    lines.peek().is_some()
+        && lines.all(|line| {
             line.split(|byte| *byte == b' ')
                 .nth(4)
                 .and_then(unescaped)
@@ -199,8 +204,8 @@ impl Scratch {
     ///   directory itself;
     /// - another entry, a directory that replaced the held one among them, no entry, or a path or a handle
     ///   that cannot be read: nothing is removed;
-    /// - a mount point at the root or below it, a table that cannot be read or does not parse, or a root
-    ///   whose canonical path cannot be had: nothing is removed.
+    /// - a mount point at the root or below it, a table that cannot be read, holds no line or does not parse,
+    ///   or a root whose canonical path cannot be had: nothing is removed.
     ///
     /// The table is read once, behind the root's match and ahead of the first removal. It is a snapshot: a
     /// mount or a move made behind the read is not excluded.
