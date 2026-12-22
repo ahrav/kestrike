@@ -15,6 +15,7 @@
 # reads the install through SPDK_PKG_CONFIG_PATH (default
 # /usr/local/lib/pkgconfig). To check that the checked-in files are current:
 #   crates/spdk-sys/regenerate.sh && git diff --exit-code -- crates/spdk-sys
+# `regenerate.sh` requires `flock` from util-linux.
 # Each output's bindings record the generator digest of this script and of the
 # native files listed in native/generator-digest.sh. After a change to any of
 # them, run this script on a host of each install in src/generated/installs.
@@ -198,11 +199,22 @@ record=$(mktemp src/generated/record.XXXXXX)
 printf '%s\nHeader digest: %s\nOutput: %s\n' "$target_line" "$digest" "$output" >"$record"
 chmod 0644 -- "$record"
 mv -T -- "$record" "$install"
+# `named RECORD` prints the text after `Output: ` on the first line of RECORD that starts with it. A line ends at a
+# line feed, and a carriage return directly before that line feed belongs to the line ending. The `x` appended to
+# the record's bytes joins a last line that has no line feed, so `$` marks that line and it keeps its carriage
+# return.
+named() {
+  { cat -- "$1" && printf x; } | LC_ALL=C sed -n '/^Output: /{s///;$s/x$//;$!s/\r$//;p;:rest;n;brest}'
+}
+names=$'\n'
+for entry in src/generated/installs/*; do
+  name=$(named "$entry") \
+    || { echo "regenerate.sh: reading the install records failed, so every output stays" >&2; exit 1; }
+  [[ -n $name ]] \
+    || { echo "regenerate.sh: the install record $entry names no output, so every output stays" >&2; exit 1; }
+  names+=$name$'\n'
+done
 for dir in src/generated/outputs/*/; do
   dir=${dir%/}
-  named=0
-  # Without `-q`, grep reads every record and exits 2 where one cannot be read, whichever record names the output.
-  grep -xF "Output: ${dir##*/}" src/generated/installs/* >/dev/null || named=$?
-  [ "$named" -le 1 ] || { echo "regenerate.sh: reading the install records failed, so $dir stays" >&2; exit 1; }
-  [ "$named" -eq 0 ] || rm -r "$dir"
+  [[ $names == *$'\n'"${dir##*/}"$'\n'* ]] || rm -r "$dir"
 done

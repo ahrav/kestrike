@@ -5629,6 +5629,101 @@ fn the_sweep_waits_for_a_reader_and_the_reader_s_output_stands_at_its_second_rea
 }
 
 #[test]
+fn the_sweep_keeps_the_output_the_build_script_s_parse_reads_from_each_record() {
+    let tree = Tree::new("regenerate-output-line");
+    let root = &tree.0;
+    let stub = regeneration_tree(root, &["own"]);
+    let own = root.join("own");
+    let krate = own.join("crates/spdk-sys");
+    regenerated(&own, &stub, &[]);
+    let (records, outputs) = generated(&krate);
+    assert!(records.len() == 1 && outputs.len() == 1, "{records:?}");
+    let (own_record, first) = (records.keys().next().unwrap(), outputs.first().unwrap());
+    let tree_of = krate.join("src/generated");
+    let head = "Flags: -Inative\nHeader digest: 1\n";
+    let ended_by_both = head.replace('\n', "\r\n");
+    let rows = [
+        (
+            "both",
+            std::format!("Target: both. {ended_by_both}Output: 1111111111111111\r\n"),
+            "1111111111111111",
+        ),
+        (
+            "twice",
+            std::format!(
+                "Target: twice. {head}Output: 2222222222222222\nOutput: 3333333333333333\n"
+            ),
+            "2222222222222222",
+        ),
+        (
+            "unended",
+            std::format!("Target: unended. {head}Output: 4444444444444444\r"),
+            "4444444444444444\r",
+        ),
+    ];
+    for (name, text, _) in &rows {
+        std::fs::write(tree_of.join("installs").join(name), text).unwrap();
+    }
+    for digit in ['1', '2', '3', '4'] {
+        let name = std::iter::repeat_n(digit, 16).collect::<String>();
+        std::fs::create_dir(tree_of.join(OUTPUTS).join(name)).unwrap();
+    }
+    regenerated(&own, &stub, &[]);
+    let standing = generated(&krate).1;
+    assert!(
+        standing.contains("1111111111111111"),
+        "the sweep removed the output a record names ahead of a carriage return: {standing:?}"
+    );
+    let mut named: BTreeMap<String, String> = rows
+        .iter()
+        .map(|(name, _, output)| (name.to_string(), output.to_string()))
+        .collect();
+    named.insert(own_record.clone(), first.clone());
+    let read: BTreeMap<String, String> = recorded(&tree_of)
+        .unwrap()
+        .into_iter()
+        .map(|install| (name(&install), install.output))
+        .collect();
+    assert_eq!(read, named, "the build script's parse");
+    let kept = [first.as_str(), "1111111111111111", "2222222222222222"];
+    assert_eq!(
+        standing,
+        kept.into_iter().map(ToString::to_string).collect(),
+        "the sweep keeps the outputs the build script's parse names and no other"
+    );
+}
+
+#[test]
+fn the_regeneration_stops_at_an_install_record_that_names_no_output() {
+    let tree = Tree::new("regenerate-cut-record");
+    let root = &tree.0;
+    let stub = regeneration_tree(root, &["own"]);
+    let own = root.join("own");
+    let krate = own.join("crates/spdk-sys");
+    regenerated(&own, &stub, &[]);
+    let tree_of = krate.join("src/generated");
+    let cut = tree_of.join("installs/cut");
+    std::fs::write(&cut, "Target: cut. Flags: -Inative\nHeader digest: 1\n").unwrap();
+    std::fs::create_dir(tree_of.join(OUTPUTS).join("5555555555555555")).unwrap();
+    let outputs = generated(&krate).1;
+    assert!(
+        recorded(&tree_of).is_err(),
+        "the build script reads the record"
+    );
+    let refused = regeneration(&own, &stub, &[]);
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        !refused.status.success(),
+        "the regeneration exited 0 beside a record that names no output"
+    );
+    assert!(
+        stderr.contains("installs/cut names no output, so every output stays"),
+        "{stderr}"
+    );
+    assert_eq!(generated(&krate).1, outputs, "the sweep removed an output");
+}
+
+#[test]
 fn a_reader_locks_a_read_only_file_beside_a_reader_and_stops_at_a_writer_s_lock() {
     use std::io::ErrorKind;
     use std::time::Duration;
