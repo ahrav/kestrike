@@ -43,7 +43,7 @@ pub(crate) const ACCOUNT: &str =
 pub(crate) const UNSWEPT: &str = "the retained-set sweep did not run";
 pub(crate) const RETENTION_ROWS: &str =
     "the retention rows are not one for each shard of the report's shape";
-pub(crate) const RETENTION_BACKING: &str = "a retention row holds other sweeps than its shard's recoveries, or a recovery of its shard takes no activation of its own, or the shard's unserved objects do not account for a sweep";
+pub(crate) const RETENTION_BACKING: &str = "a retention row holds other sweeps than its shard's recoveries or counts fewer activations than its shard's served tenures, or a recovery of its shard takes no activation of its own, or the shard's unserved objects do not account for a sweep";
 pub(crate) const UNRETAINED_ROW: &str = "a shard row names a shard that no retention row names";
 /// A published cut's entries differ from the entries of its tenure at every point its pass can have walked
 /// (`World::note_capture`): the cut leaves out an entry the history holds live then, or holds one it does not.
