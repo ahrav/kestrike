@@ -22,6 +22,7 @@ enum Form {
     Standing,
     Rerouted,
     PlantAlone,
+    PassOverAlone,
 }
 
 struct PassOver;
@@ -91,8 +92,8 @@ fn ask(scene: &mut Owners<'_>, key: [u8; 32], tally: &mut Tally) -> Terminal {
 }
 
 fn start(form: Form) -> (Option<impl Sized>, PassOver) {
-    let planted = (form != Form::Standing).then(|| plant(Plant::NextSlot));
-    PASS_OVER_DOWN.set((form == Form::Rerouted).then_some(TRIAL_US));
+    let planted = matches!(form, Form::Rerouted | Form::PlantAlone).then(|| plant(Plant::NextSlot));
+    PASS_OVER_DOWN.set(matches!(form, Form::Rerouted | Form::PassOverAlone).then_some(TRIAL_US));
     (planted, PassOver)
 }
 
@@ -325,6 +326,26 @@ fn the_planted_router_alone_leaves_a_stopped_owners_gets_with_its_standing_sessi
     standing(&history(Form::PlantAlone, 2), 2);
 }
 
+#[test]
+fn the_pass_over_alone_ends_a_dark_slots_gets_owner_unavailable_in_the_turn_of_their_submit() {
+    for keys in [2u8, 6] {
+        let read = history(Form::PassOverAlone, keys);
+        let keys = u32::from(keys);
+        let refused = Tally {
+            unavailable: keys,
+            ..tally(keys)
+        };
+        assert_eq!(
+            read.slot_1_keys_sent_to_endpoint_0, 0,
+            "a frame of the dark slot's key reached the other slot's owner"
+        );
+        for (at, pass) in read.passes_while_down.iter().enumerate() {
+            assert_eq!(*pass, [served(keys, 0), refused], "pass {at}");
+        }
+        returned_to_an_empty_pool(&read, keys);
+    }
+}
+
 /// Under [`Form::Rerouted`], endpoint 0 receives frames carrying slot 1's keys while slot 1's owner is down.
 #[test]
 #[should_panic(expected = "a frame of the dark slot's key reached the other slot's owner")]
@@ -403,7 +424,12 @@ fn outside_probe_a_dark_slot_under_each_router() {
         return;
     }
     for keys in [2, 6] {
-        for form in [Form::Standing, Form::PlantAlone, Form::Rerouted] {
+        for form in [
+            Form::Standing,
+            Form::PlantAlone,
+            Form::PassOverAlone,
+            Form::Rerouted,
+        ] {
             let read = history(form, keys);
             let head = format!("OUTSIDE_DARK_SLOT keys={keys} form={form:?}");
             println!(
