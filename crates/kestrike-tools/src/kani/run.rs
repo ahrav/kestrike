@@ -46,13 +46,12 @@ pub fn expected_command(
             "malformed evidence: KeyError('package')".to_owned(),
         ));
     };
-    let mut head: Vec<Text> = ["cargo", "kani", "-p"].map(Text::from).into();
     let word = match package {
-        Value::String(text) => Some(text.clone()),
+        Value::String(text) => text.to_str(),
         _ => None,
     };
-    head.push(word.clone().unwrap_or_default());
-    head.extend(["--lib", "--exact"].map(Text::from));
+    let head = super::command_head(word.unwrap_or_default());
+    let mut head: Vec<Text> = head.iter().map(|word| Text::from(word.as_str())).collect();
     for name in names {
         head.push(Text::from("--harness"));
         head.push(Text::from(name.as_str()));
@@ -92,14 +91,14 @@ pub fn expected_command(
     Err(Refusal::new(
         Code::ToolFailure,
         format!(
-            "the lane ran {}..., not cargo kani -p {} --lib --exact with the batch's {} harnesses, -j N for N \
+            "the lane ran {}..., not {} with the batch's {} harnesses, -j N for N \
              of 2 or more, --output-format terse, --target-dir DIR, -Z unstable-options and --cbmc-args {}",
             texts(
                 argv.iter()
-                    .take(9)
+                    .take(super::BATCH_QUOTE)
                     .map(|argument| Text::from(argument.as_str()))
             ),
-            str_of(package),
+            super::stated_head(&str_of(package)),
             names.len(),
             expected.cbmc.join(" ")
         ),

@@ -71,6 +71,25 @@ pub const ACTIONS: [&str; 5] = ["begin", "remaining", "batch", "timeout", "compl
 /// code.
 pub const KINDS: [&str; 3] = ["argv", "txt", "exit"];
 
+pub const HEAD_WORDS: usize = 6;
+
+/// `command_head` returns the first words of each `cargo kani` command the lane runs for
+/// `package`: the library target, with each harness named exactly.
+pub fn command_head(package: &str) -> [String; HEAD_WORDS] {
+    ["cargo", "kani", "-p", package, "--lib", "--exact"].map(str::to_owned)
+}
+
+/// `stated_head` renders [`command_head`] for `package` as one line of a refusal.
+pub fn stated_head(package: &dyn std::fmt::Display) -> String {
+    format!("cargo kani -p {package} --lib --exact")
+}
+
+/// A refusal of a batch's command quotes this many of its leading words.
+pub const BATCH_QUOTE: usize = HEAD_WORDS + 3;
+
+/// A refusal of a comparison arm's command quotes this many of its leading words.
+pub const ARM_QUOTE: usize = HEAD_WORDS + 1;
+
 /// `compared` gives the CBMC version and the field-sensitivity size [`COMPARED`] records for the Kani
 /// release `kani`, or `None` for a release it does not record.
 pub fn compared(kani: &str) -> Option<(&'static str, &'static str)> {
