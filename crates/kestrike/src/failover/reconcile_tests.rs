@@ -2533,6 +2533,49 @@ fn activated() -> Shared {
     store
 }
 
+/// After the fenced End, the volume reserves its last event slot for the mark.
+#[test]
+fn a_standby_attach_behind_the_owner_s_fenced_end_keeps_the_mark_s_row() {
+    use crate::failover::attachments::InstanceId;
+    use crate::failover::records::MAX_EVENTS;
+    let gate = StandbyGate::qualified();
+    let active = record().active;
+    let store = activated();
+    bump(&store);
+    edit_volume(&store, active, |held| {
+        let mut next = ended(held, OWNER);
+        let at = next.latest(host(OWNER)).unwrap().0;
+        let entry = next.events.iter_mut().find(|event| event.seq == at);
+        entry.unwrap().instance = Some(InstanceId::new("i-0000000000000000b").unwrap());
+        while next.events.len() < MAX_EVENTS - 1 {
+            next.push(EventKind::Detach, host(77), ERA).unwrap();
+        }
+        next
+    });
+    let before = commits(&store, Key::Volume(active));
+    let recorded = reconciler(&store).record_standby(
+        &gate,
+        sid(),
+        active,
+        host(SPARE),
+        ERA,
+        &wide(),
+        &crate::failover::sim::binding(host(SPARE)),
+    );
+    assert_eq!(recorded.map(drop), Err(ReconcileError::Conflict));
+    assert_eq!(commits(&store, Key::Volume(active)), before);
+    let held = stored_volume(&store, active);
+    assert_eq!(held.events.len(), MAX_EVENTS - 1, "the mark's row stays free");
+    let closed = Attach::reserving(&held, host(OWNER), host(SPARE), &wide());
+    assert_eq!(closed, Attach::Closed);
+    assert_eq!(Attach::of(&held, host(SPARE), &wide()), Attach::Open);
+    let mut marked = held.clone();
+    marked.push(EventKind::Detach, host(OWNER), ERA).unwrap();
+    assert!(marked.deposed(host(OWNER)).is_some());
+    let reserved = crate::failover::standbys::mark_reserved(&marked, host(OWNER), host(SPARE));
+    assert!(!reserved, "the reserve ends at the mark");
+}
+
 #[test]
 fn a_page_zero_fence_whose_low_word_is_no_activated_epoch_records_no_standby() {
     let gate = StandbyGate::qualified();

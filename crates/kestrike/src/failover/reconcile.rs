@@ -1363,7 +1363,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
                 .then_some(StandbyRecorded { volume, host })
                 .ok_or(ReconcileError::Conflict);
         }
-        if Attach::of(held, host, bounds) != Attach::Open {
+        if Attach::reserving(held, tenure.value().owner, host, bounds) != Attach::Open {
             return Err(ReconcileError::Conflict);
         }
         let next = standby_successor(held, host, era, binding).ok_or(ReconcileError::Conflict)?;

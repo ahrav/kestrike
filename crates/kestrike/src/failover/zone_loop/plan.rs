@@ -1137,7 +1137,7 @@ impl<'a> Zone<'a> {
         let enrolling = |host| {
             volume.enrolled(host).is_none()
                 && reservable(volume)
-                && Closed::of(volume, host, self.bounds.bounds()).is_none()
+                && Closed::reserving(volume, record.owner, host, self.bounds.bounds()).is_none()
                 && !waited(host)
         };
         let slot = self.census.slot(record.shard).filter(|slot| {
@@ -1470,7 +1470,9 @@ impl<'a> Zone<'a> {
                     target,
                 };
                 (EnrollPhase::Enrolled, None, Some(step))
-            } else if let Some(bound) = Closed::of(volume, host, self.bounds.bounds()) {
+            } else if let Some(bound) =
+                Closed::reserving(volume, record.owner, host, self.bounds.bounds())
+            {
                 let blocker = Some(Blocker::AttachClosed);
                 return (ShardState::Closed, blocker, Work::Idle, Some(bound));
             } else if volume.live(host).is_some() {
@@ -1601,13 +1603,14 @@ impl<'a> Zone<'a> {
             .map(|view| {
                 (
                     view,
-                    Attach::of(&records.active, view.entry.host, pair_bounds),
+                    Attach::reserving(&records.active, record.owner, view.entry.host, pair_bounds),
                 )
             })
             .filter(|(_, attach)| *attach != Attach::Closed);
         let mut attachable: Vec<(&HostView, Attach)> = presized(candidates, open);
         if attachable.is_empty() {
-            let bound = first.and_then(|host| Closed::of(&records.active, host, pair_bounds));
+            let closed = |host| Closed::reserving(&records.active, record.owner, host, pair_bounds);
+            let bound = first.and_then(closed);
             return Err((ShardState::Closed, Blocker::AttachClosed, bound));
         }
         let listing = self.view.listing(record.active);
@@ -1779,7 +1782,8 @@ impl<'a> Zone<'a> {
                 let view = self.hosts.get(&slot.host);
                 !self.moving.holds(slot.host)
                     && !self.holds_device(slot.host, records)
-                    && Attach::of(&freed.active, slot.host, self.bounds.bounds()) == Attach::Open
+                    && Attach::reserving(&freed.active, record.owner, slot.host, self.bounds.bounds())
+                        == Attach::Open
                     && view.is_some_and(|view| self.opens(view, listing))
             }
             None => matches!(
