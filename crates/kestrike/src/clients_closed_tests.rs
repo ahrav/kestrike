@@ -217,7 +217,7 @@ pub(crate) fn workspace() -> Files {
 /// on a link, on an entry named `*.rs` that is no regular file, and on a
 /// file it cannot read as text.
 fn benches(root: &Path) -> Vec<(String, String)> {
-    // Whether `path` is a directory; no entry there is none.
+    // Whether `path` is a directory; an absent entry is none.
     let directory = |path: &Path| {
         let name = path.strip_prefix(root).unwrap().display();
         match fs::symlink_metadata(path) {
@@ -463,13 +463,15 @@ fn followed<'s>(
     if file.starts_with('/') {
         return Err("its FILE is absolute");
     }
-    let mut parts = file.split('/');
-    if parts.clone().any(str::is_empty) {
+    if file.split('/').any(str::is_empty) {
         return Err("its FILE holds an empty component");
     }
     // A `..` behind a name leaves a directory that no reader has examined
     // for a link, so the path's text would not name the compiler's file.
-    if parts.any(|part| !matches!(part, "." | "..")) && parts.any(|part| part == "..") {
+    let mut behind = file
+        .split('/')
+        .skip_while(|part| matches!(*part, "." | ".."));
+    if behind.any(|part| part == "..") {
         return Err("its FILE holds a `..` behind a name");
     }
     Ok((item, file))
@@ -1013,7 +1015,8 @@ fn a_binary_that_names_the_volume_writer_fails_the_listed_adapters() {
 /// A binary source whose compiled text the walk cannot resolve fails the
 /// adapter rule under an empty list, each with its own finding: a `mod`
 /// declaration with no file or with two; a followed `path` attribute whose
-/// FILE names no file the guard reads or leaves the workspace; a `path`
+/// FILE names no file the guard reads or leaves the workspace; a second
+/// followed attribute of one source, read as the first is; a `path`
 /// attribute in each form and place the walk does not follow, and with a
 /// FILE of each shape it does not, though the file it names stands in the
 /// map; an `include!` call; an unterminated string literal; and a
@@ -1037,6 +1040,11 @@ fn a_binary_source_the_walk_cannot_resolve_fails_the_adapter_rule() {
         (
             "#[path = \"absent.rs\"]\nmod row;\nfn main() {}".to_owned(),
             "mod row: its `path` names crates/kestrike-aws/src/absent.rs, which the guard does not read"
+                .to_owned(),
+        ),
+        (
+            format!("#[path = \"{ROW}\"]\nmod row;\n#[path = \"absent.rs\"]\nmod next;"),
+            "mod next: its `path` names crates/kestrike-aws/src/absent.rs, which the guard does not read"
                 .to_owned(),
         ),
         (

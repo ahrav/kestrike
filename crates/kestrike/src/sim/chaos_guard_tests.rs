@@ -21,14 +21,15 @@
 //! one. The attempt guard follows such a path in the one form that the
 //! closed-clients guard's walk follows (`clients_closed_tests`), to a file
 //! of the map that guard reads, and reads the file as it reads the
-//! crate's own. Every other path that leaves `src` is a finding: one in
-//! another form or place, one that names a file outside that map, an
-//! absolute one, and each `include!`. The catalog guard's rules read `src`
-//! alone, so the attempt guard holds each file it reaches outside `src` to
-//! no mention of `chaos`. The library does not export the macro: a module
-//! of the library could expand it from such a file, and a source of a
-//! binary cannot. The scan of the built binaries searches each for the
-//! marks.
+//! crate's own. Every other path of the non-test source that leaves `src`
+//! is a finding: one in another form or place, one that names a file
+//! outside that map, an absolute one, and each `include!`. A declaration
+//! that a build without `test` leaves out is not walked, here as inside
+//! `src`. The catalog guard's rules read `src` alone, so the attempt guard
+//! holds each file it reaches outside `src` to no mention of `chaos`. The
+//! library does not export the macro: a module of the library could expand
+//! it from such a file, and a source of a binary cannot. The scan of the
+//! built binaries searches each for the marks.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
@@ -2043,12 +2044,20 @@ fn each_attempt_fixture_fails_its_own_rule() {
         ),
         [unnamed("../../other/src/far.rs")]
     );
-    assert_eq!(
-        leaving(leaves, &[(entry, "fn act() -> bool { chaos!(GateBusy) }")]),
-        [
-            "../benches/probe/entry.rs: names `chaos` outside `src`, where the catalog guard does not read"
-        ]
-    );
+    // A mention under `cfg(test)` and a renaming import are mentions: the
+    // macro fires in a test build alone, and a rename hides the call.
+    for mention in [
+        "#[cfg(test)]\nfn act() -> bool { chaos!(GateBusy) }",
+        "use crate::sim::chaos::chaos as fault;",
+    ] {
+        assert_eq!(
+            leaving(leaves, &[(entry, mention)]),
+            [
+                "../benches/probe/entry.rs: names `chaos` outside `src`, where the catalog guard does not read"
+            ],
+            "{mention}"
+        );
+    }
     // Every other path that leaves `src` keeps its finding, though the
     // map holds the file the compiler would read.
     for (declared, finding) in [
