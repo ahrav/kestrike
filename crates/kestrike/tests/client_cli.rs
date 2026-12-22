@@ -1486,14 +1486,41 @@ fn a_check_whose_standard_output_takes_no_write_exits_one() {
 mod words {
     use super::*;
 
-    /// A scripted service in the state directory `state`: it binds the socket a served start listens at and, for each of `replies` in order, takes one connection, reads its one line and answers with the reply and a line feed. It waits a minute at the most for a connection and for a line, and fails behind that, so a word that reached no service fails its case and leaves no thread waiting. Joined, it gives the lines it read.
+    /// A scripted service and its caller's hold on [`CHILDREN`], kept from the service's start to its join where the caller did not stand inside [`alone`] already: the caller's words start at once, so the count of the accept's pauses runs only while they are free to.
+    struct Scripted {
+        lines: Option<std::thread::JoinHandle<Vec<String>>>,
+        children: Option<std::sync::MutexGuard<'static, ()>>,
+    }
+
+    impl Scripted {
+        /// The lines the service read, or its thread's panic.
+        fn join(mut self) -> std::thread::Result<Vec<String>> {
+            self.lines.take().expect("a service is joined once").join()
+        }
+    }
+
+    impl Drop for Scripted {
+        fn drop(&mut self) {
+            if self.children.take().is_some() {
+                ALONE.set(false);
+            }
+        }
+    }
+
+    /// A scripted service in the state directory `state`: it binds the socket a served start listens at and, for each of `replies` in order, takes one connection, reads its one line and answers with the reply and a line feed. What is bounded: the accept, by thirty thousand pauses of two milliseconds, and each read and write, by a minute of silence; a whole line is not. A word that reached no service so fails its case and leaves no thread waiting. Joined, it gives the lines it read.
     #[expect(
         clippy::disallowed_methods,
         reason = "the scripted service stands in for a served start of the built program, whose socket and whose thread are the host's and outside the simulation"
     )]
-    fn service(state: &Path, replies: &[&str]) -> std::thread::JoinHandle<Vec<String>> {
+    fn service(state: &Path, replies: &[&str]) -> Scripted {
         use std::io::{BufRead, Write};
         use std::os::fd::AsRawFd;
+        let children = (!ALONE.get()).then(|| {
+            CHILDREN
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        });
+        ALONE.set(true);
         // The bind goes through the open directory, so its path fits a socket address whatever the scratch root's length.
         let held = fs::File::open(state).unwrap();
         let through = Path::new("/proc/self/fd").join(held.as_raw_fd().to_string());
@@ -1501,7 +1528,7 @@ mod words {
         drop(held);
         // As a served start sets it: a word reaches no socket that its group or others can write.
         mode(&state.join("requests"), 0o600);
-        // A word that connects to nothing, or sends no whole line, fails its case here: the accept and the stream each wait a minute at the most.
+        // A word that connects to nothing fails its case here, behind the accept's pauses, and one that goes silent behind a minute.
         listener.set_nonblocking(true).unwrap();
         let accepted = move || {
             for _ in 0..30_000 {
@@ -1516,7 +1543,7 @@ mod words {
             panic!("no word connected to the scripted service");
         };
         let replies: Vec<String> = replies.iter().map(|reply| (*reply).to_owned()).collect();
-        std::thread::spawn(move || {
+        let lines = std::thread::spawn(move || {
             let mut lines = Vec::new();
             for reply in replies {
                 let stream = accepted();
@@ -1534,7 +1561,11 @@ mod words {
                     .unwrap();
             }
             lines
-        })
+        });
+        Scripted {
+            lines: Some(lines),
+            children,
+        }
     }
 
     /// The program's word with `words` for the service in `state`.

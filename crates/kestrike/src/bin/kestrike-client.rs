@@ -309,10 +309,13 @@
 //! themselves, a further `put` is refused with that same line ahead of
 //! its submit, so what a start keeps of its puts has that bound.
 //! An accept that a signal cut, or whose connection was lost ahead of it,
-//! is tried again. A listener that fails otherwise ends the service and
-//! with it the start: it stops and releases as by its stop and ends at 1,
-//! with an `end` record that keeps `ready=true` and whose `failed` reads
-//! `Service`.
+//! is tried again. A listener that fails otherwise ends the service at
+//! that error, though such an error might have passed, and with it the
+//! start: it stops as by its stop. Where that stop is proven and the
+//! `end` record is published, the start ends at 1 with a record that
+//! keeps `ready=true` and whose `failed` reads `Service`; where the
+//! port's stop stays unproven it parks, as behind any stop; and where
+//! the record's publication fails it ends at 1 with no record.
 //! `--seed` gives every key and every byte, through the content generator
 //! of `kestrike::soak`: object `n` of the fill set is the generator's
 //! number `n`, from 1, at the seed's generation; the object of a `put` is
@@ -377,7 +380,7 @@
 //!   the first that fails,
 //!   `prepared`, `put`, `get`, `sent`, `held`, `freed` or `end`. The
 //!   environment keeps up to its share of pages to the process's exit, so
-//!   a third count inside that band says the release ran and not that
+//!   a third count inside that band does not say that
 //!   every page is free: that is the count behind the exit alone, which
 //!   `check` holds to the first. A share the record does not hold as a
 //!   count of the first's page sizes fails `freed`, and none is read as a

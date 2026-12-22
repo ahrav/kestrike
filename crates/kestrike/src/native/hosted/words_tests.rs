@@ -635,10 +635,10 @@ fn a_word_s_line_reaches_the_service_over_the_socket_and_its_reply_comes_back() 
         cut.read_to_end(&mut reply).unwrap();
         assert!(reply.is_empty(), "a frame that was cut gets no reply");
         let stop = "loaded-stop --seed 7 --gets 1 --limit-ms 30000";
-        // An asker that got no reply ends the service, so the case fails at the service's return and waits for no stop that never comes.
+        // The asker ends the service once it has its answer, whatever that reads: a reply reaches it only behind the service's return, so a service that answered the loaded stop itself, or gave no reply, returns with no load and the case fails there and waits for no stop that never comes.
         let asker = scope.spawn(|| {
             let reply = asked(&state, rule(), stop, LIMIT);
-            stopped.fetch_or(reply.is_err(), Ordering::SeqCst);
+            stopped.store(true, Ordering::SeqCst);
             reply
         });
         let ended = service.join().expect("the service returns");
@@ -820,7 +820,7 @@ fn a_loaded_stop_s_reply_asks_an_admission_of_the_put_and_of_each_get() {
     }
 }
 
-/// ONE LINE EACH WAY holds a reply to the frame its reader takes: a status that grew past the frame's bytes is answered by a short line that reads `failed` with `check:frame`, so the asker gets that reason and no cut frame. Each of 320 puts has a limit of one millisecond; whatever it ends as, its fact joins the start's put fact, which then passes the frame, and the last of them, behind that, is refused with the same line. The puts go sixteen at a time, each batch read to its end inside a bound and dropped ahead of the next, so the case holds sixteen streams at the most.
+/// ONE LINE EACH WAY holds a reply to the frame its reader takes: a status that grew past the frame's bytes is answered by a short line that reads `failed` with `check:frame`, so the asker gets that reason and no cut frame. Each of 320 puts has a limit of one millisecond. A put that is answered while the fact still fits a frame joins the start's put fact, whatever it ends as; once the fact fills a frame by itself, each further put, the last among them, is refused with the same line and joins nothing. The puts go sixteen at a time, each batch read to its end inside a bound and dropped ahead of the next, so the case holds sixteen streams at the most.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"

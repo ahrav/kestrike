@@ -691,7 +691,7 @@ fn graded(
     let read = |count: &str| count_of(count).flatten();
     let held =
         (read(second).zip(read(first))).is_some_and(|(second, first)| lower(&second, &first));
-    // The environment keeps its share of pages to the process's exit, so the third count, read in the process behind the release, stands between the first less that share and the first at each page size. The share is the end record's own. A share or a third that is no count of exactly the first's page sizes fails the grade, as a share above the first does: none is taken as zero.
+    // The environment keeps up to its share of pages until its process exits, so the third count, read in the process behind the release, stands between the first less that share and the first at each page size. The share is the end record's own. A share or a third that is no count of exactly the first's page sizes fails the grade, as a share above the first does: none is taken as zero.
     let level = (read(first).zip(read(count("share"))))
         .and_then(|(first, share)| less(&first, &share).map(|level| (first, level)));
     let freed = level
@@ -861,13 +861,13 @@ pub(crate) enum Served {
     Stopped,
     /// A loaded stop asked for the stop: its requests, and the connection that awaits their reply.
     Loaded(Loaded, UnixStream),
-    /// The listener's accept failed with an error that the next accept does not clear.
+    /// The listener's accept failed with an error the service does not try again.
     Failed(std::io::Error),
 }
 
 /// ONE LINE EACH WAY: answers the requests that reach `listener` through `handle`, one connection at a time on the calling thread. It ends as [`Served::Stopped`] once `stopped` reads true between two connections, and as [`Served::Loaded`] once that word asked for the stop. A step runs to its end ahead of the next read of `stopped`, so a stop waits for the step under way, no longer than that step's limit, and a stop that came while a frame arrived is taken ahead of that frame's step. A connection that sends no whole frame within [`TOLD`] of its accept gets no reply, however its bytes arrive, words the step's reader refuses get the code `check:words`, a step whose asker closed its end ahead of it is not run, and a reply that passes the frame is answered by the code `check:frame`.
 ///
-/// An accept with no connection waiting is tried again behind one turn, and one that a signal cut or whose connection was lost ahead of it is tried again at once, each behind a read of `stopped`. Any other error of the accept is the listener's own, which the next accept would meet again: the service ends as [`Served::Failed`] with it and asks for no further accept, so a start whose listener failed does not stay ready while every word times out.
+/// An accept with no connection waiting is tried again behind one turn, and one that a signal cut or whose connection was lost ahead of it is tried again at once, each behind a read of `stopped`. Any other error of the accept ends the service as [`Served::Failed`] with it, at its first occurrence and with no further accept. Such an error may pass, as a shortage of descriptors does once one comes free, but nothing bounds how long it lasts, and a start that went on trying would stay ready while every word times out.
 pub(crate) fn served(
     listener: &UnixListener,
     handle: &Handle,
