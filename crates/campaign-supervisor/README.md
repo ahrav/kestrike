@@ -1293,7 +1293,11 @@ each earlier read must stand: its name gives the same file, or stays
 vacant where intake found none. A change ends the run with exit 4 with
 nothing counted, staged or removed, and the next start files the set
 that stands. A rerun's verdict reads the rerun's claim and bundle under
-the same rule. The cleanup of a filed failure removes a second hard link
+the same rule, whatever key the rerun gave. A rerun's process starts in
+the staged directory, so once it has ended intake reads the staged
+input, bundle and claim again: a file whose bytes differ from the ones
+intake staged, and a file at a name intake left vacant, end the run with
+exit 4 with no verdict stored and nothing published. The cleanup of a filed failure removes a second hard link
 of a file it removes from the artifact directory.
 
 `findings.jsonl` is a regular file with one link. A FIFO, a symlink or a
@@ -1302,7 +1306,9 @@ entry as it is, and so does a last record without its newline that
 passes 16 MiB. A publication trims and appends through one open of the
 list, and ends the run with exit 4 where the name gives another file
 behind its append. A start's repair trims, reads and appends through one
-such open, and the control's judgment reads through one. Where a
+such open, and the control's judgment reads through one. A publication
+renames `failures/ID.tmp` only while that name gives the directory intake
+staged. Where a
 publication ends with another entry at `failures/ID` than the directory
 intake staged, each later failure of that key in the run ends its
 intake with exit 4, with its files kept and no repeat counted.

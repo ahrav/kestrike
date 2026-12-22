@@ -889,10 +889,10 @@ fn published(
 ) -> (bool, Result<String, Error>) {
     let id = id(key);
     let renamed = || {
+        let stage = format!("{id}.tmp");
+        standing_under(base, "failures", &stage, staged)?;
         let failures = entered(base, OsStr::new("failures"))?;
-        failures
-            .moved(&entry(&format!("{id}.tmp")), &entry(&id))
-            .map_err(held)?;
+        failures.moved(&entry(&stage), &entry(&id)).map_err(held)?;
         if !failures.holds(OsStr::new(&id), staged).map_err(held)? {
             return Err(Error::Held(format!(
                 "failures/{id} gives another entry than the directory intake staged"
@@ -915,6 +915,18 @@ struct First<'a> {
     key: &'a str,
     claimed: bool,
     bundle: Option<Digest>,
+}
+
+fn unchanged(staged: &HeldDir, written: &[(&str, Option<Digest>)]) -> Result<(), Error> {
+    for (name, digest) in written {
+        let standing = artifact(staged, OsStr::new(name))?;
+        if standing.map(|(bytes, _)| Digest::of(&bytes)) != *digest {
+            return Err(Error::Held(format!(
+                "the staged file {name} changed during its rerun"
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// A key's staged directory and the names that reach it.
@@ -1212,6 +1224,7 @@ impl Session<'_> {
             .map_err(held)?;
         staged.make_dir(&entry("rerun")).map_err(held)?;
         let claim = found.claim.take();
+        let mut written = Vec::new();
         for (bytes, name) in [
             (found.bytes.as_deref(), "input"),
             (bundle.as_deref(), "bundle"),
@@ -1220,6 +1233,7 @@ impl Session<'_> {
             if let Some(bytes) = bytes {
                 staged.replace(&entry(name), bytes).map_err(held)?;
             }
+            written.push((name, bytes.map(Digest::of)));
         }
         let first = First {
             key: &found.key,
@@ -1236,6 +1250,7 @@ impl Session<'_> {
                     at: &at,
                 };
                 let rerun = self.rerun(failure.target, &stage, &first, pen, slot)?;
+                unchanged(&staged, &written)?;
                 staged.sync_filesystem().map_err(held)?;
                 rerun
             }
@@ -1304,16 +1319,16 @@ impl Session<'_> {
         let artifacts = entered(staged, OsStr::new("rerun"))?;
         let mut again = evidence(&artifacts, ended.killed.is_some(), ended.out_of_memory)?;
         let unclaimed = again.claim.take().is_none();
-        if !first.claimed || again.key != first.key {
-            let reproduced = !first.claimed && unclaimed;
-            return Ok(if reproduced { "reproduced" } else { "diverged" });
-        }
-        let second = again.bundle(&artifacts)?.map(|bytes| semantic(&bytes));
-        again.standing(&artifacts)?;
-        let same = match (first.bundle, second) {
-            (Some(first), Some(second)) => first == second,
-            _ => true,
+        let same = if !first.claimed || again.key != first.key {
+            !first.claimed && unclaimed
+        } else {
+            let second = again.bundle(&artifacts)?.map(|bytes| semantic(&bytes));
+            match (first.bundle, second) {
+                (Some(first), Some(second)) => first == second,
+                _ => true,
+            }
         };
+        again.standing(&artifacts)?;
         Ok(if same { "reproduced" } else { "diverged" })
     }
 
