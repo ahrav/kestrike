@@ -436,6 +436,7 @@ fn a_bring_up_that_ended_elsewhere_than_the_hold_at_its_tenure_drops_nothing() {
         let exits = [
             Exit::Stopped,
             Exit::Rerun(Rerun::Unwound),
+            Exit::Rerun(Rerun::Metadata),
             Exit::Held { recovery: later },
             Exit::Deposed,
             Exit::Retire(target),

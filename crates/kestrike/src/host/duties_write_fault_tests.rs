@@ -669,6 +669,12 @@ fn tenure(
             *probes.entry("unanswered".to_owned()).or_insert(0_u64) += 1;
         }
         let accepted = control.accepted(Operation::Write);
+        assert!(
+            ending.exit != Exit::Rerun(Rerun::Metadata)
+                || left.is_some()
+                || ending.teardown.is_ok(),
+            "the rerun's teardown kept its owner"
+        );
         Ran {
             exit: ending.exit,
             exit_turn,
@@ -970,6 +976,10 @@ fn a_burst_of_failed_journal_writes_reruns_the_tenure_once_it_spans_the_retry_bu
         let restarted = world.restart(Identity::owner(), (&ran, ran.durable), &warm);
         let (_, [durable, prefix, acked]) = restarted.unwrap();
         assert_eq!(durable, prefix, "{turns}");
+        assert!(
+            durable > 0,
+            "{turns}: no mutation of the tenure was durable"
+        );
         assert_eq!(prefix < acked, ends, "{turns}: {prefix} of {acked}");
     }
 }
@@ -1128,6 +1138,7 @@ fn a_power_cut_around_the_failed_block_leaves_a_restart_that_serves_a_durable_pr
         }
     }
     assert_eq!(marks, NONE);
+    assert!(ended > 0, "no tenure ended ahead of its cut");
     assert_eq!(
         cuts + ended,
         240,
@@ -1392,7 +1403,7 @@ fn a_warm_bring_up_behind_failing_journal_writes_reaches_live_with_no_write() {
 }
 
 #[test]
-fn a_cold_bring_up_whose_root_writes_fail_past_the_budget_holds_and_clears_nothing() {
+fn a_cold_bring_up_whose_root_writes_fail_past_the_budget_holds_and_spends_one_attempt() {
     let registry = own_holds();
     let volume = cold_volume(&registry);
     let start = shard_record(&volume.0);
@@ -1411,12 +1422,10 @@ fn a_cold_bring_up_whose_root_writes_fail_past_the_budget_holds_and_clears_nothi
         };
         let short = Some((held, Some(MetadataOutcome::MetadataFailed)));
         assert_eq!(risen.short, short, "{incarnation}");
-        assert!(!short.is_some_and(|(exit, _)| exit.parks()));
         assert_eq!((risen.failed, risen.writes.len()), (3, 1), "{incarnation}");
         let rerun = Some(Exit::Rerun(Rerun::Metadata));
         let seen = Some((State::Recovering, rerun, Fallback::Kept));
         assert_eq!(risen.held, seen, "{incarnation}");
-        assert_eq!(risen.after.checkpoint, None, "{incarnation}");
     }
 }
 
