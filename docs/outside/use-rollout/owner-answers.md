@@ -54,6 +54,41 @@ in `crates/kestrike/src/failover/rollout_tests/copies.rs`. The gate cannot tell 
 still in transit, and neither can a reader of the reports. RB-emergency-stop says so for its own wait
 (`RB-emergency-stop.md:261-264`).
 
+### The three answers that strand an unreleased action, from the on-call person's side
+
+The transport accepted the copy and the owner refused it. Cases:
+`a_copy_its_owner_refused_under_a_roll_verifies_by_the_roll_s_restart_or_strands_its_action` and
+`an_owner_that_reads_recovering_holds_the_delivery_and_shows_the_wave_as_waiting`.
+
+| | `Busy`, a roll ran | `NotServing` | `LowSequence` |
+| --- | --- | --- | --- |
+| How it comes about | the owner's roll started between its last report and the copy's arrival. A report that shows the roll withholds the copy (`busy`) | the tenure left `Serving` between its last report and the arrival. A report that shows it withholds the copy (`owner-not-serving`) | the tenure has seen a higher sequence: a loop opened at or below an earlier loop's start second, or a request sealed later arrived first |
+| What the owner's report shows | `roll_active` while the roll runs; no exit for the operation | the entry's serving state; no exit for the operation | nothing |
+| What ends it without a person | the roll's restart onto the target build releases the action. Onto another build the record has moved and the action stays unverified | the tenure ends and its successor's report on the target build releases the action; a tenure that serves again does not | nothing |
+| `status.json` ahead of the bound | `Verifying` with `host-cap`, as a wave that waits for evidence | the same | the same |
+| The gate's own verdict on a new copy | deliverable, once the roll has resumed in place | deliverable, once the entry reads serving | deliverable |
+| Sent again | no: the first delivery was accepted | no | no |
+
+From the tick the copy left to the progress bound, nothing pages and the hold alarm does not run: the gate reads
+`Verifying`. At the bound it reads `Halted` with `progress-unverified`, and `wave-halted` pages. The person then
+reads, in the text's order:
+
+- the alarm's row in RB-route-deploy, 265 words into that file and 233 words long;
+- RB-wave step 5, 667 words to the end of its clause on `progress-unverified`. The clause gives reads for a
+  delivery the gate withheld: the reports and the attachment listings, and the standing moves. None of them
+  shows a refused copy;
+- step 6, 282 words to the end of its precondition, which asks that the action reads verified or was
+  abandoned. The gate accepts a `Resume` all the same and latches the halt again on that tick;
+- step 7, 863 words to "Where no proof holds, do not abandon: escalate". None of its four proofs fits a live
+  owner at the action's tenure whose entry shows no exit.
+
+So 1,812 words of RB-wave lead to the escalation, and no reading on the way tells a refused copy from a copy
+in transit or one that never left. Meanwhile a `Rollback` of another release id is refused `busy`. The action is
+one copy away from running: a copy under a later sequence would be accepted
+(`a_busy_refusal_raises_the_mark_and_the_mark_never_lowers`, `a_sequence_at_or_below_the_high_water_mark_refuses`).
+The module text of the deploy phase names the act the runbook has no proof for: "`Abandon` ends an action whose
+copy reached no owner" (`deploy.rs:14-16`).
+
 ## Behind each answer, for an action the gate has abandoned
 
 The gate accepts an `Abandon` of an unreleased action on any tick, under a current authorization as well, and
@@ -206,6 +241,9 @@ New, in `crates/kestrike/src/failover/rollout_tests/copies.rs`, run with
 - `an_unreleased_restart_whose_owner_shows_no_exit_halts_at_the_bound_and_a_resume_latches_again`
 - `an_abandoned_handoff_that_its_owner_then_runs_counts_from_the_tick_that_reads_its_exit`
 - `the_spacing_counts_from_the_abandoned_row_s_admission_and_holds_no_time_of_the_copy_s_restart`
+- `an_exit_no_action_stands_behind_counts_a_host_and_a_transfer_while_it_reads_received`
+- `a_copy_its_owner_refused_under_a_roll_verifies_by_the_roll_s_restart_or_strands_its_action`
+- `an_owner_that_reads_recovering_holds_the_delivery_and_shows_the_wave_as_waiting`
 - `a_successor_takes_no_word_of_an_abandoned_restart_and_admits_it_again_under_its_id`
 
 New, in `crates/kestrike/src/host/duties_transfer_tests.rs`, run with
@@ -217,6 +255,8 @@ New, in `crates/kestrike/src/host/duties_transfer_tests.rs`, run with
 - `a_short_restart_beside_a_running_exit_or_roll_binds_busy_and_leaves_no_mark`
 - `a_short_restart_drains_when_its_first_view_reads_the_receipt_s_instant_and_a_transfer_to_the_owner_does_not`
 - `a_short_restart_spends_a_request_sealed_ahead_of_it_and_none_sealed_behind`
+- `a_short_transfer_to_the_owner_spends_each_earlier_copy_and_binds_busy_beside_a_running_exit`
+- `a_short_transfer_to_the_owner_meets_a_roll_a_resume_and_a_wanted_request_as_the_short_restart_does`
 
 Existing, run at the base and cited:
 

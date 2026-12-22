@@ -411,3 +411,69 @@ fn an_exit_no_action_stands_behind_counts_a_host_and_a_transfer_while_it_reads_r
     step(&mut gate, &mut world, Vec::new());
     assert_eq!(flying(&gate, &mut world), (vec![5], 0));
 }
+
+#[test]
+fn a_copy_its_owner_refused_under_a_roll_verifies_by_the_roll_s_restart_or_strands_its_action() {
+    let waiting = (State::Verifying, Some(Reason::HostCap));
+    let (mut gate, mut world, action) = wave_to(2, 2);
+    world.entry(2).roll_active = Some(true);
+    let rolling = step(&mut gate, &mut world, Vec::new());
+    assert_eq!((rolling.state, rolling.reason), waiting);
+    let observation = world.observation();
+    assert_eq!(gate.deliverable(action.id, &observation), Err(Reason::Busy));
+
+    let (mut onto_target, mut target_world) = (gate.clone(), world.clone());
+    restarted(&mut target_world, &action, NEW);
+    target_world.entry(2).roll_active = None;
+    let released = step(&mut onto_target, &mut target_world, Vec::new());
+    assert_eq!(
+        admitted_pairs(&released),
+        [(5, 6)],
+        "the roll's restart onto the target build releases the restart whose copy the owner refused"
+    );
+
+    let (mut onto_old, mut old_world) = (gate.clone(), world.clone());
+    restarted(&mut old_world, &action, OLD);
+    old_world.entry(2).roll_active = None;
+    step(&mut onto_old, &mut old_world, Vec::new());
+    let observation = old_world.observation();
+    assert_eq!(
+        onto_old.deliverable(action.id, &observation),
+        Err(Reason::Moved)
+    );
+    assert!(onto_old.unreleased().any(|held| held.id == action.id));
+
+    world.entry(2).roll_active = None;
+    let resumed = step(&mut gate, &mut world, Vec::new());
+    assert_eq!((resumed.state, resumed.reason), waiting);
+    let observation = world.observation();
+    assert_eq!(
+        gate.deliverable(action.id, &observation),
+        Ok(()),
+        "the roll resumed in place, and the gate judges a copy deliverable"
+    );
+    halted_past_the_bound(&mut gate, &mut world, &action);
+    let back = step(&mut gate, &mut world, vec![rollback(2)]);
+    assert_eq!(back.decisions, [Decision::Refused(Reason::Busy)]);
+}
+
+#[test]
+fn an_owner_that_reads_recovering_holds_the_delivery_and_shows_the_wave_as_waiting() {
+    let (mut gate, mut world, action) = wave_to(2, 2);
+    world.entry(2).serving = Some(Serving::Recovering);
+    let recovering = step(&mut gate, &mut world, Vec::new());
+    assert_eq!(
+        (recovering.state, recovering.reason, recovering.hold_alarm),
+        (State::Verifying, Some(Reason::HostCap), false)
+    );
+    let observation = world.observation();
+    assert_eq!(
+        gate.deliverable(action.id, &observation),
+        Err(Reason::OwnerNotServing)
+    );
+    world.entry(2).serving = Some(Serving::Serving);
+    step(&mut gate, &mut world, Vec::new());
+    let observation = world.observation();
+    assert_eq!(gate.deliverable(action.id, &observation), Ok(()));
+    halted_past_the_bound(&mut gate, &mut world, &action);
+}
