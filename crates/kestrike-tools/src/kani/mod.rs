@@ -81,7 +81,7 @@ pub fn command_head(package: &str) -> [String; HEAD_WORDS] {
 
 /// `stated_head` renders [`command_head`] for `package` as one line of a refusal.
 pub fn stated_head(package: &dyn std::fmt::Display) -> String {
-    format!("cargo kani -p {package} --lib --exact")
+    command_head(&package.to_string()).join(" ")
 }
 
 /// A refusal of a batch's command quotes this many of its leading words.

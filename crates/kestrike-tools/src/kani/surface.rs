@@ -343,16 +343,21 @@ fn on_stack<T: Send>(work: impl FnOnce() -> T + Send) -> std::io::Result<T> {
 
 /// `parsed_manifest` refuses as unparsed a text that opens with U+FEFF and an integer with a radix
 /// prefix and an empty digit text, both of which [`DeTable::parse`] returns as parsed.
-fn parsed_manifest(text: &str, name: &Text) -> Result<(), Error> {
+fn syntax<'t>(text: &'t str, name: &dyn std::fmt::Display) -> Result<Spanned<DeTable<'t>>, Error> {
     let unparsed = |error: &str| tool_failure(format!("{name} does not parse: {error}"));
     if text.starts_with('\u{feff}') {
         return Err(unparsed("a byte order mark opens the document"));
     }
     let document = DeTable::parse(text).map_err(|error| unparsed(error.message()))?;
-    let parsed = document.get_ref();
-    if parsed.values().any(|value| digitless(value.get_ref())) {
+    if (document.get_ref().values()).any(|value| digitless(value.get_ref())) {
         return Err(unparsed("an integer has no digit after its radix prefix"));
     }
+    Ok(document)
+}
+
+fn parsed_manifest(text: &str, name: &Text) -> Result<(), Error> {
+    let document = syntax(text, name)?;
+    let parsed = document.get_ref();
     for keys in KANI_TABLES {
         if nested(parsed, keys).is_some() {
             return Err(tool_failure(format!(
@@ -479,7 +484,9 @@ fn kani_dependency<'i>(parsed: &DeTable<'i>) -> Option<String> {
 /// build takes from outside them stands in neither until it is named there.
 ///
 /// The lane lists and runs the harnesses of the package's library target alone, so the check
-/// rejects a `kani::` path in a declared source that [`in_library`] places outside that target.
+/// rejects a `kani::` path in a declared source outside that target's default layout. The path
+/// rule reads the package's manifest and the source's path. A file under `src` that meets the
+/// target-layout conditions passes the rule, whether or not a module of the library declares it.
 ///
 /// # Errors
 ///
@@ -535,11 +542,16 @@ pub(crate) fn check_surface_in(
             )));
         }
         let text = code_text(&raw, relative).map_err(|error| tool_failure(error.to_string()))?;
-        let library = || match roots.get() {
-            Some(roots) => Ok(in_library(relative, roots)),
-            None => {
-                let read = target_roots(top)?;
-                Ok(in_library(relative, roots.get_or_init(|| read)))
+        let library = || {
+            if !in_library(relative, &[]) {
+                return Ok(false);
+            }
+            match roots.get() {
+                Some(roots) => Ok(in_library(relative, roots)),
+                None => {
+                    let read = target_roots(top)?;
+                    Ok(in_library(relative, roots.get_or_init(|| read)))
+                }
             }
         };
         check_spellings(&source, &text, declared.contains(&path), &library)?;
@@ -558,8 +570,7 @@ fn target_roots(top: &Path) -> Result<Vec<PathBuf>, Error> {
     let name = MANIFESTS[1];
     let text = utf8_text(&top.join(name)).map_err(unreadable)?;
     on_stack(|| {
-        let document = DeTable::parse(&text)
-            .map_err(|error| tool_failure(format!("{name} does not parse: {}", error.message())))?;
+        let document = syntax(&text, &name)?;
         let mut roots = Vec::new();
         for kind in ["bin", "test", "example", "bench"] {
             let Some(DeValue::Array(targets)) = document.get_ref().get(kind).map(Spanned::get_ref)
@@ -570,7 +581,19 @@ fn target_roots(top: &Path) -> Result<Vec<PathBuf>, Error> {
                 if let DeValue::Table(target) = target.get_ref()
                     && let Some(DeValue::String(path)) = target.get("path").map(Spanned::get_ref)
                 {
-                    roots.push(folded(&Path::new(COMPILED[0]).join(path.as_ref())));
+                    let root = folded(&Path::new(COMPILED[0]).join(path.as_ref()));
+                    let named = match target.get("name").map(Spanned::get_ref) {
+                        Some(DeValue::String(named)) => Text::from(named.as_ref()).repr(),
+                        _ => "with no name".to_owned(),
+                    };
+                    roots.push(root.ok_or_else(|| {
+                        tool_failure(format!(
+                            "{name} gives the {kind} target {named} the path {}, which is \
+                             absolute or climbs above the checkout, so the library rule cannot \
+                             place its root",
+                            Text::from(path.as_ref()).repr()
+                        ))
+                    })?);
                 }
             }
         }
@@ -581,28 +604,28 @@ fn target_roots(top: &Path) -> Result<Vec<PathBuf>, Error> {
 
 /// `folded` returns `path` with each `.` component dropped and each `..` component taken with the
 /// component before it.
-fn folded(path: &Path) -> PathBuf {
+fn folded(path: &Path) -> Option<PathBuf> {
     let mut folded = PathBuf::new();
     for component in path.components() {
         match component {
             std::path::Component::CurDir => {}
-            std::path::Component::ParentDir => {
-                folded.pop();
-            }
-            other => folded.push(other),
+            std::path::Component::ParentDir if folded.pop() => {}
+            std::path::Component::Normal(name) => folded.push(name),
+            _ => return None,
         }
     }
-    folded
+    Some(folded)
 }
 
 /// `in_library` is true for a source of the package's library target, judged by its path
 /// `relative` to the checkout's top: a file under the package's `src` directory that stands
 /// outside `src/bin`, is not `src/main.rs` and is none of `roots`, the root files of the
-/// package's other targets. The library's module tree and the test targets that include it
-/// share every other file under `src`.
+/// package's other targets. A true result establishes path eligibility alone.
 fn in_library(relative: &Path, roots: &[PathBuf]) -> bool {
     let source = Path::new(COMPILED[0]).join("src");
-    let relative = folded(relative);
+    let Some(relative) = folded(relative) else {
+        return false;
+    };
     relative.starts_with(&source)
         && !relative.starts_with(source.join("bin"))
         && relative != source.join("main.rs")

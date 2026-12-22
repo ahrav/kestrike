@@ -224,15 +224,8 @@ fn redigested(blobs: &mut HashMap<String, (Content, Option<String>)>) {
     assert_eq!(
         changed_digests(blobs),
         mapped,
-        "a blob that holds the digest of a changed blob is itself digested by a blob"
+        "one pass over the digests leaves the map of changed digests as the pass found it"
     );
-}
-
-fn blob(name: &str) -> Checked<(&'static Content, bool)> {
-    let (content, changed) = BLOBS
-        .get(name)
-        .ok_or_else(|| format!("the document holds no blob {name}"))?;
-    Ok((content, *changed))
 }
 
 /// `Places` supplies the values of the marks `{base}`, `{top}` and `{revision}` in one case's
@@ -255,8 +248,10 @@ impl Places {
     }
 
     fn blob(&self, name: &str) -> Checked<&'static Content> {
-        let (content, changed) = blob(name)?;
-        if changed {
+        let (content, changed) = BLOBS
+            .get(name)
+            .ok_or_else(|| format!("the document holds no blob {name}"))?;
+        if *changed {
             self.library.set(true);
         }
         Ok(content)
