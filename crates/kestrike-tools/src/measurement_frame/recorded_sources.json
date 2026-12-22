@@ -6,7 +6,7 @@
   "machine": "aarch64",
   "libc": "glibc 2.34",
   "program_sha256": "f556eea729baebd47292a10326f1dead57704f5474a8c941f6d132fb2b69397e",
-  "reworked": "The asks were recorded from the older script at the commit named here. Since then 29 asks of what a Python file declares were retired, with the member `declared` that held the replies of the script's Python child, and 3 asks on a Python path were given the sentence with which the tool refuses such a path, written by hand."
+  "reworked": "The asks were recorded from the older script at the commit named here. Since then the asks of what a Python file declares were retired, with the member `declared` that held the replies of the script's Python child. The asks on tests/probe.py and on pipe.py hold the sentence with which the tool refuses a Python path, written by hand. The ask on test-tool.py was respelled onto test-tool.rs `pub fn real`, a file of the same base name in the ask's tree, and holds the script's sentence for a producer in test code. Two sentences read as the tool words them in the asks that hold them: a symbol that its source does not declare is refused `outside test items` where the script wrote `outside docstrings and test items`, and a source that is no Rust file is refused as `is no Rust file, and this check reads Rust sources alone` where the script wrote `is neither Rust nor Python, the sources this check reads`."
  },
  "cases": [
   {
