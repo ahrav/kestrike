@@ -257,8 +257,8 @@
 //! character devices. So nothing may start on the volume, or set its
 //! block size, while a bind of it runs.
 //!
-//! A bind or a release that refuses prints the refusal's code as its line,
-//! with what the code carries:
+//! A bind or a release that refuses prints its refusal as its line: one of
+//! the codes below with what it carries.
 //!
 //! - `Lock`: another holder has the owner lock of the state directory or
 //!   the lock of a device the request names or the record holds, or a
@@ -274,14 +274,18 @@
 //!   peers than a record holds.
 //! - `Wc`: the running kernel or the VFIO modules fail the manifest, at a
 //!   release the manifest the record holds.
-//! - `Identity`: the volume's controller is not found or is found twice,
-//!   contradicts the stated kind or serial, is in use, or has a check with
-//!   no answer. The line prints the cause, and the paragraphs above state
-//!   the causes of a reading of the processes.
+//! - `identity: <cause>`: the volume's controller is not found
+//!   (`not-found`) or is found twice (`duplicate`), contradicts the stated
+//!   kind or serial, is in use (`in-use device=<name>`), or has a check
+//!   with no answer (`unverifiable what=<label>`); the paragraphs above
+//!   state the labels of a reading of the processes. An open file that the
+//!   kernel counts and the readings did not show prints
+//!   `Identity(OpenFile("<namespace>"))` with a sentence behind it.
 //! - `Eni`: the ENI fails its checks, under the codes of the next list.
-//! - `Changed`: the device is off its kernel driver, its identity, driver
-//!   or override changed between the bind's two checks, or a release finds
-//!   it on a driver it may not unbind it from.
+//! - `Changed`: the device is off its kernel driver; its identity, driver
+//!   or override, or the ENI's network state, changed between the bind's
+//!   two checks; or a release finds it on a driver it may not unbind it
+//!   from.
 //! - `Posture`: `vfio-pci` is not loaded; a host with a guest IOMMU has
 //!   VFIO's no-IOMMU mode on; a host with none has that mode off, or the
 //!   bind lacks `--allow-no-iommu`; or what shows these cannot be read.
@@ -304,8 +308,9 @@
 //! - `Unrestored`: a bind failed with the first error printed, the restore
 //!   of the devices it had moved failed with the second, and the record
 //!   stays for a release.
-//! - A line `<step> failed` or `<step> did not take effect` names a driver
-//!   step, with the device's state behind it.
+//! - A line `<step> failed` or `<step> did not take effect` names the step:
+//!   a driver write, `mappings` for the record or `network` for the ENI's
+//!   network state, with the device's state behind it.
 //!
 //! The codes inside `Eni`:
 //!
@@ -320,7 +325,8 @@
 //! - `Attribute`: the metadata or device attribute printed is missing or
 //!   malformed, or the MAC is not the device's permanent one. As
 //!   `local-ipv4s`: the ENI holds another count of private IPv4 addresses
-//!   than one, or one outside its subnet.
+//!   than one, its address lies outside its subnet, or the device does not
+//!   hold it.
 //! - `NotEna`: the device is not on the `ena` driver, or its PCI ID is not
 //!   one the pinned driver supports.
 //! - `Management`: the device carries the main table's IPv4 default route
@@ -328,7 +334,7 @@
 //! - `Unverifiable`: the device's network state, or a listing the bind
 //!   reads it from, cannot be read or lies outside what a release
 //!   restores, under the word printed, as `routes`, `rules`, `text` and
-//!   `tables` below.
+//!   `tables` in this text.
 //! - `NextHop`: the next hop toward a peer, at the address printed, stayed
 //!   unresolved through every round of the bind's solicits.
 //! - `Neighbor`: the kernel's neighbor entry of that next hop is one the
@@ -565,7 +571,7 @@ fn usage(message: &str) -> ExitCode {
 const SOURCE: &[u8] = include_bytes!("kestrike-bind.rs");
 
 /// The head comment's bytes: the leading lines of this file that `//!` opens. `--help` prints them, so the help
-/// is the comment the build read, and the tool holds no second text of what it takes, checks and refuses.
+/// is the comment the build read.
 static HELP: [u8; head(SOURCE)] = {
     let mut help = [0; head(SOURCE)];
     let mut at = 0;
@@ -739,17 +745,6 @@ fn written(stream: impl std::os::fd::AsFd, text: &str) {
     }
 }
 
-/// The path the option `name` was given as `value`. An empty value names no file and no directory, as the
-/// expansion of an unset shell variable gives one, and is a usage fault of that option.
-fn path(name: &str, value: OsString) -> Result<PathBuf, ExitCode> {
-    if value.is_empty() {
-        return Err(usage(&format!(
-            "{name} needs a path, and the value given is empty"
-        )));
-    }
-    Ok(PathBuf::from(value))
-}
-
 fn arguments(mut args: impl Iterator<Item = OsString>) -> Result<Arguments, ExitCode> {
     let (mut volume, mut eni, mut manifest) = (None, None, None::<PathBuf>);
     let (mut kind, mut serial) = (None::<DeviceKind>, None::<String>);
@@ -810,13 +805,11 @@ fn arguments(mut args: impl Iterator<Item = OsString>) -> Result<Arguments, Exit
             }),
             "--wc-manifest" => once(manifest.is_some())
                 .and_then(|()| value())
-                .and_then(|v| path(name, v))
-                .map(|v| manifest = Some(v)),
+                .map(|v| manifest = Some(v.into())),
             "--state-dir" => once(state_dir.is_some())
                 .and_then(|()| value())
-                .and_then(|v| path(name, v))
-                .map(|v| state_dir = Some(v)),
-            "--other-state-dir" => value().and_then(|v| path(name, v)).map(|v| others.push(v)),
+                .map(|v| state_dir = Some(v.into())),
+            "--other-state-dir" => value().map(|v| others.push(PathBuf::from(v))),
             "--release" => {
                 release = true;
                 Ok(())
@@ -828,6 +821,19 @@ fn arguments(mut args: impl Iterator<Item = OsString>) -> Result<Arguments, Exit
             other => Err(usage(&format!("unknown argument {other}"))),
         };
         parsed?;
+    }
+    // An empty value names no file and no directory, as the expansion of an unset shell variable gives one:
+    // it is a usage fault of the option that takes the path.
+    let unnamed = |path: &PathBuf| path.as_os_str().is_empty();
+    let paths = [
+        ("--wc-manifest", manifest.as_ref().is_some_and(unnamed)),
+        ("--state-dir", state_dir.as_ref().is_some_and(unnamed)),
+        ("--other-state-dir", others.iter().any(unnamed)),
+    ];
+    if let Some((name, _)) = paths.iter().find(|(_, unnamed)| *unnamed) {
+        return Err(usage(&format!(
+            "{name} needs a path, and the value given is empty"
+        )));
     }
     let state_dir = state_dir.unwrap_or_else(|| PathBuf::from("/run/kestrike"));
     let binding = volume.is_some() || eni.is_some();
@@ -1030,6 +1036,32 @@ mod tests {
     use super::*;
 
     const VOLUME: &str = "vol-0123456789abcdef0";
+
+    /// A path counts as absent only where no entry stands at its last name: a missing name and a name under a
+    /// missing directory. A directory, a file and a symbolic link to nothing each stand there, and so does a
+    /// name under a file, whose lookup fails for another cause than a missing entry. A test that follows the
+    /// link, or takes every failed lookup for absence, fails here.
+    #[test]
+    fn only_a_missing_entry_counts_as_an_absent_state_directory() {
+        let dir = std::env::temp_dir().join(format!("kestrike-bind-absent-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("premise: a scratch directory");
+        let file = dir.join("file");
+        std::fs::write(&file, "").unwrap();
+        let dangling = dir.join("dangling");
+        std::os::unix::fs::symlink(dir.join("nothing"), &dangling).unwrap();
+        let cases = [
+            (dir.join("missing"), true),
+            (dir.join("missing").join("below"), true),
+            (dir.clone(), false),
+            (file.clone(), false),
+            (dangling, false),
+            (file.join("below"), false),
+        ];
+        for (path, expected) in cases {
+            assert_eq!(absent(&path), expected, "{}", path.display());
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn the_parsed_request_carries_the_stated_kind_and_serial() {

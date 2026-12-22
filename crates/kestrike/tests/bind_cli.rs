@@ -33,8 +33,9 @@ fn bind(args: &[&OsStr]) -> Output {
 }
 
 /// `--release` accepts `--other-state-dir`: the request passes argument
-/// validation and stops at a later check, the privilege check or the state
-/// directory's trust check, with status 1 rather than usage status 2.
+/// validation and stops at a later check with status 1 rather than usage
+/// status 2: the privilege check, or behind it the release's check that its
+/// state directory, which this case leaves absent, exists.
 #[test]
 fn release_accepts_other_owners_state_directories() {
     let dir = scratch("release-others");
@@ -314,7 +315,7 @@ fn a_help_word_alone_prints_the_head_comment_and_exits_0() {
     let source = fs::read_to_string(source).unwrap();
     let comment: String = source
         .lines()
-        .take_while(|line| line.starts_with("//!"))
+        .filter(|line| line.starts_with("//!"))
         .map(|line| &line["//!".len()..])
         .filter(|line| !line.starts_with(" ```"))
         .map(|line| format!("{}\n", line.strip_prefix(' ').unwrap_or(line)))
@@ -345,11 +346,12 @@ fn a_help_word_alone_prints_the_head_comment_and_exits_0() {
     }
 }
 
-/// The help spells, in backquotes, the code of each refusal a bind or a release prints as its line: every
-/// variant of `BindError` but the driver step's, whose two sentences it quotes, and every variant of
-/// `EniError`, each read from its enum's source. A code the help leaves out, as a variant that gains no words
-/// there, fails here, and so does a read of the sources that finds another count of variants than each enum
-/// holds.
+/// The help heads one list item with each refusal a bind or a release prints as its line: every variant of
+/// `BindError`, in backquotes, but the volume's identity, which stands under the words `identity: <cause>` its
+/// line opens with, and the driver step's, whose two sentences the help quotes; and every variant of
+/// `EniError`. The variants are read from each enum's source. A variant with no item of its own, as one that
+/// gains no words there, fails here, and so does a read of the sources that finds another count of variants
+/// than each enum holds.
 #[test]
 fn the_help_names_each_refusal_code_of_a_bind_a_release_and_an_eni() {
     let variants = |file: &str, opening: &str| -> Vec<String> {
@@ -376,10 +378,19 @@ fn the_help_names_each_refusal_code_of_a_bind_a_release_and_an_eni() {
     );
     let output = bind(&["--help".as_ref()]);
     let help = String::from_utf8(output.stdout).unwrap();
-    for code in binds.iter().filter(|code| *code != "Step").chain(&enis) {
-        assert!(help.contains(&format!("`{code}`")), "{code}");
+    for code in binds.iter().chain(&enis) {
+        let entry = match code.as_str() {
+            "Step" => continue,
+            "Identity" => "\n- `identity: <cause>`:".to_owned(),
+            code => format!("\n- `{code}`:"),
+        };
+        assert_eq!(help.matches(&entry).count(), 1, "{entry}");
     }
-    for sentence in ["`<step> failed`", "`<step> did not take effect`"] {
+    for sentence in [
+        "`Identity(OpenFile(\"<namespace>\"))`",
+        "`<step> failed`",
+        "`<step> did not take effect`",
+    ] {
         assert!(help.contains(sentence), "{sentence}");
     }
 }
@@ -397,9 +408,8 @@ fn a_help_word_beside_another_word_exits_with_usage() {
         (&["-h", "--release"], "-h"),
         (&["--help", "--help"], "--help"),
     ] {
-        let args: Vec<&OsStr> = [OsStr::new("--state-dir"), state.as_os_str()]
-            .into_iter()
-            .chain(case.iter().map(OsStr::new))
+        let args: Vec<&OsStr> = (case.iter().map(OsStr::new))
+            .chain([OsStr::new("--state-dir"), state.as_os_str()])
             .collect();
         let output = bind(&args);
         let stderr = String::from_utf8_lossy(&output.stderr);
