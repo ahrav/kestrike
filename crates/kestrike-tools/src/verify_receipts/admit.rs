@@ -294,30 +294,21 @@ pub(crate) fn quint_gates(declared: &Value) -> Result<Object, Fault> {
 
 /// `quint_blocks` maps the id of each Quint record of `catalog` whose tests or controls the
 /// Quint declaration's `blocked` mapping names to those cases and the external gate of each.
-/// Each call reads the declaration at its path under `top` with [`read_json`], which keeps the
-/// last value of a repeated member; an admission's [`QuintDeclaration`] is a separate read.
-///
-/// # Errors
-///
-/// `quint_blocks` returns the crash of an unreadable declaration and the faults of
-/// [`record_gates`].
-pub(crate) fn quint_blocks(top: &Path, catalog: &Value) -> Result<Object, Fault> {
-    record_gates(&read_json(&path(top, QUINT_DECLARATION))?, catalog)
-}
-
-/// `record_gates` is the mapping of [`quint_blocks`] over the Quint declaration `declared`.
 /// A record's cases stand under its id: where several records of one id cite a blocked case,
 /// the id maps to the cases of the last of them in the catalog's order, and a record that
-/// cites no blocked case changes no mapping.
+/// cites no blocked case changes no mapping. Each call reads the declaration at its path under
+/// `top` with [`read_json`], which keeps the last value of a repeated member; an admission's
+/// [`QuintDeclaration`] is a separate read.
 ///
 /// # Errors
 ///
-/// `record_gates` returns the fault of [`quint_gates`]. It returns a `KeyError` fault for a
-/// catalog, a record or a control of a Quint record that lacks a member it reads, and a
-/// `TypeError` fault for one that is no object, and for `records`, or the `tests` or `controls`
-/// of a Quint record, that are neither a list, an empty object nor the empty text.
-fn record_gates(declared: &Value, catalog: &Value) -> Result<Object, Fault> {
-    let blocked = quint_gates(declared)?;
+/// `quint_blocks` returns the crash of an unreadable declaration and the fault of
+/// [`quint_gates`]. It returns a `KeyError` fault for a catalog, a record or a control of a
+/// Quint record that lacks a member it reads, and a `TypeError` fault for one that is no
+/// object, and for `records`, or the `tests` or `controls` of a Quint record, that are neither
+/// a list, an empty object nor the empty text.
+pub(crate) fn quint_blocks(top: &Path, catalog: &Value) -> Result<Object, Fault> {
+    let blocked = quint_gates(&read_json(&path(top, QUINT_DECLARATION))?)?;
     let mut result = Object::new();
     for record in super::values::items(member(catalog, "records")?, "records")? {
         if !matches!(member(record, "job")?, Value::String(job) if *job == "quint") {
@@ -345,7 +336,7 @@ fn record_gates(declared: &Value, catalog: &Value) -> Result<Object, Fault> {
 ///
 /// # Errors
 ///
-/// `cited` returns the faults that [`record_gates`] names for a record's `tests` and `controls`
+/// `cited` returns the faults that [`quint_blocks`] names for a record's `tests` and `controls`
 /// and for a control's `test`.
 fn cited(record: &Value) -> Result<HashSet<Text>, Fault> {
     let mut names = HashSet::new();
@@ -360,8 +351,9 @@ fn cited(record: &Value) -> Result<HashSet<Text>, Fault> {
 
 /// `withheld` is the ids that the mapping `blocked` of [`quint_gates`] withholds among
 /// `records`: the id of each Quint record that cites a blocked case, by a test or by a
-/// control's test as [`cited`] reads them. These are the ids under which [`record_gates`] holds
-/// a mapping; `withheld` borrows the records and the names and copies no gate's text.
+/// control's test as [`cited`] reads them. Over the same mapping and records these are the ids
+/// under which [`quint_blocks`] holds a mapping; `withheld` borrows the records and the names
+/// and copies no gate's text.
 ///
 /// # Errors
 ///
