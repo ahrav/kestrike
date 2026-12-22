@@ -211,6 +211,8 @@ pub(crate) unsafe fn raw(number: libc::c_long, words: [Word; 6]) -> libc::c_long
 /// A seccomp filter's `SECCOMP_RET_ERRNO` answer can return 0 for a call
 /// that returns a descriptor number, and descriptor 0 can be one the
 /// process already holds, so `returned` rejects 0.
+/// A negative `result` takes its error from `errno`, so callers must pass
+/// `result` before any other call sets `errno`.
 pub(crate) fn returned(call: &str, result: libc::c_long) -> io::Result<RawFd> {
     if result < 0 {
         return Err(io::Error::last_os_error());
