@@ -308,6 +308,30 @@ fn an_owner_object_whose_pairs_find_no_room_is_refused_as_unfit_behind_a_top_wal
 }
 
 #[test]
+fn a_top_object_whose_pairs_find_no_room_is_refused_as_unfit_by_the_walk() {
+    const LIMIT: usize = 128 << 10;
+    let held = acceptance(&sha(WORKSHEET_TEXT));
+    assert!(held.starts_with("{\n"));
+    let wide = held.replacen(
+        "{\n",
+        &format!("{{\n{}", " \"other\": 0,\n".repeat(3_000)),
+        1,
+    );
+    let top = limited(LIMIT, || spans::members(&wide, 0));
+    assert!(
+        matches!(&top, Err(refusal) if refusal.is_unfit()),
+        "the top object's walk finds no room under the limit: {top:?}"
+    );
+    let walked = || super::span(&wide, "records", "sizing");
+    let refusal = limited(LIMIT, walked).expect_err("the top object's pairs find no room");
+    assert!(refusal.is_unfit(), "{refusal}");
+    let found = walked()
+        .expect("the limit lifted")
+        .expect("the sizing pin is found once");
+    assert_eq!(&wide[found], format!("\"{}\"", sha(WORKSHEET_TEXT)));
+}
+
+#[test]
 fn a_record_that_is_no_regular_file_is_refused() {
     let tree = pinned();
     fs::remove_file(tree.0.join(ACCEPTANCE)).expect("the acceptance record is removed");
