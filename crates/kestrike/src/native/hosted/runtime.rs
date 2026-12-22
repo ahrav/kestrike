@@ -14,6 +14,7 @@
 //! - A START AWAITS NO SESSION: [`start`] returns once the bring-up lent the transport and the driver stands over it. A stage that refuses returns behind the thread's join, with the release's outcome.
 //! - THE SLOT'S SHARD IS DECLARED: the body hands the driver the configuration's slot list, one slot that holds endpoint 0 alone under the shard number the configuration declares, and takes no shard from a READY. The driver compares each activating READY of the owner with that number, the first included, so an owner whose READY names another shard is offered no request, and the slot's requests end `OwnerUnavailable` until an activating READY of that endpoint names the declared shard. The shard route table holds the routes the driver's build asks for the one slot and the one endpoint, by [`routes_needed`]: a place for the declared shard, which the driver's build holds as its last refusal, ahead of its first turn, and one spare place, which the first other shard that reaches the table takes.
 //! - ADMISSION CLOSES WITH THE THREAD: [`Runtime::stop`] closes admission, which is what ends the thread's loop, and a polling thread that unwinds closes it as its frames go, so no request is admitted that no turn will run. A request the unwind found pending still ends at its own deadline, through `take` or `wait`.
+//! - A CONTAINMENT IS MARKED AHEAD OF ITS HOLD: every start hands its bring-up the rig's supervisor behind [`Marking`], which marks the handles' lock contained and then asks the rig's own supervisor. So whichever thread asks, the polling thread at a port whose stop stays unproven or a watchdog's worker at a recovery or a release that passed its deadline, each later lend, get, invalidate and put is refused `Contained` from ahead of the hold: a caller reads the containment from the call it makes, and no request is admitted that no turn will run. A request admitted ahead of the mark has no terminal of the containment's: it ends at its own deadline, through `take` or `wait`.
 //! - THE LOCK OUTLIVES AN UNWIND: the polling thread gives the lock of the mappings' directory back only behind a release that ran to its end. Behind a held release, and where the bring-up, a stage, a hook or the body unwinds, the port, the pools and the arena stay held, so the lock stays with the process for its life and no other process binds that directory or starts on it.
 //! - ONE START IN A PROCESS: a start takes the one reservation of the process's one environment on its calling thread, behind its configuration's checks and ahead of its table and its polling thread, and holds it through the bring-up, which takes none of its own. A second start whose configuration passes finds none and returns [`StartError::Started`] there, with nothing allocated or spawned and no native step taken; this module keeps no latch of its own.
 //! - THE TABLE'S ENTRIES ARE CHARGED FIRST: the budget the bring-up's stages charge is the one the configuration's checks built and debited the completion table's entries to, their buffers, their records and their waiters in one debit, ahead of the table's allocation, the thread's spawn and every stage. A budget short of that debit is refused as the configuration's, with no stage called and no release to run.
@@ -190,7 +191,7 @@ impl Runtime {
         self.shell.returned_starts()
     }
 
-    /// Stops the runtime: closes admission, so every later `lend`, `get`, `invalidate` and `put` is refused `Stopped`; lets the polling thread leave the bring-up call, whose ordered release runs with the port handed back; joins the thread; and, where the port's stop was proven, ends each request that has no terminal `Stopped`, or `NotStarted` for a put that still waits in its entry. Completions stay readable through every handle, and a loan held across the stop stays valid, its put refused.
+    /// Stops the runtime: closes admission, so every later `lend`, `get`, `invalidate` and `put` is refused `Stopped`, or `Contained` once the supervisor was asked to contain; lets the polling thread leave the bring-up call, whose ordered release runs with the port handed back; joins the thread; and, where the port's stop was proven, ends each request that has no terminal `Stopped`, or `NotStarted` for a put that still waits in its entry. Completions stay readable through every handle, and a loan held across the stop stays valid, its put refused.
     ///
     /// The call returns behind the release. Where the port's stop stays unproven the port asks the supervisor to contain, and under the parking supervisor the polling thread is held for the life of the process: this call then does not return.
     ///
@@ -238,6 +239,23 @@ pub(super) fn proven(release: &Release<Infallible>) -> bool {
     match release {
         Ok(report) => report.stages.contains(&ReleaseStage::PortStop),
         Err(held) => held.ran.contains(&ReleaseStage::Undo),
+    }
+}
+
+/// The supervisor a start's bring-up is handed: the rig's own behind the mark of the handles' lock. A CONTAINMENT IS MARKED AHEAD OF ITS HOLD: asked to contain, it marks the lock first, on the asking thread, and then asks the rig's supervisor, which under the parking one never returns. The mark takes the table's lock for one store, and neither asker holds that lock: the polling thread asks from inside the bring-up's stages or a turn's poll, outside every section of the table, and a watchdog's worker holds its own state's lock alone.
+struct Marking {
+    shell: Arc<Shell>,
+    rig: Arc<dyn Supervisor>,
+}
+
+impl Supervisor for Marking {
+    fn contain(&self) {
+        self.shell.lock.contain();
+        self.rig.contain();
+    }
+
+    fn verified(&self) -> bool {
+        self.rig.verified()
     }
 }
 
@@ -459,6 +477,16 @@ where
     let reservation = reserve().ok_or(StartError::Started)?;
     let (table, charged) = valid.table();
     let shell = Shell::new(table);
+    let marked = Arc::clone(&shell);
+    // A CONTAINMENT IS MARKED AHEAD OF ITS HOLD: the bring-up, its port and its watchdogs get the rig's supervisor behind the mark alone.
+    let rig = move |config: &Config| {
+        let mut rig = rig(config)?;
+        rig.supervisor = Arc::new(Marking {
+            shell: marked,
+            rig: rig.supervisor,
+        });
+        Ok(rig)
+    };
     spawn(shell, move |shell, tell| {
         polling(&charged, reservation, shell, tell, rig)
     })

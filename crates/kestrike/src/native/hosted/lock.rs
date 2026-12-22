@@ -7,6 +7,7 @@
 //! - A SIGNAL GOES WHERE A THREAD IS PARKED: the lock counts its sleepers under the mutex: whether the polling thread is parked in its idle, and for each entry the callers parked in a wait. A sleeper marks itself with the table locked, ahead of its wait, which releases the lock, and unmarks itself with the table relocked behind it. A call that would signal a condition reads the mark inside the section that changed the table, and signals only where it read a sleeper, so a call that finds none makes no system call for a wake. NO LOST WAKE holds as before: a sleeper that marked itself ahead of a section is signalled behind it, and a thread that comes behind the section reads the changed table ahead of its wait and does not park. The marks are atomic words for the shared fields' sake alone: the mutex orders every read and write of them, and no read of one stands outside it.
 //! - THE DEADLINE IS THE CALLER'S: [`Shared::wait`] returns at its request's deadline on the timer's clock whether or not the polling thread runs, and writes `Expired` there unless a terminal stands.
 //! - INSTANTS: a call reads its `attempted_us` at its entry, ahead of the lock. The polling thread's turn time is read inside the section that takes the turn's work, so it is at or after the `attempted_us` of every request that turn starts. A terminal's `end_us`, and both instants of a terminal that a wait, a take or the stop writes, are read under the lock, so each is at or after every instant published before it.
+//! - A CONTAINED RUNTIME ADMITS NOTHING: from [`Shared::contain`] on, a lend, a get, an invalidate and a put are refused `Contained`, ahead of every cause the table gives, a closed admission's `Stopped` among them, and a refused put returns its entry. The mark is one more word under the mutex, written once and never cleared: a containment holds its asking thread for the life of the process. It changes no request the table holds: each still ends at its own deadline, by a take or a wait, and a cancel, a take and the counters answer as before.
 
 use std::sync::PoisonError;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
@@ -130,6 +131,8 @@ pub(crate) struct Shared<T> {
     polling_parked: AtomicBool,
     /// For each entry, the callers parked on its condition in [`wait`](Self::wait). Written and read with the table locked.
     parked: Box<[AtomicU32]>,
+    /// Whether the runtime's supervisor was asked to contain. Written once, by [`contain`](Self::contain), and read with the table locked.
+    contained: AtomicBool,
     timer: T,
 }
 
@@ -142,6 +145,7 @@ impl<T: Timer> Shared<T> {
             waiters: (0..table.entries()).map(|_| Condvar::new()).collect(),
             polling_parked: AtomicBool::new(false),
             parked: (0..table.entries()).map(|_| AtomicU32::new(0)).collect(),
+            contained: AtomicBool::new(false),
             table: Mutex::new(table),
             polling: Condvar::new(),
             timer,
@@ -168,6 +172,18 @@ impl<T: Timer> Shared<T> {
         self.parked[entry as usize].load(Relaxed) > 0
     }
 
+    /// Marks the runtime contained, for good: A CONTAINED RUNTIME ADMITS NOTHING from this call's section on. The runtime's supervisor calls it ahead of its own containment, on whichever thread asked, the polling thread or a watchdog's; neither holds the table's lock there, and the section makes no wait.
+    pub(crate) fn contain(&self) {
+        let table = self.lock();
+        self.contained.store(true, Relaxed);
+        drop(table);
+    }
+
+    /// Whether the runtime is marked contained, read with the table locked: `locked` is the proof.
+    fn contained(&self, _locked: &MutexGuard<'_, Table>) -> bool {
+        self.contained.load(Relaxed)
+    }
+
     /// Parks the calling thread on entry `entry`'s condition until a signal or `until_us` on the timer's clock, counted as a sleeper of that entry from ahead of the wait, with the table locked, until behind it, with the table relocked.
     fn park<'a>(
         &'a self,
@@ -186,10 +202,16 @@ impl<T: Timer> Shared<T> {
     ///
     /// # Errors
     ///
-    /// The table's refusal with the time of this call's entry.
+    /// `Contained` for a contained runtime, else the table's refusal, each with the time of this call's entry.
     pub(crate) fn lend(&self) -> Result<Lent, Refused> {
         let attempted_us = self.timer.now_us();
-        let lent = self.lock().lend(attempted_us);
+        let mut table = self.lock();
+        let lent = if self.contained(&table) {
+            Err(Refusal::Contained)
+        } else {
+            table.lend(attempted_us)
+        };
+        drop(table);
         lent.map_err(|cause| Refused {
             cause,
             attempted_us,
@@ -201,11 +223,13 @@ impl<T: Timer> Shared<T> {
         self.lock().unlend(lent);
     }
 
-    /// Refuses a put ahead of its queueing and returns its lent buffer, so the entry is free again: `Stopped` once admission is closed, the order [`Table::put`] keeps, else `Invalid`.
+    /// Refuses a put ahead of its queueing and returns its lent buffer, so the entry is free again: `Contained` for a contained runtime, then `Stopped` once admission is closed, the order [`Table::put`] keeps, else `Invalid`.
     pub(crate) fn refuse(&self, lent: Lent) -> Refused {
         let attempted_us = lent.attempted_us();
         let mut table = self.lock();
-        let cause = if table.closed() {
+        let cause = if self.contained(&table) {
+            Refusal::Contained
+        } else if table.closed() {
             Refusal::Stopped
         } else {
             Refusal::Invalid
@@ -221,7 +245,7 @@ impl<T: Timer> Shared<T> {
     ///
     /// # Errors
     ///
-    /// The table's refusal with the time of the lend's entry.
+    /// `Contained` for a contained runtime, with the lent buffer returned to its entry, else the table's refusal, each with the time of the lend's entry.
     pub(crate) fn put(
         &self,
         lent: Lent,
@@ -232,7 +256,12 @@ impl<T: Timer> Shared<T> {
     ) -> Result<Submitted, Refused> {
         let (attempted_us, now_us) = (lent.attempted_us(), self.timer.now_us());
         let mut table = self.lock();
-        let queued = table.put(lent, key, request, intended_us, deadline_us, now_us);
+        let queued = if self.contained(&table) {
+            table.unlend(lent);
+            Err(Refusal::Contained)
+        } else {
+            table.put(lent, key, request, intended_us, deadline_us, now_us)
+        };
         let parked = self.polling_parked(&table);
         drop(table);
         self.queued(queued, attempted_us, parked)
@@ -242,7 +271,7 @@ impl<T: Timer> Shared<T> {
     ///
     /// # Errors
     ///
-    /// The table's refusal with the time of this call's entry.
+    /// `Contained` for a contained runtime, else the table's refusal, each with the time of this call's entry.
     pub(crate) fn submit(
         &self,
         key: [u8; 32],
@@ -252,7 +281,11 @@ impl<T: Timer> Shared<T> {
     ) -> Result<Submitted, Refused> {
         let attempted_us = self.timer.now_us();
         let mut table = self.lock();
-        let queued = table.submit(key, request, intended_us, deadline_us, attempted_us);
+        let queued = if self.contained(&table) {
+            Err(Refusal::Contained)
+        } else {
+            table.submit(key, request, intended_us, deadline_us, attempted_us)
+        };
         let parked = self.polling_parked(&table);
         drop(table);
         self.queued(queued, attempted_us, parked)

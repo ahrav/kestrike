@@ -205,7 +205,7 @@ impl Handle {
     ///
     /// # Errors
     ///
-    /// `Stopped` behind a stop, `Busy` for a table with no free entry, and `Invalid` for a deadline not after the call. A refusal starts no request.
+    /// `Contained` for a runtime whose supervisor was asked to contain, ahead of every other cause: the process is then to stay alive until the host or the device is confirmed contained from outside, and no later call is admitted. Else `Stopped` behind a stop, `Busy` for a table with no free entry, and `Invalid` for a deadline not after the call. A refusal starts no request.
     pub fn get(
         &self,
         key: [u8; 32],
@@ -236,7 +236,7 @@ impl Handle {
     ///
     /// # Errors
     ///
-    /// `Stopped` behind a stop, and `Busy` for a table with no free entry.
+    /// `Contained` for a contained runtime, as [`get`](Self::get) refuses; else `Stopped` behind a stop, and `Busy` for a table with no free entry.
     pub fn lend(&self) -> Result<Lent, Refused> {
         let lent = self.shell.lock.lend()?;
         Ok(Lent {
@@ -293,7 +293,7 @@ impl Handle {
     }
 }
 
-/// One entry's buffer, lent for writing ahead of a put. Dropped unused, it returns its entry; held across a stop it stays valid, and its put is then refused `Stopped`.
+/// One entry's buffer, lent for writing ahead of a put. Dropped unused, it returns its entry; held across a stop or a containment it stays valid, and its put is then refused `Stopped` or `Contained`.
 #[must_use = "a lent buffer holds its entry until its put or its drop"]
 pub struct Lent {
     shell: Arc<Shell>,
@@ -331,7 +331,7 @@ impl Lent {
     ///
     /// # Errors
     ///
-    /// `Stopped` behind a stop, also for a buffer lent ahead of it; else `Invalid` for declared lengths whose checked sum differs from the bytes written on this loan, above them or below them, a length above its cap, a zero time to live or a deadline not after the call. A refused put starts no request, its entry returns to the table, and the bytes written into the loan are gone with it.
+    /// `Contained` for a contained runtime, also for a buffer lent ahead of the containment; else `Stopped` behind a stop, also for a buffer lent ahead of it; else `Invalid` for declared lengths whose checked sum differs from the bytes written on this loan, above them or below them, a length above its cap, a zero time to live or a deadline not after the call. A refused put starts no request, its entry returns to the table, and the bytes written into the loan are gone with it.
     #[expect(
         clippy::too_many_arguments,
         reason = "the contract's put: the key, the version, both lengths, the time to live and both instants"

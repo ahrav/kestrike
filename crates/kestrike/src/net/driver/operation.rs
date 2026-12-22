@@ -131,7 +131,7 @@ impl Limits {
     }
 }
 
-/// Why a submit was refused. Each number is part of the interface, as an [`Outcome`]'s is; 3 is the stop's, which a caller around the driver answers and the driver's own submit never does, and 4 stays free for the other cause such a caller adds, a containment.
+/// Why a submit was refused. Each number is part of the interface, as an [`Outcome`]'s is; 3 is the stop's and 4 the containment's, which a caller around the driver answers and the driver's own submit never does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum Refusal {
@@ -141,6 +141,8 @@ pub enum Refusal {
     Invalid = 2,
     /// Admission is closed: the runtime's stop began. The completion table of a hosted handle refuses so from its close on, while a request the polling side holds may still end as the engine decides it, and the driver's own submit never does.
     Stopped = 3,
+    /// The runtime is contained: its supervisor was asked to contain, by the port behind an unproven stop or by a watchdog whose deadline passed, and under the hosted client's parking supervisor the thread that asked is held for good. The lock of a hosted handle refuses so from the supervisor's mark on, ahead of every other cause, and the driver's own submit never does. It says that this call was not admitted and that the process is to stay alive until the host or the device is confirmed contained from outside; a request admitted ahead of the mark still ends at its own deadline.
+    Contained = 4,
 }
 
 /// A refused submit. Nothing changed, and the submit returns whole.

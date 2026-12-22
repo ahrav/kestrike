@@ -1426,6 +1426,47 @@ fn a_stop_names_stopped_only_behind_a_proof_the_registration_accepted() {
     assert_eq!(read, Outcome::Stopped);
 }
 
+/// A stop of a runtime over the scripted stages whose release meets `fault`, with one loan taken ahead of it: the stage the release is held at, and the causes the handle then refuses a get, an invalidate, a lend and a put through that loan with.
+fn refused_behind(fault: bringup_tests::Plant) -> (ReleaseStage, [Option<Refusal>; 4]) {
+    let scene = Scripted::new();
+    let runtime = scene.faulted(config(), fault);
+    let runtime = runtime.expect("the start comes up: the fault stands in its release");
+    let handle = runtime.handle();
+    let lent = handle.lend().expect("an entry is free");
+    let held = (runtime.stop().release).expect_err("the release is held");
+    let far_us = handle.now_us() + FAR_US;
+    let cause = |refused: super::handle::Refused| refused.cause;
+    let causes = [
+        handle.get(KEY, 0, far_us).err().map(cause),
+        handle.invalidate(KEY, 0, 0, 0, far_us).err().map(cause),
+        handle.lend().err().map(cause),
+        lent.put(KEY, 1, 0, 0, 60_000, 0, far_us).err().map(cause),
+    ];
+    (held.stage, causes)
+}
+
+/// A CONTAINMENT IS MARKED AHEAD OF ITS HOLD, on the start's own path. Two stops are held at the port's close. In the first the teardown watchdog's deadline passes ahead of that stage, so the watchdog's worker asks the start's supervisor to contain: every later call of the handle is refused under the fourth cause, the number the contract keeps for a containment, ahead of the closed admission's `Stopped`. In the second the stage refuses and nothing asks for a containment: every call reads `Stopped`, as behind any stop.
+///
+/// The case rejects a start that hands its bring-up the rig's supervisor with no mark, under which the first stop reads `Stopped` as the second does, and a mark that a held release sets with no containment asked.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_teardown_that_asks_for_containment_marks_the_handle_and_one_that_refuses_does_not() {
+    let close = ReleaseStage::PortClose;
+    assert_eq!(
+        refused_behind(bringup_tests::Plant::Expire(close)),
+        (close, [Some(Refusal::Contained); 4]),
+        "the watchdog asked the start's supervisor to contain"
+    );
+    assert_eq!(
+        refused_behind(bringup_tests::Plant::Refuse(close)),
+        (close, [Some(Refusal::Stopped); 4]),
+        "nothing asked for a containment"
+    );
+}
+
 /// With the polling side stalled, a waiter returns at its deadline with `Expired`, stamped by its own clock read and never by the deadline.
 #[cfg_attr(
     miri,

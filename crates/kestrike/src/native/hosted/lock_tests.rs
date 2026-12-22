@@ -560,6 +560,88 @@ fn a_stop_wakes_every_waiter_and_ends_each_request_stopped_once() {
     assert_eq!(lock.lend().unwrap_err().cause, Refusal::Stopped);
 }
 
+/// A CONTAINED RUNTIME ADMITS NOTHING. From the mark on, a get, an invalidate, a lend and a put through a buffer lent ahead of the mark are each refused under the fourth cause, the number the contract's table of refusals keeps for a containment, and a put refused ahead of its queueing reads the same cause; each refused loan returns its entry. The mark stands ahead of a closed admission's `Stopped` whichever came first. It changes no request the table holds: the get queued ahead of it reads `Expired` at its own deadline, as a request does while no polling thread runs.
+///
+/// The case rejects a mark that answers as a closed admission does, one that a close hides or that hides behind one, one that keeps a refused put's entry, and one that ends or loses the request queued ahead of it.
+#[test]
+fn a_contained_lock_refuses_each_admission_under_its_own_cause_and_keeps_the_request_it_holds() {
+    assert_eq!(
+        Refusal::Contained as u8,
+        4,
+        "the number the contract keeps for a containment"
+    );
+    let lock = lock(3);
+    let (queued, deadline_us) = get_due(&lock, 1, 40_000);
+    let (lent, unused) = (lock.lend().unwrap(), lock.lend().unwrap());
+    let lent_us = lent.attempted_us();
+    let unused_us = unused.attempted_us();
+    assert_eq!(
+        lock.counters().entries_in_use,
+        3,
+        "the premise: a get and two loans"
+    );
+
+    lock.contain();
+    let cause = |refused: Refused| refused.cause;
+    assert_eq!(
+        get(&lock, 2, FAR_US).map_err(cause),
+        Err(Refusal::Contained)
+    );
+    let invalidate = Request::Invalidate { low: 0, high: 0 };
+    let refused = lock.submit(KEY, invalidate, 3, lock.now_us() + FAR_US);
+    assert_eq!(refused.map_err(cause), Err(Refusal::Contained));
+    let put = Request::Put {
+        version: crate::storage::CacheVersion(1),
+        metadata_len: 1,
+        body_len: 2,
+        ttl_ms: 1,
+    };
+    let refused = lock.put(lent, KEY, put, 7, lock.now_us() + FAR_US);
+    let contained = |attempted_us| Refused {
+        cause: Refusal::Contained,
+        attempted_us,
+    };
+    assert_eq!(refused.unwrap_err(), contained(lent_us));
+    assert_eq!(lock.refuse(unused), contained(unused_us));
+    assert_eq!(
+        lock.counters().entries_in_use,
+        1,
+        "each refused loan returned its entry, and the queued get keeps its own"
+    );
+    assert_eq!(
+        lock.lend().map(drop).map_err(cause),
+        Err(Refusal::Contained),
+        "two entries are free, and the mark answers ahead of the table"
+    );
+
+    // The mark stands ahead of a closed admission's cause, behind the close and ahead of it.
+    lock.close();
+    assert_eq!(
+        get(&lock, 4, FAR_US).map_err(cause),
+        Err(Refusal::Contained)
+    );
+    let closed = self::lock(1);
+    closed.close();
+    assert_eq!(
+        get(&closed, 5, FAR_US).map_err(cause),
+        Err(Refusal::Stopped)
+    );
+    closed.contain();
+    assert_eq!(
+        get(&closed, 6, FAR_US).map_err(cause),
+        Err(Refusal::Contained)
+    );
+
+    // The request queued ahead of the mark ends as it would with no polling thread: at its deadline, by its waiter.
+    let read = done(lock.wait(queued));
+    let terminal = read.terminal();
+    assert_eq!(terminal.outcome, Outcome::Expired);
+    assert_eq!(terminal.intended_us, 1, "the terminal is the queued get's");
+    assert!(terminal.decided_us >= deadline_us);
+    lock.release(read);
+    assert_eq!(lock.counters().entries_in_use, 0);
+}
+
 /// A cancel wakes the waiters of its ticket, which read `Gone`, and a second cancel finds nothing.
 #[test]
 fn a_cancel_wakes_its_ticket_s_waiters_with_gone() {

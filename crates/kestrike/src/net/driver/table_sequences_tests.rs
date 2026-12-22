@@ -367,6 +367,8 @@ impl State {
             Err(Refusal::Busy) => tally.note(Seen::SubmitBusy),
             Err(Refusal::Invalid) => tally.note(Seen::SubmitInvalid),
             Err(Refusal::Stopped) => tally.note(Seen::SubmitStopped),
+            // The containment's cause is the handle's lock's own, ahead of the table's call.
+            Err(Refusal::Contained) => self.hold(false, "the table refused a submit as contained"),
         }
     }
 
