@@ -13,7 +13,7 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use super::authority::{FreshRecords, authority_directory, refusal_name};
+use super::authority::{FreshRecords, RAMFS_MAGIC, authority_directory, refusal_name};
 use super::authority_tests::{Placement, states};
 use super::binder::STAND_IN_TYPE;
 use super::configfs_pin_tests::{
@@ -58,12 +58,20 @@ const COVERED_LAST: i32 = COVERED + 3;
 /// `ROW` exceeds Rust's default panic exit code (101).
 const ROW: i32 = 110;
 
-/// The kernel defines `RAMFS_MAGIC` with this value in `include/uapi/linux/magic.h`.
-const RAMFS: Magic = 0x8584_58f6;
+struct Root(PathBuf);
 
-fn layout(name: &str) -> PathBuf {
+impl Drop for Root {
+    fn drop(&mut self) {
+        let removed = fs::remove_dir_all(&self.0);
+        if !std::thread::panicking() {
+            removed.unwrap();
+        }
+    }
+}
+
+fn layout(name: &str) -> Root {
     let owner = fs::metadata("/proc/self").unwrap().uid();
-    let root = crate::scratch::own_dir(&states(owner), name, 0o700);
+    let mut root = Root(crate::scratch::own_dir(&states(owner), name, 0o700));
     let made = [
         ("proc", 0o755),
         ("run", 0o755),
@@ -78,9 +86,10 @@ fn layout(name: &str) -> PathBuf {
     for (at, mode) in made {
         let mut builder = fs::DirBuilder::new();
         builder.mode(mode).recursive(true);
-        builder.create(root.join(at)).unwrap();
+        builder.create(root.0.join(at)).unwrap();
     }
-    fs::canonicalize(root).unwrap()
+    root.0 = fs::canonicalize(&root.0).unwrap();
+    root
 }
 
 fn in_memory(root: &Path) -> bool {
@@ -97,9 +106,15 @@ fn typed(path: &Path, kind: Magic) -> Result<(), i32> {
     }
 }
 
+fn mount_point(at: &Path) -> Result<(), i32> {
+    let mut builder = fs::DirBuilder::new();
+    builder.mode(0o755).recursive(true);
+    builder.create(at).map_err(|_| NO_LAYOUT)
+}
+
 fn in_memory_at(kind: &CStr, at: &str) -> Result<(), i32> {
     let at = Path::new(at);
-    fs::create_dir_all(at).map_err(|_| NO_LAYOUT)?;
+    mount_point(at)?;
     mount_code(Path::new("none"), at, kind, 0)?;
     // Mode 0755 removes group and other write access from the default `tmpfs` root mode (1777).
     fs::set_permissions(at, fs::Permissions::from_mode(0o755)).map_err(|_| NO_LAYOUT)?;
@@ -137,7 +152,7 @@ fn same(first: &str, second: &str) -> bool {
 }
 
 fn bound(from: &str, at: &str) -> Result<(), i32> {
-    fs::create_dir_all(at).map_err(|_| NO_LAYOUT)?;
+    mount_point(Path::new(at))?;
     mount_code(Path::new(from), Path::new(at), c"", libc::MS_BIND)?;
     if same(from, at) {
         Ok(())
@@ -214,7 +229,7 @@ const ROWS: [(&str, bool, Option<Magic>, &str); 11] = [
     (
         "/mem/ramfs/state",
         false,
-        Some(RAMFS),
+        Some(RAMFS_MAGIC),
         "a directory of a `ramfs` mounted outside both roots",
     ),
     (
@@ -229,14 +244,15 @@ fn disk_typed(_: BorrowedFd<'_>) -> io::Result<Magic> {
     Ok(libc::XFS_SUPER_MAGIC)
 }
 
-/// `OwnerLock::acquire` refuses a directory whose file system type `local_fs::local` rejects. For such a
-/// `kind`, `locked` requires that refusal and then acquires the lock while the type read answers XFS.
-/// Subsequent type checks use the kernel-reported file system type.
 fn locked(path: &Path, kind: Option<Magic>) -> Result<OwnerLock, i32> {
-    if kind.is_none_or(local_fs::local) {
+    if kind != Some(RAMFS_MAGIC) {
         return OwnerLock::acquire(path).map_err(|_| NO_LOCK);
     }
-    if OwnerLock::acquire(path).is_ok() {
+    let refused = OwnerLock::acquire(path)
+        .map(drop)
+        .map_err(|error| error.kind());
+    let unlocked = fs::symlink_metadata(path.join("bind.lock")).is_err();
+    if refused != Err(io::ErrorKind::PermissionDenied) || !unlocked {
         return Err(LOCK_TAKEN);
     }
     STAND_IN_TYPE.set(Some(disk_typed));
@@ -439,7 +455,9 @@ fn judged(copy: &str, code: i32) -> bool {
             "premise: `fstatfs` reports the type a row names for its directory".to_owned()
         }
         (LOCK_TAKEN, _) => {
-            "the owner lock is acquired on a file system type the local rule rejects".to_owned()
+            "the owner lock's acquisition on the `ramfs` directory returns another result than \
+             `PermissionDenied`, or leaves a `bind.lock`"
+                .to_owned()
         }
         (NOT_ADMITTED, _) => {
             "premise: both checks admit the disk directory ahead of the mount over it".to_owned()
@@ -475,7 +493,7 @@ fn both_checks_refuse_a_tmpfs_or_ramfs_state_directory_and_admit_a_disk_director
     run_body(
         "bind::authority_mounts_tests::both_checks_refuse_a_tmpfs_or_ramfs_state_directory_and_admit_a_disk_directory_outside_run",
         DEADLINE,
-        || mounted("mounted-rows", "the copy that reads the rows", rows_read),
+        || judged_in_a_copy("mounted-rows", "the copy that reads the rows", rows_read),
     );
 }
 
@@ -487,7 +505,7 @@ fn both_checks_refuse_a_locked_disk_state_directory_that_a_tmpfs_is_mounted_over
         "bind::authority_mounts_tests::both_checks_refuse_a_locked_disk_state_directory_that_a_tmpfs_is_mounted_over",
         DEADLINE,
         || {
-            mounted(
+            judged_in_a_copy(
                 "mounted-cover",
                 "the copy that covers the state directory",
                 covered,
@@ -496,12 +514,12 @@ fn both_checks_refuse_a_locked_disk_state_directory_that_a_tmpfs_is_mounted_over
     );
 }
 
-fn mounted(name: &str, copy: &str, run: fn(&Path) -> Result<(), i32>) {
+fn judged_in_a_copy(name: &str, copy: &str, run: fn(&Path) -> Result<(), i32>) {
     let until = Instant::now() + (DEADLINE - STOP);
     let root = layout(name);
-    let memory = in_memory(&root);
-    let outcome = (!memory).then(|| in_a_copy_by(until, || code(run(&root))));
-    fs::remove_dir_all(&root).unwrap();
+    let memory = in_memory(&root.0);
+    let outcome = (!memory).then(|| in_a_copy_by(until, || code(run(&root.0))));
+    drop(root);
     match outcome {
         None => not_run(IN_MEMORY),
         Some(outcome) if judged(copy, outcome) => not_run(REFUSED),
@@ -533,16 +551,15 @@ fn a_mount_during_a_fresh_activation_or_a_refusal_s_handling_changes_no_verdict_
             let mut refused = false;
             for (copy, moment) in copies {
                 let root = layout("mounted-activation");
-                if in_memory(&root) {
-                    fs::remove_dir_all(&root).unwrap();
+                if in_memory(&root.0) {
                     return not_run(IN_MEMORY);
                 }
-                let fixture = Fixture::under(&root.join("fixture"), 512);
-                let inside = Path::new("/").join(fixture.root.strip_prefix(&root).unwrap());
+                let fixture = Fixture::under(&root.0.join("fixture"), 512);
+                let inside = Path::new("/").join(fixture.root.strip_prefix(&root.0).unwrap());
                 let host = host_at(&inside);
-                let outcome = in_a_copy_by(until, || code(activation(&root, &host, moment)));
+                let outcome = in_a_copy_by(until, || code(activation(&root.0, &host, moment)));
                 drop(fixture);
-                fs::remove_dir_all(&root).unwrap();
+                drop(root);
                 refused |= judged(copy, outcome);
             }
             if refused {
