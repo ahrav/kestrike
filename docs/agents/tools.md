@@ -863,7 +863,7 @@ the tree, and a port's own script is listed until the change that deletes it.
 | `crates/kestrike-tools/src/tools/measure_raw/` | `crates/kestrike-tools/src/tools/measure_judge.rs` | The members of a run receipt of form 1: `RECEIPT_KEYS`, `DEVICE_KEYS` and the form number stand in both, and `bound` of `crates/kestrike-tools/src/tools/measure_raw/record.rs` reads a receipt by the rules of the judge's `RunReceipt::read`, which is private to the judge's file. `bound` also forms the six words of fio's command (the program, `--filename=` with the device's word, `--size=` with the span, `--output-format=json`, `--output=` with the samples' name, and the job's name) as `invocation` of the judge's file does, and holds the receipt's `arguments` to them; like the judge's `output_bound`, the tool compares the samples' global file name with the device's word. `stated` of the tool's `record.rs` reads that name and the fio version from one parse of the samples, from their first `{`, where the judge's `fio::global_name` strips the notice lines the workload predicts; samples whose name does not read bind no receipt in the tool. `a_run_over_a_regular_file_leaves_its_files_and_prints_the_judge_s_lines` of `crates/kestrike-tools/tests/measure_raw.rs` runs the tool over the receipt that `measure-judge fio-run` itself published, so a word the two form differently refuses that run. |
 | `crates/kestrike-tools/src/tools/measure_raw/` | `crates/kestrike/src/storage/device/spdk/hardware_tests/cell/record.rs` | The names under which a measured run leaves its samples and its record in the state directory, `cell-samples` and `cell-record`: `SAMPLES` and `RECORD` of `crates/kestrike-tools/src/tools/measure_raw/state.rs` and of the cell's file. `the_samples_and_record_names_are_the_cell_s_declared_names` of `crates/kestrike-tools/src/tools/measure_raw/state_tests.rs` reads the cell's two declarations as source text, each as a whole line that stands once. The tool's record also holds members under the cell record's names (`form`, `run`, `kind`, `class`, `commit`, `tools_sha256`, `workload_sha256`, `samples_sha256`, `measures` and `exit`), and the tool reads variables under the names `crates/kestrike/src/storage/device/spdk/hardware_tests/cell/inputs.rs` reads (`KESTRIKE_CELL_RUN`, `KESTRIKE_CELL_CLASS`, `KESTRIKE_CELL_COMMIT`, `KESTRIKE_CELL_DEVICE`, `KESTRIKE_CELL_BYTES`, `KESTRIKE_CELL_STATE`, `KESTRIKE_CELL_LIMIT_S`, `KESTRIKE_CELL_WORKLOAD`, `KESTRIKE_CELL_TOOLS` and `KESTRIKE_CELL_TARGETS`). Five forms of `crates/kestrike-tools/src/tools/measure_raw/inputs.rs` copy the cell's rules: the four class words (`CLASSES` in both), the limit's range of 1 to 604800 (`LIMIT_MAX_S` and the cell's `MAX_LIMIT_S`), the run's name of 1 to 64 of `A-Z a-z 0-9 . _ -`, the commit's 40 lowercase hexadecimal digits, and a number of decimal digits with leading zeros taken (`number` and the cell's `Reader::number`). No test holds those member names, variable names or forms to the cell's. |
 | `crates/kestrike-tools/src/tools/native_install/cleared.rs` | `crates/spdk-sys/native/install.sh` | The variables a build records: `KEPT` of the Rust module ends in `CC`, `CFLAGS` and `LDFLAGS`, which the word `cleared` passes to `configure` and `make` with the four before them, and `build` of the script exports those three and writes them into the `env` line of `build-inputs.txt`. `the_build_starts_configure_and_make_under_its_kept_variables_whatever_its_caller_exports` of `crates/spdk-sys/src/select_tests.rs` holds the names the stand-ins start under, the `env` line and the module's seven names. |
-| `crates/kestrike-tools/src/tools/native_install/digest.rs` | `crates/spdk-sys/native/select.rs` | The prefix rule of a header digest: `record_prefix` of the Rust module, which the word `digest-prefixes` answers `crates/spdk-sys/native/install.sh record` by, and `prefixes` of `select.rs`, which the build script of `spdk-sys` takes its digest words from, each take the record's include root as the first word of its target line that starts with `-I` and is not `-Inative`, the line split into words at each ASCII space and at no other byte, and give the record's prefix, that root without its final `/include`, where the install's include root is its prefix and `/include` byte for byte, and no prefix otherwise. `the_build_and_the_tool_s_word_give_one_answer_for_each_row_of_the_prefix_rule` of `crates/spdk-sys/src/select_tests.rs` gives one table of rows to both, the word started through the checkout's launcher. |
+| `crates/kestrike-tools/src/tools/native_install/digest.rs` | `crates/spdk-sys/native/select.rs` | The prefix rule of a header digest: `record_prefix` of the Rust module, which the word `digest-prefixes` answers `crates/spdk-sys/native/install.sh record` by, and `prefixes` of `select.rs`, which the build script of `spdk-sys` takes its digest words from, each take the record's include root from the first word of its target line that starts with `-I` and is not `-Inative`, the line split into words at each ASCII space and at no other byte: the root is that word without its `-I`. Each gives the record's prefix, that root without its final `/include`, where the install's include root is its prefix and `/include` byte for byte, and no prefix otherwise. A NUL byte of a record's stored line is a byte of its word for `prefixes`, which reads the record's text. `record` reads the stored line through a command substitution, in which Bash drops each NUL byte, so the word gets the line without them. `the_build_and_the_tool_s_word_give_one_answer_for_each_row_of_the_prefix_rule` of `crates/spdk-sys/src/select_tests.rs` gives one table of rows to both, the word started through the checkout's launcher. |
 | `crates/kestrike-tools/src/tools/native_install/prefix.rs` | `crates/spdk-sys/native/install.sh` | The byte list of a PREFIX: `LISTED` of the Rust module, which the word `prefix` holds PREFIX and its resolved path to, and `LISTED` of the script, which `build` holds the word's answer to before it hands a path to `configure`. `the_install_script_holds_the_byte_list_of_the_tool` of `crates/kestrike-tools/tests/native_install.rs` holds the script to one `LISTED` line with the module's bytes. The second line of the word's answer: `judged` of the Rust module prints `directory` or `parent` and the judged directory's device and inode in decimal, and `build` of the script reads that form, requires each component of the path to be a plain name, and compares the numbers with the line the word `identity` of the same module prints for its working directory, for the parent of a last name it made and for PREFIX as configured. `prefix_prints_the_resolved_path_and_the_judged_directory_and_refuses_with_one_line_at_exit_1` and `identity_prints_the_numbers_of_the_entry_its_path_resolves_to_as_prefix_and_stat_print_them` of the same file hold the built binary's numbers to `stat`'s, and the cases of `crates/spdk-sys/src/select_tests.rs` that run `build` through the launcher hold the script's reading of them. |
 | `crates/kestrike-tools/src/tools/native_install/register.rs` | `crates/spdk-sys/native/install.sh` | The text form of an Arm implementer and part: `arm_part` of the Rust module prints the two as `0x41 0xd84`, lower-case hexadecimal fields of two and three digits with one space between, and `build` of the script compares that line as text with its pin `NEOVERSE_V3`. `arm_part_prints_the_pair_that_the_install_script_pins_for_neoverse_v3` of `crates/kestrike-tools/tests/native_install.rs` gives the built binary a Neoverse V3 register and holds the script to one `NEOVERSE_V3` line with the text it prints. |
 | `crates/kestrike-tools/src/tools/native_install/sums.rs` | `crates/spdk-sys/native/install.sh` | The form of an archive's line: `line` of the Rust module writes the SHA-256 as 64 lower-case hexadecimal digits, two spaces and the name, behind a backslash for a name it escapes, and `measure` of the script selects the lines it writes to `native-archives.txt` by `^\\?[0-9a-f]{64}  libspdk_` and `^\\?[0-9a-f]{64}  librte_` and prints each line of the word `archives` behind `Archive: `. `measure_lists_every_archive_once_in_byte_order_with_its_digest` of `crates/kestrike-tools/tests/rust_lane_native.rs` runs the script over the tool and holds both outputs to the archives' own digests. |
@@ -3958,7 +3958,12 @@ modules.
 and at most one line feed. It prints the implementer (bits 31:24) and the part (bits 15:4) as
 `0x41 0xd84` and a line feed, two lower-case hexadecimal fields of two and three digits. `build`
 compares that line with its pin `NEOVERSE_V3` and appends `NEOVERSE_V3_PLATFORM` to `DPDKBUILD_FLAGS`
-where the two are equal. Where the open and the lookup of FILE both fail with `ENOENT` or `ENOTDIR`,
+where the two are equal. Such an install's flags name `-mcpu=neoverse-v2`, and it selects the
+record `<target>-neoverse-v2`, which Graviton4 and Graviton5 builds share. A build with
+`--enable-asan` selects `<target>-neoverse-v2-asan`, which no AArch64 install record of this
+checkout holds, so its `record` exits 1 with
+`install.sh: no install record src/generated/installs/<target>-neoverse-v2-asan; run regenerate.sh against this install first`.
+Where the open and the lookup of FILE both fail with `ENOENT` or `ENOTDIR`,
 FILE names no entry, as on x86-64: the word prints nothing at exit 0, and `build` judges no part and
 passes its make variables as pinned. `arm-part` gives every other FILE one of two refusals, each at
 exit 1 with a diagnostic on standard error, and `build` stops before its clone:
@@ -3985,8 +3990,16 @@ in a build with no `--cross-prefix`, DPDK's default platform (`meson_options.txt
 `config/arm/armv8_machine.py` from `config/arm/meson.build`; that script opens the same sysfs path,
 and `meson setup` stops behind the clone with `Error when getting Arm Implementer ID and part number.`
 Those four lines of the Makefile read no register, so a host whose sysfs names the entry gets
-`-Dplatform=generic` as well where `uname -p` prints `unknown`: a Graviton3 install's flags name
-`-mcpu=neoverse-v1`, the core of its install record, only where `uname -p` prints another word.
+the Makefile's `-Dplatform=generic` as well where `uname -p` prints `unknown`. Where `uname -p`
+prints another word, lines 19 to 23 of the Makefile run `config/arm/armv8_machine.py` and pass
+`-Dplatform=generic` where the script's fourth field, the part, reads `0x0`. A Graviton3
+install's flags therefore name `-mcpu=neoverse-v1`, the core of its install record, where
+`uname -p` prints another word than `unknown` and that field reads another part than `0x0`.
+The Makefile's option and the platform of the build are two things on part `0xd84`: line 229
+of the Makefile gives `meson setup` its own options ahead of `DPDKBUILD_FLAGS`, so the
+`-Dplatform=v2` that `build` appends stands behind a `-Dplatform=generic` of the Makefile, and
+Meson configures the later value of a repeated option, `v2` (read with Meson 0.63.3 on a
+string option, the type of DPDK's `platform`).
 
 `prefix PREFIX` prints two lines at exit 0 and exits 1 with one line for a PREFIX outside the rule
 below. The first line is the resolved path of the directory the build installs into. The second is
@@ -4099,7 +4112,9 @@ and the `prefix` variable of the install's libdpdk metadata, each as `pkg-config
 its final line feeds, and the record's target line. Those two metadata values, and not the path
 `record` is called with, are the install's include root and prefix here. LINE splits into words at
 each ASCII space and at no other byte: a tab or any other white space
-is a byte of its word. The record's include root
+is a byte of its word. `record` takes the stored target line through a command substitution, in
+which Bash drops each NUL byte, so LINE is the stored line without its NUL bytes and the bytes
+on either side of one stand in one word. The record's include root
 is the first word of LINE that starts with `-I` and is not `-Inative`, without the `-I`, and the
 record's prefix is that root without its final `/include`. Where the record's include root ends in
 `/include` and the install's include root is, byte for byte, the install's prefix and `/include`,
@@ -4108,7 +4123,10 @@ the word prints `record ` and the record's prefix, empty for a record taken at t
 of a path at the install's prefix replaced by the same lead at the record's prefix. Otherwise the
 word prints `raw`, and `record` compares the digest of the raw bytes. The word exits 1 for a
 record's prefix that is no line of UTF-8 text, and only where it would print that prefix: it
-prints `raw` ahead of that check. An install at another prefix than the record's
+prints `raw` ahead of that check, so behind `raw` a record whose prefix is no such line goes
+through `record`'s other checks as every record does.
+`the_answer_is_one_line_and_a_record_s_prefix_that_is_no_line_of_text_is_refused` of
+`digest_tests.rs` holds the refusal and the `raw` answer over the same lines. An install at another prefix than the record's
 therefore meets the record where the word prints the record's prefix, its target line and every
 other header byte match, and `record`'s other checks pass; where the word prints `raw`, the prefix
 the headers hold is among the bytes the digest covers. A prefix that leads a path a header holds as
@@ -4320,12 +4338,22 @@ cannot open or read or that is no regular file by its opened descriptor. `apply`
 COPY it cannot make and for a `git apply` that fails, with the command and Git's standard error in
 its diagnostic.
 
-The cases of `crates/kestrike-tools/src/tools/native_install/register_tests.rs` and `prefix_tests.rs`
-hold each acceptance and refusal on directories of their own. The row of a register whose read
-fails behind its open is the exception: it reads `/proc/self/mem`, as does the row of `build` over
-that register in `crates/spdk-sys/src/select_tests.rs`. Each of the two needs a procfs at `/proc`
-whose `self/mem` opens as a regular file and fails a read at its start, fails with that need
-named where the test process finds none, and requires `EIO` of the refusal. The rows of a listing that fails give
+The cases of `crates/kestrike-tools/src/tools/native_install/register_tests.rs` hold each
+acceptance and refusal on a directory of their own, and the case of a read that fails gives
+`head` a reader of its own in the place of the opened file: it yields its bytes and then fails
+each read with `EIO`, at the start of the text and behind a whole register text. The cases of
+`prefix_tests.rs` stand on directories of their own as well, and three of them also read a path
+of the host: the case of the names the kernel resolves per process reads `/proc/self/root`,
+`/proc/<pid>/root`, `/proc/thread-self/root`, `/proc/self/fd/<n>` and `/dev/fd/<n>`; the case
+of an entry on procfs reads `/proc`, `/proc/self`, `/proc/self/cwd`, `/proc/self/status/under`
+and `/`; and the case of an absent PREFIX under the root directory looks up a name under `/`
+and lists `/root`. The row of `build` over a register whose read fails behind its open, in
+`crates/spdk-sys/src/select_tests.rs`, reads `/proc/self/mem`. That case runs a copy of the
+script under a stand-in launcher that answers `prefix` from a file and hands `arm-part` to the
+checkout's launcher, so the tool reads each register under any scratch root, and the row
+requires `EIO` of the tool's refusal. Where `/proc/self/mem` does not open as a regular file
+that fails a read at its start, the row is skipped with a line that names the case, and the
+case's two rows of a link run. The rows of a listing that fails give
 `empty` a failed open and a failed read as values, so they hold under every user; the rows that set a
 directory's mode are skipped with a line where the process lists a mode 0300 directory, as root does,
 and a guard returns each mode to 0700 ahead of the scratch tree's removal. One case gives `resolved_by`
@@ -4347,12 +4375,14 @@ line's form and each refusal; a listing that fails gives `selected` a failed ope
 as values. The case of `identity` in `crates/kestrike-tools/tests/native_install.rs`, a file of the
 tools crate's test target `tools`, holds the
 line to the numbers of the second line of `prefix` and to the line `stat -c '%d %i'` prints, and
+to the line of `stat` alone under a scratch root whose path holds a byte outside the list;
 that file's cases of `cleared` hold the variables, the arguments, the working directory, the streams and
 the action of SIGPIPE its command starts with, and the exit codes. That file's case of a PREFIX through
 `/proc/<pid>/root` starts `unshare` for a process with a mount namespace of its own, and its case
 of a procfs under another mount point starts the binary in such a namespace behind
 `mount --rbind /proc`; each is skipped
-with a line where the system gives the user none. The unit cases of the owner and the mode set a
+with a line where the system gives the user none, and returns ahead of `unshare` under a
+scratch root whose path holds a byte outside the list. The unit cases of the owner and the mode set a
 directory's mode themselves; the cases that expect an accepted PREFIX take the mode the test
 process's umask gives a new directory, 0755 under the umask 022 of the lanes. The cases of `crates/spdk-sys/src/select_tests.rs` that run the script's
 `build` over stand-ins of `git`, `configure` and `make`, and the cases of
