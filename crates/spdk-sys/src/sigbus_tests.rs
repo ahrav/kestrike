@@ -8,7 +8,7 @@
 //! the default action, and in the program's own handler where the program set one ahead of the
 //! constructor. A child still running at [`BOUND`] fails its case.
 
-use std::ffi::{CStr, OsStr, c_char, c_int, c_ulong, c_void};
+use std::ffi::{CStr, OsStr, c_char, c_int, c_long, c_ulong, c_void};
 use std::fs::File;
 use std::io::Read;
 use std::os::fd::AsRawFd;
@@ -49,12 +49,14 @@ unsafe extern "C" {
         descriptor: c_int,
         offset: i64,
     ) -> *mut c_void;
-    fn signal(number: c_int, handler: extern "C" fn(c_int)) -> *mut c_void;
+    fn signal(number: c_int, handler: usize) -> usize;
     fn sigaction(number: c_int, action: *const Action, old: *mut Action) -> c_int;
     fn getenv(name: *const c_char) -> *const c_char;
     fn write(descriptor: c_int, bytes: *const c_void, count: usize) -> isize;
     fn prctl(option: c_int, ...) -> c_int;
     fn raise(number: c_int) -> c_int;
+    fn getpid() -> c_int;
+    fn syscall(number: c_long, ...) -> c_long;
     fn _exit(status: c_int) -> !;
     fn spdk_pci_device_map_bar(
         device: *mut c_void,
@@ -73,6 +75,14 @@ unsafe extern "C" {
 const CHILD: &str = "sigbus_tests::a_sigbus_child_reads_a_mapped_page_behind_its_file_s_end";
 const BAR_CHILD: &str = "sigbus_tests::a_sigbus_child_faults_outside_and_then_inside_a_mapped_bar";
 const SENT_CHILD: &str = "sigbus_tests::a_sigbus_child_sends_itself_the_signal";
+/// `QUEUED` names the environment variable whose value is the `si_code` of a SIGBUS that the
+/// BAR child queues for its own thread in place of its read outside the BAR.
+const QUEUED: &str = "SPDK_SYS_SIGBUS_QUEUED";
+const SIG_IGN: usize = 1;
+#[cfg(target_arch = "aarch64")]
+const SYS_GETTID_AND_QUEUE: (c_long, c_long) = (178, 240);
+#[cfg(target_arch = "x86_64")]
+const SYS_GETTID_AND_QUEUE: (c_long, c_long) = (186, 297);
 /// `MAPPED` names the environment variable whose value supplies the child's empty-file path.
 const MAPPED: &str = "SPDK_SYS_SIGBUS_MAPPED";
 /// Setting `EARLY` makes `early` install a SIGBUS handler before SPDK's constructor runs.
@@ -100,7 +110,8 @@ extern "C" fn early() {
         return;
     }
     // SAFETY: `getenv` returned a NUL-terminated string of the environment.
-    if unsafe { CStr::from_ptr(value) }.to_bytes() == b"repair" {
+    let mode = unsafe { CStr::from_ptr(value) }.to_bytes();
+    if mode == b"repair" {
         let action = Action {
             handler: repaired,
             mask: [0; 16],
@@ -110,10 +121,14 @@ extern "C" fn early() {
         // SAFETY: `action` matches the layout `sigaction` expects, and `repaired` has the
         // three-argument signature required by `SA_SIGINFO`.
         unsafe { sigaction(SIGBUS, &raw const action, std::ptr::null_mut()) };
+    } else if mode == b"ignore" {
+        // SAFETY: `SIG_IGN` is the value that `signal` takes for the ignoring action.
+        unsafe { signal(SIGBUS, SIG_IGN) };
     } else {
+        let handler: extern "C" fn(c_int) = taken;
         // SAFETY: `taken` has the handler signature `signal` expects and calls async-signal-safe
         // functions alone.
-        unsafe { signal(SIGBUS, taken) };
+        unsafe { signal(SIGBUS, handler as usize) };
     }
 }
 
@@ -240,7 +255,23 @@ fn a_sigbus_child_faults_outside_and_then_inside_a_mapped_bar() {
     let (outside, inside) = (page_behind_the_end(&file), page_behind_the_end(&file));
     OUTSIDE.store(outside, Ordering::Relaxed);
     INSIDE.store(inside, Ordering::Relaxed);
-    let first = read(outside);
+    let first = match std::env::var(QUEUED) {
+        Ok(code) => {
+            let mut information = [0 as c_int; 32];
+            information[0] = SIGBUS;
+            information[2] = code.parse().unwrap();
+            let (gettid, queue) = SYS_GETTID_AND_QUEUE;
+            // SAFETY: `information` has the size of the kernel's `siginfo_t` and outlives the
+            // call, which queues the signal for the calling thread.
+            let rc = unsafe {
+                let thread = syscall(gettid);
+                syscall(queue, getpid(), thread, SIGBUS, information.as_ptr())
+            };
+            assert_eq!(rc, 0, "queueing the signal");
+            0
+        }
+        Err(_) => read(outside),
+    };
     // The test models the 64-bit Linux `spdk_pci_device` layout with `map_bar` at word offset 6
     // and `unmap_bar` at word offset 7.
     let mut device = [0usize; 15];
@@ -293,7 +324,7 @@ fn drained<R: Read + Send + 'static>(mut stream: R) -> std::thread::JoinHandle<V
     })
 }
 
-fn faulted(case: &str, child: &str, early: Option<&str>) -> Ended {
+fn faulted(case: &str, child: &str, early: Option<&str>, queued: Option<&str>) -> Ended {
     let dir = crate::generators_tests::scratch(case);
     let mapped = dir.join("mapped");
     File::create_new(&mapped).unwrap();
@@ -303,11 +334,15 @@ fn faulted(case: &str, child: &str, early: Option<&str>) -> Ended {
         .args(["--exact", child, "--test-threads=1", "--nocapture"])
         .env(MAPPED, &mapped)
         .env_remove(name)
+        .env_remove(QUEUED)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     if let Some(early) = early {
         command.env(name, early);
+    }
+    if let Some(queued) = queued {
+        command.env(QUEUED, queued);
     }
     let mut child = command.spawn().unwrap();
     let out = drained(child.stdout.take().unwrap());
@@ -343,7 +378,7 @@ fn faulted(case: &str, child: &str, early: Option<&str>) -> Ended {
 
 #[test]
 fn a_read_behind_a_mapped_file_s_end_ends_the_process_by_sigbus() {
-    let ended = faulted("sigbus-default", CHILD, None);
+    let ended = faulted("sigbus-default", CHILD, None, None);
     assert_eq!(
         (ended.status.signal(), ended.status.code()),
         (Some(SIGBUS), None),
@@ -356,7 +391,7 @@ fn a_read_behind_a_mapped_file_s_end_ends_the_process_by_sigbus() {
 
 #[test]
 fn a_sigbus_that_the_process_sends_itself_ends_it_by_sigbus() {
-    let ended = faulted("sigbus-sent", SENT_CHILD, None);
+    let ended = faulted("sigbus-sent", SENT_CHILD, None, None);
     assert_eq!(
         (ended.status.signal(), ended.status.code()),
         (Some(SIGBUS), None),
@@ -369,7 +404,7 @@ fn a_sigbus_that_the_process_sends_itself_ends_it_by_sigbus() {
 
 #[test]
 fn a_handler_the_program_set_ahead_of_the_constructor_takes_the_fault() {
-    let ended = faulted("sigbus-early", CHILD, Some("exit"));
+    let ended = faulted("sigbus-early", CHILD, Some("exit"), None);
     assert_eq!(
         ended.status.code(),
         Some(TAKEN_STATUS),
@@ -386,8 +421,65 @@ fn a_handler_the_program_set_ahead_of_the_constructor_takes_the_fault() {
 }
 
 #[test]
+fn an_ignored_kernel_signal_with_no_address_ends_the_process_by_sigbus() {
+    let ended = faulted("sigbus-kernel", BAR_CHILD, Some("ignore"), Some("128"));
+    assert_eq!(
+        (ended.status.signal(), ended.status.code()),
+        (Some(SIGBUS), None),
+        "the child ended {:?}:\n{}\n{}",
+        ended.status,
+        ended.stdout,
+        ended.stderr
+    );
+}
+
+#[test]
+fn an_ignored_advisory_memory_error_leaves_a_fault_inside_a_mapped_bar_to_spdk_s_handlers() {
+    let ended = faulted("sigbus-advisory", BAR_CHILD, Some("ignore"), Some("5"));
+    assert!(
+        ended.status.success(),
+        "the child ended {:?}:\n{}\n{}",
+        ended.status,
+        ended.stdout,
+        ended.stderr
+    );
+    let counted = "read 0 and 0: the program's handler repaired 0 and the error handler 1\n";
+    assert!(
+        ended.stdout.contains(counted),
+        "the error handler took the fault inside the BAR:\n{}\n{}",
+        ended.stdout,
+        ended.stderr
+    );
+}
+
+#[test]
+fn an_ignored_fault_ends_the_process_by_sigbus() {
+    let ended = faulted("sigbus-ignored-fault", CHILD, Some("ignore"), None);
+    assert_eq!(
+        (ended.status.signal(), ended.status.code()),
+        (Some(SIGBUS), None),
+        "the child ended {:?}:\n{}\n{}",
+        ended.status,
+        ended.stdout,
+        ended.stderr
+    );
+}
+
+#[test]
+fn an_ignored_sigbus_that_the_process_sends_itself_is_dropped() {
+    let ended = faulted("sigbus-ignored-sent", SENT_CHILD, Some("ignore"), None);
+    assert!(
+        ended.status.success() && ended.stdout.contains("raise returned 0\n"),
+        "the child ended {:?}:\n{}\n{}",
+        ended.status,
+        ended.stdout,
+        ended.stderr
+    );
+}
+
+#[test]
 fn a_program_handler_that_returns_leaves_a_fault_inside_a_mapped_bar_to_spdk_s_handlers() {
-    let ended = faulted("sigbus-bar", BAR_CHILD, Some("repair"));
+    let ended = faulted("sigbus-bar", BAR_CHILD, Some("repair"), None);
     assert!(
         ended.status.success(),
         "the child ended {:?}:\n{}\n{}",

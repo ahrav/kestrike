@@ -6,17 +6,25 @@ registered PCI error handlers. A bus fault that no handler repairs returns to
 the faulting instruction, which faults again, so the thread runs one core with
 no exit and no line. A SIGBUS that a process sends returns as well.
 
-The constructor keeps the action that stood before it.
-spdk_pci_device_map_bar records each bar it gives a driver as a device range,
-and spdk_pci_device_unmap_bar drops it. A bus fault inside a device range runs
-the registered error handlers as before. Every other SIGBUS goes to the kept
-action. A handler of that action runs inside the library's handler, with its
-own mask added and with the arguments its flags name, and the library's
-handler stays installed. For the default action the handler restores the kept
+The constructor reads the action that stood before it and then installs the
+library's handler. spdk_pci_device_map_bar records each bar it gives a driver
+as a device range, and spdk_pci_device_unmap_bar drops it. A bus fault with an
+address inside a device range runs the registered error handlers as before.
+Every other SIGBUS goes to the kept action. A handler of that action runs
+inside the library's handler, with its own mask added and with the arguments
+its flags name, and the library's handler stays installed. It also stays
+installed where the kept action leaves the process running: an ignored signal
+that a process sent or that reports an advisory memory error is dropped, and
+so is a signal that a process sent to the first process of a PID namespace
+under the default action. For every other signal the handler sets the default
 action and queues the same signal again for its thread, so the process ends by
-SIGBUS when the handler returns. An ignored fault takes that road as well, and
-the kernel ends the process when the read faults again. An ignored signal that
-a process sent is dropped.
+SIGBUS when the handler returns, as the kernel ends it for the default action
+and for an ignored fault. Where the action cannot be set or no signal can be
+queued, the process exits with status 135.
+
+The registered error handlers stay allocated until the process ends: the
+destructor that freed them at exit is gone, since a bus fault inside a device
+range can arrive behind it.
 
 diff --git a/lib/env_dpdk/env_internal.h b/lib/env_dpdk/env_internal.h
 --- a/lib/env_dpdk/env_internal.h
@@ -56,8 +64,19 @@ diff --git a/lib/env_dpdk/pci.c b/lib/env_dpdk/pci.c
  {
  	int rc;
  
-@@ -775,12 +775,32 @@ spdk_pci_device_map_bar(struct spdk_pci_device *dev, uint32_t bar,
+@@ -775,8 +775,8 @@ spdk_pci_device_map_bar(struct spdk_pci_device *dev, uint32_t bar,
  	return rc;
+ }
+ 
+-int
+-spdk_pci_device_unmap_bar(struct spdk_pci_device *dev, uint32_t bar, void *addr)
++static int
++pci_device_unmap_bar(struct spdk_pci_device *dev, uint32_t bar, void *addr)
+ {
+ #if VFIO_ENABLED
+ 	int rc;
+@@ -792,6 +792,42 @@ spdk_pci_device_unmap_bar(struct spdk_pci_device *dev, uint32_t bar, void *addr)
+ 	return dev->unmap_bar(dev, bar, addr);
  }
  
 +int
@@ -71,39 +90,34 @@ diff --git a/lib/env_dpdk/pci.c b/lib/env_dpdk/pci.c
 +		return rc;
 +	}
 +
-+	/* The SIGBUS handler gives a bus fault inside the bar to the registered error handlers. */
++	/* The SIGBUS handler gives a bus fault inside the bar to the registered error handlers.
++	 * A mapping that gets no range is undone with no change to the ranges, which hold
++	 * nothing of it.
++	 */
 +	rc = sigbus_range_add(*mapped_addr, *size);
 +	if (rc) {
-+		spdk_pci_device_unmap_bar(dev, bar, *mapped_addr);
++		pci_device_unmap_bar(dev, bar, *mapped_addr);
++	}
++
++	return rc;
++}
++
++int
++spdk_pci_device_unmap_bar(struct spdk_pci_device *dev, uint32_t bar, void *addr)
++{
++	int rc;
++
++	rc = pci_device_unmap_bar(dev, bar, addr);
++	if (rc == 0) {
++		sigbus_range_remove(addr);
 +	}
 +
 +	return rc;
 +}
 +
  int
- spdk_pci_device_unmap_bar(struct spdk_pci_device *dev, uint32_t bar, void *addr)
+ spdk_pci_device_enable_interrupt(struct spdk_pci_device *dev)
  {
--#if VFIO_ENABLED
- 	int rc;
- 
-+#if VFIO_ENABLED
- 	if (spdk_iommu_is_enabled()) {
- 		rc = vtophys_iommu_unmap_dma_bar((uint64_t)addr);
- 		if (rc) {
-@@ -789,7 +809,12 @@ spdk_pci_device_unmap_bar(struct spdk_pci_device *dev, uint32_t bar, void *addr)
- 	}
- #endif
- 
--	return dev->unmap_bar(dev, bar, addr);
-+	rc = dev->unmap_bar(dev, bar, addr);
-+	if (rc == 0) {
-+		sigbus_range_remove(addr);
-+	}
-+
-+	return rc;
- }
- 
- int
 diff --git a/lib/env_dpdk/sigbus_handler.c b/lib/env_dpdk/sigbus_handler.c
 --- a/lib/env_dpdk/sigbus_handler.c
 +++ b/lib/env_dpdk/sigbus_handler.c
@@ -116,7 +130,7 @@ diff --git a/lib/env_dpdk/sigbus_handler.c b/lib/env_dpdk/sigbus_handler.c
  struct sigbus_handler {
  	spdk_pci_error_handler func;
  	void *ctx;
-@@ -14,14 +16,131 @@ struct sigbus_handler {
+@@ -14,14 +16,168 @@ struct sigbus_handler {
  	TAILQ_ENTRY(sigbus_handler) tailq;
  };
  
@@ -127,7 +141,7 @@ diff --git a/lib/env_dpdk/sigbus_handler.c b/lib/env_dpdk/sigbus_handler.c
 +struct sigbus_range {
 +	uintptr_t start;
 +	size_t len;
-+	/* The mappings of the bar that stand, under g_sighandler_mutex. */
++	/* The mappings of the bar that stand, under g_sigbus_range_mutex. */
 +	uint32_t maps;
 +	struct sigbus_range *next;
 +};
@@ -135,6 +149,8 @@ diff --git a/lib/env_dpdk/sigbus_handler.c b/lib/env_dpdk/sigbus_handler.c
  static pthread_mutex_t g_sighandler_mutex = PTHREAD_MUTEX_INITIALIZER;
  static TAILQ_HEAD(, sigbus_handler) g_sigbus_handler =
  	TAILQ_HEAD_INITIALIZER(g_sigbus_handler);
++/* Serializes the writers of the device ranges, which the signal handler reads with no lock. */
++static pthread_mutex_t g_sigbus_range_mutex = PTHREAD_MUTEX_INITIALIZER;
 +static struct sigbus_range *g_sigbus_ranges;
 +/* The action that stood for SIGBUS when the constructor ran. */
 +static struct sigaction g_sigbus_prior;
@@ -144,7 +160,12 @@ diff --git a/lib/env_dpdk/sigbus_handler.c b/lib/env_dpdk/sigbus_handler.c
 +{
 +	struct sigbus_range *range;
 +
-+	pthread_mutex_lock(&g_sighandler_mutex);
++	/* A provider that maps no memory for a bar reports a null address. */
++	if (addr == NULL) {
++		return 0;
++	}
++
++	pthread_mutex_lock(&g_sigbus_range_mutex);
 +	for (range = g_sigbus_ranges; range != NULL; range = range->next) {
 +		if (range->start == (uintptr_t)addr) {
 +			break;
@@ -153,7 +174,7 @@ diff --git a/lib/env_dpdk/sigbus_handler.c b/lib/env_dpdk/sigbus_handler.c
 +	if (range == NULL) {
 +		range = calloc(1, sizeof(*range));
 +		if (range == NULL) {
-+			pthread_mutex_unlock(&g_sighandler_mutex);
++			pthread_mutex_unlock(&g_sigbus_range_mutex);
 +			return -ENOMEM;
 +		}
 +		range->start = (uintptr_t)addr;
@@ -162,7 +183,7 @@ diff --git a/lib/env_dpdk/sigbus_handler.c b/lib/env_dpdk/sigbus_handler.c
 +	}
 +	range->maps++;
 +	__atomic_store_n(&range->len, len, __ATOMIC_RELEASE);
-+	pthread_mutex_unlock(&g_sighandler_mutex);
++	pthread_mutex_unlock(&g_sigbus_range_mutex);
 +
 +	return 0;
 +}
@@ -172,7 +193,11 @@ diff --git a/lib/env_dpdk/sigbus_handler.c b/lib/env_dpdk/sigbus_handler.c
 +{
 +	struct sigbus_range *range;
 +
-+	pthread_mutex_lock(&g_sighandler_mutex);
++	if (addr == NULL) {
++		return;
++	}
++
++	pthread_mutex_lock(&g_sigbus_range_mutex);
 +	for (range = g_sigbus_ranges; range != NULL; range = range->next) {
 +		if (range->start == (uintptr_t)addr && range->maps > 0) {
 +			if (--range->maps == 0) {
@@ -181,7 +206,7 @@ diff --git a/lib/env_dpdk/sigbus_handler.c b/lib/env_dpdk/sigbus_handler.c
 +			break;
 +		}
 +	}
-+	pthread_mutex_unlock(&g_sighandler_mutex);
++	pthread_mutex_unlock(&g_sigbus_range_mutex);
 +}
 +
 +static bool
@@ -199,15 +224,38 @@ diff --git a/lib/env_dpdk/sigbus_handler.c b/lib/env_dpdk/sigbus_handler.c
 +	return false;
 +}
 +
-+/* Gives a SIGBUS that names no device range to the action that stood before the constructor.
-+ * A handler of that action runs here with its own mask added, and this handler stays
-+ * installed. The default action gets the signal back: SIGBUS is blocked here, so the queued
-+ * copy of the signal is delivered under the restored action when this handler returns. An
-+ * ignored fault takes the same road, and the kernel ends the process when the read faults
-+ * again. An ignored signal that a process sent is dropped.
++/* Ends the process by SIGBUS under the default action. SIGBUS is blocked here, so the queued
++ * copy of the signal is delivered when the handler returns. Where the action cannot be set or
++ * no copy can be sent, the process exits here with the status a shell gives a death by SIGBUS,
++ * so the handler returns to no faulting instruction.
 + */
 +static void
-+sigbus_pass(int signum, siginfo_t *info, void *ctx, bool fault)
++sigbus_end(siginfo_t *info)
++{
++	struct sigaction action;
++
++	memset(&action, 0, sizeof(action));
++	action.sa_handler = SIG_DFL;
++	sigemptyset(&action.sa_mask);
++	if (sigaction(SIGBUS, &action, NULL) == 0 &&
++	    (syscall(SYS_rt_tgsigqueueinfo, getpid(), syscall(SYS_gettid), SIGBUS, info) == 0 ||
++	     raise(SIGBUS) == 0)) {
++		return;
++	}
++
++	_exit(128 + SIGBUS);
++}
++
++/* Gives a SIGBUS that names no device range to the action that stood before the constructor.
++ * A handler of that action runs here with its own mask added, and this handler stays
++ * installed. This handler also stays installed where that action leaves the process running:
++ * an ignored signal that a process sent or that reports an advisory memory error is dropped,
++ * and so is a signal that a process sent to the first process of a PID namespace under the
++ * default action. Every other signal ends the process by SIGBUS, as the kernel ends it for
++ * the default action and for an ignored fault.
++ */
++static void
++sigbus_pass(int signum, siginfo_t *info, void *ctx, bool kernel)
 +{
 +	void (*handler)(int) = g_sigbus_prior.sa_handler;
 +
@@ -220,40 +268,69 @@ diff --git a/lib/env_dpdk/sigbus_handler.c b/lib/env_dpdk/sigbus_handler.c
 +		}
 +		return;
 +	}
-+	if (handler == SIG_IGN && !fault) {
++	if (!kernel) {
++		if (handler == SIG_IGN || getpid() == 1) {
++			return;
++		}
++	} else if (handler == SIG_IGN && info->si_code == BUS_MCEERR_AO) {
 +		return;
 +	}
 +
-+	sigaction(SIGBUS, &g_sigbus_prior, NULL);
-+	if (syscall(SYS_rt_tgsigqueueinfo, getpid(), syscall(SYS_gettid), SIGBUS, info) != 0) {
-+		raise(SIGBUS);
-+	}
++	sigbus_end(info);
 +}
  
  static void
  sigbus_fault_sighandler(int signum, siginfo_t *info, void *ctx)
  {
  	struct sigbus_handler *sigbus_handler;
-+	bool fault;
++	bool kernel;
 +	int saved_errno;
 +
-+	/* A positive si_code other than SI_KERNEL names a fault at si_addr. */
-+	fault = info->si_code > 0 && info->si_code != SI_KERNEL;
-+	if (!fault || !sigbus_range_covers(info->si_addr)) {
++	/* A positive si_code names a signal that the kernel raised, and each such code but
++	 * SI_KERNEL carries the fault's address in si_addr.
++	 */
++	kernel = info->si_code > 0;
++	if (!kernel || info->si_code == SI_KERNEL || !sigbus_range_covers(info->si_addr)) {
 +		saved_errno = errno;
-+		sigbus_pass(signum, info, ctx, fault);
++		sigbus_pass(signum, info, ctx, kernel);
 +		errno = saved_errno;
 +		return;
 +	}
  
  	pthread_mutex_lock(&g_sighandler_mutex);
  	TAILQ_FOREACH(sigbus_handler, &g_sigbus_handler, tailq) {
-@@ -38,7 +157,7 @@ device_set_signal(void)
+@@ -30,27 +186,24 @@ sigbus_fault_sighandler(int signum, siginfo_t *info, void *ctx)
+ 	pthread_mutex_unlock(&g_sighandler_mutex);
+ }
+ 
++/* The action that stood before is read whole before this handler is installed, so the handler
++ * finds it complete at its first signal. A process that cannot read it keeps it.
++ */
+ __attribute__((constructor)) static void
+ device_set_signal(void)
+ {
+ 	struct sigaction sa;
+ 
++	if (sigaction(SIGBUS, NULL, &g_sigbus_prior) != 0) {
++		return;
++	}
++
  	sa.sa_sigaction = sigbus_fault_sighandler;
  	sigemptyset(&sa.sa_mask);
  	sa.sa_flags = SA_SIGINFO;
--	sigaction(SIGBUS, &sa, NULL);
-+	sigaction(SIGBUS, &sa, &g_sigbus_prior);
+ 	sigaction(SIGBUS, &sa, NULL);
  }
  
- __attribute__((destructor)) static void
+-__attribute__((destructor)) static void
+-device_destroy_signal(void)
+-{
+-	struct sigbus_handler *sigbus_handler, *tmp;
+-
+-	TAILQ_FOREACH_SAFE(sigbus_handler, &g_sigbus_handler, tailq, tmp) {
+-		free(sigbus_handler);
+-	}
+-}
+-
+ int
+ spdk_pci_register_error_handler(spdk_pci_error_handler sighandler, void *ctx)
+ {
