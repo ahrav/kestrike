@@ -53,8 +53,9 @@
   and count the former owner once a later report of the same `writer.boot` carries a `sequence` higher by
   two. That count is an estimate, since the loop reads a host's latest publication alone and can pass over
   the first of the two. The shard record's standby naming the former owner proves that the planner counted
-  it, and a census entry naming it shows the same only where the entry stands at the shard record's target
-  and the shard row reads `Enrolling` with no blocker.
+  it. A census entry naming it proves that a reservation exists, which another writer can have made, and
+  shows this loop's count only where the entry stands at the shard record's target and the shard row reads
+  `Enrolling` with no blocker.
   On a tick that still holds an earlier
   report, where no census entry of the shard names the former owner, the planner reserves another host that
   passes its filters, and with no other live, active host the

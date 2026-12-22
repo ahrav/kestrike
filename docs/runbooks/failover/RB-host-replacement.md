@@ -304,7 +304,8 @@ For the shard of each role, the named host:
    (`Zone::crowded`). While the shard stands without a protecting standby, a host whose live attach of the
    active volume holds an enrolled pair also waits for an advance of its own report that counts
    (`Zone::undated`). The rule dates the report against the later of two surveys, the first that read the
-   shard so and the first that read the shard's present owner: an advance counts where the loop stamps it in
+   shard so and the first that read the shard's present tenure, its owner at its attempt: an advance counts
+   where the loop stamps it in
    that survey, or behind it after a read of the host's report source that answered at or behind that survey.
    A read answers with a
    report the loop accepts, with the same report again or with no publication; a failed read, a refused
@@ -321,13 +322,14 @@ For the shard of each role, the named host:
    the shard row holds an `exposure_us`, the planner counts it only where its last advance counts, as above.
    `status.json` shows no host's last advance and no time at which the loop read a report, so no document
    shows that comparison. Read the host's own report twice instead: note its `writer.boot` and `sequence`
-   once the shard record shows the present owner, and count the host once a later report of the same
+   once the shard record shows its present owner and attempt, and count the host once a later report of the same
    `writer.boot` carries a `sequence` higher by two. The first of those two reports can be the one the loop
    reads late, and the second is then an advance behind it. That count is an estimate: the loop reads a
    host's latest publication alone and can pass over the first of the two. The shard record's standby naming
-   the host proves that the planner counted it. A census entry naming the host shows it only where the entry
-   stands at the shard record's target and the shard row reads `Enrolling` with no blocker: the planner takes
-   no step for an entry at an earlier target, or for one whose row carries `NoEligibleHost`.
+   the host proves that the planner counted it. A census entry naming the host proves that a reservation
+   exists, which another writer can have made: it shows this loop's count only where the entry
+   stands at the shard record's target and the shard row reads `Enrolling` with no blocker, since the planner
+   takes no step for an entry at an earlier target, or for one whose row carries `NoEligibleHost`.
    A report that holds no entry
    for the shard counts the same, and that includes the report
    of a host whose owner process stopped publishing: the planner reads the last accepted report alone, names

@@ -625,7 +625,8 @@
   {"case": "a_committed_capacity_end_waits_for_an_entry_host_whose_report_shows_a_standing_serving_machine",
    "document": "docs/runbooks/failover/RB-attach-slots.md",
    "region": [{"section": "## What the code does"}],
-   "in": ["It withholds that end while that entry host's last accepted report holds an entry for the shard and its active volume whose `entries.serving` reads `pre-boundary`, `recovering` or `serving` (DEPOSED-WAITS in `failover/zone_loop/plan.rs`), since the enrollment gives a host that shows such a serving machine no step: the shard record names another owner, and the plan holds the end until an accepted report of that host holds no such entry."],
+   "in": ["It withholds that end while that entry host's last accepted report holds an entry for the shard and its active volume whose `entries.serving` reads `pre-boundary`, `recovering` or `serving` (DEPOSED-WAITS in `failover/zone_loop/plan.rs`), since the enrollment gives a host that shows such a serving machine no step: the shard record names another owner, and the plan holds the end until an accepted report of that host holds no such entry.",
+          "That end passes over the attach of a host that reads live while DEPOSED-WAITS holds the host back, and takes the next such attach in entry order; once that host reads other than live, the end takes its attach as any other."],
    "order": ["The plan withholds that end as well where that entry host's last report",
              "It withholds that end while that entry host's last accepted report",
              "It withholds that end too while the entry's slot waits"]}
