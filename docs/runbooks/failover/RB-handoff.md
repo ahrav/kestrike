@@ -721,7 +721,10 @@ name, and the process's next incarnation, which its supervisor starts behind its
 `Starting` status: the silence that starts the takeover this section describes counts from that incarnation's
 first status, and not from the name's correction. While the park's role reads fail on a store client that stays
 usable, it keeps a parked status it publishes, also behind the name's correction, until a read returns the
-records. The zone counts `need-fresh` and `owner-attach-ended`
+records. Short of the store's return to this host, no act on the parked process ends that span: a stop request
+ends the park and its process (`Exit::Stopped`), and the agent's row keeps the parked status it last took, which
+`healthy` sets aside from the silence rule at any age while the agent's sync lists the host owner of the shard
+(`host/agent.rs`). The zone counts `need-fresh` and `owner-attach-ended`
 fire for the shard: a third host, attached fresh to the retained volume, recovers it by takeover. Its cost is the
 whole host's health bit: once the loop names a standby for the shard, the parked owner with no status reads
 unreported past `RESTART_GRACE_US`, and the bit turns false for every shard that host owns
