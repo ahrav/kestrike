@@ -1112,11 +1112,6 @@ pub(crate) type Manifest = (
     crate::failover::records::Ancestry,
 );
 
-/// The checkpoint `source` names, the one a warm load from it restores.
-pub(crate) fn named_by(source: &super::WarmSource) -> NamedCheckpoint {
-    source.named
-}
-
 pub(crate) fn carrying(
     mut authority: crate::storage::ServingAuthority,
     source: super::WarmSource,
