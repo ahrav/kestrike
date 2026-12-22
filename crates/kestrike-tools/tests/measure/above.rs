@@ -187,6 +187,33 @@ fn imported<'t>(
     })
 }
 
+fn begins(
+    text: &str,
+    entries: &[Entry],
+    tops: &[usize],
+    place: usize,
+    named: &str,
+) -> Result<(), String> {
+    for before in (0..place).rev() {
+        let entry = &entries[tops[before]];
+        let (line, token) = (entry.line(), &text[entry.range()]);
+        match entry.kind() {
+            Kind::Group { bracket, .. } if *bracket == Bracket::Square => {
+                if attribute(text, entries, tops[before]) != Some(Attribute::Outer) {
+                    break;
+                }
+                return Err(format!("line {line} holds an attribute on {named}"));
+            }
+            Kind::Group { bracket, .. } if *bracket == Bracket::Brace => break,
+            Kind::Group { .. } | Kind::DocComment => {}
+            _ if token == "pub" => {}
+            _ if token == ";" => break,
+            _ => return Err(format!("line {line} holds {token} ahead of {named}")),
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn shadows<'a>(above: &[Above<'a>]) -> Result<Vec<Shadow<'a>>, String> {
     let mut found = Vec::new();
     for Above {
@@ -228,27 +255,8 @@ pub(crate) fn shadows<'a>(above: &[Above<'a>]) -> Result<Vec<Shadow<'a>>, String
         };
         let word = |index: usize| entries.get(index).map_or("", |entry| spelled(text, entry));
         for place in &places {
-            for before in (0..*place).rev() {
-                let entry = &entries[tops[before]];
-                let (line, token) = (entry.line(), &text[entry.range()]);
-                match entry.kind() {
-                    Kind::Group { bracket, .. } if *bracket == Bracket::Square => {
-                        if attribute(text, entries, tops[before]) != Some(Attribute::Outer) {
-                            break;
-                        }
-                        return Err(format!("{path}: line {line} holds an attribute on {named}"));
-                    }
-                    Kind::Group { bracket, .. } if *bracket == Bracket::Brace => break,
-                    Kind::Group { .. } | Kind::DocComment => {}
-                    _ if token == "pub" => {}
-                    _ if token == ";" => break,
-                    _ => {
-                        return Err(format!(
-                            "{path}: line {line} holds {token} ahead of {named}"
-                        ));
-                    }
-                }
-            }
+            begins(text, entries, &tops, *place, &named)
+                .map_err(|refusal| format!("{path}: {refusal}"))?;
         }
         if let Some(line) = conditional(text, entries, &tops) {
             return Err(format!("{path}: line {line} holds an inner cfg attribute"));
