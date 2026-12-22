@@ -565,9 +565,10 @@ fn spells(held: &[u8]) -> (bool, bool) {
 ///   counts as any name. The path may open with `::`, with a type in angle brackets, as
 ///   `<Runner as Tool>::PROGRAM`, or in a macro's text with `$crate`, and hold a generic list
 ///   behind any word: its last word names the constant. `<Command>::new` is the same start,
-///   and so is one with a generic list behind `new`, whatever the list holds: the list runs
-///   to the `>` that closes it, and a `>` of an arrow or inside parentheses, brackets or
-///   braces closes nothing;
+///   and so is one with a generic list behind `new`: the list runs to the `>` that closes it,
+///   and a `>` of an arrow or inside parentheses, brackets or braces closes nothing. A `>`
+///   that a macro's repetition holds as its separator, as in `<$($t)>+>`, ends the list, and
+///   a start behind such a list passes;
 /// - the value of a constant or static: a string literal that spells an absolute path whose last
 ///   part is the name;
 /// - the opening of a string literal that spells a script's text, its first line opening with
@@ -842,7 +843,10 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
         // count of `<` and `>` alone ends it and where the count that reads the brackets and
         // the arrow ends it, which is behind a `>` of an arrow or inside braces that the first
         // takes for its end: a start behind either end is a finding. The second reading is
-        // taken where it ends the list at another piece than the first.
+        // taken where it ends the list at another piece than the first, and only where
+        // `Command` is the receiver: behind a `>`, its path opens behind a `<` that stands
+        // behind no `::`, as in `<std::process::Command>::new`, where the `<` of
+        // `Factory::<Command>::new` opens the list of another type.
         let colons = index + 1 + usize::from(mark(index + 1, b'>'));
         let opens = mark(colons, b':')
             && mark(colons + 1, b':')
@@ -850,8 +854,19 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
         if !opens {
             continue;
         }
+        let own = colons == index + 1 || {
+            let joined =
+                |index: usize| index >= 2 && mark(index - 1, b':') && mark(index - 2, b':');
+            let mut head = index;
+            while joined(head) && matches!(at(head.wrapping_sub(3)), Some(Piece::Word(_))) {
+                head -= 3;
+            }
+            head -= 2 * usize::from(joined(head));
+            head -= usize::from(head >= 1 && mark(head - 1, b'$'));
+            head >= 1 && mark(head - 1, b'<') && !joined(head - 1)
+        };
         let plain = generics(&mut groups, &mut room, colons + 3, false)?;
-        let whole = generics(&mut groups, &mut room, colons + 3, true)?;
+        let whole = generics(&mut groups, &mut room, colons + 3, own)?;
         for open in [Some(plain), (whole != plain).then_some(whole)] {
             let Some(mut given) = open.filter(|open| mark(*open, b'(')) else {
                 continue;

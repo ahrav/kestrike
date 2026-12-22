@@ -1513,6 +1513,29 @@ fn a_generic_list_behind_new_runs_to_the_mark_that_closes_it() {
         launched(&format!("fn run() {{\n{counted}\n}}\n")),
         [counted]
     );
+    // The second reading is taken where `Command` is the receiver, whatever path names it
+    // inside its brackets, and not where it is a type argument of another receiver, whose
+    // constructor starts nothing. Each list holds an arrow, so the count of `<` and `>` alone
+    // finds no call behind it. That count still refuses the last call, as it did.
+    let list = "::new::<fn() -> u8>(\"python3\");";
+    for (receiver, drawn) in [
+        ("<std::process::Command>", true),
+        ("<::std::process::Command>", true),
+        ("<$crate::Command>", true),
+        ("Factory::<std::process::Command>", false),
+        ("Pair::<u8, Command>", false),
+    ] {
+        let start = format!("    {receiver}{list}");
+        let expected = if drawn {
+            vec![start.as_str()]
+        } else {
+            Vec::new()
+        };
+        let lines = launched(&format!("fn run() {{\n{start}\n}}\n"));
+        assert_eq!(lines, expected, "{receiver}");
+    }
+    let other = "    Factory::<Command>::new(\"python3\");";
+    assert_eq!(launched(&format!("fn run() {{\n{other}\n}}\n")), [other]);
 }
 
 /// A path to a constant may open with `::` or with a type in angle brackets, and a generic list
