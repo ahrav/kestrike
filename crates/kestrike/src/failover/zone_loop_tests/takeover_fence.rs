@@ -1724,6 +1724,55 @@ fn a_delayed_report_of_a_boot_the_reader_has_not_kept_plans_no_end_through_the_l
     cell.clean();
 }
 
+/// The loop holds a measured nomination when a kept earlier boot reports a higher sequence. That report marks its
+/// boot risen and clears the gap. The survey resumes planning the End on the live boot's next measured advance.
+#[test]
+fn a_kept_earlier_boot_s_return_behind_a_measured_nomination_plans_no_end_until_a_measured_advance() {
+    let (mut cell, owner) = fenced_cell();
+    let standby = cell.shard(1).standby.unwrap();
+    let tick_us = cell.bounds.config().tick_us;
+    cell.ends = false;
+    let period = core::num::NonZeroU64::new(super::config::REPORT_PERIOD_US).unwrap();
+    let key = super::directory::host_key(standby.get());
+    let mut other = crate::failover::report::Writer::new(standby, &key, period).unwrap();
+    let state = super::observe::host_state();
+    let entries = [nomination(&cell, FRESH_US)];
+    cell.silent.push(standby.get());
+    let first = other.seal(&state, &entries, 1, 0).unwrap();
+    cell.fixture.world.reports.insert(standby, first);
+    let (kept, _) = nominated_tick(&mut cell, standby, FRESH_US);
+    assert_eq!(gap_of(&kept, standby), None);
+    cell.silent.retain(|&number| number != standby.get());
+    let mut measured = None;
+    for _ in 0..4 {
+        let (survey, _) = nominated_tick(&mut cell, standby, FRESH_US);
+        if gap_of(&survey, standby) == Some(tick_us) {
+            measured = Some(survey);
+            break;
+        }
+    }
+    let measured = measured.expect("the live boot reaches a measured advance");
+    assert!(plans_end(&measured, owner), "the measured nomination");
+    cell.silent.push(standby.get());
+    let risen = other.seal(&state, &entries, 1 + period.get(), period.get()).unwrap();
+    cell.fixture.world.reports.insert(standby, risen);
+    let (rose, _) = nominated_tick(&mut cell, standby, FRESH_US);
+    assert_eq!(verdict_of(&rose, standby), HostEvidence::Live);
+    assert_eq!(gap_of(&rose, standby), None);
+    assert!(
+        !plans_end(&rose, owner),
+        "the held nomination behind the kept boot's return"
+    );
+    cell.silent.retain(|&number| number != standby.get());
+    let (promoted, _) = nominated_tick(&mut cell, standby, FRESH_US);
+    assert_eq!(gap_of(&promoted, standby), None);
+    assert!(!plans_end(&promoted, owner), "the live boot's promotion");
+    let (next, _) = nominated_tick(&mut cell, standby, FRESH_US);
+    assert_eq!(gap_of(&next, standby), Some(tick_us));
+    assert!(plans_end(&next, owner), "the measured advance behind it");
+    cell.clean();
+}
+
 /// The reader admits the restarted standby's boot on its first report and the loop records an advance with gap
 /// `None`; the new boot's next advance plans the End.
 #[test]
