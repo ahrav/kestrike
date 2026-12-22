@@ -451,8 +451,7 @@ pub(crate) enum Plant {
     /// [`Fold::begin`] admits a recorded unit of at most [`MAX_ROOT_UNIT`] bytes in place of [`WIDER_READ`].
     FoldCapped,
     SkipsIdentity,
-    /// With `MagicAlone` planted, a matching magic suffices for [`open`] to return the header's format ID, generation
-    /// and sequence.
+    /// A matching magic suffices for [`open`] and `delta::decode` to admit a block.
     MagicAlone,
 }
 
