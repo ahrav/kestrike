@@ -1213,8 +1213,9 @@ workspace() {
   # to build again, in this run and for the `lab-owner` of the next run in the directory.
   # The lane expects the lab line's words and the guard's message as the sources hold them. It takes the cfg's name from
   # the word behind `--cfg ` at the head of the step's flags and the marker's name from the marker's assignment,
-  # since the source rule and a case of the tools crate admit this script one occurrence of each name; that case
-  # holds the two texts to the words of the owner binary's lab line and to the message in the gate's file.
+  # since the source rule and a case of the tools crate admit this script one occurrence of each name; another
+  # case of that crate, the one of this lane case, holds the two texts to the words of the owner binary's lab line
+  # and to the message in the gate's file.
   # From an empty lab directory, behind `lab-test`, at two Cargo jobs on four CPUs of an aarch64 host (Neoverse
   # V2, 16 CPUs) with no memory maximum, `lab-owner` took 50 s, the middle of 48 to 51 s in five runs, `lab-line`
   # at most 1 s and each refused build at most 3 s. The deadline of `lab-owner` holds twice its build and at most

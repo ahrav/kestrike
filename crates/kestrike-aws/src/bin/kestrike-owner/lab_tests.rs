@@ -1674,9 +1674,9 @@ fn digest(text: &str) -> bool {
 }
 
 /// The pair of the item the kernel crate's `native` module holds, the text `main` writes behind the lab
-/// line's words, states the digest of the linked install's build record in the first place, in quotes or
-/// as `null` where the build handed none on, and the digest of the patch set the build read in the second,
-/// with no space. Each digest the item holds is 64 lowercase hexadecimal digits: a lab build whose item
+/// line's words, states in the first place the patch set's digest that the linked install's build record
+/// states, in quotes or as `null` where the build handed none on, and in the second the digest of the patch
+/// set the build read, with no space. Each digest the item holds is 64 lowercase hexadecimal digits: a lab build whose item
 /// held another text in a digest's place fails here, where the kernel crate's own case of the item runs in
 /// the default build and holds it to no form. The expected text is put together here, member by member,
 /// from the item, so a renderer that wrote this build's own two digests otherwise than every other pair,

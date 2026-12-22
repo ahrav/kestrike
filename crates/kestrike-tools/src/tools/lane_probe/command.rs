@@ -16,7 +16,8 @@ use crate::tools::json_field::document::{Stop, finish};
 
 pub const USAGE: &str = "usage: lane-probe [pair] STATUS PREFIX LINE COMMAND [ARGUMENT ...]";
 
-/// What a fault says of the pair that stands behind an opening: the form the reader holds it to.
+/// What a fault says of the pair that stands behind an opening: the form the reader holds it to, in
+/// words. The reader's pattern (`PAIR` of `first.rs`) is the form, and no case holds these words to it.
 const PAIRED: &str = "with a pair of digests as the rest of the line, {\"install\":H,\"commit\":H}, each H 64 \
                       lowercase hexadecimal digits in double quotes or null in the install's place";
 

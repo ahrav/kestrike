@@ -219,8 +219,11 @@ fn pair((install, commit): (Option<&str>, &str)) -> String {
 /// states the opening alone, as a program without the pair does, or a pair outside the form exits 1 with the
 /// fault that names the opening and the pair. The pairs that pass are the owner program's own: the program's
 /// lab module holds its renderer as [`RENDERER`] states it, this file holds the same function once, and that
-/// function writes them here, so a renderer and a form that part fail this case on either arm, whatever
-/// digest the install of the lane's host gives. The program's lab cases hold the renderer's two texts. The
+/// function writes them here, so a renderer of another text, and a form that no longer takes what that
+/// function writes for an install's digest or for none, fail this case, whatever digest the install of the
+/// lane's host gives. The case feeds one digest's value and two lines outside the form: the table of the
+/// tool's reader holds the sixteen digits, a digest's length and every other line outside the form. The
+/// program's lab cases hold the renderer's two texts. The
 /// word is read in the first place alone: without it the opening alone is the line, and behind the status
 /// the word is a prefix and a line as any other.
 #[test]

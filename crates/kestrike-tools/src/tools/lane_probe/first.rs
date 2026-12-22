@@ -28,7 +28,9 @@ const DIGEST: &str = r#""[0-9a-f]{64}""#;
 /// ([`DIGEST`]), or `null` in the first one's place for a build that handed no digest of its
 /// install on. It is the form in which a lab-built owner program states, at the end of its lab
 /// line, two digests of the native patch set: the linked install's and the one of the checkout
-/// the build read.
+/// the build read. Three texts state the same form in words and no case holds them to this
+/// pattern, so a change of the form changes them with it: the tool's fault for a pair (`PAIRED`
+/// of `command.rs`), the module's text and the lane script's comment on its lane case.
 static PAIR: LazyLock<Regex> = LazyLock::new(|| {
     compiled_bytes(&format!(
         r#"\A\{{"install":(?:null|{DIGEST}),"commit":{DIGEST}\}}\z"#
