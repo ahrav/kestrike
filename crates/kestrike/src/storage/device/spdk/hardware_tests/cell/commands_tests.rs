@@ -7792,11 +7792,14 @@ fn a_node_read_that_returns_at_or_past_the_limit_is_dropped() {
     assert_eq!((label.as_str(), kept), ("ok", Ok(())));
 }
 
+const UNVERSIONED: &str = "the mappings file: Version";
+
 #[test]
 fn stop_behind_an_unreadable_mappings_file_still_reads_the_node_and_exits_1() {
     let place = |dir: &std::path::Path| std::fs::write(dir.join("mappings"), b"{").unwrap();
     let (step, exit, out) = stopped_behind(place, "ok");
-    assert!(matches!(step, Settle::Refuse(_)), "{step:?}");
+    let unversioned = Settle::Refuse(UNVERSIONED.to_owned());
+    assert_eq!(step, unversioned, "the mappings read's own refusal");
     assert_eq!(exit, Ok(1));
     assert!(out.contains(r#""kernel_read":"ok""#), "{out}");
 }
@@ -7830,7 +7833,7 @@ fn stop_behind_an_unreadable_mappings_file_stops_the_cycle_s_units_and_exits_1()
     let mut asked = None;
     let release = |serial: &str, _| {
         let step = settle_of(&base.state, serial, pair);
-        asked = Some((serial.to_owned(), matches!(step, Settle::Refuse(_))));
+        asked = Some((serial.to_owned(), step));
         (false, None)
     };
     let exit = stop_run(
@@ -7843,8 +7846,10 @@ fn stop_behind_an_unreadable_mappings_file_stops_the_cycle_s_units_and_exits_1()
     );
     assert_eq!(exit, 1);
     assert_eq!(units.stopped, ["made-run-1-4-1"]);
-    let refused = Some(("vol-held".to_owned(), true));
-    assert_eq!(asked, refused, "(the serial, a refused mappings read)");
+    let (serial, step) = asked.expect("stop asks its release");
+    assert_eq!(serial, "vol-held", "the serial of the release");
+    let unversioned = Settle::Refuse(UNVERSIONED.to_owned());
+    assert_eq!(step, unversioned, "the mappings read's own refusal");
 }
 
 #[test]
@@ -13803,7 +13808,7 @@ fn a_probe_root_with_room_stands_for_every_width_only_where_the_widest_root_has_
 /// `SOCKET_CASES` lists cases whose socket path or abstract socket name derives from a scratch root: a case binds or
 /// dials a socket below the root, reads a state path below it through `Exercise::read`, or derives an abstract
 /// socket name from it.
-const SOCKET_CASES: [&str; 75] = [
+const SOCKET_CASES: [&str; 76] = [
     "channel_tests::a_client_of_another_session_starts_no_operation",
     "channel_tests::a_client_thread_fills_reads_and_invalidates_over_the_socket",
     "channel_tests::a_connect_dials_a_missing_or_stale_socket_again_until_its_limit",
@@ -13874,6 +13879,7 @@ const SOCKET_CASES: [&str; 75] = [
     "extend_tests::a_begin_with_no_socket_address_or_a_timeout_under_a_microsecond_starts_no_asks",
     "extend_tests::a_case_that_fails_over_its_owner_tells_what_the_owner_wrote_to_its_error_stream",
     "extend_tests::a_first_ask_that_fails_is_counted_and_the_asks_go_on",
+    "extend_tests::a_reader_that_panics_inside_the_launch_leaves_the_owner_killed_and_reaped",
     "extend_tests::a_refused_reader_of_the_owner_s_error_stream_kills_and_reaps_the_owner",
     "extend_tests::an_ask_reaches_an_abstract_socket_named_behind_an_at_sign",
     "extend_tests::an_owner_held_behind_an_unwritten_mark_outlives_a_failed_start_s_unwind_and_keeps_its_device",
