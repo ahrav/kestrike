@@ -230,11 +230,9 @@ use crate::failover::standbys::{
 };
 use crate::failover::zone_loop::ZoneLoop;
 use crate::failover::zone_loop::evidence::{HostEvidence, VolumeMemory, loss_run};
-use crate::failover::zone_loop::observe::{
-    Observation, ShardRecords, ShardView, ZoneView, active_in, debtor,
-};
+use crate::failover::zone_loop::observe::{Observation, ShardRecords, ShardView, ZoneView, debtor};
 use crate::failover::zone_loop::plan::{
-    Step, Survey, complete_loss, created, displaced, drained, hold_due, listed_layout,
+    Step, Survey, complete_loss, created, displaced, drained, hold_due, known_to, listed_layout,
     next_generation, pending, unissuable,
 };
 use crate::failover::zone_loop::replace::{self, Owed, Rejected, Replaced};
@@ -835,6 +833,8 @@ pub(super) struct Tick<'a> {
     pub(super) named: BTreeSet<Shard>,
     /// The shards whose named standby the survey read silent (SILENT-STANDBY in `zone_loop::silent`).
     pub(super) silent: &'a BTreeSet<Shard>,
+    /// The attaches the survey read as counted in their host's gauge (GAUGE-COUNTS in `zone_loop::credit`).
+    pub(super) counted: &'a BTreeSet<(Shard, Host)>,
 }
 
 impl Tick<'_> {
@@ -887,6 +887,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             fresh: BTreeMap::new(),
             named: BTreeSet::new(),
             silent: survey.silent(),
+            counted: survey.counted(),
         };
         let config = self.bounds.config();
         let mut budget = Budget {
@@ -1691,7 +1692,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 let cap = self.bounds.config().population_cap;
                 let population = Population { cap };
                 let bounds = self.bounds.bounds();
-                let known = |held| active_in(&tick.ordered, held);
+                let known = |held| known_to(&tick.ordered, tick.counted, host, held);
                 let lost = |host| tick.lost(shard, host);
                 budget.writes -= 1;
                 let reserved = (self.reconciler).reserve(

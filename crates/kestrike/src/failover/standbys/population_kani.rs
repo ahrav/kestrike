@@ -794,6 +794,7 @@ mod verification {
                 kani::any::<bool>().then(|| ActiveVolume {
                     generation: generation(),
                     volume: volume(),
+                    counted: kani::any(),
                 })
             });
             let shard = shard();
@@ -850,20 +851,20 @@ mod verification {
             self.entries[at].host == self.candidate.writer.host && shard_at(at) != self.shard
         }
 
-        /// Whether a standby entry credits the entry at `at`: the caller holds a record of its shard at the row's
-        /// generation or a later one, and the report lists the shard in the standby role on that record's active
-        /// volume.
+        /// Whether the entry at `at` is credited: the caller holds a record of its shard at the row's generation or
+        /// a later one, and either the report lists the shard in the standby role on that record's active volume
+        /// or the caller reads the gauge as counting the attach.
         fn exempt(&self, at: usize) -> bool {
             self.named(at)
                 && self.known[at].is_some_and(|active| {
                     self.row_generation(at) <= active.generation.get()
-                        && self.listed_on(shard_at(at), active.volume)
+                        && (active.counted || self.listed_on(shard_at(at), active.volume))
                 })
         }
 
-        /// The reference count: the entries on the candidate's host under a shard other than the record's that no
-        /// standby entry credits. The proof asserts `Census::pending` equal to it, and the controls' covers compare
-        /// the planted counts with it.
+        /// The reference count: the entries on the candidate's host under a shard other than the record's that
+        /// neither a standby entry nor a counted attach credits. The proof asserts `Census::pending` equal to it,
+        /// and the controls' covers compare the planted counts with it.
         fn reference(&self) -> u64 {
             (0..ENTRIES)
                 .filter(|&at| self.named(at) && !self.exempt(at))
@@ -873,10 +874,11 @@ mod verification {
 
     /// Over the pending count of a census of three entries, for a candidate whose report lists two volume entries,
     /// each under any shard in any recorded role or none on any of three volumes, the caller's record of each census
-    /// shard at any generation with any of those volumes active or absent, and a record under any shard: the count
-    /// is the number of entries whose host is the candidate's, whose shard differs from the record's, and which no
-    /// standby entry credits, and a caller that holds no record counts every such entry, so a record only removes
-    /// the charge of an entry whose shard the report lists in the standby role on that record's active volume.
+    /// shard at any generation with any of those volumes active and either reading of the gauge, or absent, and a
+    /// record under any shard: the count is the number of entries whose host is the candidate's, whose shard differs
+    /// from the record's, and which nothing credits, and a caller that holds no record counts every such entry, so a
+    /// record only removes the charge of an entry whose shard the report lists in the standby role on that record's
+    /// active volume, or whose attach the record reads as counted in the gauge.
     /// Covers witness a credited entry, an entry charged beside a standby entry on another volume than the active
     /// one, one charged with no record, one charged at a later generation than the record's beside a standby entry
     /// on the active volume, one charged beside an entry of its shard in another role, and a count of three.
@@ -963,6 +965,7 @@ mod verification {
                     found = Some(ActiveVolume {
                         generation: ShardGeneration::new(u64::from(u32::MAX)).unwrap(),
                         volume: seen.volume,
+                        counted: false,
                     });
                 }
             }
@@ -975,11 +978,12 @@ mod verification {
     /// Over one admission by `Population::admit` of a record under shard 3 into a census of one entry, which lists
     /// shard 2 for the candidate's host, for a candidate that is eligible, has room in its recovery gauge and one
     /// attachment slot free, and whose report lists shard 2 in the standby role on any of three volumes, with the
-    /// caller's record of shard 2 at any generation with any of those volumes active or absent, an attach that is
-    /// live or open, any cap and no lost host: the admission refuses `Headroom` exactly for an open attach whose
-    /// census entry no standby entry credits, and a live attach never refuses it. Covers witness an open attach
-    /// admitted on a credit, one refused on another volume than the active one, one refused with no record, and a
-    /// live attach admitted with no record. Bounds: a census of one entry and a report of one entry.
+    /// caller's record of shard 2 at any generation with any of those volumes active and either reading of the
+    /// gauge, or absent, an attach that is live or open, any cap and no lost host: the admission refuses `Headroom`
+    /// exactly for an open attach whose census entry nothing credits, and a live attach never refuses it. Covers
+    /// witness an open attach admitted on a credit, one refused on another volume than the active one, one admitted
+    /// on another volume by a counted attach, one refused with no record, and a live attach admitted with no
+    /// record. Bounds: a census of one entry and a report of one entry.
     #[kani::proof]
     #[kani::unwind(30)]
     fn an_admission_at_the_last_free_slot_credits_only_the_known_active_volume() {
@@ -1005,6 +1009,7 @@ mod verification {
         let known = kani::any::<bool>().then(|| ActiveVolume {
             generation: generation(),
             volume: volume(),
+            counted: kani::any(),
         });
         let attach = match kani::any() {
             true => Attach::Live,
@@ -1014,13 +1019,17 @@ mod verification {
         let population = Population { cap: kani::any() };
         let admitted = population.admit(&census, &record, &candidate, attach, lookup, |_| false);
         let row = entries[0].target.generation.get();
-        let credited = known
-            .is_some_and(|active| row <= active.generation.get() && active.volume == listed.volume);
+        let credited = known.is_some_and(|active| {
+            row <= active.generation.get() && (active.counted || active.volume == listed.volume)
+        });
         let refused = admitted == Err(Refusal::Headroom);
         assert_eq!(refused, attach == Attach::Open && !credited);
         let open = attach == Attach::Open;
         kani::cover!(open && credited && admitted.is_ok());
         kani::cover!(open && known.is_some_and(|active| active.volume != listed.volume) && refused);
+        kani::cover!(
+            open && known.is_some_and(|active| active.volume != listed.volume) && !refused
+        );
         kani::cover!(open && known.is_none() && refused);
         kani::cover!(!open && known.is_none() && admitted.is_ok());
     }

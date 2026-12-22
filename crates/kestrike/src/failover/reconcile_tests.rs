@@ -4620,7 +4620,11 @@ fn report_claims_change_no_reservation() {
     let known = |held: crate::net::ownership::Shard| {
         let volume = crate::failover::records::VolumeId::new("vol-0c").unwrap();
         let generation = record().generation;
-        let active = crate::failover::standbys::ActiveVolume { generation, volume };
+        let active = crate::failover::standbys::ActiveVolume {
+            generation,
+            volume,
+            counted: false,
+        };
         (held.get() == sid().get() + 1).then_some(active)
     };
     let reserving = |store: &Shared, census: &Census, cap, attach, entry| {

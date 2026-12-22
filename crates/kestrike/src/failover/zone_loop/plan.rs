@@ -215,7 +215,8 @@
 //!   `Zone::headroom` checks the attachment gauge for an `Attach::Live` candidate when a debt charges its host.
 //!   `Attach::Live` reflects the volume record. The gauge counts the volumes attached to the instance at the
 //!   producer's sample for the seal (`report::attached`). The plan credits the candidate's attach against the
-//!   gauge only when the report lists the shard as a standby on the active volume (`standbys::lists_standby`).
+//!   gauge when the report lists the shard as a standby on the active volume (`standbys::lists_standby`) or the
+//!   loop reads the gauge as counting the attach (GAUGE-COUNTS in `zone_loop::credit`, `Zone::credited`).
 //!   The check counts the census reservations, the debts and the plan's own charges against the host's free
 //!   slots. A credited candidate passes when the free slots cover that count. Any other candidate needs one
 //!   more slot for its own attach. With no debt on its host, the candidate passes on its recovery slot alone
@@ -269,9 +270,11 @@
 //!   accounts for its attachment on the charged host.
 //!   `Census::pending` excludes one shard's census entry when its caller
 //!   names that shard. Only standby admission requests this exclusion (`Zone::headroom`, `Population::admit`): the
-//!   census entry reserves the attachment being admitted. `Zone::attachable` counts every entry: the replacement
-//!   uses a different volume, so its attachment on the shard's census host costs a slot in addition to the active
-//!   volume's reservation.
+//!   census entry reserves the attachment being admitted. Standby admission also credits an entry of another shard
+//!   whose attachment the loop reads the host's gauge as counting (GAUGE-COUNTS, `Zone::known`), so a standby
+//!   attachment the host holds is owed once. `Zone::attachable` counts every entry and credits one by its report
+//!   entry alone: the replacement uses a different volume, so its attachment on the shard's census host costs a
+//!   slot in addition to the active volume's reservation.
 //! - LOSS-NEEDS-EVIDENCE, CORRELATED-HOLD: for a shard with no retirement request and no receipt of a later
 //!   generation (ONE-STATE in `zone_loop::status` orders those first), `Zone::assess` passes a lost active volume to
 //!   `loss::decide` only once the loss is decided, and reads `LossUnconfirmed` before. A loss beside another
@@ -310,9 +313,12 @@ use crate::failover::report::{
 };
 use crate::failover::retire::Target;
 use crate::failover::serving::State as ServingState;
-use crate::failover::standbys::{self, Attach, Census, Closed, Need, lists_standby, room};
+use crate::failover::standbys::{
+    self, ActiveVolume, Attach, Census, Closed, Need, lists_standby, room,
+};
 use crate::failover::zone_loop::ZoneLoop;
 use crate::failover::zone_loop::config::{ZoneBounds, ZoneConfig};
+use crate::failover::zone_loop::credit::Enrolled;
 use crate::failover::zone_loop::directory::{
     Directory, DirectoryState, ReconcilerProjection, ShardEntry,
 };
@@ -479,6 +485,9 @@ pub struct Context<'a> {
     /// The shards whose named standby no accepted report shows waiting inside the bound (SILENT-STANDBY,
     /// `ZoneLoop::silent`).
     pub silent: &'a BTreeSet<Shard>,
+    /// The shards and hosts whose attach of the shard's active volume the host's held report counts in its
+    /// attachment gauge (GAUGE-COUNTS, `ZoneLoop::counted`).
+    pub counted: &'a BTreeSet<(Shard, Host)>,
     /// The census slots that held an in-flight unit behind the loop's last survey that read a census: the slots
     /// that survey counted and those the loop reserved behind it (UNITS). Empty for a loop that has read no
     /// census.
@@ -724,6 +733,22 @@ pub(super) fn displaced(
     (other && tenure && named()).then_some(slot.host)
 }
 
+/// HEADROOM: what a reservation for `host` reads of `shard`: the active volume of the shard's record in `ordered`,
+/// the survey's shards in ascending order, and whether `counted` holds `host`'s attach of it (GAUGE-COUNTS in
+/// `zone_loop::credit`).
+pub(super) fn known_to(
+    ordered: &[&ShardView],
+    counted: &BTreeSet<(Shard, Host)>,
+    host: Host,
+    shard: Shard,
+) -> Option<ActiveVolume> {
+    let active = active_in(ordered, shard)?;
+    Some(ActiveVolume {
+        counted: counted.contains(&(shard, host)),
+        ..active
+    })
+}
+
 /// Whether the directory lists `host` draining or retired.
 fn retiring(view: &ZoneView, host: Host) -> bool {
     let entry = view.directory.host(host);
@@ -829,6 +854,7 @@ struct Zone<'a> {
     stuck: &'a BTreeSet<(VolumeId, u32)>,
     overdue: &'a BTreeSet<(VolumeId, u32)>,
     silent: &'a BTreeSet<Shard>,
+    counted: &'a BTreeSet<(Shard, Host)>,
     units: &'a [(Shard, Host, Target)],
     withheld: &'a BTreeSet<Shard>,
     unissued: &'a Unissued,
@@ -899,6 +925,7 @@ impl<'a> Zone<'a> {
             stuck: context.stuck,
             overdue: context.overdue,
             silent: context.silent,
+            counted: context.counted,
             units: context.units,
             withheld: context.withheld,
             unissued: context.unissued,
@@ -989,6 +1016,21 @@ impl<'a> Zone<'a> {
         self.displaced.contains(&(shard, host))
     }
 
+    /// HEADROOM: the active volume of `shard`'s record as the survey read it, with whether `host`'s held report
+    /// counts its attach of that volume (GAUGE-COUNTS in `zone_loop::credit`). Standby admission reads it here
+    /// and at the reservation step, which calls [`known_to`] with the survey's sets.
+    fn known(&self, host: Host, shard: Shard) -> Option<ActiveVolume> {
+        known_to(self.ordered, self.counted, host, shard)
+    }
+
+    /// Whether `host`'s report credits its attach of `record`'s active volume against its attachment gauge: the
+    /// report lists the shard in the standby role on that volume, or the loop reads the gauge as counting the
+    /// attach (GAUGE-COUNTS).
+    fn credited(&self, host: Host, report: &HostReport, record: &ShardRecord) -> bool {
+        lists_standby(report, record.shard.get(), record.active)
+            || self.counted.contains(&(record.shard, host))
+    }
+
     fn headroom(
         &self,
         view: &HostView,
@@ -1005,12 +1047,12 @@ impl<'a> Zone<'a> {
         let owed = || {
             (self
                 .census
-                .pending(Some(shard), report, |held| active_in(self.ordered, held)))
+                .pending(Some(shard), report, |held| self.known(host, held)))
             .saturating_add(self.owing(host))
             .saturating_add(tally.owed(host))
         };
         let attaches = || room(headroom.attachments, 0) && room(headroom.attachments, owed());
-        let credited = || lists_standby(report, shard.get(), record.active);
+        let credited = || self.credited(host, report, record);
         room(headroom.recovery, 0)
             && match attach {
                 _ if self.unrecalled => false,
@@ -2169,7 +2211,7 @@ impl<'a> Zone<'a> {
 
     /// The tally counts a new census role on `host` for `record`'s shard, and marks it converted when the record
     /// names `host` its standby, reclaimed as well when the reservation is a reclaim (`Zone::reclaims`). If `host`'s
-    /// report lists that shard in the standby role on `record`'s active volume, the tally counts zero attachments
+    /// report credits its attach of `record`'s active volume (`Zone::credited`), the tally counts zero attachments
     /// owed; otherwise, it counts one.
     fn charge(&self, tally: &mut Tally, host: Host, record: &ShardRecord) {
         *tally.named.entry(host).or_default() += 1;
@@ -2180,8 +2222,7 @@ impl<'a> Zone<'a> {
             }
         }
         let report = (self.hosts.get(&host)).and_then(|view| view.report.as_ref());
-        let listed = |report: &HostReport| lists_standby(report, record.shard.get(), record.active);
-        if !report.is_some_and(|report| listed(report)) {
+        if !report.is_some_and(|report| self.credited(host, report, record)) {
             *tally.owed.entry(host).or_default() += 1;
         }
     }
@@ -2970,6 +3011,8 @@ pub(crate) struct Memory {
     pub(super) exposure: Exposure,
     /// SILENT-STANDBY: when the loop first read each shard's present standby named on its present active volume.
     pub(super) named: Named,
+    /// GAUGE-COUNTS: when the loop first read each standby's enrolled attach of its shard's active volume.
+    pub(super) enrolled: Enrolled,
     /// The census slots that hold an in-flight unit behind the last survey that read a census: those its plan
     /// counted, and those `ZoneLoop::actuate` reserved since (UNITS). A survey with no zone or no census leaves
     /// the list as it stands, and a new loop starts with none.
@@ -3039,6 +3082,8 @@ pub struct Survey {
     moves: Moves,
     /// The shards whose named standby the survey read silent (SILENT-STANDBY).
     silent: BTreeSet<Shard>,
+    /// The attaches the survey read as counted in their host's gauge (GAUGE-COUNTS).
+    counted: BTreeSet<(Shard, Host)>,
     issued: Arc<()>,
 }
 
@@ -3064,6 +3109,12 @@ impl Survey {
     /// takes as that standby's loss evidence.
     pub(super) fn silent(&self) -> &BTreeSet<Shard> {
         &self.silent
+    }
+
+    /// The attaches the plan read as counted in their host's attachment gauge (GAUGE-COUNTS), which the
+    /// reservation step credits as the plan did.
+    pub(super) fn counted(&self) -> &BTreeSet<(Shard, Host)> {
+        &self.counted
     }
 
     /// The survey's parts for a case to change before it actuates. The survey keeps its identity and its reading
@@ -3172,6 +3223,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let stuck = self.stuck(&observation, now_us);
         let overdue = self.overdue(&observation, now_us);
         let silent = self.silent(&observation, now_us);
+        let counted = self.counted(&observation, now_us);
         let withheld = super::deploy::held(self.deploy.as_ref(), &observation);
         let moving = self.moving();
         let config = self.bounds.config();
@@ -3224,6 +3276,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             stuck: &stuck,
             overdue: &overdue,
             silent: &silent,
+            counted: &counted,
             units: &memory.units,
             withheld: &withheld,
             unissued: &self.unissued,
@@ -3304,6 +3357,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             status,
             moves: moving,
             silent,
+            counted,
             issued,
         }
     }

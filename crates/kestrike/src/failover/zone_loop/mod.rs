@@ -39,6 +39,7 @@ use crate::storage::store::{Store, Tally, WatermarkLog};
 
 pub mod actuate;
 pub mod config;
+mod credit;
 pub mod deploy;
 pub mod directory;
 pub mod evidence;

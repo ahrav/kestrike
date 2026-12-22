@@ -2257,6 +2257,7 @@ fn the_plan_names_its_refused_ends_by_shard_and_then_by_entry() {
         stuck: &stuck,
         overdue: &none,
         silent: &BTreeSet::new(),
+        counted: &BTreeSet::new(),
         units: &[],
         withheld: &withheld,
         unissued: &BTreeMap::new(),

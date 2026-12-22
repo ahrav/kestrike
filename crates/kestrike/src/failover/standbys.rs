@@ -23,7 +23,9 @@
 //! - HEADROOM: a new reservation names a candidate whose host report shows a recovery slot below its limit and,
 //!   unless the volume record shows its live attach of the active volume ([`Attach::Live`]), an attachment slot
 //!   below its limit after counting uncredited census entries from other shards that name the candidate's host. An
-//!   entry earns credit when the report lists its shard as a standby on a caller-known active volume for that shard.
+//!   entry earns credit when the report lists its shard as a standby on a caller-known active volume for that shard,
+//!   or when the caller reads the report's attachment gauge as counting the candidate's attach of that volume
+//!   ([`ActiveVolume::counted`]): the gauge then holds the attachment the entry reserved, so it is owed once.
 //!   Candidate admission requires an available gauge. The caller
 //!   bounds the report's age; [`Population::admit`] reads only its gauges and entries.
 //! - FEASIBLE-SLOT: [`Population::admit`] refuses the owner, a candidate of a record at `E = 0`, and a candidate
@@ -89,13 +91,20 @@ pub struct Entry {
 pub struct ActiveVolume {
     pub generation: ShardGeneration,
     pub volume: VolumeId,
+    /// HEADROOM: the caller reads the candidate's attachment gauge as counting the candidate's attach of `volume`.
+    /// A caller sets it where the volume record shows that attach live with its pair enrolled and the candidate's
+    /// report reached the caller long enough behind the caller's first reading of that attach for its gauge's
+    /// sample to follow it.
+    pub counted: bool,
 }
 
 impl ActiveVolume {
+    /// The generation and active volume of `record`, with no gauge reading.
     pub fn of(record: &ShardRecord) -> Self {
         Self {
             generation: record.generation,
             volume: record.active,
+            counted: false,
         }
     }
 }
@@ -281,8 +290,9 @@ impl Census {
     }
 
     /// HEADROOM: a reservation of another shard than `exempt` for `candidate`'s writer counts against its attachment
-    /// headroom unless `known` gives that shard's active volume at the entry's generation or a later one and
-    /// `candidate`'s report lists that shard in the standby role on that volume. A caller that admits one shard's
+    /// headroom unless `known` gives that shard's active volume at the entry's generation or a later one and either
+    /// `candidate`'s report lists that shard in the standby role on that volume or `known` reads the report's gauge
+    /// as counting the attach ([`ActiveVolume::counted`]). A caller that admits one shard's
     /// own reservation passes that shard as `exempt`. `None` counts every shard's reservation under the same
     /// credit: the caller's attach is of another volume than any reservation's.
     pub(crate) fn pending(
@@ -296,7 +306,7 @@ impl Census {
             let active = Shard::new(held).and_then(&known);
             active.is_some_and(|active| {
                 u64::from(generation) <= active.generation.get()
-                    && lists_standby(candidate, held, active.volume)
+                    && (active.counted || lists_standby(candidate, held, active.volume))
             })
         };
         let exempt = exempt.map(Shard::get);
