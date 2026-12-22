@@ -3,8 +3,8 @@
 //! The live deadline is a whole second of `CLOCK_MONOTONIC`, which counts from the host's boot and stops during a suspend.
 //!
 //! - SAME-BOOT: a [`BootStamp`] vouches at a [`BootWitness`] when both name one host identity, one kernel boot identity and one hypervisor disruption marker, and the witness's lower bound on the boot offset, `CLOCK_BOOTTIME - CLOCK_MONOTONIC`, lies at or below the stamp's upper bound. A higher offset shows a suspend, and a changed marker shows a disruption of the guest's clocks.
-//! - CHAIN: if the stamp of session `own - 2`, the load's direct predecessor, passes SAME-BOOT, the load inherits its `since` as the chain floor. Otherwise the floor is `own`. [`BootRule::of`] admits a writer session from the floor up to `own` whose own stamp passes SAME-BOOT. Each tenure stamps the floor its load computed, or its own session after a cold start.
-//! - STABLE-OMISSION: each tenure's floor is at least its predecessor's floor, so a writer session below one load's floor stays below every later load's floor.
+//! - CHAIN: [`BootRule::of`] returns [`BootRule::NONE`] if `writers.void` is set or the direct predecessor `own - 2` lacks a stamp that passes SAME-BOOT. Otherwise, the predecessor stamp's `since` sets the floor. The rule admits every noted writer in `floor..own` if each has a stamp that passes SAME-BOOT with `since == floor`; otherwise it returns [`BootRule::NONE`]. A tenure stamps the floor as its `since` if its load admitted a session, and `own` otherwise.
+//! - STABLE-OMISSION: If a load omits a noted writer in a session below `own`, that session lies below the tenure's `since`: the load either admits every noted writer in `floor..own` or admits none and the tenure stamps `own`. Each later tenure stamps a `since` at least as large as its predecessor's.
 //!
 //! [`BootRule::of`] admits a session only with a witness, with the predecessor's stamp, and with one stamp value for that session.
 //!
@@ -176,6 +176,7 @@ impl BootStamp {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct BootRule {
     checkpoint: u64,
+    floor: u64,
     writers: [u64; MAX_CHAIN + 1],
     len: usize,
 }
@@ -215,11 +216,12 @@ impl Writers {
 impl BootRule {
     pub(crate) const NONE: Self = Self {
         checkpoint: 0,
+        floor: 0,
         writers: [0; MAX_CHAIN + 1],
         len: 0,
     };
 
-    /// Admission requires a stamp for `own - 2` that vouches for `now`. Its `since` sets the inclusive lower bound; each admitted writer precedes `own` and has a stamp that vouches for `now`.
+    /// If `writers.void` is set or session `own - 2` lacks a stamp that vouches for `now`, `of` returns [`NONE`](Self::NONE). Otherwise, the predecessor stamp's `since` sets the floor. The rule admits every noted writer in `floor..own` if each has a stamp that vouches for `now` with `since == floor`; otherwise `of` returns [`NONE`](Self::NONE).
     pub(crate) fn of(own: u64, now: Option<&BootWitness>, writers: &Writers) -> Self {
         let Some(now) = now.filter(|_| !writers.void) else {
             return Self::NONE;
@@ -237,15 +239,28 @@ impl BootRule {
         };
         let mut rule = Self {
             checkpoint: writers.rows().first().map_or(0, |row| row.0),
+            floor,
             ..Self::NONE
         };
         for &(writer, _) in writers.rows() {
-            if (floor..own).contains(&writer) && vouching(writer).is_some() {
-                rule.writers[rule.len] = writer;
-                rule.len += 1;
+            if !(floor..own).contains(&writer) {
+                continue;
             }
+            if vouching(writer).is_none_or(|stamp| stamp.since != floor) {
+                return Self::NONE;
+            }
+            rule.writers[rule.len] = writer;
+            rule.len += 1;
         }
         rule
+    }
+
+    #[cfg(test)]
+    pub(crate) fn since(&self, own: u64) -> u64 {
+        match self.len {
+            0 => own,
+            _ => self.floor,
+        }
     }
 
     fn admits(&self, writer: u64) -> bool {

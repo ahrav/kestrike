@@ -127,7 +127,7 @@ fn a_load_without_its_direct_predecessor_s_stamp_restores_nothing() {
 }
 
 #[test]
-fn a_writer_below_the_floor_or_with_no_stamp_is_not_restored() {
+fn a_writer_below_the_floor_is_not_restored() {
     let restarted = writers(&[
         (G + 2, Some(stamp(G + 2))),
         (G + 4, Some(stamp(G + 2))),
@@ -136,14 +136,68 @@ fn a_writer_below_the_floor_or_with_no_stamp_is_not_restored() {
     let rule = BootRule::of(G + 8, Some(&here()), &restarted);
     assert_eq!(restored(&rule, &[G + 2, G + 4, G + 6]), [G + 6]);
     assert!(!rule.covers(&restarted));
-    let holed = writers(&[
+}
+
+#[test]
+fn a_writer_from_the_floor_up_with_no_vouching_stamp_or_with_another_since_leaves_the_load_no_rule()
+{
+    let whole = [
         (G + 2, Some(stamp(G + 2))),
-        (G + 4, None),
+        (G + 4, Some(stamp(G + 2))),
         (G + 6, Some(stamp(G + 2))),
+    ];
+    let sessions = [G + 2, G + 4, G + 6];
+    let rule = BootRule::of(G + 8, Some(&here()), &writers(&whole));
+    assert_eq!(restored(&rule, &sessions), sessions);
+    let earlier = BootStamp::of(&witness(HOST, BOOT, 7, (0, 50)), G + 2);
+    let remarked = BootStamp::of(&witness(HOST, BOOT, 8, (100, 200)), G + 2);
+    for (what, middle) in [
+        ("no stamp", None),
+        ("a stamp from before a suspend", Some(earlier)),
+        ("a stamp of another marker", Some(remarked)),
+        ("a since above the floor", Some(stamp(G + 4))),
+    ] {
+        let mut rows = whole;
+        rows[1].1 = middle;
+        let chain = writers(&rows);
+        let rule = BootRule::of(G + 8, Some(&here()), &chain);
+        assert_eq!(restored(&rule, &sessions), [0u64; 0], "{what}");
+        assert!(!rule.covers(&chain), "{what}");
+        assert_eq!(rule.since(G + 8), G + 8, "{what}");
+    }
+    let lowered = writers(&[
+        (G + 2, Some(stamp(G + 2))),
+        (G + 4, Some(stamp(G + 2))),
+        (G + 6, Some(stamp(G + 4))),
     ]);
-    let rule = BootRule::of(G + 8, Some(&here()), &holed);
-    assert_eq!(restored(&rule, &[G + 2, G + 4, G + 6]), [G + 2, G + 6]);
-    assert!(!rule.covers(&holed));
+    let rule = BootRule::of(G + 8, Some(&here()), &lowered);
+    assert_eq!(
+        restored(&rule, &sessions),
+        [0u64; 0],
+        "a since below the floor"
+    );
+}
+
+#[test]
+fn a_tenure_behind_a_load_that_admitted_no_session_stamps_its_own_session_and_a_later_load_restores_nothing_below_it()
+ {
+    let chain = writers(&[(G + 2, Some(stamp(G + 2))), (G + 4, Some(stamp(G + 2)))]);
+    assert_eq!(
+        BootRule::of(G + 6, Some(&here()), &chain).since(G + 6),
+        G + 2
+    );
+    let unread = writers(&[(G + 2, None), (G + 4, Some(stamp(G + 2)))]);
+    let first = BootRule::of(G + 6, Some(&here()), &unread);
+    assert_eq!(restored(&first, &[G + 2, G + 4]), [0u64; 0]);
+    let since = first.since(G + 6);
+    assert_eq!(since, G + 6);
+    let read = writers(&[
+        (G + 2, Some(stamp(G + 2))),
+        (G + 4, Some(stamp(G + 2))),
+        (G + 6, Some(stamp(since))),
+    ]);
+    let second = BootRule::of(G + 8, Some(&here()), &read);
+    assert_eq!(restored(&second, &[G + 2, G + 4, G + 6]), [G + 6]);
 }
 
 #[test]
