@@ -2798,21 +2798,17 @@ fn a_missing_get_names_the_endpoint_and_no_status_under_either_wire_status() {
     });
 }
 
-/// The heal by a put: a get that ends with the integrity status is refilled by its caller as for a miss. One payload byte of a published record flips on the device, and a get of its key ends `Failed` with the owner's `IntegrityError`, number 16 on the wire, names no object and gives no byte. The owner invalidates, evicts and marks nothing for the failed check: a second get ends the same way, where an owner that dropped the object would answer it `Missing`, and the owner's volume counts two reads that failed their chunk check, so each get read the record. A put of the key then ends `Published`, and the get behind it ends `Complete` with the put's bytes.
+/// The heal by a put: a get that ends with the integrity status is refilled by its caller as for a miss. One payload byte of a published record flips on the device, and a get of its key ends `Failed` with the owner's `IntegrityError`, number 16 on the wire, names no object and gives no byte. The owner invalidates, evicts and marks nothing for the failed check: a second get ends the same way, where an owner that dropped the object would answer it `Missing`, the key's index pair and its slot's facts stand behind each get as they stood ahead of the first, and the owner's volume counts two reads that failed their chunk check, so each get read the record. The refill is the caller's put of the object's own bytes under the version it was published at, which a coverage mark left on the key would refuse: it ends `Published`, and the get behind it ends `Complete` with those bytes, which the damaged record cannot give, and the volume counts one complete read and no further failed one.
 #[test]
 fn a_put_heals_a_key_whose_get_ends_with_the_integrity_status() {
-    let (damaged, refill) = (payload(1_000, 8), payload(1_000, 9));
-    let published = [(key(1), 0, damaged.as_slice())];
+    use super::observe_tests::{bound_slots, flip};
+    let source = payload(1_000, 8);
+    let published = [(key(1), 0, source.as_slice())];
     scene_with(0x4EA1, slot_zero, &published, |mut scene| {
         scene.open(1);
-        let (mut bindings, mut facts) = (Vec::new(), Vec::new());
-        scene.storage.bindings_into(&mut bindings).unwrap();
-        scene.storage.slot_facts_into(&mut facts).unwrap();
-        let record = facts[bindings[0].identity.slot as usize].media().unwrap();
+        let resident = bound_slots(scene.storage);
         // Byte 300 of the record lies in its payload, behind the header.
-        let at = record.start + 300;
-        let byte = scene.control.device(at, 1)[0];
-        scene.control.write_device(at, &[byte ^ 0x5a]);
+        flip(scene.storage, &scene.control, 300);
         for get in 0..2 {
             let id = scene.submit(key(1), Request::Get, &[], 40_000);
             let (terminal, errors) = scene.end_seeing(id, 400, Kind::Error);
@@ -2834,22 +2830,31 @@ fn a_put_heals_a_key_whose_get_ends_with_the_integrity_status() {
                 ),
                 "get {get} of the damaged record"
             );
+            assert_eq!(
+                bound_slots(scene.storage),
+                resident,
+                "get {get} unbinds and retires nothing"
+            );
         }
-        let reads = (scene.owner.as_ref())
-            .expect("an owner stands")
-            .volume_report();
+        let counted = |scene: &Scene<'_, '_>| {
+            let reads = (scene.owner.as_ref())
+                .expect("an owner stands")
+                .volume_report();
+            (reads.chunk_mismatch, reads.header_mismatch, reads.complete)
+        };
         assert_eq!(
-            (reads.chunk_mismatch, reads.header_mismatch, reads.complete),
+            counted(&scene),
             (2, 0, 0),
             "each get read the record and failed its payload's checksum"
         );
+        // The version the fixture published the object at.
         let put = Request::Put {
-            version: CacheVersion(1),
+            version: CacheVersion(0),
             metadata_len: 0,
-            body_len: refill.len() as u32,
+            body_len: source.len() as u32,
             ttl_ms: 60_000,
         };
-        let id = scene.submit(key(1), put, &refill, 40_000);
+        let id = scene.submit(key(1), put, &source, 40_000);
         assert_eq!(scene.end(id, 400).outcome, Outcome::Published);
         let id = scene.submit(key(1), Request::Get, &[], 40_000);
         let healed = scene.end(id, 400);
@@ -2859,8 +2864,13 @@ fn a_put_heals_a_key_whose_get_ends_with_the_integrity_status() {
             "the get behind the put"
         );
         assert!(
-            healed.bytes() == refill.as_slice(),
+            healed.bytes() == source.as_slice(),
             "the get returns the put's bytes"
+        );
+        assert_eq!(
+            counted(&scene),
+            (2, 0, 1),
+            "the refilled record counts no further failed read"
         );
         scene.drain();
     });

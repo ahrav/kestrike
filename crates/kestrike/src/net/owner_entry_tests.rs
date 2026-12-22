@@ -422,7 +422,7 @@ fn the_attach_reads_give_served_and_read_defects() {
             served.times.first_hit_us.is_some(),
             "the first complete read at Live records the first hit"
         );
-        flip(&scene, 300);
+        flip(scene.storage, &scene.control, 300);
         assert_ne!(
             scene.read(0, name, 0).0,
             Some(super::fetch::Outcome::Complete)
@@ -455,10 +455,11 @@ fn the_attach_reads_give_served_and_read_defects() {
         assert_eq!(completed([&fresh, &served]), stalled.clean, "owner-stalled");
     });
     // A flipped allocation byte of the record header fails the first extent's header check for a cause other than
-    // its key. It counts, as a first extent's key mismatch, which the read answers `Missing`, does.
+    // its key. It counts, as a first extent's key mismatch, which the read answers `Missing`, does, and a
+    // fingerprint's collision counts as one.
     scene(&[], |mut scene| {
         let now = viewed(&mut scene, active());
-        flip(&scene, 48);
+        flip(scene.storage, &scene.control, 48);
         assert_ne!(scene.read(0, 1, 0).0, Some(super::fetch::Outcome::Complete));
         let report = scene.owner.volume_report();
         let entry = entry(&scene, now, &Observed::UNAVAILABLE);
@@ -494,31 +495,34 @@ fn one_word(name: &[u8; 32]) -> u64 {
     super::missing_collision_tests::shared_word(name, key(STRANGER), key(1))
 }
 
-/// Publishes a second object of the resident's length through a local fill and writes its record over the
-/// resident's first extent on the device, so the index still names the resident and the extent holds the other
-/// key's whole record.
-fn overwrite_resident(scene: &mut Scene<'_, '_>) {
-    let resident = bound_media(scene);
-    let body = payload(1000, 2);
-    let mut fill = crate::storage::owner_fixture::reserve(scene.storage, &key(3), 0, body.len())
+/// Publishes an object of `body` under key `name` through a local fill and returns its record's range on the
+/// device. Each turn offers the fill the bytes it has not taken, none once it took them all, so a segment
+/// whose submit was refused is offered again.
+fn publish_local(scene: &mut Scene<'_, '_>, name: u8, body: &[u8]) -> std::ops::Range<usize> {
+    let mut fill = crate::storage::owner_fixture::reserve(scene.storage, &key(name), 0, body.len())
         .expect("a fill");
     let mut taken = 0;
     while !scene.owner.fill_progress(&fill).is_ready() {
-        if taken < body.len() {
-            let mut budget = WorkBudget::with_io(0, usize::MAX, usize::MAX);
-            taken += (scene.owner)
-                .receive_fill(&mut fill, &body[taken..], &mut budget)
-                .unwrap_or(0);
-        }
+        let mut budget = WorkBudget::with_io(0, usize::MAX, usize::MAX);
+        taken += (scene.owner)
+            .receive_fill(&mut fill, &body[taken..], &mut budget)
+            .unwrap_or(0);
         scene.turns(1);
         assert!(scene.turn < 10_000, "the fill finished its writes");
     }
     let lease = (scene.owner)
         .publish_fill(fill, u64::MAX, 2, &mut WorkBudget::new(1024))
-        .expect("the second object publishes");
+        .expect("the object publishes");
     let mut facts = Vec::new();
     scene.storage.slot_facts_into(&mut facts).unwrap();
-    let other = facts[lease.id().slot_index()].media().unwrap();
+    facts[lease.id().slot_index()].media().unwrap()
+}
+
+/// Publishes a second object of the resident's length and writes its record over the resident's first extent on
+/// the device, so the index still names the resident and the extent holds the other key's whole record.
+fn overwrite_resident(scene: &mut Scene<'_, '_>) {
+    let resident = bound_media(scene.storage);
+    let other = publish_local(scene, 3, &payload(1000, 2));
     assert_eq!(
         other.len(),
         resident.len(),
@@ -529,13 +533,13 @@ fn overwrite_resident(scene: &mut Scene<'_, '_>) {
 }
 
 /// What one scene of [`a_first_extent_key_mismatch_answers_missing_and_counts_one_read_defect`] showed over three
-/// GETs: the plain GET, of a key that reaches no record, and the first and the second foreign GET, which reach
-/// the first extent that names another key.
+/// GETs behind a complete one: the plain GET, of a key that reaches no record, and the first and the second
+/// foreign GET, which reach the first extent that names another key; and over the refill behind them.
 #[derive(Debug, Clone, PartialEq)]
 struct Missed {
     /// The outcome, the count of bytes handed out and the entry's `served` behind each GET, in that order.
     gets: [(Option<super::fetch::Outcome>, usize, Option<u64>); 3],
-    /// `read_defects` of the fresh entry and of the entry behind each GET.
+    /// `read_defects` of the fresh entry, which stands behind the complete GET, and of the entry behind each GET.
     defects: [Option<u64>; 4],
     /// Behind the second foreign GET: the volume's header, first-extent key and chunk mismatches.
     mismatches: (u64, u64, u64),
@@ -544,16 +548,27 @@ struct Missed {
     /// Firings of the shipped `read-defect` row over sealed reports of the entries on the two sides of the plain
     /// GET, and of those on the two sides of the first foreign GET.
     fired: [usize; 2],
+    /// Behind a local refill of the foreign GETs' key: the outcome of a further GET of it, whether it handed out
+    /// the refill's bytes, and the entry's `served` and `read_defects` behind it.
+    refilled: (
+        Option<super::fetch::Outcome>,
+        bool,
+        Option<u64>,
+        Option<u64>,
+    ),
 }
 
 /// A GET whose lookup reaches a first extent that names another key answers `Missing` with no byte and counts one
 /// read defect, for another key's whole record at the resident's first extent and for a collision of made keys
-/// alike. `served` stays as it was and `read_defects` rises by one for each such GET, by two for two, and the
-/// volume's and the owner's counts of lookup false positives rise with it. The entries on the two sides of the
-/// first foreign GET are the `read-defect` row's control pair, a rise from a known reading of one tenure, and the
-/// shipped row fires once over them as sealed reports. The entries on the two sides of the plain GET, of a key
-/// that reaches no record, which the client sees as the same miss, are the clean twin, and the row stays silent
-/// over them. Both scenes run before either is judged, so a failure shows both.
+/// alike. A GET of the resident key completes first in each scene, so `served` stands at one: it stays there and
+/// `read_defects` rises by one for each such GET, by two for two, and the volume's and the owner's counts of
+/// lookup false positives rise with it. The entries on the two sides of the first foreign GET are the
+/// `read-defect` row's control pair, a rise from a known reading of one tenure, and the shipped row fires once
+/// over them as sealed reports. The entries on the two sides of the plain GET, of a key that reaches no record,
+/// which the client sees as the same miss, are the clean twin, and the row stays silent over them. Behind the
+/// two foreign GETs the caller's refill of their key publishes, and a further GET of it completes with the
+/// refill's bytes: `served` rises by one and `read_defects` stays at two, so a record refilled behind a miss
+/// counts no further read. Both scenes run before either is judged, so a failure shows both.
 #[test]
 fn a_first_extent_key_mismatch_answers_missing_and_counts_one_read_defect() {
     use super::fetch::Outcome;
@@ -565,8 +580,13 @@ fn a_first_extent_key_mismatch_answers_missing_and_counts_one_read_defect() {
         }
         let mut seen = None;
         scene_over(storage, OWNER, &[], |mut scene| {
-            let now = viewed(&mut scene, active());
-            let fresh = entry(&scene, now, &Observed::UNAVAILABLE);
+            viewed(&mut scene, active());
+            assert_eq!(
+                scene.read(0, 1, 0).0,
+                Some(Outcome::Complete),
+                "premise: the resident reads whole"
+            );
+            let fresh = entry(&scene, scene.turn * 100, &Observed::UNAVAILABLE);
             let get = |scene: &mut Scene<'_, '_>, name| {
                 let (outcome, bytes) = scene.read(0, name, 0);
                 let behind = entry(scene, scene.turn * 100, &Observed::UNAVAILABLE);
@@ -583,6 +603,11 @@ fn a_first_extent_key_mismatch_answers_missing_and_counts_one_read_defect() {
             let (first, one) = get(&mut scene, asked);
             let (second, two) = get(&mut scene, asked);
             let volume = scene.owner.volume_report();
+            let false_positives = scene.owner.report().false_positives;
+            let refill = payload(1000, 4);
+            publish_local(&mut scene, asked, &refill);
+            let (outcome, bytes) = scene.read(0, asked, 0);
+            let healed = entry(&scene, scene.turn * 100, &Observed::UNAVAILABLE);
             seen = Some(Missed {
                 gets: [plain, first, second],
                 defects: [fresh, missed, one, two].map(|entry| entry.read_defects),
@@ -591,21 +616,23 @@ fn a_first_extent_key_mismatch_answers_missing_and_counts_one_read_defect() {
                     volume.lookup_false_positives,
                     volume.chunk_mismatch,
                 ),
-                false_positives: scene.owner.report().false_positives,
+                false_positives,
                 fired: [
                     fired_on_entries("read-defect", &[fresh, missed]),
                     fired_on_entries("read-defect", &[missed, one]),
                 ],
+                refilled: (outcome, bytes == refill, healed.served, healed.read_defects),
             });
         });
         (foreign, seen.expect("the scene ran"))
     });
     let expected = Missed {
-        gets: [(Some(Outcome::Missing), 0, Some(0)); 3],
+        gets: [(Some(Outcome::Missing), 0, Some(1)); 3],
         defects: [Some(0), Some(0), Some(1), Some(2)],
         mismatches: (2, 2, 0),
         false_positives: 2,
         fired: [0, 1],
+        refilled: (Some(Outcome::Complete), true, Some(2), Some(2)),
     };
     let read_defect = controls::read_defect();
     let sides = |get: usize| [expected.defects[get], expected.defects[get + 1]].map(Option::unwrap);
@@ -837,7 +864,7 @@ fn a_relaunched_tenure_starts_its_counts_at_zero() {
          }| {
             viewed_at(&mut scene, active(), 1);
             assert_eq!(scene.read(0, 1, 0).0, Some(super::fetch::Outcome::Complete));
-            flip(&scene, 300);
+            flip(scene.storage, &scene.control, 300);
             assert_ne!(scene.read(0, 1, 0).0, Some(super::fetch::Outcome::Complete));
             let first = entry(&scene, scene.turn * 100, &Observed::UNAVAILABLE);
             assert_eq!((first.served, first.read_defects), (Some(1), Some(1)));
