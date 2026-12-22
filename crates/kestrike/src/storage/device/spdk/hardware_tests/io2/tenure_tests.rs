@@ -2830,7 +2830,7 @@ fn the_run_s_limit_cuts_the_capture_tenure_and_a_plan_with_no_slot_starts_none()
     assert!(ran.open.is_none() && ran.samples.text().is_empty());
 }
 
-/// `form_functions` returns top-level functions in source order, pairing each name with its signature text normalized to single spaces between whitespace-separated tokens.
+/// `form_functions` preserves source order and duplicates when pairing each top-level function name with the signature text from [`signature_tokens`].
 ///
 /// # Errors
 ///
@@ -2903,9 +2903,37 @@ pub(in super::super) fn form_functions(source: &str) -> Result<Vec<(String, Stri
         }
         let text = (source.get(function.sig.span().byte_range()))
             .ok_or_else(|| format!("{name}: the signature's span lies outside the form"))?;
-        found.push((name, text.split_whitespace().collect::<Vec<_>>().join(" ")));
+        found.push((name, signature_tokens(text)?));
     }
     Ok(found)
+}
+
+/// `signature_tokens` uses proc-macro2's token spacing. Tokenization discards ordinary comments and translates doc comments into `doc` attributes. [`untrailed`] then drops each group's trailing comma.
+///
+/// # Errors
+///
+/// `signature_tokens` returns `Err` when `text` does not tokenize.
+pub(in super::super) fn signature_tokens(text: &str) -> Result<String, String> {
+    let tokens: proc_macro2::TokenStream = text
+        .parse()
+        .map_err(|error| format!("the signature does not tokenize: {error}"))?;
+    Ok(untrailed(tokens).to_string())
+}
+
+/// Signature comparisons ignore a trailing comma in each token group.
+fn untrailed(tokens: proc_macro2::TokenStream) -> proc_macro2::TokenStream {
+    use proc_macro2::{Group, TokenTree};
+    let mut trees: Vec<TokenTree> = tokens.into_iter().collect();
+    if matches!(trees.last(), Some(TokenTree::Punct(last)) if last.as_char() == ',') {
+        trees.pop();
+    }
+    let inner = |tree| match tree {
+        TokenTree::Group(group) => {
+            TokenTree::Group(Group::new(group.delimiter(), untrailed(group.stream())))
+        }
+        other => other,
+    };
+    trees.into_iter().map(inner).collect()
 }
 
 /// The extracted text includes the outer attributes of the top-level function named `name`.
