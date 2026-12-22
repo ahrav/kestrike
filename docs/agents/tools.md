@@ -3730,15 +3730,17 @@ The ends:
   `KILL` once the start hands it back, SIGTERM and SIGKILL with no grace and the wait of up to 10
   seconds behind the `KILL`, and reaps it. A read that meets the pipe's end shows that every writer
   has closed: the child has called `execve` or ended, and inside the 10 seconds of the wait it gets
-  no signal until the start hands it back; a start that stays out to the end of those 10 seconds
-  gets the `KILL` stated below. Any other answer of the read shows neither, and the tool attempts
-  no SIGKILL on it. The
+  no signal from that reading until the start hands it back. Two ends of the wait bring the SIGKILL
+  attempts stated below with no hand-back: a start that stays out to the end of those 10 seconds,
+  and a thread that starts the command and ends with no answer inside them. Any other answer of
+  the read shows neither, and the tool attempts no SIGKILL on it. The
   tool stops the group of each child that the start hands back and that took no such `KILL` as it
   stops a running command's: SIGTERM, a wait for the command's end and for the end of the group's
-  other members, SIGKILL, the wait of up to 10 seconds behind it, and the reap. That wait ends at
-  the first reading that finds the command ended and no running member of its group; where no
-  reading finds that, it ends 30 seconds behind the cut, a clock reading the tool takes at the cut
-  ahead of any line it writes about it, so the time the start stayed out counts inside the 30 seconds. A process other than the child that holds a copy
+  other members, SIGKILL, the wait of up to 10 seconds behind it, and the reap. The wait between
+  the `TERM` and the `KILL` ends at the first reading that finds the command ended and no running
+  member of its group. Its deadline stands 30 seconds behind the cut, a clock reading the tool takes
+  at the cut ahead of any line it writes about it, so the time the start stayed out counts inside
+  the 30 seconds; the 10 seconds behind the `KILL` have their own deadline. A process other than the child that holds a copy
   of the write end, as a child that another thread of the same process forks does until its own
   `execve`, keeps the read at a writer, and the tool reads the command as ahead of its `execve` for
   that long; the tool itself forks from no other thread while the pipe stands. Where the start has
