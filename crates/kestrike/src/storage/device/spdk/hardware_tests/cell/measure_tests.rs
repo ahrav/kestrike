@@ -788,6 +788,15 @@ pub(crate) fn whole(scratch: &Scratch) -> Ran {
 
 const GETS_OF_LOAD: &str = r#"GETS {"phase": "load", "gets": 0, "refused": 0, "error": 0}"#;
 
+pub(crate) fn counts_of_no_get() -> [String; 5] {
+    let counts = |phase| {
+        format!("GETS {{\"phase\": \"{phase}\", \"gets\": 0, \"refused\": 0, \"error\": 0}}")
+    };
+    let gets = super::phases::PHASES.map(counts);
+    assert_eq!(gets[0], GETS_OF_LOAD);
+    gets
+}
+
 /// A whole run whose judge exits 0 ends with exit 0, the judge's line and a record holding the commit it was given, both digests, the compiler's version, the load figures with their source and the composition's words; a candidate run whose judge prints no line ends with exit 0 and the verdict `none`.
 #[test]
 fn a_whole_run_relays_the_judges_lines_and_records_its_provenance() {
@@ -1743,11 +1752,7 @@ fn a_cut_run_a_refused_release_and_a_failed_judge_end_with_exit_1_and_no_line() 
 
     let samples = scratch.path().join("samples");
     let line = "MEASURE {\"target\": \"made.origin-load\", \"value\": 1, \"low\": 1, \"high\": 1}";
-    let counts = |phase| {
-        format!("GETS {{\"phase\": \"{phase}\", \"gets\": 0, \"refused\": 0, \"error\": 0}}")
-    };
-    let gets = super::phases::PHASES.map(counts);
-    assert_eq!(gets[0], GETS_OF_LOAD);
+    let gets = counts_of_no_get();
     let behind = gets.map(|gets| format!("; echo '{gets}'")).concat();
     let refused = format!("measure-judge printed {GETS_OF_LOAD:?}");
     for (body, reason) in [
@@ -1762,6 +1767,7 @@ fn a_cut_run_a_refused_release_and_a_failed_judge_end_with_exit_1_and_no_line() 
             format!("echo '{GETS_OF_LOAD}'; echo '{line}'"),
             Some(&refused),
         ),
+        (format!(":{behind}"), Some(&refused)),
     ] {
         stand_in(&inputs, &body);
         let judge = || {

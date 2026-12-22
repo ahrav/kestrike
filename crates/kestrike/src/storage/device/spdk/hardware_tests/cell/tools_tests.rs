@@ -15,7 +15,8 @@ use super::binding::OwnerLock;
 use super::inputs::Workload;
 use super::measure::published;
 use super::measure_tests::{
-    Quoted, WORKLOAD, clock, inputs, provenance, released, sh, shell_word, stand_in,
+    Quoted, WORKLOAD, clock, counts_of_no_get, inputs, provenance, released, sh, shell_word,
+    stand_in,
 };
 use super::owner_tests::Scratch;
 use super::phases_tests::TAPE;
@@ -2424,6 +2425,7 @@ fn a_line_outside_the_judges_form_is_refused() {
     assert!(relayed("\n", "made").is_err());
     assert!(relayed(&format!("{whole}\n"), "made").is_err());
     let id = "\"target\": \"made.origin-load\"";
+    let counts = counts_of_no_get();
     for refused in [
         format!("MEASURE {{{id}, \"value\": 2, \"high\": 3}}"),
         format!("MEASURE {{{id}, \"low\": 1, \"high\": 3}}"),
@@ -2468,6 +2470,8 @@ fn a_line_outside_the_judges_form_is_refused() {
         "MEASURE {}".to_owned(),
         "RECORD {}".to_owned(),
         format!("\n{valid}"),
+        counts[0].clone(),
+        counts.join("\n"),
     ] {
         assert!(
             relayed(&format!("{refused}\n"), "made").is_err(),
@@ -2476,6 +2480,9 @@ fn a_line_outside_the_judges_form_is_refused() {
         let behind = format!("{valid}\n{refused}\n");
         assert!(relayed(&behind, "made").is_err(), "{refused}");
     }
+    let alone = relayed(&format!("{}\n", counts.join("\n")), "made");
+    let first = format!("measure-judge printed {:?}", counts[0]);
+    assert_eq!(alone, Err(first), "the five GETS lines alone");
     let twice = format!("{valid}\n{}\n", line("made.origin-load", "4", "4", "4"));
     let refused = relayed(&twice, "made").unwrap_err();
     assert_eq!(refused, "measure-judge printed origin-load twice");
