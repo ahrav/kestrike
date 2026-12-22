@@ -94,6 +94,8 @@ enum Stage {
     Ended,
 }
 
+/// `attempt` truncates a regular file before the first byte it writes. `own` stays set until the metadata read and
+/// the truncation succeed, so an attempt retried after either fails truncates before it writes.
 struct Emptied {
     file: Descriptor,
     own: Option<File>,
@@ -111,10 +113,15 @@ impl Write for Emptied {
 
 impl Output for Emptied {
     fn attempt(&mut self, part: &[u8]) -> io::Result<usize> {
-        if let Some(own) = self.own.take()
-            && own.metadata()?.is_file()
-        {
-            own.set_len(0)?;
+        if let Some(own) = &self.own {
+            #[cfg(test)]
+            if let Some(code) = UNEMPTIED.take() {
+                return Err(io::Error::from_raw_os_error(code));
+            }
+            if own.metadata()?.is_file() {
+                own.set_len(0)?;
+            }
+            self.own = None;
         }
         self.file.attempt(part)
     }
@@ -932,6 +939,7 @@ thread_local! {
     /// `Entry::published` returns this error number in place of its metadata reads on the calling thread's next
     /// call that opens the receipt's name.
     static UNREAD_NAME: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
+    static UNEMPTIED: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
     /// `umask` reads this path in place of [`UMASK_SOURCE`] on the calling thread's next call.
     static UMASK_AT: std::cell::Cell<Option<std::path::PathBuf>> = const { std::cell::Cell::new(None) };
     /// `read_once` simulates `EINTR` for the calling thread's next `INTERRUPTED_READS` attempts, ahead of the

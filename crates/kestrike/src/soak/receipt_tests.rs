@@ -3056,6 +3056,40 @@ fn a_receipt_whose_first_line_is_refused_or_outlasts_its_bound_takes_no_record()
     assert_eq!((second, behind), (ended.clone(), ended));
 }
 
+#[test]
+fn a_first_write_whose_emptying_is_refused_once_empties_the_receipt_on_its_retry() {
+    use super::super::output::delivered;
+    let state = state("receipt-emptying-retried");
+    let path = state.join("receipt");
+    let mut seen = Vec::new();
+    for refusal in [libc::EINTR, libc::EAGAIN] {
+        fs::write(
+            &path,
+            b"an earlier receipt, longer than the next one's line",
+        )
+        .unwrap();
+        let file = fs::OpenOptions::new().write(true).open(&path).unwrap();
+        let mut output = Emptied {
+            own: Some(file.try_clone().unwrap()),
+            file: Descriptor::new(file),
+        };
+        UNEMPTIED.set(Some(refusal));
+        let until = Instant::now() + Duration::from_secs(20);
+        let written = delivered(&mut output, b"a line\n", until).map_err(|error| error.kind());
+        let refused = UNEMPTIED.take().is_none();
+        seen.push((refusal, refused, written, fs::read(&path).unwrap()));
+    }
+    remove(&state);
+    for (refusal, refused, written, left) in seen {
+        assert!(refused, "premise: the first attempt met errno {refusal}");
+        assert_eq!(written, Ok(true), "errno {refusal}");
+        assert_eq!(
+            left, b"a line\n",
+            "errno {refusal}: no byte of the earlier receipt stands behind the line"
+        );
+    }
+}
+
 fn write_only(path: &Path) -> Result<(), Option<i32>> {
     (fs::OpenOptions::new().write(true))
         .custom_flags(libc::O_NONBLOCK)
