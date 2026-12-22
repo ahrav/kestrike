@@ -1,5 +1,6 @@
 //! The owner builds `VolumeEntry` from driver-supplied `Observed` fields and owner state.
 
+use super::frame::{Kind, Status, parse};
 use super::observe_tests::{bound_media, flip};
 use super::owner_tenure_tests::{observe, serve_at, shard_at, token, volume_record};
 use super::owner_tests::{OWNER, key, payload};
@@ -12,10 +13,11 @@ use crate::failover::report::{
     RecoveryStatus, StoreOutcomes, VolumeEntry, Watermark, Withdrawal,
 };
 use crate::failover::serving::{Cause, Event};
+use crate::sim::round::Actor;
 use crate::storage::store::sim::{Arm, MemLog, Shared};
 use crate::storage::store::{Alarm, Client, Key};
 use crate::storage::store_tests::{client, seeded};
-use crate::storage::{WorkBudget, store_tests};
+use crate::storage::{Crc32c, WorkBudget, store_tests};
 
 pub(super) fn viewed(scene: &mut Scene<'_, '_>, volume: VolumeRecord) -> u64 {
     viewed_at(scene, volume, 1)
@@ -532,13 +534,63 @@ fn overwrite_resident(scene: &mut Scene<'_, '_>) {
     scene.control.write_device(resident.start, &record);
 }
 
+/// One GET of key `name` by client 0, driven to its outcome as [`Scene::read`] drives one: the outcome, the bytes
+/// handed out, and the status of each ERROR frame the owner sent toward the client on the way, as the wire
+/// carried it. The client ends `Missing` for the owner's `Missing` and for its `Expired` alike, so the wire's
+/// status tells an owner that answers the one from an owner that answers the other.
+fn read_seeing(
+    scene: &mut Scene<'_, '_>,
+    name: u8,
+) -> (Option<super::fetch::Outcome>, Vec<u8>, Vec<u16>) {
+    let crc = Crc32c::detect();
+    let id = scene.clients[0]
+        .get(key(name), 0, 1 << 20, scene.turn * 100, 30_000_000)
+        .unwrap();
+    let mut bytes = Vec::new();
+    // Each ERROR frame's sequence number and status. A frame stands on the link from the owner's poll until the
+    // client takes it, so its sequence number counts it once however many turns read it there.
+    let mut errors: Vec<(u64, u16)> = Vec::new();
+    for _ in 0..4_000 {
+        scene.turn_then(
+            &mut [(Actor::Client(0), &mut |clients, _, now| {
+                let _ = clients[0].poll(now);
+            })],
+            &mut |_, nets| {
+                nets[0].borrow_mut().retain(0, |frame| {
+                    if let Ok(frame) = parse(crc, frame, false) {
+                        let header = frame.header();
+                        let error = (header.sequence, header.status);
+                        if header.kind == Kind::Error && !errors.contains(&error) {
+                            errors.push(error);
+                        }
+                    }
+                    true
+                });
+            },
+        );
+        while let Some(fragment) = scene.clients[0].take(id) {
+            bytes.extend_from_slice(fragment.bytes());
+        }
+        if scene.clients[0].outcome(id).is_some() {
+            break;
+        }
+    }
+    let outcome = scene.clients[0].outcome(id);
+    if outcome.is_some() {
+        assert!(scene.clients[0].retire(id));
+    }
+    let statuses = errors.into_iter().map(|(_, status)| status).collect();
+    (outcome, bytes, statuses)
+}
+
 /// What one scene of [`a_first_extent_key_mismatch_answers_missing_and_counts_one_read_defect`] showed over three
 /// GETs behind a complete one: the plain GET, of a key that reaches no record, and the first and the second
 /// foreign GET, which reach the first extent that names another key; and over the refill behind them.
 #[derive(Debug, Clone, PartialEq)]
 struct Missed {
-    /// The outcome, the count of bytes handed out and the entry's `served` behind each GET, in that order.
-    gets: [(Option<super::fetch::Outcome>, usize, Option<u64>); 3],
+    /// The outcome, the status of each ERROR frame the owner sent toward the client on the way, the count of bytes
+    /// handed out and the entry's `served` behind each GET, in that order.
+    gets: [(Option<super::fetch::Outcome>, Vec<u16>, usize, Option<u64>); 3],
     /// `read_defects` of the fresh entry, which stands behind the complete GET, and of the entry behind each GET.
     defects: [Option<u64>; 4],
     /// Behind the second foreign GET: the volume's header, first-extent key and chunk mismatches.
@@ -560,9 +612,11 @@ struct Missed {
 
 /// A GET whose lookup reaches a first extent that names another key answers `Missing` with no byte and counts one
 /// read defect, for another key's whole record at the resident's first extent and for a collision of made keys
-/// alike. A GET of the resident key completes first in each scene, so `served` stands at one: it stays there and
-/// `read_defects` rises by one for each such GET, by two for two, and the volume's and the owner's counts of
-/// lookup false positives rise with it. The entries on the two sides of the first foreign GET are the
+/// alike. For each such GET, as for the plain GET, the owner's one ERROR frame toward the client carries `Missing`
+/// on the wire, which the client's outcome alone does not show: the client ends `Missing` for the owner's
+/// `Expired` as well. A GET of the resident key completes first in each scene, so `served` stands at one: it
+/// stays there and `read_defects` rises by one for each such GET, by two for two, and the volume's and the owner's
+/// counts of lookup false positives rise with it. The entries on the two sides of the first foreign GET are the
 /// `read-defect` row's control pair, a rise from a known reading of one tenure, and the shipped row fires once
 /// over them as sealed reports. The entries on the two sides of the plain GET, of a key that reaches no record,
 /// which the client sees as the same miss, are the clean twin, and the row stays silent over them. Behind the
@@ -588,9 +642,9 @@ fn a_first_extent_key_mismatch_answers_missing_and_counts_one_read_defect() {
             );
             let fresh = entry(&scene, scene.turn * 100, &Observed::UNAVAILABLE);
             let get = |scene: &mut Scene<'_, '_>, name| {
-                let (outcome, bytes) = scene.read(0, name, 0);
+                let (outcome, bytes, statuses) = read_seeing(scene, name);
                 let behind = entry(scene, scene.turn * 100, &Observed::UNAVAILABLE);
-                ((outcome, bytes.len(), behind.served), behind)
+                ((outcome, statuses, bytes.len(), behind.served), behind)
             };
             let (plain, missed) = get(&mut scene, 9);
             let asked = match foreign {
@@ -627,7 +681,14 @@ fn a_first_extent_key_mismatch_answers_missing_and_counts_one_read_defect() {
         (foreign, seen.expect("the scene ran"))
     });
     let expected = Missed {
-        gets: [(Some(Outcome::Missing), 0, Some(1)); 3],
+        gets: std::array::from_fn(|_| {
+            (
+                Some(Outcome::Missing),
+                vec![Status::Missing as u16],
+                0,
+                Some(1),
+            )
+        }),
         defects: [Some(0), Some(0), Some(1), Some(2)],
         mismatches: (2, 2, 0),
         false_positives: 2,
