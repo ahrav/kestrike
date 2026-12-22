@@ -667,6 +667,8 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
                 }
                 closed.and_then(|()| hits_reported_at_done(span.phase, drained))
             }
+            // A cut writes the phase's staged rows and leaves the phase open, so the samples text ends with that
+            // phase's opening line and rows.
             Err(cut) => Err(unwritten(cut, samples.rows())),
         };
         live(rig, tenure, ended).map(|(tenure, ())| tenure)
