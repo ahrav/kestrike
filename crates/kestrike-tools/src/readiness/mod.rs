@@ -91,8 +91,10 @@
 //! code in a source file that decodes under its language's rules, and `sha256` holds the SHA-256 of
 //! that source's bytes once rehearsed, null on a DRAFT entry. `rehearsal` is null or
 //! `{record_sha256, executor, author, date, result}`, with a `result` of [`RESULTS`]. `check`
-//! refuses an entry whose runbook states, in the `Status` row of its header table
-//! ([`stated_status`]), a word of [`STATUSES`] other than the entry's `status`.
+//! refuses an entry whose runbook holds, in the `Status` row of its header table
+//! ([`stated_status`]), a cell that is, whole and as plain text, a word of [`STATUSES`] other than
+//! the entry's `status`. A cell of any other text, a status word inside marks among them, is not
+//! compared, so keeping the page and the entry equal stays the author's.
 //!
 //! Each alarm catalog `runbook` slug needs an entry, and the `alarms` of an entry that no row names
 //! is empty, for paging and ticket rows alike. `executor` and `author` are opaque handles copied

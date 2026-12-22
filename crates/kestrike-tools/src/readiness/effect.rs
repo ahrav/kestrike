@@ -185,15 +185,22 @@ fn header_rows<'l, 'c>(lines: &'l [&'c str]) -> Option<&'l [&'c str]> {
     )
 }
 
-/// `stated_status` returns the cell of the first `Status` row among the [`header_rows`] of
-/// `content`, without the spaces around it: the text between `| Status |` and the row's closing
-/// `|`.
+/// `stated_status` returns the cell of the first `Status` row of the header table of `content`:
+/// the [`header_rows`] up to the first line that does not start with `|`, so a fence or a
+/// paragraph that follows the table with no empty line between ends it. The cell is the text
+/// behind `| Status |` without the spaces and tabs at the row's end, without one closing `|`
+/// where the row holds it, and without the spaces and tabs around what remains.
 pub fn stated_status(content: &str) -> Option<&str> {
+    let blank = [' ', '\t'];
     let lines = lines(content);
     header_rows(&lines)?
         .iter()
-        .find_map(|row| row.strip_prefix("| Status |")?.strip_suffix('|'))
-        .map(|cell| cell.trim_matches(' '))
+        .take_while(|row| row.starts_with('|'))
+        .find_map(|row| row.strip_prefix("| Status |"))
+        .map(|cell| {
+            let cell = cell.trim_end_matches(blank);
+            cell.strip_suffix('|').unwrap_or(cell).trim_matches(blank)
+        })
 }
 
 /// `lines` holds the lines of `content` in order. `plainly` returns false when `content` holds a
