@@ -125,6 +125,7 @@ struct Lab {
     origin: Vec<(Host, ShardGeneration, VolumeId)>,
     /// The shards a named standby took over in `lose`.
     moved: Vec<u32>,
+    deposed: Option<VolumeEntry>,
     dead: Vec<u64>,
     figures: Figures,
     cursor: usize,
@@ -161,6 +162,7 @@ impl Lab {
             agents: None,
             origin,
             moved: Vec::new(),
+            deposed: None,
             dead: Vec::new(),
             figures: Figures::default(),
             cursor: 0,
@@ -405,6 +407,10 @@ impl Lab {
                 continue;
             }
             entries.push(entry);
+        }
+        if let Some(held) = self.deposed.filter(|_| number == self.wrong) {
+            entries.retain(|entry| entry.shard != held.shard);
+            entries.push(held);
         }
         entries
     }
@@ -791,5 +797,55 @@ fn a_report_that_froze_behind_its_reservation_leaves_its_slot_unconfirmed() {
             ));
             assert!(frozen.labelled("blocker LossUnconfirmed") >= RUN - 20);
         }
+    }
+}
+
+/// A settled zone of 6 hosts and 3 shards in which shard 1's owner, host 2, holds on a device fault and shard 1's
+/// named standby takes the shard over. Host 2 keeps the hold in each later report, or with `lost` its instance ends
+/// and the report with the hold is its last.
+fn deposed(maker: Maker, lost: bool) -> Lab {
+    let mut lab = zone((6, 3), 2, maker).run(100);
+    assert_eq!(lab.figures.bare.last(), Some(&0), "the bring-up settles");
+    let record = lab.cell.shard(1);
+    assert_eq!(record.owner, host(2));
+    let generation = record.generation.get();
+    let mut held = super::observe::entry("vol-0a", 1, generation, record.attempts);
+    held.volume = record.active;
+    held.phase = Some(Phase::Held);
+    lab.deposed = Some(held);
+    lab.round();
+    super::actuate::take_over(&lab.cell, 1);
+    lab.moved.push(1);
+    if lost {
+        lab.cell.lose(2);
+        lab.dead.push(2);
+    }
+    lab.restart_counts();
+    lab.run(RUN)
+}
+
+#[test]
+fn a_deposed_owner_s_hold_stops_a_reservation_while_the_new_owner_s_entry_is_absent() {
+    use Maker::{Agent, Fixture};
+    let cases = [
+        (Fixture, false, false),
+        (Fixture, true, true),
+        (Agent, false, true),
+        (Agent, true, true),
+    ];
+    for (maker, lost, settles) in cases {
+        let lab = deposed(maker, lost);
+        lab.show(&format!(
+            "a deposed owner's hold, its instance ended: {lost}, {maker:?}"
+        ));
+        assert_eq!(lab.never().is_empty(), settles);
+        let guarded = lab.labelled("NoCandidate, blocker DeviceFailureHold");
+        println!("  shard-ticks under the guard: {guarded}");
+        let range = match (maker, lost) {
+            (Fixture, false) => RUN..=RUN,
+            (Fixture, true) => 1..=10,
+            (Agent, _) => 0..=0,
+        };
+        assert!(range.contains(&guarded), "{guarded}");
     }
 }
