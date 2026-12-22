@@ -1366,3 +1366,28 @@ What the read does not see:
   is refused, by that last line as this field reads it: the entry goes through the Deviation's item on a
   kept staging entry, and the kept line is no reason to run the release again.
 - **Evidence:** the tool's output and exit status, and the `driver` link read after it.
+
+### Step 4: Accept the device, then run the soak
+
+- **Effect:** the acceptance attaches the bound controller and reads its supplies. Each soak run past its
+  check of the mappings creates or bumps the shard record in `{bind_state_dir}/soak-store` and so uses one
+  attempt of that store, also where it fails later.
+- **Precondition:** step 3 printed `bound` and exited 0. The acceptance maps one 2 MiB hugepage on NUMA node 0
+  and the soak four; in IOMMU mode the soak needs a memlock limit of 8 MiB or more.
+- **Action:** as root, the acceptance:
+  `KESTRIKE_DEVICE_ACCEPTANCE=1 KESTRIKE_MAPPINGS={bind_state_dir}/mappings kestrike-soak`.
+  Where it exits 0, the soak, on one line:
+  `KESTRIKE_MAPPINGS={bind_state_dir}/mappings KESTRIKE_SOAK_RECEIPT={soak_receipt} KESTRIKE_N_REG={soak_n_reg} KESTRIKE_N_RESV=2 KESTRIKE_T_REPORT={soak_t_report} KESTRIKE_T_PA={soak_t_pa} KESTRIKE_N_RETRY={soak_n_retry} KESTRIKE_SERVING_WINDOW_US={soak_serving_window_us} KESTRIKE_REPORT_PERIOD_US={soak_report_period_us} KESTRIKE_CLOCK_ERROR_US={soak_clock_error_us} KESTRIKE_SOAK_SECONDS={soak_seconds} kestrike-soak`.
+- **Expected invariant:** the acceptance's report holds the line
+  `device kind=ebs serial=<serial> volume={volume_id} verdict=accepted`, and the acceptance exits 0. The soak
+  ends by itself behind `{soak_seconds}` seconds, 60 where the variable is absent, and exits 0 where it
+  drained with no failure; its receipt stands at `{soak_receipt}`.
+- **Timeout:** the acceptance's attach, its stop and its teardown each run under a deadline of 30 seconds. The
+  soak: `{soak_seconds}` seconds and its start and its drain.
+- **Deviation:** the acceptance exits 1: its report names a refused attach or a refused supply. Either exits
+  2: a usage, store or composition error, on one line of the error stream. The soak exits 1: a recorded
+  failure, a failed receipt write or an inconclusive end. A line that ends `see RB-bind-volume step 3`: that
+  step's item on a kept staging entry. In each case run neither again and escalate to `{escalation_owner}`
+  with the output.
+- **Evidence:** both outputs with their exit statuses, and the receipt.
+
