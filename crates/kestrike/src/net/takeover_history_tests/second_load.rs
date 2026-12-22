@@ -930,7 +930,7 @@ fn second_load(arm: Arm, ends: impl FnOnce(u8, Fetched, &[u8])) -> u8 {
         let foreign = serving.owner.report().false_positives;
         let looked = serving.owner.lookups();
         let admitted = serving.control.capture().events.len();
-        let (outcome, bytes, _) = serving.finish(id);
+        let (outcome, bytes, ..) = serving.finish(id);
         ends(asked, outcome, &bytes);
         let foreign = serving.owner.report().false_positives - foreign;
         let looked = serving.owner.lookups() - looked;

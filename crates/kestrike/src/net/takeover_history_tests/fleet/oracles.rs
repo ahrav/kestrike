@@ -831,6 +831,8 @@ pub(crate) const NO_ADMISSION: &str = "no tenure admitted an operation";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Admitted {
     /// A GET the tenure answered with its object's bytes.
+    /// `Fleet::land` records `Admitted::Hit` for the tenure when the client accepts an exact `Complete` read, and
+    /// for a `Fetched::Incomplete(_)` flight when `Flight::cut_whole` returns true.
     Hit,
     /// A FILL the tenure published.
     Fill,

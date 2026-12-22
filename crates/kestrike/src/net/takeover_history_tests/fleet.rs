@@ -113,7 +113,7 @@ use crate::storage::{EngineBudget, HostShare, MetadataOutcome, Readiness};
 
 use super::super::ShardRoutes;
 use super::super::client::{GetRefused, SessionState};
-use super::super::fetch::Outcome as Fetched;
+use super::super::fetch::{Decider, Outcome as Fetched};
 use super::super::requests::RequestId;
 use super::cycles::{Plant as CyclePlant, Verdict, hex};
 use super::{
@@ -3628,6 +3628,8 @@ pub(super) struct Flight {
     purpose: Purpose,
     unrouted: u32,
     bytes: Vec<u8>,
+    /// The length of `bytes` at the flight's last reading ([`Flight::surface`]).
+    read: usize,
     /// The tenure the GET was sent to, and [`Fleet::page_counts`] of its shard at the send.
     tenure: Tenure,
     pages: Vec<usize>,
@@ -3641,16 +3643,38 @@ pub(super) struct Flight {
 impl Flight {
     /// Keeps the route's high-water and the client's admission at the first turn that surfaced a byte; the client
     /// admitted the response while its route refused no frame since the send.
+    /// That turn appends the flight's `Event::Surfaced` row to `events` through `Surfaced::reserve`.
+    /// A later turn with new bytes reserves a new row when `high_water > Some(self.tenure)` and
+    /// `kept.high_water != high_water`, with `accepted` true: the client surfaced a fragment of a deposed tenure.
     fn surface(
         &mut self,
         unrouted: u32,
         high_water: Option<Tenure>,
         events: &mut Vec<super::Event>,
     ) {
-        if self.surfaced.is_none() && !self.bytes.is_empty() {
-            let accepted = unrouted == self.unrouted;
-            self.surfaced = Some(super::Surfaced::reserve(events, high_water, accepted));
+        if self.bytes.len() == self.read {
+            return;
         }
+        self.read = self.bytes.len();
+        let deposed = high_water > Some(self.tenure);
+        match self.surfaced {
+            None => {
+                let accepted = unrouted == self.unrouted;
+                self.surfaced = Some(super::Surfaced::reserve(events, high_water, accepted));
+            }
+            Some(kept) if deposed && kept.high_water != high_water => {
+                self.surfaced = Some(super::Surfaced::reserve(events, high_water, true));
+            }
+            Some(_) => {}
+        }
+    }
+
+    /// `cut_whole` returns true when the retained `Surfaced` row has `accepted == true` and `bytes` equals the
+    /// object's content. `Fleet::interrupt` and, for `Fetched::Incomplete(_)`, `Fleet::land` record
+    /// `Admitted::Hit` when `cut_whole` returns true.
+    fn cut_whole(&self) -> bool {
+        let admitted = self.surfaced.is_some_and(|first| first.accepted);
+        admitted && self.bytes == content(self.n, first(self.n))
     }
 }
 
@@ -3884,6 +3908,9 @@ struct Fleet<'c> {
     /// The exact-byte GETs of the sweep in progress.
     swept: u32,
     swept_missing: u32,
+    /// The sweep snapshots `swept_whole` before sending each GET for `n`. `stale_hit` counts a stale hit when `n`
+    /// is invalidated and `swept_whole` exceeds that snapshot.
+    swept_whole: u32,
     neighbours: Vec<Settled>,
     /// Open from a crash that dropped a tenure until the recovering tenure's client session is active or its
     /// recovery ends without one.
@@ -4261,6 +4288,7 @@ impl<'c> Fleet<'c> {
             flights: Vec::new(),
             swept: 0,
             swept_missing: 0,
+            swept_whole: 0,
             neighbours: Vec::new(),
             window: false,
             recovering: None,
@@ -4984,36 +5012,45 @@ impl<'c> Fleet<'c> {
             collect(&mut serving.client, flight.id, &mut flight.bytes);
             let world = &mut self.cells[flight.at].world;
             flight.surface(serving.unrouted, world.high_water(), &mut world.events);
-            let Some(outcome) = serving.client.outcome(flight.id) else {
+            let Some(ended) = serving.client.terminal(flight.id) else {
                 self.flights.push(flight);
                 continue;
             };
             let _ = serving.client.retire(flight.id);
-            let Flight {
-                at,
-                n,
-                purpose,
-                loss,
-                ..
-            } = flight;
-            let accepted = serving.unrouted == flight.unrouted;
-            let whole = flight.bytes == content(n, first(n));
-            let exact = outcome == Fetched::Complete && whole;
-            let admitted_first = flight.surfaced.is_some_and(|first| first.accepted);
-            let cut = matches!(outcome, Fetched::Incomplete(_)) && whole && admitted_first;
-            let world = &mut self.cells[at].world;
-            let got = (outcome, flight.bytes, accepted);
-            serving.record(world, n, &[first(n)], got, flight.surfaced);
-            if exact && accepted || cut {
-                assert_eq!(
-                    serving.tenure, flight.tenure,
-                    "a GET settles under the tenure it was sent to"
-                );
-                self.admit(at, flight.tenure, oracles::Admitted::Hit, flight.pages);
-            }
-            let missing = accepted && outcome == Fetched::Missing;
-            self.settle(at, (purpose, loss), (exact && accepted, missing));
+            self.land(serving, flight, (ended.outcome, ended.decided_by));
         }
+    }
+
+    /// A `Fetched::Incomplete(_)` flight can earn `Admitted::Hit` for its tenure while `settle` counts the flight
+    /// as unserved.
+    fn land(&mut self, serving: &Serving<'_>, flight: Flight, ended: (Fetched, Decider)) {
+        let (outcome, decided_by) = ended;
+        let accepted = serving.unrouted == flight.unrouted;
+        let exact =
+            outcome == Fetched::Complete && flight.bytes == content(flight.n, first(flight.n));
+        let whole = match outcome {
+            Fetched::Incomplete(_) => flight.cut_whole(),
+            _ => exact && accepted,
+        };
+        let Flight {
+            at,
+            n,
+            purpose,
+            loss,
+            ..
+        } = flight;
+        let world = &mut self.cells[at].world;
+        let got = (outcome, flight.bytes, accepted, decided_by);
+        serving.record(world, n, &[first(n)], got, flight.surfaced);
+        if whole {
+            assert_eq!(
+                serving.tenure, flight.tenure,
+                "a GET settles under the tenure it was sent to"
+            );
+            self.admit(at, flight.tenure, oracles::Admitted::Hit, flight.pages);
+        }
+        let missing = accepted && outcome == Fetched::Missing;
+        self.settle(at, (purpose, loss), (exact && accepted, missing, whole));
     }
 
     /// Fails, with an I/O error, every command the device of a cell under a window of device errors holds and has not
@@ -5178,12 +5215,13 @@ impl<'c> Fleet<'c> {
         &mut self,
         at: usize,
         (purpose, loss): (Purpose, Option<usize>),
-        (served, missing): (bool, bool),
+        (served, missing, whole): (bool, bool, bool),
     ) {
         match purpose {
             Purpose::Sweep => {
                 self.swept += u32::from(served);
                 self.swept_missing += u32::from(missing);
+                self.swept_whole += u32::from(whole);
             }
             Purpose::Degraded => self.served(at, (served, missing)),
             Purpose::Background => self.cycles.work.served += u32::from(served),
@@ -5209,7 +5247,7 @@ impl<'c> Fleet<'c> {
     /// allowance and a sweep holds one GET in flight, so pressure is a driver defect and no answer of the shard.
     fn send(&mut self, live: &mut Live<'_>, at: usize, n: u8, purpose: Purpose) {
         if self.refuse_sweep == Some(n) && matches!(purpose, Purpose::Sweep) {
-            return self.settle(at, (purpose, self.watching), (false, false));
+            return self.settle(at, (purpose, self.watching), (false, false, false));
         }
         let pages = self.page_counts(at);
         let serving = live[at].as_mut().expect("a request's shard serves");
@@ -5222,13 +5260,14 @@ impl<'c> Fleet<'c> {
                 purpose,
                 unrouted: serving.unrouted,
                 bytes: Vec::new(),
+                read: 0,
                 tenure: serving.tenure,
                 pages,
                 surfaced: None,
                 loss: self.watching,
             }),
             Err(GetRefused::NoSession | GetRefused::Unrouted) => {
-                self.settle(at, (purpose, self.watching), (false, false))
+                self.settle(at, (purpose, self.watching), (false, false, false))
             }
             Err(pressure) => panic!(
                 "shard {}: the client refused the driver's GET locally: {pressure:?}",

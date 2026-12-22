@@ -6391,6 +6391,12 @@ impl<'c> Fleet<'c> {
         }
     }
 
+    /// `whole` is the value of `swept_whole` before the sweep sends its GET for `n`.
+    pub(super) fn stale_hit(&mut self, at: usize, n: u8, whole: u32) {
+        let invalidated = self.cells[at].invalidated.contains(&n);
+        self.log.stale_hits += u32::from(invalidated && self.swept_whole > whole);
+    }
+
     /// Sweeps cell `at`'s recovered tenure and records its recovery and its charge, and once the hosts started, the
     /// sweep's row (`HostLog::sweeps`). `after_loss` arms the plants of a recovery after a crash or a host loss;
     /// `lost_tenure` records whether that fault dropped a live tenure.
@@ -6436,6 +6442,7 @@ impl<'c> Fleet<'c> {
             let filled = self.cells[at].activated_capture(tenure, fill);
             let mut eligible = 0;
             self.swept = 0;
+            self.swept_whole = 0;
             let cold = self.cells[at].dropped && !self.cells[at].activated_warm(tenure);
             let mut unanswered = false;
             let from = self.round - self.host_start;
@@ -6446,12 +6453,12 @@ impl<'c> Fleet<'c> {
                     && !cell.invalidated.contains(&n);
                 eligible += u32::from(counted);
                 let (before, missing) = (self.swept, self.swept_missing);
+                let whole = self.swept_whole;
                 self.send(live, at, n, Purpose::Sweep);
                 self.drain(live)?;
                 unanswered |= cold && self.swept == before && self.swept_missing == missing;
                 if !counted {
-                    let invalidated = self.cells[at].invalidated.contains(&n);
-                    self.log.stale_hits += u32::from(invalidated && self.swept > before);
+                    self.stale_hit(at, n, whole);
                     if !cold {
                         self.swept = before;
                     }

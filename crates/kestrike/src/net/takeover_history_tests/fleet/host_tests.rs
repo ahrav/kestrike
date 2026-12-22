@@ -15164,6 +15164,7 @@ fn an_interrupted_background_get_records_its_first_surfaced_bytes_as_a_cut_read(
         purpose: Purpose::Background,
         unrouted: 2,
         bytes,
+        read: 0,
         tenure,
         pages: Vec::new(),
         surfaced: None,
@@ -15263,6 +15264,7 @@ fn an_interrupted_get_behind_its_whole_object_stamps_its_tenure_s_admission() {
         purpose: Purpose::Background,
         unrouted,
         bytes,
+        read: 0,
         tenure,
         pages: vec![1],
         surfaced: None,
@@ -15299,6 +15301,56 @@ fn an_interrupted_get_behind_its_whole_object_stamps_its_tenure_s_admission() {
     assert_eq!(judged(vec![0, fence]), late);
 }
 
+fn cut_behind_its_data(
+    fleet: &mut Fleet<'_>,
+    live: &mut Live<'_>,
+    (at, n): (usize, u8),
+) -> Result<(Tenure, Vec<usize>), Stopped> {
+    use super::super::{content, first};
+    use crate::failover::serving::{Cause, Event as Authority};
+    let whole = content(n, first(n));
+    let pages = fleet.page_counts(at);
+    fleet.send(live, at, n, Purpose::Neighbour);
+    let surfaced = |fleet: &Fleet<'_>| -> Vec<Vec<u8>> {
+        let gets = fleet.flights.iter().filter(|get| get.at == at);
+        gets.map(|get| get.bytes.clone()).collect()
+    };
+    fleet.turn(live);
+    fleet.turn(live);
+    let sent = "premise: two turns behind the send the GET is in flight with no byte";
+    assert_eq!(surfaced(fleet), [Vec::<u8>::new()], "{sent}");
+    let serving = live[at].as_mut().expect("the boot tenure");
+    let (tenure, now) = (serving.tenure, serving.turn * ROUND_US);
+    (serving.owner).authority_event(Authority::Withdraw(Cause::RecordedHolder), now);
+    fleet.turn(live);
+    let cut = "premise: the client surfaced the DATA of the withdrawn owner, with no outcome";
+    assert_eq!(surfaced(fleet), std::slice::from_ref(&whole), "{cut}");
+    live[at].as_mut().expect("the boot tenure").unrouted += 1;
+    fleet.drain(live)?;
+    Ok((tenure, pages))
+}
+
+fn flight_to(
+    fleet: &Fleet<'_>,
+    serving: &Serving<'_>,
+    (at, n): (usize, u8),
+    purpose: Purpose,
+) -> Flight {
+    Flight {
+        at,
+        id: crate::net::requests::RequestId::from_wire(1),
+        n,
+        purpose,
+        unrouted: serving.unrouted,
+        bytes: Vec::new(),
+        read: 0,
+        tenure: serving.tenure,
+        pages: fleet.page_counts(at),
+        surfaced: None,
+        loss: None,
+    }
+}
+
 /// A GET whose owner withdraws between its DATA and its COMPLETE ends `Incomplete(OwnerUnavailable)`, and the bytes
 /// its client surfaced join the shard's history as one read cut short. s1's owner takes a neighbour GET of object 6
 /// and, two turns behind the send, has its one DATA fragment on the link. It then withdraws under a recorded
@@ -15310,7 +15362,6 @@ fn an_interrupted_get_behind_its_whole_object_stamps_its_tenure_s_admission() {
 #[test]
 fn a_get_whose_owner_withdraws_behind_its_data_joins_the_history_as_a_read_cut_short() {
     use super::super::{Answer, Event, content, first};
-    use crate::failover::serving::{Cause, Event as Authority};
     let (at, n) = (1, 6);
     let config = Config::lost_alone(10);
     let mut draws = Draws::record(config.root);
@@ -15327,23 +15378,7 @@ fn a_get_whose_owner_withdraws_behind_its_data_joins_the_history_as_a_read_cut_s
         }
         let events = fleet.cells[at].world.events.len();
         let settled = fleet.neighbours.len();
-        fleet.send(live, at, n, Purpose::Neighbour);
-        let surfaced = |fleet: &Fleet<'_>| -> Vec<Vec<u8>> {
-            let gets = fleet.flights.iter().filter(|get| get.at == at);
-            gets.map(|get| get.bytes.clone()).collect()
-        };
-        fleet.turn(live);
-        fleet.turn(live);
-        let sent = "premise: two turns behind the send the GET is in flight with no byte";
-        assert_eq!(surfaced(fleet), [Vec::<u8>::new()], "{sent}");
-        let serving = live[at].as_mut().expect("the boot tenure");
-        let (tenure, now) = (serving.tenure, serving.turn * ROUND_US);
-        (serving.owner).authority_event(Authority::Withdraw(Cause::RecordedHolder), now);
-        fleet.turn(live);
-        let cut = "premise: the client surfaced the DATA of the withdrawn owner, with no outcome";
-        assert_eq!(surfaced(fleet), std::slice::from_ref(&whole), "{cut}");
-        live[at].as_mut().expect("the boot tenure").unrouted += 1;
-        fleet.drain(live)?;
+        let (tenure, _) = cut_behind_its_data(fleet, live, (at, n))?;
         let [
             Event::Read {
                 n: read,
@@ -15375,6 +15410,340 @@ fn a_get_whose_owner_withdraws_behind_its_data_joins_the_history_as_a_read_cut_s
         Judged::Passed,
         "the shard's history with the cut"
     );
+}
+
+#[test]
+fn a_cut_get_the_loop_settles_stamps_its_tenure_s_hit_with_the_page_counts_of_its_send() {
+    use super::oracles::{Admission, Admitted};
+    let (at, n) = (1, 6);
+    let config = Config::zone_loss(1);
+    assert!(config.zoned(), "premise: a zoned fleet stamps admissions");
+    let mut draws = Draws::record(config.root);
+    let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+    let mut fleet = seeded.expect("a recorded topology");
+    fleet.faults = Faults::new(Vec::new(), fleet.topology.members.len());
+    fleet.alarms.scripted = true;
+    let _inline = Inline::set();
+    let mut met = None;
+    let ran = fleet.play_script_with(draws, |fleet, live, _| {
+        for _ in 0..hosts::TAIL_ROUNDS {
+            fleet.turn(live);
+        }
+        fleet.admissions.clear();
+        let settled = fleet.neighbours.len();
+        let (tenure, pages) = cut_behind_its_data(fleet, live, (at, n))?;
+        let gets = fleet.neighbours[settled..].iter();
+        let gets: Vec<_> = gets.map(|get| (get.at, get.served)).collect();
+        assert_eq!(gets, [(at, false)], "the GET settles unserved");
+        let hit = Admission {
+            shard: fleet.cells[at].placement.shard,
+            tenure,
+            admitted: Admitted::Hit,
+            pages,
+        };
+        assert!(!hit.pages.is_empty(), "premise: the send read its pages");
+        met = Some((fleet.admissions.clone(), hit));
+        Ok(())
+    });
+    ran.expect("a run inside the limits");
+    let (admissions, hit) = met.expect("the GET settled");
+    assert_eq!(admissions, [hit]);
+}
+
+#[test]
+fn a_whole_read_that_ends_failed_stamps_its_tenure_s_admission_and_settles_unserved() {
+    use super::super::{Answer, Event, content, first};
+    use super::oracles::{Admission, Admitted};
+    use crate::net::fetch::Decider;
+    use crate::net::frame::Status;
+    let (at, n) = (1, 6);
+    let config = Config::zone_loss(1);
+    let mut draws = Draws::record(config.root);
+    let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+    let mut fleet = seeded.expect("a recorded topology");
+    fleet.faults = Faults::new(Vec::new(), fleet.topology.members.len());
+    fleet.alarms.scripted = true;
+    let _inline = Inline::set();
+    let whole = content(n, first(n));
+    let boundary = "a failed read exposed bytes past a verified chunk boundary";
+    let mut met = false;
+    let ran = fleet.play_script_with(draws, |fleet, live, _| {
+        for _ in 0..hosts::TAIL_ROUNDS {
+            fleet.turn(live);
+        }
+        fleet.admissions.clear();
+        let serving = live[at].as_ref().expect("the boot tenure");
+        let mut flight = flight_to(fleet, serving, (at, n), Purpose::Neighbour);
+        let (tenure, pages) = (flight.tenure, flight.pages.clone());
+        flight.bytes = whole.clone();
+        let world = &mut fleet.cells[at].world;
+        let events = world.events.len();
+        flight.surface(serving.unrouted, world.high_water(), &mut world.events);
+        let settled = fleet.neighbours.len();
+        let failed = Fetched::Incomplete(Status::IntegrityError);
+        fleet.land(serving, flight, (failed, Decider::Owner));
+        let [
+            Event::Read {
+                answer: Answer::Failed(label, bytes),
+                ..
+            },
+            Event::Read {
+                answer: Answer::Refused,
+                ..
+            },
+        ] = &fleet.cells[at].world.events[events..]
+        else {
+            panic!("the GET added no failed read in its reserved row with the owner's refusal");
+        };
+        assert!(*label == first(n), "the object's first label");
+        assert_eq!(bytes, &whole);
+        let gets = fleet.neighbours[settled..].iter();
+        let gets: Vec<_> = gets.map(|get| (get.at, get.served)).collect();
+        assert_eq!(gets, [(at, false)], "the GET settles unserved");
+        let hit = Admission {
+            shard: fleet.cells[at].placement.shard,
+            tenure,
+            admitted: Admitted::Hit,
+            pages,
+        };
+        assert_eq!(fleet.admissions, [hit]);
+        let fenced = oracles::fenced_before_admission(&fleet.page_fences(), &fleet.admissions);
+        assert_eq!(fenced, Verdict::Pass, "the stamp stands behind the fence");
+        met = true;
+        Ok(())
+    });
+    let report = ran.expect("a run inside the limits");
+    assert!(met, "the GET settled");
+    assert_eq!(
+        report.evidence.retention[at].judged,
+        Judged::Violated(boundary),
+        "the shard's history with the failed read"
+    );
+}
+
+#[test]
+fn a_sweep_get_cut_behind_an_invalidated_object_s_whole_bytes_counts_a_stale_hit() {
+    use super::super::{content, first};
+    use crate::net::fetch::Decider;
+    use crate::net::frame::Status;
+    let at = 1;
+    let config = Config::lost_alone(10);
+    let mut draws = Draws::record(config.root);
+    let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+    let mut fleet = seeded.expect("a recorded topology");
+    fleet.faults = Faults::new(Vec::new(), fleet.topology.members.len());
+    fleet.alarms.scripted = true;
+    let _inline = Inline::set();
+    let mut met = false;
+    let ran = fleet.play_script_with(draws, |fleet, live, _| {
+        for _ in 0..hosts::TAIL_ROUNDS {
+            fleet.turn(live);
+        }
+        let invalidated = |fleet: &Fleet<'_>, n: u8| fleet.cells[at].invalidated.contains(&n);
+        assert!(
+            invalidated(fleet, 1) && !invalidated(fleet, 6),
+            "premise: an acknowledged INVALIDATE covers object 1 alone"
+        );
+        let serving = live[at].as_ref().expect("the boot tenure");
+        let cut_short = (Fetched::Incomplete(Status::OwnerUnavailable), Decider::Wait);
+        let arms = [(1, 0, 1), (1, 4, 0), (6, 0, 0)];
+        for (n, short, stale) in arms {
+            let whole = content(n, first(n));
+            let mut flight = flight_to(fleet, serving, (at, n), Purpose::Sweep);
+            flight.bytes = whole[..whole.len() - short].to_vec();
+            let world = &mut fleet.cells[at].world;
+            flight.surface(serving.unrouted, world.high_water(), &mut world.events);
+            let (swept, exposed, hits) = (fleet.swept, fleet.swept_whole, fleet.log.stale_hits);
+            fleet.land(serving, flight, cut_short);
+            assert_eq!(fleet.swept, swept, "object {n}: a cut GET serves no sweep");
+            let whole_bytes = u32::from(short == 0);
+            assert_eq!(fleet.swept_whole, exposed + whole_bytes, "object {n}");
+            fleet.stale_hit(at, n, exposed);
+            assert_eq!(
+                fleet.log.stale_hits,
+                hits + stale,
+                "object {n} short {short}"
+            );
+        }
+        met = true;
+        Ok(())
+    });
+    ran.expect("a run inside the limits");
+    assert!(met, "the sweep's GETs settled");
+}
+
+#[test]
+fn a_later_fragment_accepted_under_a_route_above_its_tenure_is_judged_where_it_surfaced() {
+    use super::super::{Answer, Event, content, first};
+    use crate::net::fetch::Decider;
+    use crate::net::frame::Status;
+    use crate::oracle::{Obligation, check_clients};
+    let (at, n) = (1, 6);
+    let config = Config::lost_alone(10);
+    let mut draws = Draws::record(config.root);
+    let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+    let mut fleet = seeded.expect("a recorded topology");
+    fleet.faults = Faults::new(Vec::new(), fleet.topology.members.len());
+    fleet.alarms.scripted = true;
+    let _inline = Inline::set();
+    let whole = content(n, first(n));
+    let below = "a client accepted a response tagged below its high-water";
+    let mut met = false;
+    let ran = fleet.play_script_with(draws, |fleet, live, _| {
+        for _ in 0..hosts::TAIL_ROUNDS {
+            fleet.turn(live);
+        }
+        let serving = live[at].as_ref().expect("the boot tenure");
+        let tenure = serving.tenure;
+        let later = Tenure {
+            g: tenure.g,
+            a: tenure.a + 2,
+        };
+        let cut_short = (Fetched::Incomplete(Status::OwnerUnavailable), Decider::Wait);
+        for deposed in [false, true] {
+            let mut flight = flight_to(fleet, serving, (at, n), Purpose::Neighbour);
+            let world = &mut fleet.cells[at].world;
+            let place = world.events.len();
+            flight.bytes = whole[..whole.len() / 2].to_vec();
+            flight.surface(serving.unrouted, Some(tenure), &mut world.events);
+            let first_byte = flight.surfaced.expect("the first fragment's reading");
+            assert_eq!(
+                (first_byte.high_water, first_byte.accepted, first_byte.place),
+                (Some(tenure), true, place)
+            );
+            flight.surface(serving.unrouted, Some(later), &mut world.events);
+            assert_eq!(
+                flight.surfaced,
+                Some(first_byte),
+                "a turn that surfaces no byte reads nothing"
+            );
+            let route = match deposed {
+                true => {
+                    world.events.push(Event::Activate {
+                        tenure: later,
+                        cut: None,
+                    });
+                    Some(later)
+                }
+                false => Some(tenure),
+            };
+            flight.bytes = whole.clone();
+            flight.surface(serving.unrouted, route, &mut world.events);
+            let row = match deposed {
+                true => place + 2,
+                false => place,
+            };
+            let kept = flight.surfaced.expect("the flight's reading");
+            assert_eq!(
+                (kept.high_water, kept.accepted, kept.place),
+                (route, true, row),
+                "deposed {deposed}"
+            );
+            fleet.land(serving, flight, cut_short);
+            let world = &fleet.cells[at].world;
+            let cut = matches!(
+                &world.events[row],
+                Event::Read {
+                    high_water,
+                    accepted: true,
+                    answer: Answer::Cut(..),
+                    ..
+                } if *high_water == route
+            );
+            assert!(cut, "deposed {deposed}: the read stands in row {row}");
+            let placeholder = matches!(world.events[place], Event::Surfaced);
+            assert_eq!(placeholder, deposed, "the first fragment's row");
+            let judged = check_clients(&world.history(None));
+            match deposed {
+                false => judged.unwrap_or_else(|verdict| panic!("{verdict:?}")),
+                true => assert_eq!(
+                    judged.unwrap_err().violated(),
+                    Some((Obligation::History, below))
+                ),
+            }
+        }
+        met = true;
+        Ok(())
+    });
+    ran.expect("a run inside the limits");
+    assert!(met, "both flights settled");
+}
+
+#[test]
+fn a_background_get_whose_client_holds_its_outcome_at_the_drop_settles_by_that_outcome() {
+    use super::super::{Answer, Event, content, first};
+    use super::oracles::{Admission, Admitted};
+    let (at, n) = (1, 6);
+    let config = Config::large(1);
+    assert_eq!(config.scenario, Scenario::Cycles);
+    let mut draws = Draws::record(config.root);
+    let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+    let mut fleet = seeded.expect("a recorded topology");
+    fleet.faults = Faults::new(Vec::new(), fleet.topology.members.len());
+    fleet.alarms.scripted = true;
+    let _inline = Inline::set();
+    let whole = content(n, first(n));
+    let mut met = false;
+    let ran = fleet.play_script_with(draws, |fleet, live, _| {
+        for _ in 0..hosts::TAIL_ROUNDS {
+            fleet.turn(live);
+        }
+        fleet.drain(live)?;
+        fleet.admissions.clear();
+        let pages = fleet.page_counts(at);
+        fleet.send(live, at, n, Purpose::Background);
+        let [flight] = fleet.flights.as_slice() else {
+            panic!("premise: the one GET in flight");
+        };
+        let id = flight.id;
+        let serving = live[at].as_mut().expect("the boot tenure");
+        let tenure = serving.tenure;
+        for _ in 0..64 {
+            if serving.client.outcome(id).is_some() {
+                break;
+            }
+            serving.step();
+        }
+        assert_eq!(
+            serving.client.outcome(id),
+            Some(Fetched::Complete),
+            "premise: the client holds the GET's outcome ahead of the fleet's next turn"
+        );
+        let events = fleet.cells[at].world.events.len();
+        let (served, interrupted) = (fleet.cycles.work.served, fleet.cycles.work.interrupted);
+        let member = fleet.cells[at].holder;
+        fleet.drop_window(live, member);
+        assert!(fleet.flights.is_empty(), "the drop settled the GET");
+        let [
+            Event::Surfaced,
+            Event::Read {
+                answer: Answer::Hit(label, bytes),
+                ..
+            },
+        ] = &fleet.cells[at].world.events[events..]
+        else {
+            panic!("the GET added no complete read behind the row its first byte reserved");
+        };
+        assert!(*label == first(n), "the object's first label");
+        assert_eq!(bytes, &whole);
+        let work = &fleet.cycles.work;
+        assert_eq!(
+            (work.served, work.interrupted),
+            (served + 1, interrupted),
+            "a settled GET counts served"
+        );
+        let hit = Admission {
+            shard: fleet.cells[at].placement.shard,
+            tenure,
+            admitted: Admitted::Hit,
+            pages,
+        };
+        assert_eq!(fleet.admissions, [hit]);
+        met = true;
+        Ok(())
+    });
+    ran.expect("a run inside the limits");
+    assert!(met, "the GET settled");
 }
 
 /// A drawn link delay counts only when it held its own rounds and the run sent a message under a delay: one count of

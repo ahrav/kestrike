@@ -969,6 +969,11 @@ impl Fleet<'_> {
                 super::collect(&mut serving.client, flight.id, &mut flight.bytes);
                 let world = &mut self.cells[flight.at].world;
                 flight.surface(serving.unrouted, world.high_water(), &mut world.events);
+                if let Some(ended) = serving.client.terminal(flight.id) {
+                    let _ = serving.client.retire(flight.id);
+                    self.land(serving, flight, (ended.outcome, ended.decided_by));
+                    continue;
+                }
             }
             self.interrupt(flight);
         }
@@ -976,14 +981,14 @@ impl Fleet<'_> {
 
     /// Settles a background GET whose tenure dropped before its outcome: it counts interrupted, and bytes its client
     /// surfaced join the shard's history as a read cut short, judged against the object's content with the route's
-    /// high-water and the client's admission of the turn they surfaced. It earns no hit.
+    /// high-water and the client's admission of the first surfaced byte.
     pub(super) fn interrupt(&mut self, flight: super::Flight) {
         self.cycles.work.interrupted += 1;
         let Some(surfaced) = flight.surfaced else {
             return;
         };
         let label = super::super::first(flight.n);
-        let whole = flight.bytes == super::super::content(flight.n, label);
+        let whole = flight.cut_whole();
         let world = &mut self.cells[flight.at].world;
         let read = super::super::Event::Read {
             n: flight.n,
@@ -993,7 +998,7 @@ impl Fleet<'_> {
             answer: super::super::Answer::Cut(label, flight.bytes),
         };
         surfaced.take(&mut world.events, read);
-        if whole && surfaced.accepted {
+        if whole {
             let hit = super::oracles::Admitted::Hit;
             self.admit(flight.at, flight.tenure, hit, flight.pages);
         }
