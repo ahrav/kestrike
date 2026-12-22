@@ -66,8 +66,10 @@ pub(crate) struct Scratch {
 ///
 /// Where the open fails, as it does for a directory whose owner's read bit the umask masked; where the entry at
 /// `path` is no directory of the opened one's device and inode numbers, as a link put there between the
-/// creation and the open is; where the opened directory's entries cannot be read through `/proc`, and the
-/// directory then stays as it is; and where the directory holds an entry.
+/// creation and the open is; where the opened directory's entries cannot be read through `/proc`; and where
+/// the directory holds an entry. In each, what stands at `path` stays as it is, since the panic comes ahead
+/// of any fixture that would remove it: under a umask that masks the owner's read bit, and where `/proc`
+/// cannot be read, the directory the allocator made stays at its name.
 pub(crate) fn held(path: &Path) -> File {
     let shown = path.display();
     let held = File::open(path).unwrap_or_else(|error| panic!("open {shown}: {error}"));
