@@ -1254,7 +1254,7 @@
    "document": "docs/runbooks/failover/RB-activation.md",
    "region": [{"step": "13", "field": "Rollback or roll-forward"}],
    "ends": "A part that ships, or is wired or enabled, under a gate an earlier change opened is withdrawn or disabled by a later change, and so is a caller of an ungated pairing write; the ownership and pairing writes made in between stay. A change, behind the signature, of an input that step 12's retake rule names has no rollback of its own: a later change that restores the input is a change of that input, which takes step 12 and this step again."},
-  {"case": "a_committed_activation_decides_a_change_that_opens_no_gate_with_its_own_rollback_and_reread",
+  {"case": "a_committed_activation_compares_each_release_entry_with_the_format_set_its_artifact_declares",
    "document": "crates/kestrike/src/failover/rollout/formats.rs",
    "region": [{"after": "pub fn compatible("}],
    "order": ["if !new.reads_all(&old) {", "return Err(FormatRefusal::TargetReads(family));"]},
