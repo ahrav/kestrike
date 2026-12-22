@@ -882,6 +882,28 @@ fn a_dense_rust_source_whose_lists_pass_the_limit_has_no_verdict_in_one_line() {
     assert_eq!(read(run), (Some(2), String::new(), sentence.to_owned()));
 }
 
+/// The tool ends with no verdict in one line that names the source where the matching of the
+/// source's brackets passes what its pieces leave of the limit on one Rust source. The source
+/// here holds one start with a generic list behind `new` and 2,000,000 semicolons, 2,000,020
+/// pieces in all: the reader's request for 3,997,698 slots of 32 bytes holds them and leaves
+/// 6,291,392 bytes. The matching takes 16 bytes a piece and doubles from 32 slots, so 262,144
+/// slots take 4,194,304 bytes and the request for as many more passes the 2,097,088 bytes
+/// that are left. The line is written by hand. A reader that charges the matching to nothing
+/// ends with the fault of the source's one start.
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn a_rust_source_whose_matching_passes_the_limit_has_no_verdict_in_one_line() {
+    let repo = passing("no-python-matching");
+    let start = "fn run() {\n    Command::new::<&str>(\"python3\");\n}\n";
+    let wide = format!("{start}{}\n", ";".repeat(2_000_000));
+    added(&repo, "src/wide.rs", &wide);
+    let sentence = "no-python: src/wide.rs: the pieces of the Rust source and the lists read from them \
+                    take more than the 134217728 bytes the rule holds for one file, or the memory for \
+                    them is refused\n";
+    let run = tool(&repo, &["--staged"], "");
+    assert_eq!(read(run), (Some(2), String::new(), sentence.to_owned()));
+}
+
 fn built_at_home(repo: &Repo, directory: &Path, home: &Path) -> (Option<i32>, String) {
     let mut cargo = repo.command(env!("CARGO"));
     cargo

@@ -1,7 +1,8 @@
 //! The rule's functions on lines, paths and findings they are given.
 
 use kestrike_tools::tools::no_python::{
-    self, Finding, Held, LEFT, LEFT_PATH, Spent, faults, faults_within, launches, scanned, starts,
+    self, Finding, Held, LEFT, LEFT_PATH, Spent, faults, faults_within, launches, matched, scanned,
+    starts,
 };
 
 /// The findings of the entry at `path`. The rule holds the pieces of each source of these
@@ -1672,6 +1673,75 @@ fn a_source_whose_pieces_pass_the_limit_has_no_list_of_lines() {
     let all = first + lists + 32 * (3 + 4 + 2) * size_of::<usize>();
     assert_eq!(launches(renamed, all), Some(vec![start]));
     assert_eq!(launches(renamed, all - 1), None);
+}
+
+/// A start whose argument opens a group that never closes, and a generic list behind `new`
+/// that never closes, draw no line and hide none: the start ahead of them and the start
+/// behind them, whose own group closes, each draw theirs.
+#[test]
+fn a_group_that_never_closes_draws_no_line_and_hides_no_start_beside_it() {
+    let open = "    Command::new(<A\n    Command::new::<A\n".repeat(3);
+    let source = format!(
+        "const PY: &str = \"python3\";\n\nfn run() {{\n    Command::new(\"python3\");\n{open}    \
+         Command::new(<R as Tool>::PY);\n}}\n"
+    );
+    assert_eq!(
+        launched(&source),
+        [
+            "    Command::new(\"python3\");",
+            "    Command::new(<R as Tool>::PY);"
+        ]
+    );
+}
+
+/// The matching of a source's brackets holds, for each piece, the index behind the group it
+/// opens by the count of `<` and `>` alone and by the brackets and the arrow, and 0 where it
+/// opens none or its group never closes. In the first list the plain count ends the group of
+/// the first `<` at the `>` inside the braces, and the other reading passes the braces and the
+/// arrow and ends it at the last `>`. In the second the plain count never ends the group of
+/// the first `<`, since the inner `<` takes the one `>`, and the other reading never ends the
+/// group of the inner `<`, which meets a `)` that no bracket of its own opens.
+///
+/// The third list is 32 starts whose argument opens a group that never closes, each a word, a
+/// `(` and a `<`: 96 pieces and no group that closes. The matching asks for a piece five times
+/// at the most, 480 calls here. A matcher that walks on from each `<` to the last piece asks,
+/// for the plain count alone, for the 3 pieces of each start behind it: 3 times 31 + 30 + ... +
+/// 1, which is 1,488 calls.
+#[test]
+fn the_matching_of_brackets_asks_for_each_piece_a_bounded_number_of_times() {
+    let matching = |marks: &[u8]| {
+        let mut calls = 0;
+        let mark = |index: usize| {
+            calls += 1;
+            marks[index]
+        };
+        let ends = matched(marks.len(), mark, &mut { usize::MAX }).expect("the room holds it");
+        (ends, calls)
+    };
+    let (ends, _) = matching(b"<{>}->>");
+    assert_eq!(ends[..2], [[3, 7], [0, 4]]);
+    assert_eq!(ends[2..], [[0, 0]; 5]);
+    let (ends, _) = matching(b"<(<)>");
+    assert_eq!(ends, [[0, 5], [0, 4], [5, 0], [0, 0], [0, 0]]);
+    let starts = [0, b'(', b'<'].repeat(32);
+    let (ends, calls) = matching(&starts);
+    assert_eq!(ends, [[0, 0]; 96]);
+    assert!(calls <= 5 * 96, "{calls} calls for 96 pieces");
+}
+
+/// The matching is charged to the room of the source's lists. This source has 22 pieces, so
+/// its pieces take their first request of 32 slots of four words, and its one start asks where
+/// the generic list behind `new` ends: the matching takes 32 slots of two words, and the
+/// finding 32 offsets of one word and 32 lines of two. The limit holds the four requests to
+/// the byte: a reader that charges the matching to nothing gives the line with one byte less.
+#[test]
+fn a_source_whose_matching_passes_the_limit_has_no_list_of_lines() {
+    let source = b"fn run() {\n    Command::new::<P<u8>>(\"python3\");\n}\n";
+    let line: &[u8] = b"    Command::new::<P<u8>>(\"python3\");";
+    let first = 32 * 4 * size_of::<usize>();
+    let lists = 32 * (2 + 1 + 2) * size_of::<usize>();
+    assert_eq!(launches(source, first + lists), Some(vec![line]));
+    assert_eq!(launches(source, first + lists - 1), None);
 }
 
 /// A dense source: one `use` that renames a name 300,000 times, 2,300,000 semicolons and one

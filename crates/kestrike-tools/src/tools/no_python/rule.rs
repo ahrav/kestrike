@@ -291,6 +291,75 @@ pub fn kept<T>(list: &mut Vec<T>, item: T, room: &mut usize) -> Option<()> {
     Some(())
 }
 
+/// `matched` matches the brackets of `count` pieces of Rust source once, for every start that
+/// asks where a group ends. `mark` gives the byte of the piece at an index where that piece is
+/// a mark, and 0 for a word and for a literal. The list holds two indexes for each piece, each
+/// the index behind the group that the piece opens, and 0 where the piece opens none or its
+/// group never closes:
+///
+/// - the first for a `<`, by the count of `<` and `>` alone: its group ends at the `>` that
+///   brings that count to nothing, the `>` of an arrow among them;
+/// - the second for a `<` and for an opening round, square or curly bracket. A bracket's group
+///   ends at the closing bracket, of any of the three kinds, that brings the count of the
+///   brackets to nothing. The group of a `<` ends at the `>` that brings the count of `<` and
+///   `>` outside brackets to nothing, the `>` of an arrow aside, and never closes where a
+///   bracket closes ahead of that `>` which no bracket of the group opens.
+///
+/// The pieces are read from the last to the first. A walk that meets a piece which opens a
+/// group of its own reading takes that piece's entry in the group's place, a group that never
+/// closes as one that does, so no group is walked for a second start. `mark` is called five
+/// times for one piece at the most: once for the piece itself, once in each of the three
+/// kinds of walk, since one walk of a kind at the most passes a piece outside every inner
+/// group, and once where a `>` stands behind it, for the `-` of an arrow. The list is charged
+/// to `room` through [`kept`]: a spent room or a refused reserve gives `None`.
+pub fn matched(
+    count: usize,
+    mut mark: impl FnMut(usize) -> u8,
+    room: &mut usize,
+) -> Option<Vec<[usize; 2]>> {
+    let mut ends = Vec::new();
+    for _ in 0..count {
+        kept(&mut ends, [0; 2], room)?;
+    }
+    for index in (0..count).rev() {
+        let opens = mark(index);
+        let angle = opens == b'<';
+        for whole in [false, true] {
+            if !(angle || (whole && matches!(opens, b'(' | b'[' | b'{'))) {
+                continue;
+            }
+            let reading = usize::from(whole);
+            let mut at = index + 1;
+            while at < count {
+                let byte = mark(at);
+                let bracket = whole && matches!(byte, b'(' | b'[' | b'{');
+                if bracket || (angle && byte == b'<') {
+                    // An inner group: the walk goes on behind it, or ends with it.
+                    at = match ends[at][reading] {
+                        0 => break,
+                        behind => behind,
+                    };
+                    continue;
+                }
+                let closing = whole && matches!(byte, b')' | b']' | b'}');
+                let ended = if angle {
+                    byte == b'>' && !(whole && mark(at - 1) == b'-')
+                } else {
+                    closing
+                };
+                if ended {
+                    ends[index][reading] = at + 1;
+                }
+                if ended || closing {
+                    break;
+                }
+                at += 1;
+            }
+        }
+    }
+    Some(ends)
+}
+
 /// `spelled` returns the bytes a string literal holds: `text` itself where the literal is raw,
 /// and otherwise a copy of `text` with `\n`, `\r`, `\t`, `\0`, `\\`, `\'` and `\"` read as the
 /// bytes they spell and a backslash at a line's end read as nothing, with the white space behind
@@ -457,7 +526,9 @@ fn spells(held: &[u8]) -> (bool, bool) {
 /// and the reader expands no macro.
 ///
 /// The pieces of the source and the lists the reader makes of them, its constants, its renamed
-/// names, the names that hold the interpreter's, the places of its findings and its lines,
+/// names, the names that hold the interpreter's, the matching of its brackets, which
+/// [`matched`] makes for a source with a start that asks where a group ends, the places of its
+/// findings and its lines,
 /// take `most` bytes at the most together, [`SCRATCH`] for a tree. The bytes counted are the
 /// room that the reader asks for them ahead of each growth, so a source whose pieces and lists
 /// would fit in less can pass the limit: a source whose request passes it has no list of
@@ -561,20 +632,33 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
             _ => {}
         }
     }
-    // The index behind a generic list `::<..>` that opens at `index`, and `index` where none
-    // opens there or the list never closes.
-    let generics = |index: usize| {
-        let mut depth = 0_usize;
-        let closes = |end: &usize| {
-            depth += usize::from(mark(*end, b'<'));
-            depth -= usize::from(mark(*end, b'>'));
-            depth == 0
+    // The matching of the source's brackets, which `matched` makes at the first start that
+    // asks where a group ends: a source with no generic list behind a word of a start and no
+    // `<` at the head of a part of an argument's path asks for none.
+    let mut groups: Option<Vec<[usize; 2]>> = None;
+    // The index behind the group that the `<` at `index` opens, by the count of `<` and `>`
+    // alone or, as `whole`, with the brackets and the arrow read: `Some(None)` where the
+    // group never closes.
+    let group =
+        |groups: &mut Option<Vec<[usize; 2]>>, room: &mut usize, index: usize, whole: bool| {
+            if groups.is_none() {
+                let byte = |index: usize| match at(index) {
+                    Some(Piece::Mark(byte)) => byte,
+                    _ => 0,
+                };
+                *groups = Some(matched(pieces.len(), byte, room)?);
+            }
+            let behind = groups.as_ref()?[index][usize::from(whole)];
+            Some((behind > 0).then_some(behind))
         };
+    // The index behind a generic list `::<..>` that opens at `index`, by the count of `<` and
+    // `>` alone, and `index` where none opens there or the list never closes.
+    let generics = |groups: &mut Option<Vec<[usize; 2]>>, room: &mut usize, index: usize| {
         let opens = mark(index, b':') && mark(index + 1, b':') && mark(index + 2, b'<');
-        let closed = opens
-            .then(|| (index + 2..pieces.len()).find(closes))
-            .flatten();
-        closed.map_or(index, |end| end + 1)
+        if !opens {
+            return Some(index);
+        }
+        Some(group(groups, room, index + 2, false)?.unwrap_or(index))
     };
     // The names under which a start names the interpreter: the name of each constant or static
     // whose value holds its name and each name that a `use` renames one of them to, a renamed
@@ -610,29 +694,24 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
     // then words and groups in angle brackets with `::` between them, the last of them a word.
     // In a macro's text `$crate` opens the path as `crate` does.
     // A group runs to the `>` that closes its `<`: a `>` inside parentheses, brackets or
-    // braces closes nothing, and neither does the `>` of an arrow.
-    let last = |from: usize| {
+    // braces closes nothing, and neither does the `>` of an arrow. `Some(None)` stands for a
+    // path that ends in no word.
+    let last = |groups: &mut Option<Vec<[usize; 2]>>, room: &mut usize, from: usize| {
         let colons = |index: usize| mark(index, b':') && mark(index + 1, b':');
         let rooted = mark(from, b'$') && at(from + 1) == Some(Piece::Word(b"crate"));
         let mut piece = from + usize::from(rooted) + 2 * usize::from(colons(from));
         loop {
-            let mut behind = piece + 1;
-            let (mut angles, mut others) = (usize::from(mark(piece, b'<')), 0_usize);
-            if angles == 0 && !matches!(at(piece)?, Piece::Word(_)) {
-                return None;
-            }
-            while angles > 0 {
-                match at(behind)? {
-                    Piece::Mark(b'(' | b'[' | b'{') => others += 1,
-                    Piece::Mark(b')' | b']' | b'}') => others = others.checked_sub(1)?,
-                    Piece::Mark(b'<') if others == 0 => angles += 1,
-                    Piece::Mark(b'>') if others == 0 && !mark(behind - 1, b'-') => angles -= 1,
-                    _ => {}
-                }
-                behind += 1;
-            }
+            let word = matches!(at(piece), Some(Piece::Word(_)));
+            let behind = if mark(piece, b'<') {
+                group(groups, room, piece, true)?
+            } else {
+                word.then_some(piece + 1)
+            };
+            let Some(behind) = behind else {
+                return Some(None);
+            };
             if !colons(behind) {
-                return matches!(at(piece)?, Piece::Word(_)).then_some(piece);
+                return Some(word.then_some(piece));
             }
             piece = behind + 2;
         }
@@ -647,21 +726,24 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
         let opens = mark(colons, b':')
             && mark(colons + 1, b':')
             && at(colons + 2) == Some(Piece::Word(b"new"));
-        let open = generics(colons + 3);
-        if !opens || !mark(open, b'(') {
+        if !opens {
+            continue;
+        }
+        let open = generics(&mut groups, &mut room, colons + 3)?;
+        if !mark(open, b'(') {
             continue;
         }
         let mut given = open + 1;
         while mark(given, b'&') {
             given += 1;
         }
-        let whole = last(given);
+        let whole = last(&mut groups, &mut room, given)?;
         // A path may lead to a constant, as `Self::NAME` and `Runner::<u8>::NAME` do: its last
         // word names the constant, whatever words stand ahead of it. This walk takes each `>`
         // for the end of a list, an arrow's among them, and so may end at an earlier word than
         // the whole path's last: a start by either word is a finding.
         while let Some(Piece::Word(_)) = at(given) {
-            let behind = generics(given + 1);
+            let behind = generics(&mut groups, &mut room, given + 1)?;
             if !(mark(behind, b':') && mark(behind + 1, b':')) {
                 break;
             }
