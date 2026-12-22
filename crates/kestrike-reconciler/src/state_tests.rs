@@ -402,3 +402,64 @@ fn a_watermark_under_a_mount_is_refused_at_the_load_and_at_the_reload_and_keeps_
     );
     println!("body ran {ID}");
 }
+
+#[test]
+fn the_link_check_under_a_mount_of_a_file_with_two_names_answers_the_placement() {
+    const ID: &str =
+        "state::tests::the_link_check_under_a_mount_of_a_file_with_two_names_answers_the_placement";
+    if !in_a_mount_namespace(ID) {
+        return;
+    }
+    let scratch = Scratch::new("mounted-linked");
+    let [state, other] = ["state", "other"].map(|name| scratch.path().join(name));
+    for path in [&state, &other] {
+        State::create(path).unwrap().init().unwrap();
+    }
+    let source = other.join(WATERMARK);
+    fs::hard_link(&source, other.join("second")).unwrap();
+    let log = State::open(&state).unwrap().log().unwrap();
+    let plain = log.unshared().map_err(|error| error.to_string());
+    if !bound(&source, &state.join(WATERMARK)) {
+        return;
+    }
+    let covered = log.unshared().map_err(|error| error.to_string());
+    let refusal = "the file watermark stands on another mount than its directory";
+    assert_eq!(
+        (plain, covered),
+        (Ok(()), Err(refusal.to_owned())),
+        "(the link check ahead of the mount, the link check under a mount of a file with two names)"
+    );
+    println!("body ran {ID}");
+}
+
+#[test]
+fn a_marked_stage_beside_a_watermark_under_a_mount_is_kept_for_the_placement_with_no_step() {
+    const ID: &str = "state::tests::a_marked_stage_beside_a_watermark_under_a_mount_is_kept_for_the_placement_with_no_step";
+    if !in_a_mount_namespace(ID) {
+        return;
+    }
+    let scratch = Scratch::new("mounted-staged");
+    let [state, other] = ["state", "other"].map(|name| scratch.path().join(name));
+    for path in [&state, &other] {
+        State::create(path).unwrap().init().unwrap();
+    }
+    let marked = include_bytes!("../../kestrike/src/storage/store/fixtures/watermark-v2.marks");
+    fs::write(state.join("watermark.tmp"), marked).unwrap();
+    if !bound(&other.join(WATERMARK), &state.join(WATERMARK)) {
+        return;
+    }
+    let refused = State::open(&state)
+        .map(drop)
+        .map_err(|error| error.to_string());
+    let kept = format!(
+        "kept the staging entry \"watermark.tmp\" in {}: its read failed: the file watermark stands on \
+         another mount than its directory",
+        state.display()
+    );
+    assert_eq!(
+        refused,
+        Err(kept),
+        "the open of a state directory whose marked stage stands beside a covered watermark"
+    );
+    println!("body ran {ID}");
+}

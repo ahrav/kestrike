@@ -1797,23 +1797,27 @@ fn unguarded(
     /// entry behind a failed sync of the log. A failed sync is reported once and is no state of an entry, so,
     /// like an error of the log's load other than `InvalidData`, it keeps no plan. In every other difference
     /// from the sweep the look refuses a plan.
-    fn staging_kept(store: &LocalStore, name: &str, loads: bool) -> bool {
+    fn staging_kept(store: &LocalStore, name: &str, loads: bool) -> io::Result<bool> {
         let log = |record: &[u8]| record.eq_ignore_ascii_case(b"watermark");
         if !staged_record(name.as_bytes()).is_some_and(log) {
-            return false;
+            return Ok(false);
         }
         if name.strip_suffix(STAGING_SUFFIX) != Some("watermark") {
-            return true;
+            return Ok(true);
         }
         let own = |entry: &std::fs::Metadata| entry.nlink() == 1 && entry.uid() == store.owner;
         let read = crate::bind::HeldDirectory::regular_at(&store.dir.at(name), false)
             .and_then(|file| FileLog::staged_bytes(&file, own));
-        let Ok(bytes) = read else { return true };
-        let removed = bytes.is_empty()
-            || FileLog::new(store.dir.at("watermark"))
-                .and_then(|log| log.judged(store.dir.0.as_fd(), bytes))
-                .is_ok_and(|judged| judged.is_some_and(|log| log.is_none() || loads));
-        !removed
+        let judged = read.and_then(|bytes| match bytes.is_empty() {
+            true => Ok(Some(None)),
+            false => FileLog::new(store.dir.at("watermark"))?.judged(store.dir.0.as_fd(), bytes),
+        });
+        match judged {
+            Err(error) if Misplaced::of(&error).is_some() => Err(error),
+            judged => {
+                Ok(!judged.is_ok_and(|judged| judged.is_some_and(|log| log.is_none() || loads)))
+            }
+        }
     }
 
     /// The staging name of the store record `record`, where the store directory holds an entry under it that
@@ -1850,7 +1854,25 @@ fn unguarded(
     }
 
     let stopped = "a reset that stopped behind its removal would leave a store the next open takes for a first run beside the volume's local records, so nothing is removed";
-    let second = watermark.and_then(|file| {
+    let unplaced = |error: &io::Error| {
+        format!(
+            "soak store: the watermark's file cannot be held to the store directory's mount, and nothing is removed: {error}"
+        )
+    };
+    let entry = watermark.map(|_| -> io::Result<(File, FileLog)> {
+        let log = FileLog::new(store.dir.at("watermark"))?;
+        Ok((log.pinned()?, log))
+    });
+    if let Some(Err(error)) = &entry
+        && Misplaced::of(error).is_some()
+    {
+        return Err(unplaced(error));
+    }
+    let held = entry
+        .as_ref()
+        .and_then(|entry| entry.as_ref().ok()?.0.metadata().ok());
+    let second = held.as_ref().and_then(|held| {
+        let file = (held.dev(), held.ino());
         let (names, listed) = stored;
         let stored = (names.iter().zip(listed))
             .find(|(name, entry)| **entry == file && name.as_str() != "watermark")
@@ -1869,23 +1891,20 @@ fn unguarded(
     // What the log's own load makes of the watermark's file, with no sweep of the staging entries beside it:
     // whether the watermark it returns holds the absent shard's mark, or the load's error. The decoded marks
     // end with this statement, so they do not stand beside a staged file's bytes and decode below.
-    let loaded = watermark.map(|_| {
-        FileLog::new(store.dir.at("watermark"))
-            .and_then(|log| log.load())
+    let loaded = entry.map(|entry| {
+        entry
+            .and_then(|(pinned, log)| log.loaded(&pinned))
             .map(|mark| mark.shard_mark(shard).is_some())
     });
     if let Some(Err(error)) = &loaded
         && Misplaced::of(error).is_some()
     {
-        return Err(format!(
-            "soak store: the watermark's file cannot be held to the store directory's mount, and nothing is removed: {error}"
-        ));
+        return Err(unplaced(error));
     }
     // Whether the watermark's own file keeps a refusal to the reset's end: a name of it outside what the
     // plan removes, the absent shard's mark, or a file the load refuses for what it is and holds.
     let kept = loaded.as_ref().is_some_and(|loaded| {
-        let linked = std::fs::symlink_metadata(store.dir.at("watermark"));
-        linked.is_ok_and(|watermark| watermark.nlink() > 1)
+        held.as_ref().is_some_and(|held| held.nlink() > 1)
             || match loaded {
                 Ok(marked) => *marked,
                 Err(error) => error.kind() == io::ErrorKind::InvalidData,
@@ -1895,10 +1914,16 @@ fn unguarded(
         return Ok(());
     }
     let loads = matches!(loaded, Some(Ok(_)));
-    if let Some(name) = (stored.0.iter()).find(|name| staging_kept(store, name, loads)) {
-        return Err(format!(
-            "soak store: with no shard record the next open refuses this store for the staging entry {name:?} of its watermark, which the sweep of that open keeps; {stopped}: remove that entry, with no owner started over the store meanwhile, and run the reset again"
-        ));
+    for name in stored.0 {
+        match staging_kept(store, name, loads) {
+            Err(error) => return Err(unplaced(&error)),
+            Ok(false) => {}
+            Ok(true) => {
+                return Err(format!(
+                    "soak store: with no shard record the next open refuses this store for the staging entry {name:?} of its watermark, which the sweep of that open keeps; {stopped}: remove that entry, with no owner started over the store meanwhile, and run the reset again"
+                ));
+            }
+        }
     }
     // The watermark's exact staging name, looked up through the held directory as the reset looks up the two
     // names the next open reads. A directory can resolve that name to an entry it lists under another

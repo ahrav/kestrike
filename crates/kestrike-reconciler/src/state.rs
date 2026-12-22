@@ -227,7 +227,7 @@ impl State {
             return Err(StateError::Uninitialized);
         }
         let log = self.file_log()?;
-        Ok(Watermarks { log, state: self })
+        Ok(Watermarks { log, _state: self })
     }
 
     fn file_log(&self) -> Result<FileLog, StateError> {
@@ -239,14 +239,14 @@ impl State {
 /// descriptor, beside the [`State`] that holds that descriptor and its lock.
 pub struct Watermarks {
     log: FileLog,
-    state: State,
+    _state: State,
 }
 
 impl Watermarks {
     /// `unshared` returns [`StateError::Linked`] when the watermark entry is a regular file with more than one hard
     /// link.
     pub fn unshared(&self) -> Result<(), StateError> {
-        let entry = (self.state.at(WATERMARK).symlink_metadata()).map_err(StateError::Io)?;
+        let entry = self.log.entry().map_err(StateError::Io)?;
         match entry.is_file() && entry.nlink() > 1 {
             true => Err(StateError::Linked),
             false => Ok(()),

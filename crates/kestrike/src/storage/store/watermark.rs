@@ -893,14 +893,15 @@ impl FileLog {
         &self,
         directory: std::os::fd::BorrowedFd<'_>,
     ) -> io::Result<(File, Vec<u8>, Watermark, usize)> {
-        let refused = |error: io::Error| {
-            io::Error::new(
+        let refused = |error: io::Error| match crate::bind::Misplaced::of(&error) {
+            Some(_) => error,
+            None => io::Error::new(
                 error.kind(),
                 format!(
                     "it holds marks and the log {:?} beside it does not load: {error}",
                     self.name
                 ),
-            )
+            ),
         };
         let owner = owner().map_err(|error| {
             io::Error::new(
@@ -985,6 +986,23 @@ impl FileLog {
         })
     }
 
+    pub(crate) fn pinned(&self) -> io::Result<File> {
+        crate::bind::HeldDirectory::placed_at(&self.path)
+    }
+
+    #[cfg(any(test, kestrike_lab))]
+    pub(crate) fn loaded(&self, pinned: &File) -> io::Result<Watermark> {
+        let owner = owner()?;
+        decoded(
+            &crate::bind::reopened_regular(&self.name, pinned, false)?,
+            owner,
+        )
+    }
+
+    pub fn entry(&self) -> io::Result<std::fs::Metadata> {
+        self.pinned()?.metadata()
+    }
+
     /// Writes `mark`'s mark of each of `entries` into the entry's slot, and a new entry's mark into the next free
     /// slot, and syncs the file's data once. Returns `false`, having written nothing, when the log holds no open file,
     /// `entries` holds two or more new entries, a new entry finds no free slot, or `mark` holds no mark of an entry.
@@ -1024,7 +1042,7 @@ impl FileLog {
         }
         table.file.sync_data()?;
         if !names(&self.path, &table.file)? {
-            return Err(io::ErrorKind::NotFound.into());
+            return Err(replaced(&self.path));
         }
         table
             .slots
@@ -1045,9 +1063,10 @@ impl WatermarkLog for FileLog {
     /// parent directory's.
     fn load(&self) -> io::Result<Watermark> {
         let owner = owner()?;
-        let file = crate::bind::HeldDirectory::regular_placed_at(&self.path, false)?;
-        let bytes = read_log(&file, |meta| private(meta, owner))?;
-        Watermark::decode(&bytes).map_err(|_| io::ErrorKind::InvalidData.into())
+        decoded(
+            &crate::bind::HeldDirectory::regular_placed_at(&self.path, false)?,
+            owner,
+        )
     }
 
     /// Refuses with `InvalidInput` an encoding of more than `MAX_SLOTS` slots, which [`load`](Self::load) would
@@ -1158,7 +1177,7 @@ impl WatermarkLog for FileLog {
             }
         };
         if !names(&self.path, &table.file)? {
-            return Err(io::ErrorKind::NotFound.into());
+            return Err(replaced(&self.path));
         }
         self.table = Some(table);
         Ok(mark)
@@ -1255,6 +1274,11 @@ fn private(meta: &std::fs::Metadata, owner: u32) -> bool {
     meta.mode() & 0o777 == 0o600 && meta.uid() == owner
 }
 
+fn decoded(file: &File, owner: u32) -> io::Result<Watermark> {
+    let bytes = read_log(file, |meta| private(meta, owner))?;
+    Watermark::decode(&bytes).map_err(|_| io::ErrorKind::InvalidData.into())
+}
+
 fn read_log(file: &File, accept: impl FnOnce(&std::fs::Metadata) -> bool) -> io::Result<Vec<u8>> {
     #[cfg(test)]
     let failed = READ_ERRNO.take().map(io::Error::from_raw_os_error);
@@ -1301,14 +1325,21 @@ fn unshared(path: &Path, file: &File) -> io::Result<()> {
         return Err(io::Error::new(io::ErrorKind::InvalidData, Linked));
     }
     if !names(path, file)? {
-        return Err(io::ErrorKind::NotFound.into());
+        return Err(replaced(path));
     }
     Ok(())
 }
 
+fn replaced(path: &Path) -> io::Error {
+    match crate::bind::HeldDirectory::placed_at(path) {
+        Err(error) if crate::bind::Misplaced::of(&error).is_some() => error,
+        _ => io::ErrorKind::NotFound.into(),
+    }
+}
+
 #[cfg(test)]
 thread_local! {
-    pub(super) static DECODED: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+    pub(crate) static DECODED: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
     /// A change a case makes behind the reload's look at its file's metadata and ahead of its read.
     pub(super) static SIZED: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
     pub(super) static SYNCED: std::cell::RefCell<Vec<(u64, u64)>> = const { std::cell::RefCell::new(Vec::new()) };

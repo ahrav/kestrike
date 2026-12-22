@@ -401,6 +401,8 @@ pub use binder::{
 };
 pub(crate) use binder::{Trusted, VFIO, private_canonical_outside_proc};
 pub use eni::{Eni, EniError, NetState, is_eni_id};
+#[cfg(any(test, kestrike_lab))]
+pub(crate) use held_directory::reopened_regular;
 pub(crate) use held_directory::{HeldDirectory, Misplaced, OPEN_RETRIES, Place, past_pin};
 #[cfg(test)]
 pub(crate) use held_directory::{INTERRUPTED, UNEXAMINED, UNOPENED, UNREPORTED};

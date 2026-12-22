@@ -345,7 +345,12 @@ enum Failure {
 }
 
 impl KeptStaging {
+    /// If any entry satisfies `misplaced()`, `joined` formats every entry with an empty `act`.
     pub fn joined(kept: &[Self], directory: &Path, act: &str) -> String {
+        let act = match kept.iter().any(Self::misplaced) {
+            true => "",
+            false => act,
+        };
         let lines: Vec<String> = kept
             .iter()
             .map(|kept| kept.located(directory, act).to_string())
@@ -353,8 +358,19 @@ impl KeptStaging {
         lines.join("; ")
     }
 
+    pub fn misplaced(&self) -> bool {
+        let placement = |cause: &Keeping| match cause {
+            Keeping::Unopened(error) | Keeping::Unexamined(error) => {
+                super::Misplaced::of(error).is_some()
+            }
+            _ => false,
+        };
+        matches!(&self.0, Kept::Entry(_, cause) if placement(cause))
+    }
+
     /// For a kept entry, the display reads `kept the staging entry "<name>" in <directory>: <cause>; <act>`. A
     /// failure of the sweep uses [`KeptStaging`]'s display format.
+    /// If the entry satisfies `misplaced()` or `act` is empty, the display ends at `<cause>`.
     pub fn located<'a>(&'a self, directory: &'a Path, act: &'a str) -> impl std::fmt::Display + 'a {
         Located {
             kept: self,
@@ -433,10 +449,11 @@ impl std::fmt::Display for Located<'_> {
         let (directory, act) = (self.directory.display(), self.act);
         match &self.kept.0 {
             Kept::Entry(name, cause) => {
-                write!(
-                    f,
-                    "kept the staging entry {name:?} in {directory}: {cause}; {act}"
-                )
+                write!(f, "kept the staging entry {name:?} in {directory}: {cause}")?;
+                match act.is_empty() || self.kept.misplaced() {
+                    true => Ok(()),
+                    false => write!(f, "; {act}"),
+                }
             }
             Kept::Sweep(_) => self.kept.fmt(f),
         }

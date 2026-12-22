@@ -450,6 +450,92 @@ fn log_of(dir: &Path) -> PathBuf {
     dir.join("watermark")
 }
 
+type Look = Result<Result<(), String>, i32>;
+
+fn later_looks_at_a_covered_watermark(root: &Path) -> Result<Vec<String>, i32> {
+    own_user_namespace(libc::CLONE_NEWNS)?;
+    let [store, other, swept] = ["store", "other", "swept"].map(|dir| root.join(dir));
+    let log = other.join("watermark");
+    let landed = Rc::new(std::cell::Cell::new(Ok(())));
+    let (lands, source, target) = (Rc::clone(&landed), log.clone(), log_of(&store));
+    crate::storage::store::DECODED.set(Some(Box::new(move || {
+        lands.set(mount_code(&source, &target, c"", libc::MS_BIND));
+    })));
+    let reload = FileLog::new(log_of(&store)).and_then(|mut log| log.reload());
+    let reload = reload
+        .map(|_| "reloaded")
+        .map_err(|error| (error.kind(), error.to_string()));
+    landed.get()?;
+    mount_code(&log, &swept.join("watermark"), c"", libc::MS_BIND)?;
+    let cover = fs::metadata(&log).map_err(|_| NO_STORE)?;
+    let cover = (cover.dev(), cover.ino());
+    let record = [(std::ffi::OsString::from("authority"), cover)];
+    let look =
+        |dir: &Path, resolved: bool, recorded: &[(std::ffi::OsString, (u64, u64))]| -> Look {
+            let held = HeldDir::open(dir).map_err(|_| NO_STORE)?;
+            let names = held.names().map_err(|_| NO_STORE)?;
+            let file = |name: &String| {
+                let entry = fs::symlink_metadata(held.at(name)).map_err(|_| NO_STORE)?;
+                Ok((entry.dev(), entry.ino()))
+            };
+            let listed = names.iter().map(file).collect::<Result<Vec<_>, i32>>()?;
+            let store = LocalStore::over(held.clone(), owner()).map_err(|_| NO_STORE)?;
+            let stored = (&names[..], &listed[..]);
+            Ok(unguarded(
+                &store,
+                resolved.then_some(cover),
+                stored,
+                recorded,
+            ))
+        };
+    Ok(vec![
+        format!("a reload whose file a mount covers behind its decode: {reload:?}"),
+        format!(
+            "the reset's look, the covering file under a local record's name: {:?}",
+            look(&store, true, &record)?
+        ),
+        format!(
+            "the reset's look, a marked stage beside the covered log: {:?}",
+            look(&swept, false, &[])?
+        ),
+    ])
+}
+
+#[test]
+fn each_later_look_at_a_covered_watermark_answers_its_placement() {
+    run_body(
+        "soak::store::tests::record_mount::each_later_look_at_a_covered_watermark_answers_its_placement",
+        DEADLINE,
+        || {
+            let root = logs("watermark-later-looks");
+            let seen = rows_of(&root, later_looks_at_a_covered_watermark);
+            fs::remove_dir_all(&root).unwrap();
+            let Some(seen) = seen else {
+                return not_run(REFUSED_MOUNT);
+            };
+            let mounted = format!("the file watermark {OTHER_MOUNT}");
+            let unplaced = format!(
+                "Err(\"soak store: the watermark's file cannot be held to the store directory's mount, and \
+                 nothing is removed: {mounted}\")"
+            );
+            assert_eq!(
+                seen,
+                [
+                    format!(
+                        "a reload whose file a mount covers behind its decode: Err((InvalidData, \
+                         {mounted:?}))"
+                    ),
+                    format!(
+                        "the reset's look, the covering file under a local record's name: {unplaced}"
+                    ),
+                    format!("the reset's look, a marked stage beside the covered log: {unplaced}"),
+                ],
+                "each look behind the first open answers a covered watermark with its placement"
+            );
+        },
+    );
+}
+
 /// Another store's watermark decodes and passes the log's owner, mode and link checks, so the mount ID alone
 /// distinguishes the bind-mounted watermark from the log it covers. A raise through the covering mount would
 /// lift the other store's marks above its shard record, which that store's next run refuses as a regression.
@@ -490,9 +576,7 @@ fn a_file_mounted_at_the_watermark_s_name_is_refused_ahead_of_every_write() {
                     format!(
                         "the sweep of a staged watermark that holds marks: Err({:?})",
                         format!(
-                            "kept the staging entry \"watermark.tmp\" in {}: its read failed: it holds marks \
-                             and the log \"watermark\" beside it does not load: {mounted}; see \
-                             RB-bind-volume step 3",
+                            "kept the staging entry \"watermark.tmp\" in {}: its read failed: {mounted}",
                             swept.display()
                         )
                     ),
