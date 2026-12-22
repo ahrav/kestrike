@@ -1714,8 +1714,6 @@ impl<'a> Zone<'a> {
     /// ends none. The end applies to a shard with a need whose `plan` reads `Closed` under `AttachClosed` or
     /// `NoCandidate` under `Headroom`, on a reservable volume of known health that holds `MAX_ATTACHED` live
     /// attaches, in a tick that plans no other end for the shard (`ends`) under no hold that withholds it (`held`).
-    /// It takes the first live attach in entry order that is `reclaimable` and that `end_ready` admits, and judges a
-    /// copy of the records with that attach ended and, for a standby need under a live owner, its pair dropped.
     ///
     /// The end serves a new attach alone: it is planned only when the current entry host, or with no current entry
     /// the host `choose` picks, takes a new attach (`Attach::Open`) on the copy. During a move (MOVE-EXCLUDED), the
@@ -1751,8 +1749,15 @@ impl<'a> Zone<'a> {
         {
             return None;
         }
-        let (seq, host) = (volume.live_attaches())
-            .find(|&(_, host)| reclaimable(record, host) && end_ready(volume, host).is_some())?;
+        let waits = |host| {
+            (self.hosts.get(&host)).is_some_and(|view| {
+                view.verdict == HostEvidence::Live
+                    && (Self::unwithdrawn(view, records) || self.undated(view, records))
+            })
+        };
+        let (seq, host) = (volume.live_attaches()).find(|&(_, host)| {
+            reclaimable(record, host) && end_ready(volume, host).is_some() && !waits(host)
+        })?;
         let need = need_of(records, |host| self.lost(host))
             .or_else(|| self.displaced(records).map(|_| Need::Standby))?;
         let mut freed = records.clone();

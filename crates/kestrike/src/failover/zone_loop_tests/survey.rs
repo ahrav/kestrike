@@ -4538,6 +4538,47 @@ fn a_census_slot_reads_its_host_s_report_against_the_opening_of_a_clock_that_ope
 }
 
 #[test]
+fn a_full_volume_keeps_the_attach_of_a_live_deposed_owner_that_waits_and_ends_that_of_one_that_stopped()
+ {
+    use crate::failover::serving::State;
+    let mut volume = volume_record();
+    live_attach(&mut volume, 12, true);
+    live_attach(&mut volume, 14, true);
+    let mut scene = Scene::new(vec![records(1, OWNER, None, volume)]);
+    let shut = (ShardState::Closed, Some(Blocker::AttachClosed));
+    let end = |number: u64| Step::End {
+        shard: shard(1),
+        host: host(number),
+    };
+    let stands = owner_entry(1, |entry| entry.serving = Some(State::Serving)).1;
+    scene.reports.get_mut(&12).unwrap().entries.push(stands);
+    let waiting = scene.plan();
+    assert_eq!(state_of(&waiting, 1), shut);
+    assert_eq!(waiting.steps, [end(14)]);
+    scene.verdicts.insert(12, HostEvidence::Unknown);
+    let stopped = scene.plan();
+    assert_eq!(state_of(&stopped, 1), shut);
+    assert_eq!(stopped.steps, [end(12)]);
+    scene.verdicts.insert(12, HostEvidence::Live);
+    scene.reports.get_mut(&12).unwrap().entries.pop();
+    scene.advanced.insert(12, Some(START - 1));
+    let dated = scene.plan();
+    assert_eq!(state_of(&dated, 1), shut);
+    assert_eq!(dated.steps, [end(14)]);
+    scene.advanced.insert(12, Some(START));
+    let counted = scene.plan();
+    assert_eq!(reserves(&counted), [(1, 12)]);
+    assert!(
+        !counted
+            .steps
+            .iter()
+            .any(|step| matches!(step, Step::End { .. })),
+        "{:?}",
+        counted.steps
+    );
+}
+
+#[test]
 fn a_census_slot_host_that_shows_a_standing_machine_takes_no_attach_record_and_no_attach_request() {
     use crate::failover::serving::State;
     let mut recorded = volume_record();
