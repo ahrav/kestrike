@@ -826,3 +826,63 @@ fn the_lockfile_pins_every_dependency_and_quint_to_the_declared_archive() {
         );
     }
 }
+
+/// The three numeric parts of a `major.minor.patch` release.
+fn release(version: &str) -> [u64; 3] {
+    let parts: Vec<u64> = version
+        .split('.')
+        .map(|part| part.parse().unwrap_or_else(|_| panic!("{version}")))
+        .collect();
+    parts.try_into().unwrap_or_else(|_| panic!("{version}"))
+}
+
+#[test]
+fn the_lockfile_holds_each_flagged_package_at_or_above_its_fixed_release() {
+    let lock = read_tree_json("verification/quint/package-lock.json");
+    let packages = object(get(&lock, "packages"));
+    let floors = [
+        ("adm-zip", [0, 6, 1]),
+        ("tar", [8, 0, 2]),
+        ("cross-spawn", [7, 1, 1]),
+    ];
+    for (package, floor) in floors {
+        let own = format!("node_modules/{package}");
+        let nested = format!("/{own}");
+        let copies: Vec<(&str, &str)> = packages
+            .iter()
+            .filter_map(|(path, entry)| {
+                let path = path.to_str().expect("a UTF-8 path");
+                (path == own || path.ends_with(&nested))
+                    .then(|| (path, string(get(object(entry), "version"))))
+            })
+            .collect();
+        assert!(!copies.is_empty(), "{package}");
+        for (path, version) in copies {
+            assert!(release(version) >= floor, "{path}: {version}");
+        }
+    }
+    assert!(release("7.5.22") < [8, 0, 2]);
+    assert!(release("0.10.0") > [0, 6, 1]);
+}
+
+#[test]
+fn each_override_stands_beside_the_range_the_locked_quint_declares() {
+    let manifest = read_tree_json("verification/quint/package.json");
+    let lock = read_tree_json("verification/quint/package-lock.json");
+    let packages = object(get(&lock, "packages"));
+    let quint = object(get(packages, "node_modules/@informalsystems/quint"));
+    let declared = object(get(quint, "dependencies"));
+    let decided = [
+        ("adm-zip", "^0.6.1", "^0.5.16"),
+        ("tar", "^8.0.2", "^7.5.13"),
+    ];
+    let text = |text: &str| Value::String(Text::from(text));
+    let floors = decided.iter().map(|(name, floor, _)| (*name, text(floor)));
+    assert!(equal(
+        get(&manifest, "overrides"),
+        &members(floors.collect())
+    ));
+    for (name, _, range) in decided {
+        assert!(equal(get(declared, name), &text(range)), "{name}");
+    }
+}
