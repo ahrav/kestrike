@@ -89,6 +89,9 @@ fn open_in_this_process(numbers: (u64, u64)) -> bool {
 ///
 /// The name ends in 64 random bits, so two processes of one process id that share the temporary directory make
 /// their directories at different paths.
+///
+/// The planted directories are their owner's alone: the case reads mode 0700 on the first of them. A guard
+/// that leaves the mode to the umask plants them with mode 0755 under a umask of 022.
 #[test]
 fn a_fixture_takes_no_path_an_entry_holds_and_leaves_each_such_entry() {
     let mut random = [0; 8];
@@ -102,6 +105,12 @@ fn a_fixture_takes_no_path_an_entry_holds_and_leaves_each_such_entry() {
     for count in 0..COUNTS {
         planted.plant(std::env::temp_dir().join(format!("{prefix}{}-{count}", std::process::id())));
     }
+    assert_eq!(
+        mode(&planted.0[0]),
+        0o700,
+        "the mode of the planted directory {}",
+        planted.0[0].display()
+    );
     let scratch = Scratch::new(&name);
     let taken: Vec<&PathBuf> = planted
         .0
