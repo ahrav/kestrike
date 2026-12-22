@@ -1525,12 +1525,17 @@ when the step's test selection or the nightly pin changes.
   the cold fallback's cases, which those runs do not hold: 22 suffix cases,
   13 preserve cases and 2 join cases, which bring those families to 120, 95
   and 26 cases and have no measurement here, and the watermark family at its
-  133 cases, which took 1,279 case-seconds at four workers six cases at a
+  133 recorded cases, which took 1,279 case-seconds at four workers six cases at a
   time on a 32-vCPU Graviton4 (Neoverse V2) host of its own under Quint
   0.33.0 and Apalache 0.62.1 with the 32-vCPU host's aarch64 builds of
   Node.js v24.22.3 and Temurin 21.0.12.1, `watermark-safety` 57 seconds
   there for 3,659,341 distinct states, where the entries behind this one
-  name the 16-vCPU host again as that host,
+  name the 16-vCPU host again as that host, and the 17 watermark cases of
+  `added_cases.json`, which that run does not hold and which took 97
+  case-seconds, 5 to 9 each, at eight workers one case at a time on such a
+  32-vCPU host under those builds, in one run of the family's 150 cases
+  that took 1,075 case-seconds beside other work, where the 133 took 978
+  and, in one run of the 133 alone before the 17 were declared, 975,
   the 225 standbys
   cases with the planned transfer, model-attachment-authority-ended's storm instance and its review
   fixes, each case's instance pruned to what the case reaches, which took
@@ -1603,7 +1608,7 @@ when the step's test selection or the nightly pin changes.
   Node.js 26: the `watermark-run-timeout-after-other` run, its reachability
   case, `watermark-uncommitted-timeout-is-unwitnessed` and
   `custody-mutant-FailedRestartReturnsEvery-charged`. The watermark
-  family's measurement above covers all 133 of its cases, those among the
+  family's measurement above covers all 133 of its recorded cases, those among the
   407 and among the four included, so its seconds overlap both figures.
 - The architecture lanes `isa-x86-64` and `isa-aarch64` require native hosts
   labelled `kestrike-isa-x86-64` and `kestrike-isa-aarch64`. Each lane's
