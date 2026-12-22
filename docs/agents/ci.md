@@ -2191,7 +2191,9 @@ no row names and no `unmapped` entry explains, and a failure class whose every
 row excludes every kind. It prints every unlifted gate, the open items of each
 gate whose lift it contradicts, the failure-class map, the `unmapped` reasons,
 each row's open and excluded kinds (with the acceptance record's unrun kinds
-for a row delegated to it) and the line `NOT READY`.
+for a row delegated to it) and the line `NOT READY`. It refuses a runbook whose
+page states, in the `Status` row of its header table, another status than its
+index entry stores.
 A gate without open items stays open while it reads `lifted: false`; its lift
 is a reviewed diff of the record. CI runs `bash scripts/tool.sh readiness check`,
 and `cargo test -p kestrike-tools` runs the readiness cases of the tools crate. `check` runs the

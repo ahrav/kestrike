@@ -61,7 +61,7 @@ Each runbook starts with its title, then a header table with these rows:
 | --- | --- |
 | Owner | The owning role, a parameter. |
 | Revision | The runbook's revision, raised on every change. |
-| Status | `DRAFT` until someone other than its author rehearses it; the index entry holds the same status. |
+| Status | `DRAFT` until someone other than its author rehearses it; the index entry holds the same status, and `readiness check` refuses a page whose cell names another status. |
 | Outcome | The state the procedure ends in. |
 | Applies to / excludes | The conditions it covers, and the nearby ones it hands to another runbook. |
 | Entry conditions | What must hold before step 1. |

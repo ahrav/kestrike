@@ -14,7 +14,7 @@ use super::{
     ACTION_KEYS, ENTRY_KEYS, INDEX, INPUT_LIMIT, README, REHEARSAL_KEYS, RESULTS, RUNBOOK_INDEX,
     RUNGS, STATUSES, Sections, Seen, VERIFIED, anchors, bound_sources, check_action, cited_anchors,
     cited_readings, cited_sections, dated, filled, need_index, rested_digest, runbook_file,
-    runbook_slug, same_person, unresolved,
+    runbook_slug, same_person, stated_status, unresolved,
 };
 use crate::classes;
 use crate::hit_gate::Refusal;
@@ -338,7 +338,8 @@ fn verified_status(
 /// # Errors
 ///
 /// `check_entry` returns [`Refusal::refused`] under the runbook index for the first rule broken: the
-/// entry's keys, its id, its file, its kind, its kind against the file's name, its status, its actions'
+/// entry's keys, its id, its file, its kind, its kind against the file's name, its status, the status
+/// its runbook's header states ([`stated_status`]) where that is another word of [`STATUSES`], its actions'
 /// shape, the runbook's unplaced Rust sources, untracked links, lines read in part, shared tails and
 /// loose citations, its alarms, with `linked` its unknown alarms and its alarms against the catalog's
 /// rows, its digest, its revision, its rungs, and its paths and limitations. It propagates each
@@ -384,6 +385,18 @@ pub fn check_entry(
     need_index(among(status, &STATUSES), || {
         text!("runbook ", name, " status is none of ", listed(STATUSES))
     })?;
+    if let Some(cell) =
+        stated_status(&content).filter(|cell| STATUSES.contains(cell) && !among(status, &[*cell]))
+    {
+        return Err(refused_index(text!(
+            "runbook ",
+            name,
+            "'s page states the status ",
+            cell,
+            " and its index entry stores ",
+            python::str_of(status)
+        )));
+    }
     let mut stale = acted(name, entry, status, &content, path, seen, sources)?;
     alarmed(name, entry, linked)?;
     fields(name, entry)?;

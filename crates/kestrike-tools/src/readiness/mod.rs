@@ -90,7 +90,9 @@
 //! action is `{path, symbol, sha256}`. `path` is repository-relative and resolves as production
 //! code in a source file that decodes under its language's rules, and `sha256` holds the SHA-256 of
 //! that source's bytes once rehearsed, null on a DRAFT entry. `rehearsal` is null or
-//! `{record_sha256, executor, author, date, result}`, with a `result` of [`RESULTS`].
+//! `{record_sha256, executor, author, date, result}`, with a `result` of [`RESULTS`]. `check`
+//! refuses an entry whose runbook states, in the `Status` row of its header table
+//! ([`stated_status`]), a word of [`STATUSES`] other than the entry's `status`.
 //!
 //! Each alarm catalog `runbook` slug needs an entry, and the `alarms` of an entry that no row names
 //! is empty, for paging and ticket rows alike. `executor` and `author` are opaque handles copied
@@ -726,7 +728,7 @@ pub use constants::{INPUT_LIMIT, README, RUNBOOKS};
 pub use decode::{decoded, unescape, unquote, unseen};
 pub use effect::{
     EFFECT, Effect, HEADER, HEADER_ROWS, Readings, live_rungs, plain, plainly, read_lines,
-    readings, routed, shown, stated_effect, unlived,
+    readings, routed, shown, stated_effect, stated_status, unlived,
 };
 pub use entry::{check_entry, check_rehearsal, read_index};
 pub use fis_grade::{failed_injection, fis_grade, held_doubts, lane_events, witnessed};
