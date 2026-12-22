@@ -147,9 +147,9 @@ fn the_open_removes_a_whole_or_empty_staged_watermark_and_init_then_records() {
 
 /// An entry at `watermark.displaced` is read and removed by no open, and a conversion refuses over it by
 /// name. Beside a watermark that loads, an open takes the directory and its log reloads, and a file of the
-/// service's user at the displaced name stands byte for byte. Beside a watermark of the third format, which
-/// the open's reload converts, the reload refuses with an exit text that names the entry, and both files
-/// stand as they stood.
+/// service's user at the displaced name stands byte for byte under its inode. Beside a watermark of the third
+/// format, which the open's reload converts, the reload refuses with an exit text that names the entry, and
+/// both files stand as they stood.
 #[test]
 fn an_open_reads_no_entry_at_watermark_displaced_and_a_conversion_refuses_over_it_by_name() {
     use std::os::unix::fs::OpenOptionsExt;
@@ -168,9 +168,31 @@ fn an_open_reads_no_entry_at_watermark_displaced_and_a_conversion_refuses_over_i
             .unwrap();
     };
     put("watermark.displaced");
-    let mut log = State::open(&path).unwrap().log().unwrap();
+    let displaced = path.join("watermark.displaced");
+    let stood = fs::metadata(&displaced).unwrap().ino();
+    let opened = State::open(&path);
+    let refusal = opened
+        .as_ref()
+        .map(drop)
+        .map_err(|error| format!("{error:?}"));
+    assert_eq!(
+        refusal,
+        Ok(()),
+        "the open beside the entry at the displaced name"
+    );
+    let mut log = opened.unwrap().log().unwrap();
     assert_eq!(log.reload().unwrap(), Watermark::default());
-    assert!(fs::read(path.join("watermark.displaced")).unwrap() == THIRD);
+    let left = (
+        fs::read(&displaced).ok().map(|held| held == THIRD),
+        fs::metadata(&displaced)
+            .ok()
+            .map(|meta| meta.ino() == stood),
+    );
+    assert_eq!(
+        left,
+        (Some(true), Some(true)),
+        "the displaced name's file behind the open: its bytes and its inode"
+    );
     drop(log);
 
     fs::remove_file(path.join(WATERMARK)).unwrap();
