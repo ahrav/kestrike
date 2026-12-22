@@ -1783,11 +1783,13 @@ fn a_cut_run_a_refused_release_and_a_failed_judge_end_with_exit_1_and_no_line() 
         assert_eq!((end.exit, end.measures.len()), (1, 0), "{body}");
         assert_eq!(
             (&end.record["exit"], &end.record["measures"]),
-            (&1.into(), &0.into())
+            (&1.into(), &0.into()),
+            "{body}: the record's exit and measures"
         );
+        let judge = &end.record["judge"];
         match reason {
-            Some(reason) => assert_eq!(end.record["judge"], reason.as_str(), "{body}"),
-            None => assert!(end.record["judge"].is_string()),
+            Some(reason) => assert_eq!(judge, reason.as_str(), "{body}: the record's judge"),
+            None => assert!(judge.is_string(), "{body}: the record's judge"),
         }
     }
 

@@ -21285,7 +21285,10 @@ fn a_stop_ends_the_units_of_its_own_state_directory_and_leaves_each_other_unit_r
     };
     assert_eq!(run(&mut units, false), 1, "a directory that took the path");
     assert_eq!(units.placed.stopped.len(), 0, "the former directory's unit");
-    assert_eq!(units.placed.listings, 2, "the former directory's unit");
+    assert_eq!(
+        units.placed.listings, 2,
+        "the former directory's unit: the listings"
+    );
     assert_eq!(std::fs::read(mappings_path(&aside)).ok(), stood);
 
     let live = [&foreign, &unstated].map(|unit| (unit.clone(), Ok(UNSTATED.to_owned())));
