@@ -36,9 +36,20 @@ const REFUSAL: &str = "kestrike-owner: refused: this build constructs no host ga
 #[cfg(kestrike_lab)]
 const LAB: &str = "kestrike-owner: lab build: this binary was compiled under the cfg kestrike_lab; it stays on the lab host that built it and is no release artifact";
 
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+const REVISION: Option<&str> = kestrike::version::revision(option_env!("KESTRIKE_SOURCE_REVISION"));
+
 fn main() -> ExitCode {
     #[cfg(kestrike_lab)]
     let _ = writeln!(std::io::stderr().lock(), "{LAB}");
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+    {
+        let words: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+        if kestrike::version::asked(&words) {
+            let status = kestrike::version::answer("kestrike-owner", REVISION, &[]);
+            return ExitCode::from(status);
+        }
+    }
     #[cfg(kestrike_lab)]
     if let Some(status) = lab::invoked() {
         return status;
