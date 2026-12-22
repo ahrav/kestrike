@@ -3,7 +3,7 @@
 //! Invariants owned by this module:
 //!
 //! - ONE BIT AN ENTRY: an entry is a member from its [`set`](Occupied::set) to its [`clear`](Occupied::clear).
-//! - LOW TO HIGH, BY RUNS: a [`Walk`] reads the members in entry order, each once. It takes them a run at a time: the lowest member above the run before it, with the members adjacent to it in its word, as they stand when the walk reaches them. So a walk reads a member cleared under it or behind it once, reads no member cleared ahead of the run it stands in, and still reads one cleared ahead of it inside that run. Inside a run the walk is a count from one entry to the next, so a set whose every entry is a member is read as a walk of every entry is, but for one read of a word in 64 entries.
+//! - LOW TO HIGH, BY RUNS: a [`Walk`] reads the members in entry order, each once. It takes them a run at a time: the lowest member above the run before it, with the members adjacent to it in its word, as they stand when the walk reaches them. So a walk reads a member cleared under it or behind it once, reads no member cleared ahead of the run it stands in, and still reads one cleared ahead of it inside that run. Inside a run the walk is a count from one entry to the next, so a set whose every entry is a member is read as a walk of every entry is, but for one run taken from the set in 64 entries.
 //! - NO WORD ABOVE THE HIGHEST: a walk reads no word above the highest that ever held a member, so it reads no more words than the table's high-water mark spans, whatever the table's entries.
 //! - Construction allocates the words once; `set`, `clear` and a walk allocate nothing.
 

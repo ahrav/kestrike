@@ -71,7 +71,7 @@ struct Gate {
     changed: Condvar,
     /// The passes the polling thread made: one behind each turn.
     passes: AtomicU64,
-    /// The heap allocations the polling thread had made when it began its last pass.
+    /// The allocations counted for the polling thread when it began its last pass. What the cases' own fixtures allocate on that thread is made unmeasured and stands outside the count.
     allocations: AtomicUsize,
     /// Whether the owner's side takes no turn.
     silent: AtomicBool,
@@ -2853,7 +2853,7 @@ fn two_hundred_turns_beside_one_get_read_at_most_402_records_of_a_table_of_1_024
     assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
 }
 
-/// ONE ANSWER A START, UNDER THE START'S KEY, where one turn starts, ends and retires several requests. With every owner dark the case holds the thread at its gate, fills the table with four gets, each with an intended instant of its own, and lets one turn pass. That turn takes the four starts, the driver ends each `OwnerUnavailable` with nothing sent, and the pass reports each one's terminal and, behind it, its retirement: it reads four records, one for each request, and the next turn reads none, since each entry left the list with its retirement. Each ticket reads its own terminal once, by the instant its get carried, and every entry is free behind its dropped completion. The table refused no report, so no retirement stood ahead of its terminal and none under another request's key. The two turns allocate nothing on the polling thread, with every entry of the table in the list at once.
+/// ONE ANSWER A START, UNDER THE START'S KEY, where one turn starts, ends and retires several requests. With every owner dark the case holds the thread at its gate, fills the table with four gets, each with an intended instant of its own, and lets one turn pass. That turn takes the four starts, the driver ends each `OwnerUnavailable` with nothing sent, and the pass reports each one's terminal and, behind it, its retirement: it reads four records, one for each request, and the next turn reads none, since each entry left the list with its retirement. Each ticket reads its own terminal once, by the instant its get carried, and every entry is free behind its dropped completion. The table refused no report, so no retirement stood ahead of its terminal and none named a request that owed none. The two turns allocate nothing on the polling thread, with every entry of the table in the list at once.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"

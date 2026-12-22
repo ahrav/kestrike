@@ -107,7 +107,7 @@ impl Shell {
         turns.visited_records += visited;
     }
 
-    /// The records the polling side read over every finished turn.
+    /// The records the polling side's passes read, turn by turn: the listed records each pass read and every record where a turn listed its requests anew. A start's or a cancel's lookup of its own entry is outside the count, and a turn adds its count ahead of publishing its reports.
     #[cfg(test)]
     pub(crate) fn visited_records(&self) -> u64 {
         let turns = self.turns.lock().unwrap_or_else(PoisonError::into_inner);
