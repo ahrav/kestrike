@@ -624,6 +624,7 @@ pub(crate) fn identifies(
 /// `adopted` owns the descriptor an open returned as `result`, once
 /// [`returned`] admits it as a descriptor number: the returned `File`
 /// closes it on drop. A failed open and a result of 0 own nothing.
+/// [`returned`] reads a negative `result` against the calling thread's `errno`, so the caller passes `result` to `adopted` before any other call sets `errno`.
 ///
 /// # Safety
 ///
@@ -659,7 +660,7 @@ pub(crate) unsafe fn adopted(call: &str, result: libc::c_long) -> io::Result<Fil
 /// read reaches `limit + 1` bytes. [`opened`] owns the descriptor of the
 /// open, so each error behind the open, of [`identifies`] included,
 /// leaves that descriptor closed.
-/// `record` returns `InvalidData` if a `read` count exceeds `block.len()` or the accumulated byte count exceeds `limit`.
+/// `record` returns `InvalidData` if a `read` count exceeds the 4096-byte buffer of [`bounded`] or the accumulated byte count exceeds `limit`.
 pub(crate) fn record(root: &File, name: &Path, limit: u64) -> io::Result<Record> {
     let name = CString::new(name.as_os_str().as_bytes())?;
     let held = seen(root.as_raw_fd(), c"", libc::AT_EMPTY_PATH)?;
@@ -769,8 +770,9 @@ pub(crate) fn in_proc(fd: RawFd) -> io::Result<()> {
     Ok(())
 }
 
+/// `kind` returns the file type bits and the device ID that one `fstat` of `fd` reports, in that order.
 /// Where `fstat` returns 0 and leaves the zeroed `stat` unwritten, `kind`
-/// returns type 0, so `regular` returns an `InvalidData` error.
+/// returns type 0, so `regular` and `proc_root` each return an `InvalidData` error.
 pub(crate) fn kind(fd: RawFd) -> io::Result<(libc::mode_t, u64)> {
     let found = status(fd)?;
     Ok((found.st_mode & libc::S_IFMT, found.st_dev))
