@@ -5393,8 +5393,8 @@ fn a_root_read_stamped_before_a_report_basis_expiry_recorded_ahead_of_the_own_sa
     volume.authority_event(Event::Expire { now: close });
     assert_eq!(
         (volume.serving_window(), volume.authority.faulted_at),
-        ((Some(start), Some(close), Some(close)), None),
-        "premise: the expiry cut the window's end ahead of the own sample with no clock fault"
+        ((Some(start), Some(own), Some(close)), None),
+        "premise: the expiry ended the window at the own sample and kept its stamp, with no clock fault"
     );
     for now in [start, close - 1] {
         assert_eq!(
@@ -5410,7 +5410,7 @@ fn a_root_read_stamped_before_a_report_basis_expiry_recorded_ahead_of_the_own_sa
             volume.authority.faulted_at,
             volume.authority.now
         ),
-        ((Some(start), Some(close), Some(close)), state, None, own),
+        ((Some(start), Some(own), Some(close)), state, None, own),
         "the refusals change no bound, record no fault and leave the own sample before the close"
     );
 }
@@ -5457,8 +5457,8 @@ fn the_volume_s_own_admissions_refuse_the_own_sample_before_a_report_basis_expir
     volume.authority_event(Event::Expire { now: close });
     assert_eq!(
         (volume.serving_window(), volume.authority.faulted_at),
-        ((Some(start), Some(close), Some(close)), None),
-        "premise: the expiry cut the window's end ahead of the own sample with no clock fault"
+        ((Some(start), Some(own), Some(close)), None),
+        "premise: the expiry ended the window at the own sample and kept its stamp, with no clock fault"
     );
     assert_eq!(
         (
@@ -5473,6 +5473,116 @@ fn the_volume_s_own_admissions_refuse_the_own_sample_before_a_report_basis_expir
         !volume.metadata_authorized(root),
         "a clock reading at the recorded close lies at the window's end"
     );
+}
+
+/// A Report-basis close stamped ahead of the authority's sample makes every gate reject that sample. The volume defers a due Report while the clock reading is at or below the close stamp. Above the stamp, the volume can submit the Report and reopen the window.
+#[test]
+fn a_report_basis_expiry_stamped_ahead_of_the_own_sample_closes_every_gate_at_that_sample() {
+    use super::gate_fixture::{arena, attach_reserving, ticks};
+    use crate::failover::serving::{Denial, MetadataKind, Operation, Readiness};
+    let arena = arena();
+    let storage = super::gate_fixture::storage();
+    let authority = super::ServingAuthority::fixture();
+    let (mut volume, control, registry) = attach_reserving(&storage, &arena, authority);
+    let time = Rc::new(Cell::new(Some(0)));
+    volume.set_serving_clock(Box::new(Faulty(Rc::clone(&time))));
+    ticks(&mut volume, &control, 64);
+    assert_eq!(
+        volume.window_basis(),
+        Some(crate::storage::Basis::Report),
+        "premise: the volume crossed on the Report basis"
+    );
+    let token = volume.serving_token().expect("a serving token");
+    for ready in [
+        Readiness::ReadReady { token },
+        Readiness::AllocationReady { token },
+    ] {
+        volume.authority.machine.step(Event::Readiness(ready));
+    }
+    volume.authority_effects();
+    time.set(Some(1_000));
+    ticks(&mut volume, &control, 8);
+    let open = volume.serving_window();
+    let (Some(start), Some(end), None) = open else {
+        panic!("premise: an open window with no close recorded: {open:?}");
+    };
+    let own = volume.authority.now;
+    let close = own + 2;
+    assert!(
+        start <= own && close < end,
+        "premise: the own sample {own} lies inside the window {open:?} and the close ahead of it"
+    );
+    time.set(Some(own));
+    assert_eq!(
+        volume.authority_state(),
+        State::Serving,
+        "premise: a serving volume"
+    );
+    let reply = Operation::Reply {
+        lineage: token.lineage,
+    };
+    let operations = [Operation::Read, Operation::Get, Operation::Fill, reply];
+    let gates = |volume: &super::Volume<'_, '_, _, _>| {
+        let fresh = operations.map(|operation| volume.admit_authority(operation, Some(token)));
+        let sampled =
+            operations.map(|operation| volume.admit_authority_at_sample(operation, Some(token)));
+        let root = MetadataKind::CheckpointRoot;
+        let metadata = (
+            volume.metadata_staging_admitted(),
+            volume.metadata_authorized(root),
+        );
+        (fresh, sampled, metadata)
+    };
+    let admitted = ([Ok(token); 4], [Ok(token); 4], (true, true));
+    assert_eq!(
+        gates(&volume),
+        admitted,
+        "control: the open window admits the own sample at each gate"
+    );
+    volume.authority_event(Event::Expire { now: close });
+    let expired = [Err(Denial::WindowExpired); 4];
+    assert_eq!(
+        gates(&volume),
+        (expired, expired, (false, false)),
+        "the own sample {own} lies before the recorded close {close}"
+    );
+    let closed = (Some(start), Some(own), Some(close));
+    assert_eq!(
+        (
+            volume.serving_window(),
+            volume.authority.faulted_at,
+            volume.authority_state(),
+            volume.authority.now
+        ),
+        (closed, None, State::Serving, own),
+        "the window ends at the own sample and the close keeps its stamp"
+    );
+    let reports = registry.borrow().reports();
+    for at in [own + 1, close] {
+        time.set(Some(at));
+        volume.authority.next_report = at;
+        ticks(&mut volume, &control, 8);
+        assert_eq!(
+            (
+                registry.borrow().reports() - reports,
+                volume.serving_window()
+            ),
+            (0, closed),
+            "a due Report waits at the reading {at}, at or below the close's stamp"
+        );
+        assert_eq!(gates(&volume).0, expired, "the reading {at}");
+    }
+    time.set(Some(close + 1));
+    ticks(&mut volume, &control, 8);
+    let (renewed, _, last) = volume.serving_window();
+    assert!(
+        registry.borrow().reports() > reports
+            && renewed.is_some_and(|start| start > close)
+            && last == Some(close),
+        "a Report submitted above the stamp renews the window: {:?}",
+        volume.serving_window()
+    );
+    assert_eq!(gates(&volume), admitted, "the renewed window admits again");
 }
 
 #[test]

@@ -845,13 +845,10 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
             .is_some_and(|now| self.metadata_admitted(kind, now))
     }
 
-    /// A Report-basis `Expire` can record a close ahead of `now`. Metadata admission uses that close as a lower bound on `now` to reject a pre-close sample.
     pub(super) fn metadata_admitted(&self, kind: serving::MetadataKind, now: u64) -> bool {
         let Some(token) = self.serving_token() else {
             return false;
         };
-        let closed = (self.authority.machine.expired_at()).max(self.authority.faulted_at);
-        let now = closed.map_or(now, |at| now.max(at));
         self.metadata.fenced.is_some()
             && matches!(
                 self.authority.machine.metadata(&token, now, kind),
@@ -1307,18 +1304,16 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
                 }
             }
             Event::Metadata { token, now, kind } => {
-                let closed = (self.authority.machine.expired_at()).max(self.authority.faulted_at);
                 let live = self.authority.machine.metadata(&token, own, kind);
                 if !matches!(live, Outcome::Admitted(_)) {
                     return live;
                 }
-                Event::Metadata {
-                    token,
-                    // A Report-basis `Expire` can record a close ahead of `own`; raising `now` to `closed` refuses a
-                    // stamp from before that close.
-                    now: closed.map_or(now, |at| now.max(at)),
-                    kind,
-                }
+                Event::Metadata { token, now, kind }
+            }
+            // A Report-basis `Expire` with `now > own` closes the gate window at `own` and records `now` as the close stamp.
+            Event::Expire { now } if !self.record_basis() && now > own => {
+                self.authority_apply(Event::Expire { now: own });
+                Event::Expire { now }
             }
             _ if !self.record_basis() => event,
             Event::Refresh { at } => Event::Refresh { at: at.min(own) },
