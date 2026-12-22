@@ -627,7 +627,7 @@ fn a_fresh_install_whose_metadata_provider_unwinds_hands_the_driver_back_for_its
             panic!("the metadata provider unwinds at {path}")
         }
     }
-    handed_back_behind_an_unwind("0000:b7:1f.0", &Unwinding);
+    handed_back_behind_an_unwind("0000:b8:17.0", &Unwinding);
 }
 
 /// A metadata provider that unwinds with a payload whose own drop unwinds: the install contains the disposal of
