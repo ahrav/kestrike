@@ -145,7 +145,7 @@ fn admitted(first: &str, listed: bool, between: Option<Between<'_>>) -> (u8, Vec
 
 /// `said` is the lines of a run's standard error that are a crash or the `saved-join-only`
 /// notice, with the checkout's top written `<top>`: in a line's own words, and inside the
-/// `repr` of the declaration's path, which a system error's reason ends in and which is
+/// `repr` of the declaration's path, which the reason of a failed open ends in and which is
 /// written here as that path in single quotes.
 fn said(top: &Path, stderr: Vec<u8>) -> Vec<String> {
     let stderr = String::from_utf8(stderr).expect("the notices are UTF-8");
@@ -404,7 +404,8 @@ fn a_fifo_where_the_declaration_stands_is_an_unreadable_declaration_and_holds_no
 }
 
 /// An entry that is absent stays an absent declaration: with no entry at the file, or none at
-/// its directory, a checkout with no Quint record is admitted under an upload that lists the
+/// its directory, a checkout with no Quint record and no workflow credit for the lane is
+/// admitted under an upload that lists the
 /// directory of the shard runs. Every use that needs the file ends in the crash of an absent
 /// file: the catalog's lookup over a Quint record, under both answers, and with no Quint
 /// record the check of the `blocked` mapping under an upload of the five saved files.
