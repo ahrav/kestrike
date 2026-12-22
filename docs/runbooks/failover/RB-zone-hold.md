@@ -63,7 +63,7 @@ hold.
   restore, excludes any flag change between them, and links its admitted set to this file by the preceding
   rule. Its clear still waits for the two persons' read of relying runs from the attempted set's `version`
   (inclusive), or the lower start below. Without that proof name no setter, record the reason as unknown and
-  leave the hold set. A run changes the flag only
+  leave the hold set under step 2's reviews; this runbook gives no clear for it. A run changes the flag only
   where the value read is the opposite of the value it sets, and writes nothing otherwise. A hold that already
   reads `true` when the run begins is an inherited hold: another run set it, for that run's reason. A hold that
   this run itself set, at its start or behind another run's clear, is its own and not inherited, while this run
@@ -132,8 +132,9 @@ hold.
 - **Rollback or roll-forward:** the opposite value at a raised version, for a run that changed the flag, where
   the flag read under the lock is still that run's own change; a restore that returns the flag to its value
   before the refused attempt leaves nothing to return. Where a restore kept the hold set over an attempted set
-  of unknown admission, the run that made the restore leaves the hold set at this rollback and writes nothing
-  more. A run
+  of unknown admission, the run that made the restore leaves the hold set and writes nothing more in the
+  rollback that wrote the restore. For a later clear by that run, follow the Action's rule for the run it
+  names as setter, with the two persons' read of relying runs under the lock first. A run
   that found the hold inherited and wrote nothing returns nothing: the hold stays set, and so does a hold that
   another run set since.
   Where the opposite value is `false`, this rollback is a clear, and the read that the Action asks ahead of any
