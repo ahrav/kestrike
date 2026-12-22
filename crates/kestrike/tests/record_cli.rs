@@ -387,6 +387,7 @@ fn a_value_its_decoder_refuses_exits_1_with_the_refusal() {
     let mut longer = record.clone();
     longer.push(0);
     let cut_volume = volume[..volume.len() - 1].to_vec();
+    let above = outside("above", "a later");
     let other = "kestrike-record: cause: the value opens with SHRD, the magic of a shard record, and the key names a \
                  replacement receipt\n\
                  kestrike-record: remedy: give the key of the item the value was read from, of the form \
@@ -396,13 +397,13 @@ fn a_value_its_decoder_refuses_exits_1_with_the_refusal() {
             "shard#7",
             cut.clone(),
             "Length",
-            carried("a shard record", &cut),
+            carried("a shard record", "formats 2 to 4", AMONG, &cut),
         ),
         (
             "shard#7",
             longer.clone(),
             "Length",
-            carried("a shard record", &longer),
+            carried("a shard record", "formats 2 to 4", AMONG, &longer),
         ),
         ("shard#7", record[..5].to_vec(), "Length", String::new()),
         ("shard#7", vec![0; ITEM_LIMIT], "Length", String::new()),
@@ -411,14 +412,14 @@ fn a_value_its_decoder_refuses_exits_1_with_the_refusal() {
             "standbys#3",
             census.clone(),
             "Version",
-            carried("a standby census", &census),
+            carried("a standby census", "format 1", &above, &census),
         ),
         ("page#7#1", page, "Magic", String::new()),
         (
             "volume#vol-0a",
             cut_volume.clone(),
             "Length",
-            carried("a volume record", &cut_volume),
+            carried("a volume record", "formats 2 to 4", AMONG, &cut_volume),
         ),
         ("shard#7", zero_shard, "Field", String::new()),
     ];
@@ -431,17 +432,121 @@ fn a_value_its_decoder_refuses_exits_1_with_the_refusal() {
     }
 }
 
+/// The remedy of a refused value whose format is one the build reads.
+const AMONG: &str = "the format is one this build reads, and the value does not fit it: keep the value as read and \
+                     escalate it as cut or damaged";
+
+/// The remedy of a refused value whose format stands on `side` of the formats the build reads, which `build`, a
+/// later or an earlier one, can have written.
+fn outside(side: &str, build: &str) -> String {
+    format!(
+        "the format is {side} this build's: where {build} build than this decoder's wrote the record, decode the \
+         value with that build's decoder; where none did, the value is damaged: keep it as read and escalate it"
+    )
+}
+
 /// `carried` formats the cause and remedy lines for a refused `value` whose magic matches `name` and whose bytes
-/// 4 and 5 hold its format field.
-fn carried(name: &str, value: &[u8]) -> String {
+/// 4 and 5 hold its format field, for a build that reads `reads` of the kind.
+fn carried(name: &str, reads: &str, remedy: &str, value: &[u8]) -> String {
     format!(
         "kestrike-record: cause: the value opens with the magic of {name} and its format field reads {}; this \
-         build's decoder refuses a value of that format and {} bytes\n\
-         kestrike-record: remedy: where a later build than this decoder's wrote the record, decode the value with \
-         that build's decoder; where none did, the value is cut or damaged: keep it as read and escalate it\n",
+         build's decoder reads {reads} of {name} and refuses a value of that format and {} bytes\n\
+         kestrike-record: remedy: {remedy}\n",
         u16::from_be_bytes([value[4], value[5]]),
         value.len()
     )
+}
+
+/// A value of its key's kind that the decoder refuses carries a format, and the build reads a range of formats of
+/// that kind: the cause names both, and the remedy goes by which side of the range the value's format stands on.
+/// Each case but the first sets the format field of a record that decodes, so the value keeps a length the build
+/// reads and the refusal is `Version`. The first also appends four bytes, a length at which the build reads no
+/// shard record, and its refusal is `Length`.
+#[test]
+fn a_refused_value_of_its_kind_names_the_formats_the_build_reads_and_the_side_its_format_stands_on()
+{
+    let formatted = |mut value: Vec<u8>, format: u16| {
+        value[4..6].copy_from_slice(&format.to_be_bytes());
+        value
+    };
+    let shard = shard_record().encode();
+    let mut later = formatted(shard.clone(), 5);
+    later.extend([0, 0, 0, 1]);
+    let (above, below) = (outside("above", "a later"), outside("below", "an earlier"));
+    let cases = [
+        (
+            "shard#7",
+            later,
+            "Length",
+            "a shard record",
+            "formats 2 to 4",
+            above.as_str(),
+        ),
+        (
+            "shard#7",
+            formatted(shard.clone(), 5),
+            "Version",
+            "a shard record",
+            "formats 2 to 4",
+            &above,
+        ),
+        (
+            "shard#7",
+            formatted(shard.clone(), 4),
+            "Version",
+            "a shard record",
+            "formats 2 to 4",
+            AMONG,
+        ),
+        (
+            "shard#7",
+            formatted(shard.clone(), 3),
+            "Version",
+            "a shard record",
+            "formats 2 to 4",
+            AMONG,
+        ),
+        (
+            "shard#7",
+            formatted(shard, 1),
+            "Version",
+            "a shard record",
+            "formats 2 to 4",
+            &below,
+        ),
+        (
+            "volume#vol-0a",
+            formatted(volume_record().encode(), 5),
+            "Version",
+            "a volume record",
+            "formats 2 to 4",
+            &above,
+        ),
+        (
+            "page#7#1",
+            formatted(page().encode(), 2),
+            "Version",
+            "a coverage page",
+            "format 1",
+            &above,
+        ),
+        (
+            "replacement#7",
+            formatted(receipt().encode(), 0),
+            "Version",
+            "a replacement receipt",
+            "format 1",
+            &below,
+        ),
+    ];
+    for (key, value, refusal, name, reads, remedy) in cases {
+        let expected = format!(
+            "kestrike-record: the {} bytes do not decode as the record of {key}: {refusal}\n{}",
+            value.len(),
+            carried(name, reads, remedy, &value)
+        );
+        assert_refused(key, &decode(&[key], &value), &expected);
+    }
 }
 
 fn based(bytes: &[u8]) -> Vec<u8> {

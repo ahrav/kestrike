@@ -20,6 +20,7 @@ use kestrike::failover::records::{
     TenureBinding, VolumeId, VolumeRecord, VolumeState,
 };
 use kestrike::failover::retire::Target;
+use kestrike::failover::rollout::{Family, FormatSet};
 use kestrike::failover::standbys::{Census, Entry, Zone};
 use kestrike::net::ownership::Shard;
 use kestrike::storage::store::dynamo::text;
@@ -40,16 +41,42 @@ enum Refused {
     Names(Key),
 }
 
-/// Each `KINDS` entry pairs a record magic with its diagnostic name and key syntax.
-const KINDS: [(&[u8; 4], &str, &str); 5] = [
-    (b"SHRD", "a shard record", "shard#<shard>"),
-    (b"VOLR", "a volume record", "volume#<volume id>"),
-    (b"PAGE", "a coverage page", "page#<shard>#<page>"),
-    (b"STBY", "a standby census", "standbys#<zone>"),
-    (b"RPLC", "a replacement receipt", "replacement#<shard>"),
+/// Each `KINDS` entry pairs a record magic with its diagnostic name, its key syntax and the family under which
+/// the build's format set declares the formats its decoder reads.
+const KINDS: [(&[u8; 4], &str, &str, Family); 5] = [
+    (
+        b"SHRD",
+        "a shard record",
+        "shard#<shard>",
+        Family::ShardRecord,
+    ),
+    (
+        b"VOLR",
+        "a volume record",
+        "volume#<volume id>",
+        Family::VolumeRecord,
+    ),
+    (
+        b"PAGE",
+        "a coverage page",
+        "page#<shard>#<page>",
+        Family::CoveragePage,
+    ),
+    (
+        b"STBY",
+        "a standby census",
+        "standbys#<zone>",
+        Family::Census,
+    ),
+    (
+        b"RPLC",
+        "a replacement receipt",
+        "replacement#<shard>",
+        Family::Receipt,
+    ),
 ];
 
-fn kind(key: &Key) -> (&'static [u8; 4], &'static str, &'static str) {
+fn kind(key: &Key) -> (&'static [u8; 4], &'static str, &'static str, Family) {
     KINDS[match key {
         Key::Shard(_) => 0,
         Key::Volume(_) => 1,
@@ -149,11 +176,11 @@ fn run(text: &[u8], opens: impl Fn(&[u8]) -> Option<&'static str>) -> Option<[St
 /// `slip` tests `value` against each condition in source order and returns the cause and remedy of the first
 /// condition that holds. `slip` returns `None` when none holds.
 fn slip(key: &Key, value: &[u8], error: CodecError) -> Option<[String; 2]> {
-    let (magic, name, form) = kind(key);
+    let (magic, name, form, family) = kind(key);
     let opens = |bytes: &[u8]| {
         (KINDS.iter())
-            .find(|(magic, _, _)| bytes.starts_with(*magic))
-            .map(|(_, spelled, _)| *spelled)
+            .find(|(magic, ..)| bytes.starts_with(*magic))
+            .map(|(_, spelled, ..)| *spelled)
     };
     if let Some(rest) = value.strip_suffix(b"\n")
         && !matches!(decoded(key, rest), Err(Refused::Codec(_)))
@@ -182,8 +209,8 @@ fn slip(key: &Key, value: &[u8], error: CodecError) -> Option<[String; 2]> {
     if let Some(lines) = run(value, opens) {
         return Some(lines);
     }
-    if let Some((other, held, held_form)) =
-        (KINDS.iter()).find(|(other, _, _)| *other != magic && value.starts_with(*other))
+    if let Some((other, held, held_form, _)) =
+        (KINDS.iter()).find(|(other, ..)| *other != magic && value.starts_with(*other))
     {
         return Some([
             format!(
@@ -196,17 +223,38 @@ fn slip(key: &Key, value: &[u8], error: CodecError) -> Option<[String; 2]> {
         ]);
     }
     match (value, error) {
-        ([_, _, _, _, high, low, ..], CodecError::Length | CodecError::Version) if value.starts_with(magic) => {
+        ([_, _, _, _, high, low, ..], CodecError::Length | CodecError::Version)
+            if value.starts_with(magic) =>
+        {
+            let format = u32::from(u16::from_be_bytes([*high, *low]));
+            let (least, most) = FormatSet::current().versions(family).reads;
+            let read = match least == most {
+                true => format!("format {least}"),
+                false => format!("formats {least} to {most}"),
+            };
+            let other = |side: &str, build: &str| {
+                format!(
+                    "the format is {side} this build's: where {build} build than this decoder's wrote the \
+                     record, decode the value with that build's decoder; where none did, the value is damaged: \
+                     keep it as read and escalate it"
+                )
+            };
+            let remedy = if format > most {
+                other("above", "a later")
+            } else if format < least {
+                other("below", "an earlier")
+            } else {
+                "the format is one this build reads, and the value does not fit it: keep the value as read and \
+                 escalate it as cut or damaged"
+                    .to_owned()
+            };
             Some([
                 format!(
-                    "the value opens with the magic of {name} and its format field reads {}; this build's decoder \
-                     refuses a value of that format and {} bytes",
-                    u16::from_be_bytes([*high, *low]),
+                    "the value opens with the magic of {name} and its format field reads {format}; this build's \
+                     decoder reads {read} of {name} and refuses a value of that format and {} bytes",
                     value.len()
                 ),
-                "where a later build than this decoder's wrote the record, decode the value with that build's \
-                 decoder; where none did, the value is cut or damaged: keep it as read and escalate it"
-                    .to_owned(),
+                remedy,
             ])
         }
         _ => None,
