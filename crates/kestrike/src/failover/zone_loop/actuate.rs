@@ -193,6 +193,7 @@
 //!   entry with a matching instance or `None` passes.
 //!   The record step waits `Reason::RowUnlisted` where `record_standby` returns `ReconcileError::RowUnlisted`. That
 //!   refusal precedes every store write of the step, so the step returns its write to the tick's budget.
+//!   `Step::End` returns one write to the tick's budget for `Wait(Unlisted)` and `Alarm(Binding)`.
 //!   When the replacement receipt records the shard's named spare as created at the generation after the shard
 //!   record's, the attach step waits `Moved` ahead of its census read (SPARE-CLOSES-ATTACH in
 //!   `failover::reconcile`).
@@ -1764,6 +1765,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             Step::End { shard, host } => {
                 budget.writes -= 1;
                 let (verdict, reclaim) = self.end(gate, tick, shard, host);
+                // `ZoneLoop::end` returns both verdicts ahead of its store write, so the tick keeps this write.
+                if matches!(
+                    verdict,
+                    Verdict::Wait(Reason::Unlisted) | Verdict::Alarm(Reason::Binding)
+                ) {
+                    budget.return_write();
+                }
                 (verdict, None, reclaim)
             }
             Step::Detach { shard, host } => {

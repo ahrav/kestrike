@@ -2415,6 +2415,104 @@ fn an_end_step_over_a_record_that_moved_behind_its_survey_alarms_binding_where_t
     assert_eq!(survey.plan().refused, [end]);
 }
 
+fn stuck_beside_an_unnamed_shard() -> (Cell, Host, Step) {
+    let mut config = config_of(8);
+    config.attach_stuck_us = 600 * S;
+    config.writes_per_tick = 1;
+    let mut cell = Cell::with(8, 2, true, config.validate().unwrap());
+    cell.run_until(200, |cell| hosts_of(&cell.volume(1)).len() == 2);
+    let candidate = hosts_of(&cell.volume(1))[1];
+    rebind(&cell, candidate, None);
+    cell.run_until(400, |cell| cell.shard(2).standby.is_some());
+    let entry = (volume(1), cell.volume(1).live(candidate).unwrap());
+    let stuck = |cell: &mut Cell| {
+        let survey = cell.survey();
+        let stuck = cell.zone.stuck(survey.observation(), cell.now_us);
+        stuck.contains(&entry)
+    };
+    for _ in 0..100 {
+        if stuck(&mut cell) {
+            break;
+        }
+        cell.tick();
+    }
+    assert!(stuck(&mut cell));
+    let mut census = reconciler_client(cell.store());
+    let read = census.read::<Census>(Key::Standbys(ZONE)).unwrap();
+    census.replace(&read, Census::empty(ZONE)).unwrap();
+    plant_shard(&cell, 2, |record| record.standby = None);
+    let end = Step::End {
+        shard: shard(1),
+        host: candidate,
+    };
+    (cell, candidate, end)
+}
+
+fn reserved_second(outcomes: &[Outcome]) -> Option<Verdict> {
+    let reserving = |outcome: &&Outcome| matches!(outcome.step, Step::Reserve { shard: of, .. } if of == shard(2));
+    outcomes
+        .iter()
+        .find(reserving)
+        .map(|outcome| outcome.verdict)
+}
+
+#[test]
+fn an_end_that_waits_unlisted_leaves_the_ticks_one_write_to_another_shard_s_reservation() {
+    let (mut cell, _, end) = stuck_beside_an_unnamed_shard();
+    let mut rows = cell.fixture.world.volumes.iter_mut();
+    let row = rows.find(|row| row.volume == volume(1)).unwrap();
+    row.attachments.push(String::new());
+    let before = cell.volume(1);
+    let (survey, outcomes) = cell.tick();
+    assert!(survey.plan().steps.contains(&end), "{:?}", survey.plan());
+    let waited = outcomes.iter().find(|outcome| outcome.step == end);
+    let waited = waited.map(|outcome| (outcome.verdict, outcome.reclaim));
+    assert_eq!(waited, Some((Verdict::Wait(Reason::Unlisted), None)));
+    assert_eq!(
+        reserved_second(&outcomes),
+        Some(Verdict::Advance),
+        "{outcomes:?}"
+    );
+    assert_eq!(cell.volume(1), before);
+}
+
+#[test]
+fn an_end_step_refused_over_a_record_that_moved_behind_its_survey_returns_its_write() {
+    let (mut cell, candidate, end) = stuck_beside_an_unnamed_shard();
+    let taken = [cell.shard(1).owner, cell.shard(2).owner, candidate];
+    let named = cell.shard(2).standby;
+    let mut hosts = (1..=8).rev().map(host);
+    let third = hosts.find(|host| !taken.contains(host) && named != Some(*host));
+    let third = third.unwrap();
+    plant_volume(&cell, 1, |held| {
+        held.events.push(AttachmentEvent {
+            seq: held.next,
+            kind: EventKind::Ended,
+            host: third,
+            era: ERA,
+            instance: Some(instance(third.get())),
+        });
+        held.next += 1;
+    });
+    cell.fixture.world.attach(volume(1), instance(third.get()));
+    let survey = cell.survey();
+    assert!(survey.plan().steps.contains(&end), "{:?}", survey.plan());
+    plant_volume(&cell, 1, |held| {
+        held.events.last_mut().unwrap().kind = EventKind::Gone;
+    });
+    let before = cell.volume(1);
+    let outcomes = cell.actuate(&survey);
+    let found = outcomes.iter().find(|outcome| outcome.step == end);
+    let found = found.map(|outcome| (outcome.verdict, outcome.reclaim));
+    assert_eq!(found, REFUSED, "{outcomes:?}");
+    assert_eq!(
+        reserved_second(&outcomes),
+        Some(Verdict::Advance),
+        "{outcomes:?}"
+    );
+    assert_eq!(cell.volume(1), before);
+}
+
 /// A stuck entry whose end is refused leaves the capacity end of its shard planned. In the scene of
 /// [`refused_end`] the volume record takes a third host's live attach, bound to its instance, so the volume
 /// holds `MAX_ATTACHED` live attaches and every candidate's attach is closed. The third host's entry is new
