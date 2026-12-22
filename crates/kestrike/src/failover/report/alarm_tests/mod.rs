@@ -1216,8 +1216,7 @@ impl<'r> Rule<'r> {
             .all(|filter| filter_holds(record, scope, filter))
     }
 
-    /// Advances a run condition by one record: the run counts the records it held on, and the row fires when the
-    /// run first reaches its window of reports.
+    /// The row fires when the run reaches its report window while the latch is clear. A failing record ends the run.
     fn run(&self, state: &mut Series, holds: bool) -> bool {
         if !holds {
             state.clear = state.clear.saturating_add(1);
@@ -1784,7 +1783,7 @@ fn the_part_count_refuses_an_empty_slice() {
 fn the_shipped_catalog_validates() {
     let catalog = catalog();
     assert_eq!(validate(&catalog, &controls::names()), []);
-    assert_eq!(catalog["rows"].as_array().unwrap().len(), 71);
+    assert_eq!(catalog["rows"].as_array().unwrap().len(), 72);
     let routes = catalog["routes"].as_array().unwrap();
     assert_eq!(routes.len(), 9, "nine route classes");
 }

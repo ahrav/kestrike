@@ -1755,3 +1755,33 @@ fn a_volume_that_stays_lost_fires_volume_lost_once_through_failed_volume_listing
     assert_eq!(lost, [0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]);
     assert_eq!(fired_on_parts("volume-lost", &parts), 1);
 }
+
+#[test]
+fn a_failed_volume_listing_reads_the_volume_flag_alone_false() {
+    use crate::failover::report::alarm_tests::{fired_on_parts, window_of};
+    let mut unread = Fixture::new(3, 2);
+    let mut read = Fixture::new(3, 2);
+    warm(&mut unread, 12);
+    warm(&mut read, 12);
+    unread.world.faults.volumes = true;
+    let (mut failed, mut listed) = (Vec::new(), Vec::new());
+    for at in 0..window_of("volumes-unread") as u64 {
+        let now_us = START + (200 + at * 10) * S;
+        let fault = tick(&mut unread, now_us).part;
+        let clean = tick(&mut read, now_us).part;
+        let twin = Twin {
+            fault: fault.flags.volumes,
+            clean: clean.flags.volumes,
+        };
+        assert_eq!(twin, controls::volumes_unread(), "tick {at}");
+        assert_eq!(sources(&fault), [true, true, false, true], "tick {at}");
+        failed.push(fault);
+        listed.push(clean);
+    }
+    assert_eq!(fired_on_parts("volumes-unread", &failed[1..]), 0);
+    assert_eq!(fired_on_parts("volumes-unread", &failed), 1);
+    assert_eq!(fired_on_parts("volumes-unread", &listed), 0);
+    for row in ["sources-unread", "instances-unread", "volume-lost"] {
+        assert_eq!(fired_on_parts(row, &failed), 0, "{row}");
+    }
+}

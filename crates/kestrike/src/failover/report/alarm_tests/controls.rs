@@ -572,6 +572,14 @@ pub(crate) fn instances_unread() -> Twin<bool> {
     }
 }
 
+/// Both ticks read reports and instances. Only the clean tick reads the volume listing.
+pub(crate) fn volumes_unread() -> Twin<bool> {
+    Twin {
+        fault: false,
+        clean: true,
+    }
+}
+
 /// The warm-up flag after a zone part's first status: a loop that stays in warm-up, and one whose warm-up ends at its
 /// second status.
 pub(crate) fn warm_up_unended() -> Twin<bool> {
@@ -748,7 +756,7 @@ type Build = fn(&Value, bool) -> Vec<Step>;
 /// The history builder of each row's control, keyed by the name the row's `control` field holds; its clean twin is
 /// the same builder under the name the row's `clean` field holds.
 pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
-    let rows: [(&'static str, Build); 71] = [
+    let rows: [(&'static str, Build); 72] = [
         ("store_regression", |row, f| {
             entries(span(row), |_, e| e.watermark = store_regression().pick(f))
         }),
@@ -1104,6 +1112,13 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
             zones(span(row), |_, z| {
                 (z.flags.reports, z.flags.volumes) = (true, true);
                 z.flags.instances = read;
+            })
+        }),
+        ("volumes_unread", |row, f| {
+            let read = volumes_unread().pick(f);
+            zones(span(row), |_, z| {
+                (z.flags.reports, z.flags.instances) = (true, true);
+                z.flags.volumes = read;
             })
         }),
         ("warm_up_unended", |row, f| {
