@@ -2852,6 +2852,7 @@ fn a_detach_goes_out_while_a_named_standbys_attach_retries_every_tick() {
     let mut config = config_of(8);
     config.attach_settle_us = config.tick_us;
     let mut cell = Cell::with(8, 2, true, config.validate().unwrap().with_calls(1));
+    cell.fixture.waiting = true;
     let mut placed = cell.fixture.listing.clone().unwrap();
     for entry in &mut placed.hosts {
         let owner = matches!(entry.host.get(), 2 | 3);
@@ -2910,6 +2911,7 @@ fn a_detach_goes_out_while_a_fresh_needs_attach_retries_every_tick() {
     let mut config = config_of(8);
     config.attach_settle_us = config.tick_us;
     let mut cell = Cell::with(9, 3, true, config.validate().unwrap().with_calls(1));
+    cell.fixture.waiting = true;
     cell.run_until(200, Cell::designated);
     let lost = cell.shard(1).standby.unwrap();
     cell.drops = false;
@@ -3222,6 +3224,7 @@ fn an_unrequested_slot_entry_under_the_operator_hold_keeps_its_slot_and_attaches
 fn a_fresh_listing_that_shows_an_ended_instance_restarts_its_release_pair() {
     for detach in [false, true] {
         let mut cell = Cell::new(8, 1);
+        cell.fixture.waiting = true;
         cell.run_until(40, |cell| cell.shard(1).standby.is_some());
         let first = cell.shard(1).standby.unwrap();
         cell.lose(first.get());
@@ -3874,6 +3877,7 @@ fn an_ended_entry_of_a_host_attached_to_another_volume_is_released_on_its_own_vo
     let mut config = config_of(8);
     config.attach_stuck_us = 120 * S;
     let mut cell = Cell::with(6, 2, true, config.validate().unwrap());
+    cell.fixture.waiting = true;
     cell.run_until(200, |cell| cell.designated());
     let settle = cell.bounds.config().detach_settle_us;
     while cell.now_us < super::observe::START + 2 * settle {

@@ -1036,6 +1036,7 @@ fn five_detaches_listed(calls: u32) -> Cell {
 /// The zone of [`five_detaches_listed`] under `bounds`: each of the five detaches was requested once.
 fn five_detaches_listed_under(bounds: ZoneBounds) -> Cell {
     let mut cell = Cell::with(28, 5, true, bounds);
+    cell.fixture.waiting = true;
     let mut placed = cell.fixture.listing.clone().unwrap();
     for entry in &mut placed.hosts {
         let owner = (2..=6).contains(&entry.host.get());
@@ -1126,6 +1127,7 @@ fn five_detaches_that_stay_listed_leave_a_standby_need_s_attach_its_turn_at_one_
 fn a_detach_never_requested_takes_the_tick_s_one_call_ahead_of_a_standby_need_s_first_attach() {
     let bounds = config_of(8).validate().unwrap().with_calls(1);
     let mut cell = Cell::with(12, 2, true, bounds);
+    cell.fixture.waiting = true;
     spread_partitions(&mut cell);
     cell.run_until(400, Cell::designated);
     let left = cell.shard(2).standby.unwrap();
@@ -1248,6 +1250,7 @@ fn two_fresh_retries_with_no_unit(settle: u64, calls: u32) -> Cell {
     config.calls_per_tick = 2;
     let bounds = config.validate_under_settle_floor(0).unwrap();
     let mut cell = Cell::with(20, 3, true, bounds.clone());
+    cell.fixture.waiting = true;
     let mut placed = cell.fixture.listing.clone().unwrap();
     for entry in &mut placed.hosts {
         let owner = (2..=4).contains(&entry.host.get());
@@ -1838,6 +1841,7 @@ fn a_latch_that_failed_for_a_hold_no_longer_due_leaves_the_attach_request_its_tu
     config.replacements_inflight_max = 2;
     let bounds = config.clone().validate().unwrap().with_calls(2);
     let mut cell = Cell::with(12, 4, true, bounds);
+    cell.fixture.waiting = true;
     cell.run_until(400, Cell::designated);
     let before = [cell.shard(1), cell.shard(2), cell.shard(3)];
     let unknown = AttachFault::Unknown { attached: false };
@@ -1957,6 +1961,7 @@ fn a_retirement_that_failed_for_a_volume_that_lists_available_again_leaves_the_a
 fn a_census_read_that_fails_on_every_third_tick_leaves_a_third_shard_s_end_its_write() {
     let mut config = config_of(8);
     let mut cell = Cell::with(12, 3, true, config.clone().validate().unwrap());
+    cell.fixture.waiting = true;
     cell.run_until(400, Cell::designated);
     let records = [cell.shard(1), cell.shard(2), cell.shard(3)];
     let named = |host: &Host| {

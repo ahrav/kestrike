@@ -13,9 +13,15 @@
 //!   `Blocker::QuorumUnreachable` (`Zone::quorum_unreachable`) in state `Protected`. The blocker names the condition
 //!   and plans no step.
 //! - SILENT-STANDBY: a shard in [`Context::silent`] (`zone_loop::silent`), whose owner and named standby read live
-//!   while no accepted report shows the standby waiting, reads `StandbySilent` with `Blocker::StandbySilent`
-//!   (`Zone::silent`): `Zone::protected` is false for it, so its exposure clock runs. The state plans no step. A
-//!   shard whose census entry names another host than its standby stays under SLOT-HOST.
+//!   while no accepted report shows the standby waiting, is not protected (`Zone::protected`), so its exposure
+//!   clock runs, and it needs a standby (`Zone::succeeds`): its need is [`Need::Standby`], which the owner's live
+//!   verdict admits, and never `Need::Fresh`. The silent standby has failed for the shard's census slot
+//!   (`Zone::slot_failed`) and is no incumbent and no candidate of that start, so the plan reserves another host
+//!   that `Zone::choose` accepts, and the reservation's loss evidence names the silent standby
+//!   (`Tick::lost` in `zone_loop::actuate`). From that reservation on the shard is under SLOT-HOST: the silent
+//!   standby stays named, with its attach, until the entry host's designation wins the shard record's write. Where
+//!   no other host takes the start the shard reads `StandbySilent` with `Blocker::StandbySilent` and plans no
+//!   step. The rule ends no attach.
 //! - HELD-RESTART: a shard whose owner's live report holds a held restart's diagnostic entry at the record's tenure or
 //!   one attempt below it (`ShardRecords::held`) carries `Blocker::RestartHeld` as its host-side blocker, ahead of the
 //!   owner entry's holds, with QUORUM-PREMISE's blockers first. The match is diagnostic evidence only: it inhibits no
@@ -1059,6 +1065,14 @@ impl<'a> Zone<'a> {
         (record.standby).filter(|_| self.silent.contains(&record.shard))
     }
 
+    /// SILENT-STANDBY: whether the shard's one need is a successor of its silent standby: the records give no
+    /// need of their own and the census entry names no other host than that standby (SLOT-HOST).
+    fn succeeds(&self, records: &ShardRecords) -> bool {
+        self.silent(records).is_some()
+            && need_of(records, |host| self.lost(host)).is_none()
+            && self.displaced(records).is_none()
+    }
+
     /// SLOT-HOST: the host of the shard's census entry when the record names a live standby with a live attach of
     /// the active volume, the entry names another host than that standby and the owner, and the entry's target holds
     /// the record's generation and owner at the record's attempt or an earlier one, which an owner bump leaves.
@@ -1070,11 +1084,13 @@ impl<'a> Zone<'a> {
     }
 
     /// Whether `host` has failed for the census slot of `records`' shard: it reads `Lost`, its own entries close its
-    /// attach of the active volume, or it yields the slot under DRAIN-YIELDS (`drained`).
+    /// attach of the active volume, it yields the slot under DRAIN-YIELDS (`drained`), or it is the shard's silent
+    /// standby (SILENT-STANDBY).
     fn slot_failed(&self, records: &ShardRecords, host: Host) -> bool {
         self.lost(host)
             || standbys::own_entry_closed(&records.active, host)
             || drained(self.view, records, host)
+            || self.silent(records) == Some(host)
     }
 
     /// What the shard's census slot reads of the in-flight units of `enroll_inflight_max`, with the slot: `None`
@@ -1327,9 +1343,7 @@ impl<'a> Zone<'a> {
         let need = match need_of(records, |host| self.lost(host)) {
             Some(need) => need,
             None if self.displaced(records).is_some() => Need::Standby,
-            None if self.silent(records).is_some() => {
-                return done(ShardState::StandbySilent, Some(Blocker::StandbySilent));
-            }
+            None if self.silent(records).is_some() => Need::Standby,
             None => {
                 return match protected {
                     true => done(
@@ -1343,10 +1357,20 @@ impl<'a> Zone<'a> {
         if need == Need::Standby && self.verdict(record.owner) != HostEvidence::Live {
             return done(ShardState::OwnerUnknown, Some(Blocker::OwnerNotReady));
         }
+        let silent = (ShardState::StandbySilent, Blocker::StandbySilent);
+        let succeeds = self.succeeds(records);
         if need == Need::Standby && self.device_guard(records, owner) {
-            return done(ShardState::NoCandidate, Some(Blocker::DeviceFailureHold));
+            let (state, blocker) = match succeeds {
+                true => silent,
+                false => (ShardState::NoCandidate, Blocker::DeviceFailureHold),
+            };
+            return done(state, Some(blocker));
         }
         let (state, blocker, work, closed) = match self.enroll(records, need, ends) {
+            // SILENT-STANDBY: where no other host takes the start, the state names the silent standby.
+            (state, ..) if succeeds && !matches!(state, ShardState::Enrolling { .. }) => {
+                (silent.0, Some(silent.1), Work::Idle, None)
+            }
             (state, blocker, Work::InFlight(..) | Work::Start(_), closed)
                 if judged.health.is_none() =>
             {
@@ -1380,8 +1404,10 @@ impl<'a> Zone<'a> {
         let volume = &records.active;
         let slot = self.census.slot(record.shard);
         let failed = |host| self.slot_failed(records, host) || ends.contains(&host);
-        let named = (record.standby)
-            .filter(|&standby| volume.live(standby).is_some() && !self.lost(standby));
+        let waits = |standby| self.silent(records) != Some(standby);
+        let named = (record.standby).filter(|&standby| {
+            volume.live(standby).is_some() && !self.lost(standby) && waits(standby)
+        });
         (slot.map(|slot| slot.host))
             .filter(|&host| host != record.owner && !failed(host))
             .or(named)
@@ -1539,6 +1565,7 @@ impl<'a> Zone<'a> {
                     || (state == DirectoryState::Draining && keeps(view.entry.host))
             })
             .filter(|view| view.verdict == HostEvidence::Live && view.entry.host != record.owner)
+            .filter(|view| self.silent(records) != Some(view.entry.host))
             .filter(|view| fixed.is_none_or(|host| view.entry.host == host))
             .filter(|view| !self.moving.holds(view.entry.host))
             .filter(|view| !self.stuck(records, view.entry.host));
@@ -2847,6 +2874,17 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
         &mut shards,
         &mut steps,
     );
+    // SILENT-STANDBY: a successor's start that `admit` left with no host reads its silent standby.
+    for &(at, start) in &queue {
+        let plan = &mut shards[at];
+        if zone.succeeds(start.records) && !matches!(plan.state, ShardState::Enrolling { .. }) {
+            (plan.state, plan.blocker, plan.closed) = (
+                ShardState::StandbySilent,
+                Some(Blocker::StandbySilent),
+                None,
+            );
+        }
+    }
     let mut reserving: BTreeSet<Shard> = (steps.iter())
         .filter(|step| reserves(step))
         .map(Step::shard)
@@ -2999,6 +3037,8 @@ pub struct Survey {
     plan: Plan,
     status: ZoneStatus,
     moves: Moves,
+    /// The shards whose named standby the survey read silent (SILENT-STANDBY).
+    silent: BTreeSet<Shard>,
     issued: Arc<()>,
 }
 
@@ -3018,6 +3058,12 @@ impl Survey {
     /// The reading of the moves outside the gate the plan was made under (SERVED in `zone_loop::deploy`).
     pub(super) fn moves(&self) -> &Moves {
         &self.moves
+    }
+
+    /// The shards whose named standby the plan read silent (SILENT-STANDBY), which the reservation of a successor
+    /// takes as that standby's loss evidence.
+    pub(super) fn silent(&self) -> &BTreeSet<Shard> {
+        &self.silent
     }
 
     /// The survey's parts for a case to change before it actuates. The survey keeps its identity and its reading
@@ -3257,6 +3303,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             plan,
             status,
             moves: moving,
+            silent,
             issued,
         }
     }

@@ -833,16 +833,21 @@ pub(super) struct Tick<'a> {
     pub(super) ended: BTreeSet<(Shard, Host)>,
     pub(super) fresh: BTreeMap<VolumeId, Vec<String>>,
     pub(super) named: BTreeSet<Shard>,
+    /// The shards whose named standby the survey read silent (SILENT-STANDBY in `zone_loop::silent`).
+    pub(super) silent: &'a BTreeSet<Shard>,
 }
 
 impl Tick<'_> {
     /// The loss evidence a reservation or a release of `shard`'s census entry takes for `host`: the host reads
-    /// `Lost`, the survey's records of the shard show that it yields the slot (DRAIN-YIELDS, `plan::drained`), or
-    /// this call ended its attach of the shard's active volume.
+    /// `Lost`, the survey's records of the shard show that it yields the slot (DRAIN-YIELDS, `plan::drained`),
+    /// the survey read it as the shard's silent standby (SILENT-STANDBY), or this call ended its attach of the
+    /// shard's active volume.
     fn lost(&self, shard: Shard, host: Host) -> bool {
         let held = records(self.view, shard);
         let yields = held.is_some_and(|held| drained(self.view, held, host));
-        lost(self.view, host) || yields || self.ended.contains(&(shard, host))
+        let named = held.is_some_and(|held| held.record.standby == Some(host));
+        let silent = named && self.silent.contains(&shard);
+        lost(self.view, host) || yields || silent || self.ended.contains(&(shard, host))
     }
 }
 
@@ -881,6 +886,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             ended: BTreeSet::new(),
             fresh: BTreeMap::new(),
             named: BTreeSet::new(),
+            silent: survey.silent(),
         };
         let config = self.bounds.config();
         let mut budget = Budget {

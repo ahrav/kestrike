@@ -19,6 +19,7 @@ mod silent;
 mod single_reach;
 mod slot_host;
 mod spend;
+mod successor;
 mod survey;
 mod tick;
 mod turns;

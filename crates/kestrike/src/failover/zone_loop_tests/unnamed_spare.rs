@@ -142,6 +142,7 @@ fn a_refused_named_spare_s_receipt_keeps_the_zone_s_one_replacement_unit() {
 #[test]
 fn a_restarted_loop_does_not_flip_to_a_rejected_spare_whose_record_names_no_shard() {
     let (mut cell, spare, slot) = unnamed_spare();
+    cell.fixture.waiting = true;
     let shard_before = cell.shard(1);
     cell.fixture.world.attach(spare, foreign_instance());
     assert_eq!(step_of(&mut cell, 1), REFUSED, "the foreign row's tick");

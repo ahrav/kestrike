@@ -223,9 +223,10 @@ fn the_control_that_reads_an_owner_of_any_verdict_as_live_reads_the_standby_sile
         planted = tick(&mut fixture, &[2], NAMED + at * 10 * S);
     }
     OWNER_UNREAD.set(false);
+    let needs = (ShardState::OwnerUnknown, Some(Blocker::OwnerNotReady));
     assert_eq!(
         read(&planted, 1),
-        (SILENT, 1, true),
+        (needs, 0, true),
         "the planted owner condition reads a standby beside an owner that publishes nothing as silent"
     );
 }

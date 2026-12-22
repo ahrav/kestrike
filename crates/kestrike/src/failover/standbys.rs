@@ -637,7 +637,8 @@ impl Population {
     /// `census` already lists that slot for that host. A shard the census lists keeps its place and takes the
     /// record's target and the candidate (HEADROOM, FEASIBLE-SLOT). `known` gives the generation and active volume
     /// of each other shard's record the caller read. `lost` is the caller's evidence that a host can
-    /// no longer serve as the shard's standby: a host that is gone, and a reserved host whose attach failed for good.
+    /// no longer serve as the shard's standby: a host that is gone, a reserved host whose attach failed for good,
+    /// and a named standby whose host's reports show no waiting process (SILENT-STANDBY in `zone_loop::silent`).
     /// The caller reads `record` after the census it writes over (CENSUS-COVERS).
     ///
     /// # Errors

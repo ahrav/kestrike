@@ -6,10 +6,12 @@
 //!   (`RetirementRequested`), `ReplacementHeld` (`CorrelatedHold`) or `Replacing` from a receipt of a later
 //!   generation, `LossUnconfirmed` (`LossUnconfirmed`), `Replacing`, `ReplacementHeld` or `ReplacementExhausted`
 //!   (`ReplacementExhausted`) from a lost active volume, `VolumeImpaired` (`VolumeImpaired`), `Initial` for a record
-//!   at `E = 0`, `StandbySilent` (`StandbySilent`), `Protected` or `StandbyUnknown` (`LossUnconfirmed`) for a shard
-//!   with no need, `OwnerUnknown`
+//!   at `E = 0`, `Protected` or `StandbyUnknown` (`LossUnconfirmed`) for a shard with no need, `OwnerUnknown`
 //!   (`OwnerNotReady`), `NoCandidate` (`DeviceFailureHold`) from the device-hold guard, then `Enrolling`,
-//!   `NoCandidate` or `Closed` (`AttachClosed`) from the enrollment. `Unobserved` carries `StoreUnavailable` for a
+//!   `NoCandidate` or `Closed` (`AttachClosed`) from the enrollment. A shard whose one need is the successor of
+//!   its silent standby (SILENT-STANDBY in `plan`) reads `Enrolling` where another host takes the start, and
+//!   `StandbySilent` (`StandbySilent`) in place of each other reading the device-hold guard, the enrollment or the
+//!   tick's admission gives it. `Unobserved` carries `StoreUnavailable` for a
 //!   store read failure and for a shard with a census slot but no record; a directory read failure leaves it without
 //!   a blocker. When the enrollment yields `NoCandidate`, the shard carries `LossUnconfirmed`, `CensusFull`,
 //!   `NoEligibleHost`, `Placement`, `DeviceFailureHold`, `PerHostCap` or `Headroom`. An `Enrolling` shard in phase
@@ -123,9 +125,10 @@ pub enum ShardState {
     /// The shard has no need, and the host of its named standby, which holds a live attach of the active volume with
     /// its pair enrolled, reads unknown or in conflict.
     StandbyUnknown,
-    /// The shard has no need, and its named standby, whose host reads live and holds a live attach of the active
-    /// volume with its pair enrolled, is silent: no report of that host the loop accepted inside the bound holds the
-    /// standby's wait entry for the shard and the active volume (SILENT-STANDBY in `zone_loop::silent`).
+    /// The shard's named standby, whose host reads live and holds a live attach of the active volume with its pair
+    /// enrolled, is silent: no report of that host the loop accepted inside the bound holds the standby's wait
+    /// entry for the shard and the active volume (SILENT-STANDBY in `zone_loop::silent`). The plan found no other
+    /// host to enroll in its place, and the standby stays named.
     StandbySilent,
     /// The owner's host reads unknown or in conflict while the shard needs a standby.
     OwnerUnknown,
@@ -222,7 +225,8 @@ pub enum Blocker {
     RestartHeld,
     /// The named standby's host reads live, and no report of it that the loop accepted inside the bound holds the
     /// standby's wait entry for the shard and its active volume (SILENT-STANDBY in `zone_loop::silent`), so no
-    /// process on that host waits to take a nomination for the shard.
+    /// process on that host waits to take a nomination for the shard, and no other host takes the start of a
+    /// successor.
     StandbySilent,
 }
 

@@ -89,6 +89,7 @@ fn standing(cell: &Cell, replacement: VolumeId) -> (usize, usize, bool, usize) {
 #[test]
 fn an_abandon_whose_receipt_write_failed_ends_the_receipt_once_the_volume_reads_not_lost() {
     let (mut cell, replacement) = retired_under_its_receipt();
+    cell.fixture.waiting = true;
     cell.fixture.world.volume(replacement, in_use());
     let before = standing(&cell, replacement);
     for tick in 0..4 {
@@ -116,6 +117,7 @@ fn an_abandon_whose_receipt_write_failed_ends_the_receipt_once_the_volume_reads_
 #[test]
 fn a_restarted_loop_reads_the_receipt_over_a_retired_volume_as_a_rejection() {
     let (mut cell, replacement) = retired_under_its_receipt();
+    cell.fixture.waiting = true;
     cell.fixture.world.volume(replacement, in_use());
     cell.faults.borrow_mut().unwritten.clear();
     cell.restart();
@@ -157,6 +159,7 @@ fn a_restarted_loop_reads_the_receipt_over_a_retired_volume_as_a_rejection() {
 #[test]
 fn at_the_bound_an_abandon_refuses_ahead_of_its_writes_and_keeps_every_witness() {
     let (mut cell, _) = lost_zone();
+    cell.fixture.waiting = true;
     let first = recorded(&mut cell);
     cell.fixture.world.volume(first, error());
     let abandons = (0..40).any(|_| step_of(&mut cell, 1) == ABANDONED);
@@ -297,6 +300,7 @@ fn a_failing_owed_write_yields_its_write_while_its_volume_s_row_alternates() {
 #[test]
 fn an_omitted_shard_s_owed_abandon_ends_and_its_receipt_reads_as_a_rejection_on_its_return() {
     let (mut cell, replacement) = retired_under_its_receipt();
+    cell.fixture.waiting = true;
     cell.fixture.world.volume(replacement, in_use());
     cell.faults.borrow_mut().unwritten.clear();
     let listed = cell.fixture.listing.clone().unwrap().shards;
@@ -397,6 +401,7 @@ fn a_retirement_that_committed_nothing_ends_its_entry_once_the_record_reads_shor
 #[test]
 fn an_entry_of_one_attempt_leaves_a_later_attempt_over_its_volume_to_the_rejection_path() {
     let (mut cell, replacement) = retired_under_its_receipt();
+    cell.fixture.waiting = true;
     let held = receipt(&cell, 1).unwrap();
     let mut client = reconciler_client(cell.store());
     let read = client.read::<Receipt>(Key::Replacement(shard(1))).unwrap();
@@ -564,6 +569,7 @@ fn an_owed_step_that_its_receipt_read_stops_leaves_the_tick_s_write_to_the_next_
 fn an_abandon_of_the_last_attempt_raises_attempts_ahead_of_its_spend_and_its_writes() {
     for attempt in [u32::MAX - 1, u32::MAX] {
         let (mut cell, _) = lost_zone();
+        cell.fixture.waiting = true;
         let replacement = recorded(&mut cell);
         let held = receipt(&cell, 1).unwrap();
         let mut client = reconciler_client(cell.store());
@@ -893,6 +899,7 @@ fn a_failing_latch_keeps_yielding_while_its_created_volume_s_row_alternates() {
 #[test]
 fn a_hold_over_a_retirement_that_committed_nothing_ends_its_entry_and_keeps_the_receipt() {
     let (mut cell, _) = lost_zone();
+    cell.fixture.waiting = true;
     let replacement = recorded(&mut cell);
     cell.fixture.world.volume(replacement, error());
     let unknown = answers(&cell, Arm::Timeout { commit: false });
@@ -1060,6 +1067,7 @@ enum Refused {
 fn a_refused_retired_state_write_leaves_another_reconciler_s_rejection_to_the_operator() {
     for refused in [Refused::Unsent, Refused::Condition] {
         let (mut cell, _) = lost_zone();
+        cell.fixture.waiting = true;
         let replacement = recorded(&mut cell);
         cell.fixture.world.volume(replacement, error());
         let rejected = rejection(&cell, replacement);
@@ -1102,6 +1110,7 @@ fn a_refused_retired_state_write_leaves_another_reconciler_s_rejection_to_the_op
 #[test]
 fn a_retired_state_write_that_commits_behind_the_next_survey_leaves_the_receipt_to_the_operator() {
     let (mut cell, _) = lost_zone();
+    cell.fixture.waiting = true;
     let replacement = recorded(&mut cell);
     cell.fixture.world.volume(replacement, error());
     let parks = answers(&cell, Arm::Hold);
@@ -1178,6 +1187,7 @@ fn a_retired_state_write_that_commits_behind_a_discarded_survey_is_resumed_by_th
 #[test]
 fn a_settled_spare_whose_record_names_no_shard_ends_its_entry_at_the_next_actuation() {
     let (mut cell, _) = lost_zone();
+    cell.fixture.waiting = true;
     let replacement = named(&mut cell);
     plant_record(&cell, replacement, |held| {
         held.state = VolumeState::Retired;
