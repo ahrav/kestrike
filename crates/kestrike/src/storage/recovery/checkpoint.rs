@@ -1959,7 +1959,7 @@ pub struct Window {
 type Failed = (UnitDamage, u32);
 
 /// `Seen` pairs a unit's first-read result with the checksum of the full unit: the failed check, or `None` when
-/// the read opened the unit.
+/// the read opened the unit. A unit that the first read returned no bytes of holds `UnitDamage::Unread` and 0.
 type Seen = (Option<UnitDamage>, u32);
 
 /// A decoded window: each undecoded unit with its failed check or `None` when unread, and its regroup, tally and facts.
@@ -2450,11 +2450,16 @@ impl Window {
                     let seen = |failed| (unit, (failed, context.crc.checksum(bytes)));
                     let first = self.confirms.as_deref().filter(|_| self.rest.is_none());
                     let opened = |held: &(u32, Seen)| held.0 == unit && held.1.0.is_none();
+                    let missing = |held: &(u32, Seen)| {
+                        held.0 == unit && matches!(held.1.0, Some(UnitDamage::Unread { .. }))
+                    };
                     match decoded {
                         Err(_) if self.rest.is_some() => Err(None),
                         Ok(filled) => match first {
                             Some(first)
-                                if first.iter().any(opened) && !first.contains(&seen(None)) =>
+                                if first.iter().any(missing)
+                                    || (first.iter().any(opened)
+                                        && !first.contains(&seen(None))) =>
                             {
                                 rows.truncate(from);
                                 *tally = before;
@@ -3004,11 +3009,12 @@ impl SlotDecode {
                 match (out.confirms, deferred) {
                     (false, false) if failed && !self.landed.contains_key(&out.first) => {
                         let (first, count) = (out.first, out.count);
-                        let failed = |&(unit, failed): &(u32, Option<Failed>)| {
-                            failed.map(|(damage, sum)| (unit, (Some(damage), sum)))
+                        let failed = |&(unit, failed): &(u32, Option<Failed>)| match failed {
+                            Some((damage, sum)) => (unit, (Some(damage), sum)),
+                            None => (unit, (Some(UnitDamage::Unread { unit }), 0)),
                         };
                         let opened = out.opened.iter().map(|&(unit, sum)| (unit, (None, sum)));
-                        let seen = out.damage.iter().filter_map(failed).chain(opened);
+                        let seen = out.damage.iter().map(failed).chain(opened);
                         self.confirming.insert(first, seen.collect());
                         self.rereads.push_back(Reread::Units { first, count });
                     }

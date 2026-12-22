@@ -114,9 +114,9 @@ fn expected(order: &[Vec<Image>], certified: u64) -> Expected {
     }
 }
 
-const ANOTHER: usize = 6;
+pub(super) const ANOTHER: usize = 6;
 
-fn small() -> (Vec<CaptureEntry>, Vec<Unit>) {
+pub(super) fn small() -> (Vec<CaptureEntry>, Vec<Unit>) {
     let entries = entries(12);
     let units = encode(Crc32c::detect(), checkpoint(5), &entries, u32::MAX).unwrap();
     (entries, units)
@@ -132,7 +132,7 @@ fn removal(entries: &[CaptureEntry], lsn: u64, seq: u64, entry: usize) -> Unit {
     packed[0].clone()
 }
 
-fn bank(entries: &[CaptureEntry], blocks: u64) -> Vec<[Unit; 4]> {
+pub(super) fn bank(entries: &[CaptureEntry], blocks: u64) -> Vec<[Unit; 4]> {
     let images = |lsn: u64| {
         let right = removal(entries, lsn, lsn, lsn as usize);
         let another = removal(entries, lsn, lsn, ANOTHER + lsn as usize);
