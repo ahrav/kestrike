@@ -97,7 +97,16 @@ pub fn read_file(
     what: &Text,
     limit: Option<u64>,
 ) -> Result<Vec<u8>, Refusal> {
-    let file = OpenOptions::new()
+    read_open(open_file(path, form, what)?, path, form, what, limit)
+}
+
+/// Callers can inspect the returned file's metadata before passing the same handle to [`read_open`].
+///
+/// # Errors
+///
+/// A failed open returns [`read_file`]'s refusal `<what> <path> is unreadable: <reason>`.
+pub fn open_file(path: &Path, form: Form, what: &Text) -> Result<File, Refusal> {
+    OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
         .open(spelled(path, form))
@@ -107,8 +116,7 @@ pub fn read_file(
                 " is unreadable: ",
                 strerror(&error)
             ))
-        })?;
-    read_open(file, path, form, what, limit)
+        })
 }
 
 /// `read_open` returns the bytes of `file` when it is a regular file of at most `limit` bytes
