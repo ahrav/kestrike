@@ -359,3 +359,39 @@ fn the_gate_of_a_reopen_holds_an_earlier_release_s_id_to_the_digest_of_the_row_i
         "release 1's id stays bound to the digest its kept row restarted toward"
     );
 }
+
+#[test]
+fn the_gate_of_a_reopen_delivers_a_restored_action_inside_the_spacing_of_its_own_admission() {
+    let mut world = solo();
+    let mut replaced = rebuilt(spaced());
+    let admitted = tick(&mut replaced, &mut world, vec![rollback(A, u64::MAX)]).admitted;
+    assert_eq!(pairs_of(&admitted), [(1, 1)]);
+    world.later(1);
+    world.inputs.store_alarm = true;
+    let halted = tick(&mut replaced, &mut world, Vec::new());
+    assert_eq!(read(&halted), ALARMED);
+    world.inputs.store_alarm = false;
+    world.later(1);
+    let mut gate = reopened(&replaced, spaced(), world.now_us);
+    let renewed = rollback(A, u64::MAX - 1);
+    let installed = answered_alike(&replaced, &mut gate, &world, renewed.clone());
+    assert_eq!(installed.decisions, [Decision::Accepted]);
+    tick(&mut replaced, &mut world.clone(), vec![renewed.clone()]);
+    let observation = world.observation();
+    assert_eq!(
+        (
+            replaced.deliverable(admitted[0].id, &observation),
+            gate.deliverable(admitted[0].id, &observation)
+        ),
+        (Ok(()), Ok(())),
+        "the restored restart is spaced from the host's other admissions, as on the replaced gate"
+    );
+    world.later(20);
+    world.complete(&admitted[0]);
+    let inside = answered_alike(&replaced, &mut gate, &world, renewed);
+    assert_eq!(
+        (read(&inside), inside.admitted.len()),
+        ((State::Verifying, Some(Reason::Spacing)), 0),
+        "host 1's next restart waits out the spacing of the restored one"
+    );
+}

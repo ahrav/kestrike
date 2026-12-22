@@ -1344,7 +1344,11 @@ pub struct Gate {
     /// Until this gate installs a wave, this release's id names its descriptor on this gate.
     /// A `Resume` clears `halt` and the carried authorization. An install clears this field.
     carried_wave: Option<Carried>,
-    spaced: BTreeMap<Host, u64>,
+    /// [`Gate::succeeding`] carries forward the admission time and action id of each host's newest admission.
+    /// One entry per host suffices: the newest admission passed the spacing of each older one.
+    /// [`Gate::check_in_place`] uses the carried admission time as a spacing baseline for same-host actions with
+    /// a different id.
+    spaced: BTreeMap<Host, (u64, ExitOperation)>,
 }
 
 /// [`Gate::succeeding`] carries the descriptor of the release that the replaced gate held, with that gate's
@@ -1518,8 +1522,11 @@ impl Gate {
         gate.carried_wave = installed.or_else(|| earlier.carried_wave.clone());
         gate.spaced = earlier.spaced.clone();
         for admitted in &earlier.actions {
-            let last = gate.spaced.entry(admitted.action.host).or_default();
-            *last = (*last).max(admitted.action.admitted_us);
+            let newest = (admitted.action.admitted_us, admitted.action.id);
+            let last = gate.spaced.entry(admitted.action.host).or_insert(newest);
+            if last.0 <= newest.0 {
+                *last = newest;
+            }
             let settled = admitted.progress != Progress::Unverified;
             if settled && admitted.action.release().is_some() {
                 gate.actions.push(admitted.clone());
@@ -1974,7 +1981,7 @@ impl Gate {
         }
         let mut admitted = Vec::new();
         let spacing_us = self.bounds.spacing_us;
-        (self.spaced).retain(|_, last| observation.now_us < last.saturating_add(spacing_us));
+        (self.spaced).retain(|_, (last, _)| observation.now_us < last.saturating_add(spacing_us));
         self.grade_all(observation);
         let mut raised = self.latch(observation);
         let commanded = !commands.is_empty();
@@ -3983,10 +3990,13 @@ impl Gate {
         if self.busy(action, fact).is_some() {
             return Err(Reason::Busy);
         }
+        let carried = (self.spaced.get(&host))
+            .filter(|(_, id)| *id != action.id)
+            .map(|&(admitted_us, _)| admitted_us);
         let last = (self.actions.iter())
             .filter(|admitted| admitted.action.host == host && admitted.action.id != action.id)
             .map(|admitted| admitted.action.admitted_us)
-            .chain(self.spaced.get(&host).copied())
+            .chain(carried)
             .max();
         if last.is_some_and(|last| observation.now_us < last.saturating_add(self.bounds.spacing_us))
         {
