@@ -1566,23 +1566,28 @@ fn each_call_reads_its_clock_on_its_own_side_of_the_table_s_lock() {
     }
 }
 
-/// PENDING NEEDS NO LOCK. A turn's section stands inside the table's lock at its clock read, and while that read stands the probe's thread takes the ticket of the request the turn is about to start, in place of asking for the lock. The take returns `Pending` with the request's deadline while the read stands; a take that asked for the lock would stand behind the turn's section for the probe's whole bound.
+/// PENDING NEEDS NO LOCK. A turn's section stands inside the table's lock at its clock read, and while that read stands the probe's thread takes the tickets of the two requests the turn is about to start, one queued by a submit and one by a put, in place of asking for the lock. Each take returns `Pending` with its request's deadline while the read stands; a take that asked for the lock would stand behind the turn's section for the probe's whole bound.
 #[test]
 fn a_take_of_a_pending_ticket_returns_while_a_turn_s_section_holds_the_table_s_lock() {
     let probe = Arc::new(Probe::default());
     let clock = Probing(Monotonic::start(), Arc::clone(&probe));
-    let lock = Arc::new(Shared::new(Table::new(1, LIMITS), clock));
+    let lock = Arc::new(Shared::new(Table::new(2, LIMITS), clock));
     assert!(probe.lock.set(Arc::downgrade(&lock)).is_ok());
     let deadline_us = lock.now_us() + FAR_US;
     let queued = lock.submit(KEY, Request::Get, 1, deadline_us);
-    let ticket = queued.expect("the free entry takes the get").ticket;
+    let submitted = queued.expect("a free entry takes the get").ticket;
+    let lent = lock.lend().expect("the other entry is lent");
+    let queued = lock.put(lent, KEY, Request::Get, 2, deadline_us + 1);
+    let put = queued.expect("the lent entry takes the get").ticket;
 
     let (read, reads) = mpsc::channel();
-    let take = move |lock: &Shared<Probing>| drop(read.send(lock.take(ticket)));
+    let take = move |lock: &Shared<Probing>| {
+        drop(read.send((lock.take(submitted), lock.take(put))));
+    };
     *probe.beside.lock().unwrap() = Some(Box::new(take));
     let bound_us = u64::try_from(PROMPT.as_micros()).expect("a bound of microseconds");
     probe.armed_us.store(bound_us, Ordering::SeqCst);
-    let mut work = Vec::with_capacity(2);
+    let mut work = Vec::with_capacity(4);
     let (_, closed) = lock.drain(&mut work);
     assert!(!closed, "admission is open");
     let returned = probe.free.lock().unwrap().pop();
@@ -1593,12 +1598,16 @@ fn a_take_of_a_pending_ticket_returns_while_a_turn_s_section_holds_the_table_s_l
     );
     let taken = reads.try_recv();
     assert!(
-        matches!(taken, Ok(Taken::Pending { deadline_us: read }) if read == deadline_us),
-        "the take reads its request pending to its own deadline: {taken:?}"
+        matches!(
+            taken,
+            Ok((Taken::Pending { deadline_us: first }, Taken::Pending { deadline_us: second }))
+                if (first, second) == (deadline_us, deadline_us + 1)
+        ),
+        "each take reads its request pending to its own deadline: {taken:?}"
     );
     assert!(
-        matches!(work[..], [Work::Start { .. }]),
-        "the held turn started the request"
+        matches!(work[..], [Work::Start { .. }, Work::Start { .. }]),
+        "the held turn started both requests"
     );
     for prober in probe.probers.lock().unwrap().drain(..) {
         prober.join().unwrap();
@@ -1633,6 +1642,14 @@ fn a_take_answers_pending_for_a_queued_or_driven_request_alone() {
 
     let first = submit(10);
     assert!(pending(first, 10), "a queued request is pending");
+    let past = Ticket {
+        entry: first.entry + 1,
+        ..first
+    };
+    assert!(
+        matches!(lock.take(past), Taken::Gone),
+        "a ticket of an entry past the table names none"
+    );
     let (started, submit_first, now_us) = start();
     assert!(pending(first, 10), "a driven request is pending");
     assert!(lock.cancel(first));
