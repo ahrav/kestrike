@@ -1423,8 +1423,8 @@ pub struct PageRequest {
     op: Op,
     /// The tenure's page bound `C_page`, above which [`PageRequest::run`] builds no index of a re-read value.
     page_bytes: usize,
-    /// The page's [`KeyIndex`], which [`PageRequest::run`] rebuilds for the value the store returns and the reply
-    /// carries back.
+    /// The page's [`KeyIndex`], which [`PageRequest::run`] rebuilds for the value the store returns, a re-read
+    /// value above `page_bytes` excepted, and the reply carries back.
     index: Box<KeyIndex>,
 }
 
@@ -1452,7 +1452,8 @@ impl PageRequest {
     /// rebuilt for the value the store returned (KEY-INDEX), and kept as it was when the call returned none. It is
     /// kept as well when a re-read returned a value above the page bound: the length compare stands ahead of the
     /// build, and [`Fencing::checked`] refuses that page when the reply is applied. A written value takes no
-    /// compare: it is the tenure's own merge over a known value, which PAGE-CAP holds within the bound.
+    /// compare: it is the tenure's own, a merge over a known value or the saturated page behind a size rejection,
+    /// and PAGE-CAP holds both within the bound.
     pub fn run<S: Store, L: WatermarkLog>(self, client: &mut Client<S, L>) -> PageReply {
         let Self {
             step,
@@ -1905,7 +1906,8 @@ impl Fencing {
     /// # Errors
     ///
     /// [`Fencing::fence`] returns a latched withdrawal before issuing any request. Otherwise, it returns
-    /// [`Withdraw::NoPage`] when `page` is at or past `B`, and [`Fencing::checked`]'s errors before issuing a write.
+    /// [`Withdraw::NoPage`] when `page` is at or past `B`, and [`Fencing::checked`]'s errors before issuing a write;
+    /// where the client's log write for the mark the read raised fails, [`Withdraw::Store`] answers ahead of them.
     /// A failed condition, an unknown outcome and [`Refusal::Unsent`] leave the page unresolved; [`Fencing`]
     /// latches and returns every other write error as [`Withdraw::Store`].
     pub fn fence<S: Store, L: WatermarkLog>(
@@ -1934,7 +1936,9 @@ impl Fencing {
     ///
     /// A latched withdrawal returns before requests begin. Otherwise, [`Fencing`] latches and returns the first
     /// withdrawal in page order: [`Fencing::checked`]'s errors, before any write is issued, then [`Withdraw::Store`]
-    /// for any other write error. No page is read behind one whose check withdraws.
+    /// for any other write error. No page is read behind one whose check withdraws. Where the client's log write for
+    /// the marks the reads raised fails, [`Withdraw::Store`] answers for the first page whose mark rose, ahead of
+    /// the withdrawal of the check that ended the reads, and no page write is issued.
     pub fn fence_all<S: Store, L: WatermarkLog>(
         &mut self,
         client: &mut Client<S, L>,

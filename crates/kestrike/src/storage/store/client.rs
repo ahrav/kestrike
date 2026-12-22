@@ -880,15 +880,17 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     /// Reads `keys` in order as [`Client::read_all`] does and shows each result to `refuses` as its read returns,
     /// ahead of the log write: the first result for which `refuses` answers `true` ends the reads, and no later key
     /// is read. One log write then makes every mark those reads raised durable, the refused result's among them,
-    /// and the results of the keys read return after that write completes, in key order, the refused one last.
-    /// `refuses` borrows a result whose mark the log may not hold yet, so what a caller decides from one stands
-    /// only with the returned result of the same key. A read or a `refuses` that unwinds withdraws the client
-    /// before the unwind leaves the call.
+    /// and none is made where they raised no mark; the results of the keys read return after it, in key order, the
+    /// refused one last. `refuses` borrows a result whose mark the log may not hold yet, so what a caller decides
+    /// from one stands only with the returned result of the same key. A read or a `refuses` that unwinds withdraws
+    /// the client before the unwind leaves the call.
     ///
     /// # Errors
     ///
     /// Those of [`Client::read_all`] for the keys read: a failed log write replaces each `Ok` result of a raised
-    /// key with [`StoreError::Log`], the refused one included.
+    /// key with [`StoreError::Log`], the refused result where its key is among them. A refused result whose key
+    /// raised no mark returns as it was read, so the log's error shows in the results of the raised keys and not
+    /// always in the refused one.
     pub fn read_until<R: Tracked>(
         &mut self,
         keys: &[Key],
