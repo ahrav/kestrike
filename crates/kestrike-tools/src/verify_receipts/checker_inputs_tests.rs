@@ -11,6 +11,8 @@ use super::checker::{
 };
 use super::credit::CheckerAnswers;
 use super::starts::{Limit, Starts};
+use super::test_support::{ROOM, WIDE, no_room, wide};
+use crate::heap::{limited, refusals};
 use crate::json::{self, Text, Value};
 use crate::paths::tests::Scratch;
 
@@ -421,4 +423,87 @@ fn a_job_with_no_profiles_and_a_job_that_is_no_checker_are_refused_with_no_start
     let undeclared = judges.declaration("workspace").expect_err("no checker job");
     assert_eq!(undeclared.to_string(), "KeyError: 'workspace'");
     assert_eq!(checkout.started(), "");
+}
+
+/// A valid list that a judge prints whose parse finds no room is a crash of the read, which
+/// names the start and the reservation, and not a judge that printed another document: the
+/// paths of `judge-verus committed`, the profiles of `judge-kani profiles` and the cases of
+/// `judge-tlc profile-cases`. Under the thread's limit the reader is refused the one
+/// reservation of the list's wide array, and with the limit lifted the same output is the
+/// list. The control of each is an output that is no JSON ahead of its wide array, which is
+/// the judge's own crash under the limit, on no refused request, and without it.
+#[test]
+fn a_printed_list_whose_parse_finds_no_room_is_a_crash_of_the_read_and_no_other_list() {
+    const AMPLE: Limit = Limit::new(NonZeroU32::new(5).unwrap(), 1 << 17);
+    type Answer = fn(&Starts) -> Result<usize, String>;
+    let paths: Answer = |starts| {
+        let verus = Checker::of("verus").expect("a checker job");
+        let inputs = checker_inputs(starts, AMPLE, verus);
+        inputs
+            .map(|inputs| inputs.len())
+            .map_err(|fault| fault.to_string())
+    };
+    let profiles: Answer = |starts| {
+        let declared = kani_declaration(starts, AMPLE);
+        declared
+            .map(|_| 1)
+            .map_err(|crash| format!("Crash: {crash}"))
+    };
+    let cases: Answer = |starts| {
+        let mut judges = CheckerJudges::new(starts, AMPLE);
+        let cases = judges.profile_cases("tlc", &Value::Null, &Text::from("scheduled"));
+        cases
+            .map(|cases| cases.len())
+            .map_err(|fault| fault.to_string())
+    };
+    let list = |first: &str| wide(first, r#""a""#);
+    let object = |first: &str| format!(r#"{{"pr": {}}}"#, wide(first, r#""a""#));
+    let no_json = "holds NaN, which is no JSON value";
+    type Read = (Result<usize, String>, usize);
+    let held = |answer: Answer, document: &dyn Fn(&str) -> String| -> [Read; 4] {
+        let checkout = Checkout::new("inputs-no-room", &document(r#""a""#));
+        let under = refusals(|| limited(ROOM, || answer(&checkout.starts)));
+        let lifted = refusals(|| answer(&checkout.starts));
+        let checkout = Checkout::new("inputs-no-room-blamed", &document("NaN"));
+        let blamed = refusals(|| limited(ROOM, || answer(&checkout.starts)));
+        [under, lifted, blamed, refusals(|| answer(&checkout.starts))]
+    };
+    let wanted = |started: &str, valid: String, count: usize, blamed: &str| -> [Read; 4] {
+        let room = no_room(&valid);
+        let fault = format!("Crash: {started} printed an output whose read found no room: {room}");
+        let blamed = Err(format!("Crash: {blamed}"));
+        [
+            (Err(fault), 1),
+            (Ok(count), 0),
+            (blamed.clone(), 0),
+            (blamed, 0),
+        ]
+    };
+    let found = [
+        held(paths, &list),
+        held(profiles, &object),
+        held(cases, &list),
+    ];
+    let valid = r#""a""#;
+    let expected = [
+        wanted(
+            "judge-verus committed",
+            list(valid),
+            WIDE,
+            &format!("judge-verus committed printed no list of paths: {no_json}"),
+        ),
+        wanted(
+            "judge-kani profiles",
+            object(valid),
+            1,
+            &format!("judge-kani profiles printed no profiles: {no_json}"),
+        ),
+        wanted(
+            "judge-tlc profile-cases --profile=scheduled",
+            list(valid),
+            WIDE,
+            "judge-tlc profile-cases printed no array of strings",
+        ),
+    ];
+    assert_eq!(found, expected);
 }
