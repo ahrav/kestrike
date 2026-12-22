@@ -280,7 +280,8 @@ suspect listed twice as one job. A suspect line that a kill cut short has
 no newline: `confirm` does not read it, and the next sweep of the root
 removes it before it lists anything. A sweep appends a line under the
 list's exclusive lock, which it holds until the line is synced or cut
-away again. `confirm` takes the list's shared lock, syncs the list and
+away again. Where the cut fails as well, the sweep ends held and its
+error says that the partial line may stay. `confirm` takes the list's shared lock, syncs the list and
 measures its whole lines, then releases the lock and reads those lines,
 so `confirm` counts only lines that outlasted their append and are
 synced, and its read of a long list keeps no sweep's append waiting. Each waits up
@@ -1297,7 +1298,10 @@ again behind the bundle's read ahead of the staged directory's creation,
 each earlier read must stand: its name gives the same file, or stays
 vacant where intake found none. A change ends the run with exit 4 with
 nothing counted, staged or removed, and the next start files the set
-that stands. A rerun's verdict reads the rerun's claim and bundle under
+that stands in a worker's or the merge's directory. The control's files
+are the exception: the next start's control removes `control/` with
+`control/w` in it, so copy `control/` aside before the next start to
+keep the files of a control whose intake ended this way. A rerun's verdict reads the rerun's claim and bundle under
 the same rule, whatever key the rerun gave. A rerun's process starts in
 the staged directory, so once it has ended intake reads the staged
 input, bundle and claim again: a file whose bytes differ from the ones
@@ -1316,12 +1320,15 @@ list, and ends the run with exit 4 where the name gives another file
 behind its append. Ahead of the append it compares `failures/ID` beneath
 the base with the staged directory once more, so a `failures/` that left
 its name during the rename gets no line. A start's repair trims, reads and appends through one
-such open, and the control's judgment reads through one. A publication
+such open, or, where it finds no list, through the open that creates the
+list for its first line, and the control's judgment reads through one. A publication
 renames `failures/ID.tmp` only while that name gives the directory intake
 staged. Where a
-publication ends with another entry at `failures/ID` than the directory
-intake staged, each later failure of that key in the run ends its
-intake with exit 4, with its files kept and no repeat counted.
+publication ends unsynced and `failures/ID` gives another entry than the
+directory intake staged, each later failure of that key in the run ends
+its intake with exit 4 while a directory stands at that name, with its
+files kept and no repeat counted. Once the name is vacant, the next
+failure of the key is staged and published as a first failure.
 
 A run goes through these steps:
 
