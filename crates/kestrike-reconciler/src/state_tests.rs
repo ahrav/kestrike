@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use kestrike::storage::store::{Watermark, WatermarkLog};
 
 use super::{State, StateError, WATERMARK};
-use crate::fixture::Scratch;
+use crate::fixture::{Scratch, without_starts};
 
 #[test]
 fn init_records_the_empty_watermark_once() {
@@ -22,6 +22,7 @@ fn init_records_the_empty_watermark_once() {
 
 #[test]
 fn a_second_open_is_refused_while_the_first_holds_the_lock() {
+    let _no_start = without_starts();
     let scratch = Scratch::new("lock");
     let path = scratch.path().join("state");
     let first = State::create(&path).unwrap();
@@ -32,6 +33,7 @@ fn a_second_open_is_refused_while_the_first_holds_the_lock() {
 
 #[test]
 fn the_watermark_log_holds_the_lock_until_it_drops() {
+    let _no_start = without_starts();
     let scratch = Scratch::new("log-lock");
     let path = scratch.path().join("state");
     let state = State::create(&path).unwrap();
@@ -87,6 +89,7 @@ fn a_busy_open_leaves_a_staged_watermark_as_it_stands() {
 
 #[test]
 fn init_refuses_a_used_directory_without_a_watermark() {
+    let _no_start = without_starts();
     let scratch = Scratch::new("used");
     let path = scratch.path().join("state");
     drop(State::create(&path).unwrap());
@@ -112,6 +115,7 @@ fn init_refuses_a_used_directory_without_a_watermark() {
 #[test]
 fn the_open_removes_a_whole_or_empty_staged_watermark_and_init_then_records() {
     use std::os::unix::fs::OpenOptionsExt;
+    let _no_start = without_starts();
     for staged in [Watermark::default().encode().unwrap(), Vec::new()] {
         let scratch = Scratch::new("staged-watermark");
         let path = scratch.path().join("state");
@@ -164,6 +168,7 @@ fn the_exit_text_of_a_watermark_with_a_second_hard_link_names_the_link() {
 
 #[test]
 fn unshared_refuses_a_watermark_with_a_second_hard_link_and_passes_it_under_one_name() {
+    let _no_start = without_starts();
     let scratch = Scratch::new("linked-log");
     let path = scratch.path().join("state");
     State::create(&path).unwrap().init().unwrap();
@@ -201,6 +206,7 @@ fn init_refuses_a_first_directory_that_holds_another_entry_and_names_both_remedi
 /// follow the preceding symlink.
 #[test]
 fn a_symlink_at_the_state_path_is_refused_however_its_name_ends() {
+    let _no_start = without_starts();
     let scratch = Scratch::new("link-endings");
     let target = scratch.path().join("target");
     drop(State::create(&target).unwrap());

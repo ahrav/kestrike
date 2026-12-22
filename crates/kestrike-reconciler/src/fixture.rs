@@ -25,8 +25,8 @@
 //! handle's entries cannot be read, it removes none of them, and the directory at the path only where it is
 //! empty.
 //!
-//! [`STARTS`] is the test process's one guard of its child starts: a child is forked through [`started`]
-//! alone.
+//! [`STARTS`] is the test process's one guard between its child starts and its holds of a state directory's
+//! lock: a child is forked through [`started`] alone, while no case holds [`without_starts`].
 //!
 //! The file reads `crate::scratch`, so a target that includes it by path includes the main crate's
 //! `scratch.rs` and `bind/local_fs.rs` at its root.
@@ -39,7 +39,7 @@ use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Command};
-use std::sync::{PoisonError, RwLock};
+use std::sync::{PoisonError, RwLock, RwLockReadGuard};
 
 use crate::scratch::own_dir;
 
@@ -50,17 +50,27 @@ pub(crate) const STATUS_KEY: &str = include_str!("../tests/fixtures/status.key")
 /// The mount table of this process, which the drop reads.
 const MOUNTS: &str = "/proc/self/mountinfo";
 
-/// The guard of this test process's child starts. A child holds a copy of each descriptor of its parent from
-/// its fork until its exec, and a state directory's lock lasts until the last descriptor of its open file
-/// closes. So a child forked while a case holds such a lock keeps the lock taken until its exec, and the
-/// case's next take of that directory within that time is refused as busy.
+/// The guard between the child starts of this test process and its holds of a state directory's lock. A child
+/// holds a copy of each descriptor of its parent from its fork until its exec, and a state directory's lock
+/// lasts until the last descriptor of its open file closes. So a child forked while a case holds such a lock
+/// keeps the lock taken until its exec, and the case's next take of that directory within that time is
+/// refused as busy.
 ///
 /// A case that starts a child starts it through [`started`], which holds the excluding side for the fork and
-/// the exec alone.
+/// the exec alone. A case that takes one state directory's lock more than once holds the sharing side,
+/// [`without_starts`], from before its first take until behind its last, so no child is forked between two
+/// of its takes. A case that takes a lock once, or that expects the refusal of a lock it holds, needs neither
+/// side. A case starts no child under its own sharing side: that start would wait for the case's end.
 ///
-/// The side takes the guard from a poisoned lock as from a whole one. The lock holds no value that a panic
-/// could leave half-changed, so a case that failed under the side fails no case behind it.
+/// Either side takes the guard from a poisoned lock as from a whole one. The lock holds no value that a panic
+/// could leave half-changed, so a case that failed under a side fails no case behind it.
 static STARTS: RwLock<()> = RwLock::new(());
+
+/// The sharing side of [`STARTS`]. While the returned value lives, [`started`] forks no child in this
+/// process, and other holders of this side run beside it.
+pub(crate) fn without_starts() -> RwLockReadGuard<'static, ()> {
+    STARTS.read().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// Starts `command` under the excluding side of [`STARTS`] and returns its child with the side released.
 /// `Command::spawn` returns once the child has called `exec` or has failed ahead of it, so the side covers
