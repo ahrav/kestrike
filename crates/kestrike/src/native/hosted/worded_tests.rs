@@ -42,9 +42,10 @@ fn the_pool_s_sentence_names_each_bound_that_failed_with_the_values_it_read() {
         format!("{boxes}; {reserve}; {short}")
     );
     assert_eq!(
-        pool([17, 16, 21, 12, 8, room]),
+        pool([17, 16, 21, 12, 8, room + 1]),
         format!(
-            "the receive pool is refused with 17 data buffers for 16 fetch boxes, a reserve of 21 buffers for a receive ring of 12 and a batch of 8, and a data room of {room} bytes"
+            "the receive pool is refused with 17 data buffers for 16 fetch boxes, a reserve of 21 buffers for a receive ring of 12 and a batch of 8, and a data room of {} bytes",
+            room + 1
         ),
         "a value none of whose bounds reads as failed states its six values"
     );

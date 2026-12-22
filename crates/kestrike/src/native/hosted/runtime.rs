@@ -544,16 +544,16 @@ pub(super) fn native(config: &Config) -> Result<Rig<bringup::Native, LinuxPlatfo
 ///
 /// fn serve(config: Config, key: [u8; 32]) -> Handed {
 ///     let runtime = start(config)?;
-///     let served = get(&runtime.handle(), key);
+///     // A stop whose port's stop stays unproven does not return, so a refused call is printed ahead of it.
+///     if let Err(refused) = get(&runtime.handle(), key) {
+///         eprintln!("{refused}");
+///     }
 ///     let report = runtime.stop();
 ///     if report.held_unproven() {
-///         if let Err(refused) = &served {
-///             eprintln!("{refused}");
-///         }
 ///         eprintln!("{report}");
 ///         stay_alive();
 ///     }
-///     served
+///     Ok(())
 /// }
 ///
 /// fn get(handle: &Handle, key: [u8; 32]) -> Handed {
