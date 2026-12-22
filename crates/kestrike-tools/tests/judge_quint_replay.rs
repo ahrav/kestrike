@@ -168,8 +168,8 @@ const APART: &str = "KESTRIKE_TOOLS_JUDGE_QUINT_REPLAY_APART";
 const CASE: Duration = Duration::from_secs(3600);
 
 const REGISTRY: &str = "verification/quint/expected.json";
-const REGISTRY_SHA256: &str = "86d2edebec035f483fcbe1b316a3ca18724fd17e6d264411097e0c25a07881ea";
-const ENTRIES_SHA256: &str = "545d6e0bdf6883af281f972b9888e86d7d2503eea3bfab0dd77b9aee1a28ee1d";
+const REGISTRY_SHA256: &str = "b75f783ee5f319ab437d261a34f5eba133e598885efea7a97053c9bc79fc653c";
+const ENTRIES_SHA256: &str = "ed0ae8090bbe7b63bac5eb32017a6ba3eadacfe75e94e1f436e35278c69a98bf";
 const AGAIN_PROGRAMS: [(&str, &str, &str); 2] = [
     (
         "quint/tenure_check.py",
@@ -199,6 +199,10 @@ const STANDBYS_WRITER: (&str, &str, &str) = (
     include_str!("standbys_fixtures_program_recorded.json"),
 );
 const STANDBYS_ADDED: (&str, usize) = ("crates/kestrike/src/failover/standbys_replay_fixtures", 16);
+const STANDBYS_CHECK: (&str, &str) = (
+    "quint/standbys_check.py",
+    "bafeddd77c47c4340ff957b1bf1af311fe240461",
+);
 /// `WATCHDOG_MODEL` pins the watchdog model's path and its Git blob id in the tree that produced
 /// the recorded rows.
 const WATCHDOG_MODEL: (&str, &str) = (
@@ -223,7 +227,7 @@ const SESSION_MODEL: (&str, &str) = (
 /// recorded rows.
 const SESSION_RUNNER: (&str, &str) = ("quint/check.py", "230d4d0529bf55b8725792539aa968c8ade51fa6");
 const RECORDED: &str = "tests/judge_quint_replay_recorded.json";
-const RECORDED_SHA256: &str = "7dadc65836194da3974c8fee9825008a35170d51fff975c6153c768d5e14f3a8";
+const RECORDED_SHA256: &str = "b938700b628ea2f81ea3a10e0bca31d85924ea667ea985de84a6bd910b8a8cab";
 
 const START: &str = "KESTRIKE_TOOLS_JUDGE_QUINT_REPLAY_START_";
 
@@ -602,6 +606,7 @@ fn invocation(
     let (writer, writer_document, lines) = STANDBYS_WRITER;
     let writer_blob = program_blob(writer, lines).expect("the standbys writer's document reads");
     let (written, added) = STANDBYS_ADDED;
+    let (standbys_check, standbys_check_blob) = STANDBYS_CHECK;
     let (watchdog, watchdog_blob) = WATCHDOG_MODEL;
     let (watchdog_check, watchdog_check_blob) = WATCHDOG_CHECK;
     let (session, session_blob) = SESSION_MODEL;
@@ -623,7 +628,11 @@ fn invocation(
          these rows holds it and taken by `git add --intent-to-add`, and at {writer} the text of \
          the lines of {writer_document}, each with a line feed behind it: the base's text with \
          the write-back recipes of crates/kestrike-tools/src/quint_check/standbys/fixtures.rs \
-         entered by hand. Then the watchdog family's files: {watchdog} written as the commit that \
+         entered by hand, and at {standbys_check} the base's text with the root endingDesignation \
+         and the recipes of designationBehindRivalRacesEnd, transfer-ignores-target-attach, \
+         takeover-ignores-end and designationRacesEnd entered by hand as roots.rs and tables.rs of \
+         crates/kestrike-tools/src/quint_check/standbys declare them. \
+         Then the watchdog family's files: {watchdog} written as the commit that \
          holds these rows holds it, and at {watchdog_check} the base's text with the outcome of \
          the directed run watchdog-run-disarm-then-rearm of \
          crates/kestrike-tools/src/quint_check/watchdog.rs entered by hand. Then the session \
@@ -638,12 +647,13 @@ fn invocation(
          3. The check of the tree the rows come from, in TREE: `git rev-parse HEAD` prints the \
          base; `git status --porcelain --untracked-files=all` prints the line ` M PATH` for \
          {registry}, for each path of over.paths, for each path of each entry's paths outside \
-         its added, for {model}, for {check}, for {writer}, for each of the {count} traces of \
+         its added, for {model}, for {check}, for {standbys_check}, for {writer}, for each of the {count} traces of \
          {traces}, for {watchdog}, for {watchdog_check}, for {session} and for {runner}, the line ` A PATH` for each path of each \
          entry's added and for each of the {added} write-back traces of {written}, and no other \
          line; `git hash-object PATH` gives the blob over.blobs names for each path: {pinned}, \
          {again_pinned}, for the loss family's two: {model} {model_blob}, {check} {check_blob}, \
-         for the standbys writer: {writer} {writer_blob}, for the watchdog family's two: \
+         for the standbys family's two: {standbys_check} {standbys_check_blob}, \
+         {writer} {writer_blob}, for the watchdog family's two: \
          {watchdog} {watchdog_blob}, {watchdog_check} {watchdog_check_blob}, and for the session \
          family's two: \
          {session} {session_blob}, {runner} {runner_blob}; `sha256sum {registry}` gives \
@@ -5638,8 +5648,8 @@ fn the_head_s_again_reads_as_a_list_of_two_entries_in_the_order_the_command_lays
     assert_eq!(
         commits,
         [
-            "238fcde27c5899b05b180f89d83d75b48062ef71",
-            "9febb7aa2ecd9e00231b0082aac2084d9712fc8c"
+            "1d60c1b296b05b6f27cae4af4d611625351af4bb",
+            "adf1d3f59a897969daa8a6bac12b4e9b50b29685"
         ]
     );
     assert_eq!(
@@ -5651,7 +5661,7 @@ fn the_head_s_again_reads_as_a_list_of_two_entries_in_the_order_the_command_lays
         agains[1].blobs[0],
         (
             "quint/standbys.qnt".to_string(),
-            "afcb412e26ca04a8aad86b0e643da45ff9ff9b35".to_string()
+            "16063ac3d8ff1daa81f2ab6072fab0c02e29d501".to_string()
         )
     );
     let stated = text_of(head.get("command").expect("a command"), "the command").unwrap();

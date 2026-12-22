@@ -228,7 +228,7 @@
       "inputs": [
         [
           "standbys.qnt",
-          "6e75b2a87266cbb0ee2a7b85c00784e8446f594a5be3ad083fa8a3fd195d49ea"
+          "bb7fb76e01334d705c29705d07f37186b468ea6a47f8dd05afa09811517a86df"
         ],
         [
           "case.qnt",
@@ -814,7 +814,7 @@
     },
     "standbys.qnt": {
       "properties": [],
-      "sha256": "6e75b2a87266cbb0ee2a7b85c00784e8446f594a5be3ad083fa8a3fd195d49ea"
+      "sha256": "bb7fb76e01334d705c29705d07f37186b468ea6a47f8dd05afa09811517a86df"
     },
     "suffix.qnt": {
       "properties": [
@@ -914,11 +914,11 @@
       },
       {
         "blobs": {
-          "quint/standbys.qnt": "afcb412e26ca04a8aad86b0e643da45ff9ff9b35"
+          "quint/standbys.qnt": "16063ac3d8ff1daa81f2ab6072fab0c02e29d501"
         },
         "changed": [],
         "command": "the frozen runner and verifier of the head's commit over quint/standbys.qnt and the 97 traces of commit: the runner's input texts of standbys-replay and the verifier's properties of standbys.qnt",
-        "commit": "9febb7aa2ecd9e00231b0082aac2084d9712fc8c",
+        "commit": "adf1d3f59a897969daa8a6bac12b4e9b50b29685",
         "paths": [
           "crates/kestrike/src/failover/standbys_replay_fixtures",
           "quint/standbys.qnt"
