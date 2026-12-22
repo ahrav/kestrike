@@ -507,7 +507,7 @@
   {"case": "the_committed_ownership_guide_reads_the_lsn_budget_s_last_tenth_and_the_end_of_the_sequence",
    "document": "docs/runbooks/failover/RB-route-ownership.md",
    "region": [{"row": "Revision"}],
-   "equals": "9"},
+   "equals": "10"},
   {"case": "the_committed_ownership_guide_reads_the_lsn_budget_s_last_tenth_and_the_end_of_the_sequence",
    "document": "docs/runbooks/failover/RB-route-ownership.md",
    "region": [{"row": "Entry points"}],

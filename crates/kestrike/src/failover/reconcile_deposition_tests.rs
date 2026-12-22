@@ -906,11 +906,42 @@ fn an_end_whose_listing_omits_the_standby_s_instance_ends_nothing() {
         assert_eq!(ended, Ok(()), "{row}");
         assert!(volume_now(&store).live(owner).is_none(), "{row}");
     }
-    let rows: [(&str, &[String]); 2] = [("empty", &[]), ("another alone", &[other])];
+    let rows: [(&str, &[String]); 2] = [("empty", &[]), ("another recorded alone", &[other])];
     for (row, listing) in rows {
         let (store, mut steps, read) = first_witness();
+        rewrite_volume(&store, |volume| {
+            let seq = volume.push(EventKind::Ended, d_host(), ERA).unwrap();
+            let ended = volume.events.iter_mut().find(|event| event.seq == seq);
+            ended.unwrap().instance = Some(instance_of(d_host()));
+        });
         let gate = StandbyGate::qualified();
         let ended = steps.end_deposed(&gate, &read, Some(instance_of(owner)), &[], listing);
+        assert_eq!(ended, Ok(()), "{row}");
+        assert!(volume_now(&store).live(owner).is_none(), "{row}");
+    }
+}
+
+/// ATTACH-OUTSIDE-DESIRED-STATE: `end_deposed` requires each listed instance to match an instance bound by an
+/// attach or ended entry in the volume record.
+#[test]
+fn an_end_whose_listing_shows_an_unrecorded_instance_ends_nothing() {
+    let owner = shard_record().owner;
+    let standby = instance_of(c_host()).as_str().to_owned();
+    let stray = instance_of(d_host()).as_str().to_owned();
+    let beside = [standby, stray.clone()];
+    let alone = [stray];
+    let rows: [(&str, &[String]); 2] = [("beside the standby", &beside), ("alone", &alone)];
+    for (row, listing) in rows {
+        let (store, mut steps, read) = first_witness();
+        let before = volume_now(&store);
+        let gate = StandbyGate::qualified();
+        let ended = steps.end_deposed(&gate, &read, Some(instance_of(owner)), &[], listing);
+        assert_eq!(
+            (ended, &volume_now(&store)),
+            (Err(ReconcileError::Conflict), &before),
+            "{row}"
+        );
+        let ended = steps.end_deposed(&gate, &read, Some(instance_of(owner)), &[], &shown());
         assert_eq!(ended, Ok(()), "{row}");
         assert!(volume_now(&store).live(owner).is_none(), "{row}");
     }

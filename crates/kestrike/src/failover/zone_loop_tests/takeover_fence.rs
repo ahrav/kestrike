@@ -977,6 +977,132 @@ fn alarmed(owner: Host, reason: Reason) -> impl Fn(&Outcome) -> bool {
     move |outcome: &Outcome| owner_step(owner)(outcome) && outcome.verdict == Verdict::Alarm(reason)
 }
 
+fn end_alarmed(owner: Host, reason: Reason) -> impl Fn(&Outcome) -> bool {
+    move |outcome: &Outcome| {
+        let end = matches!(outcome.step, Step::End { host, .. } if host == owner);
+        end && outcome.verdict == Verdict::Alarm(reason)
+    }
+}
+
+/// While the listing includes the stray instance, the owner's fenced `End` raises `Reason::Foreign` at least once
+/// in each phase, while the owner is paused and after it returns, and the owner's entry stays live. Once the
+/// listing drops the stray instance, the owner's `End` advances before the detach request, and the fence marks the
+/// owner.
+#[test]
+fn a_stray_attachment_at_a_paused_owner_s_loss_keeps_the_owner_live_under_the_end_s_foreign_alarm()
+{
+    let (mut cell, owner) = fenced_cell();
+    let standby = cell.shard(1).standby.unwrap();
+    let stray = instance(9).as_str().to_owned();
+    attachments(&mut cell).push(stray.clone());
+    cell.silent.push(owner.get());
+    reach_verdict(&mut cell, owner, HostEvidence::Unknown);
+    let live = cell.volume(1).live(owner);
+    assert!(live.is_some(), "the paused owner's attach is live");
+    let paused = run(&mut cell, Some(standby), 40, |_| false);
+    cell.silent.retain(|silent| *silent != owner.get());
+    let returned = run(&mut cell, Some(standby), 40, |_| false);
+    for (phase, seen) in [("paused", &paused), ("returned", &returned)] {
+        let outcomes: Vec<&Outcome> = seen.iter().flat_map(|(_, outcomes)| outcomes).collect();
+        let no_end = !outcomes.iter().any(|outcome| advanced_end(owner)(outcome));
+        assert!(no_end, "{phase}: {outcomes:?}");
+        let stopped = |outcome: &&Outcome| end_alarmed(owner, Reason::Foreign)(outcome);
+        assert!(outcomes.iter().any(stopped), "{phase}: {outcomes:?}");
+    }
+    assert_eq!(
+        cell.volume(1).live(owner),
+        live,
+        "the owner's entry stays live"
+    );
+    assert_eq!(detach_calls(&cell, owner), 0);
+    assert!(!marked(&cell.volume(1), owner));
+    attachments(&mut cell).retain(|id| *id != stray);
+    let seen = run(&mut cell, Some(standby), TICKS, |cell| {
+        marked(&cell.volume(1), owner)
+    });
+    assert!(
+        marked(&cell.volume(1), owner),
+        "no mark within {TICKS} ticks"
+    );
+    let end = first_at(&seen, advanced_end(owner)).unwrap();
+    let detach = first_at(&seen, requested(owner)).unwrap();
+    assert!(end < detach, "the end at {end}, the detach at {detach}");
+    cell.clean();
+}
+
+fn nominated_part(
+    cell: &mut Cell,
+    standby: Host,
+) -> (crate::failover::report::status::ZonePart, Vec<Outcome>) {
+    let entry = nomination(cell, FRESH_US);
+    let tick = super::slot_host::publishing_tick(cell, Some((standby, &[entry])));
+    let outcomes = cell.actuate(&tick.survey);
+    cell.after_actuate();
+    (tick.part, outcomes)
+}
+
+/// The test uses actuation outcomes to locate the first alarm and published status parts to evaluate
+/// `fence-foreign` and `fence-overdue`. During standby nomination after owner loss, a stray attachment triggers
+/// `fence-foreign` and a detach that lingers past the fence's bound triggers `fence-overdue`. Clean fence runs
+/// establish each row's baseline.
+#[test]
+fn the_fence_s_foreign_and_overdue_alarms_give_their_rows_and_a_clean_fence_their_twins() {
+    use crate::failover::report::alarm_tests::{controls, fired_on_parts};
+    use crate::failover::report::status::{ALARMS, Alarmed};
+    let run = |alarm: Alarmed, faulted: bool| {
+        let (mut cell, owner) = fenced_cell();
+        let standby = cell.shard(1).standby.unwrap();
+        if faulted {
+            match alarm {
+                Alarmed::Foreign => attachments(&mut cell).push(instance(9).as_str().to_owned()),
+                Alarmed::Fence => {
+                    (cell.fixture.world.faults.detach).extend(vec![DetachFault::Lingers; 64])
+                }
+            }
+        }
+        cell.lose(owner.get());
+        reach_verdict(&mut cell, owner, HostEvidence::Lost);
+        let reason = match alarm {
+            Alarmed::Foreign => Reason::Foreign,
+            Alarmed::Fence => Reason::Fence,
+        };
+        let (mut parts, mut first) = (Vec::new(), None);
+        for _ in 0..TICKS {
+            let (part, outcomes) = nominated_part(&mut cell, standby);
+            parts.push(part);
+            let raised = outcomes.iter().any(alarmed(owner, reason));
+            if raised && first.is_none() {
+                first = Some(parts.len() - 1);
+            }
+            if first.is_some_and(|at| parts.len() > at + 1) || marked(&cell.volume(1), owner) {
+                break;
+            }
+        }
+        let (after, _) = nominated_part(&mut cell, standby);
+        parts.push(after);
+        cell.clean();
+        (first, parts)
+    };
+    let slot = |alarm| controls::slot(ALARMS, alarm);
+    for (alarm, row, control) in [
+        (Alarmed::Foreign, "fence-foreign", controls::fence_foreign()),
+        (Alarmed::Fence, "fence-overdue", controls::fence_overdue()),
+    ] {
+        let (first, faulted) = run(alarm, true);
+        let at = first.expect("the faulted fence alarms");
+        let fault = [
+            faulted[at].events.alarms[slot(alarm)],
+            faulted[at + 1].events.alarms[slot(alarm)],
+        ];
+        let (none, clean_parts) = run(alarm, false);
+        assert_eq!(none, None, "{row}: the clean fence raises no alarm");
+        let clean = [0, clean_parts.len() - 1].map(|at| clean_parts[at].events.alarms[slot(alarm)]);
+        assert_eq!(controls::Twin { fault, clean }, control, "{row}");
+        assert!(fired_on_parts(row, &faulted) >= 1, "{row}");
+        assert_eq!(fired_on_parts(row, &clean_parts), 0, "{row}");
+    }
+}
+
 #[test]
 fn a_full_record_with_no_gone_entry_to_shed_refuses_the_fence_s_end_by_name() {
     let (mut cell, owner) = fenced_cell();

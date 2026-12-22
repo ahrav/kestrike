@@ -4,9 +4,9 @@
 //! alarm and outcomes.
 
 use super::part::{
-    ATTACHES, AttachOutcome, CREATES, Create, DECISIONS, Decided, ENROLLMENTS, Enrollment, Events,
-    RECLAIMS, REFUSED, RESERVATIONS, Reclaim, Refused, Reservation, STEP_ERRORS, StepError,
-    StoreAlarm, StoreState,
+    ALARMS, ATTACHES, Alarmed, AttachOutcome, CREATES, Create, DECISIONS, Decided, ENROLLMENTS,
+    Enrollment, Events, RECLAIMS, REFUSED, RESERVATIONS, Reclaim, Refused, Reservation,
+    STEP_ERRORS, StepError, StoreAlarm, StoreState,
 };
 use crate::failover::loss::{CreateError, Decision};
 use crate::failover::reconcile::{ReconcileError, StandbyRefusal};
@@ -162,5 +162,10 @@ impl Events {
     /// An attachment reclamation step's result.
     pub fn reclaimed(&mut self, outcome: Reclaim) {
         count_one(&mut self.reclaims[at(RECLAIMS, outcome)]);
+    }
+
+    /// The status counts zone loop step alarms by reason.
+    pub fn alarmed(&mut self, reason: Alarmed) {
+        count_one(&mut self.alarms[at(ALARMS, reason)]);
     }
 }

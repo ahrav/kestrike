@@ -223,7 +223,7 @@ use crate::failover::records::{
     EventKind, Host, MAX_EVENTS, MIN_ERA, Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState,
 };
 use crate::failover::report::HostReport;
-use crate::failover::report::status::{AttachOutcome, Reclaim as Reclaimed};
+use crate::failover::report::status::{Alarmed, AttachOutcome, Reclaim as Reclaimed};
 use crate::failover::retire::Target;
 use crate::failover::standbys::{
     Attach, Entry, Need, Population, Refusal as PopulationRefusal, Slot,
@@ -322,8 +322,8 @@ pub enum Reason {
     /// host's instance, or, for a replacement the shard record names spare, no attachment of that instance; or the
     /// replacement's record reads retired, as after an earlier rejection.
     /// `Foreign` also applies when a loss flip's displaced volume lists an instance outside the set bound by its record,
-    /// and when the active volume of an owner under the takeover fence lists, at its release step, an instance
-    /// that no attach or ended entry of its record binds.
+    /// and when, at the fenced owner's `End` or release step, the active volume lists an instance that no attach or
+    /// ended entry of the active volume's record binds.
     Foreign,
     /// The receipt's attempt is above `create_attempts_max`.
     Attempts,
@@ -1027,13 +1027,18 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             self.unissued.remove(&shard);
         }
         self.deploy(survey, now_us, effects);
-        let alarms = survey.plan().alarm_only().map(|(step, reason)| Outcome {
-            step,
-            verdict: Verdict::Alarm(reason),
-            reply: None,
-            reclaim: None,
-            replaced: None,
-        });
+        let alarms: Vec<Outcome> = (survey.plan().alarm_only())
+            .map(|(step, reason)| Outcome {
+                step,
+                verdict: Verdict::Alarm(reason),
+                reply: None,
+                reclaim: None,
+                replaced: None,
+            })
+            .collect();
+        for outcome in &alarms {
+            self.count(outcome.step, outcome.verdict, None, None);
+        }
         Ok(outcomes.into_iter().flatten().chain(alarms).collect())
     }
 
@@ -1177,6 +1182,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 Reclaim::Gone => Reclaimed::Gone,
                 Reclaim::Removed => Reclaimed::Removed,
             });
+        }
+        match verdict {
+            Verdict::Alarm(Reason::Foreign) => events.alarmed(Alarmed::Foreign),
+            Verdict::Alarm(Reason::Fence) => events.alarmed(Alarmed::Fence),
+            _ => {}
         }
     }
 
