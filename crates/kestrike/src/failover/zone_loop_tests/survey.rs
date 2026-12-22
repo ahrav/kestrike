@@ -1755,15 +1755,19 @@ fn a_self_suspecting_standby_outranks_quorum_unreachable() {
 
 #[test]
 fn a_flip_request_at_the_current_tenure_plans_no_step() {
-    let mut scene = Scene::standby_needs(1);
-    scene.shards[0].entries = vec![owner_entry(1, |entry| entry.flip = true)];
-    let plan = scene.plan();
-    let retirement = (
-        ShardState::RetirementRequested,
-        Some(Blocker::RetirementRequested),
-    );
-    assert_eq!(state_of(&plan, 1), retirement);
-    assert!(plan.steps.is_empty());
+    use crate::failover::records::Reach;
+    for reach in [Reach::Shared, Reach::Instance, Reach::Attached] {
+        let mut scene = Scene::standby_needs(1);
+        scene.shards[0].record.reach = reach;
+        scene.shards[0].entries = vec![owner_entry(1, |entry| entry.flip = true)];
+        let plan = scene.plan();
+        let retirement = (
+            ShardState::RetirementRequested,
+            Some(Blocker::RetirementRequested),
+        );
+        assert_eq!(state_of(&plan, 1), retirement, "{reach:?}");
+        assert!(plan.steps.is_empty(), "{reach:?}: {:?}", plan.steps);
+    }
 }
 
 #[test]
@@ -2547,11 +2551,18 @@ fn only_the_owner_entry_for_the_active_volume_requests_a_flip() {
         vec![other(false), active(true)],
         vec![active(true), other(false)],
     ] {
-        let mut scene = Scene::standby_needs(1);
-        scene.shards[0].entries = entries;
-        let plan = scene.plan();
-        assert_eq!(state_of(&plan, 1), retirement);
-        assert!(plan.steps.is_empty());
+        for reach in [
+            crate::failover::records::Reach::Shared,
+            crate::failover::records::Reach::Instance,
+            crate::failover::records::Reach::Attached,
+        ] {
+            let mut scene = Scene::standby_needs(1);
+            scene.shards[0].record.reach = reach;
+            scene.shards[0].entries = entries.clone();
+            let plan = scene.plan();
+            assert_eq!(state_of(&plan, 1), retirement, "{reach:?}");
+            assert!(plan.steps.is_empty(), "{reach:?}: {:?}", plan.steps);
+        }
     }
     // The owner's entry alone requests a flip: with another host's entry for the active volume at the record's
     // tenure, ahead of the owner's entry or after it, the enrollment stays planned.
