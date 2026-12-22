@@ -663,11 +663,14 @@ fn bind_slip(
             ),
             format!(
                 "where it records this boot's binding of the device meant and that binding's \
-                 dataplane has stopped, release it with {}; where this bind belongs to another \
-                 directory, give that one as --state-dir; where that release refuses it as \
-                 Mappings(Boot), a record of an earlier boot, or where the binding or its stop \
-                 cannot be confirmed, escalate with this output to the owner of the host's \
-                 bindings, and leave the file in place",
+                 dataplane has stopped, release it with {}; where it records a binding of an \
+                 earlier boot of this instance, as a reboot leaves it in a state directory that \
+                 it keeps, run that same release, which clears the record where each device it \
+                 names is on its kernel driver and prints cleared the record of the earlier \
+                 boot, and run this bind again; where this bind belongs to another directory, \
+                 give that one as --state-dir; where the release refuses, or where the binding \
+                 or its stop cannot be confirmed, escalate with this output to the owner of the \
+                 host's bindings, and leave the file in place",
                 arguments.release_command()
             ),
         ),
@@ -2233,9 +2236,19 @@ mod tests {
             ],
             &[
                 "where it records this boot's binding of the device meant and that binding's dataplane has stopped, release it with kestrike-bind --release --state-dir /run/kb --other-state-dir /run/b;",
+                "where it records a binding of an earlier boot of this instance, as a reboot leaves it in a state directory that it keeps, run that same release, which clears the record where each device it names is on its kernel driver and prints cleared the record of the earlier boot, and run this bind again;",
                 "where this bind belongs to another directory, give that one as --state-dir",
-                "refuses it as Mappings(Boot), a record of an earlier boot, or where the binding or its stop cannot be confirmed, escalate",
+                "where the release refuses, or where the binding or its stop cannot be confirmed, escalate",
             ],
+        );
+        assert!(
+            !lines[2].contains("Mappings(Boot)"),
+            "the remedy sends a record of an earlier boot to the release and to no escalation: {lines:#?}"
+        );
+        assert_eq!(
+            lines[2].matches("kestrike-bind --release").count(),
+            1,
+            "one release command answers both boots: {lines:#?}"
         );
         for word in ["remove", "delete", "rm ", "unlink"] {
             assert!(!lines[2].contains(word), "{word}: {lines:#?}");
