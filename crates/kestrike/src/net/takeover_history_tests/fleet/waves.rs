@@ -1052,12 +1052,13 @@ impl<'c> Fleet<'c> {
             .collect();
         // The admitted restarts whose shard the report the loop read shows held or refused on the admitted host, by
         // the gate's own predicate of a refused restart (`unhealthy` in `failover/rollout/grade.rs`): a hold, or a
-        // refused recovery but one of kind `fresh` on an entry that names no tenure, on which the gate does not halt.
+        // refused recovery but one of kind `fresh` on an entry that names no tenure and reads the phase `Starting`,
+        // on which the gate does not halt.
         let held: Vec<u32> = match &survey.observation().zone {
             Ok(view) => (self.waves.pending.iter())
                 .filter(|(of, ..)| *of == zone.0)
                 .filter_map(|&(_, host, at, _)| {
-                    use crate::failover::report::{Hold, RecoveryKind, RecoveryOutcome};
+                    use crate::failover::report::{Hold, Phase, RecoveryKind, RecoveryOutcome};
                     let shard = self.cells[at].placement.shard;
                     let report = (view.hosts.iter())
                         .find(|seen| seen.entry.host.get() == host)
@@ -1065,10 +1066,11 @@ impl<'c> Fleet<'c> {
                     let refused = report.entries.iter().any(|entry| {
                         let untenured_fresh = entry.recovery.kind == Some(RecoveryKind::Fresh)
                             && entry.tenure.is_none();
+                        let starting = entry.phase == Some(Phase::Starting);
                         entry.shard == shard
                             && (entry.hold == Some(Hold::Held)
                                 || (entry.recovery.outcome == Some(RecoveryOutcome::Refused)
-                                    && !untenured_fresh))
+                                    && !(untenured_fresh && starting)))
                     });
                     refused.then_some(shard.get())
                 })
