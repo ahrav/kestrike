@@ -1,17 +1,20 @@
 use crate::failover::poll::Holder;
+use crate::failover::reconcile::{Reconciler, StandbyGate};
 use crate::failover::records::{Host, ShardRecord};
 use crate::failover::report::{Phase, RecordedRole, VolumeEntry};
 use crate::failover::retire::Target;
 use crate::failover::serving::State;
 use crate::failover::sim::host;
+use crate::failover::standbys::Population;
 use crate::failover::zone_loop::evidence::HostEvidence;
 use crate::failover::zone_loop::plan::{Step, Survey};
 use crate::failover::zone_loop::status::{Blocker, ShardState};
 use crate::storage::store::Key;
 
-use super::actuate::{Cell, hosts_of, owner, shard};
+use super::actuate::{Cell, hosts_of, owner, reconciler_client, shard};
+use super::config::bounds;
 use super::directory::instance;
-use super::observe::entry;
+use super::observe::{ZONE, entry};
 use super::world::Event;
 
 fn serving(record: &ShardRecord) -> VolumeEntry {
@@ -52,7 +55,8 @@ fn round(cell: &mut Cell, others: &[(Host, VolumeEntry)]) -> Survey {
     survey
 }
 
-fn taken_over(hosts: u64) -> (Cell, Host, VolumeEntry) {
+/// A cell of `hosts` hosts whose shard 1 names a standby.
+fn protected(hosts: u64) -> Cell {
     let mut cell = Cell::new(hosts, 1);
     for _ in 0..40 {
         if cell.shard(1).standby.is_some() {
@@ -60,6 +64,17 @@ fn taken_over(hosts: u64) -> (Cell, Host, VolumeEntry) {
         }
         round(&mut cell, &[]);
     }
+    cell
+}
+
+fn taken_over(hosts: u64) -> (Cell, Host, VolumeEntry) {
+    let mut cell = protected(hosts);
+    let (deposed, lost) = take_over(&mut cell);
+    (cell, deposed, lost)
+}
+
+/// The named standby's takeover write of shard 1: the deposed owner and the entry its reports held.
+fn take_over(cell: &mut Cell) -> (Host, VolumeEntry) {
     let before = cell.shard(1);
     let (deposed, successor) = (before.owner, before.standby.expect("a named standby"));
     let mut client = owner(cell.store());
@@ -71,7 +86,46 @@ fn taken_over(hosts: u64) -> (Cell, Host, VolumeEntry) {
         (cell.shard(1).owner, cell.shard(1).standby),
         (successor, None)
     );
-    (cell, deposed, serving(&before))
+    (deposed, serving(&before))
+}
+
+/// What a deposed owner's last report can hold of its shard other than a standing serving machine: no entry, an
+/// entry with no serving state, a withdrawn machine's and a closed one's.
+fn shapes(record: &ShardRecord) -> [Vec<VolumeEntry>; 4] {
+    let reads = |state| VolumeEntry {
+        serving: state,
+        phase: None,
+        ..serving(record)
+    };
+    [
+        Vec::new(),
+        vec![reads(None)],
+        vec![reads(Some(State::Withdrawn))],
+        vec![reads(Some(State::Closed))],
+    ]
+}
+
+/// One round in which `host` seals `sealed` and every other host a report with no entry.
+fn seal(cell: &mut Cell, host: Host, sealed: &[VolumeEntry]) -> Survey {
+    let survey = cell.survey_of(|number| match number == host.get() {
+        true => sealed.to_vec(),
+        false => Vec::new(),
+    });
+    cell.actuate(&survey);
+    cell.after_actuate();
+    survey
+}
+
+/// Shard 1's owner seals `last`, which the loop accepts, and the named standby then takes the shard over: the
+/// deposed owner's last report is older than the takeover.
+fn deposed_behind(hosts: u64, shape: usize) -> (Cell, Host, Vec<VolumeEntry>) {
+    let mut cell = protected(hosts);
+    let record = cell.shard(1);
+    let last = shapes(&record)[shape].clone();
+    let survey = seal(&mut cell, record.owner, &last);
+    assert_eq!(verdict(&survey, record.owner), HostEvidence::Live);
+    let (deposed, _) = take_over(&mut cell);
+    (cell, deposed, last)
 }
 
 fn names(step: &Step, named: Host) -> bool {
@@ -273,5 +327,110 @@ fn a_deposed_owner_is_named_standby_again_only_once_its_report_shows_its_tenure_
         .iter()
         .any(|event| matches!(event, Event::Attach(..) | Event::Detach(..)));
     assert!(!attached);
+    cell.clean();
+}
+
+/// The deposed owner's last report is older than the takeover, holds no standing machine of the shard, and the
+/// host then stops with its instance listed running. The loop reads it live for the fresh window. A planner that
+/// reads that report as the host's word on the tenure it lost reserves the host on the first tick behind the
+/// takeover and names it on the second, for each of the four shapes.
+#[test]
+fn a_deposed_owner_whose_last_report_is_older_than_the_takeover_is_not_named_standby() {
+    for shape in 0..4 {
+        let (mut cell, deposed, _) = deposed_behind(6, shape);
+        cell.silent.push(deposed.get());
+        for tick in 1..=7 {
+            let survey = round(&mut cell, &[]);
+            if tick <= 2 {
+                assert_eq!(verdict(&survey, deposed), HostEvidence::Live, "{shape}");
+            }
+            let steps = &survey.plan().steps;
+            assert!(
+                !steps.iter().any(|step| names(step, deposed)),
+                "shape {shape}, tick {tick}: {steps:?}"
+            );
+            assert_ne!(cell.shard(1).standby, Some(deposed), "{shape}, tick {tick}");
+            if cell.shard(1).standby.is_some() {
+                break;
+            }
+        }
+        assert!(cell.shard(1).standby.is_some(), "shape {shape}");
+        cell.clean();
+    }
+}
+
+/// The host of the case above in a zone of two hosts, with one report more: it seals a report of the same shape
+/// behind the takeover, which the loop accepts in the first survey that reads the new record, and then stops.
+/// The plan reserves it on that survey and names it on the next, on its kept attach. A planner that counts a
+/// report only where it advanced later than that survey never reserves the host.
+#[test]
+fn a_deposed_owner_is_named_standby_on_one_report_behind_the_takeover() {
+    for shape in 0..4 {
+        let (mut cell, deposed, last) = deposed_behind(2, shape);
+        let entries = hosts_of(&cell.volume(1));
+        let calls = cell.fixture.world.events().len();
+        let sealed: Vec<(Host, VolumeEntry)> = last.iter().map(|entry| (deposed, *entry)).collect();
+        let first = round(&mut cell, &sealed);
+        let reserves = |step: &Step| matches!(*step, Step::Reserve { host, .. } if host == deposed);
+        assert!(
+            first.plan().steps.iter().any(reserves),
+            "{shape}: {:?}",
+            first.plan()
+        );
+        cell.silent.push(deposed.get());
+        round(&mut cell, &[]);
+        assert_eq!(cell.shard(1).standby, Some(deposed), "{shape}");
+        assert_eq!(hosts_of(&cell.volume(1)), entries, "{shape}");
+        let attached = cell.fixture.world.events()[calls..]
+            .iter()
+            .any(|event| matches!(event, Event::Attach(..) | Event::Detach(..)));
+        assert!(!attached, "{shape}");
+        cell.clean();
+    }
+}
+
+/// Another writer's reservation names the deposed owner at the record's target while the host's last report is
+/// older than the takeover. A planner that dates a new reservation alone designates the entry's host on the
+/// next tick.
+#[test]
+fn a_reserved_deposed_owner_takes_no_step_on_a_report_older_than_the_takeover() {
+    let (mut cell, deposed, _) = deposed_behind(2, 2);
+    cell.silent.push(deposed.get());
+    let gate = StandbyGate::qualified();
+    let mut other = Reconciler::new(reconciler_client(cell.store()));
+    let report = crate::failover::standbys::tests::roomy(deposed);
+    let population = Population { cap: 8 };
+    let zone = bounds();
+    let target = crate::storage::store_tests::target_now(cell.store(), shard(1));
+    let slot = other.reserve(
+        &gate,
+        &population,
+        zone.bounds(),
+        ZONE,
+        shard(1),
+        target,
+        &report,
+        |_| None,
+        |_| false,
+    );
+    assert_eq!(slot.unwrap().host(), deposed);
+    for _ in 0..2 {
+        let survey = round(&mut cell, &[]);
+        assert_eq!(verdict(&survey, deposed), HostEvidence::Live);
+        let plan = survey.plan();
+        assert!(
+            !plan.steps.iter().any(|step| names(step, deposed)),
+            "{:?}",
+            plan.steps
+        );
+        let held = plan.shards[0];
+        assert!(
+            matches!(held.state, ShardState::Enrolling { host, .. } if host == deposed),
+            "{:?}",
+            held.state
+        );
+        assert_eq!(held.blocker, Some(Blocker::NoEligibleHost));
+        assert_eq!(cell.shard(1).standby, None);
+    }
     cell.clean();
 }

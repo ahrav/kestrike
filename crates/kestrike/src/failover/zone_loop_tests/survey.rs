@@ -72,6 +72,9 @@ pub(super) struct Scene {
     listing: Listing,
     verdicts: BTreeMap<u64, HostEvidence>,
     reports: BTreeMap<u64, HostReport>,
+    /// The loop time of a host's last report advance; a host absent from the map stamps its advance in the survey
+    /// that plans.
+    advanced: BTreeMap<u64, Option<u64>>,
     shards: Vec<ShardRecords>,
     census: Census,
     volumes: Vec<ListedVolume>,
@@ -215,6 +218,7 @@ impl Scene {
         Self {
             verdicts: numbers.clone().map(|n| (n, HostEvidence::Live)).collect(),
             reports: numbers.map(|n| (n, plenty(n))).collect(),
+            advanced: BTreeMap::new(),
             listing,
             shards,
             census: Census::empty(ZONE),
@@ -243,6 +247,8 @@ impl Scene {
                 verdict: self.verdicts[&entry.host.get()],
                 answered: true,
                 report: self.reports.get(&entry.host.get()).cloned().map(Arc::new),
+                advanced_us: (self.advanced.get(&entry.host.get()).copied())
+                    .unwrap_or(Some(u64::MAX)),
                 // A scene's lost host stands for one whose instance ended.
                 down: self.verdicts[&entry.host.get()] == HostEvidence::Lost,
             })
@@ -4419,6 +4425,40 @@ fn a_census_slot_whose_host_shows_a_standing_machine_leaves_its_inflight_unit_to
     assert_eq!(again.shards[0].unit, Unit::Held);
     assert_eq!(again.steps, [record]);
     assert!(reserved(&again).is_empty());
+}
+
+/// DEPOSED-WAITS: the scene's survey opens each shard's exposure clock at `START`. A census entry whose host holds
+/// a live attach takes its step and holds its unit on a report that advanced at `START`, and on one that advanced
+/// ahead of it the entry takes no step and leaves its unit to the other shard's start.
+#[test]
+fn a_census_slot_whose_host_s_report_is_older_than_the_exposure_leaves_its_inflight_unit_to_another_start()
+ {
+    let bounds = bounds_with(|config| config.enroll_inflight_max = 1);
+    let mut scene = Scene::standby_needs(2);
+    live_attach(&mut scene.shards[0].active, 12, false);
+    scene.census = census_of(&[(scene.shards[0].record, 12)]);
+    let attach = Step::Attach {
+        shard: shard(1),
+        host: host(12),
+        target: Target::of(&scene.shards[0].record),
+    };
+    let reserved = |plan: &Plan| -> Vec<u32> { reserves(plan).iter().map(|&(n, _)| n).collect() };
+    scene.advanced.insert(12, Some(START));
+    let plan = scene.plan_under(&bounds);
+    assert_eq!(plan.shards[0].unit, Unit::Held);
+    assert_eq!(plan.steps, [attach]);
+    assert!(reserved(&plan).is_empty());
+    scene.advanced.insert(12, Some(START - 1));
+    let plan = scene.plan_under(&bounds);
+    assert_eq!(plan.shards[0].unit, Unit::Absent);
+    assert_eq!(reserved(&plan), [2]);
+    let enrolling = ShardState::Enrolling {
+        need: Need::Standby,
+        phase: EnrollPhase::Recorded,
+        host: host(12),
+    };
+    let held = (enrolling, Some(Blocker::NoEligibleHost));
+    assert_eq!(state_of(&plan, 1), held);
 }
 
 #[test]

@@ -50,6 +50,11 @@
 //! - DEPOSED-WAITS: `Zone::choose` excludes a host while its last accepted report shows a serving machine that
 //!   stands on the shard's active volume (`Zone::unwithdrawn`). `Zone::unwithdrawn` also applies to hosts named
 //!   by a census entry or the record's standby field.
+//!   While the shard's exposure clock is open, and on the survey that opens it, `Zone::choose` also excludes a host
+//!   that holds a live attach of the active volume until a report of it advances at or behind the clock's opening
+//!   (`Zone::undated`), and `Zone::enroll` withholds the steps of a census entry that names such a host. A takeover
+//!   clears the record's standby, so the clock opens at the first survey that reads the new record: a report that
+//!   advanced ahead of it shows the host under the tenure it lost, whatever its entries hold.
 //! - HOST-SHARE: `Zone::admit` takes new starts in queue order and checks each host's limits and attachment
 //!   headroom against the census plus the reservations it admitted before. A host's displaced designations and the
 //!   tick's unread shards count toward its `standbys_per_host_max` for a reservation that raises the sum of its
@@ -817,6 +822,7 @@ struct Zone<'a> {
     owing: BTreeMap<Host, u64>,
     debts: &'a Debts,
     now_us: u64,
+    exposure: &'a Exposure,
     /// The loop's restart read is owed (`Debts::unread`), so every host owes every slot.
     unrecalled: bool,
     stuck: &'a BTreeSet<(VolumeId, u32)>,
@@ -887,6 +893,7 @@ impl<'a> Zone<'a> {
             owing: (context.debts).by_host(context.now_us, context.bounds.config().debt_max_us),
             debts: context.debts,
             now_us: context.now_us,
+            exposure: context.exposure,
             unrecalled: context.debts.unread(),
             stuck: context.stuck,
             overdue: context.overdue,
@@ -1108,6 +1115,7 @@ impl<'a> Zone<'a> {
                 && !self.stalled(records)
                 && !(self.hosts.get(&slot.host))
                     .is_some_and(|view| Self::unwithdrawn(view, records))
+                && !(self.hosts.get(&slot.host)).is_some_and(|view| self.undated(view, records))
         })?;
         let kept = (self.units).contains(&(record.shard, slot.host, slot.target));
         Some((slot, if kept { Claim::Kept } else { Claim::Asks }))
@@ -1252,6 +1260,24 @@ impl<'a> Zone<'a> {
         entries.any(|entry| {
             entry.shard == record.shard && entry.volume == record.active && stands(entry)
         })
+    }
+
+    /// DEPOSED-WAITS: whether `view`'s host holds a live attach of the active volume in `records` while its last
+    /// report advanced ahead of the opening of the shard's exposure clock. The clock is open while the shard reads
+    /// without a protecting standby (EXPOSURE in `zone_loop::status`), and a survey that reads it so with the clock
+    /// closed opens it at the survey's own time, so on that survey a report that advanced in it passes. A takeover
+    /// clears the record's standby: the clock opens at the first survey that reads the new record, and a report
+    /// that advanced ahead of it shows the host as it stood under the tenure it lost. A host that has stamped no
+    /// advance reads other than live, and the verdict rules hold it.
+    fn undated(&self, view: &HostView, records: &ShardRecords) -> bool {
+        let record = &records.record;
+        if records.active.live(view.entry.host).is_none() || self.protected(records) {
+            return false;
+        }
+        let open_us = self.exposure.of(record.shard, self.now_us).unwrap_or(0);
+        let opened_us = self.now_us.saturating_sub(open_us);
+        view.advanced_us
+            .is_some_and(|advanced_us| advanced_us < opened_us)
     }
 
     fn assess(&self, records: &'a ShardRecords, ends: &[Host]) -> (ShardPlan, Work<'a>) {
@@ -1487,6 +1513,9 @@ impl<'a> Zone<'a> {
                 .or((self.moving.holds(host)).then_some(Blocker::NoEligibleHost))
                 .or((self.hosts.get(&host))
                     .is_some_and(|view| Self::unwithdrawn(view, records))
+                    .then_some(Blocker::NoEligibleHost))
+                .or((self.hosts.get(&host))
+                    .is_some_and(|view| self.undated(view, records))
                     .then_some(Blocker::NoEligibleHost));
             let unopened = blocker == Some(Blocker::NoEligibleHost);
             let blocker = blocker
@@ -1541,6 +1570,7 @@ impl<'a> Zone<'a> {
             })
             .filter(|view| view.verdict == HostEvidence::Live && view.entry.host != record.owner)
             .filter(|view| !Self::unwithdrawn(view, records))
+            .filter(|view| !self.undated(view, records))
             .filter(|view| fixed.is_none_or(|host| view.entry.host == host))
             .filter(|view| !self.moving.holds(view.entry.host))
             .filter(|view| !self.stuck(records, view.entry.host));
