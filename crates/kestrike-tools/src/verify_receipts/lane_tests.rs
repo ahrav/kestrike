@@ -1172,31 +1172,52 @@ fn feature_table(
 }
 
 /// `enabled` returns the features that `asked` turn on under `table`: `asked` and each feature
-/// that an enabled feature lists, to a fixed point. Its second answer holds each entry that
-/// names a dependency's feature, `key/feature` or `key?/feature`, as the pair of that key and
-/// that feature. An entry `dep:key` adds to neither answer.
+/// that an enabled feature lists, to a fixed point. An entry `dep:key`, `key/feature` or
+/// `key?/feature` names no feature of the table.
 fn enabled(
     table: &std::collections::BTreeMap<String, Vec<String>>,
     asked: Vec<String>,
-) -> (BTreeSet<String>, BTreeSet<(String, String)>) {
-    let (mut on, mut passed, mut pending) = (BTreeSet::new(), BTreeSet::new(), asked);
+) -> BTreeSet<String> {
+    let (mut on, mut pending) = (BTreeSet::new(), asked);
     while let Some(entry) = pending.pop() {
-        if let Some((key, feature)) = entry.split_once('/') {
-            passed.insert((key.trim_end_matches('?').to_owned(), feature.to_owned()));
-        } else if !entry.starts_with("dep:") && on.insert(entry.clone()) {
+        if !entry.contains('/') && !entry.starts_with("dep:") && on.insert(entry.clone()) {
             pending.extend(table.get(&entry).into_iter().flatten().cloned());
         }
     }
-    (on, passed)
+    on
 }
 
-/// `turned_on` lists each place of `manifests` that turns a feature of [`LANE_FEATURES_OFF`] on
-/// in `kestrike` for a build of the workspace under default features, as
-/// `<manifest>: <place> turns on <feature>`. The places are the package's own `default`, each
-/// dependency entry on the package in a manifest's dependency tables, target-specific and
-/// workspace tables included, and each entry `<key>/<feature>` that a manifest's `default`
-/// reaches, where `<key>` is the key of such a dependency entry. Each list of features is closed
-/// over the features that an enabled feature of `kestrike` lists.
+/// `names_package` is true for a dependency entry that names `kestrike`: by its `package`, by
+/// its key, or by `workspace = true` under a key of `aliases`, the keys that the root's
+/// `[workspace.dependencies]` binds to the package.
+fn names_package(
+    key: &str,
+    spec: Option<&toml::de::DeTable<'_>>,
+    aliases: &BTreeSet<String>,
+) -> bool {
+    let field = |name: &str| {
+        spec.and_then(|spec| spec.get(name))
+            .map(toml::Spanned::get_ref)
+    };
+    match field("package") {
+        Some(toml::de::DeValue::String(package)) => package.as_ref() == PACKAGE,
+        _ if key == PACKAGE => true,
+        _ => {
+            matches!(field("workspace"), Some(toml::de::DeValue::Boolean(true)))
+                && aliases.contains(key)
+        }
+    }
+}
+
+/// `turned_on` lists each place of `manifests` that asks `kestrike` for a feature of
+/// [`LANE_FEATURES_OFF`], as `<manifest>: <place> turns on <feature>`. The places are the
+/// package's own `default`, each dependency entry on the package in a manifest's dependency
+/// tables, target-specific and workspace tables included, and each entry `<key>/<feature>` or
+/// `<key>?/<feature>` of any feature of a manifest, where `<key>` is the key of such a dependency
+/// entry. An entry that inherits a key from the root's `[workspace.dependencies]` names the
+/// package that table gives the key. Each list of features is closed over the features that an
+/// enabled feature of `kestrike` lists. The reader reports a request wherever a manifest writes
+/// one and resolves no build: a request behind a feature that no build enables is reported too.
 fn turned_on(manifests: &[(String, String)]) -> Vec<String> {
     let parsed: Vec<(&str, toml::de::DeTable<'_>)> = manifests
         .iter()
@@ -1208,17 +1229,31 @@ fn turned_on(manifests: &[(String, String)]) -> Vec<String> {
     let own = parsed.iter().find(|(name, _)| *name == OWN);
     let package = feature_table(&own.expect("the kestrike manifest").1);
     let off = |asked: Vec<String>| -> Vec<String> {
-        let (on, _) = enabled(&package, asked);
+        let on = enabled(&package, asked);
         let held = LANE_FEATURES_OFF.iter().filter(|name| on.contains(**name));
         held.map(|name| (*name).to_owned()).collect()
     };
+    let none = BTreeSet::new();
+    let root = parsed.iter().find(|(name, _)| *name == "Cargo.toml");
+    let templates =
+        root.and_then(|(_, root)| table(table(Some(root), "workspace"), "dependencies"));
+    let aliases: BTreeSet<String> = (templates.into_iter())
+        .flat_map(|templates| templates.iter())
+        .filter(|(key, spec)| {
+            let spec = match spec.get_ref() {
+                toml::de::DeValue::Table(spec) => Some(spec),
+                _ => None,
+            };
+            names_package(key.get_ref(), spec, &none)
+        })
+        .map(|(key, _)| key.get_ref().to_string())
+        .collect();
     let mut found = Vec::new();
     for (name, document) in &parsed {
         let mut told = |place: String, asked: Vec<String>| {
             let turned = off(asked).into_iter();
             found.extend(turned.map(|feature| format!("{name}: {place} turns on {feature}")));
         };
-        let (_, passed) = enabled(&feature_table(document), vec!["default".to_owned()]);
         if *name == OWN {
             told("default".to_owned(), vec!["default".to_owned()]);
         }
@@ -1231,6 +1266,7 @@ fn turned_on(manifests: &[(String, String)]) -> Vec<String> {
             let target = target.get_ref();
             holders.push((format!("target.{target}."), table(targets, target)));
         }
+        let mut keys = BTreeSet::new();
         for (scope, holder) in holders {
             for kind in ["dependencies", "dev-dependencies", "build-dependencies"] {
                 let entries = table(holder, kind);
@@ -1240,20 +1276,23 @@ fn turned_on(manifests: &[(String, String)]) -> Vec<String> {
                         toml::de::DeValue::Table(spec) => Some(spec),
                         _ => None,
                     };
-                    let renamed = spec.and_then(|spec| spec.get("package"));
-                    let names = match renamed.map(toml::Spanned::get_ref) {
-                        Some(toml::de::DeValue::String(package)) => package.as_ref() == PACKAGE,
-                        _ => key == PACKAGE,
-                    };
-                    if !names {
+                    if !names_package(key, spec, &aliases) {
                         continue;
                     }
+                    keys.insert(key.to_owned());
                     let asked = strings(spec.and_then(|spec| spec.get("features")));
                     told(format!("{scope}{kind}.{key}"), asked);
-                    for (_, feature) in passed.iter().filter(|(of, _)| of == key) {
-                        let place = format!("default, through {key}/{feature},");
-                        told(place, vec![feature.clone()]);
-                    }
+                }
+            }
+        }
+        for (feature, entries) in feature_table(document) {
+            for entry in entries {
+                let Some((key, asked)) = entry.split_once('/') else {
+                    continue;
+                };
+                if keys.contains(key.trim_end_matches('?')) {
+                    let place = format!("the feature {feature}, by {entry},");
+                    told(place, vec![asked.to_owned()]);
                 }
             }
         }
@@ -1263,12 +1302,11 @@ fn turned_on(manifests: &[(String, String)]) -> Vec<String> {
     found
 }
 
-/// A feature of [`LANE_FEATURES_OFF`] is on in the lane's build where the package's `default`
-/// reaches it through another feature, where a member's or the workspace's dependency entry on
-/// the package asks for it or for a feature that lists it, under the package's name or under
-/// another key, and where a member's `default` reaches an entry that names it through such a
-/// key. A feature that only names a dependency, a member's feature outside its `default` and a
-/// dependency entry on another package turn it on nowhere.
+/// The reader finds a feature of [`LANE_FEATURES_OFF`] behind the package's `default`, behind a
+/// member's or the workspace's dependency entry on the package, under the package's name, another
+/// key or a key inherited from the workspace table, and behind any feature of a manifest that
+/// names it through such a key. A feature that only names a dependency and an entry on another
+/// package are no finding.
 #[test]
 fn a_feature_the_lane_leaves_off_is_found_behind_a_default_a_dependent_and_a_member_s_default() {
     let own = |features: &str| {
@@ -1311,11 +1349,15 @@ fn a_feature_the_lane_leaves_off_is_found_behind_a_default_a_dependent_and_a_mem
             Some("workspace.dependencies.kestrike"),
         ),
         (
-            "[dependencies]\ncache = { package = \"kestrike\", path = \"../kestrike\" }\n\n[features]\ndefault = [\"timed\"]\ntimed = [\"cache?/wide\"]\n",
-            Some("default, through cache/wide,"),
+            "[dependencies]\ncache = { package = \"kestrike\", path = \"../kestrike\", optional = true }\n\n[features]\ndefault = [\"timed\", \"dep:cache\"]\ntimed = [\"cache?/wide\"]\n",
+            Some("the feature timed, by cache?/wide,"),
         ),
         (
             "[dependencies]\nkestrike = { path = \"../kestrike\" }\n\n[features]\ntimed = [\"kestrike/measure\"]\n",
+            Some("the feature timed, by kestrike/measure,"),
+        ),
+        (
+            "[dependencies]\nkestrike = { path = \"../kestrike\" }\nother = { path = \"../other\" }\n\n[features]\ntimed = [\"other/measure\", \"dep:serde\"]\n",
             None,
         ),
         (
@@ -1329,5 +1371,33 @@ fn a_feature_the_lane_leaves_off_is_found_behind_a_default_a_dependent_and_a_mem
             named(&format!("crates/member/Cargo.toml: {place}"))
         });
         assert_eq!(on(&[own(wide), member(text)]), expected, "{text}");
+    }
+    let root = |text: &str| ("Cargo.toml".to_owned(), text.to_owned());
+    let aliased = "[workspace.dependencies]\ncache = { package = \"kestrike\", path = \"crates/kestrike\" }\n";
+    let inherited = [
+        (
+            "[dependencies]\ncache = { workspace = true, features = [\"measure\"] }\n",
+            Some("dependencies.cache"),
+        ),
+        (
+            "[dev-dependencies]\ncache.workspace = true\ncache.features = [\"narrow\"]\n",
+            Some("dev-dependencies.cache"),
+        ),
+        (
+            "[dependencies]\ncache = { workspace = true }\n\n[features]\ndefault = [\"cache/measure\"]\n",
+            Some("the feature default, by cache/measure,"),
+        ),
+        ("[dependencies]\ncache = { workspace = true }\n", None),
+        (
+            "[dependencies]\ncache = { path = \"../cache\", features = [\"measure\"] }\n",
+            None,
+        ),
+    ];
+    for (text, place) in inherited {
+        let expected = place.map_or_else(Vec::new, |place| {
+            named(&format!("crates/member/Cargo.toml: {place}"))
+        });
+        let found = on(&[root(aliased), own(wide), member(text)]);
+        assert_eq!(found, expected, "{text}");
     }
 }
