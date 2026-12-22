@@ -942,7 +942,7 @@
   {"case": "the_committed_blocker_runbook_lists_the_rows_of_class_blocked_and_says_what_an_empty_list_does_not_show",
    "document": "docs/runbooks/failover/RB-correlated-hold.md",
    "region": [{"step": "A1", "field": "Precondition"}],
-   "equals": "a shard row reads `Replacing`, `LossUnconfirmed` or `ReplacementHeld`."},
+   "equals": "a shard row whose `state` reads `Replacing`, `LossUnconfirmed` or `ReplacementHeld`. A row whose `state` reads `StandbyUnknown` or `NoCandidate` can print `LossUnconfirmed` in its `blocker`: there the word names a host that the standby need depends on and no loss of the active volume ([RB-blocker step 1](RB-blocker.md#step-1-find-the-blocked-shard)), and this step does not admit the row."},
   {"case": "the_committed_blocker_runbook_lists_the_rows_of_class_blocked_and_says_what_an_empty_list_does_not_show",
    "document": "docs/runbooks/failover/RB-correlated-hold.md",
    "region": [{"step": "A1", "field": "Action"}],

@@ -333,7 +333,9 @@
   {"case": "a_committed_cap_raise_takes_no_value_below_a_place_for_every_listed_shard",
    "document": "docs/runbooks/failover/RB-census.md",
    "region": [{"step": "4"}, {"after": "**Action:**"}, {"before": "- **Expected invariant:**"}],
-   "in": ["`census-cap-below-shards` keeps firing while it holds"]},
+   "in": ["The row `census-cap-below-shards` fires once, at the first status whose `zones.flags.cap-below` reads true, and fires no second time while each later status reads it true, so the one firing stands for as long as the cap stays below the shard count; the row fires again once a status has ended the firing, as one that reads the flag false does (`latch` of the reference evaluator in `failover/report/alarm_tests/mod.rs`).",
+          "`census-near-cap` fires once the census reaches 90 % of the cap."],
+   "out": ["keeps firing"]},
   {"case": "a_committed_cap_raise_stops_before_the_edit_where_it_needs_a_cap_above_4096",
    "document": "docs/runbooks/failover/RB-census.md",
    "region": [{"step": "3"}, {"after": "**Action:**"}, {"before": "- **Expected invariant:**"}],
@@ -420,5 +422,13 @@
   {"case": "a_committed_cap_raise_counts_a_named_standby_whose_live_attach_is_unenrolled",
    "document": "crates/kestrike/src/failover/zone_loop/plan.rs",
    "region": [],
-   "count": {"let keeps = record.standby == Some(host);\n        let seq = volume\n            .live(host)\n            .filter(|_| !keeps && volume.enrolled(host).is_none());\n        seq.is_some_and(|seq| self.stuck.contains(&(volume.volume, seq)))": 1, ".filter(|view| !self.stuck(records, view.entry.host));": 1}}
+   "count": {"let keeps = record.standby == Some(host);\n        let seq = volume\n            .live(host)\n            .filter(|_| !keeps && volume.enrolled(host).is_none());\n        seq.is_some_and(|seq| self.stuck.contains(&(volume.volume, seq)))": 1, ".filter(|view| !self.stuck(records, view.entry.host));": 1}},
+  {"case": "a_committed_census_runbook_says_how_the_cap_below_row_fires",
+   "document": "docs/runbooks/failover/RB-census.md",
+   "region": [{"row": "Revision"}],
+   "equals": "25"},
+  {"case": "a_committed_census_runbook_says_how_the_cap_below_row_fires",
+   "document": "crates/kestrike/src/failover/report/alarms.json",
+   "region": [{"member": ["rows", {"id": "census-cap-below-shards"}]}],
+   "equals": {"id": "census-cap-below-shards", "class": "protocol-event", "source": "status", "signal": "zones.flags.cap-below", "where": [], "condition": {"op": "in", "values": [true]}, "window": {"reports": 1}, "guard": [], "missing": "quiet", "severity": "ticket", "route": "standby-capacity", "runbook": "RB-census", "basis": {"window.reports": "derived"}, "control": "census_cap_below_shards", "clean": "census_cap_below_shards.clean"}}
 ]}

@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 24 |
+| Revision | 25 |
 | Status | DRAFT |
 | Outcome | A shard that needs only a standby keeps serving without one, in a named state. For a fresh need the loop counts the owner as lost; the need does not show whether the shard is served. The census admits each once the cap is raised or an entry is released by its recorded rule; no entry is evicted. A shard whose candidates fail another of the planner's checks then reads that blocker, which the full census had masked, and the procedure the Verification row names for that blocker takes it from there. A shard whose enrollment names no blocker shows its host-side blocker where it has one, which the full census had masked as well, and the procedure step 3's Deviation opens for that blocker takes it from there. A shard whose owner reads lost and that the raise leaves `Protected` with `QuorumUnreachable` goes by the procedure step 3's Deviation opens for that blocker. |
 | Applies to / excludes | A zone whose standby census lists `population_cap` shards; a configured cap below the zone's shard count; and a census that is full under a cap at or above the directory's shard count, where `cap_below` reads null because entries of shards the directory does not list hold places (step 3). Excludes a shard with a slot that cannot attach ([RB-attach-slots](RB-attach-slots.md)). |
@@ -387,8 +387,11 @@
 - **Effect:** READ-ONLY
 - **Precondition:** the owner keeps a cap below the shard count.
 - **Target proof:** `cap_below` in the document, which reads non-null and names the cap and the shard count.
-- **Action:** record the decision; `census-cap-below-shards` keeps firing while it holds, and `census-near-cap`
-  fires once the census reaches 90 % of the cap.
+- **Action:** record the decision. The row `census-cap-below-shards` fires once, at the first status whose
+  `zones.flags.cap-below` reads true, and fires no second time while each later status reads it true, so the one
+  firing stands for as long as the cap stays below the shard count; the row fires again once a status has ended
+  the firing, as one that reads the flag false does (`latch` of the reference evaluator in
+  `failover/report/alarm_tests/mod.rs`). `census-near-cap` fires once the census reaches 90 % of the cap.
 - **Expected invariant:** the shards past the cap run without a standby, in a named state.
 - **Timeout:** none.
 - **Deviation:** none.

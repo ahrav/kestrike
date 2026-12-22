@@ -178,7 +178,12 @@ pending receipt step 2 admits, does not wait for it.
   the receipt and the volume's state, and stop; a latched receipt stays held until a release, and this procedure
   releases only a volume step 3 found lost. The exit of a held receipt whose volume recovered:
   `TBD - BLOCKS EXECUTION`. No code clears a hold but the release, so the row keeps reading `ReplacementHeld`,
-  ahead of the volume's health, and `replacement-held` keeps firing. Do not release it to end the page: a released
+  ahead of the volume's health, and each status keeps counting the held receipt (`zones.receipts.held`). The row
+  `replacement-held` fires once, at the first status that counts a held receipt, and fires no second time while
+  the statuses keep counting one; it fires again once a status has ended the firing, as one that counts
+  none on a complete read of the store does (`latch` of the reference evaluator in
+  `failover/report/alarm_tests/mod.rs`, and the row's guard on `zones.flags.store`). So the one firing stands
+  for as long as the receipt reads held. Do not release it to end the page: a released
   receipt stays unheld for every later attempt, and over a volume that is not lost the row then reads `Replacing`
   while the replace step waits for a confirmed loss.
 - **Retry or reconcile:** none.
@@ -373,7 +378,10 @@ provisions none for such a record: the row reads `ReplacementExhausted`, the ala
 ### Step A1: Watch the replacement
 
 - **Effect:** READ-ONLY
-- **Precondition:** a shard row reads `Replacing`, `LossUnconfirmed` or `ReplacementHeld`.
+- **Precondition:** a shard row whose `state` reads `Replacing`, `LossUnconfirmed` or `ReplacementHeld`. A row
+  whose `state` reads `StandbyUnknown` or `NoCandidate` can print `LossUnconfirmed` in its `blocker`: there the
+  word names a host that the standby need depends on and no loss of the active volume
+  ([RB-blocker step 1](RB-blocker.md#step-1-find-the-blocked-shard)), and this step does not admit the row.
 - **Target proof:** the shard, named by its row. The id of the volume it lost is in the shard record:
   `kestrike-record 'shard#<shard>'` prints it in its `active:` line and the spare in its `spare:` line
   ([reading a store record](README.md#reading-a-store-record)); a `Replacing` row's `volume` names the
@@ -385,8 +393,10 @@ provisions none for such a record: the row reads `ReplacementExhausted`, the ala
   [step G1 of the device guide](RB-route-device.md#step-g1-read-the-alarms-series): the row's procedure first
   (its row 3), the volume by its rows 5 to 11. The step
   acts on no volume, so it needs the shard alone.
-- **Action:** read the shard row on later ticks: `LossUnconfirmed` until the loss is confirmed, then `Replacing`
-  with its `phase`, or `ReplacementHeld` (go to step 1). A row that goes from `LossUnconfirmed` to
+- **Action:** read the shard row's `state` on later ticks: `LossUnconfirmed` until the loss is confirmed, then `Replacing`
+  with its `phase`, or `ReplacementHeld` (go to step 1). Take the three words from `state` alone: a row that
+  left them for `StandbyUnknown` or `NoCandidate` and prints `LossUnconfirmed` in its `blocker` has left this
+  step's states, and the Verification row reads it by its `state`. A row that goes from `LossUnconfirmed` to
   `Protected`, or to `Initial` at `E = 0`, with no replacement state between reads so behind a retained loss,
   which the decision gives a shard of single reach, and behind a volume that reads healthy again. The step reads
   no record's reach, and the row does not tell the two apart. List the zone's volumes again as step 1
@@ -395,7 +405,12 @@ provisions none for such a record: the row reads `ReplacementExhausted`, the ala
   volume and name the escalation, and its row 12 alone gives the page's last act.
 - **Expected invariant:** one replacement per shard of shared reach, from a receipt that records each attempt's token before its
   create call; the new owner starts cold at `E = 0` on the new volume.
-- **Timeout:** `{replacement_wait}`.
+- **Timeout:** `{replacement_wait}`, counted from the `observed_at_us` of the first document this step read
+  whose row for the shard reads `Replacing` or `LossUnconfirmed` in its `state`. The clock is the reconciler
+  host's wall clock, which stamps `observed_at_us` at each tick's start
+  ([reading the reconciler status](README.md#reading-the-reconciler-status)). Neither the row nor the receipt
+  prints a time of the loss or of the replacement's start, so the wait counts from this step's own first
+  reading, and a wait that began under `LossUnconfirmed` runs on once the row reads `Replacing`.
 - **Deviation:** `Replacing` in any phase for many ticks or past the timeout: first read `holds.operator`,
   `holds.zone_host` and `holds.warm_up`, and while one of them reads true treat the stall as hold-driven as step
   5's Deviation does. One `Replacing` case below is read under a hold as well, the row at `Open` or `Issued`
