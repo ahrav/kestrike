@@ -9,8 +9,8 @@ use crate::storage::store::tally_tests::totals;
 use crate::storage::store::{Key, Refusal, StoreError, Tallied, Tally};
 use crate::storage::store_tests::{UNKNOWN, client, seeded, shard};
 
-/// A bump whose outcome is unknown, under each arm of the store that leaves it so, committed or not, ends the
-/// cycle as unknown, read from the client's own tally behind the call.
+/// A bump whose outcome is unknown, under a timeout and under a failure reply, each in the arm that commits
+/// and in the arm that does not, ends the cycle as unknown, read from the client's own tally behind the call.
 #[test]
 fn a_write_of_unknown_outcome_ends_the_cycle_as_unknown() {
     for arm in UNKNOWN {
