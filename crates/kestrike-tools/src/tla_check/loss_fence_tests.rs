@@ -96,7 +96,7 @@ fn each_mutation_anchor_stands_once_in_the_model() {
         .into_iter()
         .filter_map(|case| case.mutation)
         .collect();
-    assert_eq!(mutated.len(), 15);
+    assert_eq!(mutated.len(), 17);
     for (anchor, replacement) in mutated {
         assert_eq!(model.matches(anchor.as_str()).count(), 1, "{anchor:?}");
         assert_ne!(

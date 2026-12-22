@@ -39,6 +39,9 @@ LfNoLandBehindReturn ==
 \* The barrier-to-request window: a detach request goes out while the
 \* receipt reads held, a hold having latched behind the barrier.
 LfNoHeldRequest == [][\A l \in Loops : ~(Send(l) /\ rheld)]_vars
+\* The reread-to-request window: a later request of the batch goes out while
+\* the receipt reads held, a hold having latched behind its reread.
+LfNoHeldLaterRequest == [][\A l \in Loops : ~(Send(l) /\ rheld /\ sent[l])]_vars
 \* The hold's window: a commit parked ahead of a hold lands between the
 \* hold's receipt write and its shard write-back.
 LfNoLandInsideHold == [][\A l \in Loops : ~(Land(l) /\ pkCur[l] /\ rheld)]_vars

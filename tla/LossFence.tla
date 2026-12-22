@@ -18,14 +18,15 @@
 (* refuses, or over a witness read for that barrier alone where the loop   *)
 (* holds no fence. A bound instance listed writes the shard record and the *)
 (* receipt back unchanged at the witness's reads (the barrier) in a step   *)
-(* behind the listing's, and the detach request follows in a step of its   *)
-(* own; the first survey after the request stamps its return and writes    *)
-(* the barrier again. A return of the step that writes no barrier leaves   *)
-(* the barrier to the tick's post-pass. A hold writes the receipt held and *)
-(* then the shard record back, in two steps, and a survey that reads the   *)
-(* receipt held leaves the hold's barrier to its tick's post-pass. A       *)
-(* barrier attempt can commit nothing, and then leaves every parked commit *)
-(* as it stood. Two clean listings, the first one settle period behind the *)
+(* behind the listing's, and one detach request for each of them follows   *)
+(* in a step of its own, each later one behind a reread of both records;   *)
+(* the first survey after them stamps their return and writes the barrier  *)
+(* again. A return of the step that writes no barrier leaves the barrier   *)
+(* to the tick's post-pass. A hold writes the receipt held and then the    *)
+(* shard record back, in two steps, and a survey that reads the receipt    *)
+(* held leaves the hold's barrier to its tick's post-pass. A barrier       *)
+(* attempt can commit nothing, and then leaves every parked commit as it   *)
+(* stood. Two clean listings, the first one settle period behind the       *)
 (* fence's origin and the second one settle period behind the first, admit *)
 (* the flip: it writes the displaced record (the mark) and sends the shard *)
 (* commit, which the store applies at once or holds parked and applies     *)
@@ -86,7 +87,7 @@ VARIABLES
     bby,       \* the last tick in which the admitted attach can take effect, or None
     ends,      \* ends of an entry so far
     alarmed,   \* ghost: a loop raised the Fence alarm
-    heldSend,  \* ghost: a barrier whose receipt write-back read the receipt held let a detach out
+    heldSend,  \* ghost: a barrier or a reread that read the receipt held let a detach out
     fwith,     \* ghost: the flip committed at the binder's shard read
     early,     \* ghost: the committed flip's first listing stands early
     pc,        \* each loop's place in its survey
@@ -135,7 +136,7 @@ TypeOK ==
     /\ bby \in None..(MaxTime + Settle)
     /\ alarmed \in BOOLEAN /\ heldSend \in BOOLEAN
     /\ fwith \in BOOLEAN /\ early \in BOOLEAN
-    /\ pc \in [Loops -> {"idle", "look", "held", "read", "bar", "send", "post"}]
+    /\ pc \in [Loops -> {"idle", "look", "held", "read", "bar", "send", "again", "post"}]
     /\ done \in [Loops -> BOOLEAN] /\ held \in [Loops -> BOOLEAN]
     /\ cur \in [Loops -> BOOLEAN] /\ rcur \in [Loops -> BOOLEAN]
     /\ went \in [Loops -> SUBSET Hosts]
@@ -463,20 +464,42 @@ Detach(l) ==
     /\ UNCHANGED << bph, bdcur, bby, fwith, early >>
     /\ UNCHANGED << held, went, origin, kept, sent, due, past, dmax, own, pkOn, pkEarly, next >>
 
-\* The detach request of every bound instance the listing showed, behind the
-\* barrier's acknowledged write-backs: the loop keeps the request in memory
-\* where it still holds the fence, which an abandon between the barrier and
-\* the request has ended.
+\* One detach request of the batch (`ZoneLoop::promote`'s loop over the due
+\* bound instances the listing showed), the first behind the barrier's
+\* acknowledged write-backs and each later one behind a reread (`Reread`):
+\* the loop keeps the request in memory where it still holds the fence, which
+\* an abandon between the barrier and the request has ended. A hold can latch
+\* between the barrier or the reread and this request.
 Send(l) ==
     /\ pc[l] = "send"
-    /\ leaving' = leaving \cup (lst[l] \cap att)
+    /\ \E h \in lst[l] :
+          /\ leaving' = leaving \cup ({h} \cap att)
+          /\ IF lst[l] = {h}
+             THEN Ended(l, TRUE)
+             ELSE /\ pc' = [pc EXCEPT ![l] = "again"]
+                  /\ lst' = [lst EXCEPT ![l] = lst[l] \ {h}]
+                  /\ UNCHANGED << done, alarmed >>
     /\ sent' = [sent EXCEPT ![l] = held[l]]
     /\ dmax' = now
     /\ own' = [own EXCEPT ![l] = held[l]]
-    /\ Ended(l, TRUE)
     /\ UNCHANGED << store, now, att, relisted, seen, relists, restarts, confirmed >>
     /\ UNCHANGED << binder, heldSend, fwith, early >>
     /\ UNCHANGED << held, cur, rcur, went, origin, kept, due, past, commits, next >>
+
+\* The reread ahead of each later request of the batch
+\* (`Reconciler::barred_stands`): the receipt and then the shard record, each
+\* still at the version the barrier wrote, let one more request out, and a
+\* record that moved stops the batch.
+Reread(l) ==
+    /\ pc[l] = "again"
+    /\ IF cur[l] /\ rcur[l]
+       THEN /\ pc' = [pc EXCEPT ![l] = "send"]
+            /\ heldSend' = (heldSend \/ rheld)
+            /\ UNCHANGED << done, lst, alarmed >>
+       ELSE /\ Ended(l, TRUE)
+            /\ UNCHANGED heldSend
+    /\ UNCHANGED << store, world, binder, fwith, early, commits, next >>
+    /\ UNCHANGED << held, cur, rcur, went, origin, kept, sent, due, past, dmax, own >>
 
 \* A listing that shows only instances the witness binds no entry for
 \* alarms Foreign and drops the first listing; the step sends nothing.
@@ -739,7 +762,7 @@ Tick ==
 
 Next ==
     \/ \E l \in Loops : Look(l) \/ Witness(l) \/ Wait(l) \/ Ahead(l) \/ Bare(l) \/ Post(l) \/ Bar(l)
-                       \/ Listed(l) \/ Detach(l) \/ Send(l) \/ Foreign(l) \/ Keep(l) \/ Flip(l)
+                       \/ Listed(l) \/ Detach(l) \/ Send(l) \/ Reread(l) \/ Foreign(l) \/ Keep(l) \/ Flip(l)
                        \/ Land(l) \/ Restart(l) \/ Elapse(l) \/ Age(l) \/ SpareLost(l) \/ Abandon(l)
     \/ BRead \/ BWrite \/ BBack \/ BAdmit \/ BLand \/ End
     \/ Hold \/ HoldBack \/ Relist \/ Evidence \/ Tick
@@ -750,7 +773,7 @@ Spec == Init /\ [][Next]_vars
 \* The rest of a survey behind its start, whichever branch the evidence and
 \* the listing select.
 Survey(l) == Witness(l) \/ Wait(l) \/ Ahead(l) \/ Bare(l) \/ Post(l) \/ Bar(l) \/ Listed(l)
-             \/ Detach(l) \/ Send(l) \/ Foreign(l) \/ Keep(l) \/ Flip(l) \/ Abandon(l)
+             \/ Detach(l) \/ Send(l) \/ Reread(l) \/ Foreign(l) \/ Keep(l) \/ Flip(l) \/ Abandon(l)
 
 \* Weak fairness for the start and the rest of every loop's survey, for the
 \* fence's bound, the loss stage's bound and the clock, and for the
@@ -781,8 +804,9 @@ BinderOrFlip == ~(flipped /\ fwith /\ bph \in {"back", "admitted", "landed"})
 FlipBehindDetaches == flipped => ~early
 
 \* No detach goes out behind a barrier whose receipt write-back read the
-\* receipt held. A hold that latches behind that write-back and ahead of the
-\* request is the stated limit.
+\* receipt held, and no later request of a batch behind a reread that read it
+\* held. A hold that latches behind that write-back or that reread and ahead
+\* of the request is the stated limit.
 DetachUnheld == ~heldSend
 
 \* The receipt's attempt fences the abandoned spare: the committed flip is
