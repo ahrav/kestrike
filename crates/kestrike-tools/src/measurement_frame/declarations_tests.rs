@@ -215,13 +215,15 @@ fn a_bare_command_with_no_path_in_the_environment_does_not_start() {
     let mut given = environ();
     remove(&mut given, "PATH");
     let absent = scratch.0.join("absent");
-    let sources = Sources::new(scratch.0.clone(), absent, given.clone());
+    let sources = Sources::new(scratch.0.clone(), absent, given.clone())
+        .with_python(OsString::from("python3"));
     assert_eq!(
         fault(python_declarations(&sources, "x = 1\n")),
         "`python3` did not run: a command named without a slash needs a PATH in the environment"
     );
     set(&mut given, "PATH", listed(&[&bin]));
-    let sources = Sources::new(scratch.0.clone(), scratch.0.clone(), given);
+    let sources = Sources::new(scratch.0.clone(), scratch.0.clone(), given)
+        .with_python(OsString::from("python3"));
     assert_eq!(
         python_declarations(&sources, "x = 1\n"),
         Ok(BTreeSet::new())
@@ -258,7 +260,7 @@ fn a_bare_command_starts_by_the_path_of_the_first_executable_file_of_its_name_on
     let on = |entries: &[&Path]| {
         let mut given = environ();
         set(&mut given, "PATH", listed(entries));
-        Sources::new(scratch.0.clone(), build.clone(), given)
+        Sources::new(scratch.0.clone(), build.clone(), given).with_python(OsString::from("python3"))
     };
     let sources = on(&[&folder, &plain, &held]);
     assert_eq!(located(&sources), Ok(held.join("python3")));
@@ -310,6 +312,7 @@ fn a_relative_build_directory_starts_the_stand_in_by_its_absolute_path() {
         let mut given = environ();
         set(&mut given, "PATH", listed(entries));
         Sources::new(scratch.0.clone(), build.to_path_buf(), given)
+            .with_python(OsString::from("python3"))
     };
     let absent = scratch.0.join("absent");
     let rows: [(&[&Path], &Path); 5] = [
@@ -362,6 +365,7 @@ fn a_bare_command_in_a_linked_directory_starts_by_the_link_s_own_spelling() {
         let mut given = environ();
         set(&mut given, "PATH", listed(&[entry]));
         Sources::new(scratch.0.clone(), scratch.0.clone(), given)
+            .with_python(OsString::from("python3"))
     };
     let sources = on(&linked);
     assert_eq!(located(&sources), Ok(linked.join("python3")));
@@ -487,7 +491,8 @@ fn a_bare_command_found_through_a_link_starts_by_the_physical_path_of_its_direct
     symlink(real.join("build"), &link).expect("the build directory's link is made");
     let mut given = environ();
     set(&mut given, "PATH", listed(&[Path::new("../bin")]));
-    let sources = Sources::new(scratch.0.clone(), link, given);
+    let sources =
+        Sources::new(scratch.0.clone(), link, given).with_python(OsString::from("python3"));
     assert_eq!(
         python_declarations(&sources, "x = 1\n"),
         Ok(BTreeSet::new())
@@ -621,6 +626,7 @@ fn under_a_refused_probe_a_file_that_cannot_run_is_passed_and_the_stand_in_behin
         let mut given = environ();
         set(&mut given, "PATH", listed(entries));
         Sources::new(scratch.0.clone(), scratch.0.clone(), given)
+            .with_python(OsString::from("python3"))
     };
     let none = Err(Text::from(
         "no directory of the PATH in the environment holds an executable file of that name",
@@ -677,7 +683,8 @@ fn the_child_receives_the_path_the_lookup_found_as_its_first_argument() {
     );
     let mut given = environ();
     set(&mut given, "PATH", listed(&[&bin]));
-    let sources = Sources::new(scratch.0.clone(), scratch.0.clone(), given);
+    let sources = Sources::new(scratch.0.clone(), scratch.0.clone(), given)
+        .with_python(OsString::from("python3"));
     let sentence = fault(python_declarations(&sources, "x = 1\n"));
     assert!(
         sentence.starts_with("`python3` exited 1: ") && sentence.contains(&by_path),
@@ -723,7 +730,8 @@ fn a_file_the_kernel_denies_is_passed_for_the_stand_in_behind_it() {
     script(&held.join("python3"), &recording(&ran));
     let mut given = environ();
     set(&mut given, "PATH", listed(&[&denied, &held]));
-    let sources = Sources::new(scratch.0.clone(), scratch.0.clone(), given);
+    let sources = Sources::new(scratch.0.clone(), scratch.0.clone(), given)
+        .with_python(OsString::from("python3"));
     let answered = asked(&denied.join("python3"));
     if answered == Err(Some(libc::EACCES)) {
         assert_eq!(

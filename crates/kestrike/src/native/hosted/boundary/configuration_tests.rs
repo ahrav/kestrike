@@ -1,0 +1,438 @@
+//! The build of the handle's configuration from a C record: each member reaches its own field, and the record of a valid configuration, with the storage its pointers name, for the cases that start through the boundary.
+
+use std::net::Ipv4Addr;
+use std::os::unix::ffi::OsStrExt;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use super::super::config_tests::config;
+use super::super::{Config, Dataplane, PrincipalKey, Slot};
+use super::abi::{self, Client, Peer, Pool};
+use super::configuration::build;
+use crate::native::dma::DmaPolicy;
+use crate::net::{Caps, ClientConfig, FetchConfig, UploadConfig};
+use crate::storage::{HugepageSize, NodeMask, PoolKind, PoolSpec};
+
+/// A C configuration record with the storage its pointers name, which stands while this value does.
+pub(super) struct Stated {
+    pub(super) record: abi::Config,
+    pub(super) pools: Vec<Pool>,
+    pub(super) nodes: Vec<u32>,
+    clients: Vec<Client>,
+    pub(super) slots: Vec<abi::Slot>,
+    _endpoints: Vec<Vec<u32>>,
+    _peers: Vec<Peer>,
+    _paths: [Vec<u8>; 2],
+    _key: Vec<u8>,
+}
+
+/// The record a C caller writes for `config`: the header's two head words, and each leaf value in its member.
+pub(super) fn stated(config: &Config) -> Stated {
+    let Dataplane {
+        pools,
+        page,
+        nodes,
+        reserve,
+        descriptors,
+        batch,
+        port,
+        hugepage_dir,
+        dma,
+        recovery,
+        teardown,
+        peers,
+        engine_bytes,
+    } = &config.dataplane;
+    let pool = |pool: &PoolSpec| Pool {
+        kind: abi::pool_kind(pool.kind),
+        count: pool.count,
+        buffer_len: pool.buffer_len,
+    };
+    let client = |client: &ClientConfig| Client {
+        fetch_retry_us: client.fetch.retry_us,
+        upload_retry_us: client.upload.retry_us,
+        bootstrap_retry_us: client.bootstrap_retry_us,
+        endpoint: client.endpoint,
+        principal: client.principal,
+        slots: client.caps.slots,
+        window: client.caps.window,
+        fetch_attempts: client.fetch.attempts,
+        fetch_window: client.fetch.window,
+        fetch_boxes: client.fetch.boxes,
+        upload_attempts: client.upload.attempts,
+        bootstrap_attempts: client.bootstrap_attempts,
+        batch: client.batch,
+    };
+    let pools: Vec<Pool> = pools.iter().map(pool).collect();
+    let nodes: Vec<u32> = nodes.nodes().map(|node| node as u32).collect();
+    let clients: Vec<Client> = config.clients.iter().map(client).collect();
+    let endpoints: Vec<Vec<u32>> = (config.slots.iter())
+        .map(|slot| slot.endpoints.clone())
+        .collect();
+    let slots: Vec<abi::Slot> = (config.slots.iter().zip(&endpoints))
+        .map(|(slot, endpoints)| abi::Slot {
+            endpoints: endpoints.as_ptr(),
+            endpoints_count: endpoints.len() as u32,
+            shard: slot.shard,
+        })
+        .collect();
+    let peer = |&(address, port): &(Ipv4Addr, u16)| Peer {
+        address: address.octets(),
+        port,
+    };
+    let peers: Vec<Peer> = peers.iter().map(peer).collect();
+    let paths = [hugepage_dir, &config.mappings].map(|path| path.as_os_str().as_bytes().to_vec());
+    let key = config.key.bytes().to_vec();
+    let record = abi::Config {
+        size: size_of::<abi::Config>() as u32,
+        version: abi::VERSION,
+        pools: pools.as_ptr(),
+        nodes: nodes.as_ptr(),
+        peers: peers.as_ptr(),
+        hugepage_dir: paths[0].as_ptr(),
+        mappings: paths[1].as_ptr(),
+        key: key.as_ptr(),
+        clients: clients.as_ptr(),
+        slots: slots.as_ptr(),
+        batch: *batch as u64,
+        recovery_us: recovery.as_micros() as u64,
+        teardown_us: teardown.as_micros() as u64,
+        engine_bytes: *engine_bytes as u64,
+        idle_sleep_us: config.idle_sleep_us,
+        backoff_ceiling_us: config.backoff_ceiling_us,
+        silence_floor_us: config.silence_floor_us,
+        pools_count: pools.len() as u32,
+        nodes_count: nodes.len() as u32,
+        peers_count: peers.len() as u32,
+        hugepage_dir_len: paths[0].len() as u32,
+        mappings_len: paths[1].len() as u32,
+        clients_count: clients.len() as u32,
+        slots_count: slots.len() as u32,
+        page: abi::page(*page),
+        reserve: *reserve,
+        descriptors: *descriptors,
+        no_iommu: abi::no_iommu(dma.allow_no_iommu),
+        principal: config.principal,
+        key_epoch: config.key_epoch,
+        entries: config.entries,
+        metadata_cap: config.metadata_cap,
+        body_cap: config.body_cap,
+        port: *port,
+    };
+    Stated {
+        record,
+        pools,
+        nodes,
+        clients,
+        slots,
+        _endpoints: endpoints,
+        _peers: peers,
+        _paths: paths,
+        _key: key,
+    }
+}
+
+/// A number above every 32-bit one, and one above every 16-bit one: a member that lost its high half on the way reads another value.
+const WIDE: u64 = 1 << 32;
+const BROAD: u32 = 1 << 16;
+
+/// The C client of the place `at` in a list, and the handle's client that record states: each member holds a number no other member of any place holds, the 64-bit ones above the 32-bit numbers and the 32-bit ones above the 16-bit numbers.
+fn client_at(at: u32) -> (Client, ClientConfig) {
+    let (wide, broad) = (WIDE + u64::from(at) * 100, BROAD + at * 100);
+    let stated = Client {
+        fetch_retry_us: wide + 31,
+        upload_retry_us: wide + 32,
+        bootstrap_retry_us: wide + 33,
+        endpoint: broad + 34,
+        principal: broad + 35,
+        slots: broad + 36,
+        window: broad + 37,
+        fetch_attempts: broad + 38,
+        fetch_window: broad + 39,
+        fetch_boxes: broad + 40,
+        upload_attempts: broad + 41,
+        bootstrap_attempts: broad + 42,
+        batch: broad + 43,
+    };
+    let built = ClientConfig {
+        endpoint: broad + 34,
+        principal: broad + 35,
+        caps: Caps {
+            slots: broad + 36,
+            window: broad + 37,
+        },
+        fetch: FetchConfig {
+            retry_us: wide + 31,
+            attempts: broad + 38,
+            window: broad + 39,
+            boxes: broad + 40,
+        },
+        upload: UploadConfig {
+            retry_us: wide + 32,
+            attempts: broad + 41,
+        },
+        bootstrap_retry_us: wide + 33,
+        bootstrap_attempts: broad + 42,
+        batch: broad + 43,
+    };
+    (stated, built)
+}
+
+/// Every scalar member of a record holds a number no other scalar member holds, each above the numbers a narrower integer holds, the two enumerators are different members of their sets and the five lists have five lengths, each slot with a shard and a count of endpoints of its own, and the built configuration holds each in the field of that member's name: a build that crossed two scalar members of one width, two retry times or the two deadlines among them, the two enumerators, or two lists' counts, that narrowed a member, or that kept a part of a list, gives another value.
+#[test]
+fn each_member_of_a_record_reaches_the_field_of_its_name() {
+    let pools = [
+        Pool {
+            kind: abi::pool_kind(PoolKind::PacketReceive),
+            count: BROAD + 11,
+            buffer_len: BROAD + 12,
+        },
+        Pool {
+            kind: abi::pool_kind(PoolKind::ReadResponse),
+            count: BROAD + 13,
+            buffer_len: BROAD + 14,
+        },
+    ];
+    let nodes = [3_u32, 70, 500];
+    let peers = [2_021_u16, 2_022, 2_023, 2_024].map(|port| Peer {
+        address: [10, 20, 30, (port - 2_000) as u8],
+        port,
+    });
+    let places = [0_u32, 1, 2, 3, 4];
+    let clients = places.map(|at| client_at(at).0);
+    let key: [u8; 32] = std::array::from_fn(|at| at as u8 + 100);
+    let endpoints: [u32; 6] = std::array::from_fn(|at| BROAD + 71 + at as u32);
+    let slots: [abi::Slot; 6] = std::array::from_fn(|at| abi::Slot {
+        endpoints: endpoints[at..].as_ptr(),
+        endpoints_count: (endpoints.len() - at) as u32,
+        shard: BROAD + 81 + at as u32,
+    });
+    let record = abi::Config {
+        size: size_of::<abi::Config>() as u32,
+        version: abi::VERSION,
+        pools: pools.as_ptr(),
+        nodes: nodes.as_ptr(),
+        peers: peers.as_ptr(),
+        hugepage_dir: b"/huge".as_ptr(),
+        mappings: b"/state/mappings".as_ptr(),
+        key: key.as_ptr(),
+        clients: clients.as_ptr(),
+        slots: slots.as_ptr(),
+        batch: WIDE + 51,
+        recovery_us: WIDE + 52,
+        teardown_us: WIDE + 53,
+        engine_bytes: WIDE + 54,
+        idle_sleep_us: WIDE + 55,
+        backoff_ceiling_us: WIDE + 56,
+        silence_floor_us: WIDE + 57,
+        pools_count: 2,
+        nodes_count: 3,
+        peers_count: 4,
+        hugepage_dir_len: 5,
+        mappings_len: 15,
+        clients_count: 5,
+        slots_count: 6,
+        page: abi::page(HugepageSize::OneGiB),
+        reserve: BROAD + 61,
+        descriptors: BROAD + 62,
+        no_iommu: abi::no_iommu(false),
+        principal: BROAD + 63,
+        key_epoch: BROAD + 64,
+        entries: BROAD + 65,
+        metadata_cap: BROAD + 66,
+        body_cap: BROAD + 67,
+        port: 6_868,
+    };
+    let pool = |kind, count, buffer_len| PoolSpec {
+        kind,
+        count,
+        buffer_len,
+    };
+    let stated = Config {
+        dataplane: Dataplane {
+            pools: vec![
+                pool(PoolKind::PacketReceive, BROAD + 11, BROAD + 12),
+                pool(PoolKind::ReadResponse, BROAD + 13, BROAD + 14),
+            ],
+            page: HugepageSize::OneGiB,
+            nodes: NodeMask::from_nodes(&[3, 70, 500]).expect("three nodes the mask holds"),
+            reserve: BROAD + 61,
+            descriptors: BROAD + 62,
+            batch: (1 << 32) + 51,
+            port: 6_868,
+            hugepage_dir: PathBuf::from("/huge"),
+            dma: DmaPolicy {
+                allow_no_iommu: false,
+            },
+            recovery: Duration::from_micros(WIDE + 52),
+            teardown: Duration::from_micros(WIDE + 53),
+            peers: [(21, 2_021_u16), (22, 2_022), (23, 2_023), (24, 2_024)]
+                .map(|(last, port)| (Ipv4Addr::new(10, 20, 30, last), port))
+                .to_vec(),
+            engine_bytes: (1 << 32) + 54,
+        },
+        mappings: PathBuf::from("/state/mappings"),
+        principal: BROAD + 63,
+        key: PrincipalKey::from_bytes(key),
+        key_epoch: BROAD + 64,
+        clients: places.map(|at| client_at(at).1).to_vec(),
+        slots: (0..6)
+            .map(|at| Slot {
+                shard: BROAD + 81 + at as u32,
+                endpoints: endpoints[at..].to_vec(),
+            })
+            .collect(),
+        entries: BROAD + 65,
+        metadata_cap: BROAD + 66,
+        body_cap: BROAD + 67,
+        idle_sleep_us: WIDE + 55,
+        backoff_ceiling_us: WIDE + 56,
+        silence_floor_us: WIDE + 57,
+    };
+    // SAFETY: each pointer of the record names an array or a string of this frame, of the count or the length beside it.
+    let built = unsafe { build(&record) }.expect("the record states a configuration");
+    // A configuration compares by its printed form, which holds every field but the credential.
+    assert_eq!(format!("{built:?}"), format!("{stated:?}"));
+    assert_eq!(built.key.bytes(), &key);
+}
+
+/// A null pointer beside a count or a length of zero is the empty list or path, for each of the five lists, a slot's endpoints and the two paths: the build forms the configuration, with that member empty, and reads through no null pointer.
+#[test]
+fn a_null_pointer_beside_no_count_is_the_empty_list_or_path() {
+    let valid = stated(&config());
+    let mut record = valid.record;
+    (record.pools, record.pools_count) = (std::ptr::null(), 0);
+    (record.nodes, record.nodes_count) = (std::ptr::null(), 0);
+    (record.peers, record.peers_count) = (std::ptr::null(), 0);
+    (record.clients, record.clients_count) = (std::ptr::null(), 0);
+    (record.slots, record.slots_count) = (std::ptr::null(), 0);
+    (record.hugepage_dir, record.hugepage_dir_len) = (std::ptr::null(), 0);
+    (record.mappings, record.mappings_len) = (std::ptr::null(), 0);
+    // SAFETY: each list and each path of the record is null beside no count, and the credential names storage `valid` holds.
+    let built = unsafe { build(&record) }.expect("empty lists and paths state a configuration");
+    let dataplane = &built.dataplane;
+    assert!(dataplane.pools.is_empty() && dataplane.nodes.is_empty());
+    assert!(dataplane.peers.is_empty() && built.clients.is_empty());
+    assert!(built.slots.is_empty());
+    assert!(dataplane.hugepage_dir.as_os_str().is_empty() && built.mappings.as_os_str().is_empty());
+    let mut record = valid.record;
+    let no_endpoints = [abi::Slot {
+        endpoints: std::ptr::null(),
+        endpoints_count: 0,
+        shard: 9,
+    }];
+    (record.slots, record.slots_count) = (no_endpoints.as_ptr(), 1);
+    // SAFETY: the one slot stands in this frame and its endpoints are null beside no count; every other pointer names storage `valid` holds.
+    let built = unsafe { build(&record) }.expect("a slot of no endpoint states a configuration");
+    assert_eq!((built.slots.len(), built.slots[0].shard), (1, 9));
+    assert!(built.slots[0].endpoints.is_empty());
+}
+
+/// The node the cap case stands in the last place a list at its cap holds: one the mask holds and no other place of the list names.
+const LAST_NODE: u32 = 1_000;
+
+/// Each list is read up to the lists' cap and each path up to the paths', whole, and one element or one byte more is refused: a list of the cap's count over storage of one more builds a configuration that holds the cap's count of it, the last place among them, and the count above it builds nothing. A member read under the other kind's cap, under none, or short of its count, fails one of the three.
+#[test]
+fn each_list_and_each_path_is_read_up_to_its_own_cap_and_refused_above_it() {
+    let valid = stated(&config());
+    let over = abi::LIST_CAP as usize + 1;
+    let pools = vec![valid.pools[0]; over];
+    let mut nodes = vec![valid.nodes[0]; over];
+    nodes[abi::LIST_CAP as usize - 1] = LAST_NODE;
+    let peers = vec![
+        Peer {
+            address: [10, 0, 0, 1],
+            port: 9,
+        };
+        over
+    ];
+    let clients = vec![valid.clients[0]; over];
+    let slots = vec![valid.slots[0]; over];
+    let endpoints = vec![0_u32; over];
+    let path = vec![b'/'; abi::PATH_CAP as usize + 1];
+    type Stand = Box<dyn Fn(&mut abi::Config, u32)>;
+    type Held = fn(&Config) -> usize;
+    let (pools, nodes, peers) = (pools.as_ptr(), nodes.as_ptr(), peers.as_ptr());
+    let (clients, slots, path) = (clients.as_ptr(), slots.as_ptr(), path.as_ptr());
+    let last_node: Held = |built| match built.dataplane.nodes.contains(LAST_NODE as usize) {
+        true => abi::LIST_CAP as usize,
+        false => 0,
+    };
+    let members: [(&str, u32, Stand, Held); 7] = [
+        (
+            "pools",
+            abi::LIST_CAP,
+            Box::new(move |record, count| (record.pools, record.pools_count) = (pools, count)),
+            |built| built.dataplane.pools.len(),
+        ),
+        (
+            "nodes",
+            abi::LIST_CAP,
+            Box::new(move |record, count| (record.nodes, record.nodes_count) = (nodes, count)),
+            last_node,
+        ),
+        (
+            "peers",
+            abi::LIST_CAP,
+            Box::new(move |record, count| (record.peers, record.peers_count) = (peers, count)),
+            |built| built.dataplane.peers.len(),
+        ),
+        (
+            "clients",
+            abi::LIST_CAP,
+            Box::new(move |record, count| {
+                (record.clients, record.clients_count) = (clients, count);
+            }),
+            |built| built.clients.len(),
+        ),
+        (
+            "slots",
+            abi::LIST_CAP,
+            Box::new(move |record, count| (record.slots, record.slots_count) = (slots, count)),
+            |built| built.slots.len(),
+        ),
+        (
+            "hugepage_dir",
+            abi::PATH_CAP,
+            Box::new(move |record, len| {
+                (record.hugepage_dir, record.hugepage_dir_len) = (path, len);
+            }),
+            |built| built.dataplane.hugepage_dir.as_os_str().len(),
+        ),
+        (
+            "mappings",
+            abi::PATH_CAP,
+            Box::new(move |record, len| (record.mappings, record.mappings_len) = (path, len)),
+            |built| built.mappings.as_os_str().len(),
+        ),
+    ];
+    for (member, cap, stand, held) in members {
+        let mut record = valid.record;
+        stand(&mut record, cap);
+        // SAFETY: the member stands over storage of one element more than its cap, and every other pointer names storage `valid` holds.
+        let built = unsafe { build(&record) }.unwrap_or_else(|| panic!("{member} at its cap"));
+        assert_eq!(held(&built), cap as usize, "{member} whole at its cap");
+        stand(&mut record, cap + 1);
+        // SAFETY: as above; the storage holds the element the count above the cap names.
+        assert!(
+            unsafe { build(&record) }.is_none(),
+            "{member} above its cap"
+        );
+    }
+    for (count, held) in [
+        (abi::LIST_CAP, Some(abi::LIST_CAP as usize)),
+        (abi::LIST_CAP + 1, None),
+    ] {
+        let wide = [abi::Slot {
+            endpoints: endpoints.as_ptr(),
+            endpoints_count: count,
+            shard: 1,
+        }];
+        let mut record = valid.record;
+        (record.slots, record.slots_count) = (wide.as_ptr(), 1);
+        // SAFETY: the one slot stands in this frame over endpoints of one element more than the cap, and every other pointer names storage `valid` holds.
+        let built = unsafe { build(&record) };
+        let read = built.map(|built| built.slots[0].endpoints.len());
+        assert_eq!(read, held, "a slot of {count} endpoints");
+    }
+}

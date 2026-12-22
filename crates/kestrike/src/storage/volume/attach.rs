@@ -127,6 +127,8 @@ pub(crate) struct ReadShape {
     pub header_max: u32,
     /// Read operation records: the most reads in flight at once.
     pub read_ops: u32,
+    /// Read operation records a read holds now.
+    pub read_live: u32,
     /// Commands a read may submit ahead of its current one, under the conditions [`Volume::can_read_ahead`] checks.
     pub read_ahead: u8,
     /// The most record windows one read command carries, and so the most verified window checksums one chunk has.
@@ -1822,6 +1824,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             max_transfer: self.table.geometry().max_transfer(),
             header_max: self.header_max,
             read_ops: self.reads.len(),
+            read_live: self.reads.live(),
             read_ahead: self.read_ahead,
             read_windows: self.read_windows,
         }
