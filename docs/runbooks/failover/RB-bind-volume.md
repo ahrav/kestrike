@@ -388,6 +388,11 @@ statements, and what does not:
   limit and 0 times ahead of a bind: no run shows the `curl: (22)`, `curl: (28)` or `curl: (7)` line that step 1's
   Deviation names, and that a disabled endpoint answers `403` and that an answer past its hop limit is not delivered
   is the provider's documented behavior, with 0 runs here.
+- The grown volume (step 3's Deviation): that an attach refuses with `SpdkAttachError::Geometry` where the
+  namespace's sector size or capacity differs from the record's is the driver's code, which scripted cases of the
+  storage tests hold, and the line a `kestrike-soak` run prints for it is the report's code, which its cases hold
+  for other refusals. That a release compares neither of the two is a reading of the binder's code. The repository
+  records 0 volumes grown behind a bind, 0 such refusals read on a host, and 0 releases or binds behind one.
 - The read of the lock file's descriptors (step 3's Deviation): it ran on one aarch64 host (Linux 6.12) as an
   unprivileged user, against a scratch file of that user. Beside one process of that user that held the file
   by a descriptor it printed that descriptor's line and no other, alone and at the head of a pipeline; with
@@ -1648,6 +1653,20 @@ What the read does not see:
     started again on this item's word: that line goes by the procedure of the service the binary belongs to, or
     to `{escalation_owner}` where none names it. Put nothing at the name `watermark`: a `watermark` that is
     missing behind the move, or a second refusal, goes to `{escalation_owner}`.
+  - Behind a bind that printed `bound`, a `kestrike-soak` run, or another attach of the owner, that prints
+    `device kind=ebs serial=<serial> volume=<volume> verdict=refused reason=SpdkAttachError::Geometry`: the attach
+    read from the namespace another sector size or another capacity than the bind recorded, the record's
+    `nvme.sector_size` and `nvme.capacity` lines. A volume that grew behind its bind reads so: the provider enlarged
+    it while its controller stood on `vfio-pci`, the record keeps the size the bind read, and each attach under that
+    record refuses with this line. The refusal is the attach's, and the bind stands. A release and a new bind put
+    the record right, and neither writes a byte of the namespace: the release returns the controller to `nvme`, and
+    the new bind reads the size the namespace then has and records it. Make that release as the item below makes the
+    release behind a refused attach, under each of its conditions, with this line in the place of
+    `ExtendedReportUnsupported`: the owner's notice of a kept controller bars it, the owner's operator confirms the
+    attach's detach and the process's own exit within `{bind_wait}`, and a release that prints anything but
+    `released` or exits with another status than 0 goes where that item sends it. Behind a release that printed
+    `released` and exited 0, start again at step 1, whatever its read had printed. Where the attach behind the new
+    bind prints this line again, run no second release and escalate to `{escalation_owner}` with both outputs.
   - `kestrike-bind: instance metadata: <error>`, with exit 1, for a bind that takes the ENI: the tool could not open
     its session with the instance metadata service, ahead of the bind's checks and of every device write.
     `kestrike-bind: Eni(Metadata("<path>"))`: the session stood, and the service gave no answer for that path. Run
