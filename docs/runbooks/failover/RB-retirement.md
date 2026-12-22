@@ -113,7 +113,10 @@ alone, and a shipped composition that meets `other-device` or `blank-device` end
 - **Target proof:** the alarm's series (host, shard, volume) and the shard record naming that host owner of that
   active volume at the request's `(g, E)`, or at `E + 1` for a recovering request. Two requests are recovering
   (`Refused::retirement` in `failover/fresh.rs`): a fresh acquisition's `bump` with store class `unknown`, and its
-  `persist` of a retained refusal at `E = 0`. Every other request names its exact tenure.
+  `persist` of a retained refusal at `E = 0`. Every other request names its exact tenure. Where no alarm fired, this
+  incarnation's captured `Exit::Retire`, or a separate entry that names this request's target, stands in for the
+  series once its source ties it to this owner, boot, volume and incarnation (the Action's rule): that tie names the
+  host and the volume, and the shard record that names that volume active is held to the same comparison.
 - **Action:** For a serving owner's request, read `entries.flip`, `entries.withdrawal`, `entries.role` and
   `entries.phase` ([reading a host report](README.md#reading-a-host-report)). Treat a captured `Exit::Retire` or
   parked status labelled `retire` as unread unless its source ties it to this owner, boot, volume and incarnation. For
@@ -160,7 +163,8 @@ alone, and a shipped composition that meets `other-device` or `blank-device` end
   neither target nor entry for this request, record the evidence listed in the Action instead.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
-- **Evidence:** the entry and the record.
+- **Evidence:** the entry and the record; where a captured `Exit::Retire` stood in for the entry, that capture and
+  the source that ties it to this owner, boot, volume and incarnation.
 
 ### Step 2: Read the cause
 
@@ -564,14 +568,14 @@ alone, and a shipped composition that meets `other-device` or `blank-device` end
 ### Step 4 (exit A): Remove the cause
 
 - **Effect:** IRREVERSIBLE for the detached attachment, TWO-PERSON-REQUIRED
-- **Precondition:** step 3 chose exit A; `{approver}` checked step 2's label on a fresh report or, for a request
-  parked before service with no owner entry, checked step 2's cause for this request against the Target proof below.
+- **Precondition:** step 3 chose exit A; `{approver}` checked step 2's label on the owner's entry in a fresh report.
+  A request parked before service with no owner entry has no such label, and step 5 does not restart it: this step
+  removes nothing for it. Retain the volume and escalate to `{escalation_owner}` with the evidence in hand.
 - **Target proof:** the cause step 2 named, reread on a report issued after the decision: the registration's key, or
-  the attachment's instance, against the volume record. For a park before service with no owner entry, compare a
-  post-decision read with the volume record: device Report for the key (`TBD - BLOCKS EXECUTION`) or attachment
-  listing for the instance. An attachment whose instance the volume record lists in no entry is step 2's unbound
-  attachment: return to step 3 and take exit B. If no fresh read confirms the cause, remove nothing, retain the volume
-  and escalate to `{escalation_owner}`.
+  the attachment's instance, against the volume record. A request parked before service with no owner entry stops at
+  the Precondition, so this reread is made for a reported request alone. An attachment whose instance the volume
+  record lists in no entry is step 2's unbound attachment: return to step 3 and take exit B. If no fresh read
+  confirms the cause, remove nothing, retain the volume and escalate to `{escalation_owner}`.
 - **Action:** by cause, each `TBD - BLOCKS EXECUTION` on this tree (no production command reaches a device's
   registrants or sends `DetachVolume`). A registrant, whether a registration under an ended key or a foreign
   registrant, is not removed while the request stands, and this step removes nothing for it. Step 3 sends a

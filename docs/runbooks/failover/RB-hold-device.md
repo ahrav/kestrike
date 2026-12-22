@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 42 |
+| Revision | 43 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -408,8 +408,12 @@ of another host beside recorded pairs and registrations under ended keys, it ref
 bump with no flip request (FULL-ABOVE-HOLDS in `failover/restart.rs`), and the volume stays retained. Read that
 hold with [step F0](#step-f0-tell-a-table-at-the-bound-from-one-above-it). The predecessor designated over that
 tenure while its own pair still holds the reservation reads its pair holding beside rows its checks admit and
-refuses `Unobserved` before its bump with no flip request: it pages `hold-device` with check `unobserved`, and its
-rerun takes the self preempt once the table counts `N_reg`. A table above the bound that holds an unrecorded holder,
+refuses `Unobserved` before its bump with no flip request. Its incarnation ends `Exit::Held` and leaves the host
+agent no entry of the shard to seal: this refusal is none of the ends for which the host code builds a held
+incarnation's final status ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error) names them). So
+`hold-device` pages with check `unobserved` only where the owner binary, which does not ship on this tree
+([RB-activation](RB-activation.md)), publishes the refused attempt in a status of its own. Its rerun takes the self
+preempt once the table counts `N_reg`. A table above the bound that holds an unrecorded holder,
 an unknown registrant or a row with this host's ID under another key, or counts two or more above the bound, still
 requests the flip. The refusal is `ForeignHolder` where a pair other than this host's own holds, an unrecorded one
 or a recorded one beside an unknown registrant; `ForeignRegistrant` where the Report shows a type-2 reservation that
