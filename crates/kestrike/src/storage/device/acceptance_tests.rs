@@ -1590,14 +1590,64 @@ fn no_sealed_verdict_row_of_shared_reach_attaches_under_the_assumed_supplies() {
 
 /// `sharing` derives `AttachFacts` from `fields` with NMIC bit 0 of the Identify Namespace structure set to `shared`.
 fn sharing(fields: Fields, shared: bool) -> AttachFacts {
-    let mut facts = facts(fields);
+    let at = offset_of!(spdk_sys::spdk_nvme_ns_data, nmic);
+    namespace_edited(facts(fields), |namespace| {
+        namespace[at] = (namespace[at] & !1) | u8::from(shared);
+    })
+}
+
+fn namespace_edited(mut facts: AttachFacts, edit: impl FnOnce(&mut [u8])) -> AttachFacts {
     let raw = facts.identify.raw();
     let mut namespace = Box::new(*raw.namespace());
-    let at = offset_of!(spdk_sys::spdk_nvme_ns_data, nmic);
-    namespace[at] = (namespace[at] & !1) | u8::from(shared);
+    edit(&mut namespace[..]);
     let raw = IdentifyRaw::from_parts(raw.record().nsid, Box::new(*raw.controller()), namespace);
     facts.identify = IdentifySnapshot::new(raw, facts.identify.transfer());
     facts
+}
+
+/// `multi_attach()` models an [`EBS`] volume with a shared namespace and reservation support.
+fn multi_attach() -> AttachFacts {
+    let (nmic, rescap) = (
+        offset_of!(spdk_sys::spdk_nvme_ns_data, nmic),
+        offset_of!(spdk_sys::spdk_nvme_ns_data, nsrescap),
+    );
+    let read = Fields {
+        ctratt: 0x1,
+        oncs: 0x20,
+        ..EBS
+    };
+    namespace_edited(facts(read), |namespace| {
+        (namespace[nmic], namespace[rescap]) = (0x1, 0x7f);
+    })
+}
+
+#[test]
+fn the_readings_of_a_multi_attach_volume_reserve_under_ebs_and_end_an_hdd_attach_unsupplied() {
+    let read = multi_attach();
+    let capable = Observation::Read(OwnershipReading {
+        extended_host_id: true,
+        reservations: true,
+        share_fits: true,
+        shared_namespace: true,
+    });
+    let ebs = record_at(DeviceKind::Ebs, EBS_PCI, &read, true);
+    assert_eq!(*ebs.ownership().reading(), capable, "{ebs}");
+    assert_eq!(ebs.verdicts(), ACCEPTED, "{ebs}");
+    assert!(ebs.accepted() && !ebs.unsupplied(), "{ebs}");
+    let _label = super::acceptance::assume_label(DeviceKind::Hdd);
+    let hdd = record_at(DeviceKind::Hdd, EBS_PCI, &read, true);
+    assert_eq!(*hdd.ownership().reading(), capable, "{hdd}");
+    assert_eq!(
+        hdd.ownership().verdict(),
+        SupplyVerdict::Refused(SupplyRefusal::SharedNamespace),
+        "{hdd}"
+    );
+    assert!(hdd.unsupplied() && !hdd.accepted(), "{hdd}");
+    assert_eq!(
+        [0, 1, 3].map(|slot| hdd.verdicts()[slot]),
+        [ACCEPTED_S1, ACCEPTED_S2, LABEL_AT_OPEN],
+        "{hdd}: the sharing bit refuses S3 alone"
+    );
 }
 
 #[test]
