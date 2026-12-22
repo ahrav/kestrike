@@ -740,17 +740,6 @@ impl FileLog {
     /// flushes the log's dirty pages.
     #[must_use]
     pub fn swept(&self, directory: std::os::fd::BorrowedFd<'_>) -> Vec<crate::bind::KeptStaging> {
-        self.judged(directory, true)
-    }
-
-    /// `judged` applies the [`swept`](Self::swept) checks to the log's staging entry in `directory`. When
-    /// `unlink` is false it leaves the entry linked.
-    #[must_use]
-    pub(crate) fn judged(
-        &self,
-        directory: std::os::fd::BorrowedFd<'_>,
-        unlink: bool,
-    ) -> Vec<crate::bind::KeptStaging> {
         use std::os::unix::ffi::OsStrExt;
         let names = |stem: &[u8]| stem == self.name.as_bytes();
         let whole = |_: &[u8], file: &File| -> io::Result<bool> {
@@ -766,7 +755,7 @@ impl FileLog {
             bound: LOAD_LIMIT,
             whole: &whole,
         };
-        crate::bind::judged_at(directory, &[family], unlink)
+        crate::bind::sweep_at(directory, &[family])
     }
 
     fn loads_in(&self, directory: std::os::fd::BorrowedFd<'_>) -> io::Result<()> {
