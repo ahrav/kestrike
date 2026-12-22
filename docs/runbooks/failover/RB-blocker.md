@@ -316,10 +316,11 @@ status), in either case built from the same process's recovery status for this v
 Alarm `hold-no-holder` (slug `RB-hold-no-holder`). NO-HOLDER-HOLD: Report #1, or Report #2 of the self preempt,
 showed nobody holding the reservation beside registrants the restart admits: recorded pairs and registrations
 under ended keys. The restart issues no Register or Acquire, so every rerun refuses again, and a designated
-host's takeover refuses `Holder(Unresolved)`. The host exit parks the
-process (`Exit::Refused`, `host/recover.rs`), so the health bit stays true and no standby takes the shard over on
-host probes. The volume stays active and retained, and the shard stays unavailable until an operator acts or the
-volume is lost (`failover/restart.rs`, `Check::Unheld`).
+host's takeover refuses `Holder(Unresolved)`. The host exit parks the process (`Exit::Refused`, `host/recover.rs`).
+With `Starting` still the last status, silence past `RESTART_GRACE_US` (60 s) from its receipt sets the health bit
+false if the last synced shard record names this host owner of the active volume and a standby on another host. The
+standby can receive a nomination. The volume stays active and retained, and the shard stays unavailable until an
+operator acts or the volume is lost (`failover/restart.rs`, `Check::Unheld`).
 
 ### Step U1: Confirm the reservation state
 
@@ -1982,14 +1983,15 @@ reads `refused restart::Check::Local local=Unreadable` after the volume and inca
 go to the `Local::Unreadable` paragraph below. For a failed store read (`Check::Records`), follow
 [RB-store-degraded](RB-store-degraded.md) under its entry conditions and exclusions. If no store route applies to that
 failed read, escalate to `{escalation_owner}` with the evidence already read. If you have only `Rerun::Records`, do
-not choose a cause from the exit alone; use step 2 and, for a silent owner, its Deviation. `Check::Reach` ends the
-process `Rerun::Records` too and reads `records` with no store label: the restart or the fresh acquisition of a shared
-record read a shard record of single reach (`Reach::Instance` or `Reach::Attached`), and the next incarnation reads
-its role and the record's reach again. `Local::Ended` on a planned transfer's target is the transfer to an ended
-target: the named owner parks and a third host recovers the shard through a fresh attach (`need-fresh` and
-`owner-attach-ended`, read in the recovery and standby-capacity guides). Repairing a host-local record:
-`TBD - BLOCKS EXECUTION`. Retain the volume. Do not wait for an owner entry: a parked host-local refusal supplies
-none. Escalate to `{escalation_owner}` with the evidence already read, as listed at the end of this section.
+not choose a cause from the exit alone; use step 2 and, for a silent owner, its Deviation. For `Check::Fresh`, let the
+next incarnation read its role again; return to step 2 on the next report. `Check::Reach` ends the process
+`Rerun::Records` too and reads `records` with no store label: the restart or the fresh acquisition of a shared record
+read a shard record of single reach (`Reach::Instance` or `Reach::Attached`), and the next incarnation reads its role
+and the record's reach again. `Local::Ended` on a planned transfer's target is the transfer to an ended target: the
+named owner parks and a third host recovers the shard through a fresh attach (`need-fresh` and `owner-attach-ended`,
+read in the recovery and standby-capacity guides). Repairing a host-local record: `TBD - BLOCKS EXECUTION`. Retain the
+volume. Do not wait for an owner entry: a parked host-local refusal supplies none. Escalate to `{escalation_owner}`
+with the evidence already read, as listed at the end of this section.
 
 On a shared-reach restart, `Local::Unreadable` is a failure of the host-local read, not of a store read.
 Of the eight `restart::Local` variants, this is the one that ends `Rerun::Records`. The command that shows an
@@ -1999,8 +2001,9 @@ driver through its final line feed, not a fragment joined to another write. Matc
 owner host and the boot of this restart. Match `<id>` and `<n>` to this restart's volume and incarnation. The number
 orders that volume's runs only within that host boot. If no line passes all these checks, treat the line as unread.
 Escalate that case to `{escalation_owner}` with the evidence already read, without the line. On a matching line,
-`refused restart::Check::Local local=Unreadable` identifies the host-local read failure. With the owner lock as the
-source, the line does not distinguish these three failures:
+`refused restart::Check::Local local=Unreadable` identifies the host-local read failure. On that match, retain the
+volume and escalate to `{escalation_owner}` with the line and the other evidence listed below. With the owner lock as
+the source, the line does not distinguish these three failures:
 
 - The state directory fails its checks: the held directory must pass the local-filesystem and volatility
   checks, belong to the process's user with permission bits `0700`, and still be the directory named by the checked path.
@@ -2011,8 +2014,8 @@ source, the line does not distinguish these three failures:
   than absence, its private-file read or decode fails, or it names a different binding or key incarnation.
 
 This refusal ends the restart before a tenure. This end supplies no report entry. For the escalation above, send
-the shard-record read, the owner's host report if read, and this incarnation's refused `open` line if already
-kept.
+the shard-record read, the owner's host report if read, and this incarnation's refused `open` line if it passes the
+line check above.
 
 ## A fresh acquisition that refused with no retirement request
 
