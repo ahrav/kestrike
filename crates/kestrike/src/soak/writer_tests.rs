@@ -406,10 +406,10 @@ impl Slow {
         Self { receipt, state }
     }
 
-    fn opened(&self, stall: Duration) -> Receipt {
-        output::AHEAD.set(Some(Box::new(move |prepared| {
-            if prepared {
-                std::thread::sleep(stall);
+    fn opened(&self, mut stall: impl FnMut() + Send + 'static) -> Receipt {
+        output::AHEAD.set(Some(Box::new(move |attempt| {
+            if attempt == output::Attempt::Part {
+                stall();
             }
             Ok(())
         })));
@@ -417,7 +417,7 @@ impl Slow {
             .write(true)
             .open(&self.receipt)
             .unwrap();
-        Receipt::over(file, None, "{\"first\": true}\n".to_owned(), DEADLINE)
+        Receipt::over(file, None, "{\"first\": true}\n".to_owned(), 6 * DEADLINE)
     }
 }
 
@@ -467,16 +467,22 @@ fn slowed<T>(receipt: Receipt, patience: Duration, drive: impl FnOnce(Slowed<'_,
 fn a_receipt_that_stalls_past_a_fill_s_patience_ends_the_run_as_receipt_with_the_fill_and_the_read_done()
  {
     let slow = Slow::new("soak-receipt-stalled");
-    let receipt = slow.opened(Duration::from_secs(2));
+    let (release, gate) = std::sync::mpsc::channel::<()>();
+    let receipt = slow.opened(move || {
+        let _ = gate.recv_timeout(6 * DEADLINE);
+    });
+    let begun = Instant::now();
     let (waited, cut, left, ended) = slowed(receipt, Duration::from_millis(500), |mut soak| {
         let begun = Instant::now();
         soak.checkpoint();
         let waited = begun.elapsed();
         let left = (soak.is_published(1), soak.reads.len(), soak.stalled);
         let cut = soak.failure();
-        soak.poll();
+        soak.stepped = 1;
         (waited, cut, left, soak.close().failure)
     });
+    let ended_in = begun.elapsed();
+    drop(release);
     std::fs::remove_dir_all(&slow.state).unwrap();
     assert_eq!(
         (cut, ended),
@@ -487,14 +493,55 @@ fn a_receipt_that_stalls_past_a_fill_s_patience_ends_the_run_as_receipt_with_the
         (true, 0, 0),
         "(the fill published, reads at work, reads stalled) when the cut returned"
     );
-    assert!(waited < Duration::from_secs(2), "{waited:?}");
+    assert!(waited < DEADLINE, "{waited:?}");
+    assert!(
+        ended_in < 2 * DEADLINE,
+        "the close waits for no line the cut gave up: {ended_in:?}"
+    );
+}
+
+#[test]
+fn a_close_whose_cut_waits_on_a_slow_receipt_submits_and_publishes_no_fill() {
+    let slow = Slow::new("soak-receipt-close");
+    let receipt = slow.opened(|| std::thread::sleep(Duration::from_millis(300)));
+    let failure = slowed(receipt, DEADLINE, |mut soak| {
+        soak.stepped = 1;
+        soak.close().failure
+    });
+    let written = std::fs::read_to_string(&slow.receipt).unwrap();
+    std::fs::remove_dir_all(&slow.state).unwrap();
+    let last = written.lines().last().unwrap();
+    assert_eq!(failure, None, "{written}");
+    assert!(last.contains("\"aborted_fill\": true"), "{written}");
+}
+
+#[test]
+fn a_line_the_receipt_does_not_take_fails_the_run_though_its_flush_succeeds() {
+    struct Refusing;
+    impl Write for Refusing {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            Err(io::ErrorKind::WouldBlock.into())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let storage = heap_storage_on(512 << 10, 64 << 10);
+    let arena = arena_on(TestPlatform::heap(4096), 16, 8);
+    let Device { volume, control } = Device::new(&storage, &arena);
+    let reader = storage.register().unwrap();
+    let mut soak = Soak::new(&storage, volume, reader, SMOKE, Refusing);
+    soak.device = Some(control);
+    soak.checkpoint();
+    assert_eq!(soak.failure(), Some(SoakFailure::Receipt));
 }
 
 #[test]
 fn a_receipt_that_takes_each_line_late_but_in_time_fails_no_fill_and_no_read() {
     let slow = Slow::new("soak-receipt-late");
-    let (stall, patience) = (Duration::from_millis(700), Duration::from_secs(1));
-    let (waited, failure, published) = slowed(slow.opened(stall), patience, |mut soak| {
+    let (stall, patience) = (Duration::from_millis(1200), Duration::from_secs(2));
+    let receipt = slow.opened(move || std::thread::sleep(stall));
+    let (waited, failure, published) = slowed(receipt, patience, |mut soak| {
         let begun = Instant::now();
         soak.checkpoint();
         soak.checkpoint();

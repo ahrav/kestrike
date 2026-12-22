@@ -73,7 +73,15 @@ pub(super) struct Descriptor {
 }
 
 #[cfg(test)]
-pub(super) type Ahead = Box<dyn FnMut(bool) -> std::io::Result<()> + Send>;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Attempt {
+    Kind,
+    Emptying,
+    Part,
+}
+
+#[cfg(test)]
+pub(super) type Ahead = Box<dyn FnMut(Attempt) -> std::io::Result<()> + Send>;
 
 #[cfg(test)]
 thread_local! {
@@ -98,16 +106,6 @@ impl Descriptor {
             _lock: lock,
             ..Self::new(file)
         }
-    }
-
-    fn prepared(&mut self) -> std::io::Result<()> {
-        use std::os::unix::fs::FileTypeExt;
-        let kind = self.file.metadata()?.file_type();
-        if self.empties && kind.is_file() {
-            self.file.set_len(0)?;
-        }
-        self.nowait = Some(kind.is_fifo());
-        Ok(())
     }
 
     fn polled(&self, wait: libc::c_int) -> std::io::Result<bool> {
@@ -137,14 +135,26 @@ impl Write for Descriptor {
 
 impl Output for Descriptor {
     fn attempt(&mut self, part: &[u8]) -> std::io::Result<usize> {
+        use std::os::unix::fs::FileTypeExt;
         #[cfg(test)]
         if let Some(ahead) = &mut self.ahead {
-            ahead(self.nowait.is_some())?;
+            ahead(match (self.nowait, self.empties) {
+                (None, _) => Attempt::Kind,
+                (Some(_), true) => Attempt::Emptying,
+                (Some(_), false) => Attempt::Part,
+            })?;
         }
         let Some(nowait) = self.nowait else {
-            self.prepared()?;
+            let kind = self.file.metadata()?.file_type();
+            self.nowait = Some(kind.is_fifo());
+            self.empties &= kind.is_file();
             return Err(std::io::ErrorKind::Interrupted.into());
         };
+        if self.empties {
+            self.file.set_len(0)?;
+            self.empties = false;
+            return Err(std::io::ErrorKind::Interrupted.into());
+        }
         if nowait {
             let vector = libc::iovec {
                 iov_base: part.as_ptr().cast_mut().cast(),
@@ -255,11 +265,12 @@ impl Threaded {
     }
 
     pub(super) fn ended(&mut self, until: Instant) -> Option<std::io::Result<()>> {
+        let ahead = Instant::now() < until;
         let heard = self.written.recv_timeout(Duration::ZERO);
-        let working = heard
-            .as_ref()
-            .is_err_and(|error| *error == RecvTimeoutError::Timeout)
-            && Instant::now() < until;
+        let working = ahead
+            && heard
+                .as_ref()
+                .is_err_and(|error| *error == RecvTimeoutError::Timeout);
         (!working).then(|| self.judged(heard))
     }
 

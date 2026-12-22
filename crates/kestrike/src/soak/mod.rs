@@ -116,6 +116,7 @@ thread_local! {
     pub(crate) static PLANT_NO_READ: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     pub(crate) static CLOSE_AT_LOOKUP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     pub(crate) static AT_ADVANCE: std::cell::RefCell<Option<Box<dyn FnMut()>>> = const { std::cell::RefCell::new(None) };
+    pub(crate) static AT_FLUSH: std::cell::RefCell<Option<Box<dyn FnMut() -> bool>>> = const { std::cell::RefCell::new(None) };
     pub(crate) static ABORTED: std::cell::Cell<Option<Aborted>> = const { std::cell::Cell::new(None) };
     pub(crate) static AT_ENTRY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     pub(crate) static AGE_FILL: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
@@ -504,6 +505,7 @@ pub struct Soak<'s, 'a, P: Platform, D: Disk, W: Write> {
     closed_total: u64,
     was_paused: bool,
     closing: bool,
+    unheard: bool,
     #[cfg(test)]
     clock: Option<u64>,
     #[cfg(test)]
@@ -582,6 +584,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             closed_total: 0,
             was_paused: false,
             closing: false,
+            unheard: false,
             #[cfg(test)]
             clock: None,
             #[cfg(test)]
@@ -700,7 +703,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         } else {
             self.act()
         };
-        self.poll_with(records);
+        self.poll_with(records.as_deref_mut());
         if self.volume.window_basis() == Some(crate::storage::Basis::Record) {
             self.witnesses.served |=
                 self.volume.authority_state() == crate::failover::serving::State::Serving;
@@ -714,7 +717,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             || self.stepped >= STEPS_PER_WINDOW
             || outcome.is_err()
         {
-            self.checkpoint();
+            self.cut(records);
         }
         outcome
     }
@@ -1317,6 +1320,10 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
 
     /// Checks the ledger against the storage's own counts and cuts the window.
     pub fn checkpoint(&mut self) {
+        self.cut(None);
+    }
+
+    fn cut(&mut self, records: Option<&mut Renewal<'_>>) {
         if !self.reads.is_empty() {
             self.witnesses.held_read = true;
         }
@@ -1353,26 +1360,54 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         self.window += 1;
         self.settled = 0;
         self.stepped = 0;
-        self.record(&line);
+        self.record(&line, records, true);
     }
 
-    fn record(&mut self, line: &str) {
+    fn record(&mut self, line: &str, mut records: Option<&mut Renewal<'_>>, serves: bool) {
+        if self.unheard {
+            return;
+        }
         let begun = Instant::now();
-        let mut written = writeln!(self.receipt, "{line}").and_then(|()| self.receipt.flush());
-        while let Err(error) = &written
-            && error.kind() == std::io::ErrorKind::WouldBlock
-            && begun.elapsed() <= self.config.patience
-        {
-            if self.closing {
-                std::thread::sleep(Duration::from_millis(1));
-            } else {
-                self.poll();
+        let mut written = writeln!(self.receipt, "{line}");
+        while written.is_ok() {
+            let flushed = self.flushed();
+            if !matches!(&flushed, Err(error) if error.kind() == std::io::ErrorKind::WouldBlock) {
+                written = flushed;
+                break;
             }
-            written = self.receipt.flush();
+            self.unheard = begun.elapsed() > self.config.patience;
+            if self.unheard {
+                written = flushed;
+            } else if serves {
+                std::thread::yield_now();
+                self.serve(records.as_deref_mut());
+            } else {
+                std::thread::sleep(Duration::from_millis(1));
+            }
         }
         if written.is_err() {
             self.fail(SoakFailure::Receipt);
         }
+    }
+
+    fn flushed(&mut self) -> std::io::Result<()> {
+        #[cfg(test)]
+        if AT_FLUSH.with_borrow_mut(|hook| hook.as_mut().is_some_and(|pending| pending())) {
+            return Err(std::io::ErrorKind::WouldBlock.into());
+        }
+        self.receipt.flush()
+    }
+
+    fn serve(&mut self, mut records: Option<&mut Renewal<'_>>) {
+        if self.closing {
+            self.pause();
+        } else if self.failure.is_none()
+            && let Some(records) = records.as_deref_mut()
+            && self.renew(records)
+        {
+            let _ = self.volume.close();
+        }
+        self.poll_with(records);
     }
 
     /// An outstanding write keeps the fill open while `filling.begun.elapsed() <= self.config.patience`, and at any
@@ -1440,11 +1475,11 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
                 store: self.closed_store,
             });
         }
+        self.closing = true;
         if self.stepped > 0 || self.settled > 0 {
             self.checkpoint();
         }
         let _ = self.release(self.leases.len());
-        self.closing = true;
         #[cfg(test)]
         AT_ENTRY.set(true);
         self.pause();
@@ -1517,7 +1552,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             self.stalled,
             self.missing,
         );
-        self.record(&line);
+        self.record(&line, None, false);
         Ended {
             closed: if drained {
                 Closed::Drained(self.volume)

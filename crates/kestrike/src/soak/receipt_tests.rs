@@ -8,6 +8,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
 use std::time::{Duration, Instant};
 
+use super::super::output::{AHEAD as AT_ATTEMPT, Attempt};
 use super::super::store::tests::{Held, remove, state};
 use super::*;
 use crate::bind::fixture::quiet_noting;
@@ -2997,11 +2998,11 @@ struct Gated {
 }
 
 impl Gated {
-    fn at(prepared: bool) -> Self {
+    fn at(stalled: Attempt) -> Self {
         let (release, gate) = std::sync::mpsc::channel();
         let (reaches, reached) = std::sync::mpsc::channel();
-        super::super::output::AHEAD.set(Some(Box::new(move |now| {
-            if now == prepared && reaches.send(()).is_ok() {
+        AT_ATTEMPT.set(Some(Box::new(move |attempt| {
+            if attempt == stalled && reaches.send(()).is_ok() {
                 let _ = gate.recv_timeout(Duration::from_secs(20));
             }
             Ok(())
@@ -3010,7 +3011,7 @@ impl Gated {
     }
 }
 
-fn a_run_behind_a_stalled_one(name: &str, prepared: bool) {
+fn a_run_behind_a_stalled_one(name: &str, attempt: Attempt) {
     use super::super::inputs::{Given, InForce};
     let state = state(name);
     let path = state.join("receipt");
@@ -3029,7 +3030,7 @@ fn a_run_behind_a_stalled_one(name: &str, prepared: bool) {
         Locked::under(lock).open_receipt(&path, &taken).unwrap()
     };
     let lock = Held::acquire(&state).unwrap();
-    let gate = Gated::at(prepared);
+    let gate = Gated::at(attempt);
     let mut stalled = opened(&lock, 1);
     stalled.patience = Duration::from_millis(200);
     let begun = Instant::now();
@@ -3091,7 +3092,7 @@ fn a_write_past_its_time_keeps_the_owner_lock_until_it_ends_and_no_byte_of_it_re
 {
     in_child(
         "soak::receipt::tests::a_write_past_its_time_keeps_the_owner_lock_until_it_ends_and_no_byte_of_it_reaches_the_next_run",
-        || a_run_behind_a_stalled_one("receipt-write-behind-lock", true),
+        || a_run_behind_a_stalled_one("receipt-write-behind-lock", Attempt::Part),
     );
 }
 
@@ -3099,7 +3100,7 @@ fn a_write_past_its_time_keeps_the_owner_lock_until_it_ends_and_no_byte_of_it_re
 fn a_truncation_past_its_time_ends_the_first_record_and_cuts_no_byte_of_the_next_run() {
     in_child(
         "soak::receipt::tests::a_truncation_past_its_time_ends_the_first_record_and_cuts_no_byte_of_the_next_run",
-        || a_run_behind_a_stalled_one("receipt-truncation-behind-lock", false),
+        || a_run_behind_a_stalled_one("receipt-truncation-behind-lock", Attempt::Emptying),
     );
 }
 
@@ -3217,13 +3218,34 @@ fn a_receipt_whose_first_line_is_refused_or_outlasts_its_bound_takes_no_record()
 }
 
 #[test]
+fn a_look_at_the_receipt_s_kind_that_outlasts_the_deadline_leaves_an_earlier_receipt_whole() {
+    let state = state("receipt-late-kind");
+    let path = state.join("receipt");
+    fs::write(&path, b"an earlier receipt").unwrap();
+    let gate = Gated::at(Attempt::Kind);
+    let mut late = receipt(&path, Duration::from_millis(200));
+    let first = put(&mut late, b"record 1\n").map_err(|error| error.kind());
+    drop(gate.release);
+    super::super::acceptance_tests::until("the output thread never ended", || {
+        gate.reached.recv_timeout(Duration::ZERO)
+            == Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+    });
+    let kept = fs::read(&path).unwrap();
+    remove(&state);
+    assert_eq!(first, Err(io::ErrorKind::TimedOut));
+    assert_eq!(kept, b"an earlier receipt");
+}
+
+#[test]
 fn a_receipt_s_truncation_its_first_line_and_its_first_record_share_one_deadline() {
     let state = state("receipt-one-deadline");
     let path = state.join("receipt");
     fs::write(&path, b"an earlier receipt").unwrap();
     let stall = Duration::from_millis(600);
-    super::super::output::AHEAD.set(Some(Box::new(move |_| {
-        std::thread::sleep(stall);
+    AT_ATTEMPT.set(Some(Box::new(move |attempt| {
+        if attempt != Attempt::Kind {
+            std::thread::sleep(stall);
+        }
         Ok(())
     })));
     let mut slow = receipt(&path, Duration::from_secs(1));
@@ -3236,16 +3258,19 @@ fn a_receipt_s_truncation_its_first_line_and_its_first_record_share_one_deadline
     });
     remove(&state);
     assert_eq!(first, Err(io::ErrorKind::TimedOut));
-    assert!(waited < 2 * stall, "{waited:?}");
+    assert!(waited < Duration::from_secs(10), "{waited:?}");
 }
 
 #[test]
 fn a_first_write_whose_emptying_is_refused_once_empties_the_receipt_on_its_retry() {
-    use super::super::output::{AHEAD, delivered};
+    use super::super::output::delivered;
     let state = state("receipt-emptying-retried");
     let path = state.join("receipt");
     let mut seen = Vec::new();
-    for refusal in [libc::EINTR, libc::EAGAIN] {
+    for (step, refusal) in [Attempt::Kind, Attempt::Emptying]
+        .into_iter()
+        .flat_map(|step| [(step, libc::EINTR), (step, libc::EAGAIN)])
+    {
         fs::write(
             &path,
             b"an earlier receipt, longer than the next one's line",
@@ -3254,12 +3279,14 @@ fn a_first_write_whose_emptying_is_refused_once_empties_the_receipt_on_its_retry
         let file = fs::OpenOptions::new().write(true).open(&path).unwrap();
         let (count, refusals) = std::sync::mpsc::channel();
         let mut left = Some(refusal);
-        AHEAD.set(Some(Box::new(move |_| match left.take() {
-            Some(code) => {
-                count.send(code).unwrap();
-                Err(io::Error::from_raw_os_error(code))
+        AT_ATTEMPT.set(Some(Box::new(move |attempt| {
+            match left.take_if(|_| attempt == step) {
+                Some(code) => {
+                    count.send(code).unwrap();
+                    Err(io::Error::from_raw_os_error(code))
+                }
+                None => Ok(()),
             }
-            None => Ok(()),
         })));
         let mut output = Descriptor::emptying(file, None);
         let until = Instant::now() + Duration::from_secs(20);

@@ -908,8 +908,9 @@ pub(super) fn owner_lock_on(host: &Host, mappings: &Path) -> Result<OwnerLock, S
 fn unread(state: &Path) -> std::io::Result<()> {
     use std::os::unix::fs::OpenOptionsExt;
     crate::bind::overflow_uid()?;
+    let state = std::fs::canonicalize(state)?;
     let mut below = None;
-    for entry in state.ancestors().filter(|at| !at.as_os_str().is_empty()) {
+    for entry in state.ancestors() {
         let held = std::fs::OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
