@@ -258,7 +258,15 @@ pub(super) fn read_json_within(
         Ok(bytes) => bytes,
     };
     let bytes = bytes.ok_or_else(|| crash(&format!("it holds more than {limit} bytes")))?;
-    let text = str::from_utf8(&bytes).map_err(|error| crash(&error.to_string()))?;
+    json_of(path, &bytes, number)
+}
+
+/// `json_of` decodes UTF-8 JSON and names `path` in each crash. `number` caps the longest run of
+/// `0`-`9`, `+`, `-`, `.`, `e` or `E` outside strings.
+pub(super) fn json_of(path: &Path, bytes: &[u8], number: usize) -> Result<Value, Crash> {
+    let shown = Text::from_os(path.as_os_str());
+    let crash = |reason: &str| Crash(text!("unreadable ", shown, ": ", *reason));
+    let text = str::from_utf8(bytes).map_err(|error| crash(&error.to_string()))?;
     if longest_number(text) > number {
         return Err(crash(&format!(
             "it holds a number of more than {number} bytes"
