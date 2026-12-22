@@ -84,6 +84,19 @@ pub fn probe(files: &impl Files, root: &Path) -> Result<(), ProbeError> {
     }
 }
 
+const TMPFS_MAGIC: u32 = libc::TMPFS_MAGIC as u32;
+/// Linux defines `RAMFS_MAGIC` in `linux/magic.h`.
+const RAMFS_MAGIC: u32 = 0x8584_58f6;
+
+/// tmpfs and ramfs keep their files in memory, so a restart of the host loses every file on them.
+pub fn in_memory(kind: u32) -> Option<&'static str> {
+    match kind {
+        TMPFS_MAGIC => Some("tmpfs"),
+        RAMFS_MAGIC => Some("ramfs"),
+        _ => None,
+    }
+}
+
 /// Whether an entry stands at `path`, by a lookup of the path itself, which reads a link as an entry.
 ///
 /// # Errors

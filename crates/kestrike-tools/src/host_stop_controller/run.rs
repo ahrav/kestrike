@@ -25,9 +25,9 @@ use super::controller::{Controller, Kind, Preflight, ascii, window};
 use super::fault::{Fault, Halt};
 use crate::gameday::{FleetBounds, TBD, exact, roles_reach, shown};
 use crate::host_stop::{
-    DETAIL_MAX, Files, LockError, Number, ProbeError, Run, SKEW_SECONDS, STEPS_LINE, Seam,
-    USER_SHUTDOWN, USER_STOP, build_roles, check_run, encoded, gd2_of, kept_outside, lock,
-    posix_seconds, probe, read_bytes, read_json, read_operator, read_snapshot, steps_tail,
+    DETAIL_MAX, Files, Links, LockError, Number, ProbeError, Run, SKEW_SECONDS, STEPS_LINE, Seam,
+    USER_SHUTDOWN, USER_STOP, build_roles, check_run, encoded, gd2_of, in_memory, kept_outside,
+    lock, posix_seconds, probe, read_bytes, read_json, read_operator, read_snapshot, steps_tail,
     sync_directory,
 };
 use crate::json::{Object, Value};
@@ -315,6 +315,30 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
         ];
         kept_outside(&root, &inputs)?;
         probe(self.cx.files, &root).map_err(|error| probe_refusal(&root, &error))?;
+        let files = self.cx.files;
+        let kind = files
+            .open_directory(&root, Links::Refuse)
+            .and_then(|directory| files.file_system(&directory));
+        match kind.map(in_memory) {
+            Ok(None) => {}
+            Ok(Some(name)) => {
+                return Err(Halt::refused(text!(
+                    Text::from_os(root.as_os_str()),
+                    " is on ",
+                    name,
+                    ", which keeps its files in memory, so a restart of the host would lose the \
+                     run's marks; keep the evidence directory on a disk file system",
+                )));
+            }
+            Err(error) => {
+                return Err(Halt::refused(text!(
+                    Text::from_os(root.as_os_str()),
+                    "'s file system cannot be read, so whether the run's marks would hold across \
+                     a restart of the host is unknown: ",
+                    &strerror(&error),
+                )));
+            }
+        }
         let copy = beside(&root, "package.json");
         if read_bytes(&copy, &Text::from_os(copy.as_os_str()), limit)? != raw {
             return Err(Halt::refused(text!(

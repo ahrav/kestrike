@@ -47,7 +47,7 @@ pub use constants::{
     STEPS_PREFIX, STEPS_TAIL, USER_SHUTDOWN, USER_STOP, health,
 };
 pub use encoded::encoded;
-pub use evidence::{Lock, LockError, ProbeError, lock, probe, stands};
+pub use evidence::{Lock, LockError, ProbeError, in_memory, lock, probe, stands};
 pub use files::{Disk, Files, Links};
 pub use forms::{instance_id, iso_time, plain, steps_tail};
 pub use inputs::{read_bytes, read_json};

@@ -21,7 +21,9 @@ DIR, where the judge admits no file outside its layout. Marks need Linux: DIR's 
 disk file system whose `O_DIRECT` read reaches storage: `seal` asks for each file's read past the page cache and refuses
 a DIR whose file system refuses such a read. Some file systems take the flag and answer the read from their cache, tmpfs
 from Linux 6.6 on and ext4 mounted `data=journal` among them: a read-back there shows no more than the first read, and
-tmpfs holds no file across a restart of the host. After a refused sync, on any file system, restore the collections from
+tmpfs holds no file across a restart of the host. `run` refuses a DIR on tmpfs or ramfs, and one whose file system's
+type it cannot read, ahead of any call; `restore` and `seal` read no such type, so evidence a run made there earlier
+still restores and seals. After a refused sync, on any file system, restore the collections from
 their source before sealing again.
 
 The operator file, kept outside the repository:
@@ -55,7 +57,9 @@ The snapshot directory, written by the store's reader:
      guardrail texts; GD-2 texts other than those the judge and this controller were written from, or restoration
      steps that are empty or have no UTF-8 form; a GD-2 prerequisite that holds the catalog's mark of one not met
      (`TBD` of `crates/kestrike-tools/src/gameday/constants.rs`); an evidence directory that is unnamed, missing, a
-     link, holds an entry `injection`, takes no unnamed file it can link, or whose `package.json` is no regular file
+     link, holds an entry `injection`, takes no unnamed file it can link, stands on tmpfs or ramfs, which keep their
+     files in memory and lose the run's marks at a restart of the host, has a file system whose type `fstatfs` cannot
+     read, or whose `package.json` is no regular file
      of the `--package` bytes; an operator file or a snapshot that lies inside the evidence directory once each path is
      resolved with its links, compared component by component, a snapshot that is the directory itself included, or
      one of those paths that cannot be resolved; a snapshot path or alarm name with a control character or no UTF-8

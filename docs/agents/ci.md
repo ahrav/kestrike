@@ -3125,7 +3125,11 @@ directory on a disk file system whose `O_DIRECT` read reaches storage: `seal`
 refuses a DIR whose file system refuses such a read. tmpfs from Linux 6.6 on
 and ext4 mounted `data=journal` take the flag and answer the read from their
 cache, so a seal there passes with its read-back showing no more than the
-first read, and tmpfs holds no file across a restart of the host. The seal
+first read, and tmpfs holds no file across a restart of the host. `run`
+refuses a `DIR` on tmpfs or ramfs, and one whose file system's type it cannot
+read, ahead of any call, naming the loss of the marks at a restart of the
+host; `restore` and `seal` read no such type, so evidence a run made there
+earlier still restores and seals. The seal
 names a restoration
 that stands, so an operator who started the target before the seal runs
 `restore` first. A `restore` after the seal reads DIR as the judge does

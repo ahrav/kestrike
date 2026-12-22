@@ -12,6 +12,7 @@ mod abort_path;
 mod after_stop;
 mod before_stop;
 mod command_line;
+mod in_memory;
 mod kept_defects;
 mod late_reads;
 mod link_states;
@@ -173,6 +174,7 @@ pub(crate) struct Case {
     /// What storage holds for one file in place of its bytes, read past the page cache.
     pub(crate) held: Rc<RefCell<Option<Held>>>,
     pub(crate) contended: Rc<Cell<bool>>,
+    pub(crate) kind: Rc<Cell<Option<u32>>>,
     pub(crate) delivered: &'static Delivered,
     pub(crate) output: Output,
     pub(crate) stdout: Output,
@@ -223,6 +225,7 @@ impl Case {
             stall: Rc::new(Cell::new(false)),
             held: Rc::default(),
             contended: Rc::new(Cell::new(false)),
+            kind: Rc::default(),
             delivered: Box::leak(Box::new(Delivered::new())),
             output: Output::default(),
             stdout: Output::default(),
@@ -328,6 +331,7 @@ impl Case {
             stall: Rc::clone(&self.stall),
             held: Rc::clone(&self.held),
             contended: Rc::clone(&self.contended),
+            kind: Rc::clone(&self.kind),
         }
     }
 

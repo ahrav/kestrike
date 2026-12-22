@@ -11,7 +11,7 @@ use crate::host_stop_support::linked;
 const INSIDE: &str = " lies inside the evidence directory, where the judge admits no file outside \
                       its layout; keep it outside";
 
-fn refused_with_no_call(case: &mut Case, starts: &str, ends: &str) {
+pub(crate) fn refused_with_no_call(case: &mut Case, starts: &str, ends: &str) {
     case.write_operator();
     let before = listing(&case.evidence);
     let code = case.run();
