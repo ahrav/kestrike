@@ -1541,6 +1541,7 @@ pub(crate) struct Recovered {
     pub(crate) rounds: u64,
     /// The objects the sweep counted eligible and how many of them it received with exact bytes. The sweep sends a
     /// GET of every object of the shard's world.
+    /// A cold sweep after a checkpoint drop can count an object the cold tenure served.
     pub(crate) sweep: Option<(u32, u32)>,
     pub(crate) share: HostShare,
     pub(crate) peak_bytes: u64,
