@@ -24,18 +24,6 @@
 //!   between two higher sequences of one boot the memory stamps an advance, on the second at the latest. A report of
 //!   a boot the reader already kept stamps no advance on its first higher sequence, after a restart of the memory
 //!   too; a delayed report of a boot the reader admits as new stamps once.
-//! - UNREPORTED-KEPT: the memory keeps a host's reading for a shard and volume where a report it takes for the
-//!   host omits their entry, counts a missing producer (`HostState::producer_missing` above zero) and follows a
-//!   held report whose entry for them shows a serving machine that stands (`plan::stands`)
-//!   ([`ReportMemory::unreported`]). A host agent seals entries for fresh statuses alone and counts an owned role
-//!   whose status went stale in the gauge while its last sync names the host the shard's owner, so such a report
-//!   shows a tenure whose process stopped sealing while its serving machine may stand. A report whose gauge reads
-//!   unavailable, as an agent seals ahead of its first accepted sync, leaves the decision to the report that
-//!   follows it: the standing entries ahead of it that it omits count for that report. The reading ends with the
-//!   first held report that holds an entry of the shard and volume again, and [`ReportMemory::release`] ends it
-//!   once the host's live attach of the volume has ended. A host keeps at most [`MAX_ENTRIES`] readings, the
-//!   newest, and they leave with the host's record: on a directory that names another instance for the host and on
-//!   a change of its report key.
 //! - [`ReportMemory::track`] keeps a record for every host of the directory's own zone and drops the rest. A host of
 //!   another zone reads as unknown, or as lost when the directory retired it.
 //! - Every dwell restarts on a contrary observation. A listing that shows the instance in a state other than
@@ -74,11 +62,9 @@ use std::sync::Arc;
 use crate::failover::attachments::{InstanceId, Unlisted};
 use crate::failover::loss::Health;
 use crate::failover::records::{Host, VolumeId};
-use crate::failover::report::{BOOTS, BootAdmission, HostReport, MAX_ENTRIES, Members};
+use crate::failover::report::{BOOTS, BootAdmission, HostReport};
 use crate::failover::zone_loop::config::ZoneBounds;
 use crate::failover::zone_loop::directory::{Directory, DirectoryState, HostEntry};
-use crate::failover::zone_loop::plan::stands;
-use crate::net::ownership::Shard;
 
 /// Dwells and error runs continue across complete listings at most `LISTING_GAP_TICKS` numbered ticks and at most
 /// `LISTING_GAP_TICKS` tick periods of loop time apart, the later listing at no lower tick number or loop time.
@@ -385,9 +371,6 @@ fn listing_gap_us(bounds: &ZoneBounds) -> u64 {
     bounds.config().tick_us.saturating_mul(LISTING_GAP_TICKS)
 }
 
-/// Shards, each with one of its volumes.
-type Pairs = Vec<(Shard, VolumeId)>;
-
 #[derive(Debug, Clone, Default)]
 pub struct ReportMemory {
     hosts: BTreeMap<Host, Seen>,
@@ -402,11 +385,6 @@ struct Seen {
     // The slot of the current boot: each higher sequence of it stamps an advance.
     current: Option<usize>,
     latest: Option<Arc<HostReport>>,
-    // UNREPORTED-KEPT: the host's readings, oldest first.
-    unreported: Pairs,
-    // UNREPORTED-KEPT: the standing entries that left the host's reports beside an unavailable gauge, for the next
-    // report to judge.
-    carried: Pairs,
     advanced_us: Option<u64>,
     unanswered_us: Option<u64>,
 }
@@ -433,8 +411,6 @@ impl ReportMemory {
                 boots: [None; BOOTS],
                 current: None,
                 latest: None,
-                unreported: Vec::new(),
-                carried: Vec::new(),
                 advanced_us: None,
                 unanswered_us: None,
             };
@@ -451,63 +427,7 @@ impl ReportMemory {
             return;
         };
         if Self::advance(seen, &report, admission, now_us) {
-            let lists = (&mut seen.unreported, &mut seen.carried);
-            Self::keep_unreported(lists, seen.latest.as_deref(), &report);
             seen.latest = Some(Arc::new(report));
-        }
-    }
-
-    /// UNREPORTED-KEPT: ends each reading of `kept` whose shard and volume `report` names, then judges the shards
-    /// and volumes that stood ahead of `report` and that it omits: those that `last`, the report held ahead of it,
-    /// shows standing, and those of `carried`. They join `kept` where `report` counts a missing producer and become
-    /// `carried`, for the next report to judge, where its gauge reads unavailable; a gauge that counts zero drops
-    /// them. The oldest of each list leave first past [`MAX_ENTRIES`].
-    fn keep_unreported(
-        (kept, carried): (&mut Pairs, &mut Pairs),
-        last: Option<&HostReport>,
-        report: &HostReport,
-    ) {
-        let names = |pair: &(Shard, VolumeId)| {
-            let mut entries = report.entries.iter();
-            entries.any(|entry| (entry.shard, entry.volume) == *pair)
-        };
-        kept.retain(|pair| !names(pair));
-        let mut ahead = std::mem::take(carried);
-        let stood = last.into_iter().flat_map(|last| last.entries.iter());
-        for entry in stood.filter(|entry| stands(entry)) {
-            let pair = (entry.shard, entry.volume);
-            if !ahead.contains(&pair) {
-                ahead.push(pair);
-            }
-        }
-        ahead.retain(|pair| !names(pair));
-        match report.host.producer_missing {
-            Members::Unavailable => *carried = ahead,
-            Members::Known { used, .. } => {
-                for pair in ahead.into_iter().filter(|_| used > 0) {
-                    if !kept.contains(&pair) {
-                        kept.push(pair);
-                    }
-                }
-            }
-        }
-        for list in [kept, carried] {
-            let excess = list.len().saturating_sub(MAX_ENTRIES);
-            list.drain(..excess);
-        }
-    }
-
-    /// UNREPORTED-KEPT: the shards and volumes of `host`'s readings.
-    pub(crate) fn unreported(&self, host: Host) -> &[(Shard, VolumeId)] {
-        self.hosts.get(&host).map_or(&[], |seen| &seen.unreported)
-    }
-
-    /// UNREPORTED-KEPT: keeps each reading whose host, shard and volume `attached` admits and ends the rest: the
-    /// caller passes whether the host holds a live attach of the volume as the shard's records of the tick show it.
-    pub(crate) fn release(&mut self, attached: impl Fn(Host, Shard, VolumeId) -> bool) {
-        for (host, seen) in &mut self.hosts {
-            seen.unreported
-                .retain(|&(shard, volume)| attached(*host, shard, volume));
         }
     }
 

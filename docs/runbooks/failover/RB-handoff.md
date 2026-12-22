@@ -38,11 +38,8 @@
   The planner counts the former owner for that role from its first accepted report whose entry for the volume
   reads no standing serving machine, `entries.serving` `withdrawn` or `closed` or no serving state (DEPOSED-WAITS
   in `failover/zone_loop/plan.rs`). The owner withdraws in the turn of its transfer write, so the report it
-  seals behind that turn reads `withdrawn` or `closed`, or holds no entry of the shard once its process has
-  ended. The planner counts the former owner on each of the three: its agent has synced the record that names
-  the new owner, so the report counts no missing producer (`producer.missing`), and the loop keeps no
-  reading of it (UNREPORTED-KEPT in `failover/zone_loop/evidence.rs`). On a tick that still holds an earlier
-  report, the planner reserves another host that passes its filters, and with no such host the shard row reads
+  seals behind that turn reads `withdrawn` or `closed`. On a tick that still holds an earlier report, the
+  planner reserves another host that passes its filters, and with no such host the shard row reads
   `NoCandidate` with `NoEligibleHost` until the later report arrives.
 - A shard whose record states single reach (`Reach::Instance` or `Reach::Attached`) names no standby, since its
   record decodes only without one: it is retained by the volume-loss decision, given no standby need by

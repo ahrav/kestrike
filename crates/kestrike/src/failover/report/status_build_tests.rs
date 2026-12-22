@@ -81,7 +81,6 @@ fn host_view(number: u64, verdict: HostEvidence, report: Option<HostReport>) -> 
         verdict,
         answered: true,
         report: report.map(std::sync::Arc::new),
-        unreported: Vec::new(),
         down: verdict == HostEvidence::Lost,
     }
 }
