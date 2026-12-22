@@ -44,13 +44,8 @@ type Failed = (&'static str, io::Error);
 ///
 /// # Errors
 ///
-/// Each sentence writes `path` as given by [`Text::repr`]. In order, `write_receipt` returns
-/// [`Refusal::refused`] with ``--output <path> holds a `..` step; name the path without one`` for a
-/// path with a `..` component; `--output <path> lies in <parent>, a symbolic link` for a parent that is
-/// a symbolic link, a dangling one included; and `--output <path> names an existing entry that is not a
-/// regular file` for an entry at the path that is no regular file. The second check passes an absent
-/// parent, a parent below a file, a parent whose lookup meets a link loop, and a parent that holds a
-/// NUL byte.
+/// `write_receipt` returns the refusals and the faults of [`receipt_place`] ahead of the sibling's
+/// create.
 ///
 /// `write_receipt` returns [`Refusal::fault`] for any other failure, with `--output <path> is not
 /// written: <step>: <error>`. `<error>` is the system's text where the failed call returns an error
@@ -65,6 +60,32 @@ type Failed = (&'static str, io::Error);
 /// creating the sibling, `write_receipt` attempts to remove it; if the removal fails, the sentence ends
 /// in `; the sibling <sibling> is not removed: <error>`.
 pub fn write_receipt(path: &Path, text: &str) -> Result<(), Refusal> {
+    let target_bytes = receipt_place(path)?;
+    let target = Path::new(OsStr::from_bytes(&target_bytes));
+    staged(path, target, text, fits, File::sync_all, |from, to| {
+        fs::rename(from, to)
+    })
+}
+
+/// `receipt_place` makes the three checks of `path` that [`write_receipt`] makes ahead of the
+/// sibling's create, and returns the pure POSIX form of `path`, the place that function writes. It
+/// creates and changes nothing, so a caller whose run is long asks it ahead of the run and learns
+/// then of a path the write would refuse.
+///
+/// # Errors
+///
+/// Each sentence writes `path` as given by [`Text::repr`]. In order, `receipt_place` returns
+/// [`Refusal::refused`] with ``--output <path> holds a `..` step; name the path without one`` for a
+/// path with a `..` component; `--output <path> lies in <parent>, a symbolic link` for a parent that is
+/// a symbolic link, a dangling one included; and `--output <path> names an existing entry that is not a
+/// regular file` for an entry at the path that is no regular file. The second check passes an absent
+/// parent, a parent below a file, a parent whose lookup meets a link loop, and a parent that holds a
+/// NUL byte.
+///
+/// `receipt_place` returns [`Refusal::fault`] with `--output <path> is not written: <step>: <error>`
+/// where the status of the path's directory or of the entry at the path cannot be read, `<step>` and
+/// `<error>` as [`write_receipt`] states them.
+pub fn receipt_place(path: &Path) -> Result<Vec<u8>, Refusal> {
     let bytes = path.as_os_str().as_bytes();
     // A successful lookup of a parent that ends in `..` finds a directory and misses a link crossed on
     // the way to it, so the `..` refusal precedes every lookup.
@@ -108,9 +129,7 @@ pub fn write_receipt(path: &Path, text: &str) -> Result<(), Refusal> {
             return Err(Refusal::fault(faulted(path, ("the entry's status", error))));
         }
     }
-    staged(path, target, text, fits, File::sync_all, |from, to| {
-        fs::rename(from, to)
-    })
+    Ok(target_bytes)
 }
 
 fn repr(path: &Path) -> String {

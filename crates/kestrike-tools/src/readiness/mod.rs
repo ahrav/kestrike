@@ -630,7 +630,12 @@
 //! the inputs file, a pinned file, a file `judge` read for
 //! an inputs entry or a package, comparison or sizing file the acceptance inputs file names, or
 //! that lies inside a lane tree either file names. `judge` also refuses any other `--output` at
-//! which an entry exists when its check runs ahead of the write.
+//! which an entry exists when its check runs ahead of the write. `judge` makes both refusals, and
+//! the three the writer makes of a path ([`crate::hit_gate::receipt_place`]: a `..` step, a
+//! directory that is a symbolic link, an entry that is no regular file), twice: ahead of the
+//! judgment, over the record, the inputs file and the pinned files, before it starts a child or reads
+//! evidence, so an output that stands from an earlier run or holds a `..` step costs no judgment;
+//! and ahead of the write, over each file the judgment read as well.
 //! [`crate::hit_gate::write_receipt`] reads the path again ahead of its write and refuses an entry
 //! there that is no regular file; its rename replaces a regular file another writer makes there
 //! after `judge`'s check, and a rename onto a directory is a fault. The operator keeps other

@@ -365,9 +365,13 @@ fn digests(owning: &Object) -> Digests {
     }
 }
 
-/// `judged` runs `judge` in eight steps: the owning map, the record, the committed context, the
-/// inputs file with the judges, the checkout's revision, [`rd::judge`], the receipt's text and exit,
-/// and the write to `--output` where that path is neither empty nor `--`.
+/// `judged` runs `judge` in nine steps: the owning map, the record, the committed context, the
+/// inputs file with the judges, the checkout's revision, the admission of `--output` where that path
+/// is neither empty nor `--`, [`rd::judge`], the receipt's text and exit, and the write to that
+/// path. The admission is [`admitted`] over the record and the inputs file, so an output that names
+/// one of them, a pinned file or an entry that stands, and one the writer refuses by its path, is
+/// refused before the judgment starts a child or reads evidence; the write asks [`admitted`] again
+/// behind the judgment, over what it opened.
 fn judged(
     values: &Values,
     record: &Path,
@@ -436,6 +440,13 @@ fn judged(
         &registry,
     );
     revised(&inputs, root, &environ)?;
+    let output = values
+        .get("--output")
+        .filter(|output| !output.is_empty() && *output != "--");
+    let named = [record.to_path_buf(), inputs_path];
+    if let Some(output) = output {
+        admitted(output, judges.adapters(), &named)?;
+    }
     let judge_sha256 = own_digest(TOOL);
     let mut again = || Ok(owning_map());
     let mut caller = Caller {
@@ -458,13 +469,9 @@ fn judged(
     )?);
     let text = rendered(&receipt)?;
     let exit = ready_exit(&receipt)?;
-    let Some(output) = values
-        .get("--output")
-        .filter(|output| !output.is_empty() && *output != "--")
-    else {
+    let Some(output) = output else {
         return Ok((text, exit));
     };
-    let named = [record.to_path_buf(), inputs_path];
     published(output, judges.adapters(), &named, &text)?;
     Ok((String::new(), exit))
 }
@@ -477,16 +484,12 @@ fn document(path: &Path, what: &str, limit: Option<u64>) -> Result<(Value, Text)
     Ok((parsed, Text::from(hexdigest(&data))))
 }
 
-/// `published` writes `text` at `output` behind [`guard_output`] over `named` and the test for an
-/// existing entry at the path's pure POSIX form, the path [`hit_gate::write_receipt`] writes. A path
-/// with a `..` component goes directly from [`guard_output`] to [`hit_gate::write_receipt`], which
-/// refuses the path.
-fn published(
-    output: &OsStr,
-    adapters: &Adapters<'_>,
-    named: &[PathBuf],
-    text: &str,
-) -> Result<(), Refusal> {
+/// `admitted` passes `output` as the place of a receipt behind three checks, in this order:
+/// [`guard_output`] over `named` and what `adapters` has opened; the test for an existing entry at
+/// the path's pure POSIX form, the path [`hit_gate::write_receipt`] writes; and the writer's own
+/// checks of the path, [`hit_gate::receipt_place`]. A path with a `..` component passes the second
+/// check, and the third refuses it.
+fn admitted(output: &OsStr, adapters: &Adapters<'_>, named: &[PathBuf]) -> Result<(), Refusal> {
     let given = Text::from_os(output);
     guard_output(&given, adapters, named)?;
     // `guard_output` reads the path as given, so a path ending in `/` or `/.` passes it over a
@@ -500,6 +503,17 @@ fn published(
             " names an existing entry: the judge creates its receipt and replaces no file"
         )));
     }
+    hit_gate::receipt_place(Path::new(output)).map(drop)
+}
+
+/// `published` writes `text` at `output` behind [`admitted`] over `named`.
+fn published(
+    output: &OsStr,
+    adapters: &Adapters<'_>,
+    named: &[PathBuf],
+    text: &str,
+) -> Result<(), Refusal> {
+    admitted(output, adapters, named)?;
     hit_gate::write_receipt(Path::new(output), text)
 }
 

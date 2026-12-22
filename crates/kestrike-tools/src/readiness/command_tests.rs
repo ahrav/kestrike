@@ -2993,6 +2993,35 @@ fn an_output_below_a_link_is_refused_by_the_writer_with_the_link_s_name() {
     assert!(Path::new(&new).is_file());
 }
 
+/// `judge` refuses an `--output` at which an entry stands, and one with a `..` step, ahead of the
+/// judgment. The inputs hold a key outside the inputs' keys, which the judgment refuses by its rule
+/// of the keys: with a free name at the output that rule answers; with a `..` step in the path, and
+/// with an entry at it, the refusal names the output, behind no rule of the judgment, and the entry
+/// keeps its bytes.
+#[test]
+fn judge_refuses_an_output_it_cannot_write_ahead_of_the_judgment() {
+    let mut judging = judging(Rows::Agree);
+    let case = Case::new();
+    let mut inputs = Object::new();
+    inputs.insert("revision", text_value(&judging.head));
+    inputs.insert("lane", Value::Array(Vec::new()));
+    let inputs = case.file("inputs.json", &Value::Object(inputs));
+    let output = case.path("receipt.json");
+    let args = ["judge", "--inputs", &inputs, "--output", &output];
+    let keys = "malformed inputs file: keys within {'acceptance', 'date', 'exceptions', 'fis', \
+                'gamedays', 'hit_gate', 'lanes', 'reviews', 'revision', 'runbooks'}";
+    assert_eq!(judging.judge(&args), (2, String::new(), refusal(keys)));
+    fs::create_dir(case.path("sub")).expect("the directory is made");
+    let stepped = case.path("sub/../receipt.json");
+    let step = format!("--output '{stepped}' holds a `..` step; name the path without one");
+    let ran = judging.judge(&["judge", "--inputs", &inputs, "--output", &stepped]);
+    assert_eq!(ran, (2, String::new(), refusal(&step)));
+    let earlier = b"an earlier receipt\n";
+    written(Path::new(&output), earlier);
+    assert_eq!(judging.judge(&args), (2, String::new(), existing(&output)));
+    assert_eq!(fs::read(&output).expect("the entry reads"), earlier);
+}
+
 /// `judge` accepts an inputs file one byte longer than [`RECORD_LIMIT`] and gives the digest of
 /// those bytes as the receipt's `inputs_sha256`. `judge` refuses the same file as `--record`
 /// because its length exceeds [`RECORD_LIMIT`].
@@ -3363,8 +3392,9 @@ fn a_report_whose_text_finds_no_room_is_refused_with_an_empty_sentence() {
 /// The receipt names the acceptance inputs' path in each item that reads it and writes each `é`
 /// (U+00E9) as the six-byte escape `\u00e9`, so a path of 180,000 of them gives a receipt longer
 /// than the limit from an inputs file under it, where the same 360,000 bytes in ASCII give a
-/// receipt that fits. A refused `judge` leaves the output directory unchanged, and a file at
-/// `--output` keeps its bytes.
+/// receipt that fits. A `judge` refused for its receipt's length leaves the output directory
+/// unchanged. A file at `--output` is refused ahead of the judgment, so under either limit the
+/// refusal names the entry that stands, and the file keeps its bytes.
 #[test]
 fn a_receipt_whose_text_finds_no_room_is_refused_and_no_receipt_is_written_or_replaced() {
     let limit = crate::hit_gate::test_support::UNFIT_LIMIT;
@@ -3415,19 +3445,20 @@ fn a_receipt_whose_text_finds_no_room_is_refused_and_no_receipt_is_written_or_re
         "{} bytes",
         narrow_receipt.len()
     );
-    assert_eq!(refused, (refusing.clone(), None));
+    assert_eq!(refused, (refusing, None));
     assert_eq!(
         unwritten, before,
         "the refused run leaves the directory as it was"
     );
-    assert_eq!(kept, (refusing, Some(STALE.to_vec())));
     assert_eq!(
         unreplaced, stale,
         "the refused run leaves the file as it was"
     );
-    let (code, out, err) = existing_entry.0;
-    assert_eq!((code, out.as_str()), (2, ""));
-    assert!(err.ends_with(&format!("{EXISTING}\n")), "{err}");
+    for ((code, out, err), bytes) in [kept, existing_entry] {
+        assert_eq!((code, out.as_str()), (2, ""));
+        assert!(err.ends_with(&format!("{EXISTING}\n")), "{err}");
+        assert_eq!(bytes, Some(STALE.to_vec()));
+    }
     assert_eq!(whole.0, done, "the limit lifted");
     let text = String::from_utf8(whole.1.expect("the receipt is written")).expect("UTF-8");
     assert!(
