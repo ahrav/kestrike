@@ -1336,7 +1336,12 @@ the starts of the judge's Python file at the commit and blob the document's head
 recorder's SHA-256 as `recorder`, its method as `method` and each mark of a recorded text under `marks`.
 The judge holds each batch's and each comparison arm's command to `cargo kani -p PACKAGE --lib --exact`
 and its harnesses, so the lane lists and runs the package's library target alone; the recorded rows ran
-the commands without `--lib`. The replay gives each recorded argument file, each refusal that states
+the commands without `--lib`. The judge's source rule (`check_surface` of
+`crates/kestrike-tools/src/kani/surface.rs`) holds the declared sources to that target: a `kani::` path
+in a declared source is refused where the source stands outside `crates/kestrike/src`, under its `bin`
+directory, at its `main.rs`, or at the `path` of a `[[bin]]`, `[[test]]`, `[[example]]` or `[[bench]]`
+table of the package's manifest. The rule judges a source by its path and that manifest, and reads no
+module tree: a file under `src` that no module of the library declares passes it. The replay gives each recorded argument file, each refusal that states
 such a command or quotes its first words, and each SHA-256 a blob holds of a changed blob of no mark,
 the word `--lib` behind the package, and a row that reads such a blob takes stated difference 16.
 The made checkout's `scripts/tool.sh` starts the binary that the launcher built on the crate's own

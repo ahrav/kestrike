@@ -478,10 +478,13 @@ fn kani_dependency<'i>(parsed: &DeTable<'i>) -> Option<String> {
 /// [`INCLUDED`]: the check and the committed list name that one file, and a further source that a
 /// build takes from outside them stands in neither until it is named there.
 ///
+/// The lane lists and runs the harnesses of the package's library target alone, so the check
+/// rejects a `kani::` path in a declared source that [`in_library`] places outside that target.
+///
 /// # Errors
 ///
 /// `check_surface` returns a tool failure for the first violation. It also returns an error if
-/// listing sources or reading a `.rs` file fails.
+/// listing sources or reading a `.rs` file or the package's manifest fails.
 pub fn check_surface(top: &Path, expected: &Declaration) -> Result<(), Error> {
     check_surface_in(top, expected, &std::env::vars_os().collect())
 }
@@ -497,6 +500,7 @@ pub(crate) fn check_surface_in(
         .filter_map(Text::to_os)
         .map(|name| top.join(name))
         .collect();
+    let roots: std::cell::OnceCell<Vec<PathBuf>> = std::cell::OnceCell::new();
     for path in build_sources(top, environ)? {
         let path = top.join(path);
         if path.extension().is_none_or(|extension| extension != "rs") {
@@ -531,9 +535,78 @@ pub(crate) fn check_surface_in(
             )));
         }
         let text = code_text(&raw, relative).map_err(|error| tool_failure(error.to_string()))?;
-        check_spellings(&source, &text, declared.contains(&path))?;
+        let library = || match roots.get() {
+            Some(roots) => Ok(in_library(relative, roots)),
+            None => {
+                let read = target_roots(top)?;
+                Ok(in_library(relative, roots.get_or_init(|| read)))
+            }
+        };
+        check_spellings(&source, &text, declared.contains(&path), &library)?;
     }
     Ok(())
+}
+
+/// `target_roots` returns the root file of each binary, test, example and bench target that the
+/// manifest of the package names by `path`, relative to `top` and with each `.` and `..` folded.
+///
+/// # Errors
+///
+/// A read error yields [`Error::Os`]. Invalid UTF-8 and text that does not parse as TOML are tool
+/// failures.
+fn target_roots(top: &Path) -> Result<Vec<PathBuf>, Error> {
+    let name = MANIFESTS[1];
+    let text = utf8_text(&top.join(name)).map_err(unreadable)?;
+    on_stack(|| {
+        let document = DeTable::parse(&text)
+            .map_err(|error| tool_failure(format!("{name} does not parse: {}", error.message())))?;
+        let mut roots = Vec::new();
+        for kind in ["bin", "test", "example", "bench"] {
+            let Some(DeValue::Array(targets)) = document.get_ref().get(kind).map(Spanned::get_ref)
+            else {
+                continue;
+            };
+            for target in targets {
+                if let DeValue::Table(target) = target.get_ref()
+                    && let Some(DeValue::String(path)) = target.get("path").map(Spanned::get_ref)
+                {
+                    roots.push(folded(&Path::new(COMPILED[0]).join(path.as_ref())));
+                }
+            }
+        }
+        Ok(roots)
+    })
+    .map_err(Error::Os)?
+}
+
+/// `folded` returns `path` with each `.` component dropped and each `..` component taken with the
+/// component before it.
+fn folded(path: &Path) -> PathBuf {
+    let mut folded = PathBuf::new();
+    for component in path.components() {
+        match component {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                folded.pop();
+            }
+            other => folded.push(other),
+        }
+    }
+    folded
+}
+
+/// `in_library` is true for a source of the package's library target, judged by its path
+/// `relative` to the checkout's top: a file under the package's `src` directory that stands
+/// outside `src/bin`, is not `src/main.rs` and is none of `roots`, the root files of the
+/// package's other targets. The library's module tree and the test targets that include it
+/// share every other file under `src`.
+fn in_library(relative: &Path, roots: &[PathBuf]) -> bool {
+    let source = Path::new(COMPILED[0]).join("src");
+    let relative = folded(relative);
+    relative.starts_with(&source)
+        && !relative.starts_with(source.join("bin"))
+        && relative != source.join("main.rs")
+        && !roots.contains(&relative)
 }
 /// `glued` is true where a raw string opens at `begin`, an `r` before `#*"`, directly after a quote,
 /// a `#` or a character outside ASCII, alone or behind a `b` or `c` prefix.
@@ -571,8 +644,14 @@ fn word_start<'h>(regex: &Regex, text: &'h str, mut at: usize) -> Option<Capture
 }
 
 /// `check_spellings` reads the comment-blanked `text` of `source`; `declared` is whether the
-/// declaration names the source.
-fn check_spellings(source: &Text, text: &str, declared: bool) -> Result<(), Error> {
+/// declaration names the source, and `library` answers whether the source is the library
+/// target's. `check_spellings` calls `library` for a declared source that holds a `kani::` path.
+fn check_spellings(
+    source: &Text,
+    text: &str,
+    declared: bool,
+    library: &dyn Fn() -> Result<bool, Error>,
+) -> Result<(), Error> {
     let at = |found: &Captures<'_>| located(source, text, found.get_match().start());
     if let Some(tool) = captures_bounded(&KANITOOL, text, 0) {
         return Err(tool_failure(format!(
@@ -600,6 +679,13 @@ fn check_spellings(source: &Text, text: &str, declared: bool) -> Result<(), Erro
         if !declared {
             return Err(tool_failure(format!(
                 "{} uses kani:: outside the declared sources",
+                at(&path)
+            )));
+        }
+        if !library()? {
+            return Err(tool_failure(format!(
+                "{} uses kani:: outside the sources of the library target, the one target whose \
+                 harnesses the lane lists and runs",
                 at(&path)
             )));
         }

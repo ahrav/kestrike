@@ -73,15 +73,23 @@ fn git(top: &Path, args: &[&str]) {
 }
 
 fn manifests(workspace: &str) -> Top {
+    packaged(workspace, PACKAGE)
+}
+
+fn packaged(workspace: &str, package: &str) -> Top {
     let top = scratch();
     put(&top, "Cargo.toml", workspace.as_bytes());
-    put(&top, "crates/kestrike/Cargo.toml", PACKAGE.as_bytes());
+    put(&top, "crates/kestrike/Cargo.toml", package.as_bytes());
     put(&top, "crates/spdk-sys/Cargo.toml", PACKAGE.as_bytes());
     top
 }
 
 fn checkout(files: &[(&str, &str)]) -> Top {
-    let top = manifests(PACKAGE);
+    checkout_of(PACKAGE, files)
+}
+
+fn checkout_of(package: &str, files: &[(&str, &str)]) -> Top {
+    let top = packaged(PACKAGE, package);
     // The listing the check reads is whole only with the file it takes from outside the packages.
     let outside = crate::kani::INCLUDED[0];
     if files.iter().all(|(name, _)| *name != outside) {
@@ -386,6 +394,80 @@ fn a_kani_path_refuses_outside_the_declared_sources() {
     assert!(surface(text, &["crates/kestrike/./src//lib.rs"]).is_ok());
     assert!(surface("fn g() { xkani::any(); }\n", &[]).is_ok());
     assert!(surface("fn g() { x\u{b2}kani::any(); }\n", &[]).is_ok());
+}
+
+/// `cargo kani --lib` lists and runs the harnesses of the library target alone. A declared source
+/// that holds a harness is refused where it is a binary's source under `src/bin`, `src/main.rs`,
+/// the root that the manifest names for a binary or a test target, a test under `tests` or a file
+/// of the other package. A file of the module tree under `src` passes, and so does a declared
+/// source of another target that names `kani` in no path.
+#[test]
+fn a_harness_in_a_declared_source_outside_the_library_target_refuses() {
+    let package = concat!(
+        "[package]\nname = \"x\"\n\n",
+        "[[bin]]\nname = \"tool\"\npath = \"src/./tool.rs\"\n\n",
+        "[[test]]\nname = \"unit\"\npath = \"src/roots/../unit.rs\"\n",
+    );
+    let harness = "fn f() {}\n#[kani::proof]\nfn holds() {}\n";
+    let outside = [
+        "crates/kestrike/src/bin/measure.rs",
+        "crates/kestrike/src/bin/measure/main.rs",
+        "crates/kestrike/src/main.rs",
+        "crates/kestrike/src/tool.rs",
+        "crates/kestrike/src/unit.rs",
+        "crates/kestrike/tests/cli.rs",
+        "crates/spdk-sys/src/lib.rs",
+    ];
+    for source in outside {
+        let top = checkout_of(package, &[(source, harness)]);
+        assert_eq!(
+            refused(check_surface_in(
+                &top,
+                &declared(&[source], &[]),
+                &isolated()
+            )),
+            format!(
+                "{source}:2 uses kani:: outside the sources of the library target, the one \
+                 target whose harnesses the lane lists and runs"
+            )
+        );
+        assert_eq!(
+            refused(check_surface_in(&top, &declared(&[], &[]), &isolated())),
+            format!("{source}:2 uses kani:: outside the declared sources")
+        );
+        let plain = checkout_of(package, &[(source, "fn kani() {}\n")]);
+        assert!(check_surface_in(&plain, &declared(&[source], &[]), &isolated()).is_ok());
+    }
+    for source in [
+        SOURCE,
+        "crates/kestrike/src/net/owner.rs",
+        "crates/kestrike/src/binary.rs",
+        "crates/kestrike/src/roots/unit.rs",
+    ] {
+        let top = checkout_of(package, &[(source, harness)]);
+        let held = check_surface_in(&top, &declared(&[source], &[]), &isolated());
+        assert!(held.is_ok(), "{source}: {held:?}");
+    }
+}
+
+/// The check reads the package's manifest for the roots of its other targets only where a
+/// declared source under `src` holds a `kani::` path: such a source with a manifest that does not
+/// parse is a tool failure, and the same manifest under a source with no such path passes.
+#[test]
+fn a_manifest_that_does_not_parse_refuses_a_declared_source_with_a_kani_path() {
+    let package = "[package]\nname = \"x\"\n[[bin]\n";
+    let top = checkout_of(package, &[(SOURCE, "#[kani::proof]\nfn holds() {}\n")]);
+    let refusal = refused(check_surface_in(
+        &top,
+        &declared(&[SOURCE], &[]),
+        &isolated(),
+    ));
+    assert!(
+        refusal.starts_with("crates/kestrike/Cargo.toml does not parse: "),
+        "{refusal}"
+    );
+    let top = checkout_of(package, &[(SOURCE, "fn kani() {}\n")]);
+    assert!(check_surface_in(&top, &declared(&[SOURCE], &[]), &isolated()).is_ok());
 }
 
 #[test]
