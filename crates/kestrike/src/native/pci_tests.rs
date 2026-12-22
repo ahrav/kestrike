@@ -164,6 +164,7 @@ fn an_all_zero_read_back_proves_no_stop() {
 const BDF: &str = "0000:00:06.0";
 
 /// The scratch host of the dataplane's cases, in a directory of the test user's own under the crate's checked scratch base. Its `sys` also shows the function at [`BDF`] as two ordinary files: a `config` whose command register holds memory decoding, bus-master enable and interrupt disable and whose capability list advertises function-level reset, and a write-only `reset`.
+/// This `Scratch` stays apart from the tools crate's checked helper: that helper is a module of the tools crate's test executable, which this crate's library tests cannot take, and this type holds the dataplane cases' host, whose directory stands under this crate's own checked scratch base.
 struct Scratch {
     host: Host,
 }
