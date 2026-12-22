@@ -1769,6 +1769,15 @@ impl VolumeRecord {
         (marked && self.pinned(host, seq).is_some()).then_some((seq, entry.instance?))
     }
 
+    /// TAKEOVER-FENCE: `held` qualifies for preemption when `held.attach` identifies the live attach for `held.host`
+    /// or the `Ended` entry returned by `deposed(held.host)`.
+    pub(crate) fn preemptable(&self, held: &RecordedPair) -> bool {
+        let live = self.live(held.host) == Some(held.attach);
+        live || self
+            .deposed(held.host)
+            .is_some_and(|(seq, _)| seq == held.attach)
+    }
+
     /// `has_attach_event` returns true while the record retains an event of `host` whose kind satisfies
     /// `attachment()`, so it stays true after a detach or force-detach.
     pub fn has_attach_event(&self, host: Host) -> bool {
