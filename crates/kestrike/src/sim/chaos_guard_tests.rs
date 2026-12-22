@@ -6,10 +6,12 @@
 //! the module by glob. The two reversed copies of the catalog's mark, which
 //! the binary scans search with, reverse to the mark.
 //!
-//! The attempt guard reads the crate's non-test source, the files a build
-//! without `test` compiles less the items such a build leaves out, for
-//! nonblocking attempts: mentions of `try_lock`, `compare_exchange`,
-//! `compare_exchange_weak` and `try_recv`, whether a call, a path or name
+//! The attempt guard reads the crate's product source for nonblocking
+//! attempts. The product source holds the files that a build with `test`
+//! off and the `measure` feature off compiles, restricted to the items
+//! that build keeps. An attempt is a mention of `try_lock`,
+//! `compare_exchange`, `compare_exchange_weak` or `try_recv`, whether a
+//! call, a path or name
 //! passed as a value, or a name handed to a macro. Each function that
 //! holds one is named by a catalog row or by a row of the declined table,
 //! each row of that table names a function that holds an attempt of its
@@ -546,8 +548,8 @@ pub(crate) fn item_end(source: &str, tokens: &[&str], from: usize) -> (usize, bo
     (tokens.len(), angle > 0)
 }
 
-/// The token ranges of `tokens`, slices of `source`, that a build without
-/// `test` leaves out: each item or statement under an outer `cfg`
+/// The token ranges of `tokens`, slices of `source`, that a build with
+/// `test` off and the `measure` feature off treats as inactive: each item or statement under an outer `cfg`
 /// attribute whose predicate [`excludes_non_test`], from its first
 /// attribute to its end; and the count of those ranges that [`item_end`]
 /// flags.
@@ -682,8 +684,8 @@ fn parent(file: &str) -> &str {
     file.rsplit_once('/').map_or("", |(dir, _)| dir)
 }
 
-/// One file of the crate's non-test source and the token ranges of it
-/// that a build without `test` leaves out.
+/// One file of the crate's product source and its token ranges
+/// that a build with `test` off and the `measure` feature off treats as inactive.
 struct Compiled<'a> {
     file: &'a str,
     source: &'a str,
@@ -855,7 +857,8 @@ fn roots<'a>(sources: &BTreeMap<&'a str, &str>, manifest: &str) -> (Vec<&'a str>
     (out, found)
 }
 
-/// The files of `files` that a build without `test` compiles, walked from
+/// The files of `files` that a build with `test` off and the `measure`
+/// feature off compiles, walked from
 /// the roots that `manifest`, the crate's `Cargo.toml`, gives
 /// ([`roots`]), and the walk's findings: a name two files share, a target
 /// path outside `files`, a declaration that resolves to no file or that

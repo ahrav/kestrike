@@ -1323,7 +1323,9 @@ clean checkout at `HEAD` and checks the archive's commit and flags.
 
 The register's limits: "reached" means the named run constructed the
 variant at a construction site of the crate's non-test build, and branches
-that end in one outcome count as one. A `reached` row's count sums the
+that end in one outcome count as one. The tool reads that build with the
+feature `measure` off as well, so an item that only `test` or that feature
+compiles, the measurement cell among them, holds no listed site. A `reached` row's count sums the
 sites the tool can count, so it is a lower bound when another of the row's
 sites is a function value or a closure that no counted `?` ends, as for
 `net::namespace::Refusal::Pressure`, whose tail `map_err` in
