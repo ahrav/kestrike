@@ -123,6 +123,12 @@ fn corpus() -> &'static syntax::Corpus {
     &CORPUS
 }
 
+/// The scan of [`corpus`], made once for the cases that read it.
+fn scanned() -> &'static syntax::Report {
+    static SCAN: std::sync::LazyLock<syntax::Report> = std::sync::LazyLock::new(|| corpus().scan());
+    &SCAN
+}
+
 /// Every violation a non-test source can raise resolves to texts, and
 /// those texts are exactly the catalog's, and every forwarding entry
 /// names a site. The scan reaches every producer
@@ -131,7 +137,7 @@ fn corpus() -> &'static syntax::Corpus {
 /// finds nothing cannot pass.
 #[test]
 fn every_violation_rule_producer_is_cataloged() {
-    let scan = corpus().scan();
+    let scan = scanned();
     assert!(scan.failures.is_empty(), "{:#?}", scan.failures);
     assert_eq!(
         scan.forwarded.len(),
@@ -1745,18 +1751,18 @@ fn an_omitted_rule_fails_the_catalog() {
             .any(|line| line == "raised but not cataloged: \"a rule no catalog holds\""),
         "{found:?}"
     );
-    let full = corpus().scan().rules;
+    let full = &scanned().rules;
     let omitted = "a lost fragment's source was released before its receipt";
     let mut short = catalog.clone();
     assert!(short.remove(omitted));
     assert_eq!(
-        differences(&full, &short),
+        differences(full, &short),
         [format!("raised but not cataloged: {omitted:?}")]
     );
     let mut extra = catalog.clone();
     extra.insert("a rule no producer raises".to_owned());
     assert_eq!(
-        differences(&full, &extra),
+        differences(full, &extra),
         ["cataloged but never raised: \"a rule no producer raises\"".to_owned()]
     );
 }

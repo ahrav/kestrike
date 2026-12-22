@@ -48,11 +48,11 @@ impl Corpus {
             .map(|(path, _)| path.as_str())
             .filter(|path| sources::excluded(path))
             .collect();
-        let mut files: Vec<_> = input
+        let kept: Vec<&(String, String)> = input
             .iter()
             .filter(|(path, _)| !omitted.contains(path.as_str()))
-            .map(|(path, text)| index::parse(path, text))
             .collect();
+        let mut files = parsed(&kept);
         let possible = files
             .iter()
             .map(|file| (file.path.as_str(), &file.possible_modules))
@@ -1914,6 +1914,40 @@ impl<'a> Solver<'a> {
             }
         }
     }
+}
+
+/// Sources one thread parses at least, so a fixture's few sources are parsed on the calling thread.
+const SHARE_MIN: usize = 16;
+
+/// The index of each source of `sources`, in the sources' order. [`index::parse`] reads its one source and
+/// nothing else, and a [`File`] holds no syntax tree, so sources past one share of [`SHARE_MIN`] are parsed
+/// in equal shares on as many threads as the host gives the process, and each share's files leave their
+/// thread.
+fn parsed(sources: &[&(String, String)]) -> Vec<File> {
+    let parse = |share: &[&(String, String)]| -> Vec<File> {
+        let files = share.iter().map(|(path, text)| index::parse(path, text));
+        files.collect()
+    };
+    let threads = std::thread::available_parallelism().map_or(1, usize::from);
+    let shares = sources.chunks(sources.len().div_ceil(threads).max(SHARE_MIN));
+    if shares.len() < 2 {
+        return parse(sources);
+    }
+    let mut files = Vec::with_capacity(sources.len());
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the scan reads source text outside simulation, and a file's index is a function of its path and text alone"
+    )]
+    std::thread::scope(|scope| {
+        let running: Vec<_> = shares
+            .map(|share| scope.spawn(move || parse(share)))
+            .collect();
+        for share in running {
+            let parsed = share.join();
+            files.extend(parsed.unwrap_or_else(|panic| std::panic::resume_unwind(panic)));
+        }
+    });
+    files
 }
 
 /// Whether the module prefix of `path`, read from `group`, can name
