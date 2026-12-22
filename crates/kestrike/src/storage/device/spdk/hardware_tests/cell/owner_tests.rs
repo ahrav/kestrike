@@ -5127,7 +5127,11 @@ fn a_failed_get_reads_mismatched_behind_other_bytes_or_bytes_past_its_class_and_
         metadata,
         body: handed - metadata,
     };
-    let classes = [classes[0], classes[1], first];
+    let under_first = Class {
+        metadata,
+        body: handed - metadata - 1,
+    };
+    let classes = [classes[0], classes[1], first, under_first];
     assert!(
         classes[0].staged() < handed,
         "the first chunk passes the short class"
@@ -5135,6 +5139,11 @@ fn a_failed_get_reads_mismatched_behind_other_bytes_or_bytes_past_its_class_and_
     assert!(
         first.staged() == handed && handed < metadata + body,
         "the first chunk fills the third class, and the record passes it"
+    );
+    assert_eq!(
+        under_first.staged() + 1,
+        handed,
+        "the first chunk passes the fourth class by one byte"
     );
     let under = |class: usize| Request {
         class,
@@ -5145,6 +5154,7 @@ fn a_failed_get_reads_mismatched_behind_other_bytes_or_bytes_past_its_class_and_
         (SEED, under(1), Outcome::Error),
         (SEED, under(0), Outcome::Mismatched),
         (SEED, under(2), Outcome::Error),
+        (SEED, under(3), Outcome::Mismatched),
     ];
     for (seed, get, outcome) in rows {
         let mut ops = Local::new(&mut rig, &mut tenure, seed, &classes).unwrap();
@@ -5172,13 +5182,14 @@ fn a_failed_get_reads_mismatched_behind_other_bytes_or_bytes_past_its_class_and_
     assert_eq!(
         hit,
         [Outcome::Hit],
-        "the record stands behind the four failed gets"
+        "the record stands behind the five failed gets"
     );
     stop(&mut rig, tenure).unwrap();
 }
 
 #[test]
-fn a_get_under_a_class_whose_two_lengths_sum_past_usize_reads_mismatched_and_keeps_no_bytes() {
+fn a_get_under_a_class_whose_two_lengths_sum_past_usize_is_judged_against_usize_max() {
+    use crate::storage::device::sim::{Fault, Stage};
     let scratch = Scratch::new();
     let arena = shape().arena(TestPlatform::heap(4096));
     let mut rig = Sim::new(&arena, shape().bytes);
@@ -5187,6 +5198,7 @@ fn a_get_under_a_class_whose_two_lengths_sum_past_usize_reads_mismatched_and_kee
     let fill = [request(Op::Fill, 1)];
     let acked = drive(&mut rig, scratch.path(), &mut tenure, &fill);
     assert_eq!(acked, [Outcome::Acked]);
+    let control = rig.control().unwrap().clone();
     let classes = shape().classes;
     let vast = [Class {
         metadata: usize::MAX,
@@ -5200,8 +5212,23 @@ fn a_get_under_a_class_whose_two_lengths_sum_past_usize_reads_mismatched_and_kee
         ..request(Op::Get, 1)
     };
     assert_eq!(ops.start(0, get), None);
-    let judged = drained(&mut ops, || {});
-    assert_eq!(judged, [(0, Outcome::Mismatched)], "the judged read");
+    let first = control.ready(Stage::Execute);
+    assert_eq!(first.len(), 1, "the get's first command");
+    let mut later = 0;
+    let failed = drained(&mut ops, || {
+        for token in control.ready(Stage::Execute) {
+            if token != first[0] {
+                control.fault(token, Fault::Status(DeviceStatus::Kernel(-5)));
+                later += 1;
+            }
+        }
+    });
+    assert!(later > 0, "a command behind the first failed");
+    assert_eq!(
+        failed,
+        [(0, Outcome::Error)],
+        "the failed read's one chunk stands within usize::MAX bytes"
+    );
     ops.keep_hits = true;
     assert_eq!(ops.start(1, get), None);
     let kept = drained(&mut ops, || {});
