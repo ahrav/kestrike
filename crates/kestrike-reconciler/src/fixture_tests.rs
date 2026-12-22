@@ -327,3 +327,28 @@ fn a_label_and_a_name_of_more_than_one_path_component_are_refused() {
         scratch.path().display()
     );
 }
+
+/// The removal reaches the held directory's entries and leaves those of a directory that took the path. The
+/// case writes a file into a fixture's directory, moves the directory aside, makes a directory with a marker
+/// at its path and calls the removal, as a drop does whose read of the path came ahead of the move: the marker
+/// stands, and the moved directory's file is gone. A removal that names its entries by the fixture's path
+/// removes the marker and leaves the file.
+#[test]
+fn the_removal_goes_through_the_held_directory() {
+    let aside = Scratch::new("cleared-aside");
+    let scratch = Scratch::new("cleared");
+    let path = scratch.path().to_owned();
+    File::create_new(path.join("inside")).unwrap();
+    let moved = aside.path().join("held");
+    fs::rename(&path, &moved).unwrap();
+    let mut taken = Planted(Vec::new());
+    taken.plant(path.clone());
+    scratch.clear();
+    assert_eq!(
+        (path.join(MARKER).is_file(), moved.join("inside").exists()),
+        (true, false),
+        "left: whether the marker stands in the directory that took {}, and whether the held directory's \
+         file stands",
+        path.display()
+    );
+}

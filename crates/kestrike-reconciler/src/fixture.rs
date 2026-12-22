@@ -1,10 +1,16 @@
 //! Test fixtures: a scratch directory per test holding the committed fixture configuration, directory file and
 //! status key, with every `@DIR@` in them replaced by the scratch directory's path.
 //!
-//! A [`Scratch`] removes the directory its own call made and no other: `own_dir`, the main crate's allocator,
-//! makes it under a name no entry holds, the fixture holds it open from its creation, and the drop removes the
-//! tree at the path only where the directory there is the held one. While the fixture lives, the held
-//! directory keeps its inode, so no other directory has its device and inode numbers.
+//! A [`Scratch`] removes the entries of the directory its own call made and those of no other: `own_dir`, the
+//! main crate's allocator, makes the directory under a name no entry holds, the fixture holds it open from its
+//! creation, and the drop acts only where the directory at the path is the held one. It removes the held
+//! directory's entries through the handle, and then the directory at the path by a removal that takes an
+//! empty directory alone. While the fixture lives, the held directory keeps its inode, so no other directory
+//! has its device and inode numbers.
+//!
+//! The removal of the acquired directory is not atomic. Its last step names the path: it removes an empty
+//! directory that took the path behind the drop's read, and it cannot empty one that holds an entry. Where
+//! the handle's entries cannot be read through `/proc`, the drop removes no tree by name.
 //!
 //! The file reads `crate::scratch`, so a target that includes it by path includes the main crate's
 //! `scratch.rs` and `bind/local_fs.rs` at its root.
@@ -12,6 +18,7 @@
 use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::Write;
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 
@@ -131,14 +138,10 @@ impl Scratch {
 
 /// The drop reads the entry at the fixture's path again and acts by what it finds there:
 ///
-/// - the held directory, by its device and inode numbers: the standard library's removal removes it with the
-///   tree below it, and removes a link below it as a link;
+/// - the held directory, by its device and inode numbers: [`Scratch::clear`] removes its entries through the
+///   handle and then the directory itself;
 /// - another entry, a directory that replaced the held one among them, no entry, or a path or a handle that
 ///   cannot be read: the drop removes nothing.
-///
-/// The removal names the path once more, so a directory that takes the path behind the drop's read is removed
-/// in the held one's place. The removal enters a file system mounted inside the tree and removes its entries.
-/// A removal that fails is ignored, and what it did not remove stays.
 impl Drop for Scratch {
     fn drop(&mut self) {
         let stands = match (fs::symlink_metadata(&self.path), self.held.metadata()) {
@@ -148,7 +151,30 @@ impl Drop for Scratch {
             _ => false,
         };
         if stands {
-            let _ = fs::remove_dir_all(&self.path);
+            self.clear();
         }
+    }
+}
+
+impl Scratch {
+    /// Removes the held directory's entries and then the directory at the fixture's path where it is empty.
+    ///
+    /// Each entry is named through the handle, as `/proc/self/fd/<descriptor>/<entry>`, and removed with the
+    /// standard library's removal, which removes a link as a link. So the entries removed are the held
+    /// directory's, whatever the fixture's path names by then: a directory that took the path behind the
+    /// drop's read keeps its entries, and the last step, a removal of the path by name, takes it only where it
+    /// is empty. Where the entries cannot be read through `/proc`, none is removed, and no tree is removed by
+    /// name in their place. The removal enters a file system mounted inside the tree and removes its entries.
+    /// A removal that fails is ignored, and what it did not remove stays.
+    pub(crate) fn clear(&self) {
+        let through = PathBuf::from(format!("/proc/self/fd/{}", self.held.as_raw_fd()));
+        for entry in fs::read_dir(&through).into_iter().flatten().flatten() {
+            let path = entry.path();
+            let _ = match entry.file_type() {
+                Ok(kind) if kind.is_dir() => fs::remove_dir_all(&path),
+                _ => fs::remove_file(&path),
+            };
+        }
+        let _ = fs::remove_dir(&self.path);
     }
 }
