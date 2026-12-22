@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 23 |
+| Revision | 24 |
 | Status | DRAFT |
 | Outcome | A shard that needs only a standby keeps serving without one, in a named state. For a fresh need the loop counts the owner as lost; the need does not show whether the shard is served. The census admits each once the cap is raised or an entry is released by its recorded rule; no entry is evicted. A shard whose candidates fail another of the planner's checks then reads that blocker, which the full census had masked, and the procedure the Verification row names for that blocker takes it from there. A shard whose enrollment names no blocker shows its host-side blocker where it has one, which the full census had masked as well, and the procedure step 3's Deviation opens for that blocker takes it from there. A shard whose owner reads lost and that the raise leaves `Protected` with `QuorumUnreachable` goes by the procedure step 3's Deviation opens for that blocker. |
 | Applies to / excludes | A zone whose standby census lists `population_cap` shards; a configured cap below the zone's shard count; and a census that is full under a cap at or above the directory's shard count, where `cap_below` reads null because entries of shards the directory does not list hold places (step 3). Excludes a shard with a slot that cannot attach ([RB-attach-slots](RB-attach-slots.md)). |
@@ -282,7 +282,12 @@
   chain again from the file on disk ([the reconciler guide](../../agents/reconciler.md#commands)), so it admits a
   file the running loop refuses.
 - **Action:** set `population_cap` in the configuration file to the new value, or remove it so the service takes
-  the directory's shard count at its start; then `sudo systemctl restart kestrike-reconciler`. The service reads
+  the directory's shard count at its start. Immediately before restarting, read the evidence of
+  [RB-store-degraded step R1](RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore) for this unit.
+  If the read finds a hold, record that no restart followed, with the holding record; if it cannot tell whether
+  the unit is held, record that step R1's disposition of the unit is unknown, with each record read, and escalate
+  to `{escalation_owner}`. Run `sudo systemctl restart kestrike-reconciler` only if the read shows no record of
+  any run of step R1 still holds it. The service reads
   its configuration once, at its start ([the reconciler guide](../../agents/reconciler.md#configuration-file)).
   Whatever `cap_below` reads, the new value is at least the directory's shard count plus the entries of shards the
   directory does not list that the census keeps. The cap counts every entry, those among them (What the code
@@ -348,7 +353,10 @@
   [editing the directory file](README.md#editing-the-directory-file) for a refused file first. Where the document
   is older than the file's last modification, or reads another `directory_version` than the file's `version`, the
   next tick rereads the file: read the proof again on its document. The service exits 2 after the restart: the
-  value failed a check; restore the previous file and start. After the raise a row that reads `Enrolling` or
+  value failed a check. Immediately before each act, read the evidence of step R1 for this unit as in the Action.
+  If the read finds a hold, stop there: record any prior restore and that neither act followed, with the holding
+  record. If it cannot tell whether the unit is held, stop there: record and escalate as the Action directs, with
+  exit status 2. Restore the previous file, then start the unit. After the raise a row that reads `Enrolling` or
   `Protected` can carry a host-side blocker (What the code does). A row with no blocker is the met reading and
   opens no procedure: a shard with no held restart, no hold on its owner's entry and no standby that suspects
   itself has none (`Zone::host_side`). A row that carries one of the blockers below shows that blocker's reading,
@@ -366,8 +374,9 @@
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none for the census: from the first entry the raised cap admits, the step cannot
   be returned. The previous file and a restart return the configured value alone; each entry the raised cap
-  admitted stays listed under the lower cap until `Census::released` frees it by its own rule. A restart resets
-  the service's process memory: follow [RB-control-plane](RB-control-plane.md) step 4 after it.
+  admitted stays listed under the lower cap until `Census::released` frees it by its own rule. Immediately before
+  this restart, read the evidence of step R1 for this unit again and act on that read as the Action directs.
+  A restart resets the service's process memory: follow [RB-control-plane](RB-control-plane.md) step 4 after it.
 - **Evidence:** both configuration values.
 
 ### Step 4: A cap below the shard count by choice
