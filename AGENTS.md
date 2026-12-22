@@ -27,13 +27,13 @@ block device.
   attempt, of which its table of declined attempts names one in `host/link.rs` and one in
   `host/lane.rs`; and a change under the trees `batch`, `cell` or `gated` of
   `storage/device/spdk/hardware_tests/` runs `--test cell_unit` beside `--lib`), and add the tests of any module whose
-  callers the change reaches. Narrow a filter to a module with no closing `::`:
-  a filter selects each test whose path holds its text, and a module's cases
-  can stand in the module beside it, `<module>_tests`, and not below it, so
-  `-- net::driver` selects `net::driver::` and `net::driver_tests::`, where
-  `-- net::driver::` leaves the second out and still ends `ok`. A filter that
-  selects no test of a target ends `ok` as well: read the count in the
-  `test result` line. Run `cargo test --workspace` only when a change
+  callers the change reaches. A filter selects each test whose path holds its
+  text. Where a module's cases stand in the module beside it,
+  `<module>_tests`, a filter that closes in `::` leaves them out and still
+  ends `ok`: name such a module with no closing `::`, as `-- net::driver`
+  selects `net::driver::` and `net::driver_tests::`, where `-- net::driver::`
+  selects the first alone. A filter that selects no test of a target ends
+  `ok` as well: read the count in the `test result` line. Run `cargo test --workspace` only when a change
   crosses crate boundaries, edits a trait, type or config that every module
   consumes, or alters the test harness itself, and state that reason before
   running it. Every other change, a merge that touches many files included,

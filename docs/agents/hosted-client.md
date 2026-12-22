@@ -49,7 +49,7 @@ A service that links the hosted client builds for 64-bit Linux, also for a test 
 
 ### The client's own cases
 
-A change under `crates/kestrike/src/native/hosted/`, of `crates/kestrike/src/native/hosted.rs` or under `crates/kestrike/src/net/driver/` runs these four commands, the first three behind the two profile values that `AGENTS.md` puts ahead of a `cargo test`:
+The client's cases stand in four places. A change of `crates/kestrike/src/native/hosted.rs`, under `crates/kestrike/src/native/hosted/` or under `crates/kestrike/src/net/driver/` runs the first row: the runtime turns the driver, and the handle, its lock and `Config` stand over the driver's completion table. A change under `net/driver/` runs the second row as well, a change of `hosted.rs` the third, and a change of the lock or of the completion table the fourth. The first three commands stand behind the two profile values that `AGENTS.md` puts ahead of a `cargo test`:
 
 | Cases | Command |
 | --- | --- |
@@ -58,7 +58,7 @@ A change under `crates/kestrike/src/native/hosted/`, of `crates/kestrike/src/nat
 | The program `kestrike-client` as a built binary (`crates/kestrike/tests/client_cli.rs`) | `cargo test -p kestrike --test client_cli` |
 | The Loom model of the handle's lock | `RUSTFLAGS="--cfg loom" CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 cargo test -p kestrike --lib --release hosted_model`, as the head of `crates/kestrike/src/native/hosted/lock/hosted_model.rs` states it |
 
-Neither filter of the first two rows ends in `::`. A filter selects each test whose path holds its text, and the cases of `hosted.rs` and of the driver stand in the modules beside them, `native::hosted_tests` and `net::driver_tests`: `-- native::hosted::` and `-- net::driver::` leave those cases out and still end `ok`. The driver's cases build in `net_unit` alone, so `--lib -- net::driver` runs no test and ends `ok` too. A change of the driver runs the first row as well, since the runtime's cases there are the driver's caller. CI holds both trees to two lanes more: the Kani lane, with the harnesses of `crates/kestrike/src/net/driver/table_kani.rs` and of the `verification` modules of `crates/kestrike/src/net/driver/policy.rs`, `crates/kestrike/src/net/driver/hub.rs` and `crates/kestrike/src/native/hosted/boundary.rs`, and the ThreadSanitizer lane, which runs `native::hosted::` on aarch64.
+Neither filter of the first two rows closes in `::`, by the rule of `AGENTS.md` for a module whose cases stand in the module beside it: the cases of `hosted.rs` and of the driver stand in `native::hosted_tests` and `net::driver_tests`, and `-- native::hosted::` and `-- net::driver::` leave them out and still end `ok`. The driver's cases build in `net_unit` alone, so `--lib -- net::driver` runs no test and ends `ok` too. CI runs further lanes of `scripts/rust-lane.sh` over these cases, among them the Kani lane, with the harnesses of `crates/kestrike/src/net/driver/table_kani.rs` and of the `verification` modules of `crates/kestrike/src/net/driver/policy.rs`, `crates/kestrike/src/net/driver/hub.rs` and `crates/kestrike/src/native/hosted/boundary.rs`, and the ThreadSanitizer step of the job `isa-aarch64`, which runs `native::hosted::` and none of the driver's own cases.
 
 ## `start`, `stop` and the drop
 
