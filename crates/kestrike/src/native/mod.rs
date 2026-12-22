@@ -92,7 +92,8 @@
 //!     its captured probe log, an [`ArenaRegistration`]'s per-page IOVA table
 //!     and readiness flag, an [`EnaPort`]'s claim of its PCI address and its
 //!     reset flag, which stays allocated for the process's life, each
-//!     watchdog's thread and each
+//!     watchdog's thread, each [`Handoff`]'s drain thread with the lines its
+//!     queue holds and each
 //!     [`ControllerSupervisor`]'s id, expected acknowledgement and frame
 //!     buffer of up to [`FRAME`] bytes.
 //! - Teardown runs under a [`Watchdog`]. Its expiry asks the [`Supervisor`]

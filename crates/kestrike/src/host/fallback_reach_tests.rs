@@ -4,7 +4,7 @@ use super::tests::{
 };
 use super::{Decided, Fallback, Held, Plant, Verdict, fall_back, verdict};
 use crate::failover::fresh::tests::registrant;
-use crate::failover::records::{Ancestry, CoveragePage, ShardRecord};
+use crate::failover::records::{Ancestry, CoveragePage, NamedCheckpoint, ShardRecord};
 use crate::failover::restart::tests::{own, shard_now};
 use crate::failover::retire::Target;
 use crate::failover::serving::{Cause, Event, State};
@@ -28,7 +28,7 @@ use crate::storage::test_platform::TestPlatform;
 use crate::storage::warm_sim::{acknowledged_invalidation, object_key, row_unit, storage};
 use crate::storage::{
     CacheVersion, DeviceStatus, EngineBudget, LoadCause, LoadRefusal, MetadataOutcome,
-    PhysicalClock, Readiness, Storage,
+    PhysicalClock, Readiness, Storage, WarmSource,
 };
 
 type Brought<'s, 'a, 'm> = BringUp<'s, 'a, 'm, TestPlatform, Reserving, Mux<'a>>;
@@ -89,7 +89,12 @@ impl<'w> Host<'w> {
 
     pub(crate) fn run<R>(
         self,
-        then: impl FnOnce(&mut Brought<'_, '_, '_>, &Read<ShardRecord>, &SimControl) -> R,
+        then: impl FnOnce(
+            &mut Brought<'_, '_, '_>,
+            &Read<ShardRecord>,
+            &SimControl,
+            Option<NamedCheckpoint>,
+        ) -> R,
     ) -> R {
         let (arena, clock) = (arena_with(16, 9), Ticking::default());
         let world = (self.store, self.registry, self.media);
@@ -103,6 +108,7 @@ impl<'w> Host<'w> {
             }
         };
         let named = tenure.named().cloned().expect("the restart's read");
+        let given = tenure.warm().map(WarmSource::named);
         (self.change)(self.registry);
         let wire = Wire::new();
         let receive = wire.pool();
@@ -137,7 +143,7 @@ impl<'w> Host<'w> {
                 crate::host::serve::tests::unread(&crate::host::link::Link::default()),
             )
         });
-        let result = then(&mut brought, &named, &control);
+        let result = then(&mut brought, &named, &control, given);
         let custody = match brought {
             Ok(owner) => Custody::Owner(Box::new(owner)),
             Err(unbrought) => unbrought.custody,
@@ -169,7 +175,7 @@ impl<'w> Host<'w> {
         storage: &Storage<TestPlatform>,
     ) -> (u64, MetadataOutcome, Option<LoadCause>, Fallback) {
         let registry = own_holds();
-        Host::over((store, &registry, media), storage).run(|brought, _, _| {
+        Host::over((store, &registry, media), storage).run(|brought, _, _, given| {
             let Err(unbrought) = brought else {
                 panic!("the load reached Live");
             };
@@ -181,6 +187,7 @@ impl<'w> Host<'w> {
                 &HostGate::qualified(),
                 unbrought,
                 &mut client(store),
+                given,
                 &mut { crate::failover::report::RecoveryStatus::NO_ATTEMPT },
             );
             (fence, ended, cause, fallen)
@@ -227,7 +234,7 @@ fn a_failed_slot_unit_read_beside_a_suffix_past_its_region_holds_on_the_unread_u
             true => host.failing(row_unit(named, 0)),
             false => host,
         };
-        let (unread, fallen) = host.run(|brought, _, _| {
+        let (unread, fallen) = host.run(|brought, _, _, given| {
             let Err(unbrought) = brought else {
                 panic!("the overlong suffix loaded");
             };
@@ -239,7 +246,7 @@ fn a_failed_slot_unit_read_beside_a_suffix_past_its_region_holds_on_the_unread_u
                 "LoadRefusal::Unreadable cause=Saved"
             );
             let at = requests(&store);
-            let fallen = fall_back(&gate, unbrought, &mut client(&store), &mut {
+            let fallen = fall_back(&gate, unbrought, &mut client(&store), given, &mut {
                 crate::failover::report::RecoveryStatus::NO_ATTEMPT
             });
             assert_eq!(requests(&store) - at, u64::from(!failed));
@@ -266,7 +273,7 @@ fn an_authority_that_closed_or_withdrew_behind_a_droppable_refusal_holds() {
         let before = shard_now(&store);
         let volume = storage(1);
         let host = Host::over((&store, &registry, &media), &volume);
-        let fallen = host.run(|brought, read, _| {
+        let fallen = host.run(|brought, read, _, given| {
             let Err(unbrought) = brought else {
                 panic!("the damaged load reached Live");
             };
@@ -306,7 +313,7 @@ fn an_authority_that_closed_or_withdrew_behind_a_droppable_refusal_holds() {
             let over_account = verdict(unbrought).map(|decided| decided.verdict());
             assert_eq!(over_account, Some(expected), "{end:?}");
             let at = requests(&store);
-            let fallen = fall_back(&gate, unbrought, &mut client(&store), &mut {
+            let fallen = fall_back(&gate, unbrought, &mut client(&store), given, &mut {
                 crate::failover::report::RecoveryStatus::NO_ATTEMPT
             });
             let issued = u64::from(end == State::Recovering);
@@ -333,7 +340,7 @@ fn a_fencing_that_a_later_fence_withdrew_holds_on_coverage_under_a_standing_auth
     let before = shard_now(&store);
     let volume = storage(1);
     let host = Host::over((&store, &registry, &media), &volume);
-    let fallen = host.run(|brought, read, _| {
+    let fallen = host.run(|brought, read, _, given| {
         let Err(unbrought) = brought else {
             panic!("the damaged load reached Live");
         };
@@ -372,7 +379,7 @@ fn a_fencing_that_a_later_fence_withdrew_holds_on_coverage_under_a_standing_auth
         let over_account = verdict(unbrought).map(|decided| decided.verdict());
         assert_eq!(over_account, Some(Verdict::Hold(Held::Coverage)));
         let at = requests(&store);
-        let fallen = fall_back(&gate, unbrought, &mut client(&store), &mut {
+        let fallen = fall_back(&gate, unbrought, &mut client(&store), given, &mut {
             crate::failover::report::RecoveryStatus::NO_ATTEMPT
         });
         assert_eq!(requests(&store), at, "a hold issues no shard request");
@@ -394,7 +401,7 @@ fn a_bring_up_that_ended_elsewhere_than_the_hold_at_its_tenure_drops_nothing() {
         registry.borrow_mut().entries =
             vec![registrant(own(), 1, false), registrant(foreign(), 2, true)];
     });
-    host.run(|brought, read, _| {
+    host.run(|brought, read, _, given| {
         let Err(unbrought) = brought else {
             panic!("the bring-up reached Live under another holder");
         };
@@ -402,7 +409,7 @@ fn a_bring_up_that_ended_elsewhere_than_the_hold_at_its_tenure_drops_nothing() {
         assert_eq!(unbrought.exit, Exit::Retire(target));
         assert!(matches!(unbrought.custody, Custody::Owner(_)));
         let at = requests(&store);
-        let fallen = fall_back(&gate, unbrought, &mut client(&store), &mut {
+        let fallen = fall_back(&gate, unbrought, &mut client(&store), given, &mut {
             crate::failover::report::RecoveryStatus::NO_ATTEMPT
         });
         assert_eq!((fallen, requests(&store)), (Fallback::Kept, at));
@@ -414,7 +421,7 @@ fn a_bring_up_that_ended_elsewhere_than_the_hold_at_its_tenure_drops_nothing() {
     let before = shard_now(&store);
     let volume = storage(1);
     let host = Host::over((&store, &registry, &media), &volume);
-    host.run(|brought, read, _| {
+    host.run(|brought, read, _, given| {
         let Err(unbrought) = brought else {
             panic!("the damaged load reached Live");
         };
@@ -439,7 +446,7 @@ fn a_bring_up_that_ended_elsewhere_than_the_hold_at_its_tenure_drops_nothing() {
             unbrought.name(read.clone());
             unbrought.decide(decided.clone());
             let at = requests(&store);
-            let fallen = fall_back(&gate, unbrought, &mut client(&store), &mut {
+            let fallen = fall_back(&gate, unbrought, &mut client(&store), given, &mut {
                 crate::failover::report::RecoveryStatus::NO_ATTEMPT
             });
             assert_eq!((fallen, requests(&store)), (Fallback::Kept, at), "{exit:?}");
@@ -457,7 +464,7 @@ fn a_bring_up_that_ended_elsewhere_than_the_hold_at_its_tenure_drops_nothing() {
         unbrought.exit = hold;
         unbrought.name(read.clone());
         unbrought.decide(decided);
-        let fallen = fall_back(&gate, unbrought, &mut client(&store), &mut {
+        let fallen = fall_back(&gate, unbrought, &mut client(&store), given, &mut {
             crate::failover::report::RecoveryStatus::NO_ATTEMPT
         });
         assert!(matches!(fallen, Fallback::Dropped(_)), "{fallen:?}");
@@ -474,7 +481,7 @@ fn a_bring_up_that_returned_no_owner_drops_nothing() {
     let volume = storage(1);
     let issued = volume.issue_cache().expect("the storage's one facade");
     let host = Host::over((&store, &registry, &media), &volume);
-    host.run(|brought, read, _| {
+    host.run(|brought, read, _, given| {
         let Err(unbrought) = brought else {
             panic!("the bring-up reached Live over an issued facade");
         };
@@ -487,7 +494,7 @@ fn a_bring_up_that_returned_no_owner_drops_nothing() {
             unbrought.exit = exit.clone();
             unbrought.name(read.clone());
             let at = requests(&store);
-            let fallen = fall_back(&gate, unbrought, &mut client(&store), &mut {
+            let fallen = fall_back(&gate, unbrought, &mut client(&store), given, &mut {
                 crate::failover::report::RecoveryStatus::NO_ATTEMPT
             });
             assert_eq!((fallen, requests(&store)), (Fallback::Kept, at), "{exit:?}");
@@ -508,7 +515,7 @@ fn a_result_whose_owner_moved_out_under_a_verdict_of_drop_releases_its_retained_
     let volume = storage(1);
     let issued = volume.issue_cache().expect("the storage's one facade");
     let host = Host::over((&store, &registry, &media), &volume);
-    host.run(|brought, read, _| {
+    host.run(|brought, read, _, given| {
         let Err(unbrought) = brought else {
             panic!("the bring-up reached Live over an issued facade");
         };
@@ -526,7 +533,7 @@ fn a_result_whose_owner_moved_out_under_a_verdict_of_drop_releases_its_retained_
         unbrought.withhold(retained);
         let at = requests(&store);
         let recovery = &mut { crate::failover::report::RecoveryStatus::NO_ATTEMPT };
-        let fallen = fall_back(&gate, unbrought, &mut client(&store), recovery);
+        let fallen = fall_back(&gate, unbrought, &mut client(&store), given, recovery);
         assert_eq!((fallen, requests(&store)), (Fallback::Kept, at));
         assert_eq!(
             unbrought.unpublished.take().map(|status| *status),
@@ -538,7 +545,7 @@ fn a_result_whose_owner_moved_out_under_a_verdict_of_drop_releases_its_retained_
             None,
             "the one attempt took the verdict"
         );
-        let again = fall_back(&gate, unbrought, &mut client(&store), recovery);
+        let again = fall_back(&gate, unbrought, &mut client(&store), given, recovery);
         assert_eq!((again, requests(&store)), (Fallback::Kept, at));
         assert_eq!(unbrought.unpublished, None, "a second call settles nothing");
     });
@@ -558,7 +565,7 @@ fn a_read_of_another_tenure_volume_or_of_no_checkpoint_drops_nothing() {
         .expect("the record ahead of the bump");
     let volume = storage(1);
     let host = Host::over((&store, &registry, &media), &volume);
-    host.run(|brought, read, _| {
+    host.run(|brought, read, _, given| {
         let Err(unbrought) = brought else {
             panic!("the damaged load reached Live");
         };
@@ -592,7 +599,7 @@ fn a_read_of_another_tenure_volume_or_of_no_checkpoint_drops_nothing() {
                 read: foreign,
             });
             let at = requests(&store);
-            let fallen = fall_back(&gate, unbrought, &mut client(&store), &mut {
+            let fallen = fall_back(&gate, unbrought, &mut client(&store), given, &mut {
                 crate::failover::report::RecoveryStatus::NO_ATTEMPT
             });
             assert_eq!((fallen, requests(&store)), (Fallback::Kept, at), "{row}");
@@ -602,7 +609,7 @@ fn a_read_of_another_tenure_volume_or_of_no_checkpoint_drops_nothing() {
         let decided = verdict(unbrought).expect("a verdict over the tenure's own read");
         assert_eq!(decided.verdict(), Verdict::Drop);
         unbrought.decide(decided);
-        let fallen = fall_back(&gate, unbrought, &mut client(&store), &mut {
+        let fallen = fall_back(&gate, unbrought, &mut client(&store), given, &mut {
             crate::failover::report::RecoveryStatus::NO_ATTEMPT
         });
         assert!(matches!(fallen, Fallback::Dropped(_)), "{fallen:?}");
@@ -618,7 +625,7 @@ fn a_failed_read_of_a_suffix_block_alone_records_no_cause_and_holds_on_the_cause
     let before = shard_now(&store);
     let volume = storage(1);
     let host = Host::over((&store, &registry, &media), &volume).failing(block);
-    let fallen = host.run(|brought, _, _| {
+    let fallen = host.run(|brought, _, _, given| {
         let Err(unbrought) = brought else {
             panic!("the load reached Live");
         };
@@ -629,7 +636,7 @@ fn a_failed_read_of_a_suffix_block_alone_records_no_cause_and_holds_on_the_cause
         let counts = (warm.unread_units, warm.suffix_missed, warm.suffix_overlong);
         assert_eq!(counts, (0, 1, 0));
         let at = requests(&store);
-        let fallen = fall_back(&gate, unbrought, &mut client(&store), &mut {
+        let fallen = fall_back(&gate, unbrought, &mut client(&store), given, &mut {
             crate::failover::report::RecoveryStatus::NO_ATTEMPT
         });
         assert_eq!(requests(&store), at, "a hold issues no shard request");
@@ -650,7 +657,7 @@ fn negative_control_a_planted_decision_drops_through_a_load_that_holds() {
         let host = Host::over((&store, &registry, &media), &volume);
         let fallen = host
             .clocked(ScriptedClock::untrusted())
-            .run(|brought, _, _| {
+            .run(|brought, _, _, given| {
                 let Err(unbrought) = brought else {
                     panic!("the load reached Live under an untrusted clock");
                 };
@@ -659,7 +666,7 @@ fn negative_control_a_planted_decision_drops_through_a_load_that_holds() {
                     owner.open_reason().to_string(),
                     "LoadRefusal::Unrestorable cause=Clock reason=Other sub_reason=NoSnapshot"
                 );
-                fall_back(&gate, unbrought, &mut client(&store), &mut {
+                fall_back(&gate, unbrought, &mut client(&store), given, &mut {
                     crate::failover::report::RecoveryStatus::NO_ATTEMPT
                 })
             });
@@ -675,16 +682,18 @@ fn negative_control_a_planted_decision_drops_through_a_load_that_holds() {
         let volume = storage(1);
         let _planted = plant.map(Planted::new);
         let host = Host::over((&store, &registry, &media), &volume);
-        let fallen = host.failing(row_unit(named, 0)).run(|brought, _, _| {
-            let Err(unbrought) = brought else {
-                panic!("the overlong suffix loaded");
-            };
-            let owner = owner(unbrought);
-            assert_eq!(owner.recovery_report().warm.unread_units, 1);
-            fall_back(&gate, unbrought, &mut client(&store), &mut {
-                crate::failover::report::RecoveryStatus::NO_ATTEMPT
-            })
-        });
+        let fallen = host
+            .failing(row_unit(named, 0))
+            .run(|brought, _, _, given| {
+                let Err(unbrought) = brought else {
+                    panic!("the overlong suffix loaded");
+                };
+                let owner = owner(unbrought);
+                assert_eq!(owner.recovery_report().warm.unread_units, 1);
+                fall_back(&gate, unbrought, &mut client(&store), given, &mut {
+                    crate::failover::report::RecoveryStatus::NO_ATTEMPT
+                })
+            });
         match plant {
             None => assert_eq!(fallen, Fallback::Held(Held::Unread)),
             Some(_) => assert!(matches!(fallen, Fallback::Dropped(_)), "{fallen:?}"),
@@ -713,7 +722,7 @@ fn a_load_refused_by_this_storages_own_limits_records_no_cause_and_holds() {
         let before = shard_now(&store);
         let volume = make();
         let host = Host::over((&store, &registry, &media), &volume);
-        let fallen = host.run(|brought, read, _| {
+        let fallen = host.run(|brought, read, _, given| {
             let Err(unbrought) = brought else {
                 panic!("row {at}: the load reached Live");
             };
@@ -732,7 +741,7 @@ fn a_load_refused_by_this_storages_own_limits_records_no_cause_and_holds() {
             assert!(warm.cold_root && owner.covered(), "row {at}");
             assert_eq!(owner.authority_state(), State::Recovering, "row {at}");
             let requested = requests(&store);
-            let fallen = fall_back(&gate, unbrought, &mut client(&store), &mut {
+            let fallen = fall_back(&gate, unbrought, &mut client(&store), given, &mut {
                 crate::failover::report::RecoveryStatus::NO_ATTEMPT
             });
             assert_eq!(requests(&store), requested, "row {at}");
@@ -753,7 +762,7 @@ fn a_load_refused_by_this_storages_own_limits_records_no_cause_and_holds() {
         let (store, media) = warm_volume();
         let registry = own_holds();
         let volume = make();
-        Host::over((&store, &registry, &media), &volume).run(|brought, _, _| {
+        Host::over((&store, &registry, &media), &volume).run(|brought, _, _, _| {
             let Ok(owner) = brought else {
                 panic!("control {at}: a load at its limit ended short of Live");
             };
@@ -806,7 +815,7 @@ fn under_an_untrusted_recovery_clock_a_limit_the_stage_selects_keeps_its_cause_a
             let volume = storage(1);
             let fallen = Host::over(world, &volume)
                 .clocked(clock())
-                .run(|brought, _, _| {
+                .run(|brought, _, _, given| {
                     let Err(unbrought) = brought else {
                         panic!("{row}: the load reached Live");
                     };
@@ -817,7 +826,7 @@ fn under_an_untrusted_recovery_clock_a_limit_the_stage_selects_keeps_its_cause_a
                     let counts = (warm.unread_units, warm.suffix_missed, warm.suffix_overlong);
                     assert_eq!(counts, (0, 0, 0), "{row}");
                     let at = commits(&store);
-                    let fallen = fall_back(&gate, unbrought, &mut client(&store), &mut {
+                    let fallen = fall_back(&gate, unbrought, &mut client(&store), given, &mut {
                         crate::failover::report::RecoveryStatus::NO_ATTEMPT
                     });
                     let dropped = usize::from(cause == limit);
@@ -833,7 +842,7 @@ fn under_an_untrusted_recovery_clock_a_limit_the_stage_selects_keeps_its_cause_a
             let volume = storage(1);
             Host::over(world, &volume)
                 .clocked(clock())
-                .run(|brought, _, _| {
+                .run(|brought, _, _, _| {
                     let Ok(owner) = brought else {
                         panic!("{row}: the cold incarnation ended short of Live");
                     };
@@ -864,7 +873,7 @@ fn a_stored_deadline_past_the_local_clocks_last_second_reads_clock_and_holds() {
         let volume = storage_sampled(sample);
         let reading = wall(deadline - left, (0, 0));
         let host = Host::over(world, &volume).clocked(reading);
-        let fallen = host.run(|brought, _, _| {
+        let fallen = host.run(|brought, _, _, given| {
             let unbrought = match brought {
                 Ok(owner) => {
                     assert_eq!(owner.readiness(), Readiness::Live);
@@ -883,7 +892,7 @@ fn a_stored_deadline_past_the_local_clocks_last_second_reads_clock_and_holds() {
             assert_eq!((warm.unread_units, warm.suffix_missed), (0, 0));
             assert!(warm.cold_root && owner.covered());
             let at = requests(&store);
-            let fallen = fall_back(&gate, unbrought, &mut client(&store), &mut {
+            let fallen = fall_back(&gate, unbrought, &mut client(&store), given, &mut {
                 crate::failover::report::RecoveryStatus::NO_ATTEMPT
             });
             assert_eq!(requests(&store), at, "a hold issues no shard request");
@@ -910,7 +919,7 @@ fn a_takeover_and_a_limit_drop_on_one_read_version_commit_exactly_one() {
             let before = shard_now(&store);
             let volume = storage(1);
             let host = Host::over((&store, &registry, &media), &volume);
-            host.run(|brought, read, _| {
+            host.run(|brought, read, _, given| {
                 let Err(unbrought) = brought else {
                     panic!("{row}: the load reached Live");
                 };
@@ -926,7 +935,7 @@ fn a_takeover_and_a_limit_drop_on_one_read_version_commit_exactly_one() {
                     let taken = standby.take_over(&current, target, successor);
                     assert!(taken.is_ok(), "{row}: {taken:?}");
                 }
-                let fallen = fall_back(&gate, unbrought, &mut client(&store), &mut {
+                let fallen = fall_back(&gate, unbrought, &mut client(&store), given, &mut {
                     crate::failover::report::RecoveryStatus::NO_ATTEMPT
                 });
                 if !takeover_first {
@@ -974,11 +983,11 @@ fn coverage_ahead_of_the_cold_fence(premature: bool) -> Result<(), String> {
     acknowledged_invalidation(&store, object_key(2));
     let world = (&store, &registry, &media);
     let volume = storage(1);
-    let fallen = Host::over(world, &volume).run(|brought, _, _| {
+    let fallen = Host::over(world, &volume).run(|brought, _, _, given| {
         let Err(unbrought) = brought else {
             panic!("the damaged load reached Live");
         };
-        fall_back(&gate, unbrought, &mut client(&store), &mut {
+        fall_back(&gate, unbrought, &mut client(&store), given, &mut {
             crate::failover::report::RecoveryStatus::NO_ATTEMPT
         })
     });
@@ -986,7 +995,7 @@ fn coverage_ahead_of_the_cold_fence(premature: bool) -> Result<(), String> {
         return Err(format!("the fallback ended {fallen:?}"));
     }
     let volume = storage(1);
-    Host::over(world, &volume).run(|brought, _, _| {
+    Host::over(world, &volume).run(|brought, _, _, _| {
         let Ok(owner) = brought else {
             panic!("the cold incarnation ended short of Live");
         };
@@ -1031,7 +1040,7 @@ fn a_bring_up_that_held_before_its_load_ended_holds_on_the_outcome() {
         registry.borrow_mut().entries =
             vec![registrant(own(), 1, false), registrant(c_pair(), 2, true)];
     });
-    let (outcome, fallen) = host.run(|brought, read, _| {
+    let (outcome, fallen) = host.run(|brought, read, _, given| {
         let Err(unbrought) = brought else {
             panic!("the bring-up reached Live under a recorded holder");
         };
@@ -1042,7 +1051,7 @@ fn a_bring_up_that_held_before_its_load_ended_holds_on_the_outcome() {
         let owner = owner(unbrought);
         let outcome = owner.volume_metadata_outcome();
         let at = requests(&store);
-        let fallen = fall_back(&gate, unbrought, &mut client(&store), &mut {
+        let fallen = fall_back(&gate, unbrought, &mut client(&store), given, &mut {
             crate::failover::report::RecoveryStatus::NO_ATTEMPT
         });
         assert_eq!(requests(&store), at, "a hold issues no shard request");

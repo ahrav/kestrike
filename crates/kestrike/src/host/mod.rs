@@ -16,7 +16,8 @@
 //! [`lane`] runs a serving tenure's store requests on a thread apart from the owner's, and [`duties`] submits them
 //! from each serving turn.
 //! [`incarnation`] composes these into one incarnation: its phases publish the `Starting` status ahead of the role
-//! read and the recovery, settle a bring-up that ended short of `Live`, and run one serving turn, and its driver
+//! read and the recovery, hold a standby's wait and the takeover a nomination starts, settle a bring-up that
+//! ended short of `Live`, and run one serving turn, and its driver
 //! runs them to the incarnation's one exit. A refused open keeps its [`cause`] as a typed value, and the driver
 //! offers each open's outcome once, as one line, to a writer its caller passes.
 //! [`cycle`] reads from a store client's tally whether a request ended unknown or failed as unavailable, which
@@ -63,6 +64,53 @@
 //!   process running with no device while it rereads its role, and the process leaves the park through
 //!   `Rerun::RoleChanged` with no second attempt; the others end the process, and its next incarnation derives its
 //!   role again.
+//! - LENT-DROPS: a value that a caller lends [`incarnation::incarnate`], [`recover::recover`],
+//!   [`recover::stand_by`] or [`serve::bring_up`] runs the caller's code as it drops, and a drop that unwinds
+//!   while another unwind passes it ends the process. The host contains the drop of four such values, each
+//!   inside an unwind boundary apart from the others', on the paths named here. A contained drop that unwinds
+//!   changes the exit of the end that holds it to `Rerun::Unwound` and keeps what that end carries, as the
+//!   function that drops it states; behind an unwind that leaves, that unwind goes on with its own payload.
+//!   - The serving clock that no authority took: at the periods' refusal of `incarnate`, at each end of
+//!     [`incarnation::begin`] ahead of its sequence and of the wait, at each return of `recover` and of
+//!     `stand_by` with no tenure, and behind an unwind of the caller's code inside the wait of `stand_by`. A
+//!     clock that an authority took drops with that authority, and that drop is contained where no volume took
+//!     the authority: a success of `recover` or of `stand_by` whose fencer kept a command or whose lent closure
+//!     unwound as it dropped, a standby's tenure that `incarnate` ends ahead of its bring-up, and a start-up of
+//!     `bring_up` that is refused ahead of the volume's attach or by it, or whose attach-shape check or attach
+//!     unwinds. The attach takes the authority at its claim of the storage: a refusal and an unwind ahead of
+//!     the claim leave it with the start-up, which drops it, and behind the claim the attach drops it itself,
+//!     where its command table's build refuses or unwinds, and reports no drop that unwound there. A volume
+//!     that took the authority drops it contained on one path: behind an unwind of the transport's ring read
+//!     or of the nonce fill inside the owner's start, which drops its bundle inside a boundary.
+//!   - The vetting step that `begin` did not call: in `incarnate`, at the periods' refusal, behind each return
+//!     of `begin` and behind an unwind that leaves through `begin`.
+//!   - The connect closure that was never called: at the periods' refusal of `incarnate`, at each end of
+//!     `begin` ahead of a fencer, at each release of the fencer by `recover` and by `stand_by`, and behind an
+//!     unwind of the caller's code inside the wait.
+//!   - The admission closure of a single-reach fencer, called or not: at each release of the fencer by
+//!     `recover` and by `stand_by`, and behind an unwind of the caller's code inside the wait.
+//!     [`fencer::Fencer::release`] contains nothing itself: a fencer that another caller releases or drops
+//!     takes both closures with it in that caller's frame. A refused [`fencer::Fencer::single_reach`] built
+//!     no fencer, and its cleanup is the constructor's, at no release of the host's: it drops the two closures
+//!     it was given, each inside a boundary of its own, ahead of its check's return.
+//!
+//!   Every other value a caller lends drops outside those boundaries, in the frame that holds it, as that frame
+//!   returns or as an unwind passes it, and drops without unwinding: the driver, a fencer's table and the
+//!   transport, in a custody, in a result or in a frame that unwound; a connect closure that was called, which
+//!   drops what it holds as its call ends, while its frame still holds the driver it built; a serving clock
+//!   inside a volume, on every path but the one named above; the nonce fill of a start-up; the view period,
+//!   the nominations, the witness clock and the persist step of a standby's wait; and every other closure,
+//!   writer and source these functions take. A caller whose value cannot hold to that lends a reference to it,
+//!   or a closure that owns nothing. The rule withdraws no guarded drop, stop, typed refusal or payload that the
+//!   text of one of these functions states.
+
+// The tests of the modules declared below this macro build in the
+// `failover_unit` test target, whose root keeps what `failover_unit_test!`
+// receives.
+#[cfg(test)]
+macro_rules! unit_test {
+    ($($test:tt)*) => { $crate::failover_unit_test! { $($test)* } };
+}
 
 pub mod agent;
 pub mod cause;

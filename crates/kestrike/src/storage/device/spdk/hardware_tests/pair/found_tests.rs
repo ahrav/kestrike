@@ -222,3 +222,44 @@ fn a_power_state_of_several_lines_stays_one_field_of_one_line() {
          in D3hot,non-holder,verdict:,passed, not in D0"
     );
 }
+
+/// The region's length is held to the register map through CSTS at its boundary. An image of the two words cut to
+/// one byte, to one byte short of the status word's end and to no byte is unread, each with its length, and the
+/// same image whole, at thirty-two bytes, is read. The empty region stands last: a read that mapped it would fault
+/// where the two before it fail as rows.
+#[test]
+fn a_region_is_read_from_the_length_that_holds_both_words_and_no_shorter() {
+    let function = Function::new();
+    function
+        .attribute("power_state", "D0\n")
+        .attribute("reset_method", "pm\n")
+        .config(0x0002);
+    let mut image = [0u8; 0x20];
+    image[0x14..0x18].copy_from_slice(&0x0046_0001u32.to_le_bytes());
+    image[0x1c..0x20].copy_from_slice(&1u32.to_le_bytes());
+    for (length, unread) in [
+        (
+            1,
+            "power-state D0 reset-method pm command 0x0002 bits unread: resource0 holds 1 bytes, fewer than the 32 \
+             of the registers through CSTS",
+        ),
+        (
+            31,
+            "power-state D0 reset-method pm command 0x0002 bits unread: resource0 holds 31 bytes, fewer than the \
+             32 of the registers through CSTS",
+        ),
+        (
+            0,
+            "power-state D0 reset-method pm command 0x0002 bits unread: resource0 holds 0 bytes, fewer than the 32 \
+             of the registers through CSTS",
+        ),
+    ] {
+        std::fs::write(function.0.join("resource0"), &image[..length]).unwrap();
+        assert_eq!(function.fields(), unread, "a region of {length} bytes");
+    }
+    std::fs::write(function.0.join("resource0"), image).unwrap();
+    assert_eq!(
+        function.fields(),
+        "power-state D0 reset-method pm command 0x0002 cc 0x00460001 csts 0x00000001 en 1 rdy 1"
+    );
+}

@@ -96,11 +96,22 @@ pub(super) fn written<T>(
     (ran, dropped)
 }
 
-/// [`written`] over standard error, with SIGXFSZ blocked on the calling thread from here to the thread's end. A
-/// write that starts at the process's file-size limit then fails as a write, which the count takes, where the
-/// signal's default would end the process with its controller attached. The signal such a write raised stays
-/// pending on the thread, so nothing unblocks it.
+/// [`written`] over a duplicate of this process's descriptor 2, taken here, ahead of `run`, with SIGXFSZ blocked on
+/// the calling thread from here to the thread's end. A write through the duplicate returns the kernel's error, so
+/// a descriptor that takes no line is counted; standard error's own handle returns success for a descriptor that
+/// is not open for writing, and a line said through it would be dropped uncounted. A write that starts at the
+/// process's file-size limit fails as a write as well, which the count takes, where the signal's default would
+/// end the process with its controller attached. The signal such a write raised stays pending on the thread, so
+/// nothing unblocks it.
+///
+/// # Panics
+///
+/// Where descriptor 2 cannot be duplicated, because it is closed or the process has no descriptor left, or the
+/// thread's mask does not take the signal: both ahead of `run`, so with nothing a run attaches.
 pub(super) fn on_stderr<T>(started: &Started, run: impl FnOnce(&mut Console<'_>) -> T) -> (T, u64) {
+    use std::os::fd::AsFd;
+    let duplicate = (std::io::stderr().as_fd().try_clone_to_owned())
+        .expect("descriptor 2 is duplicated ahead of the run");
     // SAFETY: the set is this frame's own and `sigemptyset` initializes it before it is read; the call changes
     // the calling thread's signal mask and nothing else.
     let blocked = unsafe {
@@ -110,7 +121,7 @@ pub(super) fn on_stderr<T>(started: &Started, run: impl FnOnce(&mut Console<'_>)
         libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut())
     };
     assert_eq!(blocked, 0, "the thread's signal mask takes SIGXFSZ");
-    written(started, std::io::stderr(), run)
+    written(started, std::fs::File::from(duplicate), run)
 }
 
 /// The time between two readings of a scripted console's clock.
@@ -188,7 +199,8 @@ fn a_line_whose_write_fails_is_dropped_and_counted_and_the_run_goes_on() {
 
 /// The console over standard error leaves SIGXFSZ blocked on the thread that ran it, so a write at the file-size
 /// limit fails as a write and is counted. The case runs the console on a thread of its own: the mask is that
-/// thread's alone and ends with it.
+/// thread's alone and ends with it. A thread starts with its creator's mask, and a runner may hand down one that
+/// blocks the signal, so the thread unblocks it ahead of its baseline.
 #[test]
 fn the_console_over_standard_error_leaves_the_file_size_signal_blocked_on_its_thread() {
     let blocked = || {
@@ -201,6 +213,12 @@ fn the_console_over_standard_error_leaves_the_file_size_signal_blocked_on_its_th
         }
     };
     let (before, ((), dropped), after) = std::thread::spawn(move || {
+        let signal = crate::net::serving::only(libc::SIGXFSZ);
+        // SAFETY: `signal` is an initialized set, a null old mask is valid, and the call changes the mask of this
+        // thread alone, which holds no pending signal.
+        let unblocked =
+            unsafe { libc::pthread_sigmask(libc::SIG_UNBLOCK, &signal, std::ptr::null_mut()) };
+        assert_eq!(unblocked, 0);
         let before = blocked();
         (before, on_stderr(&Started::now(), |_| {}), blocked())
     })
@@ -208,8 +226,34 @@ fn the_console_over_standard_error_leaves_the_file_size_signal_blocked_on_its_th
     .unwrap();
     assert!(
         !before,
-        "premise: a new thread starts with SIGXFSZ unblocked"
+        "premise: the thread unblocked SIGXFSZ ahead of the console"
     );
     assert!(after, "the console blocked SIGXFSZ on its thread");
     assert_eq!(dropped, 0, "a run that says nothing drops nothing");
+}
+
+/// A line that descriptor 2 does not take is dropped and counted over standard error itself. The descriptor is
+/// open for reading alone, which standard error's own handle writes to with no error: only a write through the
+/// console's duplicate of it fails. The case runs in a process of its own, since descriptor 2 is the whole
+/// process's.
+#[test]
+fn a_line_that_descriptor_2_does_not_take_is_counted_over_standard_error() {
+    let tests = "storage::device::spdk::hardware_tests::pair::station";
+    let name = "a_line_that_descriptor_2_does_not_take_is_counted_over_standard_error";
+    crate::exact_child::run(
+        &format!("{tests}::{name}"),
+        Duration::from_secs(120),
+        || {
+            use std::os::fd::AsFd;
+            let reading = std::fs::File::open("/dev/null").unwrap();
+            let ran = crate::exact_child::on_standard_error(reading.as_fd(), || {
+                on_stderr(&Started::now(), |console| {
+                    console.say("one".to_owned());
+                    console.say("two".to_owned());
+                })
+            });
+            let ((), dropped) = ran.expect("the console's run returns");
+            assert_eq!(dropped, 2, "neither line reached the descriptor");
+        },
+    );
 }

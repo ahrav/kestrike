@@ -18,7 +18,7 @@ use super::super::super::disk::{BoundClaim, SpdkAttachError, attached};
 use super::super::super::disk_tests::{Call, SCRIPT, Scripted, calls};
 use super::super::super::native::Native;
 use super::super::super::withheld::{Pending, StopCause};
-use super::super::{PATIENCE, held_to_entry, locked_as_read, masks};
+use super::super::{PATIENCE, held_to_entry, locked_as_read, masks, recorded};
 use super::found::Found;
 use super::inputs::{End, Form, Run};
 use super::non_holder::{REGISTRATION, ahead, dma, register, withheld};
@@ -28,6 +28,7 @@ use super::station::{Station, limits, scripted};
 use crate::bind::authority_tests::{Placement, Setup};
 use crate::bind::fixture::data_opened;
 use crate::bind::{INSTANCE_MARK, InstanceMark, NvmeBinding};
+use crate::failover::admission::AdmissionError;
 use crate::failover::restart::LocalSource;
 use crate::native::{Environment, registration_tests};
 use crate::storage::BufferArena;
@@ -453,9 +454,10 @@ fn a_barred_command_is_refused_at_the_seam_and_fails_the_run_behind_its_detach()
 }
 
 /// STOPS-BEFORE-IT-JUDGES: a stop that stays unproven says so with its cause and gives no verdict. It then says
-/// that the process keeps the controller and its memory, and waits with both: at the wait the controller is
-/// attached and nothing was detached. Only where the wait returns, as a scripted one does, does the run hand
-/// back what it held with the registration, which still counts the controller's lease.
+/// that the process keeps the controller and its memory, and that on a host with no IOMMU the process is not
+/// killed before the host is contained, and waits with both: at the wait the controller is attached and nothing
+/// was detached. Only where the wait returns, as a scripted one does, does the run hand back what it held with
+/// the registration, which still counts the controller's lease.
 #[test]
 fn a_stop_that_stays_unproven_says_its_cause_and_waits_with_its_custody() {
     let bdf = "0000:d1:17.0";
@@ -503,7 +505,7 @@ fn a_stop_that_stays_unproven_says_its_cause_and_waits_with_its_custody() {
             &zero_counts(500, 11),
             &format!(
                 "non-holder held: at-ms 600 pid {} the stop stayed unproven; this process keeps the controller \
-                 and its memory and waits",
+                 and its memory and waits; on a host with no IOMMU do not kill it: contain the host first",
                 std::process::id()
             ),
         ]
@@ -649,6 +651,37 @@ fn a_register_that_ends_in_a_conflict_fails_the_registration_behind_its_detach()
     assert!(!attached().contains(bdf));
 }
 
+/// A Register the table refuses to submit fails the registration behind its stop and its detach, with the
+/// refusal in the verdict and no line of a Register's end. The driver's request pool is exhausted for the run's
+/// one submit to the I/O queue, which is the Register.
+#[test]
+fn a_register_the_table_refuses_fails_the_registration_behind_its_detach() {
+    let bdf = "0000:d2:07.0";
+    let rig = rig(bdf, left_enabled);
+    SCRIPT.with_borrow_mut(|script| script.submit_rc.push_back(-libc::ENOMEM));
+    let (lines, judged) = scripted(
+        |_| {},
+        |console| register::<Scripted>(rig.station(), &rig.found(), &Placement, console),
+    );
+    let refused = "the table refused the Register: Device(SubmitRefusal { reason: QueueFull, code: Some(12) })";
+    assert_eq!(judged, Err(refused.to_owned()));
+    assert_eq!(
+        lines.last(),
+        Some(&format!("non-holder verdict: failed: {refused}"))
+    );
+    assert!(
+        !lines.iter().any(|line| line.starts_with("non-holder end:")),
+        "{lines:?}"
+    );
+    let detached = (lines.iter()).position(|line| line.starts_with("non-holder detached:"));
+    assert!(
+        detached.is_some_and(|at| at + 1 < lines.len()),
+        "the verdict stands behind the detach: {lines:?}"
+    );
+    assert_eq!(reservation_calls(), [(Call::Register, 0)]);
+    assert!(!attached().contains(bdf));
+}
+
 /// A Register whose wait ended ahead of its terminal still prints its end. The device finishes nothing for the
 /// Register's whole wait, so the run says the Register did not end; the stop's polls then deliver its end, which
 /// prints as the Register's, and the run fails behind its detach.
@@ -699,6 +732,24 @@ fn a_state_directory_s_records_are_held_to_the_attach_entry_of_the_run() {
                 .to_owned()
         )
     );
+}
+
+/// The records helper leaves a directory's standing records as they are, another attach entry's among them: the
+/// production attach case shares the helper and attaches under the pair its directory records. The fixture's
+/// records are entry 0's. Called for entry 1, the helper writes nothing over them and refuses nothing; the hold
+/// to an entry is a pair's case's own, behind the helper, and refuses the directory there.
+#[test]
+fn the_records_helper_keeps_another_entry_s_records_and_the_hold_to_an_entry_is_the_pair_s_own() {
+    let mut rig = rig("0000:d2:02.0", left_enabled);
+    let host = rig.setup.host().clone();
+    let standing = rig.setup.lock.local().unwrap().pair();
+    recorded(&mut rig.setup.lock, &host, &Placement, 1);
+    assert_eq!(
+        rig.setup.lock.local().unwrap().pair(),
+        standing,
+        "the standing records are entry 0's still"
+    );
+    assert!(held_to_entry(&rig.setup.lock, 1).is_err());
 }
 
 /// WAITS-FOR-A-KILL: a kill run whose verdict already failed at the wait does not wait. A barred command reaches
@@ -796,6 +847,64 @@ fn a_run_that_refuses_ahead_of_its_environment_leaves_the_function_unread() {
         "premise: a claimed run reads the registers, and the watch sees the read"
     );
     assert_eq!(found.enabled(masks().0), Some(true));
+}
+
+/// CLAIMS-BEFORE-IT-READS: a record whose kind and pair are no reservation device's leaves the function unopened,
+/// though the host shows the recorded pair at the address: the mappings file's format admits any pair. One record
+/// names a pair the identity table holds no row for; the other names the kind `hdd` over the controller's own
+/// pair, a row whose ownership mechanism is single reach. For neither does the registration run, or a withheld
+/// run behind its claim, open the configuration space or the first region.
+#[test]
+fn a_record_of_no_reservation_device_leaves_the_function_unopened() {
+    let bdf = "0000:d2:04.0";
+    let rig = rig(bdf, left_enabled);
+    let host = rig.setup.host();
+    let entry = rig.setup.lock.mappings().unwrap().nvme.unwrap();
+    let function = host.pci(bdf);
+    let shows = |pci: (u16, u16)| {
+        std::fs::write(function.join("device"), format!("{:#06x}\n", pci.1)).unwrap();
+        assert_eq!(
+            host.pci_id(bdf),
+            Some(pci),
+            "premise: the host shows the pair"
+        );
+    };
+    let unrowed = NvmeBinding {
+        pci: (entry.pci.0, entry.pci.1 ^ 1),
+        ..entry.clone()
+    };
+    let single = NvmeBinding {
+        kind: crate::bind::DeviceKind::Hdd,
+        ..entry.clone()
+    };
+    let runs = [Run::Register, Run::Withheld(Form::Pending, End::Stop)];
+    let files = ["config", "resource0"];
+    for (record, row) in [(&unrowed, false), (&single, true)] {
+        shows(record.pci);
+        for (run, file) in runs.iter().flat_map(|run| files.map(|file| (*run, file))) {
+            let mut refused = None;
+            let opened = data_opened(&function.join(file), || {
+                refused = ahead(host, record, run, Some(InstanceMark::of(MARK))).err();
+            });
+            // The identity table refuses a pair with no row; a row of another ownership mechanism refuses as the
+            // withheld attach refuses it.
+            let named = match &refused {
+                Some(SpdkAttachError::Identity(IdentityPart::Row)) => !row,
+                Some(SpdkAttachError::Authority(AdmissionError::Binding)) => row,
+                _ => false,
+            };
+            assert!(named, "{run:?} over {record:?}: {refused:?}");
+            assert!(!opened, "{run:?} over {record:?} opened {file}");
+        }
+    }
+    shows(entry.pci);
+    let opened = data_opened(&function.join("config"), || {
+        ahead(host, &entry, Run::Register, None).expect("a reservation device's record");
+    });
+    assert!(
+        opened,
+        "premise: the watch sees the read of a reservation device"
+    );
 }
 
 /// The mappings a case read ahead of its owner lock are held to the ones the lock reads: the environment's
