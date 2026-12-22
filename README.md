@@ -32,7 +32,7 @@ caller relies on.
 
 ## Build
 
-A build needs 64-bit Linux and, on the host:
+A build needs Linux on x86-64 or AArch64 and, on the host:
 
 - `rustup` with the toolchain that `STABLE` of
   `.github/workflows/agent-checks.yml` names, as rustup's default or selected
@@ -42,21 +42,29 @@ A build needs 64-bit Linux and, on the host:
   reads it at `/usr/local`. For an install at another prefix, set
   `SPDK_PKG_CONFIG_PATH` to its `lib/pkgconfig`. A build without the install
   stops at `spdk-sys` and names the prerequisite.
-- `cc`, `ar`, `nm` and `pkg-config`, which the build script of `spdk-sys`
-  starts, along with Bash and the standard utilities of a base system.
+- `cc`, `pkg-config`, and `ar` and `nm` of GNU binutils, which the build
+  script of `spdk-sys` starts, along with Bash and the standard utilities of a
+  base system.
+- The system libraries that the install's pkg-config metadata names, `libnuma`
+  and `libuuid` among them, with their development files: the link takes them
+  from the host, and a host that built the install holds them.
 
 `crates/spdk-sys/native/install.sh build PREFIX` makes that install: it clones
-SPDK and builds it. Before the command, the host needs the programs and
-libraries SPDK's own build needs, which `scripts/pkgdep.sh` of an SPDK tree at
-the pinned tag installs. One of them is the Python module `elftools` (the
-package `pyelftools`): without it the command ends in a Python traceback that
-names the module. Run the command as the user who owns `PREFIX`. `PREFIX` is
-an absolute path to a directory that is absent or empty before the command
-runs; [docs/agents/tools.md](docs/agents/tools.md#the-tool-native-install)
-states the whole rule of `PREFIX`. A build accepts an install only where a
-record under `crates/spdk-sys/src/generated/installs/` names the install's
-target and core. The command ends by recording the install's lineage in that
-record, which is a tracked file.
+SPDK and builds it, and it starts through `scripts/tool.sh`, which needs Bash
+4.4 or later. Before the command, the host needs the programs and libraries
+SPDK's own build needs, which `scripts/pkgdep.sh` of an SPDK tree at the pinned
+tag installs. One of them is the Python module `elftools` (the package
+`pyelftools`): without it the command ends in a Python traceback that names the
+module. Run the command as the user who owns the checkout. `PREFIX` is an
+absolute path to an empty directory that this user owns, or to an absent name
+in a directory that this user owns;
+[docs/agents/tools.md](docs/agents/tools.md#the-tool-native-install) states
+the whole rule of `PREFIX`. A build accepts an install only where a record
+under `crates/spdk-sys/src/generated/installs/` holds the install's target and
+compile flags, which name its core, and the digest of its headers. Where such
+a record stands, the command ends by recording the install's lineage in it, a
+tracked file; where none does, the command exits 1 at that last step with the
+install already under `PREFIX`.
 
 ```sh
 cargo build --locked --release -p kestrike-c           # target/release/libkestrike_c.so
@@ -79,7 +87,7 @@ includes the library's header:
 ```c
 #include <stdio.h>
 
-#include "kestrike.h"
+#include <kestrike.h>
 
 int main(void) {
     printf("kestrike_version() = %u\n", (unsigned)kestrike_version());
@@ -90,27 +98,33 @@ int main(void) {
 Compile and run it there:
 
 ```sh
-cc first.c -o first -I crates/kestrike-c/include -L target/release -Wl,-rpath,"$PWD/target/release" -lkestrike_c
+cc first.c -o first -I crates/kestrike-c/include -L target/release -Wl,-rpath,'$ORIGIN/target/release' -lkestrike_c
 ./first    # kestrike_version() = 1
 ```
 
 `kestrike-client check --state DIR` reads the `end` record of a client's state
 directory and prints one `RESULT` line. `DIR` is an absolute path to a
-directory that exists. Root or the calling user owns `DIR` and each directory
-above it, none of them is writable by its group or by others, and each stands
-on a local file system type, which `crates/kestrike/src/bind/local_fs.rs`
-lists. For a new directory with mode 0700 that the calling user owns, `check`
-prints the line below and leaves its lock file `bind.lock` in the directory:
+directory that exists. The calling user owns `DIR`, root or the calling user
+owns each directory above it, none of them is writable by its group or by
+others, and each stands on a local file system type, which
+`crates/kestrike/src/bind/local_fs.rs` lists. For a new directory with mode
+0700 that the calling user owns, on a host whose free hugepage counts can be
+read, `check` prints the line below and leaves its lock file `bind.lock` in
+the directory:
 
 ```sh
 target/release/kestrike-client check --state DIR
 # RESULT {"ok": false, "open": null, "reason_code": "check:record", "format_version": null, "first_hit_ms": null, "refill_s": null}
 ```
 
-`check:record` says that the directory holds no whole `end` record, the record
-that `kestrike-client serve` publishes there as it ends. The head comment of
-`kestrike-client` lists the other reason codes in the order `check` tries
-them.
+`check:record` says that `check` found no whole `end` record it accepts in the
+directory, the record that `kestrike-client serve` publishes there as it ends.
+The head comment of `kestrike-client` lists the other reason codes in the
+order `check` tries them. `check` takes the directory's lock, as a start and a
+bind do, and each taking removes whole or empty staging files of the
+directory's records: ahead of a first `check` of a directory that an earlier
+build wrote, read the entry conditions of
+[the runbook of the bind](docs/runbooks/failover/RB-bind-volume.md).
 
 ## What needs a device
 
