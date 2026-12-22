@@ -80,7 +80,10 @@ line, with a value that is not empty and holds no `=`. A bind records
 carries it on its `wc` line, and the deployment that approves the modules
 names it; the host checks read `kernel`, `config_sha256` and the `module=`
 lines, and a manifest that differs in `patch` alone gets the same answer
-from each of them. One `module=` line stands for each approved module:
+from each of them. The tool gives `patch` no meaning: it takes any text
+of that form and compares it with nothing on the host, so a deployment
+whose kernel carries no patch revision still writes the line, with a
+label of its own. One `module=` line stands for each approved module:
 its name as `/sys/module` lists it, of ASCII letters, digits and `_`;
 its uncompressed file by an absolute path;
 that file's SHA-256 in lowercase hexadecimal; and the `srcversion` the file
