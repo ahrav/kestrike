@@ -498,12 +498,28 @@ pub(crate) unsafe extern "C" fn on_reset(
 
 impl<'e> EnaPort<'e> {
     /// Qualifies and configures the ENA port at `bdf`, opening its PCI
-    /// function under `host`'s sysfs at the same address, and leases it from
-    /// `registration`. Descriptors name arena memory only once the port starts.
+    /// function at the same address as `Function::open` judges it under
+    /// `host`, and leases it from `registration`. Descriptors name arena
+    /// memory only once the port starts.
+    ///
+    /// The judged open describes the host at one moment, and the port's
+    /// stop proof rests on it. It takes the calling thread's mount table
+    /// for the kernel's own text, assumes that no mount is made between
+    /// that table's read and the two opens, and takes the regular file of
+    /// sysfs at each path for this function's attribute.
     ///
     /// # Errors
     ///
-    /// [`PortError`] naming the first failed check.
+    /// [`PortError`] naming the first failed check. A refused open of the
+    /// function is [`PortError::Pci`] with the refusal's kind. `Other` where
+    /// the bind module's rule does not show the function's `config` or
+    /// `reset` as the kernel's own under the calling thread's mount table,
+    /// as where a mount covers either or the table lists no whole sysfs at
+    /// the host's `sys`, and where that table cannot be read or does not
+    /// pass that module's check of it. `InvalidInput` where `bdf` is no
+    /// canonical PCI address, and where a descriptor that opened is no
+    /// regular file on sysfs. Otherwise the kind of the I/O error of
+    /// opening or reading `config` or opening `reset`.
     ///
     /// If a live port holds the claim for `bdf`, `attach` returns
     /// [`PortError::State`] before any native call.
@@ -530,7 +546,7 @@ impl<'e> EnaPort<'e> {
         native("mac", unsafe { sys::rte_eth_macaddr_get(id, &mut mac) })?;
         qualify(&info, driver, mac.addr_bytes, config.mac)?;
         let llq = llq(env.probe_log()).ok_or(PortError::Llq)?;
-        let pci = Function::open(&host.pci(bdf)).map_err(|e| PortError::Pci(e.kind()))?;
+        let pci = Function::open(host, bdf).map_err(|e| PortError::Pci(e.kind()))?;
         let flr = pci.flr();
         let mut port = Self {
             id,

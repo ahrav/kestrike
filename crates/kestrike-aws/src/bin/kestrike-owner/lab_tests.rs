@@ -7,8 +7,9 @@
 //! the kernel crate's case `gates_closed_tests::the_lab_cases_assignment_is_the_one_the_test_build_signs` holds
 //! the stored bytes to it, so a change of the assignment format fails that case with the bytes to store. The
 //! cases of `init` and `reset` drive the lab module's two subcommands over a temporary host: a directory with a
-//! configuration, and a state directory with mappings. The last case holds the word `build` to the print of
-//! this test build.
+//! configuration, and a state directory with mappings. The two cases behind them hold the pair that ends the
+//! lab line to its form and to the two digests the kernel crate's `native` module states, and the last case
+//! holds the word `build` to the print of this test build.
 
 use std::ffi::OsString;
 use std::fs::{DirBuilder, File};
@@ -42,7 +43,7 @@ use kestrike::host::{HostGate, LabQualification};
 use kestrike::storage::portable::{ClockScale, Trust};
 use kestrike::storage::{OpenReason, ReservationLimits};
 
-use super::lab::{DONE, FAILED, Lab, REFUSED, build};
+use super::lab::{DONE, FAILED, Lab, REFUSED, build, pair};
 
 /// The host key the stored assignment's tag verifies under.
 const KEY: [u8; 32] = [0x42; 32];
@@ -1663,6 +1664,57 @@ fn reset_empties_the_volume_s_records_keeps_the_identities_and_refuses_under_a_h
     for dir in [files, state, other_files, other_state] {
         std::fs::remove_dir_all(dir).expect("the directory's removal");
     }
+}
+
+/// Whether `text` is 64 lowercase hexadecimal digits, the form of a patch set's digest.
+fn digest(text: &str) -> bool {
+    text.len() == 64
+        && text
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// The pair of the item the kernel crate's `native` module holds, the text `main` writes behind the lab
+/// line's words, states in the first place the patch set's digest that the linked install's build record
+/// states, in quotes or as `null` where the build handed none on, and in the second the digest of the patch
+/// set the build read, with no space. Each digest the item holds is 64 lowercase hexadecimal digits: a lab build whose item
+/// held another text in a digest's place fails here, where the kernel crate's own case of the item runs in
+/// the default build and holds it to no form. The expected text is put together here, member by member,
+/// from the item, so a renderer that wrote this build's own two digests otherwise than every other pair,
+/// `null` for an install's digest that equals the commit's among them, fails here on a build whose two
+/// digests are one, where the next case's two digests differ.
+#[test]
+fn the_pair_of_this_build_s_two_digests_states_each_in_its_place_and_form() {
+    let (install, commit) = kestrike::native::PATCHES;
+    assert!(digest(commit), "{commit}");
+    let install = match install {
+        Some(install) => {
+            assert!(digest(install), "{install}");
+            format!("\"{install}\"")
+        }
+        None => "null".to_owned(),
+    };
+    assert_eq!(
+        pair(kestrike::native::PATCHES),
+        ["{\"install\":", &install, ",\"commit\":\"", commit, "\"}"].concat()
+    );
+}
+
+/// With no digest of the install handed on, the pair reads `null`, with no quotes, in the install's place
+/// beside the commit's digest. The second pair holds two digests that differ: a renderer that wrote the
+/// commit's digest in both places, or the install's behind the commit's, gives the first case its expected
+/// text on a build whose two digests are one, and fails here.
+#[test]
+fn the_pair_reads_null_for_an_install_that_gave_no_digest_beside_the_commit_s_digest() {
+    let (install, commit) = ("0f".repeat(32), "a5".repeat(32));
+    assert_eq!(
+        pair((None, &commit)),
+        format!(r#"{{"install":null,"commit":"{commit}"}}"#)
+    );
+    assert_eq!(
+        pair((Some(&install), &commit)),
+        format!(r#"{{"install":"{install}","commit":"{commit}"}}"#)
+    );
 }
 
 /// The word `build` answers with what its print returns. Given the kernel crate's `report` on a stream of the

@@ -1,10 +1,15 @@
 //! `kestrike-owner`, the owner process of one attached cache volume on a lab host.
 //!
-//! The binary refuses every invocation with exit status 2. A default build prints one line on standard error,
-//! its refusal. A build under the lab cfg prints the lab line first, which says that the program is a lab build
-//! and names the cfg, and the refusal behind it. Neither build reads an argument or a file, and neither opens a
-//! device, table or store. The serving composition of `kestrike::host` stands behind the host gate and the
-//! standby gate, whose lab constructors compile under the lab cfg alone. No manifest, Cargo configuration,
+//! A default build refuses every invocation with exit status 2: it prints one line on standard error, its
+//! refusal, reads no argument and no file, and opens no device, table or store. A build under the lab cfg prints
+//! the lab line first, which says that the program is a lab build, names the cfg and ends with two digests of the
+//! native patch set, the linked install's and the build's. The digests are constants of the build, which the
+//! kernel crate's `native` module states, so the line is printed with no file read. A lab build then reads its
+//! arguments: it answers `init`, `reset` and `build`, the three words of its lab module, and refuses every other
+//! invocation, `build` with a further word behind it among them,
+//! with the refusal behind its lab line and exit status 2. The serving composition of `kestrike::host` stands
+//! behind the host gate and the standby gate, whose lab constructors compile under the lab cfg alone. No
+//! manifest, Cargo configuration,
 //! workflow or unit file sets that cfg, so no shipped build of this binary is an owner. On 64-bit Linux, the one
 //! target on which this package depends on the kernel crate, a build that receives the cfg from its environment
 //! fails at that crate's lab guard, in the host gate's file, unless the environment also names the cfg's setter
@@ -17,9 +22,6 @@
 //! `reset` each load the configuration their command line names and work on the files and the store records that
 //! the lab module's documentation lists, and `build` prints the build's own print, the SHA-256 of the program's
 //! executable and the format set the build declares, on standard output and reads nothing else.
-//! A lab build reads its arguments to tell the three words from every other invocation. With that read apart,
-//! what the first paragraph says of every invocation holds for each one whose first word is none of them, and for
-//! `build` with a word behind it: a lab build prints its lab line and the refusal and exits with status 2.
 
 use std::io::Write;
 use std::process::ExitCode;
@@ -34,13 +36,20 @@ mod lab_tests;
 /// A lab build that answers `init`, `reset` or `build` prints no refusal.
 const REFUSAL: &str = "kestrike-owner: refused: this build constructs no host gate, so it serves no volume and opens no device, table or store";
 
-/// The first line a build under the lab cfg prints, ahead of every other act of the process.
+/// The first line a build under the lab cfg prints, ahead of every other act of the process, up to the pair that
+/// ends it: the words that say the program is a lab build and name the cfg, one space and `patches=`. Behind
+/// them the line holds two digests of the native patch set, the one the linked install's build record states
+/// ahead of the one of the checkout the build read, as `lab::pair` writes them. `main` hands the line over in
+/// one buffer, its line feed with it, and one `write_all`, so a stream that takes that write whole shows no
+/// other writer's bytes inside the line.
 #[cfg(kestrike_lab)]
-const LAB: &str = "kestrike-owner: lab build: this binary was compiled under the cfg kestrike_lab; it stays on the lab host that built it and is no release artifact";
+const LAB: &str = "kestrike-owner: lab build: this binary was compiled under the cfg kestrike_lab; it stays on the lab host that built it and is no release artifact patches=";
 
 fn main() -> ExitCode {
     #[cfg(kestrike_lab)]
-    let _ = writeln!(std::io::stderr().lock(), "{LAB}");
+    let _ = std::io::stderr()
+        .lock()
+        .write_all(format!("{LAB}{}\n", lab::pair(kestrike::native::PATCHES)).as_bytes());
     #[cfg(kestrike_lab)]
     {
         let mut words = std::env::args_os().skip(1);
