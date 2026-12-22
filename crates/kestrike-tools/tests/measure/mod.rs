@@ -1408,7 +1408,6 @@ fn scan(text: &str, path: &str, modules: &[String], above: &[Above<'_>]) -> Resu
                     && !matches!(word(before), "::" | ".")
                     && !uses.iter().any(|tree| tree.contains(&index)) =>
                 {
-                    let start = entry.range().start;
                     let own = parameters
                         .iter()
                         .any(|(parameter, item)| parameter == name && item.contains(&start));
