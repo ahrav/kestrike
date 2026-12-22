@@ -10632,6 +10632,76 @@ fn a_standby_attach_binds_an_unbound_entry_only_under_a_listing_that_admits_its_
     }
 }
 
+#[test]
+fn a_standby_attach_reads_the_listed_instance_of_an_entry_that_binds_none_from_its_hosts_row() {
+    use crate::failover::attachments::{InstanceId, Peer};
+    let gate = StandbyGate::qualified();
+    let active = record().active;
+    let older = SPARE + 5;
+    let older_instance = InstanceId::new("i-0ddddddddddddddd0").unwrap();
+    let wrong = InstanceId::new("i-0eeeeeeeeeeeeeee0").unwrap();
+    let own = owner_peer()[0].instance;
+    let ended = |held: &VolumeRecord| {
+        let mut next = held.clone();
+        next.push(EventKind::Attach, host(older), ERA);
+        next.events.last_mut().unwrap().kind = EventKind::Ended;
+        next
+    };
+    let detached = |held: &VolumeRecord| {
+        let mut next = held.clone();
+        next.push(EventKind::Attach, host(older), ERA);
+        next.push(EventKind::Detach, host(older), ERA);
+        next
+    };
+    let of_older = |held: &VolumeRecord| -> Vec<_> {
+        let older = held.events.iter().filter(|event| event.host == host(older));
+        older.map(|event| (event.kind, event.instance)).collect()
+    };
+    type Seed<'a> = &'a dyn Fn(&VolumeRecord) -> VolumeRecord;
+    for (shape, seed) in [("ended", &ended as Seed<'_>), ("detached", &detached)] {
+        let listings = [
+            (own, vec![older_instance.as_str().to_owned()], Ok(())),
+            (
+                wrong,
+                vec![
+                    older_instance.as_str().to_owned(),
+                    OWNER_INSTANCE.to_owned(),
+                ],
+                Err(ReconcileError::RowUnlisted),
+            ),
+        ];
+        for (named, listing, expected) in listings {
+            let store = seeded_with(seed(&stored_volume(&activated(), active)));
+            let before = stored_volume(&store, active);
+            assert!(before.bound_by_lookup(host(older)), "{shape}");
+            let unbound = [
+                Peer {
+                    host: host(OWNER),
+                    instance: named,
+                },
+                Peer {
+                    host: host(older),
+                    instance: older_instance,
+                },
+            ];
+            let binding = binding_of(SPARE, &unbound, Some(&listing));
+            let recorded = reconciler(&store)
+                .record_standby(&gate, sid(), active, host(SPARE), ERA, &wide(), &binding)
+                .map(drop);
+            assert_eq!(recorded, expected, "{shape}");
+            let held = stored_volume(&store, active);
+            assert_eq!(of_older(&held), of_older(&before), "{shape}");
+            if expected.is_ok() {
+                let owner = held.event(held.live(host(OWNER)).unwrap()).unwrap();
+                assert_eq!(owner.instance, Some(own), "{shape}");
+                assert!(held.live(host(SPARE)).is_some(), "{shape}");
+            } else {
+                assert_eq!(held, before, "{shape}");
+            }
+        }
+    }
+}
+
 /// ATTACH-AFTER-GONE over retained format-2 events: a host whose latest event is a detach, with or without its
 /// earlier attach's pair, or a force-detach, takes no new entry, and the step conflicts with no write.
 #[test]

@@ -644,6 +644,7 @@
             "failover::reconcile_tests::a_standby_attach_binds_each_live_entry_unbound_names",
             "failover::reconcile_tests::a_standby_attach_conflicts_before_any_write_once_no_sequence_number_is_left",
             "failover::reconcile_tests::a_standby_attach_entry_binds_its_instance_and_the_owners",
+            "failover::reconcile_tests::a_standby_attach_reads_the_listed_instance_of_an_entry_that_binds_none_from_its_hosts_row",
             "failover::reconcile_tests::a_standby_attach_records_once_under_the_gate",
             "failover::reconcile_tests::a_standby_attach_refuses_a_record_whose_own_entries_share_an_instance",
             "failover::reconcile_tests::a_standby_attach_refuses_a_volume_the_fresh_path_did_not_leave",

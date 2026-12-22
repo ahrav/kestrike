@@ -274,7 +274,8 @@ standby attach record gives each live attach entry that names no instance,
 the owner's first attach among them, the instance the directory lists for
 the entry's host. Where the volume's attachment listing omits that instance
 and shows an instance that no attach or ended entry of the volume record
-binds once its live entries hold their instances, the plan gives the
+binds once its live entries hold their instances, and that the directory
+lists for no host whose newest entry names no instance, the plan gives the
 shard's census slot no in-flight unit and no attach record, and a record
 step that meets the same state over a record that moved behind its survey
 waits `RowUnlisted` with no store write (BIND-LISTED in

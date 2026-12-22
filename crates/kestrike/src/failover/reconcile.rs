@@ -3207,6 +3207,8 @@ fn shared(record: &ShardRecord) -> Result<(), ReconcileError> {
 /// `binding.unbound` gives a live attach and shows an instance that no attach or ended entry of `held` binds
 /// once each live attach holds its instance. The check follows the first three `Conflict` cases and precedes
 /// the last two.
+/// A listed instance counts as bound when `binding.unbound` names it for a host that
+/// [`VolumeRecord::bound_by_lookup`] admits.
 ///
 /// The pushed entry may bind an instance that another attach or ended entry of the successor binds: the successor
 /// rule refuses that write (`VolumeRecord::succeeds`), and [`Reconciler::record_standby`] reads the refusal as
@@ -3255,7 +3257,12 @@ pub(crate) fn standby_successor(
     }
     // BIND-LISTED: a listed instance that no attach or ended entry binds may be the attachment of a host whose
     // entry took an instance the listing omits.
-    let outside = |rows: &Vec<InstanceId>| rows.iter().any(|row| !bound(&filled, *row));
+    let looked_up = |row: &InstanceId| {
+        let names = |peer: &Peer| peer.instance == *row && held.bound_by_lookup(peer.host);
+        binding.unbound.iter().any(names)
+    };
+    let outside =
+        |rows: &Vec<InstanceId>| (rows.iter()).any(|row| !bound(&filled, *row) && !looked_up(row));
     if omitted && listed.as_ref().is_some_and(outside) {
         return Err(ReconcileError::RowUnlisted);
     }
