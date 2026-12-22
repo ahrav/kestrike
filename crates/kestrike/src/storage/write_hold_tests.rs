@@ -42,7 +42,7 @@ fn ended_fill<'s, 'a>(
     let mut fill = reserve(storage, &key(n), 0, body).expect("premise: the reservation");
     let (start, len) = held_units(storage, fill.id());
     let slot = fill.id().slot_index();
-    let tokens = write_tokens(&dev.control).len();
+    let cursor = dev.control.logged();
     let payload = bytes(body, u64::from(n));
     if let End::Unwound = end {
         dev.control.unwind_next(Some(Unwind::Submit));
@@ -58,7 +58,7 @@ fn ended_fill<'s, 'a>(
             Ok(body),
             "premise: the fill takes its whole payload"
         );
-        let first = write_tokens(&dev.control)[tokens];
+        let first = super::owner_fixture::writes_logged_from(&dev.control, cursor)[0];
         match end {
             End::Fault(fault) => dev.control.fault(first, fault),
             End::Quiesced => dev.control.hold(first),
@@ -135,13 +135,16 @@ fn each_write_terminal_holds_or_returns_its_fill_s_extent() {
 }
 
 #[test]
-fn seventeen_failed_fills_hold_to_the_cap_and_return_the_rest() {
-    for (units, cap) in [(512, 16), (64, 4)] {
+fn sixty_five_failed_fills_hold_to_the_cap_and_return_the_rest() {
+    for (units, cap) in [(2048, 64), (64, 4)] {
         let storage = wide_over(2, 8, units);
         let buffers = arena_with(4, 9);
-        let mut dev = Device::new(&storage, &buffers);
+        let (volume, control) =
+            super::volume_fixture::attach_sized(&storage, &buffers, 8, BUFFER, 16 << 20)
+                .expect("premise: the device holds the volume");
+        let mut dev = Device { volume, control };
         let free = free_units(&storage);
-        let extents: Vec<(u64, u64)> = (1..=17)
+        let extents: Vec<(u64, u64)> = (1..=65)
             .map(|n| ended_fill(&storage, &mut dev, n, 100, End::Fault(Fault::Status(EIO))).0)
             .collect();
         assert!(
@@ -315,6 +318,149 @@ fn a_hold_that_would_take_the_largest_record_s_room_above_the_clean_reserve_retu
         "the largest record passes the clean reserve behind the failed fill: {:?}",
         fit.err()
     );
+}
+
+#[test]
+fn a_hold_that_would_split_the_largest_record_s_room_returns_its_extent() {
+    let charge = largest_charge(&wide_config(8, 256)) as usize;
+    let units = 2 * charge - 1;
+    let config = wide_config(8, units);
+    assert!(
+        config.volume.maintenance.is_none(),
+        "premise: the storage has no watermark"
+    );
+    for split in [true, false] {
+        let storage = wide_from(2, &config);
+        let buffers = arena_with(4, 9);
+        let mut dev = Device::new(&storage, &buffers);
+        let before = (split.then(|| charge - 1)).map(|len| {
+            let body = (len - 1) * IO_UNIT + 100;
+            let fill = reserve(&storage, &key(7), 0, body).expect("premise: the reservation");
+            assert_eq!(held_units(&storage, fill.id()), (0, len as u32), "premise");
+            fill
+        });
+        let (extent, _) = ended_fill(&storage, &mut dev, 1, 100, End::Fault(Fault::Status(EIO)));
+        let start = if split { charge as u64 - 1 } else { 0 };
+        assert_eq!(
+            extent,
+            (start, 1),
+            "premise: the failed fill's unit leaves gaps of {start} and {} units",
+            units as u64 - start - 1
+        );
+        assert!(
+            hold_unit_limit(units as u64) >= 1
+                && units as u64 - 1 >= config.volume.reserve_units + charge as u64,
+            "premise: the caps and the free term admit the hold"
+        );
+        if let Some(fill) = before {
+            fill.abort();
+        }
+        let held = if split { Vec::new() } else { vec![extent] };
+        assert_eq!(write_holds(&storage).0, held, "split {split}");
+        let fit = reserve(&storage, &key(2), 64, 3 * BUFFER as usize);
+        assert!(
+            fit.is_ok(),
+            "split {split}: the largest record still reserves: {:?}",
+            fit.err()
+        );
+    }
+}
+
+#[test]
+fn a_failed_run_holds_every_member_s_extent_up_to_the_entry_cap() {
+    use super::volume_fixture::{DEPTH, attach_sized, maintenance_len, pools_on};
+    for members in [64usize, 65] {
+        let case = format!("a run of {members} members");
+        let units = 2048;
+        let join = (members * IO_UNIT) as u32;
+        let buffer = join.next_power_of_two();
+        let mut config = wide_config(8, units);
+        config.volume = crate::storage::test_volume(units * IO_UNIT, members + 3);
+        config.volume.write_join = join;
+        config.lease_limit = 2 * (members + 3);
+        let (limits, fill_records) = ([members + 3], [members + 1]);
+        let index = crate::index::IndexConfig {
+            fills: &fill_records,
+            ..super::publish_tests::index_config(&limits, (1, 1), 1)
+        };
+        let platform = TestPlatform::heap(super::publish_tests::PAGE);
+        let storage = super::publish_tests::storage_from(&config, &index, platform);
+        storage.platform.ticks(&[Some(1)]);
+        let buffers = pools_on(
+            TestPlatform::heap(4096),
+            (4, BUFFER),
+            (members as u32 + 3, buffer),
+            maintenance_len(),
+        );
+        let (volume, control) = attach_sized(&storage, &buffers, DEPTH, buffer, 16 << 20)
+            .expect("premise: the device holds the volume and admits the join");
+        let mut dev = Device { volume, control };
+        assert!(
+            hold_unit_limit(units as u64) > members as u64,
+            "premise: the unit cap admits every member's unit"
+        );
+        let free = free_units(&storage);
+        let mut fills = Vec::new();
+        for n in 1..=members {
+            let mut fill =
+                reserve(&storage, &key(n as u8), 0, 100).expect("premise: the reservation");
+            assert_eq!(
+                held_units(&storage, fill.id()),
+                (n as u64 - 1, 1),
+                "{case}: premise: the fills take adjoining units"
+            );
+            let taken = fill.receive(&mut dev.volume, &bytes(100, n as u64), &mut ample_io());
+            assert_eq!(taken, Ok(100), "{case}: premise: fill {n} joins the run");
+            fills.push(fill);
+        }
+        let mut out = Vec::with_capacity(16);
+        step(&mut dev.volume, &dev.control, &mut out);
+        let tokens = write_tokens(&dev.control);
+        assert_eq!(
+            tokens.len(),
+            1,
+            "{case}: premise: one command carries every member"
+        );
+        dev.control.fault(tokens[0], Fault::Status(EIO));
+        settle(&mut dev.volume, &dev.control);
+        for fill in fills {
+            assert!(
+                fill.terminal_failed(&dev.volume),
+                "{case}: the failed command fails every member's fill"
+            );
+            fill.abort();
+        }
+        for _ in 0..members {
+            let _ = storage.service(&mut WorkBudget::new(1 << 12));
+            super::attempt_tests::service(&storage);
+        }
+        let (mut holds, held) = write_holds(&storage);
+        holds.sort_unstable();
+        let expected: Vec<(u64, u64)> = (0..64).map(|unit| (unit, 1)).collect();
+        assert_eq!(
+            (holds, held),
+            (expected, 64),
+            "{case}: the hold set holds the extent of each member up to its entry cap"
+        );
+        assert_eq!(free_units(&storage), free - 64, "{case}");
+        let mut next = reserve(&storage, &key(200), 0, 100).expect("premise: the reservation");
+        let taken = held_units(&storage, next.id());
+        assert_eq!(
+            taken,
+            (64, 1),
+            "{case}: the next fill takes the first unit past the held ones"
+        );
+        assert_eq!(
+            next.receive(&mut dev.volume, &bytes(100, 200), &mut ample_io()),
+            Ok(100)
+        );
+        settle(&mut dev.volume, &dev.control);
+        assert!(
+            next.is_ready(&dev.volume),
+            "{case}: the device acknowledges the next fill's write"
+        );
+        next.abort();
+    }
 }
 
 #[test]
