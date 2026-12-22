@@ -2156,7 +2156,9 @@ impl Recorder {
     }
 
     fn generated(&self) -> Vec<OsString> {
-        entries(&self.krate.join("src/generated"))
+        let mut names = entries(&self.krate.join("src/generated"));
+        names.sort();
+        names
     }
 }
 
