@@ -279,8 +279,9 @@ extern "C" {
 /* The request's one completion, which this call removed and keeps. */
 #define KESTRIKE_TAKEN_DONE 2
 /*
- * The ticket names no request: its completion was taken, it was cancelled,
- * or its entry holds a later request.
+ * The ticket names no request. The answer tells no ground from another;
+ * among them, its completion was taken, it was cancelled, its entry holds
+ * a later request, or the ticket never named one.
  */
 #define KESTRIKE_TAKEN_GONE 3
 
@@ -746,7 +747,11 @@ typedef struct kestrike_loan_token {
  * ticket. `attempted_us` is the handle's read of the runtime's clock for
  * the call, for a put its lend's: the read stands behind the library's
  * checks of the call's arguments and its lookup of the token, which may
- * wait on the library's lock, and the deadline is judged at that read.
+ * wait on the library's lock. The deadline is judged at the handle's read
+ * of that clock for the submitting call, which for a get and an invalidate
+ * is the read `attempted_us` reports and for a put is a later one, at the
+ * put: so a put made at or after its deadline is refused as invalid though
+ * its stamp stands ahead of the deadline.
  */
 typedef struct kestrike_submit_result {
 	kestrike_ticket ticket;
