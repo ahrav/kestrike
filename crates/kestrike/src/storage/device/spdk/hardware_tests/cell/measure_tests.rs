@@ -243,11 +243,6 @@ pub(crate) fn invocations(log: &Path) -> Vec<Vec<String>> {
     calls
 }
 
-pub(crate) fn logged(log: &Path) -> String {
-    let lines = invocations(log).into_iter();
-    lines.map(|call| call.join(" ") + "\n").collect()
-}
-
 /// `shell_word` quotes `path` as one shell word, preserving spaces and single quotes.
 ///
 /// # Panics
@@ -638,12 +633,17 @@ fn a_tape_of_another_workload_kind_or_seed_is_refused() {
     )
     .unwrap();
     assert_eq!(tape, Tape::parse(TAPE).unwrap());
-    let words = logged(&scratch.path().join("words"));
-    let expected = format!(
-        "measure-tape tape --workload {} --seed 6\n",
-        inputs.workload.display()
-    );
-    assert_eq!(words, expected);
+    let calls = invocations(&scratch.path().join("words"));
+    let workload = inputs.workload.to_str().unwrap();
+    let handed = [
+        "measure-tape",
+        "tape",
+        "--workload",
+        workload,
+        "--seed",
+        "6",
+    ];
+    assert_eq!(calls, [handed.map(str::to_owned).to_vec()]);
 
     let other = "0".repeat(64);
     assert!(
