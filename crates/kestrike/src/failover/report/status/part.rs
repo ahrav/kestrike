@@ -153,7 +153,7 @@ labels! {
 /// The highest generation a replacement can activate, the limit of the generation budget.
 pub const GENERATION_MAX: u64 = u32::MAX as u64 - 1;
 
-/// The highest end a shard record can hold, one past the last LSN a journal can issue, the limit of the LSN budget.
+/// `LSN_END_MAX` is one past the last LSN a journal can issue.
 pub const LSN_END_MAX: u64 = crate::storage::LSN_LIMIT + 1;
 
 /// A reader accepts `NARROW_END` or `LSN_READ_LIMIT + 1` as the LSN budget limit.
